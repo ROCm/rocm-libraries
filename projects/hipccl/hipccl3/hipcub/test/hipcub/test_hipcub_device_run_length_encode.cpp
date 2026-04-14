@@ -27,6 +27,7 @@
 #endif
 
 #include "common_test_header.hpp"
+#include "test_utils_controller.hpp"
 
 // hipcub API
 #include <hipcub/device/device_run_length_encode.hpp>
@@ -102,9 +103,10 @@ TYPED_TEST(HipcubDeviceRunLengthEncode, Encode)
         auto                      sizes = test_utils::get_sizes(seed_value);
         sizes.insert(std::end(sizes), std::begin(empty_sizes), std::end(empty_sizes));
 
-        for(size_t size : sizes)
+        for(size_t size : CHECK_SIZE_FILTERS(sizes))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
+            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<key_type>   unique_expected;
@@ -269,9 +271,10 @@ TYPED_TEST(HipcubDeviceRunLengthEncode, NonTrivialRuns)
         auto                      sizes = test_utils::get_sizes(seed_value);
         sizes.insert(std::end(sizes), std::begin(empty_sizes), std::end(empty_sizes));
 
-        for(size_t size : sizes)
+        for(size_t size : CHECK_SIZE_FILTERS(sizes))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
+            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<offset_type> offsets_expected;
