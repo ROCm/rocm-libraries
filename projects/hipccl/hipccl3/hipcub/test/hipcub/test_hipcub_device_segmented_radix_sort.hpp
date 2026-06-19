@@ -379,7 +379,7 @@ inline void sort_keys_large_segments()
 #endif
 
     SCOPED_TRACE(testing::Message() << "with size= " << size);
-	CHECK_SIZE_ENABLEMENT(size);
+    CHECK_SIZE_ENABLEMENT(size);
 
     for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
     {

@@ -176,8 +176,8 @@ TEST_F(HipcubCachingDeviceAllocatorTests, Test1)
     char *d_999B_stream0_b;
     HIP_CHECK(allocator.DeviceAllocate((void **) &d_999B_stream0_a, 999, 0));
 
-	// Block stream 0
-	block_0_a.block();
+    // Block stream 0
+    block_0_a.block();
     HIP_CHECK(hipGetLastError());
 
     // Free d_999B_stream0_a
@@ -193,7 +193,7 @@ TEST_F(HipcubCachingDeviceAllocatorTests, Test1)
     ASSERT_EQ(allocator.cached_blocks.size(), 0u);
 
     // Block stream 0 again
-	block_0_b.block();
+    block_0_b.block();
     HIP_CHECK(hipGetLastError());
 
     // Free d_999B_stream0_b
@@ -211,16 +211,16 @@ TEST_F(HipcubCachingDeviceAllocatorTests, Test1)
     ASSERT_EQ(allocator.cached_blocks.size(), 1u);
 
     // Now block other_stream
-	block_other.block();
+    block_other.block();
     HIP_CHECK(hipGetLastError());
 
     // Free d_999B_stream_other
     HIP_CHECK(allocator.DeviceFree(d_999B_stream_other_a));
 
     // Check that we can now use both allocations in stream 0 after unblocking both kernels:
-	block_0_a.unblock();
-	block_0_b.unblock();
-	block_other.unblock();	
+    block_0_a.unblock();
+    block_0_b.unblock();
+    block_other.unblock();    
     HIP_CHECK(hipDeviceSynchronize());
     HIP_CHECK(allocator.DeviceAllocate((void **) &d_999B_stream0_a, 999, 0));
     HIP_CHECK(allocator.DeviceAllocate((void **) &d_999B_stream0_b, 999, 0));
@@ -247,7 +247,7 @@ TEST_F(HipcubCachingDeviceAllocatorTests, Test1)
     ASSERT_EQ(allocator.cached_blocks.size(), 0u);
 
     // Run some big kernel in other_stream
-	block_other.block();	
+    block_other.block();    
     HIP_CHECK(hipGetLastError());
 
     // Free d_999B_stream_other_a and d_999B_stream_other_b
@@ -256,7 +256,7 @@ TEST_F(HipcubCachingDeviceAllocatorTests, Test1)
 
     // Check that we can now use both allocations in stream 0 after synchronizing the device and destroying the other stream
     block_other.unblock();
-	HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipDeviceSynchronize());
     HIP_CHECK(hipStreamDestroy(other_stream));
     HIP_CHECK(allocator.DeviceAllocate((void **) &d_999B_stream0_a, 999, 0));
     HIP_CHECK(allocator.DeviceAllocate((void **) &d_999B_stream0_b, 999, 0));
