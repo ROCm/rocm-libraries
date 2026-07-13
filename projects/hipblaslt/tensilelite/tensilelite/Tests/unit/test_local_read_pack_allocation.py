@@ -4,9 +4,10 @@
 from types import SimpleNamespace
 
 import pytest
-from rocisa.instruction import DSLoadU16, DSLoadU8
+from rocisa.instruction import DSLoadB32, DSLoadU16, DSLoadU8
 
 from tensilelite.AsmMemoryInstruction import MemoryInstruction
+from tensilelite.Common.LdsReadPlan import make_local_read_loop_plan, num_elements_per_read
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
 pytestmark = pytest.mark.unit
@@ -17,6 +18,7 @@ def _writer(*, has_ecc_half=False, has_wmma_v1=True, lrvw_tile=2):
     writer.states = SimpleNamespace(
         archCaps={"HasEccHalf": has_ecc_half},
         asmCaps={"HasLDSTrB128B16": False, "HasWMMA_V1": has_wmma_v1},
+        bpr=4,
         convDTVA=False,
         convDTVB=False,
         lrvwTileA=lrvw_tile,
@@ -119,3 +121,92 @@ def test_direct_to_vgpr_allocates_valu_pack_only_for_pack_or_conversion():
     assert not writer.localReadNeedsValuPack(kernel, tensor)
     writer.states.packDTVB = True
     assert writer.localReadNeedsValuPack(kernel, tensor)
+
+
+@pytest.mark.parametrize(
+    "instruction, bpe, lrvw_tile, expected",
+    [
+        (MemoryInstruction(DSLoadU16, 1, 1, 1, 0.5), 2, 2, 1),
+        (MemoryInstruction(DSLoadB32, 1, 1, 1, 1), 2, 4, 1),
+        (MemoryInstruction(DSLoadB32, 1, 1, 1, 1), 8, 2, 0),
+        (MemoryInstruction(DSLoadU8, 1, 1, 1, 0.25), 0.5, 1, 2),
+    ],
+)
+def test_local_read_element_stride_preserves_whole_and_partial_reads(
+    instruction, bpe, lrvw_tile, expected
+):
+    assert (
+        num_elements_per_read(
+            blockWidth=instruction.blockWidth,
+            bpeDS=bpe,
+            bpe=bpe,
+            lrvwTile=lrvw_tile,
+            convertAfterDS=False,
+            useF32XEmulation=False,
+        )
+        == expected
+    )
+
+
+def test_convert_after_ds_forces_one_element_only_when_width_changes():
+    assert (
+        make_local_read_loop_plan(
+            vectorWidth=1,
+            bpeDS=2,
+            bpe=1,
+            blockWidth=1,
+            unrollMajorLDS=False,
+            miInputPerThread=1,
+            miWaveTile=1,
+            matrixInstT=16,
+            matrixInstTO=16,
+            lrvwTile=1,
+            convertAfterDS=True,
+            useF32XEmulation=False,
+        ).numElementPerRead
+        == 1
+    )
+    assert (
+        make_local_read_loop_plan(
+            vectorWidth=1,
+            bpeDS=2,
+            bpe=2,
+            blockWidth=1,
+            unrollMajorLDS=False,
+            miInputPerThread=1,
+            miWaveTile=1,
+            matrixInstT=16,
+            matrixInstTO=16,
+            lrvwTile=1,
+            convertAfterDS=True,
+            useF32XEmulation=False,
+        ).numElementPerRead
+        == 2
+    )
+
+
+def test_d16_vector_reads_retain_physical_instruction_count():
+    writer = _writer()
+    d16 = MemoryInstruction(DSLoadU16, 1, 1, 1, 0.5)
+    tensor = _tensor("B", d16)
+    kernel = _kernel(VectorWidthB=2)
+
+    assert writer.adjustLocalReadInstructionCount(kernel, tensor, 8) == 8
+
+
+def test_partial_element_reads_retain_physical_instruction_count():
+    writer = _writer()
+    d32 = MemoryInstruction(DSLoadB32, 1, 1, 1, 1)
+    tensor = _tensor("B", d32, bpe=8, bpeDS=8)
+    kernel = _kernel(VectorWidthB=2)
+
+    assert writer.adjustLocalReadInstructionCount(kernel, tensor, 8) == 8
+
+
+def test_regular_vector_reads_share_one_instruction():
+    writer = _writer(has_wmma_v1=False)
+    d32 = MemoryInstruction(DSLoadB32, 1, 1, 1, 1)
+    tensor = _tensor("B", d32)
+    kernel = _kernel(VectorWidthB=2)
+
+    assert writer.adjustLocalReadInstructionCount(kernel, tensor, 8) == 4
