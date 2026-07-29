@@ -110,7 +110,6 @@ TYPED_TEST(HipcubDeviceSegmentedReduceOp, Reduce)
         for(size_t size : CHECK_SIZE_FILTERS(test_utils::get_sizes(seed_value)))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
-            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<output_type> aggregates_expected;
@@ -606,7 +605,6 @@ void test_sum()
                 size           = segments_count * fixed_segment_length;
             }
             SCOPED_TRACE(testing::Message() << "with size= " << size);
-            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<output_type> aggregates_expected;
@@ -797,7 +795,6 @@ void test_minmax(typename TestFixture::params::input_type init)
                 size           = segments_count * fixed_segment_length;
             }
             SCOPED_TRACE(testing::Message() << "with size= " << size);
-            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<output_type> aggregates_expected;
@@ -1021,7 +1018,6 @@ void test_argminmax(typename TestFixture::params::input_type empty_value)
                 size           = segments_count * fixed_segment_length;
             }
             SCOPED_TRACE(testing::Message() << "with size= " << size);
-            CHECK_SIZE_ENABLEMENT(size);
 
             // Generate data and calculate expected results
             std::vector<key_value> aggregates_expected;
@@ -1247,7 +1243,7 @@ TYPED_TEST(HipcubDeviceSegmentedReduce, ArgMaxFixedSize)
 }
 
 template<class T>
-class HipcubDeviceSegmentedReduceArgMinMaxSpecialTests : public testing::Test
+class HipcubDeviceSegmentedReduceArgMinMaxSpecialTests : public test_controller::ControlledTest<>
 {};
 
 using HipcubDeviceSegmentedReduceArgMinMaxSpecialTestsParams
