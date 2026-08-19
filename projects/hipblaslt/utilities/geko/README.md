@@ -605,26 +605,18 @@ my_optimization/
 HIPBLASLT_PATH="/path/to/rocm-libraries/projects/hipblaslt"
 LIBRARY_DIR="${HIPBLASLT_PATH}/library/src/amd_detail/rocblaslt/src/Tensile/Logic/asm_full/gfx950/gfx950/Equality/"
 
-python - <<PY
-from tensilelite.merge_library import avoidRegressions
-
-avoidRegressions(
-    "${LIBRARY_DIR}",
-    "my_optimization/final_libs",
-    "${LIBRARY_DIR}",
-    forceMerge=True,
-    noEff=True,
-)
-PY
+tensilelite merge-library \
+  --no_eff --force_merge True \
+  "${LIBRARY_DIR}" my_optimization/final_libs "${LIBRARY_DIR}"
 
 cd "${HIPBLASLT_PATH}"
 invoke build --install-deps --clients --architecture gfx950 --skip-rocroller
 ```
 
-`avoidRegressions` skips efficiency calculations with `noEff=True` and forces
-merge on conflicts with `forceMerge=True`; its three path arguments are the
-original directory, new-libraries directory, and output directory (the original
-directory above, to update in place).
+`tensilelite merge-library` skips efficiency calculations with `--no_eff` and
+forces merge on conflicts with `--force_merge True`; its three path arguments
+are the original directory, new-libraries directory, and output directory (the
+original directory above, to update in place).
 
 `final_libs` and `full_libs` give every solution a new `SolutionUID`, including one copied from Origami. `merge_solutions`, which tune runs and which can also be run on its own, makes UIDs unique in the libraries it returns. After it merges solutions with the same `SolutionNameMin`, it keeps a unique, non-zero UID and replaces a missing, zero, malformed, or repeated one. It does not edit its input files. All three use `tensilelite.SolutionIdGen` from the installed `tensilelite` package. If that package cannot be imported, the step fails instead of keeping a copied UID. Tune and `prune_library` check for it before they start, so a missing package fails before any benchmark. `TensileMergeLibrary` matches `SolutionNameMin`. An existing Equality solution keeps its UID when that UID is unique and non-zero, and the incoming UID is ignored. A missing, zero, malformed, or duplicate base UID is replaced in the merged file. A new name, including an Origami copy, keeps its UID unless that value is already used in that merged file.
 
@@ -704,8 +696,8 @@ my_search/
 
 #### Integrate
 
-Same steps as Ductile Optimization — call `tensilelite.merge_library.avoidRegressions`
-then rebuild hipBLASLt with the contents of `my_search/final_libs`.
+Same steps as Ductile Optimization — run `tensilelite merge-library` then rebuild
+hipBLASLt with the contents of `my_search/final_libs`.
 
 ---
 
