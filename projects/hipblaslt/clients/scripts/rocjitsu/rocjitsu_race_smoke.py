@@ -157,7 +157,8 @@ def main():
     tensilelite_root = require(
         rocm_path / "share" / "hipblaslt" / "tensilelite", "TensileLite test tree"
     )
-    client = require(
+    # tensilelite finds this client under ROCM_PATH; check it is installed.
+    require(
         rocm_path / "libexec" / "hipblaslt" / "tensilelite" / "tensilelite-client",
         "tensilelite-client",
     )
@@ -214,7 +215,7 @@ def main():
             str(TENSILELITE_CONFIG),
             str(output_dir),
         ]
-        + ["--prebuilt-client", str(client), "--gpu-targets", gpu_target]
+        + ["--gpu-targets", gpu_target]
         + ["--library-format", "msgpack", "--cxx-compiler", str(cxx)],
         env,
         TENSILELITE_TIMEOUT_SECONDS,
