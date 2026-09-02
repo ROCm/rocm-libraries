@@ -18,7 +18,8 @@ key->value matrix), per the gated delta rule:
 
 Only pages named by ``read_indices`` / ``write_indices`` are touched; negative
 sentinel entries skip the block (continuous-batching padding lanes). Tensors are
-assumed contiguous (row-major), matching the AITER packed/FlyDSL decode contract:
+assumed contiguous (row-major), matching the packed linear-attention decode
+contract:
 
     query, key   : [B, 1, num_k_heads, head_k_dim]   dtype
     value, out   : [B, 1, num_v_heads, head_v_dim]   dtype
@@ -33,8 +34,8 @@ assumed contiguous (row-major), matching the AITER packed/FlyDSL decode contract
 ``head_k_dim``-wide key vector for value-dim ``t``) in registers, so every dot
 product is thread-local and needs no cross-thread reduction. Q/K L2 norms and
 ``dot(k,q)`` are recomputed per thread (redundant but simple). This is
-VGPR-heavy by design; the warp-tiled reduction (mirroring FlyDSL's 8x8 layout)
-is the first optimization pass, not part of the correctness baseline.
+VGPR-heavy by design; the warp-tiled reduction is the first optimization pass,
+not part of the correctness baseline.
 """
 
 from __future__ import annotations
@@ -43,8 +44,8 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Tuple
 
-from ...core.ir import F32, I32, IRBuilder, KernelDef, PtrType
-from ...helpers.io import (
+from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType
+from rocke.helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
     load_vec_as_f32,
@@ -52,8 +53,16 @@ from ...helpers.io import (
     store_scalar_from_f32,
     store_vec,
 )
-from ...helpers.reduction import tree_reduce
-from ...helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+from rocke.helpers.reduction import tree_reduce
+from rocke.helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+
+__all__ = [
+    "GdnDecodeSpec",
+    "is_valid_spec",
+    "build_gdn_decode",
+    "gdn_decode_grid",
+    "gdn_decode_signature",
+]
 
 DType = Literal["f16", "bf16"]
 
@@ -66,7 +75,7 @@ STATE_VEC = 8  # 16B bf16 vector load/store width
 
 @dataclass(frozen=True)
 class GdnDecodeSpec:
-    """One GDN single-token decode instance (Qwen3-Next dims by default)."""
+    """One GDN single-token decode instance."""
 
     num_k_heads: int = 16
     num_v_heads: int = 32
@@ -76,10 +85,9 @@ class GdnDecodeSpec:
     state_dtype: DType = "bf16"
     use_qk_l2norm: bool = True
     wave_size: int = 64
-    # Tuned across the full decode batch range (B=1..256) on gfx950 vs AITER FlyDSL:
-    # (num_warps=2, warp_threads_k=16, blocks_per_v_dim=8) matches-or-beats FlyDSL's
-    # device time at every batch (HIP-graph-measured, ROCm 7.14). See the vault
-    # "GDN decode tuned configs" note for the per-batch table (a future dispatcher).
+    # Default tiling. Chosen empirically as the single configuration that is at
+    # least as fast as the reference implementation across the whole decode batch
+    # range, so no per-batch dispatcher is needed yet.
     num_warps: int = 2
     warp_threads_k: int = 16
     blocks_per_v_dim: int = 8  # split a head's V-dim across this many CTAs (small-B fill)
@@ -95,21 +103,32 @@ class GdnDecodeSpec:
         return self.num_v_heads // self.num_k_heads
 
     def kernel_name(self) -> str:
-        return kernel_name_join(
-            self.name,
+        # Every field that changes emitted code MUST appear here: this name is the
+        # compile/launcher cache key, so two specs sharing a name means one of them
+        # silently runs the other's kernel. Fields whose value equals the default
+        # are folded into the deviation-only suffixes below to keep names stable.
+        parts = (
             self.dtype,
             f"kh{self.num_k_heads}",
             f"vh{self.num_v_heads}",
             f"dk{self.head_k_dim}",
             f"dv{self.head_v_dim}",
             f"w{self.num_warps}k{self.warp_threads_k}b{self.blocks_per_v_dim}",
+        )
+        if self.state_dtype != self.dtype:
+            parts += (f"st{self.state_dtype}",)
+        if self.wave_size != 64:
+            parts += (f"ws{self.wave_size}",)
+        return kernel_name_join(
+            self.name,
+            *parts,
             flags={"l2": self.use_qk_l2norm, "s": self.simple},
         )
 
 
 def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Reject impossible/unsupported GDN decode configs before IR is built."""
-    from ...core.arch import ArchTarget
+    from rocke.core.arch import ArchTarget
 
     try:
         target = ArchTarget.from_gfx(arch)
@@ -143,11 +162,11 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
     return True, ""
 
 
-def build_gdn_decode(spec: GdnDecodeSpec) -> KernelDef:
+def build_gdn_decode(spec: GdnDecodeSpec, arch: str = "gfx950") -> KernelDef:
     """Build the IR for one GDN single-token decode instance (dispatch)."""
-    ok, why = is_valid_spec(spec)
+    ok, why = is_valid_spec(spec, arch=arch)
     if not ok:
-        raise ValueError(f"invalid gdn_decode spec: {why}")
+        raise ValueError(f"invalid gdn_decode spec for {arch}: {why}")
     return _build_simple(spec) if spec.simple else _build_warp_tiled(spec)
 
 
@@ -289,7 +308,7 @@ def _build_simple(spec: GdnDecodeSpec) -> KernelDef:
 
 
 def _build_warp_tiled(spec: GdnDecodeSpec) -> KernelDef:
-    """v2: FlyDSL-style warp tiling. One CTA per (seq, value-head); the
+    """v2: warp-tiled. One CTA per (seq, value-head); the
     ``head_v_dim x head_k_dim`` state is distributed across the block's warps
     (WTV x WTK lanes, VPT values/lane), and the K-reductions (L2 norms,
     dot(k,q), S.k, S.q) are folded once per WTK-lane group via shuffle-xor,
