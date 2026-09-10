@@ -117,6 +117,12 @@ _DTYPE_IR = {"bf16": BF16}
 KDA_DTYPES: Tuple[str, ...] = tuple(sorted(_DTYPE_IR))
 # The only chunk lengths the emitted tile-atom schedules cover.
 KDA_CHUNK_SIZES: Tuple[int, ...] = (16, 32)
+# Chunk lengths the *banded* prep builder covers. Deliberately a separate name
+# from ``KDA_CHUNK_SIZES``: that tuple is the family's declared dispatch
+# coverage, and C=64 is reachable only through
+# :func:`build_kda_chunk_prep_banded` with ``solve_band`` set, so widening the
+# declared tuple would advertise a shape the shipping builder cannot emit.
+KDA_BANDED_CHUNK_SIZES: Tuple[int, ...] = (32, 64)
 # gfx950 LDS budget per workgroup.
 LDS_LIMIT = 160 * 1024
 # The K-packed bf16 atoms, by M/N extent. Both are gfx950 shapes; the K extent
@@ -292,6 +298,22 @@ class KdaTileSpec:
     # of 8 output rows per group of 4 slots, which is what lets a block step
     # write back only its own rows) and must divide ``chunk``.
     solve_block: int = 8
+    # solve_band: rows of the fp32 (C x C) solve workspace kept resident, for
+    # the banded prep builder only. 0 = the whole chunk, which is the shipping
+    # behaviour: ``m_mat``, ``a_mat``, and ``aqk_mat`` are each a full
+    # ``C x (C + pad_c)`` fp32 tile. That family grows as C^2, and at C=64 it
+    # is what puts the prep kernel 25,344 B over the 163,840 B LDS budget.
+    #
+    # Non-zero switches on :func:`build_kda_chunk_prep_banded`, which allocates
+    # the same family by its actual live support instead of its logical shape:
+    # ``a_mat`` shrinks to the band the substitution is working on, ``m_mat``
+    # to the block diagonal the substitution actually reads, and ``aqk_mat``
+    # to one tile-atom row panel that is drained to HBM before the solve. The
+    # tight setting is ``solve_band == solve_block``; a larger band is legal
+    # (it must be a multiple of ``solve_block`` and divide ``chunk``) and just
+    # leaves LDS on the table. Must be a multiple of 16, the M extent of the
+    # 16x16x32 atom the banded rank update issues on.
+    solve_band: int = 0
     # M/N extent of the atom the *state scan* uses, which need not be the tile
     # phase's. The C x C tile products want an atom as wide as the chunk, but the
     # scan's partitioning rule is independent: one wave owns one ``atom.m``-row
@@ -323,6 +345,8 @@ class KdaTileSpec:
             parts += (f"ta{self.tile_atom_m}",)
         if self.waves_per_eu:
             parts += (f"wpe{self.waves_per_eu}",)
+        if self.solve_band:
+            parts += (f"sbd{self.solve_band}",)
         return parts
 
 
@@ -371,8 +395,69 @@ class KdaChunkPrepSpec:
     def k_steps(self) -> int:
         return self.head_k // self.atom.k
 
+    @property
+    def aqk_band(self) -> int:
+        """Rows of ``aqk_mat`` the banded builder keeps resident.
+
+        Aqk never enters the solve: it is written straight out of the tile
+        MFMA's accumulator and read back once for the HBM store. The banded
+        builder drains it one tile-atom row panel at a time *before* the solve,
+        so only that panel has to exist. One panel is the smallest unit that
+        keeps the drain a pure per-wave write with no cross-wave reduction:
+        every wave owns whole ``atom.m``-row panels of the product.
+        """
+        return min(self.tile.chunk, self.tile.tile_atom_m)
+
+    def _lds_bytes_banded(self) -> int:
+        """``lds_bytes`` for ``solve_band != 0``; see :attr:`KdaTileSpec.solve_band`.
+
+        Only the ``C x C`` family changes. The ``C x DK`` staging family is
+        untouched -- it grows linearly in C, so it is not what breaks at C=64 --
+        and neither are ``beta_s`` / ``gl_s``.
+
+        Which of the five ``C x C`` tiles shrink, and why:
+
+        * ``m_mat``  -- the in-block substitution reads ``m[r, j]`` only for
+          ``j`` inside ``r``'s own solve block, so the tile is stored compacted
+          to that block diagonal: ``[C, solve_block + pad_c]``.
+        * ``a_mat``  -- written by the rank update and consumed by the
+          substitution, both of which touch only the band in flight, so it is
+          ``[solve_band, C + pad_c]``. It is no longer the source of the A
+          output; see ``zs_s``.
+        * ``aqk_mat`` -- drained to HBM a row panel at a time before the solve,
+          so ``[aqk_band, C + pad_c]``.
+        * ``tb_s``   -- stays full. Block ``bi``'s rank update contracts against
+          every already-solved row, so over the whole solve the entire strict
+          lower triangle is read, and it is produced once from an accumulator
+          that no later phase can reconstruct.
+        * ``zs_s``   -- stays full, and grows a second job: every solved block
+          now writes it (the shipping emitter skips the last one), so at the end
+          it holds all of ``A`` transposed, in bf16, which is exactly the dtype
+          and the rounding the HBM store wants. That is what lets ``a_mat`` be a
+          band instead of the full result tile.
+        """
+        c, t = self.tile.chunk, self.tile
+        pdk, pc = self.head_k + t.pad_dk, c + t.pad_c
+        return (
+            4 * c * self.head_k  # g_cum       fp32 (C x DK)
+            + 2 * c * self.head_k  # k_s       bf16
+            + 2 * c * self.head_k  # q_s       bf16
+            + 2 * c * pdk  # x_s               bf16 Akk A operand
+            + 2 * c * pdk  # y_s               bf16 shared B operand
+            + 2 * c * pdk  # xq_s              bf16 Aqk A operand
+            + 4 * c * (t.solve_block + t.pad_c)  # m_mat  fp32 block diagonal
+            + 4 * t.solve_band * pc  # a_mat            fp32 one solve band
+            + 4 * self.aqk_band * pc  # aqk_mat         fp32 one row panel
+            + 2 * c * (c + t.pad_cb)  # tb_s   bf16 rank-update A operand
+            + 2 * c * (c + t.pad_cb)  # zs_s   bf16 solved-so-far, transposed
+            + 4 * c  # beta_s                  fp32
+            + 4 * self.head_k  # gl_s          fp32 whole-chunk log decay
+        )
+
     def lds_bytes(self) -> int:
         c, t = self.tile.chunk, self.tile
+        if t.solve_band:
+            return self._lds_bytes_banded()
         pdk, pc = self.head_k + t.pad_dk, c + t.pad_c
         return (
             4 * c * self.head_k  # g_cum       fp32 (C x DK)
@@ -469,11 +554,38 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
         return False, (
             f"unsupported tile_atom_m {t.tile_atom_m}; " f"have {sorted(_SCAN_ATOMS)}"
         )
+    if t.solve_band:
+        # The banded solve issues its rank update on bf16 16x16x32, so a solve
+        # block is a whole number of 16-row output panels and the contraction
+        # steps 32 solved rows at a time.
+        if t.chunk % 32 or t.chunk > 64:
+            return False, (
+                f"solve_band requires 32 <= chunk <= 64 and chunk % 32 == 0 "
+                f"(got {t.chunk}); the banded solve has no C=16 zero-pad path, "
+                "and the substitution puts one chunk column per wave lane"
+            )
+        if t.solve_band % t.solve_block or t.chunk % t.solve_band:
+            return False, (
+                f"solve_band ({t.solve_band}) must be a multiple of solve_block "
+                f"({t.solve_block}) and divide chunk ({t.chunk})"
+            )
+        if t.solve_block % 16:
+            return False, (
+                f"solve_block ({t.solve_block}) must be a multiple of 16 when "
+                "solve_band is set: the banded rank update writes whole 16-row "
+                "panels of the 16x16x32 atom into the band"
+            )
     atom = spec.atom
-    if t.chunk not in KDA_CHUNK_SIZES:
+    if t.chunk not in KDA_CHUNK_SIZES and t.chunk not in KDA_BANDED_CHUNK_SIZES:
         return False, (
             f"chunk must be one of {list(KDA_CHUNK_SIZES)} for the emitted "
             "tile-atom schedules"
+        )
+    if t.chunk not in KDA_CHUNK_SIZES and not t.solve_band:
+        return False, (
+            f"chunk {t.chunk} needs solve_band != 0: the fully resident "
+            f"C x C solve workspace only fits the LDS budget up to chunk "
+            f"{max(KDA_CHUNK_SIZES)}"
         )
     if t.chunk % atom.m or t.chunk % atom.n:
         return False, (f"tile atom ({atom.m}x{atom.n}) must divide chunk ({t.chunk})")
@@ -717,6 +829,8 @@ class _ChunkCtx:
         # ---- LDS ----
         if overlay:
             self._init_overlay_lds()
+        elif t.solve_band:
+            self._init_banded_lds()
         else:
             self.g_lds = b.smem_alloc(F32, [C, DK], "g_cum")
             self.k_lds = b.smem_alloc(ELEM, [C, DK], "k_s")
@@ -742,6 +856,37 @@ class _ChunkCtx:
         self.c_clamp = b.const_f32(-EXP2_CLAMP)
         self.c_log2e = b.const_f32(LOG2E)
         self.c_clamp_hi = b.const_f32(EXP2_CLAMP)
+
+    def _init_banded_lds(self) -> None:
+        """Same tiles as the default path, with the ``C x C`` family banded.
+
+        Only the three fp32 ``C x C`` tiles change shape; ``tb_s`` and ``zs_s``
+        stay full. The byte accounting and the reason for each shape are in
+        :meth:`KdaChunkPrepSpec._lds_bytes_banded`.
+
+        The banded tiles are *local*-row addressed: ``a_mat`` row ``r`` means
+        chunk row ``band_base + r``, ``aqk_mat`` row ``r`` means chunk row
+        ``panel_base + r``, and ``m_mat`` column ``j`` means chunk column
+        ``(row // solve_block) * solve_block + j``. Every read and write of them
+        lives in :func:`_emit_chunk_tiles_banded`, which is the only emitter
+        that knows those mappings.
+        """
+        b, spec, t = self.b, self.spec, self.spec.tile
+        C, DK, ELEM = self.C, self.DK, self.ELEM
+        self.g_lds = b.smem_alloc(F32, [C, DK], "g_cum")
+        self.k_lds = b.smem_alloc(ELEM, [C, DK], "k_s")
+        self.q_lds = b.smem_alloc(ELEM, [C, DK], "q_s")
+        self.x_lds = b.smem_alloc(ELEM, [C, self.PDK], "x_s")
+        self.y_lds = b.smem_alloc(ELEM, [C, self.PDK], "y_s")
+        self.xq_lds = b.smem_alloc(ELEM, [C, self.PDK], "xq_s")
+        self.m_lds = b.smem_alloc(F32, [C, t.solve_block + t.pad_c], "m_mat")
+        self.a_lds = b.smem_alloc(F32, [t.solve_band, self.PC], "a_mat")
+        self.qk_lds = b.smem_alloc(F32, [spec.aqk_band, self.PC], "aqk_mat")
+        self.tb_lds = b.smem_alloc(ELEM, [C, self.PCB], "tb_s")
+        self.zs_lds = b.smem_alloc(ELEM, [C, self.PCB], "zs_s")
+        self.beta_lds = b.smem_alloc(F32, [C], "beta_s")
+        self.gl_lds = b.smem_alloc(F32, [DK], "gl_s")
+        self.kt_lds = self.stb_lds = self.vn_lds = None
 
     def _init_overlay_lds(self) -> None:
         """One i8 pool; tile-only buffers and scan extras share the dead region."""
@@ -1739,6 +1884,575 @@ def build_kda_chunk_prep(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Kernel
 
     b.ret()
     return b.kernel
+
+
+def _emit_chunk_tiles_banded(
+    ctx: _ChunkCtx,
+    tile,
+    sink,
+    *,
+    overlap_solve: bool = True,
+    stage_inputs: bool = True,
+) -> None:
+    """:func:`_emit_chunk_tiles` with the ``C x C`` family banded.
+
+    Phases 1-4 are a verbatim copy of the shipping emitter: staging, the
+    cumulative log decay, ``dec``, and the fused elementwise pass that produces
+    GK/GQ plus the three MFMA operands. Nothing there touches the ``C x C``
+    tiles, and copying rather than parameterising is deliberate -- the shipping
+    emitter's IR has to stay byte-identical, and a shared body with a mode flag
+    is exactly how that guarantee erodes.
+
+    Phases 5-7 are rewritten around one idea: the three fp32 ``C x C`` tiles are
+    allocated by the support their consumers actually read, not by the logical
+    shape of the matrix they hold.
+
+    * ``m_mat`` is stored compacted to the block diagonal, because the in-block
+      substitution reads ``T'[r, j]`` only for ``j`` in ``r``'s own solve block.
+      Column ``j`` of the tile means chunk column ``(r // solve_block) *
+      solve_block + j``.
+    * ``aqk_mat`` is drained to HBM one tile-atom row panel at a time, before
+      the solve, while the product is still in the accumulator. Aqk never
+      enters the solve, so nothing is gained by keeping it around for it.
+    * ``a_mat`` holds one ``solve_band``-row band. The band is written straight
+      from the rank-update accumulator as ``Diag(beta) - T' Z`` (the shipping
+      emitter seeds the RHS in phase 5 and subtracts in place; the seed is one
+      ``beta`` lookup, so there is no reason to store it a phase early), and it
+      is read back by the substitution in the transposed lane mapping. Both
+      halves run on wave 0, so the hand-off is an ``lgkmcnt`` drain, not a
+      barrier -- same as the shipping solve.
+    * ``A`` comes out of ``zs_s`` instead of ``a_mat``. Every solved block now
+      writes ``zs`` (the shipping emitter skips the last one, which has no
+      later rank update to feed), so at the end ``zs[n, k] == A[k, n]`` for the
+      whole chunk, already rounded to bf16 -- which is exactly what the HBM
+      store writes. The stored bytes are unchanged: both paths round the fp32
+      substitution result to bf16 exactly once.
+
+    ``tb_s`` and ``zs_s`` stay fully resident. Block ``bi``'s rank update
+    contracts against *every* already-solved row, so across the solve the whole
+    strict lower triangle of ``tb`` and the whole of ``zs`` are live. They are
+    also the cheap half of the family: bf16 and 9,216 B each at C=64, against
+    17,408 B for one fp32 tile.
+
+    The rank update runs on bf16 16x16x32 rather than the shipping 32x32x16.
+    A solve block is 16 or 32 rows, so a 32-row output panel would compute rows
+    the block does not own; the 16x16 atom also carries a quarter of the
+    accumulator per output panel, which matters because a band now issues
+    ``(solve_block / 16) * (C / 16)`` panels at once.
+    """
+    b, spec = ctx.b, ctx.spec
+    C, DK, BLOCK = ctx.C, ctx.DK, ctx.BLOCK
+    CREF, HALF, N_CD = ctx.CREF, ctx.HALF, ctx.N_CD
+    ELEM, atom, scale = ctx.ELEM, ctx.atom, ctx.scale
+    tid, lane, lane_m, frag_k_off = ctx.tid, ctx.lane, ctx.lane_m, ctx.frag_k_off
+    # 16 rows of rank-update output per panel, 32 solved rows per K step. The
+    # banded validator rejects C < 32, so the C=16 zero-pad tail cannot arise.
+    solve_atom = MfmaAtom.bf16_16x16x32()
+    solve_lane_m = b.mod(lane, b.const_i32(solve_atom.m))
+    solve_frag_k_off = b.mul(
+        b.div(lane, b.const_i32(solve_atom.m)),
+        b.const_i32(solve_atom.a_per_lane),
+    )
+    g_lds, k_lds, q_lds = ctx.g_lds, ctx.k_lds, ctx.q_lds
+    x_lds, y_lds, xq_lds = ctx.x_lds, ctx.y_lds, ctx.xq_lds
+    m_lds, a_lds, qk_lds = ctx.m_lds, ctx.a_lds, ctx.qk_lds
+    tb_lds, zs_lds = ctx.tb_lds, ctx.zs_lds
+    beta_lds, gl_lds = ctx.beta_lds, ctx.gl_lds
+    c_log2e = ctx.c_log2e
+    ex2, lds_get = ctx.ex2, ctx.lds_get
+    lds_get8_f32, lds_get8_elem = ctx.lds_get8_f32, ctx.lds_get8_elem
+    lds_put8 = ctx.lds_put8
+
+    ch = _ChunkOffsets(ctx, tile)
+
+    # =================================================================
+    # 1. stage g / k / q into LDS with 128-bit transactions
+    # =================================================================
+    # A 128-bit vector never straddles a row: DK is a multiple of both 4 (fp32)
+    # and 8 (bf16), so (row, col) decomposition of the flat vector index is
+    # exact and the LDS destination stays lane-contiguous.
+    if stage_inputs:
+        _emit_stage_inputs(ctx, ch)
+        b.sync_lds_only()
+
+    # =================================================================
+    # 2. in-place cumulative log decay, scaled to log2
+    # =================================================================
+    # One thread owns a whole (half-chunk, channel) column, so the running sum
+    # stays in a register and the only cross-thread step is folding the first
+    # half's total into the second.
+    NG, GROUP = ctx.NG, ctx.GROUP
+    d_ch = b.mod(tid, b.const_i32(DK))
+    grp = b.div(tid, b.const_i32(DK))
+    row0 = b.mul(grp, b.const_i32(GROUP))
+    acc = b.const_f32(0.0)
+    for i in range(GROUP):
+        rr = b.add(row0, b.const_i32(i))
+        acc = b.fadd(acc, lds_get(g_lds, [rr, d_ch]))
+        _st(b, g_lds, rr, d_ch, value=b.fmul(acc, c_log2e), n=1)
+    b.sync_lds_only()
+
+    # Fold each group's running total into every later group. A group's local
+    # total sits at its last row, so the offsets are read up front -- the writes
+    # below land on some of those same rows once NG > 2, and the correct offset
+    # is the pre-fold local total.
+    totals = [
+        lds_get(g_lds, [b.const_i32((j + 1) * GROUP - 1), d_ch]) for j in range(NG - 1)
+    ]
+    if NG > 2:
+        b.sync_lds_only()
+    # Only rows above the first group need folding, and they are dealt out
+    # round-robin across the NG threads of a channel, so every thread writes the
+    # same count. ``NG`` divides ``GROUP``, so all NG rows of one step fall in
+    # the same group and the offset for a step is a compile-time sum.
+    for i in range((C - GROUP) // NG):
+        base = GROUP + i * NG
+        rr = b.add(b.const_i32(base), grp)
+        off = totals[0]
+        for j in range(1, base // GROUP):
+            off = b.fadd(off, totals[j])
+        _st(b, g_lds, rr, d_ch, value=b.fadd(lds_get(g_lds, [rr, d_ch]), off), n=1)
+    b.sync_lds_only()
+
+    # =================================================================
+    # 3. dec = gamma_C, and cache the whole-chunk log decay for Kt
+    # =================================================================
+    with b.scf_if(b.cmp_gt(b.const_i32(DK // 4), tid)):
+        col4 = b.mul(tid, b.const_i32(4))
+        gl = [
+            lds_get(g_lds, [b.const_i32(C - 1), b.add(col4, b.const_i32(j))])
+            for j in range(4)
+        ]
+        _st(b, gl_lds, col4, value=b.vec_pack(gl, F32), n=4)
+        sink.dec(ctx, ch, col4, [ex2(v) for v in gl])
+
+
+    # =================================================================
+    # 4. fused elementwise pass: GK / GQ out, and all three MFMA operands
+    # =================================================================
+    # Every one of these five tiles is a pointwise function of the same
+    # (k, q, Gcum) element, so they are built in a single sweep: g/k/q are read
+    # once, and one thread owns eight consecutive channels of a row so every
+    # LDS and global access in the pass is a 128-bit transaction.
+    #
+    #   GK = K * Gamma                 -> global
+    #   GQ = Q * Gamma * scale         -> global
+    #   X  = K * e^(Gc - Gref)         -> LDS, Akk's A operand
+    #   Y  = K * e^(Gref - Gc)         -> LDS, shared B operand
+    #   XQ = Q * scale * e^(Gc - Gref) -> LDS, Aqk's A operand
+    #
+    # X/Y/XQ are factored against the chunk's midpoint row so that X Y^T
+    # reconstructs k_i . (k_j * Gamma_i / Gamma_j) with each factor's exponent
+    # bounded by half the chunk's decay range instead of all of it.
+    ew_col = b.mod(b.mul(tid, b.const_i32(8)), b.const_i32(DK))
+    ew_row = b.div(b.mul(tid, b.const_i32(8)), b.const_i32(DK))
+    ew_rstep = (BLOCK * 8) // DK
+    gref8 = lds_get8_f32(g_lds, b.const_i32(CREF), ew_col)
+
+    for p in range((N_CD + 8 * BLOCK - 1) // (8 * BLOCK)):
+        vidx = b.add(tid, b.const_i32(p * BLOCK))
+        guard = (
+            b.scf_if(b.cmp_gt(b.const_i32(N_CD // 8), vidx))
+            if N_CD % (8 * BLOCK)
+            else nullcontext()
+        )
+        with guard:
+            row = b.add(ew_row, b.const_i32(p * ew_rstep))
+            off = b.mul(vidx, b.const_i32(8))
+            g8 = lds_get8_f32(g_lds, row, ew_col)
+            k8 = lds_get8_elem(k_lds, row, ew_col)
+            q8 = lds_get8_elem(q_lds, row, ew_col)
+
+            gk8, gq8, x8, y8, xq8 = [], [], [], [], []
+            for j in range(8):
+                gc, kv = g8[j], k8[j]
+                qv = b.fmul(q8[j], scale)
+                dref = b.fsub(gc, gref8[j])
+                emr = ex2(dref)
+                erm = ex2(b.fsub(gref8[j], gc))
+                if not sink.deferred_gk_gq:
+                    eg = ex2(gc)
+                    gk8.append(b.fmul(kv, eg))
+                    gq8.append(b.fmul(qv, eg))
+                x8.append(b.fmul(kv, emr))
+                y8.append(b.fmul(kv, erm))
+                xq8.append(b.fmul(qv, emr))
+
+            if not sink.deferred_gk_gq:
+                sink.gk_gq(ctx, ch, row, ew_col, off, gk8, gq8)
+            lds_put8(x_lds, row, ew_col, x8)
+            lds_put8(y_lds, row, ew_col, y8)
+            lds_put8(xq_lds, row, ew_col, xq8)
+    b.sync_lds_only()
+
+    panelized = atom.m < C
+    if panelized:
+        # Four 16x16 panels, assigned round-robin to eight waves. Duplicating
+        # each panel once keeps every wave useful and avoids a reduction: the
+        # duplicate waves write identical values to the same LDS addresses.
+        wave = b.div(tid, b.const_i32(64))
+        panel = b.mod(wave, b.const_i32((C // atom.m) ** 2))
+        panel_m = b.div(panel, b.const_i32(C // atom.n))
+        panel_n = b.mod(panel, b.const_i32(C // atom.n))
+        panel_row = b.mul(panel_m, b.const_i32(atom.m))
+        panel_col = b.mul(panel_n, b.const_i32(atom.n))
+        tile_lane_m = b.mod(lane, b.const_i32(atom.m))
+        tile_frag_k_off = b.mul(
+            b.div(lane, b.const_i32(atom.m)), b.const_i32(atom.a_per_lane)
+        )
+    else:
+        panel_row = panel_col = b.const_i32(0)
+        tile_lane_m = b.mod(lane, b.const_i32(atom.m))
+        tile_frag_k_off = b.mul(
+            b.div(lane, b.const_i32(atom.m)),
+            b.const_i32(atom.a_per_lane),
+        )
+
+    def tile_output(i):
+        row, col = atom.lane_to_output(b, lane, i)
+        return b.add(panel_row, row), b.add(panel_col, col)
+
+    def cxc_mfma(a_smem, b_smem):
+        """This wave's panel of ``C x C = (C x DK)(C x DK)^T``."""
+        acc = atom.zero_acc(b)
+        for ks in range(spec.k_steps):
+            kb = b.add(b.const_i32(ks * atom.k), tile_frag_k_off)
+            av = _ld(b, a_smem, b.add(panel_row, tile_lane_m), kb, dtype=ELEM, n=8)
+            bv = _ld(b, b_smem, b.add(panel_col, tile_lane_m), kb, dtype=ELEM, n=8)
+            acc = atom.emit(b, av, bv, acc)
+        return acc
+
+    # Both products share the Y operand and neither depends on the other, so
+    # they are issued back to back off the one staging barrier -- the second
+    # MFMA chain fills the first's latency, and the operand rebuild plus the two
+    # extra barriers the sequential version needed are gone.
+    acc_kk = cxc_mfma(x_lds, y_lds)
+    acc_qk = cxc_mfma(xq_lds, y_lds)
+
+    if sink.deferred_gk_gq:
+        # A fused consumer has no spare LDS for GK/GQ, so they are built into the
+        # X/XQ staging tiles now that both MFMAs have consumed them. The barrier
+        # is what makes that safe: every wave issues the products above, so a
+        # wave running ahead would otherwise overwrite an operand another wave is
+        # still reading. The recomputed exp2 is cheaper than the tiles it saves.
+        b.sync_lds_only()
+        _emit_gk_gq_pass(ctx, ch, sink)
+
+    # =================================================================
+    # 5. T' = StrictTril(Diag(beta) Akk) -> m/tb, and Aqk = Tril(.) -> HBM
+    # =================================================================
+    # ``zs`` must read as zero wherever a row is not yet solved, so the extra
+    # lanes of every rank update contribute exact zeros. C >= 32 here, so the
+    # contraction never runs past column C and the pad columns are never read.
+    n_vec_zs = (C * C) // 8
+    zero8 = b.vec_pack([b.cast_f32_to(b.const_f32(0.0), ELEM)] * 8, ELEM)
+    for i in range((n_vec_zs + BLOCK - 1) // BLOCK):
+        vidx = b.add(tid, b.const_i32(i * BLOCK))
+        with b.scf_if(b.cmp_gt(b.const_i32(n_vec_zs), vidx)):
+            zoff = b.mul(vidx, b.const_i32(8))
+            _st(
+                b,
+                zs_lds,
+                b.div(zoff, b.const_i32(C)),
+                b.mod(zoff, b.const_i32(C)),
+                value=zero8,
+                n=8,
+            )
+
+    # The chunk-wide atom is redundantly computed by every wave, so wave 0 is
+    # its sole writer. In panel mode every wave owns one panel (duplicated once
+    # when there are more waves than panels) and all waves must publish theirs.
+    BS = spec.tile.solve_block
+    writer = nullcontext() if panelized else b.scf_if(b.cmp_gt(b.const_i32(64), tid))
+    with writer:
+        for i in range(atom.c_per_lane):
+            row, col = tile_output(i)
+            bet = lds_get(beta_lds, [row])
+            tp = b.select(
+                b.cmp_gt(row, col),
+                b.fmul(bet, b.vec_extract(acc_kk, i)),
+                b.const_f32(0.0),
+            )
+            # bf16 for the rank-update MFMA operand, and fp32 for the in-block
+            # substitution (it multiplies the solved values directly, so it is
+            # the precision-critical copy). Only the block diagonal of the fp32
+            # copy is ever read back, so only that is stored -- column ``j`` of
+            # ``m_mat`` is chunk column ``(row // BS) * BS + j``.
+            _st(b, tb_lds, row, col, value=b.cast_f32_to(tp, ELEM), n=1)
+            with b.scf_if(
+                b.cmp_eq(b.div(row, b.const_i32(BS)), b.div(col, b.const_i32(BS)))
+            ):
+                _st(b, m_lds, row, b.mod(col, b.const_i32(BS)), value=tp, n=1)
+
+    # Aqk out, one tile-atom row panel at a time. ``qk_lds`` is only the
+    # transpose vehicle between the MFMA's (4-rows-per-lane) output layout and
+    # the 128-bit row-major store, so it only has to hold the panel in flight.
+    # The first barrier of the loop is also what publishes zs / tb / m for the
+    # solve; the trailing ones stop the next panel's writes from racing the
+    # current panel's reads.
+    QB = spec.aqk_band
+    NQB = C // QB
+    n_vec_qb = (QB * C) // 8
+    for bd in range(NQB):
+        band = (
+            b.scf_if(b.cmp_eq(panel_m, b.const_i32(bd))) if NQB > 1 else nullcontext()
+        )
+        with band:
+            for i in range(atom.c_per_lane):
+                lrow, lcol = atom.lane_to_output(b, lane, i)
+                row, col = b.add(panel_row, lrow), b.add(panel_col, lcol)
+                _st(
+                    b,
+                    qk_lds,
+                    lrow,
+                    col,
+                    value=b.select(
+                        b.cmp_gt(b.add(row, b.const_i32(1)), col),  # row >= col
+                        b.vec_extract(acc_qk, i),
+                        b.const_f32(0.0),
+                    ),
+                    n=1,
+                )
+        b.sync_lds_only()
+        for i in range(max(1, n_vec_qb // BLOCK)):
+            vidx = b.add(tid, b.const_i32(i * BLOCK))
+            with b.scf_if(b.cmp_gt(b.const_i32(n_vec_qb), vidx)):
+                off = b.mul(vidx, b.const_i32(8))
+                lrow = b.div(off, b.const_i32(C))
+                col = b.mod(off, b.const_i32(C))
+                vals = [
+                    lds_get(qk_lds, [lrow, b.add(col, b.const_i32(j))])
+                    for j in range(8)
+                ]
+                sink.aqk(
+                    ctx,
+                    ch,
+                    b.add(b.const_i32(bd * QB * C), off),
+                    b.add(b.const_i32(bd * QB), lrow),
+                    col,
+                    vals,
+                )
+        if bd + 1 < NQB:
+            b.sync_lds_only()
+
+    # =================================================================
+    # 6. A = (I + T')^-1 Diag(beta) by banded blocked forward substitution
+    # =================================================================
+    # Same two-part block step as the shipping solve -- rank update against the
+    # already-solved rows on MFMA, then the irreducibly serial substitution
+    # inside the block -- with two changes. The RHS is formed in-register on the
+    # way out of the accumulator instead of being seeded a phase earlier and
+    # updated in place, so ``a_mat`` only ever holds the current band. And every
+    # block writes its solved rows to ``zs``, not just the ones a later rank
+    # update reads, because ``zs`` is now also the A output.
+    #
+    # The whole loop is wave 0's, so the LDS hand-offs between the two halves
+    # need no s_barrier: they are ordered by the wave's own lgkmcnt. The other
+    # waves emit Kt in the same window.
+    BAND = spec.tile.solve_band
+    NB = C // BS
+    RP = BS // solve_atom.m  # 16-row output panels per solve block
+    CP = C // solve_atom.n  # 16-col output panels across the chunk
+    with b.scf_if(b.cmp_gt(b.const_i32(64), tid)):
+        for bi in range(NB):
+            r0 = bi * BS  # this block's first chunk row
+            lr0 = r0 % BAND  # and its first row inside a_mat
+            accs = None
+            if bi > 0:
+                # The previous block wrote its solved rows into zs, and this
+                # rank update reads them at a row another lane wrote. Being on
+                # one wave orders the two only once the write has retired, and
+                # the LDS addresses are computed independently enough that the
+                # backend does not pair them on its own -- so drain lgkmcnt
+                # explicitly. Cheaper than an s_barrier, and correctness here
+                # does not survive without it once blocks are adjacent.
+                b.s_waitcnt(lgkmcnt=0)
+                # U = T' @ Z over rows [r0, r0+BS) x all C columns, contracting
+                # over the solved rows [0, r0). The contraction is rounded up to
+                # whole K steps; the tail lanes read zs rows that are still zero,
+                # so they contribute exactly nothing.
+                ks_n = (r0 + solve_atom.k - 1) // solve_atom.k
+                accs = []
+                for rp in range(RP):
+                    arow = b.add(
+                        b.const_i32(r0 + rp * solve_atom.m), solve_lane_m
+                    )
+                    for cp in range(CP):
+                        brow = b.add(
+                            b.const_i32(cp * solve_atom.n), solve_lane_m
+                        )
+                        acc = solve_atom.zero_acc(b)
+                        for ks in range(ks_n):
+                            kb = b.add(
+                                b.const_i32(ks * solve_atom.k), solve_frag_k_off
+                            )
+                            acc = solve_atom.emit(
+                                b,
+                                _ld(b, tb_lds, arow, kb, dtype=ELEM, n=8),
+                                _ld(b, zs_lds, brow, kb, dtype=ELEM, n=8),
+                                acc,
+                            )
+                        accs.append(acc)
+            # RHS - U straight into the band. Together the 64 lanes cover every
+            # (row, column) of the block exactly once, so no part of the band is
+            # left stale from the previous block.
+            for p in range(RP * CP):
+                rp, cp = divmod(p, CP)
+                for i in range(solve_atom.c_per_lane):
+                    ro, co = solve_atom.lane_to_output(b, lane, i)
+                    row = b.add(b.const_i32(r0 + rp * solve_atom.m), ro)
+                    col = b.add(b.const_i32(cp * solve_atom.n), co)
+                    val = b.select(
+                        b.cmp_eq(row, col),
+                        lds_get(beta_lds, [row]),
+                        b.const_f32(0.0),
+                    )
+                    if accs is not None:
+                        val = b.fsub(val, b.vec_extract(accs[p], i))
+                    _st(
+                        b,
+                        a_lds,
+                        b.add(b.const_i32(lr0 + rp * solve_atom.m), ro),
+                        col,
+                        value=val,
+                        n=1,
+                    )
+            # Same hand-off in the other direction: the substitution below reads
+            # rows the loop above just wrote from a different lane.
+            b.s_waitcnt(lgkmcnt=0)
+
+            with b.scf_if(b.cmp_gt(b.const_i32(C), lane)):
+                zblk = []
+                for r in range(r0, r0 + BS):
+                    val = lds_get(a_lds, [b.const_i32(lr0 + r - r0), lane])
+                    for j in range(r0, r):
+                        val = b.fsub(
+                            val,
+                            b.fmul(
+                                lds_get(
+                                    m_lds, [b.const_i32(r), b.const_i32(j - r0)]
+                                ),
+                                zblk[j - r0],
+                            ),
+                        )
+                    zblk.append(val)
+                # Transposed, so a thread's whole solved block is contiguous and
+                # goes out as one ds_write_b128 -- and lands in the (n, k) order
+                # the next rank update's B operand wants, which is also the order
+                # phase 7 reads A back in.
+                for h in range(BS // 8):
+                    lds_put8(
+                        zs_lds,
+                        lane,
+                        b.const_i32(r0 + h * 8),
+                        zblk[h * 8 : h * 8 + 8],
+                    )
+    if overlap_solve:
+        with b.scf_if(b.cmp_ge(tid, b.const_i32(64))):
+            _emit_idle_during_solve(ctx, ch, sink)
+    b.sync_lds_only()
+
+    # =================================================================
+    # 7. A out, 128-bit stores, read back transposed out of zs
+    # =================================================================
+    # ``zs[n, k] == A[k, n]``, so a row of A is a column of zs. That is eight
+    # scalar LDS reads per 128-bit store -- exactly what the fp32 tile cost too,
+    # since its own eight fp32 elements were read one at a time. The bf16 round
+    # trip is exact: the value was rounded once, when the substitution wrote it.
+    n_vec_cc = (C * C) // 8
+    for i in range(max(1, n_vec_cc // BLOCK)):
+        vidx = b.add(tid, b.const_i32(i * BLOCK))
+        with b.scf_if(b.cmp_gt(b.const_i32(n_vec_cc), vidx)):
+            off = b.mul(vidx, b.const_i32(8))
+            row = b.div(off, b.const_i32(C))
+            col = b.mod(off, b.const_i32(C))
+            vals = [
+                b.cast_to_f32(
+                    lds_get(zs_lds, [b.add(col, b.const_i32(j)), row], dtype=ELEM)
+                )
+                for j in range(8)
+            ]
+            sink.a(ctx, ch, off, row, col, vals)
+    if not overlap_solve:
+        _emit_kt_all_waves(ctx, ch, sink)
+
+
+def build_kda_chunk_prep_banded(
+    spec: KdaChunkPrepSpec, arch: str = "gfx950"
+) -> KernelDef:
+    """:func:`build_kda_chunk_prep` for a spec with ``tile.solve_band`` set.
+
+    Same kernel: same signature, same grid, same six tiles in the same HBM
+    layouts. The only difference is that the fp32 ``C x C`` staging family is
+    allocated by its live support rather than its logical shape, which is what
+    brings chunk=64 under the 163,840 B LDS budget (189,184 B fully resident,
+    155,136 B banded at ``solve_block == solve_band == 16``).
+
+    A separate entry point rather than a branch inside the shipping builder:
+    the shipping builder's emitted IR is a hard compatibility guarantee, and
+    ``solve_band == 0`` must not be able to reach a line of this file.
+    """
+    ok, why = is_valid_spec(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid kda_chunk_prep spec for {arch}: {why}")
+    if not spec.tile.solve_band:
+        raise ValueError(
+            "build_kda_chunk_prep_banded needs tile.solve_band != 0; "
+            "solve_band=0 is build_kda_chunk_prep"
+        )
+
+    ELEM = _DTYPE_IR[spec.dtype]
+    t = spec.tile
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = t.block_size
+    if t.waves_per_eu:
+        b.kernel.attrs["waves_per_eu"] = (
+            t.waves_per_eu,
+            t.waves_per_eu,
+        )
+
+    q_ptr = b.param("q_ptr", PtrType(ELEM, "global"), readonly=True, align=16)
+    k_ptr = b.param("k_ptr", PtrType(ELEM, "global"), readonly=True, align=16)
+    g_elem = ELEM if spec.raw_inputs else F32
+    g_ptr = b.param("g_ptr", PtrType(g_elem, "global"), readonly=True, align=16)
+    beta_ptr = b.param("beta_ptr", PtrType(F32, "global"), readonly=True, align=4)
+    a_ptr = b.param("a_ptr", PtrType(ELEM, "global"), writeonly=True, align=16)
+    gk_ptr = b.param("gk_ptr", PtrType(ELEM, "global"), writeonly=True, align=16)
+    gq_ptr = b.param("gq_ptr", PtrType(ELEM, "global"), writeonly=True, align=16)
+    aqk_ptr = b.param("aqk_ptr", PtrType(ELEM, "global"), writeonly=True, align=16)
+    kt_ptr = b.param("kt_ptr", PtrType(ELEM, "global"), writeonly=True, align=16)
+    dec_ptr = b.param("dec_ptr", PtrType(F32, "global"), writeonly=True, align=16)
+    scale = b.param("scale", F32)
+
+    raw = None
+    if spec.raw_inputs:
+        a_log_ptr = b.param("a_log_ptr", PtrType(F32, "global"), readonly=True, align=4)
+        dt_bias_ptr = b.param(
+            "dt_bias_ptr", PtrType(F32, "global"), readonly=True, align=4
+        )
+        batch = b.param("batch", I32)
+        heads = b.param("heads", I32)
+        tseq = b.param("tseq", I32)
+        nc = b.param("nc", I32)
+        raw = _RawTokenAddr(
+            b,
+            heads=heads,
+            tseq=tseq,
+            nc=nc,
+            chunk=t.chunk,
+            dk=spec.head_k,
+            a_log=a_log_ptr,
+            dt_bias=dt_bias_ptr,
+            kv_group=spec.kv_group,
+        )
+
+    ctx = _ChunkCtx(b, spec, (q_ptr, k_ptr, g_ptr, beta_ptr, scale, raw))
+    sink = _GlobalTileSink(a_ptr, gk_ptr, gq_ptr, aqk_ptr, kt_ptr, dec_ptr)
+    _emit_chunk_tiles_banded(ctx, b.block_id_x(), sink)
+
+    b.ret()
+    return b.kernel
+
 
 
 @dataclass(frozen=True)
@@ -2962,6 +3676,7 @@ def kda_chunk_prep_signature(spec: KdaChunkPrepSpec):
 
 __all__ = [
     "EXP2_CLAMP",
+    "KDA_BANDED_CHUNK_SIZES",
     "KDA_CHUNK_SIZES",
     "KDA_DTYPES",
     "KdaChunkFusedSpec",
@@ -2971,6 +3686,7 @@ __all__ = [
     "LOG2E",
     "build_kda_chunk_fused",
     "build_kda_chunk_prep",
+    "build_kda_chunk_prep_banded",
     "build_kda_chunk_scan",
     "is_valid_fused_spec",
     "is_valid_scan_spec",

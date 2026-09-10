@@ -24,6 +24,7 @@ from kernels.gfx950.kda_chunkwise import (
     KdaTileSpec,
     build_kda_chunk_fused,
     build_kda_chunk_prep,
+    build_kda_chunk_prep_banded,
     build_kda_chunk_scan,
     is_valid_fused_spec,
     is_valid_scan_spec,
@@ -88,9 +89,10 @@ class TestPrepSpec:
     @pytest.mark.parametrize(
         "kw,needle",
         [
-            # C is the M and N extent of every C x C product, so it is pinned to
-            # the atom rather than free.
-            (dict(chunk=64), "atom"),
+            # C=64 divides the 32x32 tile atom perfectly well. What it does not
+            # fit is LDS: the fully resident fp32 C x C family is 189,184 B
+            # against a 163,840 B budget. Reachable only via solve_band.
+            (dict(chunk=64), "solve_band"),
             # A thread owns one (half-chunk, channel) column of the cumsum.
             (dict(block_size=128), "block_size"),
             # Odd rows of a bf16 C x C tile would land off a 16 B boundary and
@@ -106,6 +108,64 @@ class TestPrepSpec:
         ok, why = is_valid_spec(KdaChunkPrepSpec(tile=_tile(**kw)), arch=ARCH)
         assert not ok, f"{kw} should be rejected"
         assert needle in why, f"{kw}: unhelpful reason {why!r}"
+
+    @pytest.mark.parametrize(
+        "kw,needle",
+        [
+            # The banded rank update writes whole 16-row panels of a 16x16 atom.
+            (dict(chunk=64, solve_block=8, solve_band=8), "multiple of 16"),
+            (dict(chunk=64, solve_block=16, solve_band=48), "divide chunk"),
+            (dict(chunk=64, solve_block=32, solve_band=16), "multiple of solve_block"),
+            # No C=16 zero-pad path in the banded solve. tile_atom_m=16 so the
+            # chunk-vs-tile-atom check upstream does not fire first.
+            (
+                dict(chunk=16, tile_atom_m=16, solve_block=16, solve_band=16),
+                "32 <= chunk <= 64",
+            ),
+            # chunk=64 with the family fully resident is 25,344 B over budget.
+            (dict(chunk=64, solve_band=0), "solve_band"),
+        ],
+    )
+    def test_banded_rejections(self, kw, needle):
+        ok, why = is_valid_spec(KdaChunkPrepSpec(tile=_tile(**kw)), arch=ARCH)
+        assert not ok, f"{kw} should be rejected"
+        assert needle in why, f"{kw}: unhelpful reason {why!r}"
+
+    def test_solve_band_default_is_off_and_bit_identical(self):
+        """solve_band=0 must not perturb a single byte of the shipping path."""
+        base = KdaChunkPrepSpec()
+        assert base.tile.solve_band == 0
+        assert base.lds_bytes() == 78464
+        assert "sbd" not in base.kernel_name()
+        # Same spec, reached through the banded field explicitly zeroed.
+        assert KdaChunkPrepSpec(tile=_tile(solve_band=0)).kernel_name() == (
+            base.kernel_name()
+        )
+        assert str(build_kda_chunk_prep(base, arch=ARCH)) == str(
+            build_kda_chunk_prep(
+                KdaChunkPrepSpec(tile=_tile(solve_band=0)), arch=ARCH
+            )
+        )
+
+    def test_banded_chunk64_fits_the_budget(self):
+        spec = KdaChunkPrepSpec(
+            tile=_tile(chunk=64, solve_block=16, solve_band=16),
+            raw_inputs=True,
+            fuse_qk_l2norm=True,
+            fuse_gate=True,
+            fuse_beta_sigmoid=True,
+            has_dt_bias=True,
+            gate_kind="gdn",
+            kv_group=2,
+        )
+        ok, why = is_valid_spec(spec, arch=ARCH)
+        assert ok, why
+        assert spec.lds_bytes() == 155136 <= 160 * 1024
+        assert "sbd16" in spec.kernel_name()
+        # The unbanded C=64 request, for the record: 25,344 B over budget.
+        unbanded = KdaChunkPrepSpec(tile=_tile(chunk=64))
+        assert unbanded.lds_bytes() == 189184
+        assert build_kda_chunk_prep_banded(spec, arch=ARCH) is not None
 
     def test_unsupported_arch_and_dtype(self):
         assert not is_valid_spec(KdaChunkPrepSpec(), arch="gfx942")[0]
