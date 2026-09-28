@@ -105,6 +105,52 @@ def _build_doc():
         )
     return doc
 
+def _write_ir_artifacts(
+    output_dir: Path, manifest_path: Path, *, compare_dir: Path | None = None
+):
+    """Write LLVM text and fail if it differs from a preserved baseline."""
+    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+
+    flavor = _current_flavor()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    failures = []
+    for case_id, build in _cases().items():
+        try:
+            llvm = _lower_kernel_to_llvm_python(
+                build(), arch=_ARCH, llvm_flavor=flavor
+            )
+            data = llvm.encode("utf-8")
+            path = output_dir / f"{case_id}.ll"
+            path.write_bytes(data)
+            row = {
+                "file": path.name,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+            }
+            if compare_dir is not None:
+                baseline = compare_dir / path.name
+                if not baseline.exists():
+                    failures.append(f"{case_id}: missing baseline {baseline}")
+                elif baseline.read_bytes() != data:
+                    failures.append(f"{case_id}: LLVM bytes differ")
+                else:
+                    row["baseline_match"] = True
+            rows[case_id] = row
+        except Exception as exc:
+            failures.append(f"{case_id}: {type(exc).__name__}: {exc}")
+    manifest = {
+        "schema": "gdn_decode_gfx950.ir_manifest/v1",
+        "arch": _ARCH,
+        "llvm_flavor": flavor,
+        "cases": rows,
+        "failures": failures,
+    }
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    if failures:
+        raise RuntimeError("IR artifact verification failed:\n  " + "\n  ".join(failures))
+
 
 def test_gdn_decode_ir_matches_golden():
     import pytest
@@ -214,7 +260,23 @@ def test_build_doc_refuses_lowering_failure(monkeypatch):
 
 
 if __name__ == "__main__":
-    if "--write" in sys.argv:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--write-ir-dir", type=Path)
+    parser.add_argument("--write-manifest", type=Path)
+    parser.add_argument("--compare-ir-dir", type=Path)
+    args = parser.parse_args()
+    if args.write_ir_dir or args.write_manifest or args.compare_ir_dir:
+        if args.write_ir_dir is None or args.write_manifest is None:
+            parser.error("--write-ir-dir and --write-manifest are required together")
+        _write_ir_artifacts(
+            args.write_ir_dir,
+            args.write_manifest,
+            compare_dir=args.compare_ir_dir,
+        )
+    elif args.write:
         _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
         _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
         print(f"wrote {_GOLDEN}")
