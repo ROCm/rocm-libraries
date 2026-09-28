@@ -38,6 +38,32 @@ def _run(command, *, cwd=None, env=None, capture=False):
 def _git(repo: Path, *args: str) -> str:
     return _run(["git", *args], cwd=repo, capture=True).stdout.strip()
 
+def _create_sparse_worktree(repo: Path, worktree: Path, revision: str) -> None:
+    """Checkout only rocKE so partial clones do not fetch unrelated monorepo blobs."""
+    _run(
+        [
+            "git",
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            str(worktree),
+            revision,
+        ],
+        cwd=repo,
+    )
+    _run(["git", "sparse-checkout", "init", "--cone"], cwd=worktree)
+    _run(
+        [
+            "git",
+            "sparse-checkout",
+            "set",
+            "dnn-providers/hip-kernel-provider/rocke",
+        ],
+        cwd=worktree,
+    )
+    _run(["git", "checkout", revision], cwd=worktree)
+
 
 def _worker(source_root: Path, revision: str, batches: tuple[int, ...], output_dir: Path):
     rocke = source_root / "dnn-providers/hip-kernel-provider/rocke"
@@ -150,10 +176,10 @@ def main(argv=None) -> int:
 
     worktree = Path(tempfile.mkdtemp(prefix="aick2294-baseline-"))
     shutil.rmtree(worktree)
-    created = False
+    registered = False
     try:
-        _run(["git", "worktree", "add", "--detach", str(worktree), revision], cwd=repo)
-        created = True
+        _create_sparse_worktree(repo, worktree, revision)
+        registered = True
         if _git(worktree, "status", "--porcelain"):
             raise RuntimeError(f"refusing dirty baseline source {worktree}")
         rows = _worker(worktree, revision, batches, args.output_code_dir)
@@ -172,10 +198,18 @@ def main(argv=None) -> int:
         print(f"captured {len(rows)} baseline code objects from {revision}")
         return 0
     finally:
-        if created and not _git(worktree, "status", "--porcelain"):
-            _run(["git", "worktree", "remove", str(worktree)], cwd=repo)
+        if worktree.exists() and registered:
+            try:
+                dirty = bool(_git(worktree, "status", "--porcelain"))
+            except Exception:
+                dirty = True
+            if not dirty:
+                _run(["git", "worktree", "remove", str(worktree)], cwd=repo)
+            else:
+                print(f"preserving dirty worktree for inspection: {worktree}", file=sys.stderr)
         elif worktree.exists():
-            print(f"preserving worktree for inspection: {worktree}", file=sys.stderr)
+            shutil.rmtree(worktree, ignore_errors=True)
+            _run(["git", "worktree", "prune"], cwd=repo)
 
 
 if __name__ == "__main__":
