@@ -146,7 +146,6 @@ test_categories:
     pytest_args:
       - "--dist=worksteal"
       - "--client-timeout=3600"
-      - "--prebuilt-client={ROCM_PATH}/libexec/hipblaslt/tensilelite/tensilelite-client"
       - "--global-parameters=LibraryFormat='msgpack'"
       - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++"
     labels:
