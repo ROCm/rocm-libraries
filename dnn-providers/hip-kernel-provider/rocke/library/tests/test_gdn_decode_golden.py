@@ -106,48 +106,67 @@ def _build_doc():
     return doc
 
 def _write_ir_artifacts(
-    output_dir: Path, manifest_path: Path, *, compare_dir: Path | None = None
+    output_dir: Path,
+    manifest_path: Path,
+    *,
+    compare_dir: Path | None = None,
+    compare_manifest: Path | None = None,
+    source_revision: str | None = None,
 ):
-    """Write LLVM text and fail if it differs from a preserved baseline."""
+    """Write immutable LLVM corpus and optionally compare exact case sets."""
+    from dataclasses import asdict
     from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 
+    output_dir = output_dir.resolve()
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise RuntimeError(f"IR output directory is not empty: {output_dir}")
+    if compare_dir is not None and compare_dir.resolve() == output_dir:
+        raise RuntimeError("baseline and output IR directories must differ")
     flavor = _current_flavor()
     output_dir.mkdir(parents=True, exist_ok=True)
-    rows = {}
-    failures = []
-    for case_id, build in _cases().items():
+    rows, failures = {}, []
+    case_builders = _cases()
+    for case_id, build in case_builders.items():
         try:
-            llvm = _lower_kernel_to_llvm_python(
-                build(), arch=_ARCH, llvm_flavor=flavor
-            )
+            kernel = build()
+            llvm = _lower_kernel_to_llvm_python(kernel, arch=_ARCH, llvm_flavor=flavor)
             data = llvm.encode("utf-8")
             path = output_dir / f"{case_id}.ll"
             path.write_bytes(data)
-            row = {
+            rows[case_id] = {
                 "file": path.name,
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "bytes": len(data),
+                "kernel_name": kernel.name,
             }
-            if compare_dir is not None:
-                baseline = compare_dir / path.name
-                if not baseline.exists():
-                    failures.append(f"{case_id}: missing baseline {baseline}")
-                elif baseline.read_bytes() != data:
-                    failures.append(f"{case_id}: LLVM bytes differ")
-                else:
-                    row["baseline_match"] = True
-            rows[case_id] = row
         except Exception as exc:
             failures.append(f"{case_id}: {type(exc).__name__}: {exc}")
+    if compare_dir is not None:
+        if compare_manifest is None:
+            raise RuntimeError("--compare-manifest is required with --compare-ir-dir")
+        baseline_doc = json.loads(compare_manifest.read_text())
+        baseline_cases = baseline_doc.get("cases", {})
+        if set(baseline_cases) != set(rows):
+            failures.append(
+                f"case-set mismatch: missing={sorted(set(baseline_cases)-set(rows))} "
+                f"extra={sorted(set(rows)-set(baseline_cases))}"
+            )
+        for case_id in set(baseline_cases) & set(rows):
+            baseline = compare_dir / baseline_cases[case_id]["file"]
+            if not baseline.exists() or baseline.read_bytes() != (output_dir / rows[case_id]["file"]).read_bytes():
+                failures.append(f"{case_id}: LLVM bytes differ or baseline missing")
+            else:
+                rows[case_id]["baseline_match"] = True
     manifest = {
-        "schema": "gdn_decode_gfx950.ir_manifest/v1",
+        "schema": "gdn_decode_gfx950.ir_manifest/v2",
+        "source_revision": source_revision,
         "arch": _ARCH,
         "llvm_flavor": flavor,
         "cases": rows,
         "failures": failures,
     }
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n")
     if failures:
         raise RuntimeError("IR artifact verification failed:\n  " + "\n  ".join(failures))
 
@@ -267,6 +286,8 @@ if __name__ == "__main__":
     parser.add_argument("--write-ir-dir", type=Path)
     parser.add_argument("--write-manifest", type=Path)
     parser.add_argument("--compare-ir-dir", type=Path)
+    parser.add_argument("--compare-manifest", type=Path)
+    parser.add_argument("--source-revision")
     args = parser.parse_args()
     if args.write_ir_dir or args.write_manifest or args.compare_ir_dir:
         if args.write_ir_dir is None or args.write_manifest is None:
@@ -275,6 +296,8 @@ if __name__ == "__main__":
             args.write_ir_dir,
             args.write_manifest,
             compare_dir=args.compare_ir_dir,
+            compare_manifest=args.compare_manifest,
+            source_revision=args.source_revision,
         )
     elif args.write:
         _GOLDEN.parent.mkdir(parents=True, exist_ok=True)

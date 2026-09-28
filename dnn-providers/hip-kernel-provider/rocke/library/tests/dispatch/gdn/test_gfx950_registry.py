@@ -32,6 +32,97 @@ def _legal_results(req: GdnDecodeRequest | None = None):
     return dispatch_gdn_decode_all(req or _req())
 
 
+def test_c03_registry_benchmark_bijection():
+    assert len(_legal_results()) == 54
+
+
+def test_c04_stable_identity():
+    assert len({candidate.spec_id for candidate in gdn_candidates()}) == 180
+
+
+def test_c05_legal_compile_identity():
+    assert len({result.kernel_id.compile_key for result in _legal_results()}) == 54
+
+
+def test_c06_validator_authority():
+    req = _req()
+    admitted = {_tile(result.spec) for result in _legal_results(req)}
+    expected = {
+        tile for tile in CONFIGURED_TILES if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]
+    }
+    assert admitted == expected
+
+
+def test_c07_shape_dependent_legality():
+    with pytest.raises(ValueError, match="head_k_dim"):
+        dispatch_gdn_decode(
+            _req(head_k_dim=64, algorithm="warp_tiled", spec_id="nw4_wtk16_bpv8")
+        )
+
+
+def test_c08_explicit_representatives():
+    test_explicit_representatives_select_exact_tile_at_every_batch()
+
+
+def test_c09_every_legal_pin():
+    req = _req()
+    for result in _legal_results(req):
+        assert dispatch_gdn_decode(
+            replace(req, algorithm="warp_tiled", spec_id=result.candidate.spec_id)
+        ).candidate.spec_id == result.candidate.spec_id
+
+
+def test_c10_explicit_rejection():
+    with pytest.raises(ValueError, match="algorithm"):
+        dispatch_gdn_decode(_req(algorithm="unknown"))
+
+
+def test_c11_deterministic_auto_subprocess():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import json; from dispatch.gdn import GdnDecodeRequest,dispatch_gdn_decode;"
+        "print(json.dumps([dispatch_gdn_decode(GdnDecodeRequest(batch=b,arch='gfx950')).candidate.spec_id "
+        "for _ in range(100) for b in (1,16,64,256)]))"
+    )
+    env = dict(os.environ)
+    outputs = [
+        subprocess.check_output([sys.executable, "-c", code], env=env, text=True)
+        for _ in range(2)
+    ]
+    assert outputs[0] == outputs[1]
+    assert set(json.loads(outputs[0])) == {"nw2_wtk16_bpv8"}
+
+
+def test_c12_auto_never_times(monkeypatch):
+    import time
+
+    monkeypatch.setattr(time, "perf_counter", lambda: (_ for _ in ()).throw(AssertionError))
+    for batch in (1, 16, 64, 256):
+        assert dispatch_gdn_decode(_req(batch)).candidate.spec_id == "nw2_wtk16_bpv8"
+
+
+def test_c13_no_batch_winner_policy():
+    from dispatch.gdn import gfx950
+
+    for name in ("_TUNED_TILES", "TUNED_SPEC_IDS", "tile_for_batch", "spec_id_for_batch"):
+        assert not hasattr(gfx950, name)
+
+
+def test_c14_abi_and_launch_geometry():
+    from dispatch.gdn.common import GDN_ABI_VERSION
+    from kernels.gfx950.gdn_decode import gdn_decode_grid, gdn_decode_signature
+
+    assert GDN_ABI_VERSION == "rocke-gdn-decode/v1"
+    for batch in (1, 16, 64, 256):
+        result = dispatch_gdn_decode(_req(batch))
+        assert result.grid == gdn_decode_grid(batch, result.spec)
+        assert result.block == (result.spec.num_warps * 64, 1, 1)
+        assert tuple(result.signature) == tuple(gdn_decode_signature(result.spec))
+
 def test_configured_count_and_identity_are_stable_and_unique():
     candidates = gdn_candidates()
     expected_ids = tuple(f"nw{nw}_wtk{wtk}_bpv{bpv}" for nw, wtk, bpv in CONFIGURED_TILES)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import argparse
 import sys
 
@@ -80,19 +81,24 @@ def sweep_batch(batch: int, results):
             (values["state"].float()[written] - ref_state).abs().max().item(),
         )
         if untouched.any():
-            err = max(
-                err,
-                (values["state"][untouched] != inp["state"][untouched])
-                .any()
-                .to(torch.float32)
-                .item(),
-            )
-        if err > TOL:
+            spill = (values["state"][untouched] != inp["state"][untouched]).any()
+            if spill:
+                err = float("inf")
+        finite = bool(
+            torch.isfinite(values["out"]).all()
+            and torch.isfinite(values["state"][written]).all()
+        )
+        if not finite or not math.isfinite(err) or err > TOL:
             print(f"  {result.candidate.spec_id} INCORRECT err={err:.3e}", file=sys.stderr)
             continue
         micros = device_us(values, cfg, launcher)
-        if micros is not None:
+        if micros is not None and math.isfinite(micros):
             rows.append((micros, tile, result.candidate.spec_id, err))
+        else:
+            print(
+                f"  {result.candidate.spec_id} timing unavailable/non-finite",
+                file=sys.stderr,
+            )
     rows.sort()
     return rows
 
