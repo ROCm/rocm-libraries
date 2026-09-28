@@ -116,8 +116,12 @@ def main() -> int:
         results = dispatch_gdn_decode_all(request)
         print(f"legal registry candidates for batch {batch}: {len(results)}")
         rows = sweep_batch(batch, results)
-        if not rows:
-            print(f"batch {batch}: no candidate was both correct and timeable")
+        if len(rows) != len(results):
+            print(
+                f"batch {batch}: only {len(rows)} of {len(results)} admitted "
+                "registry candidates were correct and timeable",
+                file=sys.stderr,
+            )
             return 1
         auto = dispatch_gdn_decode(request)
         auto_id = auto.candidate.spec_id
