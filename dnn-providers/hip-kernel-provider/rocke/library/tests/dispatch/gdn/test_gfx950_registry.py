@@ -130,7 +130,18 @@ def test_d64_auto_falls_back_to_a_validator_approved_candidate():
 
 
 def test_registry_and_benchmark_enumeration_have_identity_bijection():
-    from benchmarks.gfx950.gdn.benchmark_gdn_decode import registered_results
+    import importlib.util
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "benchmarks/gfx950/gdn/benchmark_gdn_decode.py"
+    )
+    spec = importlib.util.spec_from_file_location("gdn_registry_benchmark", source)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    registered_results = module.registered_results
 
     req = _req()
     registry = _legal_results(req)
