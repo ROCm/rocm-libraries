@@ -44,8 +44,8 @@ linear-attention decode contract:
 ``blocks_per_v_dim`` workgroups per ``(sequence, value_head)``. Each warp splits
 the ``head_k_dim`` reduction across ``warp_threads_k`` lanes and recombines with
 an XOR butterfly (``quad_perm`` at offsets 1-2, ``ds_swizzle`` wider), so no LDS
-is allocated. The tile ``(num_warps, warp_threads_k, blocks_per_v_dim)`` is
-chosen per batch from the dispatcher's tuned table.
+is allocated. The tile comes from the registered configured space. Production
+auto uses one static priority order independent of batch and runtime timing.
 
 ``simple=True`` is the v1 reference: one workgroup per ``(sequence, value_head)``,
 ``head_v_dim`` threads, thread ``t`` owning state row ``t`` (the full
@@ -116,14 +116,10 @@ class GdnDecodeSpec:
     state_dtype: DType = "bf16"
     use_qk_l2norm: bool = True
     wave_size: int = 64
-    # Known-good fallback for direct callers. Production dispatch replaces
-    # these values with a batch-tuned tile; callers that construct the spec
-    # directly still get a valid general-purpose configuration.
+    # Static production default and known-good fallback for direct callers.
     num_warps: int = 2
     warp_threads_k: int = 16
-    blocks_per_v_dim: int = (
-        8  # split a head's V-dim across this many CTAs (small-B fill)
-    )
+    blocks_per_v_dim: int = 8  # split a head's V-dim across this many CTAs
     simple: bool = False  # True => v1 one-thread-per-row reference path
     name: str = "rocke_gdn_decode"
 

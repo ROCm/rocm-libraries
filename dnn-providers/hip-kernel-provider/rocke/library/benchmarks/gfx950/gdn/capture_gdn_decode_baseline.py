@@ -24,6 +24,8 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+APPROVED_BASELINE_REVISION = "260616e02ab8fc3d89b5cbd9e363a7f04641af29"
+
 def _run(command, *, cwd=None, env=None, capture=False):
     return subprocess.run(
         command,
@@ -137,14 +139,30 @@ def _validate_files(manifest: dict, code_dir: Path) -> None:
                 raise ValueError(f"{kind} byte count mismatch for batch {batch}")
         if row["abi_version"] != ABI:
             raise ValueError(f"unexpected ABI for batch {batch}")
+        from kernels.gfx950.gdn_decode import (
+            GdnDecodeSpec,
+            gdn_decode_grid,
+            gdn_decode_signature,
+            is_valid_spec,
+        )
+
+        materialized = GdnDecodeSpec(**row["spec"])
+        ok, why = is_valid_spec(materialized, arch=ARCH)
+        if not ok:
+            raise ValueError(f"invalid baseline spec for batch {batch}: {why}")
+        if materialized.kernel_name() != row["kernel_name"]:
+            raise ValueError(f"kernel name mismatch for batch {batch}")
+        if list(gdn_decode_signature(materialized)) != row["signature"]:
+            raise ValueError(f"signature mismatch for batch {batch}")
+        if list(gdn_decode_grid(batch, materialized)) != row["grid"]:
+            raise ValueError(f"grid mismatch for batch {batch}")
+        if [materialized.block_size, 1, 1] != row["block"]:
+            raise ValueError(f"block mismatch for batch {batch}")
 
 
 def _validate_loadable(manifest: dict, code_dir: Path) -> None:
-    """Load every code object when HIP is visible; capture remains torch-free."""
-    try:
-        from rocke.runtime.launcher import KernelLauncher
-    except Exception:
-        return
+    """Load every code object and verify its exported kernel symbol."""
+    from rocke.runtime.launcher import KernelLauncher
     launchers = []
     for row in manifest["rows"]:
         launchers.append(
@@ -157,6 +175,9 @@ def _validate_loadable(manifest: dict, code_dir: Path) -> None:
 
 
 def main(argv=None) -> int:
+    from benchmarks.gfx950.gdn.environment_guard import validate_environment
+
+    environment = validate_environment()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--batches", default="1,16,64,256")
@@ -168,6 +189,10 @@ def main(argv=None) -> int:
     repo = (args.repo or Path.cwd()).resolve()
     repo = Path(_git(repo, "rev-parse", "--show-toplevel"))
     revision = _git(repo, "rev-parse", f"{args.source_revision}^{{commit}}")
+    if revision != APPROVED_BASELINE_REVISION:
+        raise ValueError(
+            f"baseline source must be {APPROVED_BASELINE_REVISION}, got {revision}"
+        )
     batches = tuple(int(value) for value in args.batches.split(","))
     if len(set(batches)) != len(batches) or any(batch <= 0 for batch in batches):
         parser.error("--batches must contain unique positive integers")
@@ -189,6 +214,8 @@ def main(argv=None) -> int:
             "abi_version": ABI,
             "source_revision": revision,
             "batches": list(batches),
+            "environment_manifest_sha256": environment["manifest_sha256"],
+            "code_dir": args.output_code_dir.name,
             "rows": rows,
         }
         _validate_files(manifest, args.output_code_dir)

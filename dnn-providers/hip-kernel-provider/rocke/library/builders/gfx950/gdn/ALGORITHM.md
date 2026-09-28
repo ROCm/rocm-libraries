@@ -177,7 +177,7 @@ Three things the table pins down that the rest of the document assumes:
   on it. A target with `DK ≠ DV` needs the tile geometry re-derived.
 - **`kv_group = 2` is the only shipping GDN grouping.** The `(Hv, Hk) = (32, 8)` case in §7 —
   `kv_group = 4` — is a validation stress point, not a deployment.
-- **Where these models land in the tuned tables.** Both have `Hv = 32`, so `BH = 32 × batch`.
+- **Where these models land in the configured spaces.** Both have `Hv = 32`, so `BH = 32 × batch`.
   Prefill's `value_splits` bands on `BH` (`≤64 → 8`, `≤128 → 2`, else `1`), which means batch 1-2
   gets 8 splits, batch 3-4 gets 2, and batch 5 and up runs unsplit; batches 2 and 4 sit exactly
   on band edges. Decode instead exposes all validator-approved configured tiles and uses one
@@ -557,7 +557,7 @@ to the special machine.
 
 What does transfer, and it is most of the kernel: KDA has **no decode kernel at all**, and the GDN
 decode kernel is a ready chassis for one — the single-token structure, the paged state pool with
-read/write indices and the negative-index skip, the batch-banded tile table, and the `BPV`
+read/write indices and the negative-index skip, the registered tile space, and the `BPV`
 parallelism split. The change required is confined to the fade: `s = decay * S[row]` becomes an
 element-wise multiply by a per-channel vector instead of a broadcast scalar. The probe, the delta,
 the readout and the rank-1 write are untouched, as is the reduction structure.
@@ -606,7 +606,7 @@ Widening the range needs nested chunking or per-token rescaling.
 **Follow-ups.**
 
 1. A fused-path GDN prefill kernel (§5.4).
-2. gfx942 support; the tuned tables are arch-specific and need re-sweeping.
+2. gfx942 support; its configured space and static default need validation.
 3. Extending the supported decay range.
 4. Scan-side parallelism beyond the current `value_splits` cap, or a shorter serial chain — the scan
    is the critical path at small `BH` (§5.4).

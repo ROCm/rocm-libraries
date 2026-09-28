@@ -50,10 +50,9 @@ def normalize_dtype(dtype: str) -> str:
 class GdnDecodeRequest(OperatorRequest):
     """One gated-delta-rule single-token decode step.
 
-    ``batch`` is the number of *active* sequences this step, which is the only
-    dimension the tuned tile selection depends on: it sets how much natural
-    parallelism the launch already has, and therefore whether the kernel needs
-    to manufacture more by splitting each head's V dimension across workgroups.
+    ``batch`` is the number of active sequences in this step. It determines
+    launch grid size, but production tile selection is static and does not
+    consult batch or runtime timing.
 
     ``seq_len`` is not a field. This family is decode-only -- one token per
     sequence -- and a request carrying any other sequence length would be a

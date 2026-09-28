@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Produce or validate the fail-closed AICK-2294 execution environment record."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SCHEMA = "rocke.aick2294.environment/v1"
+_REVISION = re.compile(r"^[0-9a-f]{40}$")
+_PINNED_KEYS = (
+    "image",
+    "image_sha256",
+    "hip",
+    "python",
+    "comgr",
+    "comgr_rocm_version",
+    "gpu_arch",
+    "gpu_name",
+    "gpu_uuid",
+    "source_revision",
+    "source_root",
+    "hostname",
+    "torch",
+    "pytest",
+    "llvm_flavor",
+    "environment",
+    "offline_wheels",
+)
+
+
+def _sha(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _run(command, *, cwd=None):
+    return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True)
+
+
+def _git(source: Path, *args: str) -> str:
+    return _run(["git", *args], cwd=source).stdout.strip()
+
+
+def _validate_revision(value: str) -> None:
+    if not _REVISION.fullmatch(value):
+        raise ValueError("expected source revision must be a lowercase full 40-hex SHA")
+
+
+def _current_facts(source: Path) -> dict:
+    import pytest
+    import torch
+    from rocke.runtime.comgr import resolved_lib_rocm_version
+    from rocke.runtime.hip_module import get_device_arch
+
+    revision = _git(source, "rev-parse", "HEAD")
+    if _git(source, "status", "--porcelain", "--untracked-files=no"):
+        raise RuntimeError(f"source tree is not clean: {source}")
+    props = torch.cuda.get_device_properties(0)
+    uuid = getattr(props, "uuid", None) or os.environ.get("AICK2294_GPU_UUID", "unknown")
+    return {
+        "hostname": os.uname().nodename,
+        "gpu_name": str(props.name),
+        "gpu_arch": get_device_arch(),
+        "gpu_uuid": str(uuid),
+        "torch": str(torch.__version__),
+        "hip": str(torch.version.hip),
+        "python": ".".join(map(str, sys.version_info[:3])),
+        "pytest": str(pytest.__version__),
+        "comgr_rocm_version": ".".join(
+            map(str, resolved_lib_rocm_version() or ())
+        ),
+        "source_revision": revision,
+        "source_root": str(source.resolve()),
+        "llvm_flavor": os.environ.get("ROCKE_LLVM_FLAVOR", ""),
+        "environment": {
+            name: os.environ.get(name, "")
+            for name in (
+                "ROCR_VISIBLE_DEVICES",
+                "HIP_VISIBLE_DEVICES",
+                "ROCKE_BACKEND",
+                "ROCKE_CPP_STRICT",
+                "ROCKE_LLVM_FLAVOR",
+                "ROCKE_COMGR_LIB",
+                "LD_LIBRARY_PATH",
+            )
+        },
+    }
+
+
+def validate(path: Path, expected_revision: str) -> dict:
+    _validate_revision(expected_revision)
+    doc = json.loads(path.read_text())
+    recorded_sha = doc.pop("manifest_sha256", None)
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(canonical).hexdigest() != recorded_sha:
+        raise ValueError("environment manifest SHA-256 mismatch")
+    if doc.get("schema") != SCHEMA:
+        raise ValueError("environment manifest schema mismatch")
+    missing = [key for key in _PINNED_KEYS if not doc.get(key)]
+    if missing:
+        raise ValueError(f"environment manifest has empty fields: {missing}")
+    if doc["source_revision"] != expected_revision:
+        raise ValueError("environment source revision mismatch")
+    current = _current_facts(Path(doc["source_root"]))
+    for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "environment"):
+        if current[key] != doc[key]:
+            raise ValueError(f"environment field changed: {key}")
+    if Path(os.environ.get("AICK2294_ENVIRONMENT_JSON", path)).resolve() != path.resolve():
+        raise ValueError("AICK2294_ENVIRONMENT_JSON does not name validated manifest")
+    return dict(doc, manifest_sha256=recorded_sha)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--validate", type=Path)
+    parser.add_argument("--expected-image", type=Path)
+    parser.add_argument("--expected-hip")
+    parser.add_argument("--expected-python")
+    parser.add_argument("--expected-comgr", type=Path)
+    parser.add_argument("--expected-arch")
+    parser.add_argument("--expected-device")
+    parser.add_argument("--expected-source-revision", required=True)
+    parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--offline-wheel-dir", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    _validate_revision(args.expected_source_revision)
+    if args.validate:
+        validate(args.validate.resolve(), args.expected_source_revision)
+        return 0
+    required = (args.expected_image, args.expected_hip, args.expected_python, args.expected_comgr, args.expected_arch, args.expected_device, args.source_root, args.offline_wheel_dir, args.output)
+    if any(value is None for value in required):
+        parser.error("producer mode requires every --expected/--source/--offline/--output argument")
+    wheels = sorted(args.offline_wheel_dir.glob("*.whl"))
+    if not wheels:
+        raise RuntimeError("offline wheel directory contains no wheels")
+    install = [sys.executable, "-m", "pip", "install", "--no-index", "--find-links", str(args.offline_wheel_dir), "pytest"]
+    installed = _run(install)
+    source = args.source_root.resolve()
+    facts = _current_facts(source)
+    if facts["source_revision"] != args.expected_source_revision:
+        raise ValueError("staged source revision mismatch")
+    if facts["hip"] != args.expected_hip or facts["python"] != args.expected_python or facts["gpu_arch"] != args.expected_arch or args.expected_device not in facts["gpu_name"]:
+        raise ValueError("pinned runtime/GPU mismatch")
+    if Path(os.environ.get("ROCKE_COMGR_LIB", "")).resolve() != args.expected_comgr.resolve() or not args.expected_comgr.is_file():
+        raise ValueError("pinned comgr mismatch")
+    if not args.expected_image.is_file():
+        raise ValueError("expected image path is not visible")
+    doc = {
+        "schema": SCHEMA,
+        "image": str(args.expected_image.resolve()),
+        "image_sha256": _sha(args.expected_image),
+        "comgr": str(args.expected_comgr.resolve()),
+        "offline_wheels": [{"file": wheel.name, "sha256": _sha(wheel)} for wheel in wheels],
+        "pytest_install": {"command": install, "stdout": installed.stdout, "stderr": installed.stderr},
+        **facts,
+    }
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    doc["manifest_sha256"] = hashlib.sha256(canonical).hexdigest()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    os.environ["AICK2294_ENVIRONMENT_JSON"] = str(args.output.resolve())
+    validate(args.output.resolve(), args.expected_source_revision)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

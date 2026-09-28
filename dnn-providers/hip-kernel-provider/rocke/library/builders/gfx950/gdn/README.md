@@ -246,8 +246,8 @@ Exit codes differ slightly by command:
 | Command | `0` | `1` | `2` |
 |---|---|---|---|
 | `gdn_decode.py` | all requested checks passed, or checks were disabled | at least one checked batch exceeded tolerance | no GPU visible or the fixed spec was rejected |
-| `benchmark_gdn_decode.py` | every batch passed correctness and was timed | at least one batch exceeded tolerance | no GPU visible |
-| `tune.py` | every requested batch produced at least one correct, timed tile | some batch produced no correct, timeable tile | no GPU visible |
+| `benchmark_gdn_decode.py` | complete correctness/timing and every production verdict passed | correctness, completeness, noise, or regression failure | no GPU visible |
+| `tune.py` | all 54 admitted candidates were correct and timed | any admitted candidate failed or was not timed | no GPU visible |
 
 Scripts and CI should check the exit code instead of relying on printed text.
 
@@ -265,8 +265,8 @@ names the rejected rule. Do not bypass the validator; change the shape or tile.
 
 ### Graph capture is unavailable
 
-Use `--no-device` for the benchmark. Eager timing still works. Graph support is
-environment-sensitive and does not mean the kernel itself is invalid.
+The contract benchmark fails. Eager timing is only a diagnostic and cannot
+replace the required HIP-graph measurement.
 
 ### Golden test reports IR drift
 

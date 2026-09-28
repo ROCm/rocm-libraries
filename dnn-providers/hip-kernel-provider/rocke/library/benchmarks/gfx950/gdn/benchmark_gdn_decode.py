@@ -9,6 +9,7 @@ import argparse
 from dataclasses import asdict
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import statistics
@@ -30,11 +31,15 @@ def registered_results(req: GdnDecodeRequest):
     return dispatch_gdn_decode_all(req)
 
 
+def _json_dumps(value, **kwargs) -> str:
+    return json.dumps(value, allow_nan=False, **kwargs)
+
+
 def _write_jsonl(path: Path, rows) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as stream:
         for row in rows:
-            stream.write(json.dumps(row, sort_keys=True) + "\n")
+            stream.write(_json_dumps(row, sort_keys=True) + "\n")
 
 
 def _sha(data: bytes) -> str:
@@ -80,22 +85,30 @@ def _environment() -> dict:
     }
 
 
-def _baseline_rows(path: Path | None) -> dict[int, dict]:
-    if path is None:
-        return {}
+def _baseline_rows(path: Path) -> dict[int, dict]:
     doc = json.loads(path.read_text())
     if doc.get("schema") != "rocke.gdn_decode.prechange_baseline/v1":
         raise ValueError(f"unsupported baseline schema in {path}")
-    code_dir = path.parent / doc.get("code_dir", "prechange-code")
+    if doc.get("source_revision") != "260616e02ab8fc3d89b5cbd9e363a7f04641af29":
+        raise ValueError("baseline source revision is not approved target")
+    if doc.get("arch") != ARCH or doc.get("abi_version") != "rocke-gdn-decode/v1":
+        raise ValueError("baseline arch/ABI mismatch")
+    code_dir = path.parent / doc["code_dir"]
     rows = {}
     for row in doc["rows"]:
         batch = int(row["batch"])
         if batch in rows:
             raise ValueError(f"duplicate baseline batch {batch}")
+        spec = GdnDecodeSpec(**row["spec"])
+        ok, why = is_valid_spec(spec, arch=ARCH)
+        if not ok or spec.kernel_name() != row["kernel_name"]:
+            raise ValueError(f"invalid baseline identity B={batch}: {why}")
+        if list(gdn_decode_signature(spec)) != row["signature"]:
+            raise ValueError(f"baseline signature mismatch B={batch}")
         for kind in ("llvm", "hsaco"):
             data = (code_dir / row[f"{kind}_file"]).read_bytes()
-            if _sha(data) != row[f"{kind}_sha256"]:
-                raise ValueError(f"baseline {kind} hash mismatch for B={batch}")
+            if _sha(data) != row[f"{kind}_sha256"] or len(data) != row[f"{kind}_bytes"]:
+                raise ValueError(f"baseline {kind} mismatch for B={batch}")
         rows[batch] = dict(row, _code_dir=str(code_dir))
     return rows
 
@@ -187,18 +200,27 @@ def _percentile(values, q):
 
 def _run_once(args, run_index: int, output: Path) -> int:
     from builders.gfx950.gdn.gdn_decode import make_inputs
+    from benchmarks.gfx950.gdn.environment_guard import validate_environment
 
+    environment = validate_environment()
     env = _environment()
     if env["gpu_arch"] != ARCH:
         raise RuntimeError(f"required {ARCH}, observed {env['gpu_arch']}")
-    baseline = _baseline_rows(args.baseline_manifest)
+    baseline = (
+        {} if args.correctness_only else _baseline_rows(args.baseline_manifest)
+    )
     identity_rows, correctness_rows, samples, eager_rows = [], [], [], []
     failures = []
     arms_by_batch = {}
 
     for batch in args.batches:
         req = GdnDecodeRequest(batch=batch, arch=ARCH)
-        candidates = registered_results(req)
+        candidates = tuple(
+            sorted(
+                registered_results(req),
+                key=lambda result: result.kernel_id.selection_key,
+            )
+        )
         if len(candidates) != 54 or len({r.kernel_id.selection_key for r in candidates}) != 54:
             raise RuntimeError(f"B={batch}: registry returned incomplete/non-unique {len(candidates)} candidates")
         auto = dispatch_gdn_decode(req)
@@ -313,12 +335,11 @@ def _run_once(args, run_index: int, output: Path) -> int:
 
     output.mkdir(parents=True, exist_ok=True)
     (output / "environment.json").write_text(
-        json.dumps(env, indent=2, sort_keys=True) + "\n"
+        _json_dumps(environment, indent=2, sort_keys=True) + "\n"
     )
     _write_jsonl(output / "identities.jsonl", identity_rows)
     _write_jsonl(output / "correctness.jsonl", correctness_rows)
     _write_jsonl(output / "raw-device-samples.jsonl", samples)
-    _write_jsonl(output / "eager-diagnostics.jsonl", eager_rows)
     return 0
 
 
@@ -391,6 +412,8 @@ def main(argv=None) -> int:
     args.batches = tuple(int(value) for value in args.batches.split(",")) if isinstance(args.batches, str) else args.batches
     if args.rounds != 12 or args.runs != 5:
         parser.error("contract runs require exactly --rounds 12 --runs 5")
+    if not args.correctness_only and args.baseline_manifest is None:
+        parser.error("timing mode requires --baseline-manifest")
     global torch
     import torch
     if not torch.cuda.is_available():
@@ -405,8 +428,8 @@ def main(argv=None) -> int:
         if args.baseline_manifest:
             command += ["--baseline-manifest", str(args.baseline_manifest)]
         subprocess.run(command, check=True)
-    _summarize(args.output_dir, args.runs)
-    return 0
+    passed = _summarize(args.output_dir, args.runs, args.batches)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
