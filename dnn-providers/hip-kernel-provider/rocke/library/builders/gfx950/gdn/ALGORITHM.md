@@ -33,7 +33,7 @@
   - [4.3 Dataflow and pipeline](#43-dataflow-and-pipeline)
   - [4.4 Cross-lane reduction](#44-cross-lane-reduction)
   - [4.5 State pool addressing](#45-state-pool-addressing)
-  - [4.6 Tile selection by batch](#46-tile-selection-by-batch)
+  - [4.6 Registry and static tile selection](#46-registry-and-static-tile-selection)
   - [4.7 The reference path](#47-the-reference-path)
   - [4.8 Spec validation](#48-spec-validation)
 - [5. Prefill kernel](#5-prefill-kernel)
@@ -173,15 +173,15 @@ and `linear_attn_config.head_dim`, and KDA has no head grouping, so `Hk = Hv`.
 
 Three things the table pins down that the rest of the document assumes:
 
-- **`DK == DV` on every supported row.** The tile table and the `DV × DK` state shape both rely
+- **`DK == DV` on every supported row.** The tile geometry and the `DV × DK` state shape both rely
   on it. A target with `DK ≠ DV` needs the tile geometry re-derived.
 - **`kv_group = 2` is the only shipping GDN grouping.** The `(Hv, Hk) = (32, 8)` case in §7 —
   `kv_group = 4` — is a validation stress point, not a deployment.
 - **Where these models land in the tuned tables.** Both have `Hv = 32`, so `BH = 32 × batch`.
   Prefill's `value_splits` bands on `BH` (`≤64 → 8`, `≤128 → 2`, else `1`), which means batch 1-2
   gets 8 splits, batch 3-4 gets 2, and batch 5 and up runs unsplit; batches 2 and 4 sit exactly
-  on band edges. Decode's tile table bands on *batch* directly (`≤4`, `≤32`, `≤128`, larger), so a
-  serving batch crosses all four.
+  on band edges. Decode instead exposes all validator-approved configured tiles and uses one
+  static production default, so batch changes grid size but not tile selection.
 
 This also fixes the scope of §2.3's reuse-over-fork argument. A target that keeps the gated delta
 rule but changes the gate's *formula* stays a `gate_kind`, not a fork. A target that changes `C`,
@@ -370,28 +370,23 @@ without going through `prepare()` gets neither this host validation nor a device
 production launch path must call `prepare()`, or replicate its shape and index-range checks,
 before launch.
 
-### 4.6 Tile selection by batch
+### 4.6 Registry and static tile selection
 
-`(num_warps, warp_threads_k, blocks_per_v_dim)` is chosen from a batch-banded table:
+The gfx950 registry declares the Cartesian product:
 
-| Band | batch | `num_warps` | `warp_threads_k` | `blocks_per_v_dim` |
-| --- | --- | --- | --- | --- |
-| `b4` | ≤ 4 | 4 | 16 | 8 |
-| `b32` | ≤ 32 | 2 | 8 | 2 |
-| `b128` | ≤ 128 | 1 | 8 | 1 |
-| `b_large` | > 128 | 8 | 16 | 1 |
+- `num_warps ∈ {1,2,4,8,16}`;
+- `warp_threads_k ∈ {1,2,4,8,16,32}`;
+- `blocks_per_v_dim ∈ {1,2,4,8,16,32}`.
 
-The trend it encodes: **as batch grows, `BPV` is spent down — `8` at the smallest band to `1` by
-the `b128` band — because a larger natural grid needs less manufactured parallelism; only at the
-largest band (`b_large`), where `BPV` is already `1`, is the workgroup widened (to `num_warps = 8`)
-for throughput.** `num_warps` is therefore not monotone in batch — it falls `4 → 2 → 1` and then
-jumps to `8`, so the `b128` band is the narrowest workgroup.
+This gives 180 configured identities. The kernel's `is_valid_spec()` function
+is the only legality authority. It admits 54 candidates for the default D128
+shape.
 
-The bands are deliberately coarse. Adjacent legal configurations sit within run-to-run variation of
-each other, so a finer table would encode noise rather than signal. The table was produced by an
-exhaustive sweep of all 54 legal tile configurations, correctness-gated at every point. Only the
-four batch anchors `1 / 16 / 64 / 256` were measured; the band edges between them are
-interpolated, chosen to place each anchor inside its own band rather than on a boundary.
+Production `auto` uses a static priority order. It selects `(2,16,8)` whenever
+that tile is legal, independent of batch size and benchmark results. If another
+supported geometry rejects that tile, dispatch selects the first legal tile in
+the remaining lexicographic order. Explicit selection uses the stable identity
+`nw<num_warps>_wtk<warp_threads_k>_bpv<blocks_per_v_dim>`.
 
 ### 4.7 The reference path
 

@@ -19,8 +19,8 @@ retune the kernel.
 - [Files](#files)
 - [Environment](#environment)
 - [Check correctness](#check-correctness)
-- [Benchmark dispatched kernels](#benchmark-dispatched-kernels)
-- [Retune the tile table](#retune-the-tile-table)
+- [Benchmark registered candidates](#benchmark-registered-candidates)
+- [Measure candidate tiles](#measure-candidate-tiles)
 - [Run tests](#run-tests)
 - [Prefill](#prefill)
 - [Understand the output](#understand-the-output)
@@ -32,11 +32,11 @@ retune the kernel.
 | File | Purpose |
 |---|---|
 | [`gdn_decode.py`](gdn_decode.py) | Compile a spec, build inputs, launch the kernel, compare with the fp32 reference, and optionally time it |
-| [`tune.py`](tune.py) | Search all legal tiles and report the fastest correct tile for each batch |
+| [`tune.py`](tune.py) | Measure all legal registry candidates and report the fastest correct tiles |
 | [`ALGORITHM.md`](ALGORITHM.md) | Explain the gated delta rule and GPU mapping |
-| [`library/benchmarks/gfx950/gdn/benchmark_gdn_decode.py`](../../../benchmarks/gfx950/gdn/benchmark_gdn_decode.py) | Benchmark the configuration selected by dispatch |
-| [`library/dispatch/gdn/gfx950.py`](../../../dispatch/gdn/gfx950.py) | Store the gfx950 capability and tuned batch-to-tile table |
-| [`library/tests/test_gdn_decode_spec.py`](../../../tests/test_gdn_decode_spec.py) | CPU validator and IR-emission coverage |
+| [`library/benchmarks/gfx950/gdn/benchmark_gdn_decode.py`](../../../benchmarks/gfx950/gdn/benchmark_gdn_decode.py) | Benchmark every legal registry candidate and the static production selection |
+| [`library/dispatch/gdn/gfx950.py`](../../../dispatch/gdn/gfx950.py) | Declare the configured gfx950 candidate space and static default |
+| [`library/tests/dispatch/gdn/test_gfx950_registry.py`](../../../tests/dispatch/gdn/test_gfx950_registry.py) | CPU registry count, identity, legality, and selection coverage |
 | [`library/tests/test_gdn_decode_prepare.py`](../../../tests/test_gdn_decode_prepare.py) | Host-side input validation: shapes, dtypes, contiguity, pool-index range |
 | [`library/tests/test_gdn_decode_gfx950_numeric.py`](../../../tests/test_gdn_decode_gfx950_numeric.py) | On-device output and state correctness |
 | [`library/tests/test_gdn_decode_golden.py`](../../../tests/test_gdn_decode_golden.py) | Detect unexpected LLVM-IR changes |
@@ -107,70 +107,45 @@ python3 library/builders/gfx950/gdn/gdn_decode.py \
 `--no-check` skips the fp32 reference and should be used only for focused
 measurement after correctness has already been established.
 
-## Benchmark dispatched kernels
+## Benchmark registered candidates
 
-The benchmark asks the dispatcher which tile production would use for each
-batch. It does **not** benchmark one hardcoded spec across the whole range.
+The benchmark asks the registry for every legal candidate. For the default D128
+request this produces 54 candidates from 180 configured tile triples. It also
+reports the static production `auto` result.
 
 ```bash
 python3 library/benchmarks/gfx950/gdn/benchmark_gdn_decode.py \
   --batches 1,16,64,256
 ```
 
-It prints:
+Each row includes the stable `spec_id`
+`nw<num_warps>_wtk<warp_threads_k>_bpv<blocks_per_v_dim>`. The benchmark does
+not keep a second Cartesian tile list.
 
-| Column | Meaning |
-|---|---|
-| `batch` | Active sequences in this decode step |
-| `tile` | `(num_warps, warp_threads_k, blocks_per_v_dim)` selected by dispatch |
-| `spec_id` | Stable name of the selected tuned band |
-| `grid` | Number of launched workgroups |
-| `eager_us` | One launch plus one synchronization, including host launch cost |
-| `device_us` | Per-launch GPU time from a replayed HIP graph |
-| `correctness` | Largest of output and state error |
+## Measure candidate tiles
 
-Small-batch decode often spends more time submitting the launch than executing
-the GPU kernel. That is why both eager and device time are shown. They answer
-different questions and should not be treated as interchangeable.
-
-If graph capture is unavailable in the environment, skip device timing:
-
-```bash
-python3 library/benchmarks/gfx950/gdn/benchmark_gdn_decode.py --no-device
-```
-
-## Retune the tile table
-
-The dispatcher table is empirical. Re-run the sweep after changing the kernel,
-compiler, target, or supported shape:
+`tune.py` consumes the same registry results as the benchmark:
 
 ```bash
 python3 library/builders/gfx950/gdn/tune.py
 ```
 
-Tune only selected batches or print fewer candidates:
+Measure selected batches or print fewer rows:
 
 ```bash
 python3 library/builders/gfx950/gdn/tune.py \
   --batches 1,16 --top 5
 ```
 
-The sweep:
+The measurement:
 
-1. enumerates the configured tile search space;
-2. lets `is_valid_spec` reject illegal combinations;
-3. computes the fp32 reference once per batch;
-4. runs every valid tile and rejects numerically wrong results;
-5. graph-times the remaining tiles and prints them fastest first.
+1. obtains legal candidates from `dispatch_gdn_decode_all`;
+2. computes the FP32 reference once per batch;
+3. rejects numerically incorrect candidates;
+4. graph-times the remaining candidates and prints them fastest first.
 
-Device time is the tuning metric because host launch overhead is nearly the same
-for every tile and can hide kernel differences at small batch.
-
-If the winners disagree with the table in
-[`library/dispatch/gdn/gfx950.py`](../../../dispatch/gdn/gfx950.py), update
-`_TUNED_TILES`, keep bands coarse, and rerun the dispatch wiring and numeric
-tests. Only measured batch points are evidence; boundaries between measured
-points are interpolation.
+Production `auto` always prefers tile `(2,16,8)` when that tile is legal. It
+does not change with batch or timing. Measurements are report-only.
 
 ## Run tests
 
@@ -181,6 +156,7 @@ python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
   library/tests/dispatch/gdn/test_gfx950_wiring.py \
+  library/tests/dispatch/gdn/test_gfx950_registry.py \
   -m "not gpu"
 ```
 

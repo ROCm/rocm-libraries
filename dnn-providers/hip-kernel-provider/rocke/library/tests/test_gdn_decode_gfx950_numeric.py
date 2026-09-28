@@ -132,22 +132,61 @@ def test_simple_reference_path_matches(harness):
 
 
 @requires_gfx950
-def test_every_dispatched_tile_is_correct(harness):
-    """Every tile the dispatcher can select must be numerically sound.
+@pytest.mark.parametrize("batch", [1, 16, 64, 256])
+def test_all_registry_candidates_are_correct(harness, batch):
+    """Every legal registry candidate must match the independent FP32 oracle."""
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
 
-    A tuning table that can route a request to a wrong kernel is worse than no
-    tuning at all, so the whole table is exercised rather than the default only.
-    """
-    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
-
-    for batch in (1, 16, 64, 256):
-        spec = dispatch_gdn_decode(GdnDecodeRequest(batch=batch, arch=ARCH)).spec
-        out_err, state_err = harness["check"](spec, batch)
+    results = dispatch_gdn_decode_all(GdnDecodeRequest(batch=batch, arch=ARCH))
+    assert len(results) == 54
+    for result in results:
+        spec = result.spec
+        inputs = harness["make_inputs"](spec, batch)
+        values, cfg = harness["prepare"](spec, inputs, batch)
+        harness["launch"](harness["launcher_for"](spec), values, cfg)
+        torch.cuda.synchronize()
+        written = inputs["write_indices"].long()
+        assert torch.isfinite(values["out"]).all(), result.candidate.spec_id
+        assert torch.isfinite(values["state"][written]).all(), result.candidate.spec_id
+        ref_out, ref_state = harness["ref_fp32"](spec, inputs)
+        out_err = (values["out"].float() - ref_out).abs().max().item()
+        state_err = (
+            values["state"].float()[written] - ref_state
+        ).abs().max().item()
         assert max(out_err, state_err) <= harness["TOL"], (
-            f"batch {batch} tile "
-            f"({spec.num_warps},{spec.warp_threads_k},{spec.blocks_per_v_dim}) "
+            f"batch {batch} spec_id={result.candidate.spec_id} "
             f"out={out_err:.3e} state={state_err:.3e}"
         )
+
+
+@requires_gfx950
+def test_production_dispatch_smoke(harness):
+    """Build and launch only through the production auto DispatchResult."""
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
+
+    batch = 16
+    result = dispatch_gdn_decode(GdnDecodeRequest(batch=batch, arch=ARCH))
+    spec = result.spec
+    inputs = harness["make_inputs"](spec, batch)
+    ref_out, ref_state = harness["ref_fp32"](spec, inputs)
+    written = inputs["write_indices"].long()
+    untouched = torch.ones(
+        inputs["state"].shape[0], dtype=torch.bool, device=inputs["state"].device
+    )
+    untouched[written] = False
+    before = inputs["state"].clone()
+    values, cfg = harness["prepare"](spec, inputs, batch)
+    harness["launch"](harness["launcher_for"](spec), values, cfg)
+    torch.cuda.synchronize()
+    assert tuple(cfg.grid) == tuple(result.grid)
+    assert tuple(cfg.block) == tuple(result.block)
+    assert torch.isfinite(values["out"]).all()
+    assert torch.isfinite(values["state"][written]).all()
+    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
+    assert (
+        values["state"].float()[written] - ref_state
+    ).abs().max().item() <= harness["TOL"]
+    assert torch.equal(values["state"][untouched], before[untouched])
 
 
 @requires_gfx950
