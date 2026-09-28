@@ -410,3 +410,72 @@ def test_end_to_end_through_the_dispatch_result(harness):
         f"dispatch-driven launch disagreed with the reference: "
         f"out={out_err:.3e} state={state_err:.3e}"
     )
+
+
+@requires_gfx950
+def test_mismatched_write_skip_leaves_state_untouched(harness):
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
+
+    spec, batch, lane = GdnDecodeSpec(), 8, 2
+    inp = harness["make_inputs"](spec, batch)
+    inp["write_indices"][lane] = -1
+    before = inp["state"].clone()
+    values, cfg = harness["prepare"](spec, inp, batch)
+    harness["launch"](harness["launcher_for"](spec), values, cfg)
+    torch.cuda.synchronize()
+    assert torch.equal(values["state"], before)
+
+
+@requires_gfx950
+def test_paged_reorder_matches_reference(harness):
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
+
+    spec, batch = GdnDecodeSpec(), 16
+    inp = harness["make_inputs"](spec, batch)
+    inp["read_indices"] = inp["read_indices"].flip(0).contiguous()
+    inp["write_indices"] = inp["write_indices"].roll(3).contiguous()
+    ref_out, ref_state = harness["ref_fp32"](spec, inp)
+    before = inp["state"].clone()
+    values, cfg = harness["prepare"](spec, inp, batch)
+    harness["launch"](harness["launcher_for"](spec), values, cfg)
+    torch.cuda.synchronize()
+    written = inp["write_indices"].long()
+    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+    untouched[written] = False
+    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
+    assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness["TOL"]
+    assert torch.equal(values["state"][untouched], before[untouched])
+
+
+@requires_gfx950
+def test_two_step_continuation(harness):
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
+
+    spec, batch = GdnDecodeSpec(), 16
+    inp = harness["make_inputs"](spec, batch, pool_depth=batch, disjoint_writes=False)
+    launcher = harness["launcher_for"](spec)
+    for _ in range(2):
+        ref_out, ref_state = harness["ref_fp32"](spec, inp)
+        values, cfg = harness["prepare"](spec, inp, batch)
+        harness["launch"](launcher, values, cfg)
+        torch.cuda.synchronize()
+        assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
+        assert (values["state"].float() - ref_state).abs().max().item() <= harness["TOL"]
+        inp = dict(inp, state=values["state"].clone())
+
+
+@requires_gfx950
+def test_state_reset_is_bit_exact(harness):
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
+
+    spec, batch = GdnDecodeSpec(), 16
+    inp = harness["make_inputs"](spec, batch)
+    launcher = harness["launcher_for"](spec)
+    outputs = []
+    for _ in range(2):
+        values, cfg = harness["prepare"](spec, inp, batch)
+        harness["launch"](launcher, values, cfg)
+        torch.cuda.synchronize()
+        outputs.append((values["out"].clone(), values["state"].clone()))
+    assert torch.equal(outputs[0][0], outputs[1][0])
+    assert torch.equal(outputs[0][1], outputs[1][1])
