@@ -106,6 +106,7 @@ def _worker(source_root: Path, revision: str, batches: tuple[int, ...], output_d
                     "candidate": result.candidate.name,
                     "algorithm": result.candidate.algorithm,
                     "spec_id": result.candidate.spec_id,
+                    "kernel_id": result.kernel_id.as_dict(),
                     "kernel_name": artifact.kernel_name,
                     "abi_version": ABI,
                     "signature": list(gdn_decode_signature(spec)),

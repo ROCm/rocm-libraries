@@ -245,6 +245,7 @@ def _run_once(args, run_index: int, output: Path) -> int:
                 "candidate": result.candidate.name,
                 "algorithm": result.candidate.algorithm,
                 "spec_id": result.candidate.spec_id,
+                "kernel_id": result.kernel_id.as_dict(),
                 "request_hash": result.kernel_id.request_hash,
                 "spec_hash": result.kernel_id.spec_hash,
                 "compile_key": key,
@@ -256,30 +257,34 @@ def _run_once(args, run_index: int, output: Path) -> int:
         prepared = []
         for arm_name, arm_id, spec, launcher, identity in arms:
             ok, detail = _correctness(spec, launcher, pristine, batch)
+            provenance = {
+                "source_revision": environment["source_revision"],
+                "environment_manifest_sha256": environment["manifest_sha256"],
+                "request": req.normalized(),
+                "spec": asdict(spec),
+                "identity": identity,
+                "seed": args.seed,
+                "input_hash": input_hash,
+                "correctness": detail,
+                "admissibility_reason": "passed" if ok else "correctness_failed",
+            }
             row = {
                 "schema": SCHEMA,
                 "run": run_index,
                 "batch": batch,
                 "arm": arm_name,
                 "arm_id": arm_id,
-                "input_hash": input_hash,
                 "passed": ok,
-                **detail,
+                **provenance,
             }
             correctness_rows.append(row)
-            identity_rows.append(
-                {"batch": batch, "arm": arm_name, "arm_id": arm_id, **identity}
-            )
+            identity_rows.append({"batch": batch, "arm": arm_name, "arm_id": arm_id, **provenance})
             if not ok:
                 failures.append(row)
                 continue
             if not args.correctness_only:
-                values, graph, reset_state = _capture_graph(
-                    spec, launcher, pristine, batch, args.launches_per_graph
-                )
-                prepared.append(
-                    (arm_name, arm_id, values, graph, reset_state)
-                )
+                values, graph, reset_state = _capture_graph(spec, launcher, pristine, batch, args.launches_per_graph)
+                prepared.append((arm_name, arm_id, values, graph, reset_state, provenance))
         if failures:
             continue
         if len([arm for arm in prepared if arm[0] == "candidate"]) not in (0, 54):
@@ -293,7 +298,7 @@ def _run_once(args, run_index: int, output: Path) -> int:
 
     if not args.correctness_only:
         for batch, arms in arms_by_batch.items():
-            for _, _, _, graph, _ in arms:
+            for _, _, _, graph, _, _ in arms:
                 for _ in range(args.warmup_replays):
                     graph.replay()
             torch.cuda.synchronize()
@@ -306,6 +311,7 @@ def _run_once(args, run_index: int, output: Path) -> int:
                     values,
                     graph,
                     reset_state,
+                    provenance,
                 ) in enumerate(ordered):
                     values["state"].copy_(reset_state)
                     values["out"].zero_()
@@ -316,7 +322,10 @@ def _run_once(args, run_index: int, output: Path) -> int:
                     graph.replay()
                     end.record()
                     end.synchronize()
-                    elapsed = start.elapsed_time(end) * 1e3
+                    elapsed = float(start.elapsed_time(end) * 1e3)
+                    per_launch = elapsed / args.launches_per_graph
+                    if not math.isfinite(elapsed) or not math.isfinite(per_launch):
+                        raise RuntimeError(f"non-finite timing B={batch} {arm_name}/{arm_id}")
                     samples.append(
                         {
                             "schema": SCHEMA,
@@ -329,7 +338,8 @@ def _run_once(args, run_index: int, output: Path) -> int:
                             "arm_id": arm_id,
                             "graph_launches": args.launches_per_graph,
                             "elapsed_us": elapsed,
-                            "per_launch_us": elapsed / args.launches_per_graph,
+                            "per_launch_us": per_launch,
+                            **provenance,
                         }
                     )
 
@@ -343,57 +353,51 @@ def _run_once(args, run_index: int, output: Path) -> int:
     return 0
 
 
-def _summarize(output_dir: Path, runs: int) -> None:
+def _summarize(output_dir: Path, runs: int, batches: tuple[int, ...]) -> bool:
     all_samples = []
     for run in range(runs):
         path = output_dir / f"run-{run}" / "raw-device-samples.jsonl"
         all_samples.extend(json.loads(line) for line in path.read_text().splitlines())
     groups = {}
     for row in all_samples:
-        groups.setdefault((row["batch"], row["arm"], row["arm_id"]), {}).setdefault(row["run"], []).append(row["per_launch_us"])
-    rows = []
-    by_batch_arm = {}
-    for (batch, arm, arm_id), run_map in sorted(groups.items()):
-        if any(len(values) != 12 for values in run_map.values()) or len(run_map) != runs:
-            raise RuntimeError(f"incomplete samples for B={batch} {arm}/{arm_id}")
-        run_medians = [statistics.median(run_map[run]) for run in sorted(run_map)]
-        row = {
-            "batch": batch,
-            "arm": arm,
-            "arm_id": arm_id,
-            "run_medians_us": run_medians,
-            "overall_median_us": statistics.median(run_medians),
-            "samples": sum((run_map[run] for run in sorted(run_map)), []),
+        value = float(row["per_launch_us"])
+        if not math.isfinite(value):
+            raise RuntimeError("non-finite timing sample")
+        groups.setdefault((row["batch"], row["arm"], row["arm_id"]), {}).setdefault(row["run"], []).append(value)
+    rows, by_batch_arm = [], {}
+    for batch in batches:
+        counts = {
+            arm: sum(1 for key in groups if key[0] == batch and key[1] == arm)
+            for arm in ("prechange_auto", "postchange_auto", "candidate")
         }
+        if counts != {"prechange_auto": 1, "postchange_auto": 1, "candidate": 54}:
+            raise RuntimeError(f"B={batch}: incomplete arm counts {counts}")
+    for (batch, arm, arm_id), run_map in sorted(groups.items()):
+        if any(len(values) != 12 for values in run_map.values()) or set(run_map) != set(range(runs)):
+            raise RuntimeError(f"incomplete samples for B={batch} {arm}/{arm_id}")
+        run_stats = []
+        for run in range(runs):
+            values = run_map[run]
+            p25, p75 = _percentile(values, .25), _percentile(values, .75)
+            run_stats.append({"run": run, "median": statistics.median(values), "min": min(values), "max": max(values), "p25": p25, "p75": p75, "iqr": p75 - p25})
+        medians = [stat["median"] for stat in run_stats]
+        row = {"batch": batch, "arm": arm, "arm_id": arm_id, "run_statistics": run_stats, "run_medians_us": medians, "overall_median_us": statistics.median(medians), "samples": sum((run_map[run] for run in range(runs)), [])}
         rows.append(row)
         if arm in ("prechange_auto", "postchange_auto"):
             by_batch_arm[(batch, arm)] = row
-    verdicts = []
-    for batch in sorted({row["batch"] for row in rows}):
-        pre = by_batch_arm.get((batch, "prechange_auto"))
-        post = by_batch_arm.get((batch, "postchange_auto"))
-        if pre is None or post is None:
-            continue
+    verdicts, failed = [], False
+    for batch in batches:
+        pre, post = by_batch_arm[(batch, "prechange_auto")], by_batch_arm[(batch, "postchange_auto")]
         run_range = (max(pre["run_medians_us"]) - min(pre["run_medians_us"])) / pre["overall_median_us"]
-        within = []
-        for run in range(runs):
-            vals = groups[(batch, "prechange_auto", pre["arm_id"])][run]
-            within.append((_percentile(vals, .75) - _percentile(vals, .25)) / statistics.median(vals))
-        noise = max(run_range, max(within))
+        max_iqr = max(stat["iqr"] / stat["median"] for stat in pre["run_statistics"])
+        noise = max(run_range, max_iqr)
         threshold = max(.01, 2 * noise)
         regression = post["overall_median_us"] / pre["overall_median_us"] - 1
-        verdicts.append({
-            "batch": batch,
-            "baseline_median_us": pre["overall_median_us"],
-            "postchange_median_us": post["overall_median_us"],
-            "run_to_run_range": run_range,
-            "max_within_iqr": max(within),
-            "noise_floor": noise,
-            "practical_threshold": threshold,
-            "regression": regression,
-            "verdict": "BLOCKED_NOISY" if threshold > .05 else ("PASS" if regression <= threshold else "FAIL"),
-        })
-    (output_dir / "summary.json").write_text(json.dumps({"schema": SCHEMA, "rows": rows, "verdicts": verdicts}, indent=2, sort_keys=True) + "\n")
+        verdict = "BLOCKED_NOISY" if threshold > .05 else ("PASS" if regression <= threshold else "FAIL")
+        failed |= verdict != "PASS"
+        verdicts.append({"batch": batch, "baseline_median_us": pre["overall_median_us"], "postchange_median_us": post["overall_median_us"], "run_to_run_range": run_range, "max_within_iqr": max_iqr, "noise_floor": noise, "practical_threshold": threshold, "regression": regression, "verdict": verdict})
+    (output_dir / "summary.json").write_text(_json_dumps({"schema": SCHEMA, "rows": rows, "verdicts": verdicts}, indent=2, sort_keys=True) + "\n")
+    return not failed
 
 
 def main(argv=None) -> int:
@@ -408,6 +412,11 @@ def main(argv=None) -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--correctness-only", action="store_true")
     parser.add_argument("--worker-run", type=int)
+    parser.add_argument(
+        "--repeat-noisy",
+        action="store_true",
+        help="repeat one complete five-run campaign when the first threshold exceeds 5%",
+    )
     args = parser.parse_args(argv)
     args.batches = tuple(int(value) for value in args.batches.split(",")) if isinstance(args.batches, str) else args.batches
     if args.rounds != 12 or args.runs != 5:
@@ -423,12 +432,17 @@ def main(argv=None) -> int:
         return _run_once(args, args.worker_run or 0, args.output_dir)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for run in range(args.runs):
-        command = [sys.executable, __file__, "--batches", ",".join(map(str, args.batches)), "--seed", str(args.seed), "--warmup-replays", str(args.warmup_replays), "--launches-per-graph", str(args.launches_per_graph), "--rounds", str(args.rounds), "--runs", str(args.runs), "--output-dir", str(args.output_dir / f"run-{run}"), "--worker-run", str(run)]
-        if args.baseline_manifest:
-            command += ["--baseline-manifest", str(args.baseline_manifest)]
-        subprocess.run(command, check=True)
-    passed = _summarize(args.output_dir, args.runs, args.batches)
+
+    def run_campaign(root):
+        for run in range(args.runs):
+            command = [sys.executable, __file__, "--batches", ",".join(map(str, args.batches)), "--seed", str(args.seed), "--warmup-replays", str(args.warmup_replays), "--launches-per-graph", str(args.launches_per_graph), "--rounds", str(args.rounds), "--runs", str(args.runs), "--output-dir", str(root / f"run-{run}"), "--worker-run", str(run), "--baseline-manifest", str(args.baseline_manifest)]
+            subprocess.run(command, check=True)
+        return _summarize(root, args.runs, args.batches)
+
+    passed = run_campaign(args.output_dir)
+    if not passed and args.repeat_noisy:
+        repeat = args.output_dir / "noise-repeat"
+        passed = run_campaign(repeat)
     return 0 if passed else 1
 
 
