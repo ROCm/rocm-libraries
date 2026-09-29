@@ -198,6 +198,23 @@ def _percentile(values, q):
     return ordered[lo] * (1 - frac) + ordered[hi] * frac
 
 
+def _eager_us(spec, launcher, pristine, batch, reps=10):
+    from builders.gfx950.gdn.gdn_decode import launch, prepare
+
+    values, cfg = prepare(spec, pristine, batch)
+    samples = []
+    for _ in range(reps):
+        values["state"].copy_(pristine["state"])
+        values["out"].zero_()
+        torch.cuda.synchronize()
+        start = time.perf_counter_ns()
+        launch(launcher, values, cfg)
+        torch.cuda.synchronize()
+        samples.append((time.perf_counter_ns() - start) / 1e3)
+    if not all(math.isfinite(value) for value in samples):
+        raise RuntimeError("non-finite eager timing")
+    return statistics.median(samples)
+
 def _run_once(args, run_index: int, output: Path) -> int:
     from builders.gfx950.gdn.gdn_decode import make_inputs
     from benchmarks.gfx950.gdn.environment_guard import validate_environment
@@ -234,7 +251,8 @@ def _run_once(args, run_index: int, output: Path) -> int:
             spec, launcher = _load_baseline(row)
             arms.append(("prechange_auto", row["spec_id"], spec, launcher, row))
         launcher_cache = {}
-        for arm_name, result in [("postchange_auto", auto)] + [
+        selected = [] if args.correctness_only else [("postchange_auto", auto)]
+        for arm_name, result in selected + [
             ("candidate", result) for result in candidates
         ]:
             key = result.kernel_id.compile_key
@@ -283,6 +301,7 @@ def _run_once(args, run_index: int, output: Path) -> int:
                 failures.append(row)
                 continue
             if not args.correctness_only:
+                eager_rows.append(dict(provenance, run=run_index, batch=batch, arm=arm_name, arm_id=arm_id, median_us=_eager_us(spec, launcher, pristine, batch)))
                 values, graph, reset_state = _capture_graph(spec, launcher, pristine, batch, args.launches_per_graph)
                 prepared.append((arm_name, arm_id, values, graph, reset_state, provenance))
         if failures:
@@ -350,6 +369,7 @@ def _run_once(args, run_index: int, output: Path) -> int:
     _write_jsonl(output / "identities.jsonl", identity_rows)
     _write_jsonl(output / "correctness.jsonl", correctness_rows)
     _write_jsonl(output / "raw-device-samples.jsonl", samples)
+    _write_jsonl(output / "eager-diagnostics.jsonl", eager_rows)
     return 0
 
 
