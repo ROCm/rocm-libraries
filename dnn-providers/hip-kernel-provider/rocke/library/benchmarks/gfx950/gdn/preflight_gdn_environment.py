@@ -16,6 +16,14 @@ import sys
 
 SCHEMA = "rocke.aick2294.environment/v1"
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
+_EXPLICIT_PIN_KEYS = (
+    "image_sha256",
+    "compiler_version",
+    "comgr_rocm_version",
+    "llvm_flavor",
+    "backend_mode",
+)
+
 _PINNED_KEYS = (
     "image",
     "image_sha256",
@@ -38,6 +46,8 @@ _PINNED_KEYS = (
     "torch",
     "pytest",
     "llvm_flavor",
+    "compiler_version",
+    "backend_mode",
     "pytest_target",
     "pytest_target_sha256",
     "environment",
@@ -172,6 +182,17 @@ def _validate_revision(value: str) -> None:
         raise ValueError("expected source revision must be a lowercase full 40-hex SHA")
 
 
+def _validate_explicit_pins(observed: dict, expected: dict) -> None:
+    for key in _EXPLICIT_PIN_KEYS:
+        if not expected.get(key):
+            raise ValueError(f"missing expected explicit pin: {key}")
+        if not observed.get(key):
+            raise ValueError(f"missing observed explicit pin: {key}")
+        if observed[key] != expected[key]:
+            raise ValueError(f"explicit pin mismatch: {key}")
+
+
+
 def _current_facts(source: Path) -> dict:
     import pytest
     import torch
@@ -199,6 +220,9 @@ def _current_facts(source: Path) -> dict:
         ),
         "source_revision": revision,
         "source_root": str(source.resolve()),
+        "compiler_version": os.environ.get("ROCKE_COMPILER_VERSION", ""),
+        "backend_mode": os.environ.get("ROCKE_BACKEND", ""),
+
         "llvm_flavor": os.environ.get("ROCKE_LLVM_FLAVOR", ""),
         "environment": {
             name: os.environ.get(name, "")
@@ -215,7 +239,9 @@ def _current_facts(source: Path) -> dict:
     }
 
 
-def validate(path: Path, expected_revision: str) -> dict:
+def validate(path: Path, expected_revision: str, *, image_sha256: str,
+             compiler_version: str, comgr_rocm_version: str,
+             llvm_flavor: str, backend_mode: str) -> dict:
     _validate_revision(expected_revision)
     doc = json.loads(path.read_text())
     recorded_sha = doc.pop("manifest_sha256", None)
@@ -224,6 +250,15 @@ def validate(path: Path, expected_revision: str) -> dict:
         raise ValueError("environment manifest SHA-256 mismatch")
     if doc.get("schema") != SCHEMA:
         raise ValueError("environment manifest schema mismatch")
+    expected_pins = {
+        "image_sha256": image_sha256,
+        "compiler_version": compiler_version,
+        "comgr_rocm_version": comgr_rocm_version,
+        "llvm_flavor": llvm_flavor,
+        "backend_mode": backend_mode,
+    }
+    _validate_explicit_pins(doc, expected_pins)
+
     missing = [key for key in _PINNED_KEYS if not doc.get(key)]
     required_env = ("ROCR_VISIBLE_DEVICES", "ROCKE_LLVM_FLAVOR", "ROCKE_COMGR_LIB", "LD_LIBRARY_PATH")
     missing.extend(
@@ -245,7 +280,7 @@ def validate(path: Path, expected_revision: str) -> dict:
     if executing_source != Path(doc["source_root"]).resolve():
         raise ValueError("environment source root does not match executing module")
     current = _current_facts(executing_source)
-    for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "python_executable", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "host_driver", "partition_mode", "clocks_power", "environment"):
+    for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "python_executable", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "compiler_version", "backend_mode", "host_driver", "partition_mode", "clocks_power", "environment"):
         if current[key] != doc[key]:
             raise ValueError(f"environment field changed: {key}")
     image = Path(doc["image"])
@@ -286,6 +321,12 @@ def main(argv=None) -> int:
     parser.add_argument("--validate", type=Path)
     parser.add_argument("--expected-image", type=Path)
     parser.add_argument("--image-provenance", type=Path)
+    parser.add_argument("--expected-image-sha256")
+    parser.add_argument("--expected-compiler-version")
+    parser.add_argument("--expected-comgr-rocm-version")
+    parser.add_argument("--expected-llvm-flavor")
+    parser.add_argument("--expected-backend-mode")
+
     parser.add_argument("--expected-hip")
     parser.add_argument("--expected-python")
     parser.add_argument("--expected-comgr", type=Path)
@@ -297,11 +338,39 @@ def main(argv=None) -> int:
     parser.add_argument("--pytest-target", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    missing_pins = [
+        key
+        for key, value in {
+            "image_sha256": args.expected_image_sha256,
+            "compiler_version": args.expected_compiler_version,
+            "comgr_rocm_version": args.expected_comgr_rocm_version,
+            "llvm_flavor": args.expected_llvm_flavor,
+            "backend_mode": args.expected_backend_mode,
+        }.items()
+        if not value
+    ]
+    if missing_pins:
+        parser.error(f"missing required explicit pins: {missing_pins}")
     _validate_revision(args.expected_source_revision)
     if args.validate:
-        validate(args.validate.resolve(), args.expected_source_revision)
+        validate(
+            args.validate.resolve(),
+            args.expected_source_revision,
+            image_sha256=args.expected_image_sha256,
+            compiler_version=args.expected_compiler_version,
+            comgr_rocm_version=args.expected_comgr_rocm_version,
+            llvm_flavor=args.expected_llvm_flavor,
+            backend_mode=args.expected_backend_mode,
+        )
         return 0
-    required = (args.expected_image, args.expected_hip, args.expected_python, args.expected_comgr, args.expected_arch, args.expected_device, args.source_root, args.offline_wheel_dir, args.pytest_target, args.output)
+    explicit_pins = {
+        "image_sha256": args.expected_image_sha256,
+        "compiler_version": args.expected_compiler_version,
+        "comgr_rocm_version": args.expected_comgr_rocm_version,
+        "llvm_flavor": args.expected_llvm_flavor,
+        "backend_mode": args.expected_backend_mode,
+    }
+    required = (args.expected_image, args.expected_hip, args.expected_python, args.expected_comgr, args.expected_arch, args.expected_device, args.source_root, args.offline_wheel_dir, args.pytest_target, args.output, *explicit_pins.values())
     if any(value is None for value in required):
         parser.error("producer mode requires every --expected/--source/--offline/--pytest-target/--output argument")
     bootstrap = _bootstrap_pytest(args.offline_wheel_dir.resolve(), args.pytest_target.resolve())
@@ -313,7 +382,13 @@ def main(argv=None) -> int:
         raise ValueError("pinned runtime/GPU mismatch")
     if Path(os.environ.get("ROCKE_COMGR_LIB", "")).resolve() != args.expected_comgr.resolve() or not args.expected_comgr.is_file():
         raise ValueError("pinned comgr mismatch")
+
     image = _resolve_image_provenance(args.expected_image, args.image_provenance)
+    observed_pins = {
+        **{key: facts[key] for key in _EXPLICIT_PIN_KEYS if key != "image_sha256"},
+        "image_sha256": image["image_sha256"],
+    }
+    _validate_explicit_pins(observed_pins, explicit_pins)
     doc = {
         "schema": SCHEMA,
         "image": image["image"],
@@ -348,7 +423,15 @@ def main(argv=None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
     os.environ["AICK2294_ENVIRONMENT_JSON"] = str(args.output.resolve())
-    validate(args.output.resolve(), args.expected_source_revision)
+    validate(
+        args.output.resolve(),
+        args.expected_source_revision,
+        image_sha256=args.expected_image_sha256,
+        compiler_version=args.expected_compiler_version,
+        comgr_rocm_version=args.expected_comgr_rocm_version,
+        llvm_flavor=args.expected_llvm_flavor,
+        backend_mode=args.expected_backend_mode,
+    )
     return 0
 
 

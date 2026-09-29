@@ -92,5 +92,97 @@ def test_tampered_manifest_does_not_probe_manifest_target(monkeypatch, tmp_path)
     called = []
     monkeypatch.setattr(module, "_pytest_version_from_target", lambda path: called.append(path))
     with pytest.raises(ValueError, match="SHA-256"):
-        module.validate(manifest, "a" * 40)
+        module.validate(
+            manifest,
+            "a" * 40,
+            image_sha256="image",
+            compiler_version="compiler",
+            comgr_rocm_version="comgr",
+            llvm_flavor="llvm",
+            backend_mode="backend",
+        )
     assert called == []
+
+
+
+PIN_NAMES = (
+    "image_sha256",
+    "compiler_version",
+    "comgr_rocm_version",
+    "llvm_flavor",
+    "backend_mode",
+)
+
+
+@pytest.mark.parametrize("pin", PIN_NAMES)
+def test_explicit_pin_validation_rejects_each_mismatch(pin):
+    expected = {name: f"expected-{name}" for name in PIN_NAMES}
+    observed = dict(expected)
+    observed[pin] = f"observed-{pin}"
+
+    with pytest.raises(ValueError, match=pin):
+        module._validate_explicit_pins(observed, expected)
+
+
+@pytest.mark.parametrize("pin", PIN_NAMES)
+def test_explicit_pin_validation_rejects_each_missing_pin(pin):
+    expected = {name: f"expected-{name}" for name in PIN_NAMES}
+    del expected[pin]
+
+    with pytest.raises(ValueError, match=pin):
+        module._validate_explicit_pins(expected, expected)
+
+
+def test_producer_requires_all_explicit_pin_arguments():
+    common = [
+        "--expected-source-revision", "a" * 40,
+        "--expected-image", "/image",
+        "--expected-hip", "hip",
+        "--expected-python", "python",
+        "--expected-comgr", "/comgr",
+        "--expected-arch", "gfx950",
+        "--expected-device", "MI355X",
+        "--source-root", "/source",
+        "--offline-wheel-dir", "/wheels",
+        "--pytest-target", "/pytest",
+        "--output", "/manifest",
+    ]
+    options = {
+        "image_sha256": "--expected-image-sha256",
+        "compiler_version": "--expected-compiler-version",
+        "comgr_rocm_version": "--expected-comgr-rocm-version",
+        "llvm_flavor": "--expected-llvm-flavor",
+        "backend_mode": "--expected-backend-mode",
+    }
+    for missing in options:
+        pins = [
+            argument
+            for name, option in options.items()
+            if name != missing
+            for argument in (option, f"expected-{name}")
+        ]
+        with pytest.raises(SystemExit):
+            module.main(common + pins)
+
+
+@pytest.mark.parametrize("missing", PIN_NAMES)
+def test_validator_requires_all_explicit_pin_arguments(missing):
+    options = {
+        "image_sha256": "--expected-image-sha256",
+        "compiler_version": "--expected-compiler-version",
+        "comgr_rocm_version": "--expected-comgr-rocm-version",
+        "llvm_flavor": "--expected-llvm-flavor",
+        "backend_mode": "--expected-backend-mode",
+    }
+    pins = [
+        argument
+        for name, option in options.items()
+        if name != missing
+        for argument in (option, f"expected-{name}")
+    ]
+    with pytest.raises(SystemExit):
+        module.main([
+            "--validate", "/manifest",
+            "--expected-source-revision", "a" * 40,
+            *pins,
+        ])
