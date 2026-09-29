@@ -71,51 +71,80 @@ Each result contains the spec, kernel identity, signature, grid, and block.
 
 ## Benchmark environment bootstrap
 
-On the login host, create strict image provenance on shared scratch:
+Run these module commands from `dnn-providers/hip-kernel-provider/rocke`. They
+fail closed without the shared helper variables or when an observed value does
+not match an expected pin.
 
 ```bash
-sha256sum $IMAGE_PATH \
-  > $EVIDENCE_ROOT/image.sha256
+export IMAGE_PATH=<container-image>
+export IMAGE_PROVENANCE_JSON="$EVIDENCE_ROOT/image-provenance.json"
+export EVIDENCE_ROOT=<shared-evidence-directory>
+export OFFLINE_WHEEL_DIR=<offline-wheel-directory>
+export ROCKE_COMGR_LIB=<comgr-library>
+export PYTEST_TARGET=<node-local-pytest-directory>
+export EXPECTED_HIP_VERSION=<hip-version>
+export EXPECTED_PYTHON_VERSION=<python-version>
+export EXPECTED_GPU_ARCH=<gpu-architecture>
+export EXPECTED_GPU_DEVICE=<gpu-device-name>
+export AICK2294_APPROVED_IMPLEMENTATION_REVISION=<40-hex>
+```
+
+Image provenance is optional. If the run pins an image, create
+`$IMAGE_PROVENANCE_JSON` on the host where `$IMAGE_PATH` is visible:
+
+```bash
+sha256sum "$IMAGE_PATH" > "$EVIDENCE_ROOT/image.sha256"
+IMAGE_PATH="$IMAGE_PATH" IMAGE_PROVENANCE_JSON="$IMAGE_PROVENANCE_JSON" \
 python3 - <<'PY'
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-image = Path("$IMAGE_PATH")
-sha = Path("$EVIDENCE_ROOT/image.sha256").read_text().split()[0]
-Path("$EVIDENCE_ROOT/image-provenance.json").write_text(
+
+image = Path(os.environ["IMAGE_PATH"])
+sha = Path(os.environ["EVIDENCE_ROOT"], "image.sha256").read_text().split()[0]
+Path(os.environ["IMAGE_PROVENANCE_JSON"]).write_text(
     json.dumps({"image_path": str(image), "image_filename": image.name,
                 "sha256": sha, "host_command": f"sha256sum {image}",
                 "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
 PY
 ```
 
-Inside the container, produce the fail-closed environment manifest:
+Produce the manifest with all expected pins, the source revision and root, the
+offline wheel directory, and the node-local pytest target. Omit
+`--expected-image` and `--image-provenance` together only when image provenance
+is not part of the evidence:
 
 ```bash
-export OFFLINE_WHEEL_DIR=$OFFLINE_WHEEL_DIR
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --expected-image $IMAGE_PATH \
-  --image-provenance $EVIDENCE_ROOT/image-provenance.json \
-  --expected-hip 7.13.99004 \
-  --expected-python 3.12.13 \
+  --image-provenance $IMAGE_PROVENANCE_JSON \
+  --expected-hip $EXPECTED_HIP_VERSION \
+  --expected-python $EXPECTED_PYTHON_VERSION \
   --expected-comgr $ROCKE_COMGR_LIB \
-  --expected-arch gfx950 --expected-device MI355X \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" \
+  --expected-arch $EXPECTED_GPU_ARCH \
+  --expected-device $EXPECTED_GPU_DEVICE \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" \
   --source-root "$PWD" \
   --offline-wheel-dir "$OFFLINE_WHEEL_DIR" \
-  --pytest-target $PYTEST_TARGET \
+  --pytest-target "$PYTEST_TARGET" \
   --output "$EVIDENCE_ROOT/environment.json"
 export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
 ```
 
 ## Validation
 
-Run from `dnn-providers/hip-kernel-provider/rocke`:
+Keep both exports in the same shell before any evidence consumer:
+
+```bash
+export AICK2294_APPROVED_IMPLEMENTATION_REVISION=<40-hex>
+export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
+```
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --validate "$GDN_ENVIRONMENT_JSON" \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 PYTHONPATH=library:platform/python python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
