@@ -120,6 +120,13 @@ def main() -> int:
     for batch in (int(value) for value in args.batches.split(",")):
         request = GdnDecodeRequest(batch=batch, arch=ARCH)
         results = dispatch_gdn_decode_all(request)
+        if len(results) != 54 or len({result.candidate.spec_id for result in results}) != 54:
+            print(
+                f"batch {batch}: expected 54 unique registry candidates, "
+                f"got {len(results)}",
+                file=sys.stderr,
+            )
+            return 1
         print(f"legal registry candidates for batch {batch}: {len(results)}")
         rows = sweep_batch(batch, results)
         if len(rows) != len(results):

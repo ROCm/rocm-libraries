@@ -124,6 +124,38 @@ def _worker(source_root: Path, revision: str, batches: tuple[int, ...], output_d
     finally:
         sys.path[:] = old_sys_path
 
+def _worker_subprocess(
+    source_root: Path, revision: str, batches: tuple[int, ...], output_dir: Path
+):
+    rows_path = output_dir.parent / f".{output_dir.name}-rows.json"
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [
+                str(source_root / "dnn-providers/hip-kernel-provider/rocke/library"),
+                str(source_root / "dnn-providers/hip-kernel-provider/rocke/platform/python"),
+            ]
+        ),
+    }
+    command = [
+        sys.executable,
+        __file__,
+        "--internal-worker-root",
+        str(source_root),
+        "--internal-worker-revision",
+        revision,
+        "--batches",
+        ",".join(map(str, batches)),
+        "--output-code-dir",
+        str(output_dir),
+        "--internal-worker-rows",
+        str(rows_path),
+    ]
+    _run(command, env=env)
+    rows = json.loads(rows_path.read_text())
+    rows_path.unlink()
+    return rows
+
 
 def _validate_files(manifest: dict, code_dir: Path) -> None:
     seen_batches = set()
@@ -176,16 +208,36 @@ def _validate_loadable(manifest: dict, code_dir: Path) -> None:
 
 
 def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-revision")
+    parser.add_argument("--batches", default="1,16,64,256")
+    parser.add_argument("--output-manifest", type=Path)
+    parser.add_argument("--output-code-dir", type=Path, required=True)
+    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--internal-worker-root", type=Path)
+    parser.add_argument("--internal-worker-revision")
+    parser.add_argument("--internal-worker-rows", type=Path)
+    args = parser.parse_args(argv)
+    batches = tuple(int(value) for value in args.batches.split(","))
+    if args.internal_worker_root:
+        actual = _git(args.internal_worker_root, "rev-parse", "HEAD")
+        if actual != args.internal_worker_revision:
+            raise ValueError("isolated worker source revision mismatch")
+        rows = _worker(
+            args.internal_worker_root,
+            actual,
+            batches,
+            args.output_code_dir,
+        )
+        args.internal_worker_rows.write_text(
+            json.dumps(rows, sort_keys=True, allow_nan=False) + "\n"
+        )
+        return 0
+    if not args.source_revision or not args.output_manifest:
+        parser.error("producer mode requires --source-revision and --output-manifest")
     from benchmarks.gfx950.gdn.environment_guard import validate_environment
 
     environment = validate_environment()
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-revision", required=True)
-    parser.add_argument("--batches", default="1,16,64,256")
-    parser.add_argument("--output-manifest", type=Path, required=True)
-    parser.add_argument("--output-code-dir", type=Path, required=True)
-    parser.add_argument("--repo", type=Path)
-    args = parser.parse_args(argv)
 
     repo = (args.repo or Path.cwd()).resolve()
     repo = Path(_git(repo, "rev-parse", "--show-toplevel"))
@@ -194,7 +246,6 @@ def main(argv=None) -> int:
         raise ValueError(
             f"baseline source must be {APPROVED_BASELINE_REVISION}, got {revision}"
         )
-    batches = tuple(int(value) for value in args.batches.split(","))
     if len(set(batches)) != len(batches) or any(batch <= 0 for batch in batches):
         parser.error("--batches must contain unique positive integers")
     if args.output_code_dir.exists() and any(args.output_code_dir.iterdir()):
@@ -208,7 +259,7 @@ def main(argv=None) -> int:
         registered = True
         if _git(worktree, "status", "--porcelain"):
             raise RuntimeError(f"refusing dirty baseline source {worktree}")
-        rows = _worker(worktree, revision, batches, args.output_code_dir)
+        rows = _worker_subprocess(worktree, revision, batches, args.output_code_dir)
         manifest = {
             "schema": SCHEMA,
             "arch": ARCH,
