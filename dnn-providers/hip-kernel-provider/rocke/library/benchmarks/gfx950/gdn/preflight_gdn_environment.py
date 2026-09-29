@@ -258,8 +258,16 @@ def validate(path: Path, expected_revision: str) -> dict:
         if _sha(provenance_path) != provenance["file_sha256"]:
             raise ValueError("image provenance record changed")
         resolved = _resolve_image_provenance(image, provenance_path)
-        if resolved["image_sha256"] != doc["image_sha256"]:
-            raise ValueError("image provenance SHA-256 changed")
+        expected_fields = {
+            "image": doc["image"],
+            "image_filename": doc["image_filename"],
+            "image_sha256": doc["image_sha256"],
+            "provenance_host_command": provenance["host_command"],
+            "provenance_timestamp": provenance["timestamp"],
+        }
+        for field, expected in expected_fields.items():
+            if resolved[field] != expected:
+                raise ValueError(f"image provenance manifest mismatch: {field}")
     else:
         raise ValueError("image is absent and environment has no provenance")
     if _sha(Path(doc["comgr"])) != doc["comgr_sha256"]:

@@ -34,6 +34,19 @@ def test_malformed_or_mismatched_provenance_fails(tmp_path):
     with pytest.raises(ValueError):
         module._resolve_image_provenance(expected, bad)
 
+def test_complete_provenance_with_wrong_path_and_filename_reaches_mismatch(tmp_path):
+    expected = Path("/cluster/images/expected.sqsh")
+    provenance = tmp_path / "mismatch.json"
+    provenance.write_text(json.dumps({
+        "image_path": "/cluster/images/wrong.sqsh",
+        "image_filename": "wrong.sqsh",
+        "sha256": "b" * 64,
+        "host_command": "sha256sum /cluster/images/wrong.sqsh",
+        "timestamp": "2026-09-29T00:00:00Z",
+    }))
+    with pytest.raises(ValueError, match="path/filename mismatch"):
+        module._resolve_image_provenance(expected, provenance)
+
 
 def test_valid_host_provenance_is_accepted(tmp_path):
     expected = Path("/cluster/images/expected.sqsh")
