@@ -58,6 +58,15 @@ def _run(command, *, cwd=None):
 def _git(source: Path, *args: str) -> str:
     return _run(["git", *args], cwd=source).stdout.strip()
 
+def _hardware_facts(torch_module) -> dict:
+    if torch_module.cuda.device_count() != 1:
+        raise RuntimeError("preflight requires exactly one visible GPU")
+    props = torch_module.cuda.get_device_properties(0)
+    uuid = getattr(props, "uuid", None)
+    if not uuid:
+        raise RuntimeError("GPU UUID is unavailable")
+    return {"gpu_name": str(props.name), "gpu_uuid": str(uuid)}
+
 
 def _validate_revision(value: str) -> None:
     if not _REVISION.fullmatch(value):
@@ -73,13 +82,11 @@ def _current_facts(source: Path) -> dict:
     revision = _git(source, "rev-parse", "HEAD")
     if _git(source, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError(f"source tree is not clean: {source}")
-    props = torch.cuda.get_device_properties(0)
-    uuid = getattr(props, "uuid", None) or os.environ.get("AICK2294_GPU_UUID", "unknown")
+    hardware = _hardware_facts(torch)
     return {
         "hostname": os.uname().nodename,
-        "gpu_name": str(props.name),
+        **hardware,
         "gpu_arch": get_device_arch(),
-        "gpu_uuid": str(uuid),
         "torch": str(torch.__version__),
         "hip": str(torch.version.hip),
         "python": ".".join(map(str, sys.version_info[:3])),
