@@ -137,15 +137,31 @@ def test_all_registry_candidates_are_correct(harness, request):
     from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
 
     batches = [request.config.getoption("--gdn-batch")] if request.config.getoption("--gdn-batch") else [1, 16, 64, 256]
+    selected_id = request.config.getoption("--gdn-spec-id")
     for batch in batches:
         results = dispatch_gdn_decode_all(GdnDecodeRequest(batch=batch, arch=ARCH))
-        assert len(results) == 54
+        if selected_id:
+            results = tuple(result for result in results if result.candidate.spec_id == selected_id)
+            assert len(results) == 1, f"unknown or illegal spec ID {selected_id!r}"
+        else:
+            assert len(results) == 54
         for result in results:
+            from rocke.helpers.compile import compile_kernel
+            from rocke.runtime.launcher import KernelLauncher, LaunchConfig, no_fence
+
             spec = result.spec
+            artifact = compile_kernel(result.build(), arch=ARCH)
+            launcher = KernelLauncher(
+                hsaco=artifact.hsaco,
+                kernel_name=artifact.kernel_name,
+                signature=result.signature,
+            )
             inputs = harness["make_inputs"](spec, batch)
             before = inputs["state"].clone()
-            values, cfg = harness["prepare"](spec, inputs, batch)
-            harness["launch"](harness["launcher_for"](spec), values, cfg)
+            values, _ = harness["prepare"](spec, inputs, batch)
+            cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
+            with no_fence():
+                launcher(values, config=cfg)
             torch.cuda.synchronize()
             written = inputs["write_indices"].long()
             untouched = torch.ones(
@@ -339,8 +355,21 @@ def test_f16_io_bf16_state_is_correct(harness):
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(GdnDecodeSpec(), dtype="f16", state_dtype="bf16")
-    out_err, state_err = harness["check"](spec, 8)
-    assert max(out_err, state_err) <= harness["TOL"]
+    batch = 8
+    inp = harness["make_inputs"](spec, batch)
+    before = inp["state"].clone()
+    ref_out, ref_state = harness["ref_fp32"](spec, inp)
+    values, cfg = harness["prepare"](spec, inp, batch)
+    harness["launch"](harness["launcher_for"](spec), values, cfg)
+    torch.cuda.synchronize()
+    written = inp["write_indices"].long()
+    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+    untouched[written] = False
+    assert torch.isfinite(values["out"]).all()
+    assert torch.isfinite(values["state"][written]).all()
+    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
+    assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness["TOL"]
+    assert torch.equal(values["state"][untouched], before[untouched])
 
 
 @requires_gfx950
@@ -418,12 +447,18 @@ def test_mismatched_write_skip_leaves_state_untouched(harness):
 
     spec, batch, lane = GdnDecodeSpec(), 8, 2
     inp = harness["make_inputs"](spec, batch)
+    skipped_write = int(inp["write_indices"][lane])
     inp["write_indices"][lane] = -1
     before = inp["state"].clone()
     values, cfg = harness["prepare"](spec, inp, batch)
     harness["launch"](harness["launcher_for"](spec), values, cfg)
     torch.cuda.synchronize()
-    assert torch.equal(values["state"], before)
+    active_writes = inp["write_indices"][inp["write_indices"] >= 0].long()
+    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+    untouched[active_writes] = False
+    assert untouched[skipped_write]
+    assert torch.equal(values["state"][untouched], before[untouched])
+    assert torch.equal(values["out"][lane], torch.zeros_like(values["out"][lane]))
 
 
 @requires_gfx950
@@ -452,15 +487,21 @@ def test_two_step_continuation(harness):
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec, batch = GdnDecodeSpec(), 16
-    inp = harness["make_inputs"](spec, batch, pool_depth=batch, disjoint_writes=False)
+    inp = harness["make_inputs"](spec, batch)
+    inp["write_indices"] = inp["read_indices"].clone()
     launcher = harness["launcher_for"](spec)
     for _ in range(2):
         ref_out, ref_state = harness["ref_fp32"](spec, inp)
+        before = inp["state"].clone()
         values, cfg = harness["prepare"](spec, inp, batch)
         harness["launch"](launcher, values, cfg)
         torch.cuda.synchronize()
+        written = inp["write_indices"].long()
+        untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+        untouched[written] = False
         assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-        assert (values["state"].float() - ref_state).abs().max().item() <= harness["TOL"]
+        assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness["TOL"]
+        assert torch.equal(values["state"][untouched], before[untouched])
         inp = dict(inp, state=values["state"].clone())
 
 
@@ -470,12 +511,22 @@ def test_state_reset_is_bit_exact(harness):
 
     spec, batch = GdnDecodeSpec(), 16
     inp = harness["make_inputs"](spec, batch)
+    ref_out, ref_state = harness["ref_fp32"](spec, inp)
     launcher = harness["launcher_for"](spec)
     outputs = []
     for _ in range(2):
+        before = inp["state"].clone()
         values, cfg = harness["prepare"](spec, inp, batch)
         harness["launch"](launcher, values, cfg)
         torch.cuda.synchronize()
+        written = inp["write_indices"].long()
+        untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+        untouched[written] = False
+        assert torch.isfinite(values["out"]).all()
+        assert torch.isfinite(values["state"][written]).all()
+        assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
+        assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness["TOL"]
+        assert torch.equal(values["state"][untouched], before[untouched])
         outputs.append((values["out"].clone(), values["state"].clone()))
     assert torch.equal(outputs[0][0], outputs[1][0])
     assert torch.equal(outputs[0][1], outputs[1][1])

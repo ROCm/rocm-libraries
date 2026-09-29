@@ -39,6 +39,12 @@ def pytest_addoption(parser):
         default=None,
         help="run GDN all-candidate numeric coverage for one batch",
     )
+    parser.addoption(
+        "--gdn-spec-id",
+        action="store",
+        default=None,
+        help="run GDN all-candidate numeric coverage for one stable spec ID",
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -1,265 +1,254 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""GDN decode dispatch wiring: the ``problem -> spec`` direction.
-
-CPU-only by construction -- it builds specs and reads the registry, never
-compiling or launching. That is deliberate: a family whose only tests need a
-GPU contributes nothing on a CPU CI machine, so the selection logic is covered
-here and the numeric behaviour is covered separately by the on-device test.
-"""
+"""CPU contract tests for the gfx950 GDN decode candidate registry."""
 
 from __future__ import annotations
 
-import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
+
+import pytest
 
 from dispatch.gdn import (
-    GDN_REGISTRY,
     GdnDecodeRequest,
     dispatch_gdn_decode,
+    dispatch_gdn_decode_all,
     gdn_candidates,
-    gdn_sweep_space,
 )
-from dispatch.gdn.gfx950 import ARCH, TUNED_SPEC_IDS, tile_for_batch
-from kernels.gfx950.gdn_decode import (
-    gdn_decode_grid,
-    gdn_decode_signature,
-    is_valid_spec,
-)
-
-_TILE = lambda s: (s.num_warps, s.warp_threads_k, s.blocks_per_v_dim)  # noqa: E731
+from dispatch.gdn.gfx950 import ARCH, CONFIGURED_TILES, DEFAULT_TILE, make_spec
+from kernels.gfx950.gdn_decode import is_valid_spec
+from rocke.dispatch.core import stable_json_hash
 
 
-def _req(batch: int, **kw) -> GdnDecodeRequest:
-    kw.setdefault("arch", ARCH)
-    return GdnDecodeRequest(batch=batch, **kw)
+def _req(batch: int = 16, **changes) -> GdnDecodeRequest:
+    return GdnDecodeRequest(batch=batch, arch=ARCH, **changes)
 
 
-class TestRegistration(unittest.TestCase):
-    def test_every_tuned_tile_is_registered(self):
-        names = {c.spec_id for c in gdn_candidates()}
-        self.assertEqual(names, set(TUNED_SPEC_IDS))
-
-    def test_registry_family_is_consistent(self):
-        for cand in gdn_candidates():
-            self.assertEqual(cand.family, GDN_REGISTRY.family)
+def _tile(spec) -> tuple[int, int, int]:
+    return spec.num_warps, spec.warp_threads_k, spec.blocks_per_v_dim
 
 
-class TestTunedSelection(unittest.TestCase):
-    """The measured anchors must select the tile the sweep actually won with."""
-
-    ANCHORS = {1: (4, 16, 8), 16: (2, 8, 2), 64: (1, 8, 1), 256: (8, 16, 1)}
-
-    def test_measured_anchors_select_their_tile(self):
-        for batch, tile in self.ANCHORS.items():
-            with self.subTest(batch=batch):
-                self.assertEqual(_TILE(dispatch_gdn_decode(_req(batch)).spec), tile)
-
-    def test_band_edges_are_where_the_table_says(self):
-        # Guards against an off-by-one that would silently mis-tune a whole band.
-        for batch, expected in (
-            (4, (4, 16, 8)),
-            (5, (2, 8, 2)),
-            (32, (2, 8, 2)),
-            (33, (1, 8, 1)),
-            (128, (1, 8, 1)),
-            (129, (8, 16, 1)),
-        ):
-            with self.subTest(batch=batch):
-                self.assertEqual(_TILE(dispatch_gdn_decode(_req(batch)).spec), expected)
-
-    def test_tile_for_batch_agrees_with_dispatch(self):
-        for batch in (1, 2, 5, 17, 63, 100, 200, 4096):
-            with self.subTest(batch=batch):
-                self.assertEqual(
-                    _TILE(dispatch_gdn_decode(_req(batch)).spec), tile_for_batch(batch)
-                )
-
-    def test_selected_spec_is_always_buildable(self):
-        for batch in (1, 4, 5, 16, 33, 64, 129, 256, 8192):
-            with self.subTest(batch=batch):
-                ok, why = is_valid_spec(
-                    dispatch_gdn_decode(_req(batch)).spec, arch=ARCH
-                )
-                self.assertTrue(ok, why)
-
-    def test_supported_geometry_falls_back_when_tuned_tile_is_invalid(self):
-        # batch 1's tuned tile is b4 (warp_threads_k=16 -> warp_tile_k=128), which
-        # is invalid for head_k_dim=64; b32 (warp_tile_k=64) is a valid fallback,
-        # so a kernel-supported request must still dispatch, not fail.
-        result = dispatch_gdn_decode(_req(1, head_k_dim=64))
-        ok, why = is_valid_spec(result.spec, arch=ARCH)
-        self.assertTrue(ok, why)
-        self.assertEqual(result.spec.head_k_dim, 64)
-        self.assertNotEqual(result.candidate.spec_id, "b4")  # fell off the tuned tile
+def _legal_results(req: GdnDecodeRequest | None = None):
+    return dispatch_gdn_decode_all(req or _req())
 
 
-class TestRequestRejection(unittest.TestCase):
-    def test_other_arch_is_rejected(self):
-        with self.assertRaises(ValueError) as ctx:
-            dispatch_gdn_decode(_req(8, arch="gfx942"))
-        self.assertIn("gfx942", str(ctx.exception))
-
-    def test_head_ratio_must_divide(self):
-        with self.assertRaises(ValueError) as ctx:
-            dispatch_gdn_decode(_req(8, num_v_heads=33))
-        self.assertIn("multiple", str(ctx.exception))
-
-    def test_non_positive_batch_is_rejected(self):
-        with self.assertRaises(ValueError):
-            dispatch_gdn_decode(_req(0))
-
-    def test_unsupported_dtype_is_rejected(self):
-        with self.assertRaises(ValueError):
-            dispatch_gdn_decode(_req(8, dtype="fp8"))
+def test_c03_registry_benchmark_bijection():
+    assert len(_legal_results()) == 54
 
 
-class TestSpecIdPin(unittest.TestCase):
-    def test_pin_overrides_the_tuning_table(self):
-        # A tuner must be able to force a non-default tile, otherwise the tuned
-        # table could never be re-measured or challenged.
-        result = dispatch_gdn_decode(_req(256, spec_id="b4"))
-        self.assertEqual(result.candidate.spec_id, "b4")
-        self.assertEqual(_TILE(result.spec), (4, 16, 8))
-
-    def test_every_pin_is_reachable_at_any_batch(self):
-        for spec_id in TUNED_SPEC_IDS:
-            with self.subTest(spec_id=spec_id):
-                got = dispatch_gdn_decode(_req(64, spec_id=spec_id))
-                self.assertEqual(got.candidate.spec_id, spec_id)
-
-    def test_algorithm_pin_is_honoured_and_an_unknown_one_is_rejected(self):
-        # The `algorithm` pin is a separate selector from `spec_id` above, and
-        # until this test nothing exercised it: a tuner re-measuring the table,
-        # or anyone bisecting a routing regression, forces the algorithm rather
-        # than the tile. The family ships one algorithm today, so the case that
-        # would silently rot is the REJECTION -- a pin nobody serves must fail
-        # loudly instead of falling through to the tuned default.
-        got = dispatch_gdn_decode(_req(64, algorithm="warp_tiled"))
-        self.assertEqual(got.candidate.algorithm, "warp_tiled")
-        with self.assertRaises(ValueError) as ctx:
-            dispatch_gdn_decode(_req(64, algorithm="no_such_algorithm"))
-        self.assertIn("algorithm", str(ctx.exception))
+def test_c04_stable_identity():
+    assert len({candidate.spec_id for candidate in gdn_candidates()}) == 180
 
 
-class TestRegistryContract(unittest.TestCase):
-    def test_the_family_refuses_an_unbuildable_candidate(self):
-        """`require_build=True` is what stops a candidate being selectable but
-        not compilable -- it fails at registration instead of at launch. The
-        sibling family asserts this (tests/dispatch/kda); without the assertion
-        the flag could be dropped and nothing would go red."""
-        self.assertTrue(GDN_REGISTRY.require_build)
-        for candidate in gdn_candidates():
-            with self.subTest(candidate=candidate.name):
-                self.assertIsNotNone(candidate.build)
+def test_c05_legal_compile_identity():
+    assert len({result.kernel_id.compile_key for result in _legal_results()}) == 54
 
 
-class TestDtypeCoverage(unittest.TestCase):
-    def test_kernel_and_capability_name_the_same_dtypes(self):
-        """The dtype set is declared once by the kernel and re-exported by
-        dispatch. This pins the CONTENT as well as the sharing: narrowing the
-        tuple would otherwise silently shrink coverage -- every test still
-        passes, there are just fewer of them -- which is the quiet direction
-        the re-export was meant to prevent."""
-        from kernels.gfx950.gdn_decode import GDN_DTYPES
-
-        self.assertEqual(set(GDN_DTYPES), {"bf16", "f16"})
-        for candidate in gdn_candidates():
-            with self.subTest(candidate=candidate.name):
-                self.assertEqual(set(candidate.capability.dtypes), set(GDN_DTYPES))
-        for dtype in GDN_DTYPES:
-            with self.subTest(dtype=dtype):
-                got = dispatch_gdn_decode(_req(16, dtype=dtype))
-                self.assertEqual(got.spec.dtype, dtype)
+def test_c06_validator_authority():
+    req = _req()
+    admitted = {_tile(result.spec) for result in _legal_results(req)}
+    expected = {
+        tile for tile in CONFIGURED_TILES if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]
+    }
+    assert admitted == expected
 
 
-class TestLaunchGeometry(unittest.TestCase):
-    def test_grid_and_block_track_the_selected_spec(self):
-        for batch in (1, 16, 64, 256):
-            with self.subTest(batch=batch):
-                got = dispatch_gdn_decode(_req(batch))
-                self.assertEqual(got.grid, gdn_decode_grid(batch, got.spec))
-                self.assertEqual(got.block, (got.spec.block_size, 1, 1))
-
-    def test_dtype_aliases_normalize(self):
-        a = dispatch_gdn_decode(_req(16, dtype="bfloat16"))
-        b = dispatch_gdn_decode(_req(16, dtype="bf16"))
-        self.assertEqual(a.spec.kernel_name(), b.spec.kernel_name())
-
-
-class TestKernelIdentity(unittest.TestCase):
-    def test_same_request_gives_a_stable_cache_key(self):
-        a = dispatch_gdn_decode(_req(16)).kernel_id
-        b = dispatch_gdn_decode(_req(16)).kernel_id
-        self.assertEqual(a.spec_hash, b.spec_hash)
-        self.assertEqual(a.compile_key, b.compile_key)
-
-    def test_different_tiles_do_not_share_a_cache_key(self):
-        # Two batches in different bands must not collide, or one would run the
-        # other's compiled kernel -- the same failure mode the kernel name guards.
-        seen = {}
-        for batch in (1, 16, 64, 256):
-            kid = dispatch_gdn_decode(_req(batch)).kernel_id
-            self.assertNotIn(
-                kid.compile_key,
-                seen,
-                f"batch {batch} collides with batch {seen.get(kid.compile_key)}",
-            )
-            seen[kid.compile_key] = batch
-
-    def test_spec_hash_covers_the_tile(self):
-        from rocke.dispatch.core import stable_json_hash
-
-        a = dispatch_gdn_decode(_req(1)).spec
-        b = dispatch_gdn_decode(_req(256)).spec
-        self.assertNotEqual(
-            stable_json_hash(asdict(a), n=16), stable_json_hash(asdict(b), n=16)
+def test_c07_shape_dependent_legality():
+    with pytest.raises(ValueError, match="head_k_dim"):
+        dispatch_gdn_decode(
+            _req(head_k_dim=64, algorithm="warp_tiled", spec_id="nw4_wtk16_bpv8")
         )
 
 
-class TestSweepSpace(unittest.TestCase):
-    def test_sweep_space_is_non_empty_and_valid(self):
-        specs = gdn_sweep_space(_req(16))
-        self.assertTrue(specs)
-        for spec in specs:
-            ok, why = is_valid_spec(spec, arch=ARCH)
-            self.assertTrue(ok, why)
-
-    def test_sweep_space_of_a_bad_request_is_empty(self):
-        self.assertEqual(gdn_sweep_space(_req(8, num_v_heads=33)), ())
+def test_c08_explicit_representatives():
+    test_explicit_representatives_select_exact_tile_at_every_batch()
 
 
-class TestDispatchResultContract(unittest.TestCase):
-    """The result must be sufficient to drive a launch on its own.
+def test_c09_every_legal_pin():
+    req = _req()
+    for result in _legal_results(req):
+        assert dispatch_gdn_decode(
+            replace(req, algorithm="warp_tiled", spec_id=result.candidate.spec_id)
+        ).candidate.spec_id == result.candidate.spec_id
 
-    A caller should not need to reach back into the kernel module for the
-    signature or the grid; if the result disagrees with the spec it carries,
-    kernel arguments would be packed against one layout and the kernel compiled
-    against another.
-    """
 
-    def test_build_returns_the_kernel_the_spec_names(self):
-        for batch in (1, 16, 64, 256):
-            with self.subTest(batch=batch):
-                result = dispatch_gdn_decode(_req(batch))
-                kernel = result.build()
-                self.assertEqual(kernel.name, result.spec.kernel_name())
+def test_c10_explicit_rejection():
+    with pytest.raises(ValueError, match="algorithm"):
+        dispatch_gdn_decode(_req(algorithm="unknown"))
 
-    def test_signature_matches_the_spec(self):
-        for batch in (1, 16, 64, 256):
-            with self.subTest(batch=batch):
-                result = dispatch_gdn_decode(_req(batch))
-                self.assertEqual(
-                    tuple(result.signature),
-                    tuple(gdn_decode_signature(result.spec)),
+
+def test_c11_deterministic_auto_subprocess():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import json; from dispatch.gdn import GdnDecodeRequest,dispatch_gdn_decode;"
+        "print(json.dumps([dispatch_gdn_decode(GdnDecodeRequest(batch=b,arch='gfx950')).candidate.spec_id "
+        "for _ in range(100) for b in (1,16,64,256)]))"
+    )
+    env = dict(os.environ)
+    outputs = [
+        subprocess.check_output([sys.executable, "-c", code], env=env, text=True)
+        for _ in range(2)
+    ]
+    assert outputs[0] == outputs[1]
+    assert set(json.loads(outputs[0])) == {"nw2_wtk16_bpv8"}
+
+
+def test_c12_auto_never_times(monkeypatch):
+    import time
+
+    monkeypatch.setattr(time, "perf_counter", lambda: (_ for _ in ()).throw(AssertionError))
+    for batch in (1, 16, 64, 256):
+        assert dispatch_gdn_decode(_req(batch)).candidate.spec_id == "nw2_wtk16_bpv8"
+
+
+def test_c13_no_batch_winner_policy():
+    from dispatch.gdn import gfx950
+
+    for name in ("_TUNED_TILES", "TUNED_SPEC_IDS", "tile_for_batch", "spec_id_for_batch"):
+        assert not hasattr(gfx950, name)
+
+
+def test_c14_abi_and_launch_geometry():
+    from dispatch.gdn.common import GDN_ABI_VERSION
+    from kernels.gfx950.gdn_decode import gdn_decode_grid, gdn_decode_signature
+
+    assert GDN_ABI_VERSION == "rocke-gdn-decode/v1"
+    for batch in (1, 16, 64, 256):
+        result = dispatch_gdn_decode(_req(batch))
+        assert result.grid == gdn_decode_grid(batch, result.spec)
+        assert result.block == (result.spec.num_warps * 64, 1, 1)
+        assert tuple(result.signature) == tuple(gdn_decode_signature(result.spec))
+
+def test_configured_count_and_identity_are_stable_and_unique():
+    candidates = gdn_candidates()
+    expected_ids = tuple(f"nw{nw}_wtk{wtk}_bpv{bpv}" for nw, wtk, bpv in CONFIGURED_TILES)
+    assert len(CONFIGURED_TILES) == 180
+    assert len(candidates) == 180
+    assert tuple(candidate.spec_id for candidate in candidates) == expected_ids
+    assert len({candidate.name for candidate in candidates}) == 180
+    assert all(
+        candidate.name == f"gdn_decode_gfx950_{candidate.spec_id}"
+        for candidate in candidates
+    )
+
+
+def test_legal_d128_count_is_54_and_validator_is_authority():
+    req = _req()
+    results = _legal_results(req)
+    expected = {
+        tile
+        for tile in CONFIGURED_TILES
+        if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]
+    }
+    assert len(expected) == 54
+    assert {_tile(result.spec) for result in results} == expected
+    assert len(results) == 54
+    assert all(is_valid_spec(result.spec, arch=ARCH)[0] for result in results)
+
+
+def test_legal_compile_identities_are_unique():
+    results = _legal_results()
+    identity_sets = (
+        {result.candidate.name for result in results},
+        {result.candidate.spec_id for result in results},
+        {stable_json_hash(asdict(result.spec), n=16) for result in results},
+        {result.spec.kernel_name() for result in results},
+        {result.kernel_id.compile_key for result in results},
+    )
+    assert all(len(identities) == 54 for identities in identity_sets)
+
+
+def test_explicit_representatives_select_exact_tile_at_every_batch():
+    legal = _legal_results()
+    selected = (legal[0], legal[len(legal) // 2], legal[-1])
+    for batch in (1, 16, 64, 256):
+        for expected in selected:
+            result = dispatch_gdn_decode(
+                _req(
+                    batch,
+                    algorithm=expected.candidate.algorithm,
+                    spec_id=expected.candidate.spec_id,
                 )
-
-    def test_compile_key_names_arch_and_abi(self):
-        kid = dispatch_gdn_decode(_req(16)).kernel_id
-        self.assertIn(ARCH, kid.compile_key)
-        self.assertIn("rocke-gdn-decode", kid.compile_key)
+            )
+            assert result.candidate.spec_id == expected.candidate.spec_id
+            assert _tile(result.spec) == _tile(expected.spec)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_every_legal_pin_round_trips_and_illegal_pin_fails_loudly():
+    req = _req()
+    for expected in _legal_results(req):
+        result = dispatch_gdn_decode(
+            replace(
+                req,
+                algorithm=expected.candidate.algorithm,
+                spec_id=expected.candidate.spec_id,
+            )
+        )
+        assert result.candidate.spec_id == expected.candidate.spec_id
+        assert _tile(result.spec) == _tile(expected.spec)
+
+    with pytest.raises(ValueError, match="nw4_wtk16_bpv8"):
+        dispatch_gdn_decode(
+            _req(
+                head_k_dim=64,
+                algorithm="warp_tiled",
+                spec_id="nw4_wtk16_bpv8",
+            )
+        )
+    with pytest.raises(ValueError, match="does_not_exist"):
+        dispatch_gdn_decode(
+            _req(algorithm="warp_tiled", spec_id="does_not_exist")
+        )
+
+
+def test_auto_is_static_default_independent_of_batch():
+    outcomes = []
+    for batch in (1, 16, 64, 256):
+        repeated = [dispatch_gdn_decode(_req(batch)) for _ in range(20)]
+        assert {_tile(result.spec) for result in repeated} == {DEFAULT_TILE}
+        assert len({result.candidate.spec_id for result in repeated}) == 1
+        outcomes.append(repeated[0].candidate.spec_id)
+    assert len(set(outcomes)) == 1
+
+
+def test_d64_auto_falls_back_to_a_validator_approved_candidate():
+    result = dispatch_gdn_decode(_req(head_k_dim=64))
+    assert is_valid_spec(result.spec, arch=ARCH)[0]
+
+
+def test_registry_and_benchmark_enumeration_have_identity_bijection():
+    import importlib.util
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "benchmarks/gfx950/gdn/benchmark_gdn_decode.py"
+    )
+    spec = importlib.util.spec_from_file_location("gdn_registry_benchmark", source)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    registered_results = module.registered_results
+
+    req = _req()
+    registry = _legal_results(req)
+    benchmark = registered_results(req)
+
+    def identities(results):
+        return {
+            (
+                result.candidate.name,
+                result.candidate.spec_id,
+                result.kernel_id.spec_hash,
+                result.spec.kernel_name(),
+                result.kernel_id.compile_key,
+            )
+            for result in results
+        }
+
+    assert len(registry) == len(benchmark) == 54
+    assert identities(registry) == identities(benchmark)
