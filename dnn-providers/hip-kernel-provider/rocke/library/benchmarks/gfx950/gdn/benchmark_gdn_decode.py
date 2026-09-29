@@ -219,9 +219,8 @@ def _eager_us(spec, launcher, pristine, batch, reps=10):
 
 def _run_once(args, run_index: int, output: Path) -> int:
     from builders.gfx950.gdn.gdn_decode import make_inputs
-    from benchmarks.gfx950.gdn.environment_guard import validate_environment
 
-    environment = validate_environment()
+    environment = args.environment
     env = _environment()
     if env["gpu_arch"] != ARCH:
         raise RuntimeError(f"required {ARCH}, observed {env['gpu_arch']}")
@@ -448,6 +447,9 @@ def main(argv=None) -> int:
         parser.error("contract runs require exactly --rounds 12 --runs 5")
     if not args.correctness_only and args.baseline_manifest is None:
         parser.error("timing mode requires --baseline-manifest")
+    from benchmarks.gfx950.gdn.environment_guard import validate_environment
+
+    args.environment = validate_environment()
     global torch
     import torch
     if not torch.cuda.is_available():
