@@ -109,13 +109,24 @@ measurement after correctness has already been established.
 
 ## Benchmark registered candidates
 
-The benchmark asks the registry for every legal candidate. For the default D128
-request this produces 54 candidates from 180 configured tile triples. It also
-reports the static production `auto` result.
+All campaign commands require a validated revision-04 environment manifest.
+After producing it with `preflight_gdn_environment.py`, capture the frozen
+baseline and then run the correctness-gated benchmark:
 
 ```bash
-python3 library/benchmarks/gfx950/gdn/benchmark_gdn_decode.py \
-  --batches 1,16,64,256
+python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
+  --validate "$AICK2294_ENVIRONMENT_JSON" \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+python3 -m benchmarks.gfx950.gdn.capture_gdn_decode_baseline \
+  --source-revision 260616e02ab8fc3d89b5cbd9e363a7f04641af29 \
+  --batches 1,16,64,256 \
+  --output-manifest "$A/experiments/baseline/prechange-auto.json" \
+  --output-code-dir "$A/experiments/baseline/prechange-code" &&
+python3 -m benchmarks.gfx950.gdn.benchmark_gdn_decode \
+  --batches 1,16,64,256 --seed 2294 \
+  --warmup-replays 10 --launches-per-graph 64 --rounds 12 --runs 5 \
+  --baseline-manifest "$A/experiments/baseline/prechange-auto.json" \
+  --output-dir "$A/experiments/baseline"
 ```
 
 Each row includes the stable `spec_id`
