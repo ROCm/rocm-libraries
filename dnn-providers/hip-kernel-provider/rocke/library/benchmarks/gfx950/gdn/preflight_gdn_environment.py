@@ -57,6 +57,38 @@ def _run(command, *, cwd=None):
     return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True)
 
 
+
+def _resolve_image_provenance(expected_image: Path, provenance: Path | None) -> dict:
+    expected = expected_image.absolute()
+    if expected.is_file():
+        return {
+            "image": str(expected),
+            "image_filename": expected.name,
+            "image_sha256": _sha(expected),
+            "provenance_file": None,
+            "provenance_file_sha256": None,
+        }
+    if provenance is None:
+        raise ValueError(f"expected image is not visible and no host provenance was supplied: {expected}")
+    doc = json.loads(provenance.read_text())
+    required = ("image_path", "image_filename", "sha256", "host_command", "timestamp")
+    if any(not doc.get(field) for field in required):
+        raise ValueError("image provenance is missing required fields")
+    if Path(doc["image_path"]) != expected or doc["image_filename"] != expected.name:
+        raise ValueError("image provenance path/filename mismatch")
+    if not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]):
+        raise ValueError("image provenance SHA-256 must be lowercase 64-hex")
+    return {
+        "image": str(expected),
+        "image_filename": expected.name,
+        "image_sha256": doc["sha256"],
+        "provenance_file": str(provenance.resolve()),
+        "provenance_file_sha256": _sha(provenance),
+        "provenance_host_command": doc["host_command"],
+        "provenance_timestamp": doc["timestamp"],
+    }
+
+
 def _git(source: Path, *args: str) -> str:
     return _run(["git", *args], cwd=source).stdout.strip()
 
@@ -216,8 +248,20 @@ def validate(path: Path, expected_revision: str) -> dict:
     for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "python_executable", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "host_driver", "partition_mode", "clocks_power", "environment"):
         if current[key] != doc[key]:
             raise ValueError(f"environment field changed: {key}")
-    if _sha(Path(doc["image"])) != doc["image_sha256"]:
-        raise ValueError("image SHA-256 changed")
+    image = Path(doc["image"])
+    provenance = doc.get("image_provenance")
+    if image.is_file():
+        if _sha(image) != doc["image_sha256"]:
+            raise ValueError("image SHA-256 changed")
+    elif provenance:
+        provenance_path = Path(provenance["file"])
+        if _sha(provenance_path) != provenance["file_sha256"]:
+            raise ValueError("image provenance record changed")
+        resolved = _resolve_image_provenance(image, provenance_path)
+        if resolved["image_sha256"] != doc["image_sha256"]:
+            raise ValueError("image provenance SHA-256 changed")
+    else:
+        raise ValueError("image is absent and environment has no provenance")
     if _sha(Path(doc["comgr"])) != doc["comgr_sha256"]:
         raise ValueError("comgr SHA-256 changed")
     for wheel in doc["offline_wheels"]:
@@ -233,6 +277,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--validate", type=Path)
     parser.add_argument("--expected-image", type=Path)
+    parser.add_argument("--image-provenance", type=Path)
     parser.add_argument("--expected-hip")
     parser.add_argument("--expected-python")
     parser.add_argument("--expected-comgr", type=Path)
@@ -260,12 +305,22 @@ def main(argv=None) -> int:
         raise ValueError("pinned runtime/GPU mismatch")
     if Path(os.environ.get("ROCKE_COMGR_LIB", "")).resolve() != args.expected_comgr.resolve() or not args.expected_comgr.is_file():
         raise ValueError("pinned comgr mismatch")
-    if not args.expected_image.is_file():
-        raise ValueError("expected image path is not visible")
+    image = _resolve_image_provenance(args.expected_image, args.image_provenance)
     doc = {
         "schema": SCHEMA,
-        "image": str(args.expected_image.resolve()),
-        "image_sha256": _sha(args.expected_image),
+        "image": image["image"],
+        "image_filename": image["image_filename"],
+        "image_sha256": image["image_sha256"],
+        "image_provenance": (
+            None
+            if image["provenance_file"] is None
+            else {
+                "file": image["provenance_file"],
+                "file_sha256": image["provenance_file_sha256"],
+                "host_command": image["provenance_host_command"],
+                "timestamp": image["provenance_timestamp"],
+            }
+        ),
         "comgr": str(args.expected_comgr.resolve()),
         "comgr_sha256": _sha(args.expected_comgr),
         "offline_wheel_dir": str(args.offline_wheel_dir.resolve()),
