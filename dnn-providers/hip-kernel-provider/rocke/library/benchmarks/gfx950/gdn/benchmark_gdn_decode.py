@@ -85,7 +85,7 @@ def _environment() -> dict:
     }
 
 
-def _baseline_rows(path: Path) -> dict[int, dict]:
+def _baseline_rows(path: Path, environment_manifest_sha256: str) -> dict[int, dict]:
     doc = json.loads(path.read_text())
     if doc.get("schema") != "rocke.gdn_decode.prechange_baseline/v1":
         raise ValueError(f"unsupported baseline schema in {path}")
@@ -93,6 +93,8 @@ def _baseline_rows(path: Path) -> dict[int, dict]:
         raise ValueError("baseline source revision is not approved target")
     if doc.get("arch") != ARCH or doc.get("abi_version") != "rocke-gdn-decode/v1":
         raise ValueError("baseline arch/ABI mismatch")
+    if doc.get("environment_manifest_sha256") != environment_manifest_sha256:
+        raise ValueError("baseline environment manifest hash mismatch")
     code_dir = path.parent / doc["code_dir"]
     rows = {}
     for row in doc["rows"]:
@@ -224,7 +226,9 @@ def _run_once(args, run_index: int, output: Path) -> int:
     if env["gpu_arch"] != ARCH:
         raise RuntimeError(f"required {ARCH}, observed {env['gpu_arch']}")
     baseline = (
-        {} if args.correctness_only else _baseline_rows(args.baseline_manifest)
+        {}
+        if args.correctness_only
+        else _baseline_rows(args.baseline_manifest, environment["manifest_sha256"])
     )
     identity_rows, correctness_rows, samples, eager_rows = [], [], [], []
     failures = []
@@ -247,7 +251,9 @@ def _run_once(args, run_index: int, output: Path) -> int:
         if baseline:
             if batch not in baseline:
                 raise RuntimeError(f"baseline manifest missing B={batch}")
-            row = baseline[batch]
+            row = dict(baseline[batch])
+            row["binary_source_environment_manifest_sha256"] = row["environment_manifest_sha256"]
+            row["execution_environment_manifest_sha256"] = environment["manifest_sha256"]
             spec, launcher = _load_baseline(row)
             arms.append(("prechange_auto", row["spec_id"], spec, launcher, row))
         launcher_cache = {}

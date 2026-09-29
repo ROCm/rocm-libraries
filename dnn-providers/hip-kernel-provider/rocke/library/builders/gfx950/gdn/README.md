@@ -109,20 +109,20 @@ measurement after correctness has already been established.
 
 ## Benchmark registered candidates
 
-All campaign commands require a validated revision-04 environment manifest.
-First, on the login host where `/cluster/images` is visible, create the image
-provenance record on shared scratch:
+All benchmark commands require a validated environment manifest. First, on the
+login host where the image is visible, create the image provenance record under
+`$EVIDENCE_ROOT`:
 
 ```bash
-sha256sum /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
-  > /scratch/users/avirgoel/aick-2294/kreb-image.sha256
+sha256sum $IMAGE_PATH \
+  > $EVIDENCE_ROOT/image.sha256
 python3 - <<'PY'
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-image = Path("/cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh")
-sha_file = Path("/scratch/users/avirgoel/aick-2294/kreb-image.sha256")
-output = Path("/scratch/users/avirgoel/aick-2294/kreb-image-provenance.json")
+image = Path("$IMAGE_PATH")
+sha_file = Path("$EVIDENCE_ROOT/image.sha256")
+output = Path("$EVIDENCE_ROOT/image-provenance.json")
 sha = sha_file.read_text().split()[0]
 output.write_text(json.dumps({
     "image_path": str(image),
@@ -138,39 +138,39 @@ Then, inside the container, produce the environment manifest using the staged
 offline wheels and a node-local pytest target:
 
 ```bash
-export OFFLINE_WHEEL_DIR=/scratch/users/avirgoel/aick-2294/offline-wheels
+export OFFLINE_WHEEL_DIR=$OFFLINE_WHEEL_DIR
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --expected-image /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
-  --image-provenance /scratch/users/avirgoel/aick-2294/kreb-image-provenance.json \
+  --expected-image $IMAGE_PATH \
+  --image-provenance $EVIDENCE_ROOT/image-provenance.json \
   --expected-hip 7.13.99004 \
   --expected-python 3.12.13 \
-  --expected-comgr /opt/kreb/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/libamd_comgr.so.3 \
+  --expected-comgr $ROCKE_COMGR_LIB \
   --expected-arch gfx950 \
   --expected-device MI355X \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" \
   --source-root "$PWD" \
   --offline-wheel-dir "$OFFLINE_WHEEL_DIR" \
-  --pytest-target /tmp/aick2294-pydeps \
-  --output "$A/experiments/environment/austin-kreb-7.13.json"
-export AICK2294_ENVIRONMENT_JSON="$A/experiments/environment/austin-kreb-7.13.json"
+  --pytest-target $PYTEST_TARGET \
+  --output "$EVIDENCE_ROOT/environment.json"
+export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
 ```
 
 Validate that manifest, capture the frozen baseline, and run the benchmark:
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --validate "$AICK2294_ENVIRONMENT_JSON" \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+  --validate "$GDN_ENVIRONMENT_JSON" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m benchmarks.gfx950.gdn.capture_gdn_decode_baseline \
   --source-revision 260616e02ab8fc3d89b5cbd9e363a7f04641af29 \
   --batches 1,16,64,256 \
-  --output-manifest "$A/experiments/baseline/prechange-auto.json" \
-  --output-code-dir "$A/experiments/baseline/prechange-code" &&
+  --output-manifest "$EVIDENCE_ROOT/prechange-auto.json" \
+  --output-code-dir "$EVIDENCE_ROOT/prechange-code" &&
 python3 -m benchmarks.gfx950.gdn.benchmark_gdn_decode \
   --batches 1,16,64,256 --seed 2294 \
   --warmup-replays 10 --launches-per-graph 64 --rounds 12 --runs 5 \
-  --baseline-manifest "$A/experiments/baseline/prechange-auto.json" \
-  --output-dir "$A/experiments/baseline"
+  --baseline-manifest "$EVIDENCE_ROOT/prechange-auto.json" \
+  --output-dir "$EVIDENCE_ROOT/benchmark"
 ```
 
 Each row includes the stable `spec_id`
@@ -208,8 +208,8 @@ CPU-only coverage:
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --validate "$AICK2294_ENVIRONMENT_JSON" \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+  --validate "$GDN_ENVIRONMENT_JSON" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
@@ -222,8 +222,8 @@ On-device numeric coverage uses the same validation prefix:
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --validate "$AICK2294_ENVIRONMENT_JSON" \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+  --validate "$GDN_ENVIRONMENT_JSON" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m pytest library/tests/test_gdn_decode_gfx950_numeric.py -m gpu
 ```
 
@@ -284,9 +284,8 @@ For the simple reference path, there is no V split:
 grid = batch * num_v_heads
 ```
 
-At small batch, `blocks_per_v_dim` may be greater than one to create more
-workgroups and fill the GPU. At large batch, dispatch normally reduces the split
-because the batch already provides enough workgroups.
+Production auto always uses `blocks_per_v_dim=8`; batch changes the number of
+launched `(sequence, value_head, v_split)` workgroups, not the selected tile.
 
 `out_err` and `state_err` are maximum absolute errors against the fp32 reference.
 In the current coverage, state error is larger than output error. Both remain

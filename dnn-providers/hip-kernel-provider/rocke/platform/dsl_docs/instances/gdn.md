@@ -74,15 +74,15 @@ Each result contains the spec, kernel identity, signature, grid, and block.
 On the login host, create strict image provenance on shared scratch:
 
 ```bash
-sha256sum /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
-  > /scratch/users/avirgoel/aick-2294/kreb-image.sha256
+sha256sum $IMAGE_PATH \
+  > $EVIDENCE_ROOT/image.sha256
 python3 - <<'PY'
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-image = Path("/cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh")
-sha = Path("/scratch/users/avirgoel/aick-2294/kreb-image.sha256").read_text().split()[0]
-Path("/scratch/users/avirgoel/aick-2294/kreb-image-provenance.json").write_text(
+image = Path("$IMAGE_PATH")
+sha = Path("$EVIDENCE_ROOT/image.sha256").read_text().split()[0]
+Path("$EVIDENCE_ROOT/image-provenance.json").write_text(
     json.dumps({"image_path": str(image), "image_filename": image.name,
                 "sha256": sha, "host_command": f"sha256sum {image}",
                 "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
@@ -92,20 +92,20 @@ PY
 Inside the container, produce the fail-closed environment manifest:
 
 ```bash
-export OFFLINE_WHEEL_DIR=/scratch/users/avirgoel/aick-2294/offline-wheels
+export OFFLINE_WHEEL_DIR=$OFFLINE_WHEEL_DIR
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --expected-image /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
-  --image-provenance /scratch/users/avirgoel/aick-2294/kreb-image-provenance.json \
+  --expected-image $IMAGE_PATH \
+  --image-provenance $EVIDENCE_ROOT/image-provenance.json \
   --expected-hip 7.13.99004 \
   --expected-python 3.12.13 \
-  --expected-comgr /opt/kreb/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/libamd_comgr.so.3 \
+  --expected-comgr $ROCKE_COMGR_LIB \
   --expected-arch gfx950 --expected-device MI355X \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" \
   --source-root "$PWD" \
   --offline-wheel-dir "$OFFLINE_WHEEL_DIR" \
-  --pytest-target /tmp/aick2294-pydeps \
-  --output "$A/experiments/environment/austin-kreb-7.13.json"
-export AICK2294_ENVIRONMENT_JSON="$A/experiments/environment/austin-kreb-7.13.json"
+  --pytest-target $PYTEST_TARGET \
+  --output "$EVIDENCE_ROOT/environment.json"
+export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
 ```
 
 ## Validation
@@ -114,8 +114,8 @@ Run from `dnn-providers/hip-kernel-provider/rocke`:
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
-  --validate "$AICK2294_ENVIRONMENT_JSON" \
-  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+  --validate "$GDN_ENVIRONMENT_JSON" \
+  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
 PYTHONPATH=library:platform/python python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \

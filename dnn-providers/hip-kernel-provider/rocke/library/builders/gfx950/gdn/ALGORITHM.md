@@ -314,9 +314,9 @@ three ways:
 Live state per lane is `WTV_ITERS × WTK_ITERS × VPT` values, held **in registers**. The design is
 deliberately register-resident: the kernel allocates **no LDS and issues no barriers**.
 
-`BPV` is a parallelism-manufacturing knob, not a work-reducing one — each of the `BPV` workgroups
-re-loads `q` and `k` and re-runs the normalisation reductions. It buys occupancy at small batch and
-is retired at large batch, where the grid is already ample.
+`BPV` is a parallelism-manufacturing knob, not a work-reducing one — each of the
+eight static-default workgroups re-loads `q` and `k` and re-runs normalisation.
+Batch changes the total grid size; production auto does not change `BPV`.
 
 ### 4.3 Dataflow and pipeline
 
