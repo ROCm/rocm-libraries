@@ -39,6 +39,7 @@ _PINNED_KEYS = (
     "pytest",
     "llvm_flavor",
     "pytest_target",
+    "pytest_target_sha256",
     "environment",
     "offline_wheels",
 )
@@ -58,6 +59,16 @@ def _run(command, *, cwd=None):
 
 def _git(source: Path, *args: str) -> str:
     return _run(["git", *args], cwd=source).stdout.strip()
+
+
+def _tree_sha(root: Path) -> str:
+    digest = hashlib.sha256()
+    if not root.is_dir():
+        return ""
+    for path in sorted(candidate for candidate in root.rglob("*") if candidate.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(_sha(path).encode())
+    return digest.hexdigest()
 
 def _pytest_version_from_target(target: Path) -> str | None:
     if not target.is_dir():
@@ -107,6 +118,7 @@ def _bootstrap_pytest(wheel_dir: Path, target: Path) -> dict:
     return {
         "target": str(target.resolve()),
         "version": version,
+        "content_sha256": _tree_sha(target),
         "command": command,
         "stdout": stdout,
         "stderr": stderr,
@@ -172,13 +184,6 @@ def _current_facts(source: Path) -> dict:
 
 
 def validate(path: Path, expected_revision: str) -> dict:
-    doc_preview = json.loads(path.read_text())
-    target = Path(doc_preview.get("pytest_target", ""))
-    version = _pytest_version_from_target(target)
-    if not version or version != doc_preview.get("pytest"):
-        raise ValueError("pytest target missing or version changed")
-    if str(target) not in sys.path:
-        sys.path.insert(0, str(target))
     _validate_revision(expected_revision)
     doc = json.loads(path.read_text())
     recorded_sha = doc.pop("manifest_sha256", None)
@@ -194,6 +199,14 @@ def validate(path: Path, expected_revision: str) -> dict:
     )
     if missing:
         raise ValueError(f"environment manifest has empty fields: {missing}")
+    target = Path(doc["pytest_target"])
+    if _tree_sha(target) != doc["pytest_target_sha256"]:
+        raise ValueError("pytest target content hash changed")
+    version = _pytest_version_from_target(target)
+    if not version or version != doc.get("pytest"):
+        raise ValueError("pytest target missing or version changed")
+    if str(target) not in sys.path:
+        sys.path.insert(0, str(target))
     if doc["source_revision"] != expected_revision:
         raise ValueError("environment source revision mismatch")
     executing_source = Path(__file__).resolve().parents[4]
@@ -258,6 +271,7 @@ def main(argv=None) -> int:
         "offline_wheel_dir": str(args.offline_wheel_dir.resolve()),
         "offline_wheels": bootstrap["wheels"],
         "pytest_target": bootstrap["target"],
+        "pytest_target_sha256": bootstrap["content_sha256"],
         "pytest_install": {
             "command": bootstrap["command"],
             "stdout": bootstrap["stdout"],

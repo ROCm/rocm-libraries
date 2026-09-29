@@ -71,3 +71,26 @@ def test_bootstrap_rejects_missing_wheel_and_wrong_target(tmp_path):
     wrong.write_text("not a directory")
     with pytest.raises(RuntimeError, match="target"):
         module._bootstrap_pytest(wheel_dir, wrong)
+
+def test_existing_target_requires_recorded_content_hash(monkeypatch, tmp_path):
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    (wheel_dir / "pytest.whl").write_bytes(b"wheel")
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "pytest.py").write_text("clean")
+    monkeypatch.setattr(module, "_pytest_version_from_target", lambda _: "1.0")
+    result = module._bootstrap_pytest(wheel_dir, target)
+    assert result["content_sha256"] == module._tree_sha(target)
+    (target / "pytest.py").write_text("tampered")
+    assert module._tree_sha(target) != result["content_sha256"]
+
+
+def test_tampered_manifest_does_not_probe_manifest_target(monkeypatch, tmp_path):
+    manifest = tmp_path / "environment.json"
+    manifest.write_text('{"pytest_target":"/attacker/path","manifest_sha256":"bad"}')
+    called = []
+    monkeypatch.setattr(module, "_pytest_version_from_target", lambda path: called.append(path))
+    with pytest.raises(ValueError, match="SHA-256"):
+        module.validate(manifest, "a" * 40)
+    assert called == []
