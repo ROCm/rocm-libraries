@@ -74,6 +74,9 @@ Each result contains the spec, kernel identity, signature, grid, and block.
 Run from `dnn-providers/hip-kernel-provider/rocke`:
 
 ```bash
+python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
+  --validate "$AICK2294_ENVIRONMENT_JSON" \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 PYTHONPATH=library:platform/python python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \

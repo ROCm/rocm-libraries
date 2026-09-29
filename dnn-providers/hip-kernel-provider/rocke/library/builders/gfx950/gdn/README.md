@@ -163,6 +163,9 @@ does not change with batch or timing. Measurements are report-only.
 CPU-only coverage:
 
 ```bash
+python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
+  --validate "$AICK2294_ENVIRONMENT_JSON" \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
@@ -171,23 +174,19 @@ python3 -m pytest \
   -m "not gpu"
 ```
 
-On-device numeric coverage:
+On-device numeric coverage uses the same validation prefix:
 
 ```bash
-python3 -m pytest \
-  library/tests/test_gdn_decode_gfx950_numeric.py \
-  -m gpu
+python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
+  --validate "$AICK2294_ENVIRONMENT_JSON" \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
+python3 -m pytest library/tests/test_gdn_decode_gfx950_numeric.py -m gpu
 ```
 
-Re-record the golden LLVM-IR hashes **only when an emitted-code change is
-intentional and reviewed**:
-
-```bash
-python3 library/tests/test_gdn_decode_golden.py --write
-```
-
-Then rerun the golden test. A changed hash means the emitted LLVM IR changed; it
-does not by itself say whether the new code is correct.
+Golden fixtures are not campaign IR evidence. Campaign runs preserve and
+compare immutable corpora with `--write-ir-dir`, `--write-manifest`,
+`--compare-ir-dir`, and `--compare-manifest` after the same environment
+validation prefix. Do not use `--write` to re-bless an unexplained difference.
 
 The project-level check entry point is:
 
