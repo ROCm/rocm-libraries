@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -43,6 +44,17 @@ _ARCH = "gfx950"
 _LIB_ROOT = str(Path(__file__).resolve().parent.parent)
 if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
+_GUARD_SOURCE = (
+    Path(__file__).resolve().parent.parent
+    / "benchmarks/gfx950/gdn/environment_guard.py"
+)
+_GUARD_SPEC = importlib.util.spec_from_file_location("gdn_environment_guard", _GUARD_SOURCE)
+if _GUARD_SPEC is None or _GUARD_SPEC.loader is None:
+    raise RuntimeError(f"cannot load environment guard from {_GUARD_SOURCE}")
+_GUARD_MODULE = importlib.util.module_from_spec(_GUARD_SPEC)
+_GUARD_SPEC.loader.exec_module(_GUARD_MODULE)
+validate_environment = _GUARD_MODULE.validate_environment
+
 
 
 def _cases():
@@ -114,6 +126,7 @@ def _write_ir_artifacts(
     source_revision: str | None = None,
 ):
     """Write immutable LLVM corpus and optionally compare exact case sets."""
+    validate_environment()
     from dataclasses import asdict
     from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 
@@ -278,7 +291,7 @@ def test_build_doc_refuses_lowering_failure(monkeypatch):
         _build_doc()
 
 
-if __name__ == "__main__":
+def _main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -288,7 +301,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare-ir-dir", type=Path)
     parser.add_argument("--compare-manifest", type=Path)
     parser.add_argument("--source-revision")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.write_ir_dir or args.write_manifest or args.compare_ir_dir:
         if args.write_ir_dir is None or args.write_manifest is None:
             parser.error("--write-ir-dir and --write-manifest are required together")
@@ -300,9 +313,15 @@ if __name__ == "__main__":
             source_revision=args.source_revision,
         )
     elif args.write:
+        validate_environment()
+        doc = _build_doc()
         _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        _GOLDEN.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
         print(f"wrote {_GOLDEN}")
     else:
         test_gdn_decode_ir_matches_golden()
         test_every_shipped_configuration_is_recorded()
+
+
+if __name__ == "__main__":
+    _main()

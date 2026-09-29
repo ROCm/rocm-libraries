@@ -4,6 +4,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,3 +32,23 @@ def test_summary_rejects_missing_candidate_arms(tmp_path):
         path.joinpath("raw-device-samples.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
     with pytest.raises(RuntimeError, match="incomplete arm counts"):
         module._summarize(tmp_path, 5, (1,))
+
+
+def test_main_refuses_before_gpu_or_output(monkeypatch, tmp_path):
+    monkeypatch.delenv("GDN_ENVIRONMENT_JSON", raising=False)
+    monkeypatch.setenv("AICK2294_APPROVED_IMPLEMENTATION_REVISION", "a" * 40)
+    monkeypatch.setitem(
+        sys.modules,
+        "benchmarks.gfx950.gdn.environment_guard",
+        SimpleNamespace(
+            validate_environment=lambda: (_ for _ in ()).throw(
+                RuntimeError("GDN_ENVIRONMENT_JSON is required")
+            )
+        ),
+    )
+    output = tmp_path / "results"
+
+    with pytest.raises(RuntimeError, match="GDN_ENVIRONMENT_JSON is required"):
+        module.main(["--correctness-only", "--output-dir", str(output)])
+
+    assert not output.exists()

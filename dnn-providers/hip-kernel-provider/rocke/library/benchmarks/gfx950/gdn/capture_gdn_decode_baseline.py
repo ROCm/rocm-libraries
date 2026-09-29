@@ -218,6 +218,9 @@ def main(argv=None) -> int:
     parser.add_argument("--internal-worker-revision")
     parser.add_argument("--internal-worker-rows", type=Path)
     args = parser.parse_args(argv)
+    from benchmarks.gfx950.gdn.environment_guard import validate_environment
+
+    environment = validate_environment()
     batches = tuple(int(value) for value in args.batches.split(","))
     if args.internal_worker_root:
         actual = _git(args.internal_worker_root, "rev-parse", "HEAD")
@@ -235,9 +238,6 @@ def main(argv=None) -> int:
         return 0
     if not args.source_revision or not args.output_manifest:
         parser.error("producer mode requires --source-revision and --output-manifest")
-    from benchmarks.gfx950.gdn.environment_guard import validate_environment
-
-    environment = validate_environment()
 
     repo = (args.repo or Path.cwd()).resolve()
     repo = Path(_git(repo, "rev-parse", "--show-toplevel"))
