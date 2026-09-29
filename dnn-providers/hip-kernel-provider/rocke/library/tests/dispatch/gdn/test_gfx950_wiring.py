@@ -103,9 +103,7 @@ class TestSpecIdPin(unittest.TestCase):
 
     def test_every_legal_pin_is_reachable_at_any_batch(self):
         for candidate in gdn_candidates():
-            req = _req(
-                64, algorithm=candidate.algorithm, spec_id=candidate.spec_id
-            )
+            req = _req(64, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
             if not candidate.admits(req)[0]:
                 continue
             with self.subTest(spec_id=candidate.spec_id):
