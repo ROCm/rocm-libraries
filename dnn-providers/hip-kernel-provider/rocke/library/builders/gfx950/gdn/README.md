@@ -109,22 +109,42 @@ measurement after correctness has already been established.
 
 ## Benchmark registered candidates
 
-All benchmark commands require a validated environment manifest. First, on the
-login host where the image is visible, create the image provenance record under
-`$EVIDENCE_ROOT`:
+All evidence commands below use module invocation from
+`dnn-providers/hip-kernel-provider/rocke`. They fail closed when a required
+shared helper variable is unset or when an observed value differs from its
+expected pin.
+
+Set the shared paths and expected versions for the evidence run:
 
 ```bash
-sha256sum $IMAGE_PATH \
-  > $EVIDENCE_ROOT/image.sha256
+export IMAGE_PATH=<container-image>
+export IMAGE_PROVENANCE_JSON="$EVIDENCE_ROOT/image-provenance.json"
+export EVIDENCE_ROOT=<shared-evidence-directory>
+export OFFLINE_WHEEL_DIR=<offline-wheel-directory>
+export ROCKE_COMGR_LIB=<comgr-library>
+export PYTEST_TARGET=<node-local-pytest-directory>
+export EXPECTED_HIP_VERSION=<hip-version>
+export EXPECTED_PYTHON_VERSION=<python-version>
+export EXPECTED_GPU_ARCH=<gpu-architecture>
+export EXPECTED_GPU_DEVICE=<gpu-device-name>
+export AICK2294_APPROVED_IMPLEMENTATION_REVISION=<40-hex>
+```
+
+Image provenance is optional. When the run pins an image, create the provenance
+record on the host where `$IMAGE_PATH` is visible:
+
+```bash
+sha256sum "$IMAGE_PATH" > "$EVIDENCE_ROOT/image.sha256"
+IMAGE_PATH="$IMAGE_PATH" IMAGE_PROVENANCE_JSON="$IMAGE_PROVENANCE_JSON" \
 python3 - <<'PY'
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-image = Path("$IMAGE_PATH")
-sha_file = Path("$EVIDENCE_ROOT/image.sha256")
-output = Path("$EVIDENCE_ROOT/image-provenance.json")
-sha = sha_file.read_text().split()[0]
-output.write_text(json.dumps({
+
+image = Path(os.environ["IMAGE_PATH"])
+sha = Path(os.environ["EVIDENCE_ROOT"], "image.sha256").read_text().split()[0]
+Path(os.environ["IMAGE_PROVENANCE_JSON"]).write_text(json.dumps({
     "image_path": str(image),
     "image_filename": image.name,
     "sha256": sha,
@@ -134,24 +154,32 @@ output.write_text(json.dumps({
 PY
 ```
 
-Then, inside the container, produce the environment manifest using the staged
-offline wheels and a node-local pytest target:
+Inside the container, produce the environment manifest with every expected pin,
+the approved source revision and repository root, offline wheels, and the
+node-local pytest target. Omit `--expected-image` and `--image-provenance`
+together only when image provenance is not part of the evidence:
 
 ```bash
-export OFFLINE_WHEEL_DIR=$OFFLINE_WHEEL_DIR
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --expected-image $IMAGE_PATH \
-  --image-provenance $EVIDENCE_ROOT/image-provenance.json \
-  --expected-hip 7.13.99004 \
-  --expected-python 3.12.13 \
+  --image-provenance $IMAGE_PROVENANCE_JSON \
+  --expected-hip $EXPECTED_HIP_VERSION \
+  --expected-python $EXPECTED_PYTHON_VERSION \
   --expected-comgr $ROCKE_COMGR_LIB \
-  --expected-arch gfx950 \
-  --expected-device MI355X \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" \
+  --expected-arch $EXPECTED_GPU_ARCH \
+  --expected-device $EXPECTED_GPU_DEVICE \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" \
   --source-root "$PWD" \
   --offline-wheel-dir "$OFFLINE_WHEEL_DIR" \
-  --pytest-target $PYTEST_TARGET \
+  --pytest-target "$PYTEST_TARGET" \
   --output "$EVIDENCE_ROOT/environment.json"
+export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
+```
+
+Keep both exports in the same shell before any evidence consumer:
+
+```bash
+export AICK2294_APPROVED_IMPLEMENTATION_REVISION=<40-hex>
 export GDN_ENVIRONMENT_JSON="$EVIDENCE_ROOT/environment.json"
 ```
 
@@ -160,7 +188,7 @@ Validate that manifest, capture the frozen baseline, and run the benchmark:
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --validate "$GDN_ENVIRONMENT_JSON" \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m benchmarks.gfx950.gdn.capture_gdn_decode_baseline \
   --source-revision 260616e02ab8fc3d89b5cbd9e363a7f04641af29 \
   --batches 1,16,64,256 \
@@ -209,7 +237,7 @@ CPU-only coverage:
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --validate "$GDN_ENVIRONMENT_JSON" \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
@@ -223,7 +251,7 @@ On-device numeric coverage uses the same validation prefix:
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
   --validate "$GDN_ENVIRONMENT_JSON" \
-  --expected-source-revision "$APPROVED_IMPLEMENTATION_REVISION" &&
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" &&
 python3 -m pytest library/tests/test_gdn_decode_gfx950_numeric.py -m gpu
 ```
 
