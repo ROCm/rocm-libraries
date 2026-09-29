@@ -25,10 +25,16 @@ _PINNED_KEYS = (
     "comgr_rocm_version",
     "gpu_arch",
     "gpu_name",
+    "comgr_sha256",
+    "offline_wheel_dir",
     "gpu_uuid",
     "source_revision",
     "source_root",
     "hostname",
+    "python_executable",
+    "host_driver",
+    "partition_mode",
+    "clocks_power",
     "torch",
     "pytest",
     "llvm_flavor",
@@ -78,6 +84,10 @@ def _current_facts(source: Path) -> dict:
         "hip": str(torch.version.hip),
         "python": ".".join(map(str, sys.version_info[:3])),
         "pytest": str(pytest.__version__),
+        "python_executable": sys.executable,
+        "host_driver": os.environ.get("AICK2294_HOST_DRIVER", ""),
+        "partition_mode": os.environ.get("AICK2294_PARTITION_MODE", ""),
+        "clocks_power": os.environ.get("AICK2294_CLOCKS_POWER", ""),
         "comgr_rocm_version": ".".join(
             map(str, resolved_lib_rocm_version() or ())
         ),
@@ -109,14 +119,29 @@ def validate(path: Path, expected_revision: str) -> dict:
     if doc.get("schema") != SCHEMA:
         raise ValueError("environment manifest schema mismatch")
     missing = [key for key in _PINNED_KEYS if not doc.get(key)]
+    required_env = ("ROCR_VISIBLE_DEVICES", "ROCKE_LLVM_FLAVOR", "ROCKE_COMGR_LIB", "LD_LIBRARY_PATH")
+    missing.extend(
+        f"environment.{key}" for key in required_env if not doc.get("environment", {}).get(key)
+    )
     if missing:
         raise ValueError(f"environment manifest has empty fields: {missing}")
     if doc["source_revision"] != expected_revision:
         raise ValueError("environment source revision mismatch")
-    current = _current_facts(Path(doc["source_root"]))
-    for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "environment"):
+    executing_source = Path(__file__).resolve().parents[4]
+    if executing_source != Path(doc["source_root"]).resolve():
+        raise ValueError("environment source root does not match executing module")
+    current = _current_facts(executing_source)
+    for key in ("hostname", "gpu_name", "gpu_arch", "gpu_uuid", "torch", "hip", "python", "python_executable", "pytest", "comgr_rocm_version", "source_revision", "source_root", "llvm_flavor", "host_driver", "partition_mode", "clocks_power", "environment"):
         if current[key] != doc[key]:
             raise ValueError(f"environment field changed: {key}")
+    if _sha(Path(doc["image"])) != doc["image_sha256"]:
+        raise ValueError("image SHA-256 changed")
+    if _sha(Path(doc["comgr"])) != doc["comgr_sha256"]:
+        raise ValueError("comgr SHA-256 changed")
+    for wheel in doc["offline_wheels"]:
+        wheel_path = Path(doc["offline_wheel_dir"]) / wheel["file"]
+        if _sha(wheel_path) != wheel["sha256"]:
+            raise ValueError(f"offline wheel hash changed: {wheel['file']}")
     if Path(os.environ.get("AICK2294_ENVIRONMENT_JSON", path)).resolve() != path.resolve():
         raise ValueError("AICK2294_ENVIRONMENT_JSON does not name validated manifest")
     return dict(doc, manifest_sha256=recorded_sha)
@@ -163,6 +188,8 @@ def main(argv=None) -> int:
         "image": str(args.expected_image.resolve()),
         "image_sha256": _sha(args.expected_image),
         "comgr": str(args.expected_comgr.resolve()),
+        "comgr_sha256": _sha(args.expected_comgr),
+        "offline_wheel_dir": str(args.offline_wheel_dir.resolve()),
         "offline_wheels": [{"file": wheel.name, "sha256": _sha(wheel)} for wheel in wheels],
         "pytest_install": {"command": install, "stdout": installed.stdout, "stderr": installed.stderr},
         **facts,
