@@ -110,8 +110,52 @@ measurement after correctness has already been established.
 ## Benchmark registered candidates
 
 All campaign commands require a validated revision-04 environment manifest.
-After producing it with `preflight_gdn_environment.py`, capture the frozen
-baseline and then run the correctness-gated benchmark:
+First, on the login host where `/cluster/images` is visible, create the image
+provenance record on shared scratch:
+
+```bash
+sha256sum /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
+  > /scratch/users/avirgoel/aick-2294/kreb-image.sha256
+python3 - <<'PY'
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+image = Path("/cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh")
+sha_file = Path("/scratch/users/avirgoel/aick-2294/kreb-image.sha256")
+output = Path("/scratch/users/avirgoel/aick-2294/kreb-image-provenance.json")
+sha = sha_file.read_text().split()[0]
+output.write_text(json.dumps({
+    "image_path": str(image),
+    "image_filename": image.name,
+    "sha256": sha,
+    "host_command": f"sha256sum {image}",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
+}) + "\n")
+PY
+```
+
+Then, inside the container, produce the environment manifest using the staged
+offline wheels and a node-local pytest target:
+
+```bash
+export OFFLINE_WHEEL_DIR=/scratch/users/avirgoel/aick-2294/offline-wheels
+python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
+  --expected-image /cluster/images/avirgoel/kreb-7.13-latest-gfx950.sqsh \
+  --image-provenance /scratch/users/avirgoel/aick-2294/kreb-image-provenance.json \
+  --expected-hip 7.13.99004 \
+  --expected-python 3.12.13 \
+  --expected-comgr /opt/kreb/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/libamd_comgr.so.3 \
+  --expected-arch gfx950 \
+  --expected-device MI355X \
+  --expected-source-revision "$AICK2294_APPROVED_IMPLEMENTATION_REVISION" \
+  --source-root "$PWD" \
+  --offline-wheel-dir "$OFFLINE_WHEEL_DIR" \
+  --pytest-target /tmp/aick2294-pydeps \
+  --output "$A/experiments/environment/austin-kreb-7.13.json"
+export AICK2294_ENVIRONMENT_JSON="$A/experiments/environment/austin-kreb-7.13.json"
+```
+
+Validate that manifest, capture the frozen baseline, and run the benchmark:
 
 ```bash
 python3 -m benchmarks.gfx950.gdn.preflight_gdn_environment \
