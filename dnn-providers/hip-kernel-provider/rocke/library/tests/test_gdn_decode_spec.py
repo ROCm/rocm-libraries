@@ -218,18 +218,13 @@ class TestEmission(unittest.TestCase):
                 llvm = _lower(GdnDecodeSpec(simple=simple))
                 self.assertIn("define amdgpu_kernel", llvm)
 
-    def test_every_tuned_tile_emits(self):
-        from dispatch.gdn.gfx950 import _TUNED_TILES
+    def test_representative_registered_tiles_emit(self):
+        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
 
-        for _, tile, spec_id in _TUNED_TILES:
-            with self.subTest(spec_id=spec_id):
-                spec = dc.replace(
-                    GdnDecodeSpec(),
-                    num_warps=tile[0],
-                    warp_threads_k=tile[1],
-                    blocks_per_v_dim=tile[2],
-                )
-                self.assertIn("define amdgpu_kernel", _lower(spec))
+        results = dispatch_gdn_decode_all(GdnDecodeRequest(batch=16, arch="gfx950"))
+        for result in (results[0], results[len(results) // 2], results[-1]):
+            with self.subTest(spec_id=result.candidate.spec_id):
+                self.assertIn("define amdgpu_kernel", _lower(result.spec))
 
     def test_distinct_tiles_emit_distinct_code(self):
         # If two tiles produced identical IR the tuning table would be choosing

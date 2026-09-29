@@ -50,15 +50,24 @@ alignment, workgroup size, and divisibility of the K and V tiles.
 ## Dispatch
 
 ```python
-from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
+from dispatch.gdn import (
+    GdnDecodeRequest,
+    dispatch_gdn_decode,
+    dispatch_gdn_decode_all,
+)
 
-result = dispatch_gdn_decode(GdnDecodeRequest(batch=16, arch="gfx950"))
+request = GdnDecodeRequest(batch=16, arch="gfx950")
+production = dispatch_gdn_decode(request)
+candidates = dispatch_gdn_decode_all(request)
 ```
 
-The result contains the selected `GdnDecodeSpec`, kernel identity, signature,
-and launch grid and block. An explicit `spec_id` selects a registered tile for
-benchmarking or replay. Candidate admission ends in `is_valid_spec()`, so
-dispatch cannot offer a tile that the kernel rejects.
+The registry declares 180 stable tile identities. `is_valid_spec()` filters
+that configured space for each request; the default D128 request admits 54.
+Production `auto` deterministically prefers `(num_warps=2,
+warp_threads_k=16, blocks_per_v_dim=8)` whenever it is legal. It never measures
+at runtime and does not select by batch. An explicit `spec_id`, such as
+`nw4_wtk16_bpv8`, selects that exact legal tile for benchmarking or replay.
+Each result contains the spec, kernel identity, signature, grid, and block.
 
 ## Validation
 
@@ -68,7 +77,8 @@ Run from `dnn-providers/hip-kernel-provider/rocke`:
 PYTHONPATH=library:platform/python python3 -m pytest \
   library/tests/test_gdn_decode_spec.py \
   library/tests/test_gdn_decode_golden.py \
-  library/tests/dispatch/gdn/test_gfx950_wiring.py
+  library/tests/dispatch/gdn/test_gfx950_wiring.py \
+  library/tests/dispatch/gdn/test_gfx950_registry.py
 ```
 
 The on-device output and recurrent-state checks are in
