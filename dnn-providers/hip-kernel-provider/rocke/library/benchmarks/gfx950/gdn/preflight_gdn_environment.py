@@ -38,6 +38,7 @@ _PINNED_KEYS = (
     "torch",
     "pytest",
     "llvm_flavor",
+    "pytest_target",
     "environment",
     "offline_wheels",
 )
@@ -57,6 +58,60 @@ def _run(command, *, cwd=None):
 
 def _git(source: Path, *args: str) -> str:
     return _run(["git", *args], cwd=source).stdout.strip()
+
+def _pytest_version_from_target(target: Path) -> str | None:
+    if not target.is_dir():
+        return None
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); import pytest; print(pytest.__version__)",
+        str(target),
+    ]
+    try:
+        return _run(command).stdout.strip() or None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _bootstrap_pytest(wheel_dir: Path, target: Path) -> dict:
+    wheels = sorted(wheel_dir.glob("*.whl"))
+    if not wheels:
+        raise RuntimeError("offline wheel directory contains no wheels")
+    if target.exists() and not target.is_dir():
+        raise RuntimeError("pytest target must be a directory")
+    version = _pytest_version_from_target(target)
+    stdout = stderr = ""
+    command = None
+    if version is None:
+        target.mkdir(parents=True, exist_ok=True)
+        command = [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--find-links",
+            str(wheel_dir),
+            "--target",
+            str(target),
+            "pytest",
+        ]
+        installed = _run(command)
+        stdout, stderr = installed.stdout, installed.stderr
+        version = _pytest_version_from_target(target)
+    if not version:
+        raise RuntimeError("pytest is not importable from explicit target")
+    if str(target) not in sys.path:
+        sys.path.insert(0, str(target))
+    return {
+        "target": str(target.resolve()),
+        "version": version,
+        "command": command,
+        "stdout": stdout,
+        "stderr": stderr,
+        "wheels": [{"file": wheel.name, "sha256": _sha(wheel)} for wheel in wheels],
+    }
 
 def _hardware_facts(torch_module) -> dict:
     if torch_module.cuda.device_count() != 1:
@@ -117,6 +172,13 @@ def _current_facts(source: Path) -> dict:
 
 
 def validate(path: Path, expected_revision: str) -> dict:
+    doc_preview = json.loads(path.read_text())
+    target = Path(doc_preview.get("pytest_target", ""))
+    version = _pytest_version_from_target(target)
+    if not version or version != doc_preview.get("pytest"):
+        raise ValueError("pytest target missing or version changed")
+    if str(target) not in sys.path:
+        sys.path.insert(0, str(target))
     _validate_revision(expected_revision)
     doc = json.loads(path.read_text())
     recorded_sha = doc.pop("manifest_sha256", None)
@@ -166,20 +228,17 @@ def main(argv=None) -> int:
     parser.add_argument("--expected-source-revision", required=True)
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--offline-wheel-dir", type=Path)
+    parser.add_argument("--pytest-target", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     _validate_revision(args.expected_source_revision)
     if args.validate:
         validate(args.validate.resolve(), args.expected_source_revision)
         return 0
-    required = (args.expected_image, args.expected_hip, args.expected_python, args.expected_comgr, args.expected_arch, args.expected_device, args.source_root, args.offline_wheel_dir, args.output)
+    required = (args.expected_image, args.expected_hip, args.expected_python, args.expected_comgr, args.expected_arch, args.expected_device, args.source_root, args.offline_wheel_dir, args.pytest_target, args.output)
     if any(value is None for value in required):
-        parser.error("producer mode requires every --expected/--source/--offline/--output argument")
-    wheels = sorted(args.offline_wheel_dir.glob("*.whl"))
-    if not wheels:
-        raise RuntimeError("offline wheel directory contains no wheels")
-    install = [sys.executable, "-m", "pip", "install", "--no-index", "--find-links", str(args.offline_wheel_dir), "pytest"]
-    installed = _run(install)
+        parser.error("producer mode requires every --expected/--source/--offline/--pytest-target/--output argument")
+    bootstrap = _bootstrap_pytest(args.offline_wheel_dir.resolve(), args.pytest_target.resolve())
     source = args.source_root.resolve()
     facts = _current_facts(source)
     if facts["source_revision"] != args.expected_source_revision:
@@ -197,9 +256,15 @@ def main(argv=None) -> int:
         "comgr": str(args.expected_comgr.resolve()),
         "comgr_sha256": _sha(args.expected_comgr),
         "offline_wheel_dir": str(args.offline_wheel_dir.resolve()),
-        "offline_wheels": [{"file": wheel.name, "sha256": _sha(wheel)} for wheel in wheels],
-        "pytest_install": {"command": install, "stdout": installed.stdout, "stderr": installed.stderr},
+        "offline_wheels": bootstrap["wheels"],
+        "pytest_target": bootstrap["target"],
+        "pytest_install": {
+            "command": bootstrap["command"],
+            "stdout": bootstrap["stdout"],
+            "stderr": bootstrap["stderr"],
+        },
         **facts,
+        "pytest": bootstrap["version"],
     }
     canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
     doc["manifest_sha256"] = hashlib.sha256(canonical).hexdigest()

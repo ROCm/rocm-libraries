@@ -34,3 +34,40 @@ def test_hardware_requires_exactly_one_gpu_and_known_uuid(monkeypatch):
     Cuda.get_device_properties = staticmethod(lambda _: Props())
     with pytest.raises(RuntimeError, match="GPU UUID"):
         module._hardware_facts(Torch())
+
+def test_bootstrap_installs_into_explicit_target(monkeypatch, tmp_path):
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    (wheel_dir / "pytest-1-py3-none-any.whl").write_bytes(b"wheel")
+    target = tmp_path / "pydeps"
+    calls = []
+
+    def fake_run(command, **_):
+        calls.append(command)
+        target.mkdir(exist_ok=True)
+        (target / "pytest").mkdir()
+        class Result:
+            stdout = "installed"
+            stderr = ""
+        return Result()
+
+    monkeypatch.setattr(module, "_run", fake_run)
+    versions = iter((None, "1.0"))
+    monkeypatch.setattr(module, "_pytest_version_from_target", lambda path: next(versions))
+    result = module._bootstrap_pytest(wheel_dir, target)
+    assert "--no-index" in calls[0]
+    assert calls[0][calls[0].index("--target") + 1] == str(target)
+    assert result["target"] == str(target.resolve())
+    assert result["version"] == "1.0"
+
+
+def test_bootstrap_rejects_missing_wheel_and_wrong_target(tmp_path):
+    wheel_dir = tmp_path / "empty"
+    wheel_dir.mkdir()
+    with pytest.raises(RuntimeError, match="no wheels"):
+        module._bootstrap_pytest(wheel_dir, tmp_path / "target")
+    wheel_dir.joinpath("pytest-1-py3-none-any.whl").write_bytes(b"wheel")
+    wrong = tmp_path / "file"
+    wrong.write_text("not a directory")
+    with pytest.raises(RuntimeError, match="target"):
+        module._bootstrap_pytest(wheel_dir, wrong)
