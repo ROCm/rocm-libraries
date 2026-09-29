@@ -16,6 +16,21 @@ assert _SPEC is not None and _SPEC.loader is not None
 guard = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(guard)
 
+_PINS = {
+    "GDN_EXPECTED_IMAGE_SHA256": "a" * 64,
+    "GDN_EXPECTED_COMPILER_VERSION": "compiler",
+    "GDN_EXPECTED_COMGR_ROCM_VERSION": "7.13",
+    "GDN_EXPECTED_LLVM_FLAVOR": "llvm23",
+    "GDN_EXPECTED_BACKEND_MODE": "python",
+}
+
+
+def _set_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("GDN_ENVIRONMENT_JSON", str(tmp_path / "environment.json"))
+    monkeypatch.setenv("AICK2294_APPROVED_IMPLEMENTATION_REVISION", "b" * 40)
+    for name, value in _PINS.items():
+        monkeypatch.setenv(name, value)
+
 
 def test_environment_manifest_is_required(monkeypatch):
     monkeypatch.delenv("GDN_ENVIRONMENT_JSON", raising=False)
@@ -34,17 +49,15 @@ def test_approved_revision_must_be_lowercase_full_sha(monkeypatch, tmp_path):
 
 
 def test_validator_result_and_failure_are_propagated(monkeypatch, tmp_path):
+    _set_env(monkeypatch, tmp_path)
     manifest_path = tmp_path / "environment.json"
     revision = "b" * 40
-    monkeypatch.setenv("GDN_ENVIRONMENT_JSON", str(manifest_path))
-    monkeypatch.setenv("AICK2294_APPROVED_IMPLEMENTATION_REVISION", revision)
     expected = {"source_revision": revision, "manifest_sha256": "c" * 64}
 
     class Loader:
         @staticmethod
         def exec_module(module):
-            module.validate = lambda path, approved: expected
-
+            module.validate = lambda path, approved, **pins: expected
     monkeypatch.setattr(
         guard.importlib.util,
         "spec_from_file_location",
@@ -61,7 +74,7 @@ def test_validator_result_and_failure_are_propagated(monkeypatch, tmp_path):
     class FailingLoader:
         @staticmethod
         def exec_module(module):
-            def fail(*_):
+            def fail(*_, **__):
                 raise ValueError("validator rejected manifest")
 
             module.validate = fail
@@ -72,4 +85,11 @@ def test_validator_result_and_failure_are_propagated(monkeypatch, tmp_path):
         lambda *_: SimpleNamespace(loader=FailingLoader()),
     )
     with pytest.raises(ValueError, match="validator rejected manifest"):
+        guard.validate_environment()
+
+@pytest.mark.parametrize("missing", tuple(_PINS))
+def test_explicit_pin_is_required(monkeypatch, tmp_path, missing):
+    _set_env(monkeypatch, tmp_path)
+    monkeypatch.delenv(missing)
+    with pytest.raises(RuntimeError, match=missing):
         guard.validate_environment()

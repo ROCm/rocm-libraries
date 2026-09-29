@@ -311,8 +311,8 @@ def validate(path: Path, expected_revision: str, *, image_sha256: str,
         wheel_path = Path(doc["offline_wheel_dir"]) / wheel["file"]
         if _sha(wheel_path) != wheel["sha256"]:
             raise ValueError(f"offline wheel hash changed: {wheel['file']}")
-    if Path(os.environ.get("AICK2294_ENVIRONMENT_JSON", path)).resolve() != path.resolve():
-        raise ValueError("AICK2294_ENVIRONMENT_JSON does not name validated manifest")
+    if Path(os.environ.get("GDN_ENVIRONMENT_JSON", path)).resolve() != path.resolve():
+        raise ValueError("GDN_ENVIRONMENT_JSON does not name validated manifest")
     return dict(doc, manifest_sha256=recorded_sha)
 
 
@@ -422,7 +422,7 @@ def main(argv=None) -> int:
     doc["manifest_sha256"] = hashlib.sha256(canonical).hexdigest()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    os.environ["AICK2294_ENVIRONMENT_JSON"] = str(args.output.resolve())
+    os.environ["GDN_ENVIRONMENT_JSON"] = str(args.output.resolve())
     validate(
         args.output.resolve(),
         args.expected_source_revision,
