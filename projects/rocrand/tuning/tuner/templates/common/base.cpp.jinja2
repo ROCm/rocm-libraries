@@ -187,7 +187,8 @@ extern "C" float {{algo_name}}_wrapper(
     {% endblock %}
 
     {% block primbench_executor %}
-    auto executor = primbench::executor(1, args, settings, primbench::flags::sync);
+    settings.sync = true;
+    auto executor = primbench::executor(1, args, settings);
     {% endblock %}
 
     {% block set_up_settings %}
