@@ -479,6 +479,47 @@ void dtrtri_(char* uplo, char* diag, int* n, double* A, int* lda, int* info);
 void ctrtri_(char* uplo, char* diag, int* n, rocblas_float_complex* A, int* lda, int* info);
 void ztrtri_(char* uplo, char* diag, int* n, rocblas_double_complex* A, int* lda, int* info);
 
+void strtrs_(char* uplo,
+             char* trans,
+             char* diag,
+             int* n,
+             int* nrhs,
+             float* A,
+             int* lda,
+             float* B,
+             int* ldb,
+             int* info);
+void dtrtrs_(char* uplo,
+             char* trans,
+             char* diag,
+             int* n,
+             int* nrhs,
+             double* A,
+             int* lda,
+             double* B,
+             int* ldb,
+             int* info);
+void ctrtrs_(char* uplo,
+             char* trans,
+             char* diag,
+             int* n,
+             int* nrhs,
+             rocblas_float_complex* A,
+             int* lda,
+             rocblas_float_complex* B,
+             int* ldb,
+             int* info);
+void ztrtrs_(char* uplo,
+             char* trans,
+             char* diag,
+             int* n,
+             int* nrhs,
+             rocblas_double_complex* A,
+             int* lda,
+             rocblas_double_complex* B,
+             int* ldb,
+             int* info);
+
 void sgetrf_(int* m, int* n, float* A, int* lda, int* ipiv, int* info);
 void dgetrf_(int* m, int* n, double* A, int* lda, int* ipiv, int* info);
 void cgetrf_(int* m, int* n, rocblas_float_complex* A, int* lda, int* ipiv, int* info);
@@ -6717,6 +6758,79 @@ void cpu_trtri<rocblas_double_complex>(rocblas_fill uplo,
     char uploC = rocblas2char_fill(uplo);
     char diagC = rocblas2char_diagonal(diag);
     ztrtri_(&uploC, &diagC, &n, A, &lda, info);
+}
+
+// trtrs
+template <>
+void cpu_trtrs<float>(rocblas_fill uplo,
+                      rocblas_operation trans,
+                      rocblas_diagonal diag,
+                      rocblas_int n,
+                      rocblas_int nrhs,
+                      float* A,
+                      rocblas_int lda,
+                      float* B,
+                      rocblas_int ldb,
+                      rocblas_int* info)
+{
+    char uploC = rocblas2char_fill(uplo);
+    char transC = rocblas2char_operation(trans);
+    char diagC = rocblas2char_diagonal(diag);
+    strtrs_(&uploC, &transC, &diagC, &n, &nrhs, A, &lda, B, &ldb, info);
+}
+
+template <>
+void cpu_trtrs<double>(rocblas_fill uplo,
+                       rocblas_operation trans,
+                       rocblas_diagonal diag,
+                       rocblas_int n,
+                       rocblas_int nrhs,
+                       double* A,
+                       rocblas_int lda,
+                       double* B,
+                       rocblas_int ldb,
+                       rocblas_int* info)
+{
+    char uploC = rocblas2char_fill(uplo);
+    char transC = rocblas2char_operation(trans);
+    char diagC = rocblas2char_diagonal(diag);
+    dtrtrs_(&uploC, &transC, &diagC, &n, &nrhs, A, &lda, B, &ldb, info);
+}
+
+template <>
+void cpu_trtrs<rocblas_float_complex>(rocblas_fill uplo,
+                                      rocblas_operation trans,
+                                      rocblas_diagonal diag,
+                                      rocblas_int n,
+                                      rocblas_int nrhs,
+                                      rocblas_float_complex* A,
+                                      rocblas_int lda,
+                                      rocblas_float_complex* B,
+                                      rocblas_int ldb,
+                                      rocblas_int* info)
+{
+    char uploC = rocblas2char_fill(uplo);
+    char transC = rocblas2char_operation(trans);
+    char diagC = rocblas2char_diagonal(diag);
+    ctrtrs_(&uploC, &transC, &diagC, &n, &nrhs, A, &lda, B, &ldb, info);
+}
+
+template <>
+void cpu_trtrs<rocblas_double_complex>(rocblas_fill uplo,
+                                       rocblas_operation trans,
+                                       rocblas_diagonal diag,
+                                       rocblas_int n,
+                                       rocblas_int nrhs,
+                                       rocblas_double_complex* A,
+                                       rocblas_int lda,
+                                       rocblas_double_complex* B,
+                                       rocblas_int ldb,
+                                       rocblas_int* info)
+{
+    char uploC = rocblas2char_fill(uplo);
+    char transC = rocblas2char_operation(trans);
+    char diagC = rocblas2char_diagonal(diag);
+    ztrtrs_(&uploC, &transC, &diagC, &n, &nrhs, A, &lda, B, &ldb, info);
 }
 
 // getri

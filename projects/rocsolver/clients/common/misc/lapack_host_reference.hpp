@@ -291,6 +291,18 @@ void cpu_trtri(rocblas_fill uplo,
                rocblas_int* info);
 
 template <typename T>
+void cpu_trtrs(rocblas_fill uplo,
+               rocblas_operation trans,
+               rocblas_diagonal diag,
+               rocblas_int n,
+               rocblas_int nrhs,
+               T* A,
+               rocblas_int lda,
+               T* B,
+               rocblas_int ldb,
+               rocblas_int* info);
+
+template <typename T>
 void cpu_larfg(rocblas_int n, T* alpha, T* x, rocblas_int incx, T* tau);
 
 template <typename T>

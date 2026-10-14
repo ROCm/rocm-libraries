@@ -117,6 +117,7 @@
 #include "common/lapack/testing_sytrs2.hpp"
 #include "common/lapack/testing_sytxx_hetxx.hpp"
 #include "common/lapack/testing_trtri.hpp"
+#include "common/lapack/testing_trtrs.hpp"
 
 // refactorization
 #include "common/refact/testing_csrrf_analysis.hpp"
@@ -321,6 +322,13 @@ class rocsolver_dispatcher
             {"trtri", testing_trtri<false, false, T>},
             {"trtri_batched", testing_trtri<true, true, T>},
             {"trtri_strided_batched", testing_trtri<false, true, T>},
+            // trtrs
+            {"trtrs", testing_trtrs<false, false, T, rocblas_int>},
+            {"trtrs_batched", testing_trtrs<true, true, T, rocblas_int>},
+            {"trtrs_strided_batched", testing_trtrs<false, true, T, rocblas_int>},
+            {"trtrs_64", testing_trtrs<false, false, T, int64_t>},
+            {"trtrs_batched_64", testing_trtrs<true, true, T, int64_t>},
+            {"trtrs_strided_batched_64", testing_trtrs<false, true, T, int64_t>},
             // getri
             {"getri", testing_getri<false, false, T>},
             {"getri_batched", testing_getri<true, true, T>},

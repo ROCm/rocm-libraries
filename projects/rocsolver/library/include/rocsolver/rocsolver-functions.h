@@ -13152,6 +13152,537 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zpotrs_strided_batched_64(rocblas_hand
 //! @}
 
 /*! @{
+    \brief TRTRS solves a triangular system of ``n`` linear equations on ``n`` variables.
+
+    \details
+    It solves one of the systems
+
+    \f[
+        \begin{array}{cl}
+        A X = B & \: \text{not transposed,}\\
+        A^T X = B & \: \text{transposed, or}\\
+        A^H X = B & \: \text{conjugate transposed,}
+        \end{array}
+    \f]
+
+    depending on the value of trans, where ``A`` is an upper or lower triangular matrix. If diag indicates
+    non-unit, the diagonal of A is checked first: if an element is zero, A is singular, info is set
+    and B is not modified.
+
+    \note
+    If diag indicates non-unit, the workspace has room for a copy of B (n*nrhs elements), which is
+    used to keep B unchanged if A is singular (see the "rocSOLVER memory model" section of the
+    documentation).
+
+    @param[in]
+    handle      rocblas_handle.
+    @param[in]
+    uplo        rocblas_fill.
+                Specifies whether A is upper or lower triangular.
+                If uplo indicates lower (or upper), then the upper (or lower) part of A is not used.
+    @param[in]
+    trans       rocblas_operation.
+                Specifies the form of the system of equations.
+    @param[in]
+    diag        rocblas_diagonal.
+                If diag indicates unit, the diagonal elements of A are assumed to be one and are
+                not referenced.
+    @param[in]
+    n           rocblas_int. n >= 0.
+                The order of the system, that is, the number of columns and rows of A.
+    @param[in]
+    nrhs        rocblas_int. nrhs >= 0.
+                The number of right hand sides, that is, the number of columns
+                of the matrix B.
+    @param[in]
+    A           pointer to type. Array on the GPU of dimension lda*n.
+                The triangular matrix A.
+    @param[in]
+    lda         rocblas_int. lda >= n.
+                The leading dimension of A.
+    @param[inout]
+    B           pointer to type. Array on the GPU of dimension ldb*nrhs.
+                On entry, the right hand side matrix B.
+                On exit, the solution matrix X, unless info > 0.
+    @param[in]
+    ldb         rocblas_int. ldb >= n.
+                The leading dimension of B.
+    @param[out]
+    info        pointer to a rocblas_int on the GPU.
+                If info = 0, successful exit.
+                If info = i > 0, A is singular. A[i,i] is the first zero element in the diagonal. The
+                solution has not been computed.
+   ********************************************************************/
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs(rocblas_handle handle,
+                                                 const rocblas_fill uplo,
+                                                 const rocblas_operation trans,
+                                                 const rocblas_diagonal diag,
+                                                 const rocblas_int n,
+                                                 const rocblas_int nrhs,
+                                                 float* A,
+                                                 const rocblas_int lda,
+                                                 float* B,
+                                                 const rocblas_int ldb,
+                                                 rocblas_int* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs(rocblas_handle handle,
+                                                 const rocblas_fill uplo,
+                                                 const rocblas_operation trans,
+                                                 const rocblas_diagonal diag,
+                                                 const rocblas_int n,
+                                                 const rocblas_int nrhs,
+                                                 double* A,
+                                                 const rocblas_int lda,
+                                                 double* B,
+                                                 const rocblas_int ldb,
+                                                 rocblas_int* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs(rocblas_handle handle,
+                                                 const rocblas_fill uplo,
+                                                 const rocblas_operation trans,
+                                                 const rocblas_diagonal diag,
+                                                 const rocblas_int n,
+                                                 const rocblas_int nrhs,
+                                                 rocblas_float_complex* A,
+                                                 const rocblas_int lda,
+                                                 rocblas_float_complex* B,
+                                                 const rocblas_int ldb,
+                                                 rocblas_int* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs(rocblas_handle handle,
+                                                 const rocblas_fill uplo,
+                                                 const rocblas_operation trans,
+                                                 const rocblas_diagonal diag,
+                                                 const rocblas_int n,
+                                                 const rocblas_int nrhs,
+                                                 rocblas_double_complex* A,
+                                                 const rocblas_int lda,
+                                                 rocblas_double_complex* B,
+                                                 const rocblas_int ldb,
+                                                 rocblas_int* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs_64(rocblas_handle handle,
+                                                    const rocblas_fill uplo,
+                                                    const rocblas_operation trans,
+                                                    const rocblas_diagonal diag,
+                                                    const int64_t n,
+                                                    const int64_t nrhs,
+                                                    float* A,
+                                                    const int64_t lda,
+                                                    float* B,
+                                                    const int64_t ldb,
+                                                    int64_t* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs_64(rocblas_handle handle,
+                                                    const rocblas_fill uplo,
+                                                    const rocblas_operation trans,
+                                                    const rocblas_diagonal diag,
+                                                    const int64_t n,
+                                                    const int64_t nrhs,
+                                                    double* A,
+                                                    const int64_t lda,
+                                                    double* B,
+                                                    const int64_t ldb,
+                                                    int64_t* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs_64(rocblas_handle handle,
+                                                    const rocblas_fill uplo,
+                                                    const rocblas_operation trans,
+                                                    const rocblas_diagonal diag,
+                                                    const int64_t n,
+                                                    const int64_t nrhs,
+                                                    rocblas_float_complex* A,
+                                                    const int64_t lda,
+                                                    rocblas_float_complex* B,
+                                                    const int64_t ldb,
+                                                    int64_t* info);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs_64(rocblas_handle handle,
+                                                    const rocblas_fill uplo,
+                                                    const rocblas_operation trans,
+                                                    const rocblas_diagonal diag,
+                                                    const int64_t n,
+                                                    const int64_t nrhs,
+                                                    rocblas_double_complex* A,
+                                                    const int64_t lda,
+                                                    rocblas_double_complex* B,
+                                                    const int64_t ldb,
+                                                    int64_t* info);
+
+//! @}
+
+/*! @{
+    \brief TRTRS_BATCHED solves a batch of triangular systems of ``n`` linear equations on ``n`` variables.
+
+    \details
+    For each instance l in the batch, it solves one of the systems
+
+    \f[
+        \begin{array}{cl}
+        A_l X_l = B_l & \: \text{not transposed,}\\
+        A_l^T X_l = B_l & \: \text{transposed, or}\\
+        A_l^H X_l = B_l & \: \text{conjugate transposed,}
+        \end{array}
+    \f]
+
+    depending on the value of trans, where \f$A_l\f$ is an upper or lower triangular matrix. If diag
+    indicates non-unit, the diagonal of \f$A_l\f$ is checked first: if an element is zero, \f$A_l\f$ is
+    singular, info[l] is set and \f$B_l\f$ is not modified.
+
+    \note
+    If diag indicates non-unit, the workspace has room for copies of the matrices \f$B_l\f$ (n*nrhs
+    elements each, for at most 64K - 1 matrices at a time), which are used to keep \f$B_l\f$
+    unchanged if \f$A_l\f$ is singular (see the "rocSOLVER memory model" section of the
+    documentation).
+
+    @param[in]
+    handle      rocblas_handle.
+    @param[in]
+    uplo        rocblas_fill.
+                Specifies whether A_l is upper or lower triangular.
+                If uplo indicates lower (or upper), then the upper (or lower) part of A_l is not used.
+    @param[in]
+    trans       rocblas_operation.
+                Specifies the form of the system of equations.
+    @param[in]
+    diag        rocblas_diagonal.
+                If diag indicates unit, the diagonal elements of A_l are assumed to be one and are
+                not referenced.
+    @param[in]
+    n           rocblas_int. n >= 0.
+                The order of the system, that is, the number of columns and rows of A_l.
+    @param[in]
+    nrhs        rocblas_int. nrhs >= 0.
+                The number of right hand sides, that is, the number of columns
+                of the matrices B_l.
+    @param[in]
+    A           Array of pointers to type. Each pointer points to an array on the GPU of dimension lda*n.
+                The triangular matrices A_l.
+    @param[in]
+    lda         rocblas_int. lda >= n.
+                The leading dimension of A_l.
+    @param[inout]
+    B           Array of pointers to type. Each pointer points to an array on the GPU of dimension ldb*nrhs.
+                On entry, the right hand side matrices B_l.
+                On exit, the solution matrix X_l of each system in the batch, unless info[l] > 0.
+    @param[in]
+    ldb         rocblas_int. ldb >= n.
+                The leading dimension of B_l.
+    @param[out]
+    info        pointer to rocblas_int. Array of batch_count integers on the GPU.
+                If info[l] = 0, successful exit for system l.
+                If info[l] = i > 0, A_l is singular. A_l[i,i] is the first zero element in the diagonal.
+                The solution of system l has not been computed.
+    @param[in]
+    batch_count rocblas_int. batch_count >= 0.
+                Number of instances (systems) in the batch.
+   ********************************************************************/
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs_batched(rocblas_handle handle,
+                                                         const rocblas_fill uplo,
+                                                         const rocblas_operation trans,
+                                                         const rocblas_diagonal diag,
+                                                         const rocblas_int n,
+                                                         const rocblas_int nrhs,
+                                                         float* const A[],
+                                                         const rocblas_int lda,
+                                                         float* const B[],
+                                                         const rocblas_int ldb,
+                                                         rocblas_int* info,
+                                                         const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs_batched(rocblas_handle handle,
+                                                         const rocblas_fill uplo,
+                                                         const rocblas_operation trans,
+                                                         const rocblas_diagonal diag,
+                                                         const rocblas_int n,
+                                                         const rocblas_int nrhs,
+                                                         double* const A[],
+                                                         const rocblas_int lda,
+                                                         double* const B[],
+                                                         const rocblas_int ldb,
+                                                         rocblas_int* info,
+                                                         const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs_batched(rocblas_handle handle,
+                                                         const rocblas_fill uplo,
+                                                         const rocblas_operation trans,
+                                                         const rocblas_diagonal diag,
+                                                         const rocblas_int n,
+                                                         const rocblas_int nrhs,
+                                                         rocblas_float_complex* const A[],
+                                                         const rocblas_int lda,
+                                                         rocblas_float_complex* const B[],
+                                                         const rocblas_int ldb,
+                                                         rocblas_int* info,
+                                                         const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs_batched(rocblas_handle handle,
+                                                         const rocblas_fill uplo,
+                                                         const rocblas_operation trans,
+                                                         const rocblas_diagonal diag,
+                                                         const rocblas_int n,
+                                                         const rocblas_int nrhs,
+                                                         rocblas_double_complex* const A[],
+                                                         const rocblas_int lda,
+                                                         rocblas_double_complex* const B[],
+                                                         const rocblas_int ldb,
+                                                         rocblas_int* info,
+                                                         const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs_batched_64(rocblas_handle handle,
+                                                            const rocblas_fill uplo,
+                                                            const rocblas_operation trans,
+                                                            const rocblas_diagonal diag,
+                                                            const int64_t n,
+                                                            const int64_t nrhs,
+                                                            float* const A[],
+                                                            const int64_t lda,
+                                                            float* const B[],
+                                                            const int64_t ldb,
+                                                            int64_t* info,
+                                                            const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs_batched_64(rocblas_handle handle,
+                                                            const rocblas_fill uplo,
+                                                            const rocblas_operation trans,
+                                                            const rocblas_diagonal diag,
+                                                            const int64_t n,
+                                                            const int64_t nrhs,
+                                                            double* const A[],
+                                                            const int64_t lda,
+                                                            double* const B[],
+                                                            const int64_t ldb,
+                                                            int64_t* info,
+                                                            const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs_batched_64(rocblas_handle handle,
+                                                            const rocblas_fill uplo,
+                                                            const rocblas_operation trans,
+                                                            const rocblas_diagonal diag,
+                                                            const int64_t n,
+                                                            const int64_t nrhs,
+                                                            rocblas_float_complex* const A[],
+                                                            const int64_t lda,
+                                                            rocblas_float_complex* const B[],
+                                                            const int64_t ldb,
+                                                            int64_t* info,
+                                                            const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs_batched_64(rocblas_handle handle,
+                                                            const rocblas_fill uplo,
+                                                            const rocblas_operation trans,
+                                                            const rocblas_diagonal diag,
+                                                            const int64_t n,
+                                                            const int64_t nrhs,
+                                                            rocblas_double_complex* const A[],
+                                                            const int64_t lda,
+                                                            rocblas_double_complex* const B[],
+                                                            const int64_t ldb,
+                                                            int64_t* info,
+                                                            const int64_t batch_count);
+
+//! @}
+
+/*! @{
+    \brief TRTRS_STRIDED_BATCHED solves a batch of triangular systems of ``n`` linear equations on ``n`` variables.
+
+    \details
+    For each instance l in the batch, it solves one of the systems
+
+    \f[
+        \begin{array}{cl}
+        A_l X_l = B_l & \: \text{not transposed,}\\
+        A_l^T X_l = B_l & \: \text{transposed, or}\\
+        A_l^H X_l = B_l & \: \text{conjugate transposed,}
+        \end{array}
+    \f]
+
+    depending on the value of trans, where \f$A_l\f$ is an upper or lower triangular matrix. If diag
+    indicates non-unit, the diagonal of \f$A_l\f$ is checked first: if an element is zero, \f$A_l\f$ is
+    singular, info[l] is set and \f$B_l\f$ is not modified.
+
+    \note
+    If diag indicates non-unit, the workspace has room for copies of the matrices \f$B_l\f$ (n*nrhs
+    elements each, for at most 64K - 1 matrices at a time), which are used to keep \f$B_l\f$
+    unchanged if \f$A_l\f$ is singular (see the "rocSOLVER memory model" section of the
+    documentation).
+
+    @param[in]
+    handle      rocblas_handle.
+    @param[in]
+    uplo        rocblas_fill.
+                Specifies whether A_l is upper or lower triangular.
+                If uplo indicates lower (or upper), then the upper (or lower) part of A_l is not used.
+    @param[in]
+    trans       rocblas_operation.
+                Specifies the form of the system of equations.
+    @param[in]
+    diag        rocblas_diagonal.
+                If diag indicates unit, the diagonal elements of A_l are assumed to be one and are
+                not referenced.
+    @param[in]
+    n           rocblas_int. n >= 0.
+                The order of the system, that is, the number of columns and rows of A_l.
+    @param[in]
+    nrhs        rocblas_int. nrhs >= 0.
+                The number of right hand sides, that is, the number of columns
+                of the matrices B_l.
+    @param[in]
+    A           pointer to type. Array on the GPU (the size depends on the value of strideA).
+                The triangular matrices A_l.
+    @param[in]
+    lda         rocblas_int. lda >= n.
+                The leading dimension of A_l.
+    @param[in]
+    strideA     rocblas_stride.
+                Stride from the start of one matrix A_l to the next one A_(l+1).
+                There is no restriction for the value of strideA. The normal use case is strideA >= lda*n.
+    @param[inout]
+    B           pointer to type. Array on the GPU (the size depends on the value of strideB).
+                On entry, the right hand side matrices B_l.
+                On exit, the solution matrix X_l of each system in the batch, unless info[l] > 0.
+    @param[in]
+    ldb         rocblas_int. ldb >= n.
+                The leading dimension of B_l.
+    @param[in]
+    strideB     rocblas_stride.
+                Stride from the start of one matrix B_l to the next one B_(l+1).
+                There is no restriction for the value of strideB. The normal use case is strideB >= ldb*nrhs.
+    @param[out]
+    info        pointer to rocblas_int. Array of batch_count integers on the GPU.
+                If info[l] = 0, successful exit for system l.
+                If info[l] = i > 0, A_l is singular. A_l[i,i] is the first zero element in the diagonal.
+                The solution of system l has not been computed.
+    @param[in]
+    batch_count rocblas_int. batch_count >= 0.
+                Number of instances (systems) in the batch.
+   ********************************************************************/
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs_strided_batched(rocblas_handle handle,
+                                                                 const rocblas_fill uplo,
+                                                                 const rocblas_operation trans,
+                                                                 const rocblas_diagonal diag,
+                                                                 const rocblas_int n,
+                                                                 const rocblas_int nrhs,
+                                                                 float* A,
+                                                                 const rocblas_int lda,
+                                                                 const rocblas_stride strideA,
+                                                                 float* B,
+                                                                 const rocblas_int ldb,
+                                                                 const rocblas_stride strideB,
+                                                                 rocblas_int* info,
+                                                                 const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs_strided_batched(rocblas_handle handle,
+                                                                 const rocblas_fill uplo,
+                                                                 const rocblas_operation trans,
+                                                                 const rocblas_diagonal diag,
+                                                                 const rocblas_int n,
+                                                                 const rocblas_int nrhs,
+                                                                 double* A,
+                                                                 const rocblas_int lda,
+                                                                 const rocblas_stride strideA,
+                                                                 double* B,
+                                                                 const rocblas_int ldb,
+                                                                 const rocblas_stride strideB,
+                                                                 rocblas_int* info,
+                                                                 const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs_strided_batched(rocblas_handle handle,
+                                                                 const rocblas_fill uplo,
+                                                                 const rocblas_operation trans,
+                                                                 const rocblas_diagonal diag,
+                                                                 const rocblas_int n,
+                                                                 const rocblas_int nrhs,
+                                                                 rocblas_float_complex* A,
+                                                                 const rocblas_int lda,
+                                                                 const rocblas_stride strideA,
+                                                                 rocblas_float_complex* B,
+                                                                 const rocblas_int ldb,
+                                                                 const rocblas_stride strideB,
+                                                                 rocblas_int* info,
+                                                                 const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs_strided_batched(rocblas_handle handle,
+                                                                 const rocblas_fill uplo,
+                                                                 const rocblas_operation trans,
+                                                                 const rocblas_diagonal diag,
+                                                                 const rocblas_int n,
+                                                                 const rocblas_int nrhs,
+                                                                 rocblas_double_complex* A,
+                                                                 const rocblas_int lda,
+                                                                 const rocblas_stride strideA,
+                                                                 rocblas_double_complex* B,
+                                                                 const rocblas_int ldb,
+                                                                 const rocblas_stride strideB,
+                                                                 rocblas_int* info,
+                                                                 const rocblas_int batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_strtrs_strided_batched_64(rocblas_handle handle,
+                                                                    const rocblas_fill uplo,
+                                                                    const rocblas_operation trans,
+                                                                    const rocblas_diagonal diag,
+                                                                    const int64_t n,
+                                                                    const int64_t nrhs,
+                                                                    float* A,
+                                                                    const int64_t lda,
+                                                                    const rocblas_stride strideA,
+                                                                    float* B,
+                                                                    const int64_t ldb,
+                                                                    const rocblas_stride strideB,
+                                                                    int64_t* info,
+                                                                    const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_dtrtrs_strided_batched_64(rocblas_handle handle,
+                                                                    const rocblas_fill uplo,
+                                                                    const rocblas_operation trans,
+                                                                    const rocblas_diagonal diag,
+                                                                    const int64_t n,
+                                                                    const int64_t nrhs,
+                                                                    double* A,
+                                                                    const int64_t lda,
+                                                                    const rocblas_stride strideA,
+                                                                    double* B,
+                                                                    const int64_t ldb,
+                                                                    const rocblas_stride strideB,
+                                                                    int64_t* info,
+                                                                    const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ctrtrs_strided_batched_64(rocblas_handle handle,
+                                                                    const rocblas_fill uplo,
+                                                                    const rocblas_operation trans,
+                                                                    const rocblas_diagonal diag,
+                                                                    const int64_t n,
+                                                                    const int64_t nrhs,
+                                                                    rocblas_float_complex* A,
+                                                                    const int64_t lda,
+                                                                    const rocblas_stride strideA,
+                                                                    rocblas_float_complex* B,
+                                                                    const int64_t ldb,
+                                                                    const rocblas_stride strideB,
+                                                                    int64_t* info,
+                                                                    const int64_t batch_count);
+
+ROCSOLVER_EXPORT rocblas_status rocsolver_ztrtrs_strided_batched_64(rocblas_handle handle,
+                                                                    const rocblas_fill uplo,
+                                                                    const rocblas_operation trans,
+                                                                    const rocblas_diagonal diag,
+                                                                    const int64_t n,
+                                                                    const int64_t nrhs,
+                                                                    rocblas_double_complex* A,
+                                                                    const int64_t lda,
+                                                                    const rocblas_stride strideA,
+                                                                    rocblas_double_complex* B,
+                                                                    const int64_t ldb,
+                                                                    const rocblas_stride strideB,
+                                                                    int64_t* info,
+                                                                    const int64_t batch_count);
+
+//! @}
+
+/*! @{
     \brief The POSV functions solve a symmetric/Hermitian system of ``n`` linear equations on ``n`` variables.
 
     \details

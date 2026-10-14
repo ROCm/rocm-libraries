@@ -1,5 +1,5 @@
 # ##########################################################################
-# Copyright (C) 2022 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -1094,6 +1094,49 @@ parameters = [
             'n': '10',
             'lda': '10',
             'strideA': '100',
+            'batch_c': '1',
+        }
+    ),
+    (
+        'trtrs',
+        '-f trtrs -n 10',
+        {
+            'uplo': 'U',
+            'trans': 'N',
+            'diag': 'N',
+            'n': '10',
+            'nrhs': '10',
+            'lda': '10',
+            'ldb': '10',
+        }
+    ),
+    (
+        'trtrs_batched',
+        '-f trtrs_batched -n 10',
+        {
+            'uplo': 'U',
+            'trans': 'N',
+            'diag': 'N',
+            'n': '10',
+            'nrhs': '10',
+            'lda': '10',
+            'ldb': '10',
+            'batch_c': '1',
+        }
+    ),
+    (
+        'trtrs_strided_batched',
+        '-f trtrs_strided_batched -n 10',
+        {
+            'uplo': 'U',
+            'trans': 'N',
+            'diag': 'N',
+            'n': '10',
+            'nrhs': '10',
+            'lda': '10',
+            'ldb': '10',
+            'strideA': '100',
+            'strideB': '100',
             'batch_c': '1',
         }
     ),
