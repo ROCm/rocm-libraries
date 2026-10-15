@@ -37,7 +37,10 @@ using namespace std;
 template <typename I>
 using gecon_tuple = std::tuple<vector<I>, char>;
 
-// each size_range vector is a {N, lda}
+// each size_range vector is a {N, lda}, or {N, lda, 1} with an exactly singular factor U (rcond
+// must be zero), or {N, lda, 2} with a product of the estimate and anorm that overflows (rcond is
+// subnormal; this requires a device that does not flush subnormals to zero), or {N, lda, 3} with
+// unscaled solves that overflow (rcond must be zero)
 // case when N == 0 also executes the bad arguments test
 
 const vector<char> norm_range = {'1', 'I'};
@@ -55,7 +58,16 @@ const vector<vector<int>> matrix_size_range = {
     {33, 50},
     // several waves (the LACN2 iteration is shared by the threads of a block)
     {65, 65},
-    {100, 120}};
+    {100, 120},
+    // exactly singular U
+    {1, 1, 1},
+    {20, 25, 1},
+    // product of the estimate and anorm that overflows
+    {1, 1, 2},
+    {20, 20, 2},
+    // unscaled solves that overflow
+    {3, 3, 3},
+    {20, 20, 3}};
 
 const vector<vector<int64_t>> matrix_size_range_64 = {
     // quick return
@@ -69,14 +81,23 @@ const vector<vector<int64_t>> matrix_size_range_64 = {
     {33, 50},
     // several waves (the LACN2 iteration is shared by the threads of a block)
     {65, 65},
-    {100, 120}};
+    {100, 120},
+    // exactly singular U
+    {1, 1, 1},
+    {20, 25, 1},
+    // product of the estimate and anorm that overflows
+    {1, 1, 2},
+    {20, 20, 2},
+    // unscaled solves that overflow
+    {3, 3, 3},
+    {20, 20, 3}};
 
 // for daily_lapack tests
-const vector<vector<int>> large_matrix_size_range
-    = {{192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2048, 2050}};
+const vector<vector<int>> large_matrix_size_range = {
+    {192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2048, 2050}, {300, 300, 1}, {2100, 2100, 1}};
 
-const vector<vector<int64_t>> large_matrix_size_range_64
-    = {{192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2547, 2550}};
+const vector<vector<int64_t>> large_matrix_size_range_64 = {
+    {192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2547, 2550}, {300, 300, 1}, {2100, 2100, 1}};
 
 template <typename I>
 Arguments gecon_setup_arguments(gecon_tuple<I> tup)
@@ -89,6 +110,10 @@ Arguments gecon_setup_arguments(gecon_tuple<I> tup)
     arg.set<I>("n", matrix_size[0]);
     arg.set<I>("lda", matrix_size[1]);
     arg.set<char>("norm_type", norm_type);
+
+    // singular U, or overflows (see gecon_initData)
+    if(matrix_size.size() > 2)
+        arg.set<rocblas_int>("singular", matrix_size[2]);
 
     arg.timing = 0;
 

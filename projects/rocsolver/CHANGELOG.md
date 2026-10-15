@@ -7,6 +7,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Added
 ### Changed
+
+* GECON: a negative anorm is now invalid (rocblas_status_invalid_value), as in LAPACK
+
 ### Removed
 ### Optimized
 ### Resolved issues
@@ -15,6 +18,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
   iteration)
 * GECON caused a memory access fault for n > 480 when the handle was in device pointer mode (the mode
   set by `rocsolver_create_handle`)
+* GECON could return NaN, or a large rcond, instead of zero for an exactly or numerically singular U
+  (its triangular solves are not scaled, and overflowed), could return zero for a representable
+  (subnormal) rcond (it computed 1/(est*anorm) instead of LAPACK's (1/est)/anorm), and ignored the
+  errors of its internal calls
 
 ### Known issues
 ### Upcoming changes
