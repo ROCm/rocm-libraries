@@ -32,13 +32,13 @@ def test_remap_readback_buffers_do_not_overlap(
     kernel = dict(
         WavefrontSize=32, MIWaveGroup=[2, 2], MatrixInstM=16, MatrixInstN=16,
         MatrixInstBM=1, MatrixInstBN=1, MIOutputVectorWidth=4,
-        MacroTile0=32, StoreRemapVectorWidth=4,
+        MacroTile0=32, StoreRemapVectorWidth=4, VectorWidthA=1, VectorWidthB=1,
         GlobalSplitU=global_split_u, _GlobalAccumulation=global_accumulation,
     )
     writer = KernelWriterAssembly.__new__(KernelWriterAssembly)
     writer.states = SimpleNamespace(
         kernel=kernel, bpeCexternal=output_bytes, bpeCexternalGSU1=output_bytes,
-        bpeCinternal=accumulation_bytes, bpr=4, regCaps={"MaxSgpr": 102},
+        bpeCinternal=accumulation_bytes, bpr=4, regCaps={"MaxSgpr": 102}, version=(12, 5, 0),
     )
     writer.vgprs = SimpleNamespace()
     writer.vgprPool = RegisterPool(0, RegisterType.Vgpr, False)
@@ -96,8 +96,8 @@ def _remapParams(gfx1250_iim):
 
 
 def test_store_remap_blocks_unchanged_without_tdm(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """Without TDMStoreInst every store block of a StoreRemapVectorWidth kernel remaps D through LDS: the remap is
-  skipped only by TDM blocks."""
+  """Without TDMStoreInst the full tile of beta 0 remaps D through LDS, and only TDM blocks skip it there. Edge
+  tiles and beta keep the direct stores on gfx1250 (globalWriteElementBatch)."""
   import re
   from emit_test_helpers import emit_asm
 
@@ -106,7 +106,8 @@ def test_store_remap_blocks_unchanged_without_tdm(gp_gfx1250, gfx1250_iim, assem
   assert sol["StoreRemapVectorWidth"] == 4 and "tensor_store_from_lds" not in asm
   blocks = re.split(r"^(label_GW_B\d_FD0_VW\d+_GSU1_(?:Then|NonEdge)):", asm, flags=re.M)
   names = blocks[1::2]
-  assert names
-  for name, text in zip(names, blocks[2::2]):
-    body = text.split("label_GW_", 1)[0]
-    assert "storeRemap lw" in body, name
+  fullBeta0 = [name.startswith("label_GW_B0_") and name.endswith("_NonEdge") for name in names]
+  assert any(fullBeta0)
+  for name, text, remaps in zip(names, blocks[2::2], fullBeta0):
+    body = re.split(r"^label_GW_", text, maxsplit=1, flags=re.M)[0]
+    assert ("storeRemap lw" in body) == remaps, name
