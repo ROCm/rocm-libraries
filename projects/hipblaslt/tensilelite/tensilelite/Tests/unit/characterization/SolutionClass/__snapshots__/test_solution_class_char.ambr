@@ -98,6 +98,7 @@
       'DirectToLdsMetadata',
       'DirectToVgprA',
       'DirectToVgprB',
+      'DirectToVgprDot2A',
       'DirectToVgprMXSA',
       'DirectToVgprMXSB',
       'DirectToVgprSparseMetadata',
