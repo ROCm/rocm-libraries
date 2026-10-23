@@ -99,6 +99,7 @@
       'DirectToVgprA',
       'DirectToVgprB',
       'DirectToVgprDot2A',
+      'DirectToVgprDot2B',
       'DirectToVgprMXSA',
       'DirectToVgprMXSB',
       'DirectToVgprSparseMetadata',
