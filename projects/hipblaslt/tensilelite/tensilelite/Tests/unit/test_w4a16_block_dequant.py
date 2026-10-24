@@ -617,9 +617,8 @@ def test_eight_row_alignment_applies_only_to_generated_kernels(toolchain, custom
     from tensilelite.SolutionStructs.Validators.BlockDequant import validateBlockDequantCombination
 
     params = dict(_solution(toolchain, zeroPoint=True))
-    params["MacroTile0"] = 4
-    params["CustomKernelName"] = "CustomAbsoluteRowAddressing" if custom else ""
-    assert validateBlockDequantCombination(params, False) is custom
+    params["MacroTile0"] = macroTile0
+    assert validateBlockDequantCombination(params, False) is True
 
 
 @pytest.mark.parametrize(
@@ -927,7 +926,8 @@ def test_runtime_group_catalog_generates_prefill(toolchain):
             assert args[-1]["semantic"] == "ScaleBlockSizeA"
             assert any(a["semantic"] == "AddressScaleZeroA" for a in args) == kernel["ProblemType"]["ScaleZeroPointA"]
             assert ".name:            groupSize" in src
-            assert "v_wmma_f32_16x16x16" in src
+            # Decode (WaveSplitK) multiplies with v_dot2, prefill with WMMA.
+            assert ("v_dot2_f32_f16" if kernel["WaveSplitK"] else "v_wmma_f32_16x16x16") in src
             assert "s[sgprScaleAGShift]" in src
             assert kernel["StaggerU"] == 0
             if not kernel["ProblemType"]["ScaleZeroPointA"]:

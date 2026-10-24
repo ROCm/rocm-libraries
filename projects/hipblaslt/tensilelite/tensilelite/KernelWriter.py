@@ -7858,7 +7858,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
        kernel["UseSubtileImpl"] or \
-       clusterEnabled(kernel["ClusterDim"]):
+       clusterEnabled(kernel["ClusterDim"]) or \
+       (kernel["ProblemType"]["UseScaleAB"] == "Block" and kernel["StaggerU"] == 0
+        and not kernel["InternalSupportParams"]["SupportCustomStaggerU"]):
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1
