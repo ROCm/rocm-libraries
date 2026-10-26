@@ -350,6 +350,10 @@ class SumUnrollMfma(SumUnroll):
                 numRegs = max(1, bps // 4)
                 imod.add(dsStore(bps, dstAddr=dst, src=vgpr(vgprStr, numRegs), ds=ds, comment="local store bias"))
                 idx += 1
+        # A workgroup barrier does not retire this wave's LDS stores. The
+        # bias writer can read another wave's partials (notably BiasSrc=B),
+        # so publish only after the stores have completed.
+        imod.add(SWaitCnt(dscnt=0, comment="finish bias LDS stores before publication"))
         # tReg
         writer.vgprPool.checkIn(tReg)
         imod.add(SSetMask(dst=EXEC(), src=-1, comment="reset mask" ))
