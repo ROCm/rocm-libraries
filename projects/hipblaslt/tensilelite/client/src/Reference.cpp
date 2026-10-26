@@ -1018,11 +1018,11 @@ namespace TensileLite
             return val;
         }
 
-        // ReductionCPU (the bias gradient) reduces a 2-D tensor, or a 3-D one with a
-        // single batch; other shapes are not supported.
+        // ReductionCPU (the bias gradient) reduces a 2-D tensor, or each batch of a
+        // 3-D one; other shapes are not supported.
         bool isBiasReductionShapeSupported(TensorDescriptor const& tensor)
         {
-            return (tensor.dimensions() == 3 && tensor.sizes()[2] == 1) || tensor.dimensions() == 2;
+            return tensor.dimensions() == 2 || tensor.dimensions() == 3;
         }
 
         template <
@@ -1049,50 +1049,36 @@ namespace TensileLite
                 validationStride
                     = NextPrime(biasTensor.totalAllocatedElements() / elementsToValidate);
 
+            if(!isBiasReductionShapeSupported(tensor) || reducIdx > 1)
+                return "Unsupported bias reduction dimensions";
+            const size_t batches = tensor.dimensions() == 3 ? tensor.sizes()[2] : 1;
+            const size_t length = tensor.sizes()[1 - reducIdx];
+            if(biasTensor.dimensions() != 3 || biasTensor.sizes()[0] != length
+               || biasTensor.sizes()[1] != 1 || biasTensor.sizes()[2] != batches)
+                return "Bias reduction output shape does not match its source";
+            if(batches > 1 && biasTensor.strides()[2] < length)
+                return "Batched bias gradients require non-overlapping output vectors";
+
             Input const* srcTyped = (Input const*)src;
-            // For 2D bias reduction, d batch = 1
-            if(isBiasReductionShapeSupported(tensor))
-            {
 #pragma omp parallel for
-                for(size_t bNum = 0; bNum < biasTensor.totalLogicalElements();
-                    bNum += validationStride)
-                {
-                    std::vector<int64_t> coord(tensor.dimensions());
-                    size_t               sumLength = 0;
-                    size_t               idx       = 0;
-                    if(reducIdx == 1)
-                    {
-                        sumLength = tensor.sizes()[1];
-                        coord[0]  = bNum;
-                        idx       = 1;
-                    }
-                    else
-                    {
-                        sumLength = tensor.sizes()[0];
-                        coord[1]  = bNum;
-                        idx       = 0;
-                    }
-                    Accumulator sum = static_cast<Accumulator>(0);
-                    for(size_t i = 0; i < sumLength; i++)
-                    {
-                        coord[idx] = i;
-                        auto index = tensor.index(coord);
-                        sum += static_cast<Accumulator>(srcTyped[index]);
-                    }
-                    auto biasPtr = (void*)inputs.bias;
-                    SetValue<Accumulator>(biasTensor.dataType(), sum, biasPtr, bNum);
-                }
-            }
-            else
+            for(size_t bNum = 0; bNum < biasTensor.totalLogicalElements();
+                bNum += validationStride)
             {
-                std::string msg
-                    = "Bias-gradient reduction requires a 2-D tensor or a single batch; got "
-                      + std::to_string(tensor.dimensions()) + " dimensions"
-                      + (tensor.dimensions() == 3
-                             ? " and " + std::to_string(tensor.sizes()[2]) + " batches"
-                             : "")
-                      + ".";
-                return msg;
+                std::vector<size_t> biasCoord(biasTensor.dimensions());
+                CoordNumbered(bNum, biasCoord.begin(), biasCoord.end(),
+                              biasTensor.sizes().begin(), biasTensor.sizes().end());
+                std::vector<size_t> coord(tensor.dimensions());
+                coord[1 - reducIdx] = biasCoord[0];
+                if(tensor.dimensions() == 3)
+                    coord[2] = biasCoord[2];
+                Accumulator sum = static_cast<Accumulator>(0);
+                for(size_t i = 0; i < tensor.sizes()[reducIdx]; i++)
+                {
+                    coord[reducIdx] = i;
+                    sum += static_cast<Accumulator>(srcTyped[tensor.index(coord)]);
+                }
+                SetValue<Accumulator>(biasTensor.dataType(), sum, const_cast<void*>(inputs.bias),
+                                      biasTensor.index(biasCoord));
             }
             return "";
         }
@@ -1499,8 +1485,7 @@ namespace TensileLite
                 if((src == ContractionProblemGemm::A || src == ContractionProblemGemm::B
                     || src == ContractionProblemGemm::D)
                    && !isBiasReductionShapeSupported(problem.tensor(src)))
-                    return rejectFast(
-                        "bias-gradient reduction requires a 2-D tensor or a single batch");
+                    return rejectFast("bias-gradient reduction requires a 2-D or 3-D tensor");
             }
 
             if(!problem.highPrecisionAccumulate()
@@ -2565,8 +2550,12 @@ namespace TensileLite
                       ? GetValue<EpilogueT>(
                             problem.alphaType(), inputs.scaleAlphaVec, 0, aConjugate)
                       : constVariantCast<EpilogueT>(inputs.alpha);
+            // Empty summation dimensions have no valid input coordinates.
+            const bool computeProduct = std::all_of(boundSize.begin(), boundSize.end(),
+                                                   [](size_t size) { return size != 0; })
+                && effectiveAlpha != static_cast<EpilogueT>(0);
 
-            if(effectiveAlpha != static_cast<EpilogueT>(0))
+            if(computeProduct)
             {
                 if(inputs.a == nullptr || inputs.b == nullptr)
                 {
@@ -2653,8 +2642,9 @@ namespace TensileLite
 
                 ReductionT sum(0);
 
-                // Check short-circuit for the selected inline or device alpha.
-                if(effectiveAlpha != static_cast<EpilogueT>(0))
+                // Empty summation dimensions have no valid input coordinates, and a
+                // zero alpha (inline or device scalar) skips the product.
+                if(computeProduct)
                 {
                     for(size_t boundNum = 0; boundNum < boundCount; boundNum++)
                     {
