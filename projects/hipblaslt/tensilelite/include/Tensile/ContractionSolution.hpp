@@ -1269,6 +1269,9 @@ namespace TensileLite
                                           PersistentLaunchSettings const& launch) const;
 
         void validateStreamKClusterDescriptor() const;
+        // Per-launch checks of the resolved schedule and the buffers it needs.
+        void validateStreamKClusterLaunch(PersistentLaunchSettings const& launch,
+                                          ContractionInputs const&        inputs) const;
 
         [[nodiscard]] StreamK::ArgumentSlots
             calculateStreamKArgs(StreamK::WorkAssignment mode,
