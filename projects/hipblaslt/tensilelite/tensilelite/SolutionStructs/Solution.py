@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, requiresPartialReduction, normalize_execution_policy
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
 
 import collections
 import copy
@@ -494,6 +494,16 @@ def _supportStreamKPerTileExtraIters(state):
   key from defaultSolution; indexing it here KeyErrors on ordinary GFA states.
   """
   return isStreamK(state) and not hasDynamicAssignment(state) and not isCustomKernelConfig(state)
+
+
+def _supportStreamKArrivalFixup(state, hasSAtomic):
+  """SupportStreamKArrivalFixup: generated StreamK kernels whose dynamic path
+  (DynamicWorkQueue, or Hybrid's dynamic sub-mode) uses the arrival fixup
+  (usesStreamKArrivalFixup)."""
+  return bool(isStreamK(state) and (hasDynamicAssignment(state) or hasHybridAssignment(state))
+              and not isCustomKernelConfig(state)
+              and usesStreamKArrivalFixup(state.get("DebugStreamK", 0), hasSAtomic,
+                                          state.get("_PrefetchAcrossPersistentEnabled", False)))
 
 
 def _supportOccupancyProbe(state):
@@ -8404,6 +8414,10 @@ class Solution(collections.abc.Mapping):
       return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
+    # Capability, fully derived like SupportStreamKPerTileExtraIters: only the
+    # generator knows which fixup protocol it emits (StreamK.arrivalFixupSupported).
+    state["InternalSupportParams"]["SupportStreamKArrivalFixup"] = \
+        _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
     state["AssignedDerivedParameters"] = True
 
     # Set E
