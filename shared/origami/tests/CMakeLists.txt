@@ -64,6 +64,20 @@ target_compile_definitions(
 
 target_include_directories(origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
+if(ORIGAMI_ENABLE_OLC)
+    target_sources(
+        origami-tests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_olc.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_olc_eval.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_olc_library.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_nn_olc.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_data.cpp"
+    )
+    target_compile_definitions(
+        origami-tests PRIVATE ORIGAMI_OLC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/olc"
+    )
+endif()
+
 target_link_libraries(origami-tests PRIVATE roc::origami Catch2::Catch2WithMain)
 
 include(CTest)
@@ -92,6 +106,15 @@ if(ORIGAMI_ENABLE_NN)
     rocm_install(
         DIRECTORY "${_origami_tw_fixture_src}/"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/origami-test-data/tilewright"
+        COMPONENT tests
+    )
+endif()
+
+if(ORIGAMI_ENABLE_OLC)
+    # Test data the installed origami-tests reads (test_data.cpp: <bindir>/origami/test-data).
+    rocm_install(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/olc/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/origami/test-data/olc"
         COMPONENT tests
     )
 endif()

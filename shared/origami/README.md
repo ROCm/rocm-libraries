@@ -125,6 +125,7 @@ When `ORIGAMI_ENABLE_NN=OFF`, all NN code is compiled out and `rank_configs` alw
 | Backend | `nn_backend_t` | Status | Weights format |
 |---------|----------------|--------|----------------|
 | **tilewright** | `tilewright` | Implemented (TWREC loader + in-tree inference) | TWREC YAML manifest (`.tilewright.yaml`) + int4 sidecar (`.tilewright.wts.yaml`) |
+| **olc** (Origami Learned Correction) | `olc` | Re-rank only (`analytical_rerank`), `ORIGAMI_ENABLE_OLC` | ORIOLC binary (`.orr`) |
 
 **tilewright** is a split-tree, per-cell two-tower MLP recommender. Models are keyed by Tensile logic-library stem (dtype + transpose) and discovered from `origami_nn_index` colocated with the kernel library.
 
@@ -335,6 +336,60 @@ Some test failures are expected after a model or feature change, and the fix is 
 | Manifest format: weight dtype, tier sizes (`embed_dim`, `hidden_dim`, `inter_hidden`), or the sidecar layout | Real-weight loads are rejected. The fixture stops loading too if the loader's expected layout changes | Update the loader and the fixture generator together, and regenerate the fixture |
 
 Without weights, the score test and the real-weight tests are skipped, so a retrained model is only checked where the weights are present. Run the `[nn][tilewright]` tests on a machine that has them before you publish new weights.
+
+### Origami Learned Correction (OLC)
+
+`ORIGAMI_ENABLE_OLC` (`ON` by default; no yaml-cpp) builds the `olc` re-rank backend
+(`nn_backend_t::olc`, `backend_id_t::olc_v1`, `inference_mode_t::analytical_rerank`) and the
+`origami::nn` registry and dispatch it uses, with or without `ORIGAMI_ENABLE_NN`. Models are ORIOLC
+binaries (`.orr`).
+
+**olc** (OLC) is a gradient-boosted tree ensemble that predicts each candidate's `log(measured / origami_latency)`. With `inference_mode_t::analytical_rerank`, `rank_configs` ranks analytically and hands the results to the caller's `rerank_source_t::prepare` (its own adjustment of the order, if any); the backend then takes the first `top_n` (10) results the caller accepts, orders them by `origami_latency * exp(yhat)` (the prepared order on ties) and moves them to the front; every other result keeps its prepared order. It never adds a candidate and never ranks by the correction alone. Its 161 features (`features/gemm_olc`, schema c6-4) are a name mapping of Origami's own intermediates (`compute_gemm_intermediates` in `origami/gemm_intermediates.hpp`, also in the Python bindings) plus kernel fields the caller supplies per candidate (`nn/olc/types.hpp`: `rerank_source_t`, `kernel_fields_t`, including the kernel's Stream-K launch). One model serves a dtype class on one arch, shared by the class's logic stems: bf16 (A/B BFloat16), tf32 (A/B/C/D f32 with xf32 math) or fp8 (F8BS: A/B Float8 into Float8 math, C/D BFloat16, no MX blocks).
+
+An OLC model is checked when it loads (`nn/olc/load_validate.hpp`) and refused unless it matches: arch, dtype class, feature-schema hash and Origami source hash (sha256 of the analytical sources at configure time; the `nn/` tree is excluded), and the kernel library by manifest diff (`nn/olc/library_stamp.hpp`): kernels may be removed, and added when their gated structural values (DTL, MFMA, LDS mode, one LDS buffer, MT_K) were seen in training. Every call it declines (problem of another dtype class or outside the training M/N/K/batch ranges, fewer than two candidates, a feature it cannot compute) leaves the prepared order unchanged and reports why to the caller (`rerank_source_t::outcome`). A CU budget (`problem_t::num_cus`) is not a range: the features see it. A model's RNGE section holds exactly M, N, K and batch, each once; a file with any other range (for example `num_cus`) is refused at load.
+
+OLC models live under `shared/origami/data/nn/olc/<arch>/` (`origami_nn_index` tracked, `origami_olc_<arch>_<dtype>.orr` released separately) with index lines
+
+```
+<logic_stem>  olc  origami_olc_<arch>_<dtype>.orr
+```
+
+An OLC model is loaded for the library it serves, since its checks need that library's manifest:
+
+```cpp
+#include "origami/nn/nn.hpp"
+
+const std::string path =
+    origami::nn::index_weights_path(logic_stem, origami::nn::backend_id_t::olc_v1, library_dir);
+origami::nn::olc::deployment_t target{"gfx950", "bf16", &library_manifest};
+origami::nn::olc::status_t status;
+std::string detail;
+auto handle = origami::nn::load_olc_model(path, target, &status, &detail);
+// handle >= 0 on success; -1 with status / detail saying why the model was refused
+```
+
+| Variable | Description |
+|----------|-------------|
+| `ORIGAMI_NN_DIAG` | Also print a line when an OLC model loads (`arch`, dtype, schema, columns, trees) |
+| `HIPBLASLT_ORIGAMI_OLC=1` | hipBLASLt: load OLC models with the prediction rows that use them and re-rank their candidates (default off) |
+| `TENSILE_PREDICTION_LIB=1` | hipBLASLt: skip the tuned `Equality`/`Range` rows so the `PredictionMatching` row decides (how the re-rank is measured) |
+
+Example: hipblaslt-bench on gfx950, bf16 TN, with the OLC re-rank:
+
+```bash
+export TENSILE_PREDICTION_LIB=1
+export HIPBLASLT_ORIGAMI_OLC=1
+
+hipblaslt-bench -m 3405 -n 4000 -k 5000 -r bf16_r \
+  --transA T --transB N --bias_vector
+```
+
+The models must sit next to the kernel library hipBLASLt loads (its build or install directory, or `HIPBLASLT_TENSILE_LIBPATH` if set); with the variable pointing at a copy of the library without them, every call keeps Origami's order.
+
+hipBLASLt loads a prediction row's OLC model when it deserializes the row (`OrigamiOLC::loadForLogic`: once per model file, against the build and the library directory's prediction-row manifest) and passes `analytical_rerank` with a `rerank_source_t`: the re-rank sees Origami's order as is, and its candidates are the configs that pass the row's predicates, one per kernel name; their kernel fields are the solution's `NumLoadsCoalesced` and its Stream-K launch on the call (`ContractionSolution::computeStreamKDecisions`, including the `--sm_count_target` CU budget). FP8 re-ranks plain F8BS calls (Float8 compute input, A/B scales unset or scalar); vector-scaled (A/B or alpha), MX and swizzled calls keep Origami's order. Tuned `Equality`/`Range` rows still take precedence: only the `PredictionMatching` row's candidates are re-ranked. With `HIPBLASLT_LOG_MASK` including info, each call logs `OLC ok ...` or `OLC fallback (<reason>) ...`.
+
+`./build/tests/origami-tests "[nn][olc]"` runs the OLC tests; their models and feature-parity
+samples (bf16, tf32, fp8) are the small fixtures in `tests/data/olc/`.
 
 
 ## Debug Logging
