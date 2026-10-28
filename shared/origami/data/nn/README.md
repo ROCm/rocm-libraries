@@ -1,6 +1,6 @@
 # Origami NN weight data
 
-TWREC (tilewright) model weights live under this tree.
+TWREC (tilewright) model weights and Origami Learned Correction (OLC) models live under this tree.
 Manifest YAML and weight sidecars are **not tracked in git**; an external fetch script will
 be added after the initial NN backend PRs land.
 
@@ -22,3 +22,26 @@ Point `ORIGAMI_NN_WEIGHTS_DIR` at a directory containing fetched weight YAML, or
 Tests tagged `[nn][tilewright]` that require the real weights skip automatically when manifests
 are absent. Most NN tests use the small model in `tests/fixtures/tilewright/` instead and do not
 need these files.
+
+`<logic_stem>` is a hipBLASLt logic file's name without its extensions
+(`TensileLibrary_<type>_..._<arch>`) and `<backend>` the backend's name in
+`origami::nn::backend_id_t` (`tilewright`, `olc`).
+
+hipBLASLt copies the `<backend>/<arch>/` directory of every backend it builds next to the `<arch>` kernel library
+(`projects/hipblaslt/cmake/OrigamiNNWeights.cmake`, target `origami-nn-colocate-<arch>`), merging
+the backends' indexes into one `origami_nn_index`, and installs them with the library.
+`origami::nn::load_model_by_index(logic_stem, backend, library_dir)` and
+`origami::nn::index_weights_path` read that index;
+`ORIGAMI_NN_WEIGHTS_DIR` points it at another directory when no directory is given.
+
+## Origami Learned Correction (OLC, `olc/`)
+
+```
+data/nn/olc/<arch>/
+  origami_nn_index                  # TensileLibrary_<BB|SS|F8F8>_..._<arch> -> model of its dtype class
+  origami_olc_<arch>_<dtype>.orr  # ORIOLC model per dtype class (bf16, tf32, fp8)
+```
+
+The `.orr` models are released separately and not tracked here; copy them into `olc/<arch>/`
+for a local build. An OLC model loads only through `origami::nn::load_olc_model`, which checks
+it against the build and the kernel library it serves.
