@@ -11,6 +11,7 @@ option(ORIGAMI_BUILD_SHARED_LIBS "Build shared libraries." ON)
 option(ORIGAMI_BUILD_TESTING "Build tests." OFF)
 option(ORIGAMI_ENABLE_FETCH "Auto-fetch dependencies with FetchContent" ON)
 option(ORIGAMI_ENABLE_NN "Build NN inference stack (API, features, and weight layout)." OFF)
+option(ORIGAMI_ENABLE_OLC "Build the Origami Learned Correction (OLC) re-rank (no yaml-cpp)." ON)
 
 if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
     enable_testing()
@@ -94,6 +95,23 @@ if(ORIGAMI_ENABLE_NN)
     target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_NN=1)
 else()
     target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_NN=0)
+endif()
+
+if(ORIGAMI_ENABLE_OLC)
+    target_sources(origami-headers
+        INTERFACE
+        FILE_SET HEADERS
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/library_stamp.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/load_limits.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/loaded_model.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/sha256.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/types.hpp"
+    )
+    target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_OLC=1)
+else()
+    target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_OLC=0)
 endif()
 
 set_target_properties(origami-headers PROPERTIES VERIFY_INTERFACE_HEADER_SETS ON)
@@ -197,6 +215,16 @@ if(ORIGAMI_ENABLE_NN)
         target_link_options(origami PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
     unset(_origami_yaml_type)
+endif()
+
+# Origami Learned Correction (OLC): the ORIOLC model format, its loader and evaluator (nn/olc).
+if(ORIGAMI_ENABLE_OLC)
+    target_sources(
+        origami
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/library_stamp.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/orr_loader.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/sha256.cpp"
+    )
 endif()
 
 target_link_libraries(origami PRIVATE hip::host)
