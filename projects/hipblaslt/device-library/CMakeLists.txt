@@ -65,15 +65,25 @@ create_device_library(
     ${_codegen_product_args}
 )
 
-if(ORIGAMI_ENABLE_NN)
+if(ORIGAMI_ENABLE_NN OR ORIGAMI_ENABLE_OLC)
     include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/OrigamiNNWeights.cmake)
-    # Downloaded weights live in shared/origami/data/nn/tilewright/<arch>/.
-    get_filename_component(_origami_nn_tilewright
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn/tilewright" ABSOLUTE)
+    # Downloaded models live in shared/origami/data/nn/<backend>/<arch>/: TileWright with
+    # ORIGAMI_ENABLE_NN, Origami Learned Correction (OLC) with ORIGAMI_ENABLE_OLC.
+    get_filename_component(_origami_nn_root
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn" ABSOLUTE)
+    set(_origami_nn_backends "")
+    if(ORIGAMI_ENABLE_NN)
+        list(APPEND _origami_nn_backends tilewright)
+    endif()
+    if(ORIGAMI_ENABLE_OLC)
+        list(APPEND _origami_nn_backends olc)
+    endif()
     foreach(_arch IN LISTS GPU_TARGETS)
+        list(TRANSFORM _origami_nn_backends
+             REPLACE "^(.+)$" "${_origami_nn_root}/\\1/${_arch}" OUTPUT_VARIABLE _origami_nn_srcs)
         origami_nn_colocate_weights(
             "${_arch}"
-            "${_origami_nn_tilewright}/${_arch}"
+            "${_origami_nn_srcs}"
             "${HIPBLASLT_TENSILE_LIBPATH}"
             tensilelite-device-libraries)
     endforeach()
