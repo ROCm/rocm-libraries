@@ -155,9 +155,14 @@ namespace TensileLite
 
                     // Not while a library manifest is collected (OrigamiOLC::libraryManifest).
                     if(OrigamiOLC::enabled() && !Library::deserializeObserver)
+                    {
                         lib.olc_model
                             = OrigamiOLC::loadForLogic(logic_stem_from_path(ctx->filename),
                                                        directory_from_path(ctx->filename));
+                        if(lib.olc_model >= 0)
+                            lib.solution_name_ids
+                                = OrigamiOLC::solutionNameIds(lib.solution_list);
+                    }
 #endif
                 }
             }
