@@ -21,7 +21,7 @@ from dispatch.gdn import (
     gdn_candidates,
     gdn_sweep_space,
 )
-from dispatch.gdn.gfx950 import ARCH, TUNED_SPEC_IDS, tile_for_batch
+from dispatch.gdn.gfx950 import ARCH
 from kernels.gfx950.gdn_decode import (
     gdn_decode_grid,
     gdn_decode_signature,
@@ -37,62 +37,46 @@ def _req(batch: int, **kw) -> GdnDecodeRequest:
 
 
 class TestRegistration(unittest.TestCase):
-    def test_every_tuned_tile_is_registered(self):
-        names = {c.spec_id for c in gdn_candidates()}
-        self.assertEqual(names, set(TUNED_SPEC_IDS))
+    def test_every_benchmark_tile_is_registered(self):
+        from builders.gfx950.gdn.tune import TILE_CONFIGS
+
+        registered = {
+            _TILE(candidate.select_spec(_req(16, spec_id=candidate.spec_id)))
+            for candidate in gdn_candidates()
+        }
+        self.assertEqual(registered, set(TILE_CONFIGS))
+
+    def test_registry_contains_the_full_benchmark_space(self):
+        from builders.gfx950.gdn.tune import TILE_CONFIGS
+
+        self.assertEqual(len(TILE_CONFIGS), 180)
+        self.assertEqual(len(gdn_candidates()), len(TILE_CONFIGS))
 
     def test_registry_family_is_consistent(self):
         for cand in gdn_candidates():
             self.assertEqual(cand.family, GDN_REGISTRY.family)
 
 
-class TestTunedSelection(unittest.TestCase):
-    """The measured anchors must select the tile the sweep actually won with."""
-
-    ANCHORS = {1: (4, 16, 8), 16: (2, 8, 2), 64: (1, 8, 1), 256: (8, 16, 1)}
-
-    def test_measured_anchors_select_their_tile(self):
-        for batch, tile in self.ANCHORS.items():
-            with self.subTest(batch=batch):
-                self.assertEqual(_TILE(dispatch_gdn_decode(_req(batch)).spec), tile)
-
-    def test_band_edges_are_where_the_table_says(self):
-        # Guards against an off-by-one that would silently mis-tune a whole band.
-        for batch, expected in (
-            (4, (4, 16, 8)),
-            (5, (2, 8, 2)),
-            (32, (2, 8, 2)),
-            (33, (1, 8, 1)),
-            (128, (1, 8, 1)),
-            (129, (8, 16, 1)),
-        ):
+class TestCandidateSelection(unittest.TestCase):
+    def test_default_uses_the_kernel_default_tile_at_every_batch(self):
+        expected = _TILE(GdnDecodeSpec())
+        for batch in (1, 16, 64, 256):
             with self.subTest(batch=batch):
                 self.assertEqual(_TILE(dispatch_gdn_decode(_req(batch)).spec), expected)
 
-    def test_tile_for_batch_agrees_with_dispatch(self):
-        for batch in (1, 2, 5, 17, 63, 100, 200, 4096):
-            with self.subTest(batch=batch):
-                self.assertEqual(
-                    _TILE(dispatch_gdn_decode(_req(batch)).spec), tile_for_batch(batch)
-                )
-
-    def test_selected_spec_is_always_buildable(self):
-        for batch in (1, 4, 5, 16, 33, 64, 129, 256, 8192):
-            with self.subTest(batch=batch):
-                ok, why = is_valid_spec(
-                    dispatch_gdn_decode(_req(batch)).spec, arch=ARCH
-                )
+    def test_kernel_validator_filters_the_default_shape_to_54_tiles(self):
+        supported = GDN_REGISTRY.supported(_req(16))
+        self.assertEqual(len(supported), 54)
+        for candidate in supported:
+            with self.subTest(spec_id=candidate.spec_id):
+                ok, why = is_valid_spec(candidate.select_spec(_req(16)), arch=ARCH)
                 self.assertTrue(ok, why)
 
-    def test_supported_geometry_falls_back_when_tuned_tile_is_invalid(self):
-        # batch 1's tuned tile is b4 (warp_threads_k=16 -> warp_tile_k=128), which
-        # is invalid for head_k_dim=64; b32 (warp_tile_k=64) is a valid fallback,
-        # so a kernel-supported request must still dispatch, not fail.
+    def test_supported_geometry_uses_a_valid_default(self):
         result = dispatch_gdn_decode(_req(1, head_k_dim=64))
         ok, why = is_valid_spec(result.spec, arch=ARCH)
         self.assertTrue(ok, why)
         self.assertEqual(result.spec.head_k_dim, 64)
-        self.assertNotEqual(result.candidate.spec_id, "b4")  # fell off the tuned tile
 
 
 class TestRequestRejection(unittest.TestCase):
@@ -116,18 +100,16 @@ class TestRequestRejection(unittest.TestCase):
 
 
 class TestSpecIdPin(unittest.TestCase):
-    def test_pin_overrides_the_tuning_table(self):
-        # A tuner must be able to force a non-default tile, otherwise the tuned
-        # table could never be re-measured or challenged.
-        result = dispatch_gdn_decode(_req(256, spec_id="b4"))
-        self.assertEqual(result.candidate.spec_id, "b4")
+    def test_benchmark_can_pin_any_legal_candidate(self):
+        spec_id = "nw4_wtk16_bpv8"
+        result = dispatch_gdn_decode(_req(256, spec_id=spec_id))
+        self.assertEqual(result.candidate.spec_id, spec_id)
         self.assertEqual(_TILE(result.spec), (4, 16, 8))
 
-    def test_every_pin_is_reachable_at_any_batch(self):
-        for spec_id in TUNED_SPEC_IDS:
-            with self.subTest(spec_id=spec_id):
-                got = dispatch_gdn_decode(_req(64, spec_id=spec_id))
-                self.assertEqual(got.candidate.spec_id, spec_id)
+    def test_illegal_candidate_is_rejected_for_request_shape(self):
+        with self.assertRaises(ValueError) as ctx:
+            dispatch_gdn_decode(_req(64, head_k_dim=64, spec_id="nw4_wtk16_bpv8"))
+        self.assertIn("head_k_dim", str(ctx.exception))
 
     def test_algorithm_pin_is_honoured_and_an_unknown_one_is_rejected(self):
         # The `algorithm` pin is a separate selector from `spec_id` above, and
@@ -196,35 +178,31 @@ class TestKernelIdentity(unittest.TestCase):
         self.assertEqual(a.compile_key, b.compile_key)
 
     def test_different_tiles_do_not_share_a_cache_key(self):
-        # Two batches in different bands must not collide, or one would run the
-        # other's compiled kernel -- the same failure mode the kernel name guards.
-        seen = {}
-        for batch in (1, 16, 64, 256):
-            kid = dispatch_gdn_decode(_req(batch)).kernel_id
-            self.assertNotIn(
-                kid.compile_key,
-                seen,
-                f"batch {batch} collides with batch {seen.get(kid.compile_key)}",
-            )
-            seen[kid.compile_key] = batch
+        a = dispatch_gdn_decode(_req(16, spec_id="nw1_wtk8_bpv1")).kernel_id
+        b = dispatch_gdn_decode(_req(16, spec_id="nw4_wtk16_bpv8")).kernel_id
+        self.assertNotEqual(a.compile_key, b.compile_key)
 
     def test_spec_hash_covers_the_tile(self):
         from rocke.dispatch.core import stable_json_hash
 
-        a = dispatch_gdn_decode(_req(1)).spec
-        b = dispatch_gdn_decode(_req(256)).spec
+        a = dispatch_gdn_decode(_req(16, spec_id="nw1_wtk8_bpv1")).spec
+        b = dispatch_gdn_decode(_req(16, spec_id="nw4_wtk16_bpv8")).spec
         self.assertNotEqual(
             stable_json_hash(asdict(a), n=16), stable_json_hash(asdict(b), n=16)
         )
 
 
 class TestSweepSpace(unittest.TestCase):
-    def test_sweep_space_is_non_empty_and_valid(self):
+    def test_sweep_space_contains_every_legal_registered_tile(self):
         specs = gdn_sweep_space(_req(16))
-        self.assertTrue(specs)
-        for spec in specs:
-            ok, why = is_valid_spec(spec, arch=ARCH)
-            self.assertTrue(ok, why)
+        self.assertEqual(len(specs), 54)
+        self.assertEqual(
+            {_TILE(spec) for spec in specs},
+            {
+                _TILE(candidate.select_spec(_req(16, spec_id=candidate.spec_id)))
+                for candidate in GDN_REGISTRY.supported(_req(16))
+            },
+        )
 
     def test_sweep_space_of_a_bad_request_is_empty(self):
         self.assertEqual(gdn_sweep_space(_req(8, num_v_heads=33)), ())
