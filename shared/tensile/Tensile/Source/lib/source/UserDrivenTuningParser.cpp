@@ -87,8 +87,7 @@ namespace Tensile
         const size_t entries_n = entries.size();
         if((entries_n != 15) && (entries_n != 18))
         {
-            return std::make_pair(ProblemOverride<ContractionProblem>{},
-                                  InvalidOverrideSolutionIndex);
+            return std::make_pair(ProblemOverride<ContractionProblem>{}, -1);
         }
 
         // Common
@@ -104,7 +103,7 @@ namespace Tensile
         DataType outputType  = DataType::None;
         DataType computeType = DataType::None;
 
-        int solution_idx = InvalidOverrideSolutionIndex;
+        int solution_idx = -1;
 
         try
         {
@@ -155,20 +154,17 @@ namespace Tensile
         }
         catch(std::invalid_argument const& ex)
         {
-            return std::make_pair(ProblemOverride<ContractionProblem>{},
-                                  InvalidOverrideSolutionIndex);
+            return std::make_pair(ProblemOverride<ContractionProblem>{}, -1);
         }
         catch(std::out_of_range const& ex)
         {
-            return std::make_pair(ProblemOverride<ContractionProblem>{},
-                                  InvalidOverrideSolutionIndex);
+            return std::make_pair(ProblemOverride<ContractionProblem>{}, -1);
         }
 
         if(inputType == DataType::None || outputType == DataType::None
            || computeType == DataType::None)
         {
-            return std::make_pair(ProblemOverride<ContractionProblem>{},
-                                  InvalidOverrideSolutionIndex);
+            return std::make_pair(ProblemOverride<ContractionProblem>{}, -1);
         }
 
         bool HPA = (dataTypeSize(computeType) > dataTypeSize(inputType));
@@ -335,11 +331,8 @@ namespace Tensile
                 entries.push_back(entry);
             }
 
-            // clients may remap but 0 and InvalidOverrideSolutionIndex are reserved for invalid indices and discarded
-            // 0 means default solution, InvalidOverrideSolutionIndex means no solution found
             auto problemSolution = problemFromEntries<ContractionProblem>(entries);
-            auto solutionIndex   = problemSolution.second;
-            if(solutionIndex != 0 && solutionIndex != InvalidOverrideSolutionIndex)
+            if(problemSolution.second > 0)
             {
                 out.push_back(problemSolution);
             }

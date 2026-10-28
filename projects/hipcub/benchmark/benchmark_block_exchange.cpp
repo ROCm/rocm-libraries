@@ -20,28 +20,33 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "benchmark_utils.hpp"
+#include "common_benchmark_header.hpp"
 
+// HIP API
 #include <hipcub/block/block_exchange.hpp>
 #include <hipcub/block/block_load.hpp>
 #include <hipcub/block/block_store.hpp>
 
-constexpr unsigned int Trials = 100;
+#ifndef DEFAULT_N
+const size_t DEFAULT_N = 1024 * 1024 * 32;
+#endif
 
-template<class Runner, class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-__global__ __launch_bounds__(BlockSize)
-void kernel(const T* d_input, const unsigned int* d_ranks, T* d_output)
+template<class Runner,
+         class T,
+         unsigned int BlockSize,
+         unsigned int ItemsPerThread,
+         unsigned int Trials>
+__global__ __launch_bounds__(BlockSize) void kernel(const T*            d_input,
+                                                    const unsigned int* d_ranks,
+                                                    T*                  d_output)
 {
-    Runner::template run<T, BlockSize, ItemsPerThread>(d_input, d_ranks, d_output);
+    Runner::template run<T, BlockSize, ItemsPerThread, Trials>(d_input, d_ranks, d_output);
 }
 
 struct blocked_to_striped
 {
-    static constexpr const char* name = "blocked_to_striped";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int*, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int*, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -64,11 +69,8 @@ struct blocked_to_striped
 
 struct striped_to_blocked
 {
-    static constexpr const char* name = "striped_to_blocked";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int*, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int*, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -91,11 +93,8 @@ struct striped_to_blocked
 
 struct blocked_to_warp_striped
 {
-    static constexpr const char* name = "blocked_to_warp_striped";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int*, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int*, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -118,11 +117,8 @@ struct blocked_to_warp_striped
 
 struct warp_striped_to_blocked
 {
-    static constexpr const char* name = "warp_striped_to_blocked";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int*, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int*, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -145,11 +141,8 @@ struct warp_striped_to_blocked
 
 struct scatter_to_blocked
 {
-    static constexpr const char* name = "scatter_to_blocked";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int* d_ranks, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int* d_ranks, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -174,11 +167,8 @@ struct scatter_to_blocked
 
 struct scatter_to_striped
 {
-    static constexpr const char* name = "scatter_to_striped";
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* d_input, const unsigned int* d_ranks, T* d_output)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* d_input, const unsigned int* d_ranks, T* d_output)
     {
         const unsigned int lid          = hipThreadIdx_x;
         const unsigned int block_offset = hipBlockIdx_x * ItemsPerThread * BlockSize;
@@ -201,81 +191,77 @@ struct scatter_to_striped
     }
 };
 
-template<class Benchmark, class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-class block_exchange_benchmark : public primbench::benchmark_interface
+template<class Benchmark,
+         class T,
+         unsigned int BlockSize,
+         unsigned int ItemsPerThread,
+         unsigned int Trials = 100>
+void run_benchmark(benchmark::State& state, hipStream_t stream, size_t N)
 {
-    primbench::json meta() const override
+    constexpr auto items_per_block = BlockSize * ItemsPerThread;
+    const auto     size = items_per_block * ((N + items_per_block - 1) / items_per_block);
+
+    std::vector<T> input(size);
+    // Fill input
+    for(size_t i = 0; i < size; i++)
     {
-        return primbench::json{}
-            .add("algo", "block_exchange")
-            .add("subalgo", Benchmark::name)
-            .add("lvl", "block")
-            .add("data_type", primbench::name<T>())
-            .add("block_size", BlockSize)
-            .add("items_per_thread", ItemsPerThread);
+        input[i] = T(i);
     }
-
-    void run(primbench::state& state) override
+    std::vector<unsigned int> ranks(size);
+    // Fill ranks (for scatter operations)
+    std::mt19937 gen;
+    for(size_t bi = 0; bi < size / items_per_block; bi++)
     {
-        const size_t input_items = state.size;
-        const auto&  stream      = state.stream;
+        auto block_ranks = ranks.begin() + bi * items_per_block;
+        std::iota(block_ranks, block_ranks + items_per_block, 0);
+        std::shuffle(block_ranks, block_ranks + items_per_block, gen);
+    }
+    T*            d_input;
+    unsigned int* d_ranks;
+    T*            d_output;
+    HIP_CHECK(hipMalloc(&d_input, size * sizeof(T)));
+    HIP_CHECK(hipMalloc(&d_ranks, size * sizeof(unsigned int)));
+    HIP_CHECK(hipMalloc(&d_output, size * sizeof(T)));
+    HIP_CHECK(hipMemcpy(d_input, input.data(), size * sizeof(T), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_ranks, ranks.data(), size * sizeof(unsigned int), hipMemcpyHostToDevice));
+    HIP_CHECK(hipDeviceSynchronize());
 
-        constexpr auto items_per_block = BlockSize * ItemsPerThread;
-        const auto     items
-            = items_per_block * ((input_items + items_per_block - 1) / items_per_block);
+    for(auto _ : state)
+    {
+        auto start = std::chrono::high_resolution_clock::now();
 
-        std::vector<T> input(items);
-
-        // Fill input
-        for(size_t i = 0; i < items; i++)
-        {
-            input[i] = T(i);
-        }
-
-        // Fill ranks (for scatter operations)
-        std::vector<unsigned int> ranks(items);
-        std::mt19937              gen;
-        for(size_t bi = 0; bi < items / items_per_block; bi++)
-        {
-            auto block_ranks = ranks.begin() + bi * items_per_block;
-            std::iota(block_ranks, block_ranks + items_per_block, 0);
-            std::shuffle(block_ranks, block_ranks + items_per_block, gen);
-        }
-        T*            d_input;
-        unsigned int* d_ranks;
-        T*            d_output;
-        HIP_CHECK(hipMalloc(&d_input, items * sizeof(T)));
-        HIP_CHECK(hipMalloc(&d_ranks, items * sizeof(unsigned int)));
-        HIP_CHECK(hipMalloc(&d_output, items * sizeof(T)));
-        HIP_CHECK(hipMemcpy(d_input, input.data(), items * sizeof(T), hipMemcpyHostToDevice));
-        HIP_CHECK(
-            hipMemcpy(d_ranks, ranks.data(), items * sizeof(unsigned int), hipMemcpyHostToDevice));
+        hipLaunchKernelGGL(HIP_KERNEL_NAME(kernel<Benchmark, T, BlockSize, ItemsPerThread, Trials>),
+                           dim3(size / items_per_block),
+                           dim3(BlockSize),
+                           0,
+                           stream,
+                           d_input,
+                           d_ranks,
+                           d_output);
+        HIP_CHECK(hipPeekAtLastError());
         HIP_CHECK(hipDeviceSynchronize());
 
-        state.set_items(Trials * items);
-        state.add_writes<T>(Trials * items);
-
-        state.run(
-            [&]
-            {
-                hipLaunchKernelGGL(HIP_KERNEL_NAME(kernel<Benchmark, T, BlockSize, ItemsPerThread>),
-                                   dim3(items / items_per_block),
-                                   dim3(BlockSize),
-                                   0,
-                                   stream,
-                                   d_input,
-                                   d_ranks,
-                                   d_output);
-            });
-
-        HIP_CHECK(hipFree(d_input));
-        HIP_CHECK(hipFree(d_ranks));
-        HIP_CHECK(hipFree(d_output));
+        auto end = std::chrono::high_resolution_clock::now();
+        auto elapsed_seconds
+            = std::chrono::duration_cast<std::chrono::duration<double>>(end - start);
+        state.SetIterationTime(elapsed_seconds.count());
     }
-};
+    state.SetBytesProcessed(state.iterations() * Trials * size * sizeof(T));
+    state.SetItemsProcessed(state.iterations() * Trials * size);
 
-#define CREATE_BENCHMARK(T, BS, IPT) \
-    executor.queue<block_exchange_benchmark<Benchmark, T, BS, IPT>>()
+    HIP_CHECK(hipFree(d_input));
+    HIP_CHECK(hipFree(d_ranks));
+    HIP_CHECK(hipFree(d_output));
+}
+
+#define CREATE_BENCHMARK(T, BS, IPT)                                                           \
+    benchmark::RegisterBenchmark(std::string("block_exchange<data_type:" #T ",block_size:" #BS \
+                                             ",items_per_thread:" #IPT ">.sub_algorithm_name:" \
+                                             + name)                                           \
+                                     .c_str(),                                                 \
+                                 &run_benchmark<Benchmark, T, BS, IPT>,                        \
+                                 stream,                                                       \
+                                 size)
 
 #define BENCHMARK_TYPE(type, block)                                         \
     CREATE_BENCHMARK(type, block, 1), CREATE_BENCHMARK(type, block, 2),     \
@@ -283,30 +269,73 @@ class block_exchange_benchmark : public primbench::benchmark_interface
         CREATE_BENCHMARK(type, block, 7), CREATE_BENCHMARK(type, block, 8)
 
 template<class Benchmark>
-void add_benchmarks(primbench::executor& executor)
+void add_benchmarks(const std::string&                            name,
+                    std::vector<benchmark::internal::Benchmark*>& benchmarks,
+                    hipStream_t                                   stream,
+                    size_t                                        size)
 {
+    using custom_float2  = benchmark_utils::custom_type<float, float>;
+    using custom_double2 = benchmark_utils::custom_type<double, double>;
 
-    BENCHMARK_TYPE(int, 256);
-    BENCHMARK_TYPE(int8_t, 256);
-    BENCHMARK_TYPE(int64_t, 256);
-    BENCHMARK_TYPE(custom_float2, 256);
-    BENCHMARK_TYPE(custom_double2, 256);
+    std::vector<benchmark::internal::Benchmark*> bs = {
+        BENCHMARK_TYPE(int, 256),
+        BENCHMARK_TYPE(int8_t, 256),
+        BENCHMARK_TYPE(long long, 256),
+        BENCHMARK_TYPE(custom_float2, 256),
+        BENCHMARK_TYPE(custom_double2, 256),
+    };
+
+    benchmarks.insert(benchmarks.end(), bs.begin(), bs.end());
 }
 
 int main(int argc, char* argv[])
 {
-    primbench::settings settings;
-    settings.size                 = 32 * primbench::MiB; // In items
-    settings.min_gpu_ms_per_batch = 100;
+    cli::Parser parser(argc, argv);
+    parser.set_optional<size_t>("size", "size", DEFAULT_N, "number of values");
+    parser.set_optional<int>("trials", "trials", -1, "number of iterations");
+    parser.run_and_exit_if_error();
 
-    primbench::executor executor(argc, argv, settings);
+    // Parse argv
+    benchmark::Initialize(&argc, argv);
+    const size_t size   = parser.get<size_t>("size");
+    const int    trials = parser.get<int>("trials");
 
-    add_benchmarks<blocked_to_striped>(executor);
-    add_benchmarks<striped_to_blocked>(executor);
-    add_benchmarks<blocked_to_warp_striped>(executor);
-    add_benchmarks<warp_striped_to_blocked>(executor);
-    add_benchmarks<scatter_to_blocked>(executor);
-    add_benchmarks<scatter_to_striped>(executor);
+    std::cout << "benchmark_block_exchange" << std::endl;
 
-    executor.run();
+    // HIP
+    hipStream_t     stream = 0; // default
+    hipDeviceProp_t devProp;
+    int             device_id = 0;
+    HIP_CHECK(hipGetDevice(&device_id));
+    HIP_CHECK(hipGetDeviceProperties(&devProp, device_id));
+    std::cout << "[HIP] Device name: " << devProp.name << std::endl;
+
+    // Add benchmarks
+    std::vector<benchmark::internal::Benchmark*> benchmarks;
+    add_benchmarks<blocked_to_striped>("blocked_to_striped", benchmarks, stream, size);
+    add_benchmarks<striped_to_blocked>("striped_to_blocked", benchmarks, stream, size);
+    add_benchmarks<blocked_to_warp_striped>("blocked_to_warp_striped", benchmarks, stream, size);
+    add_benchmarks<warp_striped_to_blocked>("warp_striped_to_blocked", benchmarks, stream, size);
+    add_benchmarks<scatter_to_blocked>("scatter_to_blocked", benchmarks, stream, size);
+    add_benchmarks<scatter_to_striped>("scatter_to_striped", benchmarks, stream, size);
+
+    // Use manual timing
+    for(auto& b : benchmarks)
+    {
+        b->UseManualTime();
+        b->Unit(benchmark::kMillisecond);
+    }
+
+    // Force number of iterations
+    if(trials > 0)
+    {
+        for(auto& b : benchmarks)
+        {
+            b->Iterations(trials);
+        }
+    }
+
+    // Run benchmarks
+    benchmark::RunSpecifiedBenchmarks();
+    return 0;
 }

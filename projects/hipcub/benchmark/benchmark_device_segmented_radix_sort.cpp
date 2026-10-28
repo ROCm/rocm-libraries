@@ -1,6 +1,6 @@
 // MIT License
 //
-// Copyright (c) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -20,324 +20,452 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "benchmark_utils.hpp"
+#include "common_benchmark_header.hpp"
 
+// HIP API
 #include <hipcub/hipcub.hpp>
 
-template<class Key, size_t DesiredSegments, bool Descending = false>
-class sort_keys_benchmark : public primbench::benchmark_interface
+#ifndef DEFAULT_N
+const size_t DEFAULT_N = 1024 * 1024 * 32;
+#endif
+
+const unsigned int batch_size  = 4;
+const unsigned int warmup_size = 2;
+
+constexpr bool Ascending  = false;
+constexpr bool Descending = true;
+
+template<class Key>
+void run_sort_keys_benchmark(benchmark::State& state,
+                             size_t            desired_segments,
+                             hipStream_t       stream,
+                             size_t            size,
+                             bool              descending = false)
 {
-    primbench::json meta() const override
+    using offset_type = int;
+    using key_type    = Key;
+    using sort_func   = hipError_t (*)(void*,
+                                     size_t&,
+                                     const key_type*,
+                                     key_type*,
+                                     int,
+                                     int,
+                                     offset_type*,
+                                     offset_type*,
+                                     int,
+                                     int,
+                                     hipStream_t);
+
+    sort_func func_ascending = &hipcub::DeviceSegmentedRadixSort::SortKeys<key_type, offset_type*>;
+    sort_func func_descending
+        = &hipcub::DeviceSegmentedRadixSort::SortKeysDescending<key_type, offset_type*>;
+
+    sort_func sorting = descending ? func_descending : func_ascending;
+
+    // Generate data
+    std::vector<offset_type> offsets;
+
+    const double avg_segment_length = static_cast<double>(size) / desired_segments;
+
+    const unsigned int         seed = 123;
+    std::default_random_engine gen(seed);
+
+    std::uniform_real_distribution<double> segment_length_dis(0, avg_segment_length * 2);
+
+    unsigned int segments_count = 0;
+    size_t       offset         = 0;
+    while(offset < size)
     {
-        return primbench::json{}
-            .add("algo", "device_segmented_radix_sort")
-            .add("subalgo", "sort_keys")
-            .add("lvl", "device")
-            .add("key_data_type", primbench::name<Key>())
-            .add("ascending", !Descending)
-            .add("desired_segments", DesiredSegments);
+        const size_t segment_length = std::round(segment_length_dis(gen));
+        offsets.push_back(offset);
+        segments_count++;
+        offset += segment_length;
     }
+    offsets.push_back(size);
 
-    void run(primbench::state& state) override
+    std::vector<key_type> keys_input = benchmark_utils::get_random_data<key_type>(
+        size,
+        benchmark_utils::generate_limits<key_type>::min(),
+        benchmark_utils::generate_limits<key_type>::max());
+
+    offset_type* d_offsets;
+    HIP_CHECK(hipMalloc(&d_offsets, (segments_count + 1) * sizeof(offset_type)));
+    HIP_CHECK(hipMemcpy(d_offsets,
+                        offsets.data(),
+                        (segments_count + 1) * sizeof(offset_type),
+                        hipMemcpyHostToDevice));
+
+    key_type* d_keys_input;
+    key_type* d_keys_output;
+    HIP_CHECK(hipMalloc(&d_keys_input, size * sizeof(key_type)));
+    HIP_CHECK(hipMalloc(&d_keys_output, size * sizeof(key_type)));
+    HIP_CHECK(
+        hipMemcpy(d_keys_input, keys_input.data(), size * sizeof(key_type), hipMemcpyHostToDevice));
+
+    void*  d_temporary_storage     = nullptr;
+    size_t temporary_storage_bytes = 0;
+    HIP_CHECK(sorting(d_temporary_storage,
+                      temporary_storage_bytes,
+                      d_keys_input,
+                      d_keys_output,
+                      size,
+                      segments_count,
+                      d_offsets,
+                      d_offsets + 1,
+                      0,
+                      sizeof(key_type) * 8,
+                      stream));
+
+    HIP_CHECK(hipMalloc(&d_temporary_storage, temporary_storage_bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    // Warm-up
+    for(size_t i = 0; i < warmup_size; i++)
     {
-        const size_t items  = state.size;
-        const auto&  stream = state.stream;
+        HIP_CHECK(sorting(d_temporary_storage,
+                          temporary_storage_bytes,
+                          d_keys_input,
+                          d_keys_output,
+                          size,
+                          segments_count,
+                          d_offsets,
+                          d_offsets + 1,
+                          0,
+                          sizeof(key_type) * 8,
+                          stream));
+    }
+    HIP_CHECK(hipDeviceSynchronize());
 
-        using offset_type = int;
-        using sort_func   = hipError_t (*)(void*,
-                                         size_t&,
-                                         const Key*,
-                                         Key*,
-                                         int,
-                                         int,
-                                         offset_type*,
-                                         offset_type*,
-                                         int,
-                                         int,
-                                         hipStream_t);
+    for(auto _ : state)
+    {
+        auto start = std::chrono::high_resolution_clock::now();
 
-        sort_func func_ascending = &hipcub::DeviceSegmentedRadixSort::SortKeys<Key, offset_type*>;
-        sort_func func_descending
-            = &hipcub::DeviceSegmentedRadixSort::SortKeysDescending<Key, offset_type*>;
-
-        sort_func sorting = Descending ? func_descending : func_ascending;
-
-        // Generate data
-        std::vector<offset_type> offsets;
-
-        const double avg_segment_length = static_cast<double>(items) / DesiredSegments;
-
-        const unsigned int         seed = 123;
-        std::default_random_engine gen(seed);
-
-        std::uniform_real_distribution<double> segment_length_dis(0, avg_segment_length * 2);
-
-        unsigned int segments_count = 0;
-        size_t       offset         = 0;
-        while(offset < items)
+        for(size_t i = 0; i < batch_size; i++)
         {
-            const size_t segment_length = std::round(segment_length_dis(gen));
-            offsets.push_back(offset);
-            segments_count++;
-            offset += segment_length;
-        }
-        offsets.push_back(items);
-
-        std::vector<Key> keys_input
-            = benchmark_utils::get_random_data<Key>(items,
-                                                    benchmark_utils::generate_limits<Key>::min(),
-                                                    benchmark_utils::generate_limits<Key>::max());
-
-        offset_type* d_offsets;
-        HIP_CHECK(hipMalloc(&d_offsets, (segments_count + 1) * sizeof(offset_type)));
-        HIP_CHECK(hipMemcpy(d_offsets,
-                            offsets.data(),
-                            (segments_count + 1) * sizeof(offset_type),
-                            hipMemcpyHostToDevice));
-
-        Key* d_keys_input;
-        Key* d_keys_output;
-        HIP_CHECK(hipMalloc(&d_keys_input, items * sizeof(Key)));
-        HIP_CHECK(hipMalloc(&d_keys_output, items * sizeof(Key)));
-        HIP_CHECK(
-            hipMemcpy(d_keys_input, keys_input.data(), items * sizeof(Key), hipMemcpyHostToDevice));
-
-        void*  d_temp_storage = nullptr;
-        size_t temp_storage_bytes;
-
-        const auto launch = [&]
-        {
-            HIP_CHECK(sorting(d_temp_storage,
-                              temp_storage_bytes,
+            HIP_CHECK(sorting(d_temporary_storage,
+                              temporary_storage_bytes,
                               d_keys_input,
                               d_keys_output,
-                              items,
+                              size,
                               segments_count,
                               d_offsets,
                               d_offsets + 1,
                               0,
-                              sizeof(Key) * 8,
+                              sizeof(key_type) * 8,
                               stream));
-        };
-
-        launch();
-
-        HIP_CHECK(hipMalloc(&d_temp_storage, temp_storage_bytes));
+        }
         HIP_CHECK(hipDeviceSynchronize());
 
-        state.set_items(items);
-        state.add_writes<Key>(items);
-
-        state.run(launch);
-
-        HIP_CHECK(hipFree(d_temp_storage));
-        HIP_CHECK(hipFree(d_offsets));
-        HIP_CHECK(hipFree(d_keys_input));
-        HIP_CHECK(hipFree(d_keys_output));
+        auto end = std::chrono::high_resolution_clock::now();
+        auto elapsed_seconds
+            = std::chrono::duration_cast<std::chrono::duration<double>>(end - start);
+        state.SetIterationTime(elapsed_seconds.count());
     }
-};
+    state.SetBytesProcessed(state.iterations() * batch_size * size * sizeof(key_type));
+    state.SetItemsProcessed(state.iterations() * batch_size * size);
 
-template<class Key, class Value, size_t DesiredSegments, bool Descending = false>
-class sort_pairs_benchmark : public primbench::benchmark_interface
+    HIP_CHECK(hipFree(d_temporary_storage));
+    HIP_CHECK(hipFree(d_offsets));
+    HIP_CHECK(hipFree(d_keys_input));
+    HIP_CHECK(hipFree(d_keys_output));
+}
+
+template<class Key, class Value>
+void run_sort_pairs_benchmark(benchmark::State& state,
+                              size_t            desired_segments,
+                              hipStream_t       stream,
+                              size_t            size,
+                              bool              descending = false)
 {
-    primbench::json meta() const override
+    using offset_type = int;
+    using key_type    = Key;
+    using value_type  = Value;
+    using sort_func   = hipError_t (*)(void*,
+                                     size_t&,
+                                     const key_type*,
+                                     key_type*,
+                                     const value_type*,
+                                     value_type*,
+                                     int,
+                                     int,
+                                     offset_type*,
+                                     offset_type*,
+                                     int,
+                                     int,
+                                     hipStream_t);
+
+    sort_func func_ascending
+        = &hipcub::DeviceSegmentedRadixSort::SortPairs<key_type, value_type, offset_type*>;
+    sort_func func_descending = &hipcub::DeviceSegmentedRadixSort::
+                                    SortPairsDescending<key_type, value_type, offset_type*>;
+
+    sort_func sorting = descending ? func_descending : func_ascending;
+
+    // Generate data
+    std::vector<offset_type> offsets;
+
+    const double avg_segment_length = static_cast<double>(size) / desired_segments;
+
+    const unsigned int         seed = 123;
+    std::default_random_engine gen(seed);
+
+    std::uniform_real_distribution<double> segment_length_dis(0, avg_segment_length * 2);
+
+    unsigned int segments_count = 0;
+    size_t       offset         = 0;
+    while(offset < size)
     {
-        return primbench::json{}
-            .add("algo", "device_segmented_radix_sort")
-            .add("subalgo", "sort_pairs")
-            .add("lvl", "device")
-            .add("key_data_type", primbench::name<Key>())
-            .add("value_data_type", primbench::name<Value>())
-            .add("ascending", !Descending)
-            .add("desired_segments", DesiredSegments);
+        const size_t segment_length = std::round(segment_length_dis(gen));
+        offsets.push_back(offset);
+        segments_count++;
+        offset += segment_length;
     }
+    offsets.push_back(size);
 
-    void run(primbench::state& state) override
+    std::vector<key_type> keys_input = benchmark_utils::get_random_data<key_type>(
+        size,
+        benchmark_utils::generate_limits<key_type>::min(),
+        benchmark_utils::generate_limits<key_type>::max());
+
+    std::vector<value_type> values_input(size);
+    std::iota(values_input.begin(), values_input.end(), 0);
+
+    offset_type* d_offsets;
+    HIP_CHECK(hipMalloc(&d_offsets, (segments_count + 1) * sizeof(offset_type)));
+    HIP_CHECK(hipMemcpy(d_offsets,
+                        offsets.data(),
+                        (segments_count + 1) * sizeof(offset_type),
+                        hipMemcpyHostToDevice));
+
+    key_type* d_keys_input;
+    key_type* d_keys_output;
+    HIP_CHECK(hipMalloc(&d_keys_input, size * sizeof(key_type)));
+    HIP_CHECK(hipMalloc(&d_keys_output, size * sizeof(key_type)));
+    HIP_CHECK(
+        hipMemcpy(d_keys_input, keys_input.data(), size * sizeof(key_type), hipMemcpyHostToDevice));
+
+    value_type* d_values_input;
+    value_type* d_values_output;
+    HIP_CHECK(hipMalloc(&d_values_input, size * sizeof(value_type)));
+    HIP_CHECK(hipMalloc(&d_values_output, size * sizeof(value_type)));
+    HIP_CHECK(hipMemcpy(d_values_input,
+                        values_input.data(),
+                        size * sizeof(value_type),
+                        hipMemcpyHostToDevice));
+
+    void*  d_temporary_storage     = nullptr;
+    size_t temporary_storage_bytes = 0;
+    HIP_CHECK(sorting(d_temporary_storage,
+                      temporary_storage_bytes,
+                      d_keys_input,
+                      d_keys_output,
+                      d_values_input,
+                      d_values_output,
+                      size,
+                      segments_count,
+                      d_offsets,
+                      d_offsets + 1,
+                      0,
+                      sizeof(key_type) * 8,
+                      stream));
+
+    HIP_CHECK(hipMalloc(&d_temporary_storage, temporary_storage_bytes));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    // Warm-up
+    for(size_t i = 0; i < warmup_size; i++)
     {
-        const size_t items  = state.size;
-        const auto&  stream = state.stream;
+        HIP_CHECK(sorting(d_temporary_storage,
+                          temporary_storage_bytes,
+                          d_keys_input,
+                          d_keys_output,
+                          d_values_input,
+                          d_values_output,
+                          size,
+                          segments_count,
+                          d_offsets,
+                          d_offsets + 1,
+                          0,
+                          sizeof(key_type) * 8,
+                          stream));
+    }
+    HIP_CHECK(hipDeviceSynchronize());
 
-        using offset_type = int;
-        using sort_func   = hipError_t (*)(void*,
-                                         size_t&,
-                                         const Key*,
-                                         Key*,
-                                         const Value*,
-                                         Value*,
-                                         int,
-                                         int,
-                                         offset_type*,
-                                         offset_type*,
-                                         int,
-                                         int,
-                                         hipStream_t);
+    for(auto _ : state)
+    {
+        auto start = std::chrono::high_resolution_clock::now();
 
-        sort_func func_ascending
-            = &hipcub::DeviceSegmentedRadixSort::SortPairs<Key, Value, offset_type*>;
-        sort_func func_descending
-            = &hipcub::DeviceSegmentedRadixSort::SortPairsDescending<Key, Value, offset_type*>;
-
-        sort_func sorting = Descending ? func_descending : func_ascending;
-
-        // Generate data
-        std::vector<offset_type> offsets;
-
-        const double avg_segment_length = static_cast<double>(items) / DesiredSegments;
-
-        const unsigned int         seed = 123;
-        std::default_random_engine gen(seed);
-
-        std::uniform_real_distribution<double> segment_length_dis(0, avg_segment_length * 2);
-
-        unsigned int segments_count = 0;
-        size_t       offset         = 0;
-        while(offset < items)
+        for(size_t i = 0; i < batch_size; i++)
         {
-            const size_t segment_length = std::round(segment_length_dis(gen));
-            offsets.push_back(offset);
-            segments_count++;
-            offset += segment_length;
-        }
-        offsets.push_back(items);
-
-        std::vector<Key> keys_input
-            = benchmark_utils::get_random_data<Key>(items,
-                                                    benchmark_utils::generate_limits<Key>::min(),
-                                                    benchmark_utils::generate_limits<Key>::max());
-
-        std::vector<Value> values_input(items);
-        std::iota(values_input.begin(), values_input.end(), 0);
-
-        offset_type* d_offsets;
-        HIP_CHECK(hipMalloc(&d_offsets, (segments_count + 1) * sizeof(offset_type)));
-        HIP_CHECK(hipMemcpy(d_offsets,
-                            offsets.data(),
-                            (segments_count + 1) * sizeof(offset_type),
-                            hipMemcpyHostToDevice));
-
-        Key* d_keys_input;
-        Key* d_keys_output;
-        HIP_CHECK(hipMalloc(&d_keys_input, items * sizeof(Key)));
-        HIP_CHECK(hipMalloc(&d_keys_output, items * sizeof(Key)));
-        HIP_CHECK(
-            hipMemcpy(d_keys_input, keys_input.data(), items * sizeof(Key), hipMemcpyHostToDevice));
-
-        Value* d_values_input;
-        Value* d_values_output;
-        HIP_CHECK(hipMalloc(&d_values_input, items * sizeof(Value)));
-        HIP_CHECK(hipMalloc(&d_values_output, items * sizeof(Value)));
-        HIP_CHECK(hipMemcpy(d_values_input,
-                            values_input.data(),
-                            items * sizeof(Value),
-                            hipMemcpyHostToDevice));
-
-        void*  d_temp_storage = nullptr;
-        size_t temp_storage_bytes;
-
-        const auto launch = [&]
-        {
-            HIP_CHECK(sorting(d_temp_storage,
-                              temp_storage_bytes,
+            HIP_CHECK(sorting(d_temporary_storage,
+                              temporary_storage_bytes,
                               d_keys_input,
                               d_keys_output,
                               d_values_input,
                               d_values_output,
-                              items,
+                              size,
                               segments_count,
                               d_offsets,
                               d_offsets + 1,
                               0,
-                              sizeof(Key) * 8,
+                              sizeof(key_type) * 8,
                               stream));
-        };
-
-        launch();
-
-        HIP_CHECK(hipMalloc(&d_temp_storage, temp_storage_bytes));
+        }
         HIP_CHECK(hipDeviceSynchronize());
 
-        state.set_items(items);
-        state.add_writes<Key>(items);
-        state.add_writes<Value>(items);
-
-        state.run(launch);
-
-        HIP_CHECK(hipFree(d_temp_storage));
-        HIP_CHECK(hipFree(d_offsets));
-        HIP_CHECK(hipFree(d_keys_input));
-        HIP_CHECK(hipFree(d_keys_output));
-        HIP_CHECK(hipFree(d_values_input));
-        HIP_CHECK(hipFree(d_values_output));
+        auto end = std::chrono::high_resolution_clock::now();
+        auto elapsed_seconds
+            = std::chrono::duration_cast<std::chrono::duration<double>>(end - start);
+        state.SetIterationTime(elapsed_seconds.count());
     }
-};
+    state.SetBytesProcessed(state.iterations() * batch_size * size
+                            * (sizeof(key_type) + sizeof(value_type)));
+    state.SetItemsProcessed(state.iterations() * batch_size * size);
 
-#define CREATE_SORT_KEYS_BENCHMARK(Key, SEGMENTS) \
-    executor.queue<sort_keys_benchmark<Key, SEGMENTS, false>>()
-
-#define CREATE_SORT_KEYS_DESCENDING_BENCHMARK(Key, SEGMENTS) \
-    executor.queue<sort_keys_benchmark<Key, SEGMENTS, true>>()
-
-#define BENCHMARK_KEY_TYPE(type)                       \
-    CREATE_SORT_KEYS_BENCHMARK(type, 1);               \
-    CREATE_SORT_KEYS_BENCHMARK(type, 10);              \
-    CREATE_SORT_KEYS_BENCHMARK(type, 100);             \
-    CREATE_SORT_KEYS_BENCHMARK(type, 1000);            \
-    CREATE_SORT_KEYS_BENCHMARK(type, 10000);           \
-    CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 1);    \
-    CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 10);   \
-    CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 100);  \
-    CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 1000); \
-    CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 10000)
-
-void add_sort_keys_benchmarks(primbench::executor& executor)
-{
-    BENCHMARK_KEY_TYPE(float);
-    BENCHMARK_KEY_TYPE(double);
-    BENCHMARK_KEY_TYPE(int8_t);
-    BENCHMARK_KEY_TYPE(uint8_t);
-    BENCHMARK_KEY_TYPE(int);
+    HIP_CHECK(hipFree(d_temporary_storage));
+    HIP_CHECK(hipFree(d_offsets));
+    HIP_CHECK(hipFree(d_keys_input));
+    HIP_CHECK(hipFree(d_keys_output));
+    HIP_CHECK(hipFree(d_values_input));
+    HIP_CHECK(hipFree(d_values_output));
 }
 
-#define CREATE_SORT_PAIRS_BENCHMARK(Key, Value, SEGMENTS) \
-    executor.queue<sort_pairs_benchmark<Key, Value, SEGMENTS, false>>()
+#define CREATE_SORT_KEYS_BENCHMARK(Key, SEGMENTS)              \
+    benchmark::RegisterBenchmark(                              \
+        std::string("device_segmented_radix_sort_keys"         \
+                    "<key_data_type:" #Key ",ascending:true>." \
+                    "(segments:~"                              \
+                    + std::to_string(SEGMENTS) + " segments)") \
+            .c_str(),                                          \
+        [=](benchmark::State& state)                           \
+        { run_sort_keys_benchmark<Key>(state, SEGMENTS, stream, size, Ascending); })
 
-#define CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(Key, Value, SEGMENTS) \
-    executor.queue<sort_pairs_benchmark<Key, Value, SEGMENTS, true>>()
+#define CREATE_SORT_KEYS_DESCENDING_BENCHMARK(Key, SEGMENTS)    \
+    benchmark::RegisterBenchmark(                               \
+        std::string("device_segmented_radix_sort_keys"          \
+                    "<key_data_type:" #Key ",ascending:false>." \
+                    "(segments:~"                               \
+                    + std::to_string(SEGMENTS) + " segments)")  \
+            .c_str(),                                           \
+        [=](benchmark::State& state)                            \
+        { run_sort_keys_benchmark<Key>(state, SEGMENTS, stream, size, Descending); })
 
-#define BENCHMARK_PAIR_TYPE(type, value)                       \
-    CREATE_SORT_PAIRS_BENCHMARK(type, value, 1);               \
-    CREATE_SORT_PAIRS_BENCHMARK(type, value, 10);              \
-    CREATE_SORT_PAIRS_BENCHMARK(type, value, 100);             \
-    CREATE_SORT_PAIRS_BENCHMARK(type, value, 1000);            \
-    CREATE_SORT_PAIRS_BENCHMARK(type, value, 10000);           \
-    CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 1);    \
-    CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 10);   \
-    CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 100);  \
-    CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 1000); \
-    CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 10000)
+#define BENCHMARK_KEY_TYPE(type)                                                                 \
+    CREATE_SORT_KEYS_BENCHMARK(type, 1), CREATE_SORT_KEYS_BENCHMARK(type, 10),                   \
+        CREATE_SORT_KEYS_BENCHMARK(type, 100), CREATE_SORT_KEYS_BENCHMARK(type, 1000),           \
+        CREATE_SORT_KEYS_BENCHMARK(type, 10000), CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 1), \
+        CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 10),                                         \
+        CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 100),                                        \
+        CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 1000),                                       \
+        CREATE_SORT_KEYS_DESCENDING_BENCHMARK(type, 10000)
 
-void add_sort_pairs_benchmarks(primbench::executor& executor)
+void add_sort_keys_benchmarks(std::vector<benchmark::internal::Benchmark*>& benchmarks,
+                              hipStream_t                                   stream,
+                              size_t                                        size)
 {
-    BENCHMARK_PAIR_TYPE(int, float);
-    BENCHMARK_PAIR_TYPE(int64_t, double);
-    BENCHMARK_PAIR_TYPE(int8_t, int8_t);
-    BENCHMARK_PAIR_TYPE(uint8_t, uint8_t);
-    BENCHMARK_PAIR_TYPE(int, custom_float2);
-    BENCHMARK_PAIR_TYPE(int64_t, custom_double2);
+    std::vector<benchmark::internal::Benchmark*> bs = {
+        BENCHMARK_KEY_TYPE(float),
+        BENCHMARK_KEY_TYPE(double),
+        BENCHMARK_KEY_TYPE(int8_t),
+        BENCHMARK_KEY_TYPE(uint8_t),
+        BENCHMARK_KEY_TYPE(int),
+    };
+    benchmarks.insert(benchmarks.end(), bs.begin(), bs.end());
+}
+
+#define CREATE_SORT_PAIRS_BENCHMARK(Key, Value, SEGMENTS)                                 \
+    benchmark::RegisterBenchmark(                                                         \
+        std::string("device_segmented_radix_sort_pairs"                                   \
+                    "<key_data_type:" #Key ",value_data_type:" #Value ",ascending:true>." \
+                    "(segments:~"                                                         \
+                    + std::to_string(SEGMENTS) + " segments)")                            \
+            .c_str(),                                                                     \
+        [=](benchmark::State& state)                                                      \
+        { run_sort_pairs_benchmark<Key, Value>(state, SEGMENTS, stream, size, Ascending); })
+
+#define CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(Key, Value, SEGMENTS)                       \
+    benchmark::RegisterBenchmark(                                                          \
+        std::string("device_segmented_radix_sort_pairs"                                    \
+                    "<key_data_type:" #Key ",value_data_type:" #Value ",ascending:false>." \
+                    "(segments:~"                                                          \
+                    + std::to_string(SEGMENTS) + " segments)")                             \
+            .c_str(),                                                                      \
+        [=](benchmark::State& state)                                                       \
+        { run_sort_pairs_benchmark<Key, Value>(state, SEGMENTS, stream, size, Descending); })
+
+#define BENCHMARK_PAIR_TYPE(type, value)                                                       \
+    CREATE_SORT_PAIRS_BENCHMARK(type, value, 1), CREATE_SORT_PAIRS_BENCHMARK(type, value, 10), \
+        CREATE_SORT_PAIRS_BENCHMARK(type, value, 100),                                         \
+        CREATE_SORT_PAIRS_BENCHMARK(type, value, 1000),                                        \
+        CREATE_SORT_PAIRS_BENCHMARK(type, value, 10000),                                       \
+        CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 1),                                \
+        CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 10),                               \
+        CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 100),                              \
+        CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 1000),                             \
+        CREATE_SORT_PAIRS_DESCENDING_BENCHMARK(type, value, 10000)
+
+void add_sort_pairs_benchmarks(std::vector<benchmark::internal::Benchmark*>& benchmarks,
+                               hipStream_t                                   stream,
+                               size_t                                        size)
+{
+    using custom_float2  = benchmark_utils::custom_type<float, float>;
+    using custom_double2 = benchmark_utils::custom_type<double, double>;
+
+    std::vector<benchmark::internal::Benchmark*> bs = {
+        BENCHMARK_PAIR_TYPE(int, float),
+        BENCHMARK_PAIR_TYPE(long long, double),
+        BENCHMARK_PAIR_TYPE(int8_t, int8_t),
+        BENCHMARK_PAIR_TYPE(uint8_t, uint8_t),
+        BENCHMARK_PAIR_TYPE(int, custom_float2),
+        BENCHMARK_PAIR_TYPE(long long, custom_double2),
+    };
+    benchmarks.insert(benchmarks.end(), bs.begin(), bs.end());
 }
 
 int main(int argc, char* argv[])
 {
-    primbench::settings settings;
-    settings.size                    = 32 * primbench::MiB; // In items
-    settings.min_gpu_ms_per_batch    = 1000;
-    settings.batch_window_size       = 3;
-    settings.noise_tolerance_percent = 3;
+    cli::Parser parser(argc, argv);
+    parser.set_optional<size_t>("size", "size", DEFAULT_N, "number of values");
+    parser.set_optional<int>("trials", "trials", -1, "number of iterations");
+    parser.run_and_exit_if_error();
 
-    primbench::executor executor(argc, argv, settings, primbench::flags::sync);
+    // Parse argv
+    benchmark::Initialize(&argc, argv);
+    const size_t size   = parser.get<size_t>("size");
+    const int    trials = parser.get<int>("trials");
 
-    add_sort_keys_benchmarks(executor);
-    add_sort_pairs_benchmarks(executor);
+    std::cout << "benchmark_device_segmented_radix_sort" << std::endl;
 
-    executor.run();
+    // HIP
+    hipStream_t     stream = 0; // default
+    hipDeviceProp_t devProp;
+    int             device_id = 0;
+    HIP_CHECK(hipGetDevice(&device_id));
+    HIP_CHECK(hipGetDeviceProperties(&devProp, device_id));
+    std::cout << "[HIP] Device name: " << devProp.name << std::endl;
+
+    // Add benchmarks
+    std::vector<benchmark::internal::Benchmark*> benchmarks;
+    add_sort_keys_benchmarks(benchmarks, stream, size);
+    add_sort_pairs_benchmarks(benchmarks, stream, size);
+
+    // Use manual timing
+    for(auto& b : benchmarks)
+    {
+        b->UseManualTime();
+        b->Unit(benchmark::kMillisecond);
+    }
+
+    // Force number of iterations
+    if(trials > 0)
+    {
+        for(auto& b : benchmarks)
+        {
+            b->Iterations(trials);
+        }
+    }
+
+    // Run benchmarks
+    benchmark::RunSpecifiedBenchmarks();
+    return 0;
 }

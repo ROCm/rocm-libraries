@@ -5,7 +5,7 @@
 
 #include "Container.hpp"
 
-hipdnn_plugin_sdk::EngineManager<Handle, Settings, Context>& Handle::getEngineManager() const
+hipdnn_plugin_sdk::EngineManager<Handle, Settings, Context>& Handle::getEngineManager()
 {
     return container->getEngineManager();
 }

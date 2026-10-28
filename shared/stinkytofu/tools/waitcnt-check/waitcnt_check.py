@@ -22,11 +22,11 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 # ---------------------------------------------------------------------------
 
 
-# Enum member order mirrors C++ CounterKind (CK_DS, CK_Load, CK_KM,
+# Enum member order mirrors C++ CounterKind (CK_DS, CK_Buffer, CK_KM,
 # CK_Tensor, CK_Async) so iteration order matches the reference dataflow.
 class CK(Enum):
     DS = "DS"
-    LOAD = "Load"
+    BUFFER = "Buffer"
     KM = "KM"
     TENSOR = "Tensor"
     ASYNC = "Async"
@@ -34,7 +34,7 @@ class CK(Enum):
 
 COUNTER_WAIT_OPS: Dict[CK, str] = {
     CK.DS: "s_wait_dscnt",
-    CK.LOAD: "s_wait_loadcnt",
+    CK.BUFFER: "s_wait_loadcnt",
     CK.KM: "s_wait_kmcnt",
     CK.TENSOR: "s_wait_tensorcnt",
     CK.ASYNC: "s_wait_asynccnt",
@@ -42,7 +42,7 @@ COUNTER_WAIT_OPS: Dict[CK, str] = {
 
 WAIT_MOD_FIELDS: Dict[str, Tuple[CK, str]] = {
     "s_wait_dscnt": (CK.DS, "dlcnt"),
-    "s_wait_loadcnt": (CK.LOAD, "vlcnt"),
+    "s_wait_loadcnt": (CK.BUFFER, "vlcnt"),
     "s_wait_kmcnt": (CK.KM, "kmcnt"),
     "s_wait_tensorcnt": (CK.TENSOR, "tlcnt"),
     "s_wait_asynccnt": (CK.ASYNC, "asynccnt"),
@@ -50,25 +50,6 @@ WAIT_MOD_FIELDS: Dict[str, Tuple[CK, str]] = {
 
 K_UNUSED = -1
 K_MAX_IN_FLIGHT = 64
-
-# Counters that retire out of issue order (CounterOrder::OutOfOrder in
-# WaitDataflow.cpp), where a nonzero wait names no particular op so only 0 is
-# usable. kmcnt also does not count instructions (+1 per single-DWORD fetch, +2
-# per fetch of two or more DWORDs), a second reason a queue index cannot become
-# an immediate.
-OUT_OF_ORDER_COUNTERS: Set[CK] = {CK.KM}
-
-
-def wait_to_drain(ck: CK, count_from: int) -> int:
-    """Wait immediate that guarantees the op at `count_from` positions from the
-    queue tail (1 == tail) has completed, or K_UNUSED if it is not in flight.
-    Mirrors C++ waitcnt::waitToDrain -- the only place a queue position becomes
-    a wait immediate."""
-    if count_from <= 0:
-        return K_UNUSED
-    if ck in OUT_OF_ORDER_COUNTERS:
-        return 0
-    return min(count_from - 1, K_MAX_IN_FLIGHT - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +587,7 @@ def _normalize_reg_class(name: str) -> str:
 
 # Counter classification mirrors WaitDataflow.cpp's defaultCounterPolicy:
 #   CK_DS     : ds_read / ds_write / ds_atomic            -> s_wait_dscnt
-#   CK_Load   : vector buffer/global/flat LOADS           -> s_wait_loadcnt
+#   CK_Buffer : vector buffer/global/flat load+store      -> s_wait_loadcnt
 #   CK_KM     : scalar SMEM loads (s_load / s_buffer_load)-> s_wait_kmcnt
 #   CK_Tensor : tensor_load_to_lds                        -> s_wait_tensorcnt
 def classify_counter(inst: Instruction) -> Optional[CK]:
@@ -615,10 +596,12 @@ def classify_counter(inst: Instruction) -> Optional[CK]:
         return CK.DS
     if _is_km_producer(op):
         return CK.KM
+    # Must precede the buffer check: global_store_async_from_lds_* shares the
+    # "global_store" prefix but lives on asynccnt, not loadcnt.
     if _is_async_producer(op):
         return CK.ASYNC
-    if _is_load_producer(op):
-        return CK.LOAD
+    if _is_buffer_producer(op):
+        return CK.BUFFER
     if op == "tensor_load_to_lds":
         return CK.TENSOR
     return None
@@ -639,12 +622,15 @@ def _is_km_producer(op: str) -> bool:
     return op.startswith("s_load") or op.startswith("s_buffer_load")
 
 
-def _is_load_producer(op: str) -> bool:
-    # Loads only: vector STORES increment STOREcnt, a counter neither this tool
-    # nor the pass models. Counting them here would shift later loads' queue
-    # positions and overstate the required s_wait_loadcnt. Mirrors C++
-    # defaultCounterPolicy's CK_Load row.
-    prefixes = ("buffer_load", "global_load", "flat_load")
+def _is_buffer_producer(op: str) -> bool:
+    prefixes = (
+        "buffer_load",
+        "buffer_store",
+        "global_load",
+        "global_store",
+        "flat_load",
+        "flat_store",
+    )
     return any(op.startswith(p) for p in prefixes)
 
 
@@ -837,11 +823,7 @@ class CounterState:
 
     def trim_queue(self, ck: CK, keep: int) -> List[Instruction]:
         """Trim every per-pred queue to keep at most `keep` tail ops;
-        return the distinct ops drained (for reporting).
-
-        On an out-of-order counter a nonzero `keep` drains no *identifiable*
-        op -- the ops that completed could be any of them -- so nothing may be
-        removed from the queue."""
+        return the distinct ops drained (for reporting)."""
         drained: List[Instruction] = []
         seen: Set[int] = set()
 
@@ -849,9 +831,6 @@ class CounterState:
             if op.uid not in seen:
                 seen.add(op.uid)
                 drained.append(op)
-
-        if keep > 0 and ck in OUT_OF_ORDER_COUNTERS:
-            return drained
 
         for q in self.queues[ck]:
             if keep <= 0:
@@ -1181,13 +1160,14 @@ def _dump_violation_detail(
 
     # Required wait: strictest (smallest keep) that still drains every
     # undrained producer on this counter, i.e. min over producers of
-    # wait_to_drain(count_from).
+    # (count_from - 1).
     required = K_UNUSED
     for prod, c in undrained:
         if c != ck:
             continue
-        w = wait_to_drain(ck, state.count_from(ck, prod))
-        if w != K_UNUSED:
+        n = state.count_from(ck, prod)
+        if n > 0:
+            w = n - 1
             required = w if required == K_UNUSED else min(required, w)
     req_str = "none" if required == K_UNUSED else str(required)
     lines.append(
@@ -1204,7 +1184,7 @@ def _dump_violation_detail(
         lines.append(f"        queue[{qi}] pred=^{pred} depth={len(q.ops)}")
         size = len(q.ops)
         for idx, op in enumerate(q.ops):
-            drain = wait_to_drain(ck, size - idx)  # keep value that drains this op
+            drain = size - idx - 1  # keep value that drains this op
             mark = "  <-- undrained producer" if op.uid in bad_uids else ""
             lines.append(
                 f"          idx {idx}: {op.opcode} @ line {op.line} "
@@ -1285,7 +1265,7 @@ class WaitCntValidator:
                         continue
                     self._reported_counters.add(ck)
                     n = state.count_from(ck, prod)
-                    w_needed = wait_to_drain(ck, n)
+                    w_needed = n - 1
                     self.result.violations.append(
                         Violation(
                             kind="MISSING",

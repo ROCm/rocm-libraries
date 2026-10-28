@@ -358,9 +358,7 @@ static void miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                   Data_t C,
                                   std::size_t c_offset,
                                   hipDataType hip_type_C,
-                                  bool skip_batches,
-                                  Data_t user_workspace,
-                                  std::size_t user_workspace_size)
+                                  bool skip_batches)
 {
     HipBLASLtMemoryHandles hipBLASLtHandles;
 
@@ -445,56 +443,32 @@ static void miopen_hipblasLt_gemm(const miopen::Handle& handle,
     check_hipblas_status(hipblasLtMatmulDescSetAttribute(
         hipBLASLtHandles.matmul, HIPBLASLT_MATMUL_DESC_EPILOGUE, &epilogue, sizeof(epilogue)));
 
-    size_t max_workspace_size =
-        (user_workspace != nullptr && !gemm_desc.deterministic) ? user_workspace_size : 0;
-    void* workspace = (max_workspace_size != 0) ? user_workspace : nullptr;
+    /// \todo Need to request additional workspace for optimal gemm performance, and pass down
+    /// workspace size & pointer. --BrianHarrisonAMD June 2024
+    size_t max_workspace_size = 0;
+    void* workspace           = nullptr;
     check_hipblas_status(hipblasLtMatmulPreferenceCreate(&hipBLASLtHandles.pref));
+    check_hipblas_status(
+        hipblasLtMatmulPreferenceSetAttribute(hipBLASLtHandles.pref,
+                                              HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                              &max_workspace_size,
+                                              sizeof(max_workspace_size)));
 
-    constexpr int requestSolutions = 8;
+    const int requestSolutions = 1;
     hipblasLtMatmulHeuristicResult_t heuristicResult[requestSolutions];
+    int returnedAlgoCount = 0;
+    check_hipblas_status(hipblasLtMatmulAlgoGetHeuristic(handle.HipblasLtHandle().get(),
+                                                         hipBLASLtHandles.matmul,
+                                                         hipBLASLtHandles.matA,
+                                                         hipBLASLtHandles.matB,
+                                                         hipBLASLtHandles.matC,
+                                                         hipBLASLtHandles.matD,
+                                                         hipBLASLtHandles.pref,
+                                                         requestSolutions,
+                                                         heuristicResult,
+                                                         &returnedAlgoCount));
 
-    // The chosen algorithm's own workspace requirement is what gets handed to hipblasLtMatmul
-    // below, so it has to be checked against the buffer the caller actually allocated rather
-    // than trusted to respect the budget the preference asked for.
-    const auto first_fitting_algo = [&](std::size_t budget) {
-        check_hipblas_status(
-            hipblasLtMatmulPreferenceSetAttribute(hipBLASLtHandles.pref,
-                                                  HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
-                                                  &budget,
-                                                  sizeof(budget)));
-        int count = 0;
-        check_hipblas_status(hipblasLtMatmulAlgoGetHeuristic(handle.HipblasLtHandle().get(),
-                                                             hipBLASLtHandles.matmul,
-                                                             hipBLASLtHandles.matA,
-                                                             hipBLASLtHandles.matB,
-                                                             hipBLASLtHandles.matC,
-                                                             hipBLASLtHandles.matD,
-                                                             hipBLASLtHandles.pref,
-                                                             requestSolutions,
-                                                             heuristicResult,
-                                                             &count));
-        for(int i = 0; i < count; ++i)
-        {
-            if(heuristicResult[i].workspaceSize <= budget)
-                return i;
-        }
-        return -1;
-    };
-
-    int chosen_algo = first_fitting_algo(max_workspace_size);
-
-    // A workspace is an offer, not a requirement, so a problem whose solutions all want more than
-    // was granted still runs on the workspace-free set.
-    if(chosen_algo < 0 && max_workspace_size != 0)
-    {
-        MIOPEN_LOG_I2("hipBLASLt: no solution fits " << max_workspace_size
-                                                     << " bytes, retrying without a workspace");
-        max_workspace_size = 0;
-        workspace          = nullptr;
-        chosen_algo        = first_fitting_algo(0);
-    }
-
-    if(chosen_algo < 0)
+    if(returnedAlgoCount == 0)
     {
         MIOPEN_THROW(miopenStatusInternalError,
                      "no solution found for hipBLASLt hipBLASLtHandles.matmul");
@@ -506,10 +480,6 @@ static void miopen_hipblasLt_gemm(const miopen::Handle& handle,
     const void* bData = static_cast<const DataTypeAB*>(B) + b_offset;
     const void* cData = static_cast<const DataTypeC*>(C) + c_offset;
     void* dData       = static_cast<DataTypeC*>(C) + c_offset;
-
-    // hipblasLtMatmul wants the size the chosen algorithm asked for, not the whole budget on
-    // offer. Handing it the budget makes large-K solutions fail with an internal error.
-    const std::size_t algo_workspace_size = heuristicResult[chosen_algo].workspaceSize;
 
     {
         HipEventProfiler profiler(handle);
@@ -525,9 +495,9 @@ static void miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                              hipBLASLtHandles.matC,
                                              dData,
                                              hipBLASLtHandles.matD,
-                                             &heuristicResult[chosen_algo].algo,
+                                             &heuristicResult[0].algo,
                                              workspace,
-                                             algo_workspace_size,
+                                             max_workspace_size,
                                              handle.GetStream()));
     }
 }
@@ -540,9 +510,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                        std::size_t b_offset,
                                        Data_t C,
                                        std::size_t c_offset,
-                                       bool skip_batches,
-                                       Data_t user_workspace           = nullptr,
-                                       std::size_t user_workspace_size = 0)
+                                       bool skip_batches)
 {
     switch(gemm_desc.dataType)
     {
@@ -565,9 +533,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                                             C,
                                                             c_offset,
                                                             HIP_R_16F,
-                                                            skip_batches,
-                                                            user_workspace,
-                                                            user_workspace_size);
+                                                            skip_batches);
     }
     break;
     case miopenBFloat16: {
@@ -581,9 +547,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                                                     C,
                                                                     c_offset,
                                                                     HIP_R_16BF,
-                                                                    skip_batches,
-                                                                    user_workspace,
-                                                                    user_workspace_size);
+                                                                    skip_batches);
     }
     break;
     case miopenFloat: {
@@ -597,9 +561,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                                               C,
                                                               c_offset,
                                                               HIP_R_32F,
-                                                              skip_batches,
-                                                              user_workspace,
-                                                              user_workspace_size);
+                                                              skip_batches);
     }
     break;
     case miopenFloat8_fnuz: {
@@ -616,9 +578,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                                                         C,
                                                                         c_offset,
                                                                         HIP_R_8F_E4M3_FNUZ,
-                                                                        skip_batches,
-                                                                        user_workspace,
-                                                                        user_workspace_size);
+                                                                        skip_batches);
         }
         else
         {
@@ -642,9 +602,7 @@ static void call_miopen_hipblasLt_gemm(const miopen::Handle& handle,
                                                                           C,
                                                                           c_offset,
                                                                           HIP_R_8F_E5M2_FNUZ,
-                                                                          skip_batches,
-                                                                          user_workspace,
-                                                                          user_workspace_size);
+                                                                          skip_batches);
 #else
             MIOPEN_THROW(
                 miopenStatusInternalError,
@@ -706,9 +664,7 @@ miopenStatus_t CallGemm(const Handle& handle,
                         std::size_t b_offset,
                         Data_t C,
                         std::size_t c_offset,
-                        GemmBackend_t gemm_backend,
-                        Data_t workspace,
-                        std::size_t workspace_size)
+                        GemmBackend_t gemm_backend)
 {
     MIOPEN_LOG_I2("gemm_desc: " << gemm_desc);
 
@@ -958,21 +914,9 @@ miopenStatus_t CallGemm(const Handle& handle,
     }
     case GemmBackend_t::hipblaslt: {
 #if MIOPEN_USE_HIPBLASLT
-        call_miopen_hipblasLt_gemm(handle,
-                                   gemm_desc,
-                                   A,
-                                   a_offset,
-                                   B,
-                                   b_offset,
-                                   C,
-                                   c_offset,
-                                   true,
-                                   workspace,
-                                   workspace_size);
+        call_miopen_hipblasLt_gemm(handle, gemm_desc, A, a_offset, B, b_offset, C, c_offset, true);
         return miopenStatusSuccess;
 #else
-        std::ignore = workspace;
-        std::ignore = workspace_size;
         return miopenStatusNotImplemented;
 #endif
     }

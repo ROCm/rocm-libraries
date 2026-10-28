@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include <hipdnn_data_sdk/utilities/TimingStatistics.hpp>
+#include "hipdnn_frontend/autotune/BenchmarkStatistics.hpp"
 
 namespace hipdnn_frontend::autotune
 {
@@ -87,7 +87,7 @@ TimedRunOutcome runUntilStable(int maxIterations,
         {
             const std::vector<float> window(outcome.timings.end() - windowSize,
                                             outcome.timings.end());
-            cov = ::hipdnn_data_sdk::utilities::detail::coefficientOfVariation(window);
+            cov = computeCoefficientOfVariation(window);
             covValid = true;
             if(cov < stabilityThreshold)
             {

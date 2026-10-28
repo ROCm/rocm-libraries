@@ -39,8 +39,6 @@ click==8.3.1
     # via
     #   jupyter-cache
     #   sphinx-external-toc
-cloudpickle==3.1.2
-    # via joblib
 comm==0.2.3
     # via ipykernel
 cryptography==50.0.0
@@ -68,7 +66,7 @@ fastjsonschema==2.21.2
     #   rocm-docs-core
 gitdb==4.0.12
     # via gitpython
-gitpython==3.1.59
+gitpython==3.1.58
     # via rocm-docs-core
 greenlet==3.3.0
     # via sqlalchemy
@@ -92,7 +90,7 @@ jinja2==3.1.6
     # via
     #   myst-parser
     #   sphinx
-joblib==1.6.0
+joblib==1.5.3
     # via -r requirements.in
 jsonschema==4.26.0
     # via nbformat
@@ -198,7 +196,7 @@ requests==2.33.0
     # via
     #   pygithub
     #   sphinx
-rocm-docs-core==1.40.2
+rocm-docs-core==1.39.0
     # via -r requirements.in
 rpds-py==0.30.0
     # via
@@ -260,7 +258,7 @@ tabulate==0.9.0
     # via jupyter-cache
 tomli==2.4.0
     # via sphinx
-tornado==6.5.8
+tornado==6.5.7
     # via
     #   ipykernel
     #   jupyter-client
@@ -293,7 +291,7 @@ waitress==3.0.2
     # via webtest
 wcwidth==0.2.14
     # via prompt-toolkit
-webob==1.8.11
+webob==1.8.10
     # via webtest
 webtest==3.0.7
     # via autodoc

@@ -5,7 +5,6 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -32,8 +31,6 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
-#include "flatbuffer_utilities/ContentCarryingTestGraph.hpp"
-
 /**
  * @file KernelIngestorTestFixtures.hpp
  * @brief Shared, `inline` fixtures for the ingestor's SDK-level tests.
@@ -41,8 +38,6 @@
 namespace hipdnn_plugin_sdk::ingestor::testing
 {
 
-using hipdnn_flatbuffers_sdk::flatbuffer_utilities::testing::GraphId;
-using hipdnn_flatbuffers_sdk::flatbuffer_utilities::testing::makeGraphId;
 constexpr const char* BLOCK_SIZE = "block_size";
 constexpr const char* DTYPE = "dtype";
 constexpr const char* GRAPH_MATCH_SYMBOL = "hipdnn.kernel_ingestor.test.graph_match";
@@ -96,11 +91,6 @@ public:
         return true;
     }
 
-    hipdnn_flatbuffers_sdk::flatbuffer_utilities::SerializedBlobView bytes() const override
-    {
-        return {_builder.GetBufferPointer(), _builder.GetSize()};
-    }
-
     uint32_t nodeCount() const override
     {
         return 0;
@@ -142,6 +132,15 @@ private:
         _tensors;
 };
 
+inline GraphId makeGraphId(uint8_t seed)
+{
+    GraphId id{};
+    id.fill(seed);
+    id[6] = static_cast<uint8_t>((id[6] & 0x0fU) | 0x40U);
+    id[8] = static_cast<uint8_t>((id[8] & 0x3fU) | 0x80U);
+    return id;
+}
+
 inline GraphId makeNonV4GraphId(uint8_t seed)
 {
     GraphId id{};
@@ -163,21 +162,17 @@ inline DeviceProperties testDeviceProperties()
     return properties;
 }
 
-inline std::optional<BoundTokens> acceptAnyGraph(const MatchContext& /*context*/)
+inline bool acceptAnyGraph(const MatchContext& /*context*/, BoundTokens& /*bound*/)
 {
-    return BoundTokens{};
+    return true;
 }
 
-inline bool acceptFloatKernels(const MatchContext& /*context*/,
-                               const BoundTokens& /*bound*/,
-                               const KernelDefinition& kernel)
+inline bool acceptFloatKernels(const MatchContext& /*context*/, const KernelDefinition& kernel)
 {
     return kernel.getStringMetadata(DTYPE) == "FLOAT";
 }
 
-inline double scoreByBlockSize(const MatchContext& /*context*/,
-                               const BoundTokens& /*bound*/,
-                               const KernelDefinition& kernel)
+inline double scoreByBlockSize(const KernelDefinition& kernel, const MatchContext& /*context*/)
 {
     return static_cast<double>(kernel.getIntMetadata(BLOCK_SIZE));
 }
@@ -187,14 +182,14 @@ class ScopedTestSymbols
 public:
     ScopedTestSymbols()
     {
-        GraphMatchRegistry::registerSymbol(GRAPH_MATCH_SYMBOL, &acceptAnyGraph);
+        GraphMatcherRegistry::registerSymbol(GRAPH_MATCH_SYMBOL, &acceptAnyGraph);
         KernelMatcherRegistry::registerSymbol(KERNEL_MATCH_SYMBOL, &acceptFloatKernels);
         ScoreRegistry::registerSymbol(SCORE_SYMBOL, &scoreByBlockSize);
     }
 
     ~ScopedTestSymbols()
     {
-        GraphMatchRegistry::unregisterSymbol(GRAPH_MATCH_SYMBOL);
+        GraphMatcherRegistry::unregisterSymbol(GRAPH_MATCH_SYMBOL);
         KernelMatcherRegistry::unregisterSymbol(KERNEL_MATCH_SYMBOL);
         ScoreRegistry::unregisterSymbol(SCORE_SYMBOL);
     }
@@ -245,36 +240,10 @@ inline void ensureNoopDispatchRegistered(const std::string& symbol = "test.dispa
     }
 }
 
-/// The minimal handle the state-manager and plan-builder tests pass around. It carries
-/// a stream because GenericPlanBuilder requires one of any ingestor handle, and an
-/// equality operator so per-handle device resolution can be asserted. Implicitly
-/// convertible from int so tests can keep identifying handles by a bare literal.
-struct TestHandle
-{
-    // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
-    TestHandle(int handleId = 0)
-        : id(handleId)
-    {
-    }
-
-    int id = 0;
-
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    hipStream_t getStream() const
-    {
-        return nullptr;
-    }
-
-    friend bool operator==(const TestHandle& lhs, const TestHandle& rhs)
-    {
-        return lhs.id == rhs.id;
-    }
-};
-
-class TestDeviceResolver : public IDeviceResolver<TestHandle>
+class TestDeviceResolver : public IDeviceResolver<int>
 {
 public:
-    DeviceId deviceId(const TestHandle& /*handle*/) const override
+    DeviceId deviceId(const int& /*handle*/) const override
     {
         return 0;
     }
@@ -317,9 +286,9 @@ inline KernelDescriptor makeTestKernel(const DescriptorId& id,
     return kernel;
 }
 
-inline std::unique_ptr<KernelIngestorStateManager<TestHandle>>
+inline std::unique_ptr<KernelIngestorStateManager<int>>
     makeTestStateManager(size_t cacheCapacity
-                         = KernelIngestorStateManager<TestHandle>::DEFAULT_CATALOG_CACHE_CAPACITY)
+                         = KernelIngestorStateManager<int>::DEFAULT_CATALOG_CACHE_CAPACITY)
 {
     MetadataSchema schema;
     schema.id = SCHEMA_ID;
@@ -328,41 +297,38 @@ inline std::unique_ptr<KernelIngestorStateManager<TestHandle>>
                      {DTYPE, MetadataType::STRING, std::nullopt}};
 
     std::vector<MatchDescriptor> matchers{
+        {GRAPH_MATCHER_ID, "graph scoped", MatchScope::GRAPH, GRAPH_MATCH_SYMBOL},
         {KERNEL_MATCHER_ID, "kernel scoped", MatchScope::KERNEL, KERNEL_MATCH_SYMBOL}};
-    ensureNoopDispatchRegistered<TestHandle>("hipdnn.kernel_ingestor.test.dispatch");
+    ensureNoopDispatchRegistered<int>("hipdnn.kernel_ingestor.test.dispatch");
     std::vector<DispatchDescriptor> dispatches{
         {DISPATCH_ID, "test dispatch", "hipdnn.kernel_ingestor.test.dispatch"}};
 
     KernelDescriptorPack pack;
     pack.id = PACK_ID;
     pack.name = "test pack";
-    pack.matcherIds = {KERNEL_MATCHER_ID};
+    pack.matcherIds = {GRAPH_MATCHER_ID, KERNEL_MATCHER_ID};
     pack.engineId = ENGINE_ID;
     pack.dispatchId = DISPATCH_ID;
     pack.kernels = {makeTestKernel(testId(0x64), "kernel_64_float", 64, "FLOAT"),
                     makeTestKernel(testId(0x65), "kernel_256_float", 256, "FLOAT"),
                     makeTestKernel(testId(0x66), "kernel_64_half", 64, "HALF")};
 
-    return std::make_unique<KernelIngestorStateManager<TestHandle>>(
+    return std::make_unique<KernelIngestorStateManager<int>>(
         std::move(schema),
         std::move(matchers),
         std::move(dispatches),
         std::vector<KernelDescriptorPack>{std::move(pack)},
         std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL),
-        GRAPH_MATCH_SYMBOL,
-        "engine 'test fixture'",
         cacheCapacity);
 }
 
 struct MatcherCounters
 {
-    int graphMatchCalls = 0;
     int graphCalls = 0;
     int kernelCalls = 0;
 
     void reset()
     {
-        graphMatchCalls = 0;
         graphCalls = 0;
         kernelCalls = 0;
     }
@@ -376,47 +342,28 @@ inline MatcherCounters& counters()
 
 constexpr int64_t BOUND_TOKEN_VALUE = 4242;
 
-inline std::optional<BoundTokens> acceptGraph(const MatchContext& /*context*/)
-{
-    ++counters().graphMatchCalls;
-    BoundTokens bound;
-    bound["test.bound_token"] = BOUND_TOKEN_VALUE;
-    return bound;
-}
-
-inline std::optional<BoundTokens> rejectGraph(const MatchContext& /*context*/)
-{
-    ++counters().graphMatchCalls;
-    return std::nullopt;
-}
-
-/// Graph-scoped criteria. These read the tokens the engine's graph match produced and
-/// count separately from it, so a test can tell which stage ran.
-inline bool acceptCriterion(const MatchContext& /*context*/, const BoundTokens& /*bound*/)
+inline bool acceptGraph(const MatchContext& /*context*/, BoundTokens& bound)
 {
     ++counters().graphCalls;
+    bound["test.bound_token"] = BOUND_TOKEN_VALUE;
     return true;
 }
 
-inline bool rejectCriterion(const MatchContext& /*context*/, const BoundTokens& /*bound*/)
+inline bool rejectGraph(const MatchContext& /*context*/, BoundTokens& /*bound*/)
 {
     ++counters().graphCalls;
     return false;
 }
 
-inline bool countingFloatKernels(const MatchContext& context,
-                                 const BoundTokens& bound,
-                                 const KernelDefinition& kernel)
+inline bool countingFloatKernels(const MatchContext& context, const KernelDefinition& kernel)
 {
     ++counters().kernelCalls;
-    return acceptFloatKernels(context, bound, kernel);
+    return acceptFloatKernels(context, kernel);
 }
 
 constexpr const char* CONSTANT_SCORE_SYMBOL = "hipdnn.kernel_ingestor.test.constant_score";
 
-inline double scoreConstant(const MatchContext& /*context*/,
-                            const BoundTokens& /*bound*/,
-                            const KernelDefinition& /*kernel*/)
+inline double scoreConstant(const KernelDefinition& /*kernel*/, const MatchContext& /*context*/)
 {
     return 1.0;
 }
@@ -441,12 +388,11 @@ public:
 
 constexpr const char* NAN_SCORE_SYMBOL = "hipdnn.kernel_ingestor.test.nan_score";
 
-/// Scores the largest block size NaN and everything else by block size, modeling one
-/// pack poisoning the whole ranking: a comparator that mishandles NaN misorders the
-/// finite kernels too, not just the NaN-scored one.
-inline double scoreNanForLargestBlock(const MatchContext& /*context*/,
-                                      const BoundTokens& /*bound*/,
-                                      const KernelDefinition& kernel)
+/// Scores the largest block size NaN and everything else by block size, so a ranking
+/// that mishandles NaN misorders the *finite* kernels too -- the failure this models is
+/// one pack poisoning the order for the rest, not merely losing its own place.
+inline double scoreNanForLargestBlock(const KernelDefinition& kernel,
+                                      const MatchContext& /*context*/)
 {
     return kernel.getIntMetadata(BLOCK_SIZE) == 4096
                ? std::numeric_limits<double>::quiet_NaN()
@@ -489,15 +435,15 @@ public:
     ScopedBlockSizeScore& operator=(const ScopedBlockSizeScore&) = delete;
 };
 
-/// Registers one graph criterion for the returned object's lifetime. Unregisters even
-/// when the test body throws, which a trailing unregisterSymbol() call does not. @p
-/// symbol must outlive the guard; every call site passes a string literal.
+/// Registers one graph matcher for the returned object's lifetime. Unregisters even when
+/// the test body throws, which a trailing unregisterSymbol() call does not. @p symbol must
+/// outlive the guard; every call site passes a string literal.
 inline hipdnn_data_sdk::utilities::ScopedResource<const char*>
-    scopedGraphMatcher(const char* symbol, GraphCriterionFn matcher)
+    scopedGraphMatcher(const char* symbol, GraphMatcherFn matcher)
 {
-    GraphCriterionRegistry::registerSymbol(symbol, matcher);
+    GraphMatcherRegistry::registerSymbol(symbol, matcher);
     return {symbol,
-            [](const char* registered) { GraphCriterionRegistry::unregisterSymbol(registered); }};
+            [](const char* registered) { GraphMatcherRegistry::unregisterSymbol(registered); }};
 }
 
 inline MetadataSchema makeSchema()
@@ -535,93 +481,43 @@ inline KernelDescriptorPack makePack(const std::vector<DescriptorId>& matcherIds
     return pack;
 }
 
-/// The graph-scoped criterion here resolves through GraphCriterionRegistry, so a test
-/// using it registers one with scopedGraphMatcher("test.graph_criterion", ...).
 inline std::vector<MatchDescriptor> makeTestMatchers()
 {
-    return {{GRAPH_MATCHER_ID, "graph scoped", MatchScope::GRAPH, "test.graph_criterion"},
+    return {{GRAPH_MATCHER_ID, "graph scoped", MatchScope::GRAPH, "test.graph"},
             {KERNEL_MATCHER_ID, "kernel scoped", MatchScope::KERNEL, "test.kernel"}};
 }
 
-template <typename THandle = TestHandle>
+template <typename THandle = int>
 inline std::vector<DispatchDescriptor> makeTestDispatches()
 {
     ensureNoopDispatchRegistered<THandle>();
     return {{DISPATCH_ID, "test dispatch", "test.dispatch"}};
 }
 
-inline KernelSource makeEmbeddedSource(const std::string& sourceFile = "Test.cpp",
-                                       const std::string& entryPoint = "TestKernel")
+inline KernelDefinition
+    makeDefinition(const DescriptorId& id, int64_t blockSize, int64_t priority = 0)
 {
-    KernelSource source;
-    source.kind = KernelSourceKind::EMBEDDED_SOURCE;
-    source.sourceFile = sourceFile;
-    source.entryPoint = entryPoint;
-    return source;
+    return {id,
+            PACK_ID,
+            DISPATCH_ID,
+            KernelSource{KernelSourceKind::EMBEDDED_SOURCE, "Test.cpp", "TestKernel"},
+            {{BLOCK_SIZE, MetadataValue{blockSize}}},
+            priority};
 }
 
-/// Defaults spell the shape the descriptor packager emits.
-inline KernelSource makeKpackSource(const std::string& library
-                                    = "kpack/hip_kernel_provider_gfx942.kpack",
-                                    const std::string& tocKey = "test-toc-key",
-                                    const std::string& symbol = "TestKernel",
-                                    const std::string& sha256 = std::string(64, 'a'))
-{
-    KernelSource source;
-    source.kind = KernelSourceKind::KPACK;
-    source.library = library;
-    source.tocKey = tocKey;
-    source.symbol = symbol;
-    source.sha256 = sha256;
-    return source;
-}
-
-inline KernelDefinition makeDefinition(const DescriptorId& id,
-                                       int64_t blockSize,
-                                       int64_t priority = 0,
-                                       const std::vector<std::string>& arch = {})
-{
-    KernelDefinition definition;
-    definition.kernelId = id;
-    definition.packId = PACK_ID;
-    definition.dispatchId = DISPATCH_ID;
-    definition.source = makeEmbeddedSource();
-    definition.metadata = {{BLOCK_SIZE, MetadataValue{blockSize}}};
-    definition.priority = priority;
-    definition.arch = arch;
-    return definition;
-}
-
-/// @p originDirectory is what `source.library` resolves against; a test that only reads
-/// the coordinates can leave it empty.
-inline KernelDefinition makeKpackDefinition(const DescriptorId& id,
-                                            int64_t blockSize,
-                                            const std::filesystem::path& originDirectory = {},
-                                            const KernelSource& source = makeKpackSource(),
-                                            int64_t priority = 0,
-                                            const std::vector<std::string>& arch = {})
-{
-    KernelDefinition definition = makeDefinition(id, blockSize, priority, arch);
-    definition.source = source;
-    definition.originDirectory = originDirectory;
-    definition.name = "kpack kernel";
-    return definition;
-}
-
-/// RAII: registers the engine's graph match and one kernel matcher under
-/// caller-supplied names; construct before any state manager naming them, since symbols
-/// resolve eagerly. Graph criteria are registered separately with scopedGraphMatcher().
+/// RAII: registers matchers under caller-supplied names; construct before any state
+/// manager naming them, since symbols resolve eagerly.
 class ScopedSymbols
 {
 public:
     ScopedSymbols(std::string graphSymbol,
-                  GraphMatchFn graphFn,
+                  GraphMatcherFn graphFn,
                   std::string kernelSymbol,
                   KernelMatcherFn kernelFn)
         : _graphSymbol(std::move(graphSymbol))
         , _kernelSymbol(std::move(kernelSymbol))
     {
-        GraphMatchRegistry::registerSymbol(_graphSymbol, graphFn);
+        GraphMatcherRegistry::registerSymbol(_graphSymbol, graphFn);
         KernelMatcherRegistry::registerSymbol(_kernelSymbol, kernelFn);
         ScoreRegistry::registerSymbol(SCORE_SYMBOL, &scoreByBlockSize);
         counters().reset();
@@ -629,7 +525,7 @@ public:
 
     ~ScopedSymbols()
     {
-        GraphMatchRegistry::unregisterSymbol(_graphSymbol);
+        GraphMatcherRegistry::unregisterSymbol(_graphSymbol);
         KernelMatcherRegistry::unregisterSymbol(_kernelSymbol);
         ScoreRegistry::unregisterSymbol(SCORE_SYMBOL);
     }
@@ -642,16 +538,15 @@ private:
     std::string _kernelSymbol;
 };
 
+using TestHandle = int;
 using StateManager = KernelIngestorStateManager<TestHandle>;
 
-/// The default engine: a graph match plus one kernel-scoped criterion, and no
-/// graph-scoped criterion. Tests that exercise graph criteria register their own with
-/// scopedGraphMatcher() and list GRAPH_MATCHER_ID in their pack.
 inline std::unique_ptr<StateManager>
     makeStateManager(const std::string& scoreSymbol = SCORE_SYMBOL,
                      size_t cacheCapacity = StateManager::DEFAULT_CATALOG_CACHE_CAPACITY)
 {
     std::vector<MatchDescriptor> matchers{
+        {GRAPH_MATCHER_ID, "graph scoped", MatchScope::GRAPH, "test.graph"},
         {KERNEL_MATCHER_ID, "kernel scoped", MatchScope::KERNEL, "test.kernel"}};
     ensureNoopDispatchRegistered<TestHandle>();
     std::vector<DispatchDescriptor> dispatches{{DISPATCH_ID, "test dispatch", "test.dispatch"}};
@@ -660,33 +555,9 @@ inline std::unique_ptr<StateManager>
         makeSchema(),
         std::move(matchers),
         std::move(dispatches),
-        std::vector<KernelDescriptorPack>{makePack({KERNEL_MATCHER_ID})},
+        std::vector<KernelDescriptorPack>{makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID})},
         std::make_shared<NativeKernelHeuristic>(scoreSymbol),
-        "test.graph",
-        "engine 'test fixture'",
         cacheCapacity);
-}
-
-/// The same engine as makeStateManager(), but carrying @p engineName so its on-disk
-/// winner-cache shard resolves. makeStateManager() leaves the name empty, which
-/// disables the disk cache, so every test that does not opt in stays in-memory only.
-inline std::unique_ptr<StateManager> makeNamedStateManager(const std::string& engineName)
-{
-    std::vector<MatchDescriptor> matchers{
-        {KERNEL_MATCHER_ID, "kernel scoped", MatchScope::KERNEL, "test.kernel"}};
-    ensureNoopDispatchRegistered<TestHandle>();
-    std::vector<DispatchDescriptor> dispatches{{DISPATCH_ID, "test dispatch", "test.dispatch"}};
-
-    return std::make_unique<StateManager>(
-        makeSchema(),
-        std::move(matchers),
-        std::move(dispatches),
-        std::vector<KernelDescriptorPack>{makePack({KERNEL_MATCHER_ID})},
-        std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL),
-        "test.graph",
-        "engine 'test fixture'",
-        StateManager::DEFAULT_CATALOG_CACHE_CAPACITY,
-        engineName);
 }
 
 /// Installs @p handler under @p symbol for the object's lifetime, replacing
@@ -721,9 +592,6 @@ private:
     const IKernelDispatchHandler<THandle>* _previous = nullptr;
 };
 
-/// Models a real provider handle: every shipped handle exposes getStream(), and
-/// GenericPlanBuilder static_asserts it, since benchmarking times candidates on that
-/// stream.
 struct StubHandle
 {
     void storeEngineDetailsDetachedBuffer(const void* /*ptr*/,
@@ -732,19 +600,13 @@ struct StubHandle
         _buffers.push_back(std::move(buffer));
     }
 
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    hipStream_t getStream() const
-    {
-        return nullptr;
-    }
-
 private:
     std::vector<std::unique_ptr<flatbuffers::DetachedBuffer>> _buffers;
 };
 
 struct StubSettings
 {
-    IngestorSettings ingestorSettings;
+    KnobFilter ingestorKnobFilter;
 };
 
 struct StubContext
@@ -837,17 +699,18 @@ inline std::unique_ptr<KernelIngestorStateManager<StubHandle>> makeStubStateMana
     KernelDescriptorPack pack;
     pack.id = PACK_ID;
     pack.name = "test pack";
+    pack.matcherIds = {GRAPH_MATCHER_ID};
     pack.engineId = ENGINE_ID;
     pack.dispatchId = DISPATCH_ID;
     pack.kernels = {makeTestKernel(testId(0x64), "kernel_64_float", 64, "FLOAT")};
 
     return std::make_unique<KernelIngestorStateManager<StubHandle>>(
         std::move(schema),
-        std::vector<MatchDescriptor>{},
+        std::vector<MatchDescriptor>{
+            {GRAPH_MATCHER_ID, "graph scoped", MatchScope::GRAPH, GRAPH_MATCH_SYMBOL}},
         makeStubDispatches(),
         std::vector<KernelDescriptorPack>{std::move(pack)},
-        std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL),
-        GRAPH_MATCH_SYMBOL);
+        std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL));
 }
 
 inline EngineDescriptor

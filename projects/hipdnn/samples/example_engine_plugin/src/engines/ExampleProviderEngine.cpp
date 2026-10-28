@@ -10,9 +10,8 @@
 namespace example_provider
 {
 
-ExampleProviderEngine::ExampleProviderEngine(int64_t id, std::string_view name)
+ExampleProviderEngine::ExampleProviderEngine(int64_t id)
     : _id(id)
-    , _name(name)
 {
 }
 
@@ -64,16 +63,8 @@ void ExampleProviderEngine::getDetails(
     }
 
     auto knobs = builder.CreateVector(knobsVector);
-
-    // An unnamed engine leaves the field unset rather than writing an empty string.
-    flatbuffers::Offset<flatbuffers::String> name;
-    if(!_name.empty())
-    {
-        name = builder.CreateString(_name);
-    }
-
     auto engineDetails
-        = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(builder, _id, knobs, {}, name);
+        = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(builder, _id, knobs);
     builder.Finish(engineDetails);
 
     auto detachedBuffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());

@@ -96,7 +96,7 @@ TEST(TestMiopenUtils, GetSpatialDimCountThrowsOnInvalidDims)
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
-TEST(TestMiopenUtils, CreatePaddedTensor4dPassthrough)
+TEST(TestMiopenUtils, CreateBatchnormTensor4dPassthrough)
 {
     // 4D NCHW tensor should pass through unchanged
     const std::vector<int64_t> dims = {2, 3, 14, 14};
@@ -115,7 +115,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor4dPassthrough)
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{
             {42, attrPtr}};
 
-    auto result = miopen_utils::createPaddedTensor(tensorMap, 42);
+    auto result = miopen_utils::createBatchnormTensor(tensorMap, 42);
 
     EXPECT_EQ(result.uid(), 42);
 
@@ -141,7 +141,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor4dPassthrough)
     EXPECT_EQ(resultStrides[3], 1);
 }
 
-TEST(TestMiopenUtils, CreatePaddedTensor5dPassthrough)
+TEST(TestMiopenUtils, CreateBatchnormTensor5dPassthrough)
 {
     // 5D NCDHW tensor should pass through unchanged
     const std::vector<int64_t> dims = {2, 3, 4, 14, 14};
@@ -160,7 +160,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor5dPassthrough)
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{
             {42, attrPtr}};
 
-    auto result = miopen_utils::createPaddedTensor(tensorMap, 42);
+    auto result = miopen_utils::createBatchnormTensor(tensorMap, 42);
 
     EXPECT_EQ(result.uid(), 42);
 
@@ -188,7 +188,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor5dPassthrough)
     EXPECT_EQ(resultStrides[4], 1);
 }
 
-TEST(TestMiopenUtils, CreatePaddedTensor3dNclPadsToNchw)
+TEST(TestMiopenUtils, CreateBatchnormTensor3dNclPadsToNchw)
 {
     // NCL (channels-first): dims [N, C, L], strides [C*L, L, 1]
     // C stride (14) > L stride (1) = channels-first
@@ -208,7 +208,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor3dNclPadsToNchw)
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{
             {42, attrPtr}};
 
-    auto result = miopen_utils::createPaddedTensor(tensorMap, 42);
+    auto result = miopen_utils::createBatchnormTensor(tensorMap, 42);
 
     // Should be padded to 4D with W=1 and stride[3]=1 for NCHW
     int numDims = 0;
@@ -229,7 +229,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor3dNclPadsToNchw)
     EXPECT_EQ(resultStrides[3], 1); // W stride = 1 for channels-first
 }
 
-TEST(TestMiopenUtils, CreatePaddedTensor3dNlcPadsToNhwc)
+TEST(TestMiopenUtils, CreateBatchnormTensor3dNlcPadsToNhwc)
 {
     // NLC (channels-last): dims [N, C, L], strides [C*L, 1, C]
     // C stride (1) < L stride (3) = channels-last
@@ -249,7 +249,7 @@ TEST(TestMiopenUtils, CreatePaddedTensor3dNlcPadsToNhwc)
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>{
             {42, attrPtr}};
 
-    auto result = miopen_utils::createPaddedTensor(tensorMap, 42);
+    auto result = miopen_utils::createBatchnormTensor(tensorMap, 42);
 
     // Should be padded to 4D with W=1 and stride[3]=C for NHWC
     int numDims = 0;

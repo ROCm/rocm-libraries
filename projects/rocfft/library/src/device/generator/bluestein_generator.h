@@ -1,4 +1,4 @@
-// Copyright (C) 2023 - 2026 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2023 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -47,6 +47,7 @@ public:
     // templates
     //
     Variable scalar_type{"scalar_type", "typename"};
+    Variable callback_type{"cbtype", "CallbackType"};
 
     //
     // internal variables
@@ -602,7 +603,7 @@ private:
 
     std::string render_template()
     {
-        return "<" + data.scalar_type.render() + ">";
+        return "<" + data.scalar_type.render() + ", " + data.callback_type.render() + ">";
     }
 
     const std::vector<std::string> function_name = {"bluestein_load_cc_fwd_chirp_device",
@@ -716,6 +717,7 @@ private:
     {
         TemplateList tpls;
         tpls.append(blueData.scalar_type);
+        tpls.append(blueData.callback_type);
 
         return tpls;
     }
@@ -955,7 +957,8 @@ private:
         auto load_expression = get_load_expression();
 
         StatementList& body = f.body;
-        body += CallbackLoadDeclaration{};
+        body += CallbackLoadDeclaration{blueData.scalar_type.render(),
+                                        blueData.callback_type.render()};
         body += ReturnExpr{*load_expression};
 
         return f;
@@ -1005,7 +1008,8 @@ private:
         }
 
         StatementList& body = f.body;
-        body += CallbackLoadDeclaration{};
+        body += CallbackLoadDeclaration{blueData.scalar_type.render(),
+                                        blueData.callback_type.render()};
         body += If{blueData.transform_idx >= blueData.length_N_blue,
                    {
                        Call{"return", {CallExpr{"scalar_type", {0, 0}}}},
@@ -1041,7 +1045,8 @@ private:
         auto load_expression = get_load_expression();
 
         StatementList& body = f.body;
-        body += CallbackLoadDeclaration{};
+        body += CallbackLoadDeclaration{blueData.scalar_type.render(),
+                                        blueData.callback_type.render()};
         body += ReturnExpr(*load_expression);
 
         return f;
@@ -1078,7 +1083,8 @@ private:
             load_expression_2 = get_load_expression(blueData.data_idx + blueData.length_M_blue);
 
         StatementList& body = f.body;
-        body += CallbackLoadDeclaration{};
+        body += CallbackLoadDeclaration{blueData.scalar_type.render(),
+                                        blueData.callback_type.render()};
         body += Declaration{elem_scalar};
         body += Declaration{aux_scalar};
         body += Declaration{aux_real};
@@ -1113,7 +1119,8 @@ private:
         auto load_expression = get_load_expression();
 
         StatementList& body = f.body;
-        body += CallbackLoadDeclaration{};
+        body += CallbackLoadDeclaration{blueData.scalar_type.render(),
+                                        blueData.callback_type.render()};
         body += ReturnExpr(*load_expression);
 
         return f;
@@ -1137,7 +1144,8 @@ private:
         auto store_statement = get_store_statement();
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += *store_statement;
 
         return f;
@@ -1161,7 +1169,8 @@ private:
         auto store_statement = get_store_statement();
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += *store_statement;
 
         return f;
@@ -1185,7 +1194,8 @@ private:
         auto store_statement = get_store_statement();
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += *store_statement;
 
         return f;
@@ -1215,7 +1225,8 @@ private:
             store_statement = get_store_statement(blueData.data_idx + blueData.length_M_blue);
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += *store_statement;
 
         return f;
@@ -1239,7 +1250,8 @@ private:
         auto store_statement = get_store_statement();
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += *store_statement;
 
         return f;
@@ -1279,7 +1291,8 @@ private:
                 - blueData.data_elem.y() * blueData.chirp[blueData.transform_idx].x());
 
         StatementList& body = f.body;
-        body += CallbackStoreDeclaration{};
+        body += CallbackStoreDeclaration{blueData.scalar_type.render(),
+                                         blueData.callback_type.render()};
         body += If{
             blueData.transform_idx < blueData.length_N_blue,
             {

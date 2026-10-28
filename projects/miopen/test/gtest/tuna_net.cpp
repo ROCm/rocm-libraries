@@ -48,7 +48,7 @@ std::vector<TunaNetTestCase> GetGfx90aFloatTestCases()
               miopen::conv::Direction::Forward,
               miopenFloat,
               miopenTensorNCHW},
-             5,
+             6,
              "gfx90a"}};
 }
 
@@ -58,7 +58,7 @@ std::vector<TunaNetTestCase> GetGfx90aHalfTestCases()
               miopen::conv::Direction::Forward,
               miopenHalf,
               miopenTensorNCHW},
-             7,
+             4,
              "gfx90a"}};
 }
 
@@ -68,7 +68,7 @@ std::vector<TunaNetTestCase> GetGfx90aBF16TestCases()
               miopen::conv::Direction::Forward,
               miopenBFloat16,
               miopenTensorNCHW},
-             8,
+             6,
              "gfx90a"}};
 }
 

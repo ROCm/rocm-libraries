@@ -32,10 +32,6 @@ class GFX950Params(BaseOptimizationParams):
         dt = self._gt.data_type
         if dt in ("H", "B"):
             du = [32, 64, 128, 256]
-        elif dt in ("D", "Z"):
-            du = [8, 16, 32, 64]
-        elif dt == "C":
-            du = [16, 32, 64, 128]
         elif dt == "F8":
             du = [64, 128, 256, 512]
         else:
@@ -259,10 +255,10 @@ class GFX950Params(BaseOptimizationParams):
 
 
 class GFX950GAParams(BaseOptimizationParams):
-    """GFX950 generic search-space profile.
+    """GFX950 GA (genetic algorithm) profile.
 
     Broad exploratory ranges for all parameters.
-    Inherits directly from BaseOptimizationParams — generic defines its own
+    Inherits directly from BaseOptimizationParams — GA defines its own
     complete parameter set, independent of heuristic.
 
     Inactive groups (tailloop_stagger_group, extra_latency_dtv_group)
@@ -271,16 +267,11 @@ class GFX950GAParams(BaseOptimizationParams):
     """
 
     # =================================================================
-    # Overrides of inherited @param methods — broad generic ranges
+    # Overrides of inherited @param methods — broad GA ranges
     # =================================================================
 
     @param
     def depth_u(self, ctx: SizeContext) -> ForkParameter:
-        dt = self._gt.data_type
-        if dt in ("D", "Z"):
-            return self._make_param("DepthU", [8, 16, 32, 64, 128])
-        if dt == "C":
-            return self._make_param("DepthU", [16, 32, 64, 128, 256])
         return self._make_param("DepthU", [32, 64, 128, 256, 512, 1024])
 
     @param
@@ -378,7 +369,7 @@ class GFX950GAParams(BaseOptimizationParams):
         return None
 
     # =================================================================
-    # Generic-only params (not in heuristic)
+    # GA-only params (not in heuristic)
     # =================================================================
 
     @param
@@ -436,7 +427,7 @@ class GFX950GAParams(BaseOptimizationParams):
         return None
 
     # =================================================================
-    # Generic group overrides + generic-only groups
+    # GA group overrides + GA-only groups
     # =================================================================
 
     @group

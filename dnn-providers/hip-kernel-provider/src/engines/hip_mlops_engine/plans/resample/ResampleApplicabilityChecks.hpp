@@ -5,7 +5,6 @@
 
 #include "engines/hip_mlops_engine/plans/ApplicabilityChecks.hpp"
 
-#include <hipdnn_flatbuffers_sdk/data_objects/resample_bwd_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/resample_fwd_attributes_generated.h>
 
 namespace hip_kernel_provider::resample
@@ -23,20 +22,14 @@ public:
     void checkTensorConfigSupported(
         const hipdnn_flatbuffers_sdk::data_objects::ResampleFwdAttributes& resampleAttr);
 
-    void checkBwdTensorConfigSupported(
-        const hipdnn_flatbuffers_sdk::data_objects::ResampleBwdAttributes& resampleBwdAttr);
-
 private:
     void checkTensorLayoutsAndDimsSupported(const std::vector<int64_t>& tensorIds) override;
 
-    void checkTensorDataTypesSupported(const std::vector<int64_t>& ioTensorIds,
-                                       const std::optional<int64_t>& indexTensorId = std::nullopt);
+    void checkTensorDataTypesSupported(
+        const hipdnn_flatbuffers_sdk::data_objects::ResampleFwdAttributes& resampleAttr);
 
     void checkTensorShapesSupported(
         const hipdnn_flatbuffers_sdk::data_objects::ResampleFwdAttributes& resampleAttr);
-
-    void checkBwdTensorShapesSupported(
-        const hipdnn_flatbuffers_sdk::data_objects::ResampleBwdAttributes& resampleBwdAttr);
 };
 
 } // namespace hip_kernel_provider::resample

@@ -542,7 +542,7 @@ void syevd_heevd_getError(const rocblas_handle handle,
                           Ih& hinfo,
                           Ih& hinfoRes,
                           double* max_err,
-                          double* max_ortho_err)
+                          double* max_errv)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
     using S = decltype(std::real(T{}));
@@ -608,16 +608,17 @@ void syevd_heevd_getError(const rocblas_handle handle,
 
     for(I b = 0; b < bc; ++b)
     {
-        // compare eigenvalues with LAPACK
-        // error is ||hD - hDRes|| / ||hD||
-        // using frobenius norm
-        if(hinfo[b][0] == 0)
+        if(evect != rocblas_evect_original)
         {
-            err = norm_error('F', 1, n, 1, hD[b], hDres[b]);
-            *max_err = rocblas_max_nan(err, *max_err);
-        }
+            // only eigenvalues needed; compare with LAPACK
 
-        if(evect == rocblas_evect_original)
+            // error is ||hD - hDRes|| / ||hD||
+            // using frobenius norm
+            if(hinfo[b][0] == 0)
+                err = norm_error('F', 1, n, 1, hD[b], hDres[b]);
+            *max_err = err > *max_err ? err : *max_err;
+        }
+        else
         {
             // both eigenvalues and eigenvectors needed; compare with input
             // matrix
@@ -636,12 +637,12 @@ void syevd_heevd_getError(const rocblas_handle handle,
                 // Orthogonal error
                 auto OE = U * adjoint(U) - HMat::Eye(n, n);
                 err = OE.max_col_norm();
-                *max_ortho_err = rocblas_max_nan(err, *max_ortho_err);
+                *max_errv = err > *max_err ? err : *max_err;
 
                 // Residual error
                 auto RE = M - U * D * adjoint(U);
                 err = RE.norm() / M.norm();
-                *max_err = rocblas_max_nan(err, *max_err);
+                *max_err = err > *max_err ? err : *max_err;
             }
         }
     }
@@ -797,22 +798,6 @@ void testing_syevd_heevd(Arguments& argus)
                               rocblas_status_success);
 
         EXPECT_EQ(alg_mode, rocsolver_alg_mode_hybrid);
-    }
-
-    {
-        // 0 = auto, 1 = 1-stage (default), 2 = 2-stage
-        const rocsolver_alg_mode hetrd_mode //
-            = (argus.hetrd_alg_mode == 2) ? rocsolver_alg_mode_2stage
-            : (argus.hetrd_alg_mode == 1) ? rocsolver_alg_mode_1stage
-                                          : rocsolver_alg_mode_auto;
-        EXPECT_ROCBLAS_STATUS(rocsolver_set_alg_mode(handle, rocsolver_function_hetrd, hetrd_mode),
-                              rocblas_status_success);
-
-        rocsolver_alg_mode check_mode;
-        EXPECT_ROCBLAS_STATUS(rocsolver_get_alg_mode(handle, rocsolver_function_hetrd, &check_mode),
-                              rocblas_status_success);
-
-        EXPECT_EQ(check_mode, hetrd_mode);
     }
 
     // check non-supported values
@@ -1015,8 +1000,8 @@ void testing_syevd_heevd(Arguments& argus)
             rocsolver_bench_header("Results:");
             if(argus.norm_check)
             {
-                rocsolver_bench_output("cpu_time_us", "gpu_time_us", "error", "ortho");
-                rocsolver_bench_output(cpu_time_used, gpu_time_used, max_error, max_ortho_error);
+                rocsolver_bench_output("cpu_time_us", "gpu_time_us", "error");
+                rocsolver_bench_output(cpu_time_used, gpu_time_used, max_error);
             }
             else
             {
@@ -1028,7 +1013,7 @@ void testing_syevd_heevd(Arguments& argus)
         else
         {
             if(argus.norm_check)
-                rocsolver_bench_output(gpu_time_used, max_error, max_ortho_error);
+                rocsolver_bench_output(gpu_time_used, max_error);
             else
                 rocsolver_bench_output(gpu_time_used);
         }

@@ -4,8 +4,6 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
-#include <string>
 #include <vector>
 
 #include <hip/hip_runtime.h>
@@ -28,28 +26,6 @@ protected:
 public:
     // Functions that don't require a handle (called first)
     virtual std::vector<int64_t> getAllEngineIds() const;
-
-    /**
-     * @brief Reports whether this plugin exports the optional engine-name
-     *        symbol (`hipdnnEnginePluginGetEngineName`).
-     *
-     * Symbol presence is the sole predicate for consulting a plugin about names:
-     * the version a plugin reports is self-declared, and most leave it at the
-     * 1.0.0 baseline.
-     */
-    virtual bool hasEngineName() const;
-
-    /**
-     * @brief Queries the plugin for the canonical name of an engine.
-     *
-     * Returns `std::nullopt` when the symbol is absent, when the plugin answers
-     * `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`, or when the returned string is null
-     * or empty. Throws `HipdnnException` on any other status: declining is
-     * spelled `NOT_APPLICABLE`, so a failure status is a defect.
-     *
-     * @param engineId Engine ID as reported by `getAllEngineIds()`.
-     */
-    [[nodiscard]] virtual std::optional<std::string> getEngineName(int64_t engineId) const;
 
     // Handle lifecycle functions
     virtual hipdnnEnginePluginHandle_t createHandle() const;
@@ -199,10 +175,6 @@ private:
                                                              const uint32_t*,
                                                              const int64_t* const*,
                                                              const int64_t* const*)
-        = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
-
-    // Optional engine-name symbol, engine plugin API 1.4.0 and newer.
-    hipdnnPluginStatus_t (*_funcGetEngineName)(int64_t, const char**)
         = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
 
     friend class PluginManagerBase<EnginePlugin>;

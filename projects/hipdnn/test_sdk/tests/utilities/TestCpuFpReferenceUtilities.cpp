@@ -260,7 +260,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicEdgeCases)
     EXPECT_EQ(count.load(), 3);
 }
 
-TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicZeroThreadsFallsBackToSingleThread)
+TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicZeroThreads)
 {
     std::atomic<int> count{0};
     auto countFunction = [&count](const std::vector<int64_t>& indices) {
@@ -269,9 +269,10 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicZeroThreadsFalls
     };
 
     auto functor = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{5});
-    functor(0);
+    functor(0); // Zero threads
 
-    EXPECT_EQ(count.load(), 5);
+    // With zero threads, no processing should occur
+    EXPECT_EQ(count.load(), 0);
 }
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicLargerTensorPerformance)

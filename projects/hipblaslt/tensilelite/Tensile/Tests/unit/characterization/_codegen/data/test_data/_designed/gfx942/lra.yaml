@@ -52,7 +52,6 @@ BenchmarkProblems:
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
-        - MaxOccupancy: [40]
       ForkParameters:
         - ThreadTile:
           - [2, 2]

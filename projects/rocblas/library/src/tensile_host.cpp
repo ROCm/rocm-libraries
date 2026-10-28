@@ -58,7 +58,6 @@
 #include <iomanip>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <regex>
 #include <string>
 #include <type_traits>
@@ -620,44 +619,6 @@ namespace
         return inputs;
     }
 
-    inline rocblas_int map_index_rocblas_to_tensile(rocblas_int idx)
-    {
-        // need to ensure tensile indices not so large as to already be into sign bit
-
-        return -idx - c_rocblas_solutions_reserved - 1; // one based offset negative to zero based
-    }
-
-    inline rocblas_int map_index_tensile_to_rocblas(rocblas_int idx)
-    {
-        return -(idx + 1)
-               - c_rocblas_solutions_reserved; //  zero based to one based offset negative
-    }
-
-    inline rocblas_int map_index_rocblas_to_hipblaslt(rocblas_int idx)
-    {
-        return idx < 0 ? 0 : idx; // map -1 and all negatives to default
-    }
-
-    static std::optional<int> map_index_override_to_tensile(int idx)
-    {
-        // Override files hold either the rocblas indices reported by
-        // rocblas_gemm_ex_get_solutions, which are biased and negative for Tensile
-        // solutions, or raw one based Tensile indices as written by older tuning runs.
-        if(rocblas_tensile_index(idx))
-            return map_index_rocblas_to_tensile(idx);
-
-        if(idx > 0)
-            return idx - 1; // 1 based to 0 based
-
-        // The reserved indices name a rocBLAS kernel rather than a Tensile solution, so
-        // there is nothing to override. rocblas-gemm-tune does not emit them, but a
-        // hand written file may, and skipping one leaves the rest of the file in place.
-        rocblas_cerr << "\nrocBLAS warning: ignoring override file solution index " << idx
-                     << ". It names no Tensile solution." << std::endl;
-
-        return std::nullopt;
-    }
-
     /**************************************************
      * The TensileHost struct interfaces with Tensile *
      **************************************************/
@@ -1118,8 +1079,7 @@ namespace
                 auto                        archLib = m_libraryMap[processor];
                 if(archLib)
                 {
-                    bool success = archLib->setOverridesFromFile(
-                        *hardware, overridePath, map_index_override_to_tensile);
+                    bool success = archLib->setOverridesFromFile(*hardware, overridePath);
                     if(!success)
                     {
                         rocblas_cerr << "\nrocBLAS warning: One or more problem overrides failed "
@@ -1220,6 +1180,24 @@ namespace
         }
     }
 
+    inline rocblas_int map_index_rocblas_to_tensile(rocblas_int idx)
+    {
+        // need to ensure tensile indices not so large as to already be into sign bit
+
+        return -idx - c_rocblas_solutions_reserved - 1; // one based offset negative to zero based
+    }
+
+    inline rocblas_int map_index_tensile_to_rocblas(rocblas_int idx)
+    {
+        return -(idx + 1)
+               - c_rocblas_solutions_reserved; //  zero based to one based offset negative
+    }
+
+    inline rocblas_int map_index_rocblas_to_hipblaslt(rocblas_int idx)
+    {
+        return idx < 0 ? 0 : idx; // map -1 and all negatives to default
+    }
+
 } // namespace
 #else
 /******************************************************************************
@@ -1266,14 +1244,12 @@ template <typename Ti, typename To, typename Tc>
 bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
 {
 #ifdef BUILD_WITH_HIPBLASLT
-    if constexpr(sizeof(Ti) != 2)
+    if constexpr(sizeof(Ti) >= 4)
     {
-        if(!prob.handle->isHipBLASLtForcedOn())
+        // TODO remove after tuning
+        if(rocblas_internal_get_arch(prob.handle) == 950 && !prob.handle->isHipBLASLtForcedOn())
         {
-            // gfx950: hipBLASLt is used only for fp16/bf16
-            // TODO remove after all types are supported
-            if(rocblas_internal_get_arch(prob.handle) == 950)
-                return false;
+            return false;
         }
     }
 

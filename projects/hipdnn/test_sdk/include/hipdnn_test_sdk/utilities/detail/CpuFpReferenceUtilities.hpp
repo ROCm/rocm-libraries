@@ -8,11 +8,9 @@
 #include <cmath>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
-#include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
-#include <string>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -190,11 +188,10 @@ struct ParallelTensorFunctorDynamic
 
     void operator()(std::size_t numThreads = 1) const
     {
-        if(totalElements == 0)
+        if(numThreads == 0 || totalElements == 0)
         {
             return;
         }
-        numThreads = std::min(totalElements, std::max<std::size_t>(1, numThreads));
 
         const std::size_t workPerThread = (totalElements + numThreads - 1) / numThreads;
 
@@ -230,23 +227,6 @@ template <typename F>
 auto makeParallelTensorFunctor(F f, const std::vector<int64_t>& dimensions)
 {
     return ParallelTensorFunctorDynamic<F>(f, dimensions);
-}
-
-/**
- * @brief Reject a ragged tensor with a message identifying which argument it was.
- *
- * @param tensor The tensor to check.
- * @param errorPrefix Prefix identifying the calling CPU reference (e.g. "MyOp: ").
- * @param name The argument name to report if the tensor is ragged.
- */
-inline void validateNoRaggedTensor(const hipdnn_data_sdk::utilities::ITensor& tensor,
-                                   const std::string& errorPrefix,
-                                   const char* name)
-{
-    if(tensor.raggedIterationInfo().has_value())
-    {
-        throw std::runtime_error(errorPrefix + "ragged " + name + " tensor is not supported");
-    }
 }
 
 } // namespace hipdnn_test_sdk::detail

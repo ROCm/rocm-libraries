@@ -54,11 +54,6 @@ TOL = 1e-2
 _ARCH = "gfx950"
 _LAUNCHER_CACHE: Dict[Tuple, KernelLauncher] = {}
 
-# Spec dtype name -> the torch dtype the kernel is compiled against. The kernel
-# receives a raw pointer, so this mapping is the only thing tying a caller's
-# tensor to the element type frozen into the machine code.
-_TORCH_DT = {"bf16": torch.bfloat16, "f16": torch.float16}
-
 
 def launcher_for(spec: GdnDecodeSpec, arch: str = _ARCH) -> KernelLauncher:
     """Compile ``spec`` and wrap it in a launcher, memoised per spec.
@@ -86,8 +81,8 @@ def launcher_for(spec: GdnDecodeSpec, arch: str = _ARCH) -> KernelLauncher:
 
 def make_inputs(spec: GdnDecodeSpec, batch: int, seed: int = 0, device: str = "cuda"):
     """Deterministic inputs matching the kernel's packed decode contract."""
-    torch_dtype = _TORCH_DT[spec.dtype]
-    state_dtype = _TORCH_DT[spec.state_dtype]
+    torch_dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[spec.dtype]
+    state_dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[spec.state_dtype]
     gen = torch.Generator(device=device).manual_seed(seed)
 
     def rnd(*shape, dtype=torch_dtype, scale=1.0):
@@ -128,12 +123,8 @@ def ref_fp32(spec: GdnDecodeSpec, inp) -> Tuple[torch.Tensor, torch.Tensor]:
     q = inp["query"][:, 0].float()[:, k_of_v]  # [B, HV, DK]
     k = inp["key"][:, 0].float()[:, k_of_v]
 
-    if spec.use_qk_l2norm:
-        q = q * torch.rsqrt((q * q).sum(-1, keepdim=True) + eps) * scale
-        k = k * torch.rsqrt((k * k).sum(-1, keepdim=True) + eps)
-    else:
-        # l2norm off: the kernel scales q by 1/sqrt(dk) and leaves k raw.
-        q = q * scale
+    q = q * torch.rsqrt((q * q).sum(-1, keepdim=True) + eps) * scale
+    k = k * torch.rsqrt((k * k).sum(-1, keepdim=True) + eps)
 
     x = inp["a"][:, 0].float() + inp["dt_bias"].float()  # [B, HV]
     softplus = torch.where(x > 20.0, x, torch.log1p(torch.exp(x)))
@@ -153,61 +144,7 @@ def ref_fp32(spec: GdnDecodeSpec, inp) -> Tuple[torch.Tensor, torch.Tensor]:
     return out.unsqueeze(1), s_after
 
 
-def _validate_decode_inputs(
-    spec: GdnDecodeSpec, inp, batch: int, *, validate_indices: bool = True
-):
-    """Reject inputs that would make the decode kernel read or write out of bounds.
-
-    The kernel indexes the state pool through ``read_indices``/``write_indices``
-    with a raw pointer add and only skips the ``-1`` sentinel; it never
-    hardware-bounds the index against the pool depth, so an out-of-range index
-    is an out-of-bounds load/store. These host checks catch that before launch.
-
-    Shape and dtype checks are sync-free and always run -- including the state's
-    element type, which no device-side check can catch: ``bf16`` and ``f16`` are
-    both 16 bits, so a mismatched pool computes every address identically and
-    merely decodes the bits under the wrong rule, silently corrupting the
-    recurrence it feeds back. The index *value* range check reads the index
-    extrema, forcing a device->host sync, so it is gated by ``validate_indices``
-    (default on; a hot re-prepare loop whose indices are already known good may
-    pass ``False``).
-    """
-    state = inp["state"]
-    if state.ndim != 4:
-        raise ValueError(f"state must be [pool, HV, DV, DK]; got {tuple(state.shape)}")
-    pool_depth = state.shape[0]
-    want = (spec.num_v_heads, spec.head_v_dim, spec.head_k_dim)
-    if tuple(state.shape[1:]) != want:
-        raise ValueError(f"state head dims {tuple(state.shape[1:])} != spec {want}")
-    want_dt = _TORCH_DT[spec.state_dtype]
-    if state.dtype is not want_dt:
-        raise ValueError(
-            f"state dtype {state.dtype} != spec.state_dtype "
-            f"{spec.state_dtype} ({want_dt}); the kernel is compiled with a "
-            f"{spec.state_dtype} pointer and would reinterpret these bytes"
-        )
-    for name in ("read_indices", "write_indices"):
-        idx = inp[name]
-        if idx.dtype != torch.int32:
-            raise ValueError(f"{name} must be int32; got {idx.dtype}")
-        if tuple(idx.shape) != (batch,):
-            raise ValueError(f"{name} must be [batch={batch}]; got {tuple(idx.shape)}")
-    if not validate_indices:
-        return
-    for name in ("read_indices", "write_indices"):
-        idx = inp[name]
-        # -1 is the 'skip this slot' sentinel; every other value must land in
-        # [0, pool_depth). min()/max() forces one device->host sync.
-        lo = int(idx.min().item())
-        hi = int(idx.max().item())
-        if lo < -1 or hi >= pool_depth:
-            raise ValueError(
-                f"{name} out of range: [{lo}, {hi}] escapes -1 (skip) or "
-                f"[0, {pool_depth})"
-            )
-
-
-def prepare(spec: GdnDecodeSpec, inp, batch: int, *, validate_indices: bool = True):
+def prepare(spec: GdnDecodeSpec, inp, batch: int):
     """Allocate the kernel's outputs and freeze a launch config.
 
     Split out from :func:`launch` deliberately. Allocating inside a timing loop
@@ -215,8 +152,7 @@ def prepare(spec: GdnDecodeSpec, inp, batch: int, *, validate_indices: bool = Tr
     graph capture is illegal, so every caller that repeats a launch prepares
     once and then only launches.
     """
-    _validate_decode_inputs(spec, inp, batch, validate_indices=validate_indices)
-    torch_dtype = _TORCH_DT[spec.dtype]
+    torch_dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[spec.dtype]
     out = torch.zeros(
         batch,
         1,

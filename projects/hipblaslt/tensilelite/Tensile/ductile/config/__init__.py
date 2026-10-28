@@ -3,8 +3,7 @@
 from types import MappingProxyType
 
 import yaml
-
-from Tensile.resources import ductile_defaults_text
+import os
 
 
 def deep_update(base: dict, override: dict) -> dict:
@@ -23,7 +22,9 @@ def update(cfg):
 
 def load(path=None):
     if not path:
-        return yaml.safe_load(ductile_defaults_text())
+        defaults_path = os.path.join(os.path.dirname(__file__), "defaults.yaml")
+        with open(defaults_path, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f)
     with open(path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     return update(cfg)

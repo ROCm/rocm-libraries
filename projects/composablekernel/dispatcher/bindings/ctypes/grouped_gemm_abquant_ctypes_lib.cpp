@@ -36,20 +36,58 @@
 #include <iostream>
 #include <string>
 
-#include "quant_bridge_common.hpp"
-
 // Kernel header force-included via -include compiler flag.
 // Defines: ADataType, BDataType, CDataType, QDataType (shared AQ/BQ type), AccDataType,
 //          AQuantGroupSize, BQuantGroupSize, SelectedKernel, KERNEL_NAME
-//
-// Shared infrastructure (elements_to_bytes, DeviceBuffer, validate_supported_arch,
-// make_stream_config, launch<>, BRIDGE_HIP_CHECK, QUANT_BRIDGE_C_API) lives in
-// quant_bridge_common.hpp. GPU architecture is derived from the running device at
-// launch time (see validate_supported_arch) rather than assumed at compile time.
+
+// Compute the byte count for N logical elements of type T.
+// For packed types (pk_int4_t, pk_fp4_t) PackedSize=2, so N logical values
+// occupy N/2 bytes even though sizeof(T)==1.  For all other types PackedSize=1.
+template <typename T>
+static constexpr std::size_t elements_to_bytes(std::size_t n)
+{
+    return n * sizeof(T) / ck_tile::numeric_traits<T>::PackedSize;
+}
+
+// GPU architecture is derived from the running device at launch time rather than
+// assumed at compile time -- do not hardcode a default architecture here.
+
+static bool g_initialized = false;
+static std::string g_gfx_arch;
 
 extern "C" {
 
-QUANT_BRIDGE_C_API()
+/**
+ * Initialize the ctypes lib. Must be called before dispatcher_run_abquant_gemm.
+ *
+ * Queries and caches the GPU architecture so subsequent run calls avoid the
+ * per-call hipGetDeviceProperties overhead.
+ *
+ * Returns 0 on success, -1 if device query fails or arch is unsupported.
+ */
+int dispatcher_initialize()
+{
+    if(g_initialized)
+        return 0;
+
+    int dev = 0;
+    hipDeviceProp_t props{};
+    if(hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&props, dev) != hipSuccess)
+    {
+        std::cerr << "dispatcher_initialize: could not query device architecture\n";
+        return -1;
+    }
+    g_gfx_arch = props.gcnArchName;
+    if(g_gfx_arch.rfind("gfx950", 0) != 0 && g_gfx_arch.rfind("gfx942", 0) != 0 &&
+       g_gfx_arch.rfind("gfx90a", 0) != 0)
+    {
+        std::cerr << "dispatcher_initialize: unsupported GPU architecture '" << g_gfx_arch
+                  << "' (supported: gfx90a, gfx942, gfx950)\n";
+        return -1;
+    }
+    g_initialized = true;
+    return 0;
+}
 
 /**
  * Run ABQuantGrouped GEMM:
@@ -95,28 +133,21 @@ int dispatcher_run_abquant_gemm(const void* A,
                                 int k_batch,
                                 float* time_ms)
 {
-    using namespace quant_bridge;
-    const char* kFn = "dispatcher_run_abquant_gemm";
-
     if(!g_initialized)
     {
-        std::cerr << kFn << ": not initialized\n";
+        std::cerr << "dispatcher_run_abquant_gemm: not initialized\n";
         return -1;
     }
     if(!A || !B || !AQ || !BQ || !C)
     {
-        std::cerr << kFn << ": null pointer argument\n";
+        std::cerr << "dispatcher_run_abquant_gemm: null pointer argument\n";
         return -1;
     }
     if(M <= 0 || N <= 0 || K <= 0 || QK_A <= 0 || QM_A <= 0 || QK_B <= 0 || QN_B <= 0)
     {
-        std::cerr << kFn << ": invalid dimensions\n";
+        std::cerr << "dispatcher_run_abquant_gemm: invalid dimensions\n";
         return -1;
     }
-    // Derive the GPU architecture from the running device (do not assume one at
-    // compile time) and reject unsupported archs.
-    if(!validate_supported_arch(kFn, /*allow_gfx90a=*/true))
-        return -1;
 
     // Validate AQ dimensions
     {
@@ -126,8 +157,9 @@ int dispatcher_run_abquant_gemm(const void* A,
             (M + static_cast<int64_t>(AQuantGroupSize::kM) - 1) / AQuantGroupSize::kM;
         if(QK_A != exp_QK_A || QM_A != exp_QM_A)
         {
-            std::cerr << kFn << ": QK_A/QM_A mismatch. " << "Got (" << QK_A << ", " << QM_A << "), "
-                      << "expected (" << exp_QK_A << ", " << exp_QM_A << ")\n";
+            std::cerr << "dispatcher_run_abquant_gemm: QK_A/QM_A mismatch. " << "Got (" << QK_A
+                      << ", " << QM_A << "), " << "expected (" << exp_QK_A << ", " << exp_QM_A
+                      << ")\n";
             return -1;
         }
     }
@@ -140,8 +172,9 @@ int dispatcher_run_abquant_gemm(const void* A,
             (N + static_cast<int64_t>(BQuantGroupSize::kN) - 1) / BQuantGroupSize::kN;
         if(QK_B != exp_QK_B || QN_B != exp_QN_B)
         {
-            std::cerr << kFn << ": QK_B/QN_B mismatch. " << "Got (" << QK_B << ", " << QN_B << "), "
-                      << "expected (" << exp_QK_B << ", " << exp_QN_B << ")\n";
+            std::cerr << "dispatcher_run_abquant_gemm: QK_B/QN_B mismatch. " << "Got (" << QK_B
+                      << ", " << QN_B << "), " << "expected (" << exp_QK_B << ", " << exp_QN_B
+                      << ")\n";
             return -1;
         }
     }
@@ -151,47 +184,89 @@ int dispatcher_run_abquant_gemm(const void* A,
     // BQ is ColumnMajor [QK_B, QN_B]: stride_BQ == QK_B (leading dim = number of K-groups)
     if(stride_A != K || stride_B != K || stride_AQ != QK_A || stride_BQ != QK_B || stride_C != N)
     {
-        std::cerr << kFn << ": non-packed strides not supported. " << "Expected stride_A=" << K
-                  << " stride_B=" << K << " stride_AQ=" << QK_A << " stride_BQ=" << QK_B
-                  << " stride_C=" << N << "\n";
+        std::cerr << "dispatcher_run_abquant_gemm: non-packed strides not supported. "
+                  << "Expected stride_A=" << K << " stride_B=" << K << " stride_AQ=" << QK_A
+                  << " stride_BQ=" << QK_B << " stride_C=" << N << "\n";
         return -1;
     }
 
+    const ADataType* A_host  = static_cast<const ADataType*>(A);
+    const BDataType* B_host  = static_cast<const BDataType*>(B);
     const QDataType* AQ_host = static_cast<const QDataType*>(AQ);
     const QDataType* BQ_host = static_cast<const QDataType*>(BQ);
+    CDataType* C_host        = static_cast<CDataType*>(C);
 
-    // RAII device buffers: any early return (including from BRIDGE_HIP_CHECK) frees
-    // every allocation automatically -- no hand-written cleanup lambda needed.
+    ADataType* A_dev  = nullptr;
+    BDataType* B_dev  = nullptr;
+    QDataType* AQ_dev = nullptr;
+    QDataType* BQ_dev = nullptr;
+    CDataType* C_dev  = nullptr;
+
+    auto cleanup = [&]() {
+        if(A_dev)
+            (void)hipFree(A_dev);
+        if(B_dev)
+            (void)hipFree(B_dev);
+        if(AQ_dev)
+            (void)hipFree(AQ_dev);
+        if(BQ_dev)
+            (void)hipFree(BQ_dev);
+        if(C_dev)
+            (void)hipFree(C_dev);
+    };
+
+    // Allocate device buffers.
     // elements_to_bytes<T>(n) handles packed types (pk_int4_t etc.) via PackedSize.
-    DeviceBuffer<ADataType> A_dev;
-    DeviceBuffer<BDataType> B_dev;
-    DeviceBuffer<QDataType> AQ_dev;
-    DeviceBuffer<QDataType> BQ_dev;
-    DeviceBuffer<CDataType> C_dev;
-    BRIDGE_HIP_CHECK(kFn,
-                     A_dev.allocate(elements_to_bytes<ADataType>(static_cast<std::size_t>(M) *
-                                                                 static_cast<std::size_t>(K))));
-    BRIDGE_HIP_CHECK(kFn,
-                     B_dev.allocate(elements_to_bytes<BDataType>(static_cast<std::size_t>(K) *
-                                                                 static_cast<std::size_t>(N))));
-    BRIDGE_HIP_CHECK(kFn, AQ_dev.allocate(elements_to_bytes<QDataType>(QM_A * QK_A)));
-    BRIDGE_HIP_CHECK(kFn, BQ_dev.allocate(elements_to_bytes<QDataType>(QK_B * QN_B)));
-    BRIDGE_HIP_CHECK(kFn,
-                     C_dev.allocate(elements_to_bytes<CDataType>(static_cast<std::size_t>(M) *
-                                                                 static_cast<std::size_t>(N))));
+    if(hipMalloc(&A_dev,
+                 elements_to_bytes<ADataType>(static_cast<std::size_t>(M) *
+                                              static_cast<std::size_t>(K))) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
+    if(hipMalloc(&B_dev,
+                 elements_to_bytes<BDataType>(static_cast<std::size_t>(K) *
+                                              static_cast<std::size_t>(N))) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
+    if(hipMalloc(&AQ_dev, elements_to_bytes<QDataType>(QM_A * QK_A)) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
+    if(hipMalloc(&BQ_dev, elements_to_bytes<QDataType>(QK_B * QN_B)) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
+    if(hipMalloc(&C_dev,
+                 elements_to_bytes<CDataType>(static_cast<std::size_t>(M) *
+                                              static_cast<std::size_t>(N))) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
 
-    BRIDGE_HIP_CHECK(kFn,
-                     hipMemcpy(A_dev,
-                               A,
-                               elements_to_bytes<ADataType>(static_cast<std::size_t>(M) *
-                                                            static_cast<std::size_t>(K)),
-                               hipMemcpyHostToDevice));
-    BRIDGE_HIP_CHECK(kFn,
-                     hipMemcpy(B_dev,
-                               B,
-                               elements_to_bytes<BDataType>(static_cast<std::size_t>(K) *
-                                                            static_cast<std::size_t>(N)),
-                               hipMemcpyHostToDevice));
+    if(hipMemcpy(
+           A_dev,
+           A_host,
+           elements_to_bytes<ADataType>(static_cast<std::size_t>(M) * static_cast<std::size_t>(K)),
+           hipMemcpyHostToDevice) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
+    if(hipMemcpy(
+           B_dev,
+           B_host,
+           elements_to_bytes<BDataType>(static_cast<std::size_t>(K) * static_cast<std::size_t>(N)),
+           hipMemcpyHostToDevice) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
     // Copy AQ to device; preshuffle when the kernel expects the interleaved layout.
     if constexpr(SelectedKernel::APreshuffleQuant)
     {
@@ -204,18 +279,24 @@ int dispatcher_run_abquant_gemm(const void* A,
                                             ck_tile::bool_constant<true>{} /*row-major*/));
         std::copy(AQ_host, AQ_host + QM_A * QK_A, aq_h.begin());
         auto aq_shuffled = ck_tile::shuffle_aq(&aq_h, block_aq_k);
-        BRIDGE_HIP_CHECK(kFn,
-                         hipMemcpy(AQ_dev,
-                                   aq_shuffled.data(),
-                                   elements_to_bytes<QDataType>(QM_A * QK_A),
-                                   hipMemcpyHostToDevice));
+        if(hipMemcpy(AQ_dev,
+                     aq_shuffled.data(),
+                     elements_to_bytes<QDataType>(QM_A * QK_A),
+                     hipMemcpyHostToDevice) != hipSuccess)
+        {
+            cleanup();
+            return -1;
+        }
     }
     else
     {
-        BRIDGE_HIP_CHECK(
-            kFn,
-            hipMemcpy(
-                AQ_dev, AQ, elements_to_bytes<QDataType>(QM_A * QK_A), hipMemcpyHostToDevice));
+        if(hipMemcpy(
+               AQ_dev, AQ_host, elements_to_bytes<QDataType>(QM_A * QK_A), hipMemcpyHostToDevice) !=
+           hipSuccess)
+        {
+            cleanup();
+            return -1;
+        }
     }
     // Copy BQ to device; preshuffle when the kernel expects the interleaved layout.
     if constexpr(SelectedKernel::BPreshuffleQuant)
@@ -229,24 +310,33 @@ int dispatcher_run_abquant_gemm(const void* A,
                                             ck_tile::bool_constant<true>{} /*row-major*/));
         std::copy(BQ_host, BQ_host + QK_B * QN_B, bq_h.begin());
         auto bq_shuffled = ck_tile::shuffle_bq(&bq_h, block_bq_k);
-        BRIDGE_HIP_CHECK(kFn,
-                         hipMemcpy(BQ_dev,
-                                   bq_shuffled.data(),
-                                   elements_to_bytes<QDataType>(QK_B * QN_B),
-                                   hipMemcpyHostToDevice));
+        if(hipMemcpy(BQ_dev,
+                     bq_shuffled.data(),
+                     elements_to_bytes<QDataType>(QK_B * QN_B),
+                     hipMemcpyHostToDevice) != hipSuccess)
+        {
+            cleanup();
+            return -1;
+        }
     }
     else
     {
-        BRIDGE_HIP_CHECK(
-            kFn,
-            hipMemcpy(
-                BQ_dev, BQ, elements_to_bytes<QDataType>(QK_B * QN_B), hipMemcpyHostToDevice));
+        if(hipMemcpy(
+               BQ_dev, BQ_host, elements_to_bytes<QDataType>(QK_B * QN_B), hipMemcpyHostToDevice) !=
+           hipSuccess)
+        {
+            cleanup();
+            return -1;
+        }
     }
-    BRIDGE_HIP_CHECK(kFn,
-                     hipMemset(C_dev,
-                               0,
-                               elements_to_bytes<CDataType>(static_cast<std::size_t>(M) *
-                                                            static_cast<std::size_t>(N))));
+    if(hipMemset(C_dev,
+                 0,
+                 elements_to_bytes<CDataType>(static_cast<std::size_t>(M) *
+                                              static_cast<std::size_t>(N))) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
 
     // Build QuantGemmHostArgs: both AQ and BQ active
     ck_tile::QuantGemmHostArgs args;
@@ -267,25 +357,66 @@ int dispatcher_run_abquant_gemm(const void* A,
     args.stride_AQ = static_cast<ck_tile::index_t>(stride_AQ);
     args.stride_BQ = static_cast<ck_tile::index_t>(stride_BQ);
 
-    // When timing is requested use GPU timer with warmup (cold_niters=3, nrepeat=10);
-    // otherwise run once with no overhead (make_stream_config handles both).
-    const float exec_time = launch<SelectedKernel>(args, time_ms != nullptr);
+    const bool do_time = (time_ms != nullptr);
+    ck_tile::stream_config stream_cfg{
+        nullptr,          // stream_id_
+        do_time,          // time_kernel_
+        0,                // log_level_
+        do_time ? 3 : 0,  // cold_niters_
+        do_time ? 10 : 1, // nrepeat_
+        do_time,          // is_gpu_timer_
+        false,            // flush_cache_
+        1,                // rotating_count_
+    };
+
+    float exec_time = SelectedKernel::launch(args, stream_cfg);
+
     if(exec_time < 0.0f)
     {
-        std::cerr << kFn << ": kernel reported unsupported args\n";
+        std::cerr << "dispatcher_run_abquant_gemm: kernel reported unsupported args\n";
+        cleanup();
         return -2;
     }
 
-    BRIDGE_HIP_CHECK(kFn,
-                     hipMemcpy(C,
-                               C_dev,
-                               elements_to_bytes<CDataType>(static_cast<std::size_t>(M) *
-                                                            static_cast<std::size_t>(N)),
-                               hipMemcpyDeviceToHost));
+    if(hipMemcpy(
+           C_host,
+           C_dev,
+           elements_to_bytes<CDataType>(static_cast<std::size_t>(M) * static_cast<std::size_t>(N)),
+           hipMemcpyDeviceToHost) != hipSuccess)
+    {
+        cleanup();
+        return -1;
+    }
 
     if(time_ms)
         *time_ms = exec_time;
+
+    cleanup();
     return 0;
+}
+
+/**
+ * Return the compile-time KERNEL_NAME of the force-included kernel.
+ */
+const char* dispatcher_get_kernel_name() { return KERNEL_NAME; }
+
+/**
+ * Initialize dispatcher (alias for consistency).
+ */
+int dispatcher_init() { return dispatcher_initialize(); }
+
+/**
+ * Number of kernels registered (always 1 for single-kernel-per-.so model).
+ */
+int dispatcher_get_kernel_count() { return 1; }
+
+/**
+ * Release dispatcher resources.
+ */
+void dispatcher_cleanup()
+{
+    g_initialized = false;
+    g_gfx_arch.clear();
 }
 
 } // extern "C"

@@ -42,16 +42,9 @@ def build_arch(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     env = os.environ.copy()
-    lib_root = config.CK_PY_ROOT.parent.parent / "library"
-    env["PYTHONPATH"] = os.pathsep.join(
-        p
-        for p in (
-            str(config.CK_PY_ROOT),
-            str(lib_root),
-            env.get("PYTHONPATH", ""),
-        )
-        if p
-    )
+    env["PYTHONPATH"] = (
+        f"{config.CK_PY_ROOT}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    ).rstrip(os.pathsep)
 
     cmd: List[str] = [
         sys.executable,

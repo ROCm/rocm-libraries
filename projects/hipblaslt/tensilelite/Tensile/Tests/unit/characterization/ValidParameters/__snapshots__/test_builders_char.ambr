@@ -1490,7 +1490,6 @@
     'TDMInst',
     'TDMIterateMode',
     'TDMLoadWaveSync',
-    'TDMPlusLdsBuf',
     'TDMSplit',
     'TailloopInNll',
     'TemporalHint',
@@ -2157,7 +2156,7 @@
         2,
         3,
       ]),
-      'len': 64,
+      'len': 40,
       'type': 'list',
     }),
     'MbskPrefetchMethod': dict({
@@ -2665,15 +2664,6 @@
         True,
       ]),
       'len': 2,
-      'type': 'list',
-    }),
-    'TDMPlusLdsBuf': dict({
-      'head': list([
-        -1,
-        0,
-        1,
-      ]),
-      'len': 3,
       'type': 'list',
     }),
     'TDMSplit': dict({

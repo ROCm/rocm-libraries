@@ -61,19 +61,13 @@ rocblas_status rocblas_internal_spmv_launcher_64(rocblas_handle handle,
         auto    y_ptr       = adjust_ptr_batch(y, b_base, stride_y);
         auto    AP_ptr      = adjust_ptr_batch(AP, b_base, stride_AP);
         int32_t batch_count = int32_t(std::min(batch_count_64 - b_base, c_i64_grid_YZ_chunk));
-        auto    alpha_ptr   = rocblas_pointer_mode_device == handle->pointer_mode
-                                  ? alpha + b_base * stride_alpha
-                                  : alpha;
-        auto    beta_ptr    = rocblas_pointer_mode_device == handle->pointer_mode
-                                  ? beta + b_base * stride_beta
-                                  : beta;
 
         auto shift_AP = offset_AP;
 
         rocblas_status status = rocblas_internal_spmv_launcher(handle,
                                                                uplo,
                                                                (rocblas_int)n_64,
-                                                               alpha_ptr,
+                                                               alpha,
                                                                stride_alpha,
                                                                AP_ptr,
                                                                shift_AP,
@@ -82,7 +76,7 @@ rocblas_status rocblas_internal_spmv_launcher_64(rocblas_handle handle,
                                                                offset_x,
                                                                incx_64,
                                                                stride_x,
-                                                               beta_ptr,
+                                                               beta,
                                                                stride_beta,
                                                                y_ptr,
                                                                offset_y,

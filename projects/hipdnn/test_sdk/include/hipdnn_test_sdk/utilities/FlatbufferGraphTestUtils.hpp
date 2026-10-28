@@ -2429,11 +2429,11 @@ inline flatbuffers::FlatBufferBuilder
         flatbuffers::nullopt, // scale_o_tensor_uid
         statsUid,
         flatbuffers::nullopt, // max_tensor_uid
-        flatbuffers::nullopt, // sum_exp_tensor_uid
-        flatbuffers::nullopt, // rng_dump_tensor_uid
-        flatbuffers::nullopt, // amax_s_tensor_uid
-        flatbuffers::nullopt, // amax_o_tensor_uid
-        withStats ? flatbuffers::Optional<bool>(true) : flatbuffers::nullopt, // generate_stats
+        flatbuffers::nullopt,
+        flatbuffers::nullopt,
+        flatbuffers::nullopt,
+        flatbuffers::nullopt,
+        flatbuffers::nullopt,
         alibiMask,
         paddingMask,
         causalMask,
@@ -3001,10 +3001,7 @@ inline flatbuffers::FlatBufferBuilder
     return builder;
 }
 
-inline flatbuffers::FlatBufferBuilder
-    createValidResampleBwdGraph(bool useIndex = true,
-                                hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode
-                                = hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
+inline flatbuffers::FlatBufferBuilder createValidResampleBwdGraph(bool generateIndex = true)
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
@@ -3030,7 +3027,7 @@ inline flatbuffers::FlatBufferBuilder
         &dxStrides,
         &dxDims));
     ::flatbuffers::Optional<int64_t> indexTensorUid = ::flatbuffers::nullopt;
-    if(useIndex)
+    if(generateIndex)
     {
         indexTensorUid = 3;
         tensorAttributes.push_back(
@@ -3057,7 +3054,7 @@ inline flatbuffers::FlatBufferBuilder
         &postPadding,
         &stride,
         &window,
-        resampleMode,
+        hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL,
         hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;

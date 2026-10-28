@@ -1,16 +1,17 @@
 {
-    "generated_on": "03 Jul 2026, 14:00:50",
+    "generated_on": "07 Dec 2025, 10:45:16",
     "gpu": {
         "num_cu": 304,
         "arch": "gfx942"
     },
     "version_info": {
-        "miopen_version": "3.5.2"
+        "miopen_version": "8e7018af9b"
     },
     "sessions": [
-        2
+        1,
+        72
     ],
-    "note": "Data merged from sessions: [2]",
+    "note": "Data merged from sessions: [1, 72]",
     "solver_name": "ConvHipImplicitGemm3DGroupFwdXdlops",
     "output_params": [
         "000_kernel_name",
@@ -28,9 +29,9 @@
         "012_CDEBlockTransferScalarPerVector_NPerBlock",
         "013_CShuffleMXdlPerWavePerShuffle",
         "014_CShuffleNXdlPerWavePerShuffle",
-        "015_BlkGemmPipelineScheduler",
-        "016_BlkGemmPipelineVersion",
-        "017_NumGroupsToMerge"
+        "015_NumGroupsToMerge",
+        "016_BlkGemmPipelineScheduler",
+        "017_BlkGemmPipelineVersion"
     ],
     "num_output_params": 18,
     "kernel_str_mapping": {
@@ -50,8 +51,8 @@
             "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
             "13": "013_CShuffleMXdlPerWavePerShuffle",
             "14": "014_CShuffleNXdlPerWavePerShuffle",
-            "15": "015_BlkGemmPipelineScheduler",
-            "16": "016_BlkGemmPipelineVersion"
+            "15": "016_BlkGemmPipelineScheduler",
+            "16": "017_BlkGemmPipelineVersion"
         },
         "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle": {
             "0": "000_kernel_name",
@@ -69,7 +70,7 @@
             "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
             "13": "013_CShuffleMXdlPerWavePerShuffle",
             "14": "014_CShuffleNXdlPerWavePerShuffle",
-            "15": "017_NumGroupsToMerge"
+            "15": "015_NumGroupsToMerge"
         },
         "DeviceGroupedConvFwdMultipleD_Xdl_CShuffle_Large_Tensor": {
             "0": "000_kernel_name",
@@ -87,67 +88,8 @@
             "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
             "13": "013_CShuffleMXdlPerWavePerShuffle",
             "14": "014_CShuffleNXdlPerWavePerShuffle"
-        },
-        "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_DirectLoad": {
-            "0": "000_kernel_name",
-            "1": "001_BlockSize",
-            "2": "002_MPerBlock",
-            "3": "003_NPerBlock",
-            "4": "004_KPerBlock",
-            "5": "005_ConvForwardSpecialization",
-            "6": "006_MPerXDL",
-            "7": "007_NPerXDL",
-            "8": "008_MXdlPerWave",
-            "9": "009_NXdlPerWave",
-            "10": "010_ABlockTransferSrcScalarPerVector",
-            "11": "011_BBlockTransferSrcScalarPerVector",
-            "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
-            "13": "013_CShuffleMXdlPerWavePerShuffle",
-            "14": "014_CShuffleNXdlPerWavePerShuffle",
-            "15": "015_BlkGemmPipelineScheduler",
-            "16": "016_BlkGemmPipelineVersion"
-        },
-        "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_Large_Tensor": {
-            "0": "000_kernel_name",
-            "1": "001_BlockSize",
-            "2": "002_MPerBlock",
-            "3": "003_NPerBlock",
-            "4": "004_KPerBlock",
-            "5": "005_ConvForwardSpecialization",
-            "6": "006_MPerXDL",
-            "7": "007_NPerXDL",
-            "8": "008_MXdlPerWave",
-            "9": "009_NXdlPerWave",
-            "10": "010_ABlockTransferSrcScalarPerVector",
-            "11": "011_BBlockTransferSrcScalarPerVector",
-            "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
-            "13": "013_CShuffleMXdlPerWavePerShuffle",
-            "14": "014_CShuffleNXdlPerWavePerShuffle",
-            "15": "015_BlkGemmPipelineScheduler",
-            "16": "016_BlkGemmPipelineVersion"
-        },
-        "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_MergedGroups": {
-            "0": "000_kernel_name",
-            "1": "001_BlockSize",
-            "2": "002_MPerBlock",
-            "3": "003_NPerBlock",
-            "4": "004_KPerBlock",
-            "5": "005_ConvForwardSpecialization",
-            "6": "006_MPerXDL",
-            "7": "007_NPerXDL",
-            "8": "008_MXdlPerWave",
-            "9": "009_NXdlPerWave",
-            "10": "010_ABlockTransferSrcScalarPerVector",
-            "11": "011_BBlockTransferSrcScalarPerVector",
-            "12": "012_CDEBlockTransferScalarPerVector_NPerBlock",
-            "13": "013_CShuffleMXdlPerWavePerShuffle",
-            "14": "014_CShuffleNXdlPerWavePerShuffle",
-            "15": "015_BlkGemmPipelineScheduler",
-            "16": "016_BlkGemmPipelineVersion",
-            "17": "017_NumGroupsToMerge"
         }
     },
-    "conditional_layouts": {},
     "input_params": [
         "spatial_dim",
         "in_channels",
@@ -197,17 +139,14 @@
             "precision": {
                 "BF16": 0,
                 "FP16": 1,
-                "FP32": 2,
-                "INT8": 3
+                "FP32": 2
             }
         },
         "outputs": {
             "000_kernel_name": {
                 "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle": 0,
                 "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3": 1,
-                "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_Large_Tensor": 2,
-                "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_MergedGroups": 3,
-                "DeviceGroupedConvFwdMultipleD_Xdl_CShuffle_Large_Tensor": 4
+                "DeviceGroupedConvFwdMultipleD_Xdl_CShuffle_Large_Tensor": 2
             },
             "005_ConvForwardSpecialization": {
                 "Default": 0,
@@ -215,16 +154,16 @@
                 "Filter1x1Stride1Pad0": 2,
                 "Filter3x3": 3
             },
-            "015_BlkGemmPipelineScheduler": {
-                "BlkGemmPipelineScheduler:Interwave": 0,
-                "BlkGemmPipelineScheduler:Intrawave": 1
+            "016_BlkGemmPipelineScheduler": {
+                "BlkGemmPipelineScheduler: Interwave": 0,
+                "BlkGemmPipelineScheduler: Intrawave": 1
             },
-            "016_BlkGemmPipelineVersion": {
-                "BlkGemmPipelineVersion:v1": 0,
-                "BlkGemmPipelineVersion:v2": 1,
-                "BlkGemmPipelineVersion:v3": 2,
-                "BlkGemmPipelineVersion:v4": 3,
-                "BlkGemmPipelineVersion:v5": 4
+            "017_BlkGemmPipelineVersion": {
+                "BlkGemmPipelineVersion: v1": 0,
+                "BlkGemmPipelineVersion: v2": 1,
+                "BlkGemmPipelineVersion: v3": 2,
+                "BlkGemmPipelineVersion: v4": 3,
+                "BlkGemmPipelineVersion: v5": 4
             }
         }
     },
@@ -245,17 +184,14 @@
             "precision": {
                 "0": "BF16",
                 "1": "FP16",
-                "2": "FP32",
-                "3": "INT8"
+                "2": "FP32"
             }
         },
         "outputs": {
             "000_kernel_name": {
                 "0": "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle",
                 "1": "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3",
-                "2": "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_Large_Tensor",
-                "3": "DeviceGroupedConvFwdMultipleABD_Xdl_CShuffle_V3_MergedGroups",
-                "4": "DeviceGroupedConvFwdMultipleD_Xdl_CShuffle_Large_Tensor"
+                "2": "DeviceGroupedConvFwdMultipleD_Xdl_CShuffle_Large_Tensor"
             },
             "005_ConvForwardSpecialization": {
                 "0": "Default",
@@ -263,16 +199,16 @@
                 "2": "Filter1x1Stride1Pad0",
                 "3": "Filter3x3"
             },
-            "015_BlkGemmPipelineScheduler": {
-                "0": "BlkGemmPipelineScheduler:Interwave",
-                "1": "BlkGemmPipelineScheduler:Intrawave"
+            "016_BlkGemmPipelineScheduler": {
+                "0": "BlkGemmPipelineScheduler: Interwave",
+                "1": "BlkGemmPipelineScheduler: Intrawave"
             },
-            "016_BlkGemmPipelineVersion": {
-                "0": "BlkGemmPipelineVersion:v1",
-                "1": "BlkGemmPipelineVersion:v2",
-                "2": "BlkGemmPipelineVersion:v3",
-                "3": "BlkGemmPipelineVersion:v4",
-                "4": "BlkGemmPipelineVersion:v5"
+            "017_BlkGemmPipelineVersion": {
+                "0": "BlkGemmPipelineVersion: v1",
+                "1": "BlkGemmPipelineVersion: v2",
+                "2": "BlkGemmPipelineVersion: v3",
+                "3": "BlkGemmPipelineVersion: v4",
+                "4": "BlkGemmPipelineVersion: v5"
             }
         }
     },

@@ -228,8 +228,6 @@ void batchNormSpatialHostFwdTrain(const tensor<T>& input,
         double invVar         = 0.;
         double newRunMean     = 0.;
         double adjust         = 0.;
-        double curCount       = 0.;
-        double mean_accum_old = 0.;
 
         // process the batch per channel
         for(int bidx = 0; bidx < n_batch; bidx++)
@@ -240,20 +238,16 @@ void batchNormSpatialHostFwdTrain(const tensor<T>& input,
                 { // via columns
                     // #1 calculate the mean
                     // iterating through the stack of images in the mini_batch
-                    curCount += 1.;
-                    mean_accum_old = mean_accum;
-                    // Given that each thread processes one channel, and the values are computed per
-                    // channel, no concurrency conflicts are expected
                     auto inval = static_cast<double>(input(bidx, cidx, row, column));
-                    mean_accum = (mean_accum * (curCount - 1) + inval) / curCount;
-                    variance_accum += (inval - mean_accum_old) * (inval - mean_accum);
+                    mean_accum += inval;
+                    variance_accum += inval * inval;
                 } // end for (column)
             } // end for (row)
         } // end for (n)
 
-        // The mean is always normalized by the number of values, necessary for the proper
-        // calculation of variance
+        mean_accum /= nhw;
         variance_accum /= nhw;
+        variance_accum += (-mean_accum * mean_accum);
         invVar = 1.0 / sqrt(variance_accum + epsilon);
 
         // #4 apply the normalization

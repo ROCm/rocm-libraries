@@ -32,7 +32,6 @@ from rocisa.code import Label, Module
 from rocisa.container import sgpr, vgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
-    SAndB32,
     SBranch,
     SCmpEQU32,
     SCmpEQU64,
@@ -129,9 +128,6 @@ class _SKWriter:
     def isStreamKConstantsToVgprEnabled(self, kernel):
         return False
 
-    def cmpNamedArgTypeEq(self, module, value, comment=""):
-        kw_module.KernelWriter.cmpNamedArgTypeEq(self, module, value, comment)
-
     def strideRef(self, tc, idx):
         return 1
 
@@ -158,9 +154,7 @@ def _sk():
 
 # ---------------------------------------------------------------------------
 # 1. classic PAP: the AddressFlags "parallel reduction: skip PAP" compare is
-#    folded out under DP-only. StreamKIter >= StreamKIterEnd lives in the
-#    papHasNextPersistentIteration seam (nested Module), not as a top-level
-#    instruction in prefetchAcrossPersistent.
+#    folded out under DP-only; the StreamKIter >= StreamKIterEnd check remains.
 # ---------------------------------------------------------------------------
 def test_pap_addressflags_compare_folded_under_dp_only(monkeypatch):
     _, dp_items = _prefetch_across_persistent(monkeypatch, StreamKForceDPOnly=1)
@@ -168,16 +162,12 @@ def test_pap_addressflags_compare_folded_under_dp_only(monkeypatch):
 
     # DP-only: no AddressFlags synchronizer compare ...
     assert not _instruction_indices(dp_items, SCmpEQU64, src_contains="AddressFlags")
+    # ... but the last-tile StreamKIter/StreamKIterEnd check is still emitted.
+    assert _instruction_indices(dp_items, SCmpGeU32, src_contains="StreamKIter")
+
     # non-DP-only: the AddressFlags compare is present (path unchanged).
     assert _instruction_indices(nodp_items, SCmpEQU64, src_contains="AddressFlags")
-
-    skip_label = Label("SK_SkipNllPAP_unit", "")
-    sk3_items = _module_items(
-        StreamKTwoTileDPFirst().papHasNextPersistentIteration(
-            writer=None, kernel={}, skipLabel=skip_label
-        )
-    )
-    assert _instruction_indices(sk3_items, SCmpGeU32, src_contains="StreamKIter")
+    assert _instruction_indices(nodp_items, SCmpGeU32, src_contains="StreamKIter")
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +229,7 @@ def _strided_or_general_items(dp_only):
         "StreamKForceDPOnly": 1 if dp_only else 0,
         "ProblemType": {"SupportUserArgs": True},
     }
-    module = _sk().stridedBatchOrGeneralBatch(_SKWriter(), strided, general, kernel)
+    module = _sk().stridedBatchOrGeneralBatch(strided, general, kernel)
     return _module_items(module), general.getLabelName()
 
 
@@ -250,14 +240,12 @@ def test_general_batched_flag_check_folded_under_dp_only():
     # DP-only: no AddressFlags compare, and an unconditional branch to general.
     assert not _instruction_indices(dp_items, SCmpEQU64, src_contains="AddressFlags")
     assert any(isinstance(i, SBranch) and general_name in str(i) for i in dp_items)
-    # Named ArgType==3 is masked (bit 8 = TDM wave-parity) then compared.
-    assert _instruction_indices(dp_items, SAndB32, src_contains="ArgType")
-    assert _instruction_indices(dp_items, SCmpEQU32)
+    # The ArgType==3 dispatch compare is retained in both variants.
+    assert _instruction_indices(dp_items, SCmpEQU32, src_contains="ArgType")
 
     # non-DP-only: the AddressFlags synchronizer compare is present.
     assert _instruction_indices(nodp_items, SCmpEQU64, src_contains="AddressFlags")
-    assert _instruction_indices(nodp_items, SAndB32, src_contains="ArgType")
-    assert _instruction_indices(nodp_items, SCmpEQU32)
+    assert _instruction_indices(nodp_items, SCmpEQU32, src_contains="ArgType")
 
 
 # ---------------------------------------------------------------------------

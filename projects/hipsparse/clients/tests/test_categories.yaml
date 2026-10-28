@@ -83,11 +83,8 @@ test_categories:
     test_patterns:
       - "quick/*.level1*"
       - "quick/*.level2*"
-      - "quick/spmv_csr*"
-      - "quick/spmv_coo*"
-      - "quick/spsv_csr*"
-      - "quick/spsv_coo*"
-      - "quick/spsv_csc*"
+      - "quick/spmv_*"
+      - "quick/spsv_*"
     exclude:
       - "*known_bug*"
     labels:
@@ -100,11 +97,8 @@ test_categories:
       - "quick/*.level2*"
       - "quick/*.level3*"
       - "quick/*.conversion*"
-      - "quick/spmv_csr*"
-      - "quick/spmv_coo*"
-      - "quick/spsv_csr*"
-      - "quick/spsv_coo*"
-      - "quick/spsv_csc*"
+      - "quick/spmv_*"
+      - "quick/spsv_*"
     exclude:
       - "*known_bug*"
     labels:
@@ -115,11 +109,8 @@ test_categories:
     test_patterns:
       - "quick/*.level1*"
       - "quick/*.level2*"
-      - "quick/spmv_csr*"
-      - "quick/spmv_coo*"
-      - "quick/spsv_csr*"
-      - "quick/spsv_coo*"
-      - "quick/spsv_csc*"
+      - "quick/spmv_*"
+      - "quick/spsv_*"
     exclude:
       - "*known_bug*"
     labels:
@@ -132,11 +123,8 @@ test_categories:
       - "quick/*.level2*"
       - "quick/*.level3*"
       - "quick/*.conversion*"
-      - "quick/spmv_csr*"
-      - "quick/spmv_coo*"
-      - "quick/spsv_csr*"
-      - "quick/spsv_coo*"
-      - "quick/spsv_csc*"
+      - "quick/spmv_*"
+      - "quick/spsv_*"
     exclude:
       - "*known_bug*"
     labels:

@@ -20,30 +20,30 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "benchmark_utils.hpp"
+#include "common_benchmark_header.hpp"
 
+// hipCUB API
 #include <hipcub/block/block_scan.hpp>
 
-constexpr unsigned int Trials = 100;
+#ifndef DEFAULT_N
+const size_t DEFAULT_N = 1024 * 1024 * 32;
+#endif
 
-template<class Runner, class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-__global__ __launch_bounds__(BlockSize)
-void kernel(const T* input, T* output, const T init)
+template<class Runner,
+         class T,
+         unsigned int BlockSize,
+         unsigned int ItemsPerThread,
+         unsigned int Trials>
+__global__ __launch_bounds__(BlockSize) void kernel(const T* input, T* output, const T init)
 {
-    Runner::template run<T, BlockSize, ItemsPerThread>(input, output, init);
+    Runner::template run<T, BlockSize, ItemsPerThread, Trials>(input, output, init);
 }
 
-template<hipcub::BlockScanAlgorithm Algorithm, class Name>
+template<hipcub::BlockScanAlgorithm Algorithm>
 struct inclusive_scan
 {
-    static const char* get_algorithm_name()
-    {
-        return Name::name;
-    }
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* input, T* output, const T init)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* input, T* output, const T init)
     {
         (void)init;
         const unsigned int i = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
@@ -70,17 +70,11 @@ struct inclusive_scan
     }
 };
 
-template<hipcub::BlockScanAlgorithm Algorithm, class Name>
+template<hipcub::BlockScanAlgorithm Algorithm>
 struct exclusive_scan
 {
-    static const char* get_algorithm_name()
-    {
-        return Name::name;
-    }
-
-    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-    __device__
-    static void run(const T* input, T* output, const T init)
+    template<class T, unsigned int BlockSize, unsigned int ItemsPerThread, unsigned int Trials>
+    __device__ static void run(const T* input, T* output, const T init)
     {
         const unsigned int i = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
 
@@ -106,146 +100,161 @@ struct exclusive_scan
     }
 };
 
-template<class Benchmark, class T, unsigned int BlockSize, unsigned int ItemsPerThread>
-class block_scan_benchmark : public primbench::benchmark_interface
+template<class Benchmark,
+         class T,
+         unsigned int BlockSize,
+         unsigned int ItemsPerThread,
+         unsigned int Trials = 100>
+void run_benchmark(benchmark::State& state, hipStream_t stream, size_t N)
 {
-    primbench::json meta() const override
+    // Make sure size is a multiple of BlockSize
+    constexpr auto items_per_block = BlockSize * ItemsPerThread;
+    const auto     size = items_per_block * ((N + items_per_block - 1) / items_per_block);
+    // Allocate and fill memory
+    std::vector<T> input(size, T(1));
+    T*             d_input;
+    T*             d_output;
+    HIP_CHECK(hipMalloc(&d_input, size * sizeof(T)));
+    HIP_CHECK(hipMalloc(&d_output, size * sizeof(T)));
+    HIP_CHECK(hipMemcpy(d_input, input.data(), size * sizeof(T), hipMemcpyHostToDevice));
+    HIP_CHECK(hipDeviceSynchronize());
+
+    for(auto _ : state)
     {
-        return primbench::json{}
-            .add("algo", "block_scan")
-            .add("subalgo", Benchmark::get_algorithm_name())
-            .add("data_type", primbench::name<T>())
-            .add("block_size", BlockSize)
-            .add("items_per_thread", ItemsPerThread);
-    }
-
-    void run(primbench::state& state) override
-    {
-        const size_t input_items = state.size;
-        const auto&  stream      = state.stream;
-
-        constexpr auto items_per_block = BlockSize * ItemsPerThread;
-        const auto     items
-            = items_per_block * ((input_items + items_per_block - 1) / items_per_block);
-
-        std::vector<T> input(items, T(1));
-        T*             d_input;
-        T*             d_output;
-        HIP_CHECK(hipMalloc(&d_input, items * sizeof(T)));
-        HIP_CHECK(hipMalloc(&d_output, items * sizeof(T)));
-        HIP_CHECK(hipMemcpy(d_input, input.data(), items * sizeof(T), hipMemcpyHostToDevice));
+        auto start = std::chrono::high_resolution_clock::now();
+        hipLaunchKernelGGL(HIP_KERNEL_NAME(kernel<Benchmark, T, BlockSize, ItemsPerThread, Trials>),
+                           dim3(size / items_per_block),
+                           dim3(BlockSize),
+                           0,
+                           stream,
+                           d_input,
+                           d_output,
+                           input[0]);
+        HIP_CHECK(hipPeekAtLastError());
         HIP_CHECK(hipDeviceSynchronize());
 
-        state.set_items(items * Trials);
-        state.add_writes<T>(items * Trials);
+        auto end = std::chrono::high_resolution_clock::now();
+        auto elapsed_seconds
+            = std::chrono::duration_cast<std::chrono::duration<double>>(end - start);
 
-        state.run(
-            [&]
-            {
-                hipLaunchKernelGGL(HIP_KERNEL_NAME(kernel<Benchmark, T, BlockSize, ItemsPerThread>),
-                                   dim3(items / items_per_block),
-                                   dim3(BlockSize),
-                                   0,
-                                   stream,
-                                   d_input,
-                                   d_output,
-                                   input[0]);
-            });
-
-        HIP_CHECK(hipFree(d_input));
-        HIP_CHECK(hipFree(d_output));
+        state.SetIterationTime(elapsed_seconds.count());
     }
-};
+    state.SetBytesProcessed(state.iterations() * size * sizeof(T) * Trials);
+    state.SetItemsProcessed(state.iterations() * size * Trials);
 
-#define CREATE_BENCHMARK(T, BS, IPT) executor.queue<block_scan_benchmark<Benchmark, T, BS, IPT>>()
-
-#define BENCHMARK_TYPE(type, block)    \
-    CREATE_BENCHMARK(type, block, 1);  \
-    CREATE_BENCHMARK(type, block, 3);  \
-    CREATE_BENCHMARK(type, block, 4);  \
-    CREATE_BENCHMARK(type, block, 8);  \
-    CREATE_BENCHMARK(type, block, 11); \
-    CREATE_BENCHMARK(type, block, 16)
-
-template<class Benchmark>
-void add_benchmarks(primbench::executor& executor)
-{
-    // When block size is less than or equal to warp size
-    BENCHMARK_TYPE(int, 64);
-    BENCHMARK_TYPE(float, 64);
-    BENCHMARK_TYPE(double, 64);
-    BENCHMARK_TYPE(uint8_t, 64);
-
-    BENCHMARK_TYPE(int, 256);
-    BENCHMARK_TYPE(float, 256);
-    BENCHMARK_TYPE(double, 256);
-    BENCHMARK_TYPE(uint8_t, 256);
-
-    CREATE_BENCHMARK(custom_float2, 256, 1);
-    CREATE_BENCHMARK(custom_float2, 256, 4);
-    CREATE_BENCHMARK(custom_float2, 256, 8);
-
-    CREATE_BENCHMARK(custom_double2, 256, 1);
-    CREATE_BENCHMARK(custom_double2, 256, 4);
-    CREATE_BENCHMARK(custom_double2, 256, 8);
+    HIP_CHECK(hipFree(d_input));
+    HIP_CHECK(hipFree(d_output));
 }
 
-// At the time of writing, BLOCK_SCAN_RAKING and BLOCK_SCAN_RAKING_MEMOIZE have the same values, so we can't switch on them like a normal enum.
-// So we have to pass the algorithm names here
-struct inclusive_raking_tag
-{
-    static constexpr const char* name = "inclusive_scan(block_scan_raking)";
-};
+// IPT - items per thread
+#define CREATE_BENCHMARK(T, BS, IPT)                                                            \
+    benchmark::RegisterBenchmark(std::string("block_scan<data_type:" #T ",block_size:" #BS      \
+                                             ",items_per_thread:" #IPT ",sub_algorithm_name:"   \
+                                             + algorithm_name + ">.method_name:" + method_name) \
+                                     .c_str(),                                                  \
+                                 &run_benchmark<Benchmark, T, BS, IPT>,                         \
+                                 stream,                                                        \
+                                 size)
 
-struct inclusive_raking_memoize_tag
-{
-    static constexpr const char* name = "inclusive_scan(block_scan_raking_memoize)";
-};
+// clang-format off
+#define BENCHMARK_TYPE(type, block)    \
+    CREATE_BENCHMARK(type, block, 1),  \
+    CREATE_BENCHMARK(type, block, 3),  \
+    CREATE_BENCHMARK(type, block, 4),  \
+    CREATE_BENCHMARK(type, block, 8),  \
+    CREATE_BENCHMARK(type, block, 11), \
+    CREATE_BENCHMARK(type, block, 16)
+// clang-format on
 
-struct inclusive_warp_scans_tag
+template<class Benchmark>
+void add_benchmarks(std::vector<benchmark::internal::Benchmark*>& benchmarks,
+                    const std::string&                            method_name,
+                    const std::string&                            algorithm_name,
+                    hipStream_t                                   stream,
+                    size_t                                        size)
 {
-    static constexpr const char* name = "inclusive_scan(block_scan_warp_scans)";
-};
+    using custom_float2  = benchmark_utils::custom_type<float, float>;
+    using custom_double2 = benchmark_utils::custom_type<double, double>;
 
-struct exclusive_raking_tag
-{
-    static constexpr const char* name = "exclusive_scan(block_scan_raking)";
-};
+    std::vector<benchmark::internal::Benchmark*> new_benchmarks = {
+        // When block size is less than or equal to warp size
+        BENCHMARK_TYPE(int, 64),
+        BENCHMARK_TYPE(float, 64),
+        BENCHMARK_TYPE(double, 64),
+        BENCHMARK_TYPE(uint8_t, 64),
 
-struct exclusive_raking_memoize_tag
-{
-    static constexpr const char* name = "exclusive_scan(block_scan_raking_memoize)";
-};
+        BENCHMARK_TYPE(int, 256),
+        BENCHMARK_TYPE(float, 256),
+        BENCHMARK_TYPE(double, 256),
+        BENCHMARK_TYPE(uint8_t, 256),
 
-struct exclusive_warp_scans_tag
-{
-    static constexpr const char* name = "exclusive_scan(block_scan_warp_scans)";
-};
+        CREATE_BENCHMARK(custom_float2, 256, 1),
+        CREATE_BENCHMARK(custom_float2, 256, 4),
+        CREATE_BENCHMARK(custom_float2, 256, 8),
+
+        CREATE_BENCHMARK(custom_double2, 256, 1),
+        CREATE_BENCHMARK(custom_double2, 256, 4),
+        CREATE_BENCHMARK(custom_double2, 256, 8),
+    };
+    benchmarks.insert(benchmarks.end(), new_benchmarks.begin(), new_benchmarks.end());
+}
 
 int main(int argc, char* argv[])
 {
-    primbench::settings settings;
-    settings.size                    = 32 * primbench::MiB; // In items
-    settings.min_gpu_ms_per_batch    = 100;
-    settings.noise_tolerance_percent = 2;
+    cli::Parser parser(argc, argv);
+    parser.set_optional<size_t>("size", "size", DEFAULT_N, "number of values");
+    parser.set_optional<int>("trials", "trials", -1, "number of iterations");
+    parser.run_and_exit_if_error();
 
-    primbench::executor executor(argc, argv, settings);
+    // Parse argv
+    benchmark::Initialize(&argc, argv);
+    const size_t size   = parser.get<size_t>("size");
+    const int    trials = parser.get<int>("trials");
 
-    add_benchmarks<
-        inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING, inclusive_raking_tag>>(
-        executor);
-    add_benchmarks<inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING_MEMOIZE,
-                                  inclusive_raking_memoize_tag>>(executor);
-    add_benchmarks<inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS,
-                                  inclusive_warp_scans_tag>>(executor);
+    std::cout << "benchmark_block_scan" << std::endl;
 
-    add_benchmarks<
-        exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING, exclusive_raking_tag>>(
-        executor);
-    add_benchmarks<exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING_MEMOIZE,
-                                  exclusive_raking_memoize_tag>>(executor);
-    add_benchmarks<exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS,
-                                  exclusive_warp_scans_tag>>(executor);
+    // HIP
+    hipStream_t     stream = 0; // default
+    hipDeviceProp_t devProp;
+    int             device_id = 0;
+    HIP_CHECK(hipGetDevice(&device_id));
+    HIP_CHECK(hipGetDeviceProperties(&devProp, device_id));
+    std::cout << "[HIP] Device name: " << devProp.name << std::endl;
 
-    executor.run();
+    // Add benchmarks
+    std::vector<benchmark::internal::Benchmark*> benchmarks;
+    // clang-format off
+    add_benchmarks<inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING>>(
+        benchmarks, "inclusive_scan", "BLOCK_SCAN_RAKING", stream, size);
+    add_benchmarks<inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING_MEMOIZE>>(
+        benchmarks, "inclusive_scan", "BLOCK_SCAN_RAKING_MEMOIZE", stream, size);
+    add_benchmarks<inclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS>>(
+        benchmarks, "inclusive_scan", "BLOCK_SCAN_WARP_SCANS", stream, size);
+    add_benchmarks<exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING>>(
+        benchmarks, "exclusive_scan", "BLOCK_SCAN_RAKING", stream, size);
+    add_benchmarks<exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_RAKING_MEMOIZE>>(
+        benchmarks, "exclusive_scan", "BLOCK_SCAN_RAKING_MEMOIZE", stream, size);
+    add_benchmarks<exclusive_scan<hipcub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS>>(
+        benchmarks, "exclusive_scan", "BLOCK_SCAN_WARP_SCANS", stream, size);
+    // clang-format on
+
+    // Use manual timing
+    for(auto& b : benchmarks)
+    {
+        b->UseManualTime();
+        b->Unit(benchmark::kMillisecond);
+    }
+
+    // Force number of iterations
+    if(trials > 0)
+    {
+        for(auto& b : benchmarks)
+        {
+            b->Iterations(trials);
+        }
+    }
+
+    // Run benchmarks
+    benchmark::RunSpecifiedBenchmarks();
+    return 0;
 }

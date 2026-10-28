@@ -164,7 +164,7 @@ struct TestValidHandle
 
     void setStream(hipStream_t /*stream*/) {}
 
-    TestEngineManager& getEngineManager() const
+    TestEngineManager& getEngineManager()
     {
         return container->getEngineManager();
     }

@@ -37,7 +37,6 @@
 #include <mxDataGen.hpp>
 
 #include <cstddef>
-#include <map>
 #include <random>
 
 #include "RunListener.hpp"
@@ -172,17 +171,6 @@ namespace TensileLite
             DataInitialization(po::variables_map const&    args,
                                ClientProblemFactory const& problemFactory);
             ~DataInitialization();
-
-            // True when the CPU reference must be recomputed for this solution
-            // because DataInitialization refreshes MX inputs per solution
-            // (solution-dependent HostPreSwizzle, gfx950). When false (e.g.
-            // gfx1250, gfx942, non-MX) the per-problem reference is still valid
-            // and can be reused across all solutions.
-            bool referenceNeedsPerSolutionRecompute(ContractionProblemGemm const& problem,
-                                                    ContractionSolution const*    solution) const
-            {
-                return needsSolutionDependentMXPreswizzle(problem, solution);
-            }
 
             /**
              * Returns a ContractionInputs object with pointers to CPU memory,
@@ -770,8 +758,8 @@ namespace TensileLite
             template <typename T, InitMode Mode>
             void initArray(T* array, size_t elements)
             {
-                const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+                size_t numPacks = elements / TypeInfo<T>::Packing;
+#pragma omp parallel for
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = getValue<T, Mode>();
@@ -781,8 +769,8 @@ namespace TensileLite
             template <typename T>
             void initArrayConvert(T* array, size_t elements)
             {
-                const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+                size_t numPacks = elements / TypeInfo<T>::Packing;
+#pragma omp parallel for
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = ConvertTo<T>(i);
@@ -799,9 +787,9 @@ namespace TensileLite
             template <typename T>
             void initArraySerialIdx(T* array, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+                auto const& sizes = tensor.sizes();
+                auto        count = CoordCount(sizes.begin(), sizes.end());
+#pragma omp parallel for
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -814,9 +802,9 @@ namespace TensileLite
             template <typename T>
             void initArraySerialDim(T* array, int dim, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+                auto const& sizes = tensor.sizes();
+                auto        count = CoordCount(sizes.begin(), sizes.end());
+#pragma omp parallel for
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -829,16 +817,17 @@ namespace TensileLite
             template <>
             void initArraySerialDim<Half>(Half* array, int dim, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+                union
+                {
+                    uint16_t bits;
+                    Half     value;
+                } x;
+
+                auto const& sizes = tensor.sizes();
+                auto        count = CoordCount(sizes.begin(), sizes.end());
+#pragma omp parallel for
                 for(size_t idx = 0; idx < count; idx++)
                 {
-                    union
-                    {
-                        uint16_t bits;
-                        Half     value;
-                    } x;
                     std::vector<size_t> coord(tensor.dimensions(), 0);
                     CoordNumbered(idx, coord.begin(), coord.end(), sizes.begin(), sizes.end());
                     x.bits                     = static_cast<uint16_t>(coord[dim]);
@@ -849,9 +838,9 @@ namespace TensileLite
             template <typename T>
             void initArrayIdentity(T* array, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+                auto const& sizes = tensor.sizes();
+                auto        count = CoordCount(sizes.begin(), sizes.end());
+#pragma omp parallel for
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -864,9 +853,9 @@ namespace TensileLite
             template <typename T, bool useCos, bool useAbs>
             void initArrayTrig(T* array, TensorDescriptor const& tensor)
             {
-                const auto& sizes = tensor.sizes();
-                const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+                auto const& sizes = tensor.sizes();
+                auto        count = CoordCount(sizes.begin(), sizes.end());
+#pragma omp parallel for
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -879,7 +868,7 @@ namespace TensileLite
             template <typename T, bool useCos, bool useAbs>
             void initArrayTrig(T* array, size_t elements)
             {
-#pragma omp parallel for shared(array) firstprivate(elements)
+#pragma omp parallel for
                 for(size_t i = 0; i < elements; i += TypeInfo<T>::Packing)
                 {
                     array[i / TypeInfo<T>::Packing] = getTrigValue<T>(i, useCos, useAbs);
@@ -1192,10 +1181,6 @@ namespace TensileLite
             // hand back gpuInput.valid as-is rather than re-swizzling).
             bool m_mxPreswizzledA = false;
             bool m_mxPreswizzledB = false;
-
-            // Scale descriptor most recently swizzled into gpuInput.valid, per
-            // tensor index. The MX equivalent of g_swizzleCache.
-            std::map<size_t, TensorDescriptor> m_mxSwizzledDescriptor;
         };
 
         template <>

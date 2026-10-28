@@ -43,8 +43,7 @@ BenchmarkProblems:
         - LdsPadA: [-1]
         - LdsPadB: [-1]
         - StaggerU: [0]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
+        - ScheduleIterAlg: [3]
         - PrefetchLocalRead: [1]
         - PrefetchGlobalRead: [2]
         - ClusterLocalRead: [1]
@@ -53,7 +52,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: [MultipleBuffer]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
-        - 1LDSBuffer: [0]
+        - 1LDSBuffer: [-1]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - DirectToVgprA: [False]
@@ -94,7 +93,6 @@ BenchmarkProblems:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
-        - LDSTrInst: [True, False]
         - MatrixInstruction:
           - [16, 16, 32, 1,  1,  2, 2,  2, 2 ] #64x64x512
           - [16, 16, 32, 1,  1,  8, 8,  2, 2 ] #256x256x64
@@ -103,8 +101,7 @@ BenchmarkProblems:
         - LdsPadA: [-1]
         - LdsPadB: [-1]
         - StaggerU: [0]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
+        - ScheduleIterAlg: [3]
         - PrefetchLocalRead: [1]
         - PrefetchGlobalRead: [2]
         - ClusterLocalRead: [1]
@@ -113,7 +110,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: [MultipleBuffer]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
-        - 1LDSBuffer: [0]
+        - 1LDSBuffer: [-1]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - DirectToVgprA: [False]
@@ -162,8 +159,7 @@ BenchmarkProblems:
         - LdsPadA: [-1]
         - LdsPadB: [-1]
         - StaggerU: [0]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
+        - ScheduleIterAlg: [3]
         - PrefetchLocalRead: [1]
         - PrefetchGlobalRead: [2]
         - ClusterLocalRead: [1]
@@ -172,7 +168,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: [MultipleBuffer]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
-        - 1LDSBuffer: [0]
+        - 1LDSBuffer: [-1]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - DirectToVgprA: [False]
@@ -221,8 +217,7 @@ BenchmarkProblems:
         - LdsPadA: [-1]
         - LdsPadB: [-1]
         - StaggerU: [0]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
+        - ScheduleIterAlg: [3]
         - PrefetchLocalRead: [1]
         - PrefetchGlobalRead: [2]
         - ClusterLocalRead: [1]
@@ -231,7 +226,7 @@ BenchmarkProblems:
         - GlobalSplitUAlgorithm: [MultipleBuffer]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
-        - 1LDSBuffer: [0]
+        - 1LDSBuffer: [-1]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - DirectToVgprA: [False]
@@ -275,8 +270,7 @@ BenchmarkProblems:
         - DepthU: [128,512]
         - UseSgprForGRO: [0]
         - LocalReadVectorWidth: [32]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
+        - ScheduleIterAlg: [3]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
         - VectorWidthA: [2]
@@ -337,8 +331,7 @@ BenchmarkProblems:
         - LdsPadB: [-1]
         - LdsPadMetadata: [0]
         - StaggerU: [0]
-        - ScheduleIterAlg: [4] ########SIA2 and SIA3 only support MatrixInstruction
-        - TDMInst: [3]
+        - ScheduleIterAlg: [1] ########SIA2 and SIA3 only support MatrixInstruction
         - PrefetchLocalRead: [1] #
         - PrefetchGlobalRead: [2] #
         - StoreRemapVectorWidth: [0]

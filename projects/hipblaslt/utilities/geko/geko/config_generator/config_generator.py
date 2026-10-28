@@ -164,9 +164,8 @@ def _run_per_gemm_type(
     parallel_for(emit_one, indexed_entries)
     # Serial pass: shared run-all script and Config_*.log must append in index order.
     for idx, entry in indexed_entries:
-        base_name = GEMM_type + f"_{idx}"
         output_writer.append_aggregate_metadata(
-            base_name,
+            GEMM_type + f"_{idx}",
             entry,
             progress=f"{idx}/{progress_denom}",
         )
@@ -232,7 +231,7 @@ def _emit_entity_files(
     entity_name = gemm_type + cat_name
     built = csg.build_config(
         entry,
-        backend=config.get("backend", "ductile"),
+        is_ga=config["GA"],
         config_name=entity_name,
         cms_priority=config["CMS_PRIORITY"],
         soo=config["MACROTILE_OPT"],

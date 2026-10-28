@@ -47,7 +47,6 @@
 #include "stinkytofu/ir/logical/IntrinsicRegistry.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/pipeline/BackendRegistry.hpp"
-#include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/logical/LowerLogicalModulePipeline.hpp"
 
 namespace nb = nanobind;
@@ -58,7 +57,6 @@ void init_logical_count(nb::module_& m);
 
 NB_MODULE(_stinkytofu, m) {
     BackendRegistry::registerAllBackends();
-    AllocationRulesRegistry::registerAll();
     m.doc() = "StinkyTofu: High-Level IR for AMDGPU Assembly Generation (internal C++ module)";
 
     // ========================================================================
@@ -157,9 +155,6 @@ NB_MODULE(_stinkytofu, m) {
 #define SET_MODULE_OPTION_LLM(name, type) \
     if (options.contains(#name)) nb::try_cast<type>(options[#name], moduleOptions.name);
                 MODULE_OPTIONS_LIST(SET_MODULE_OPTION_LLM)
-#define SET_MODULE_OPTION_WITH_DEFAULT_LLM(name, type, value) SET_MODULE_OPTION_LLM(name, type)
-                MODULE_OPTIONS_WITH_DEFAULTS_LIST(SET_MODULE_OPTION_WITH_DEFAULT_LLM)
-#undef SET_MODULE_OPTION_WITH_DEFAULT_LLM
 #undef SET_MODULE_OPTION_LLM
             }
             return lowerLogicalModuleToAsm(module, arch, moduleOptions);
@@ -392,7 +387,7 @@ NB_MODULE(_stinkytofu, m) {
                 }
                 return r == nb::cast<StinkyRegister>(other);
             },
-            nb::arg("other").none())
+            nb::arg("other").none(true))
         .def(
             "__ne__",
             [](const StinkyRegister& r, const nb::object& other) -> bool {
@@ -401,7 +396,7 @@ NB_MODULE(_stinkytofu, m) {
                 }
                 return r != nb::cast<StinkyRegister>(other);
             },
-            nb::arg("other").none())
+            nb::arg("other").none(true))
 
         // --- Copy semantics (KernelWriter does copy.deepcopy on registers) -
         // StinkyRegister is value-like (trivially copyable for the union; the
@@ -633,23 +628,7 @@ NB_MODULE(_stinkytofu, m) {
             },
             nb::arg("op_sel") = std::vector<int>{}, nb::arg("op_sel_hi") = std::vector<int>{},
             nb::arg("byte_sel") = std::vector<int>{},
-            "Set VOP3P (op_sel/op_sel_hi/byte_sel) modifiers")
-        .def(
-            "set_memtoken",
-            [](LogicalInstruction& inst, const std::vector<int>& tokens) {
-                inst.memtoken = tokens;
-            },
-            nb::arg("tokens"),
-            "Set memory token IDs for LDS dependency tracking (forwarded to MemTokenData)")
-        .def(
-            "set_swaitcnt",
-            [](LogicalInstruction& inst, int vlcnt, int vscnt, int dlcnt, int dscnt, int kmcnt) {
-                inst.swaitcnt = std::array<int, 5>{vlcnt, vscnt, dlcnt, dscnt, kmcnt};
-            },
-            nb::arg("vlcnt") = -1, nb::arg("vscnt") = -1, nb::arg("dlcnt") = -1,
-            nb::arg("dscnt") = -1, nb::arg("kmcnt") = -1,
-            "Set per-counter s_waitcnt values (forwarded to SWaitCntData; gfx12+ "
-            "legalizeWaitCnt splits the s_waitcnt into typed waits)");
+            "Set VOP3P (op_sel/op_sel_hi/byte_sel) modifiers");
 
     // ========================================================================
     // Auto-generated Python bindings for all IR instructions (~273 classes)
@@ -898,18 +877,6 @@ NB_MODULE(_stinkytofu, m) {
     m.def("getRegisteredArchKeys", &BackendRegistry::getRegisteredArchKeys,
           "Return a list of arch name strings for all registered StinkyTofu backends (e.g. "
           "[\"gfx1250\"]).");
-    m.def(
-        "isMnemonicSupported",
-        [](const std::string& mnemonic, std::array<int, 3> arch) {
-            const auto* info = ArchHelper::getInstance().getArchInfo(arch[0], arch[1], arch[2]);
-            if (!info) return false;
-            const auto& map = info->getMnemonicToIsaOpcodeMap();
-            return map.find(mnemonic) != map.end();
-        },
-        nb::arg("mnemonic"), nb::arg("arch"),
-        "Return True if StinkyTofu has a hardware instruction definition for *mnemonic* on "
-        "[major, minor, stepping]. Lets a generator ask before emitting, instead of finding "
-        "out when the mnemonic fails to lower.");
 
     // ========================================================================
     // Hardware capability dictionaries (replaces rocisa getAsmCaps/etc.)

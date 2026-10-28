@@ -43,7 +43,6 @@ BenchmarkProblems:
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
-        - MaxOccupancy: [40]
       ForkParameters:
         - WorkGroup:
           - [16, 16, 1]

@@ -46,6 +46,5 @@ __attribute__((constructor)) static void initializePlugin()
     TestPluginBase::setInstance(std::make_unique<GoodPlugin>());
 }
 
-// The optional engine-name entry point is omitted and `getEngineName()` is left at
-// its `nullptr` default, making this the fixture for host-side name fallback.
+// Register all API functions
 REGISTER_TEST_PLUGIN_API()

@@ -30,7 +30,7 @@
 
 #include "config.hpp"
 
-#include <hip/hip_common.h>
+#include <iostream>
 
 #ifdef DOXYGEN_SHOULD_SKIP_THIS // Documentation only
 

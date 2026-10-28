@@ -287,16 +287,6 @@ llvm_amdgcn_raw_buffer_atomic_max_fp64(double vdata,
                                        int soffset,    // dst_wave_addr_offset
                                        int glc_slc) __asm("llvm.amdgcn.raw.buffer.atomic.fmax.f64");
 
-#if defined(__gfx125__)
-// buffer atomic-add fp64 (gfx1250+)
-__device__ double
-llvm_amdgcn_raw_buffer_atomic_add_fp64(double vdata,
-                                       int32x4_t rsrc, // dst_wave_buffer_resource
-                                       int voffset,    // dst_thread_addr_offset
-                                       int soffset,    // dst_wave_addr_offset
-                                       int glc_slc) __asm("llvm.amdgcn.raw.buffer.atomic.fadd.f64");
-#endif
-
 template <index_t N, AmdBufferCoherenceEnum coherence = AmdBufferCoherenceEnum::DefaultCoherence>
 __device__ typename vector_type<int8_t, N>::type
 amd_buffer_load_impl_raw(int32x4_t src_wave_buffer_resource,
@@ -590,19 +580,8 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
 {
     static_assert((is_same<T, float>::value && (N == 1 || N == 2 || N == 4)) ||
                       (is_same<T, half_t>::value && (N == 2 || N == 4 || N == 8)) ||
-                      (is_same<T, int32_t>::value && (N == 1 || N == 2 || N == 4))
-#if defined(__gfx125__)
-                      || (is_same<T, double>::value && (N == 1 || N == 2 || N == 4 || N == 8))
-#endif
-                      ,
+                      (is_same<T, int32_t>::value && (N == 1 || N == 2 || N == 4)),
                   "wrong! not implemented");
-
-#if defined(__gfx125__)
-    // gfx1250 requires DEVICE scope for cross-CU buffer atomics; CU scope is sufficient elsewhere.
-    constexpr int coherence_flag = static_cast<int>(AmdBufferCoherenceEnum::DEVICE);
-#else
-    constexpr int coherence_flag = static_cast<int>(AmdBufferCoherenceEnum::DefaultCoherence);
-#endif
 
     if constexpr(is_same<T, float>::value)
     {
@@ -612,7 +591,7 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset,
-                                                   coherence_flag);
+                                                   0);
         }
         else if constexpr(N == 2)
         {
@@ -622,13 +601,13 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset,
-                                                   coherence_flag);
+                                                   0);
 
             llvm_amdgcn_raw_buffer_atomic_add_fp32(tmp.AsType<float>()[Number<1>{}],
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset + sizeof(float),
-                                                   coherence_flag);
+                                                   0);
         }
         else if constexpr(N == 4)
         {
@@ -638,25 +617,25 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset,
-                                                   coherence_flag);
+                                                   0);
 
             llvm_amdgcn_raw_buffer_atomic_add_fp32(tmp.AsType<float>()[Number<1>{}],
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset + sizeof(float),
-                                                   coherence_flag);
+                                                   0);
 
             llvm_amdgcn_raw_buffer_atomic_add_fp32(tmp.AsType<float>()[Number<2>{}],
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset + 2 * sizeof(float),
-                                                   coherence_flag);
+                                                   0);
 
             llvm_amdgcn_raw_buffer_atomic_add_fp32(tmp.AsType<float>()[Number<3>{}],
                                                    dst_wave_buffer_resource,
                                                    dst_thread_addr_offset,
                                                    dst_wave_addr_offset + 3 * sizeof(float),
-                                                   coherence_flag);
+                                                   0);
         }
     }
     else if constexpr(is_same<T, half_t>::value)
@@ -667,7 +646,7 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                      dst_wave_buffer_resource,
                                                      dst_thread_addr_offset,
                                                      dst_wave_addr_offset,
-                                                     coherence_flag);
+                                                     0);
         }
         else if constexpr(N == 4)
         {
@@ -678,7 +657,7 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                          dst_wave_buffer_resource,
                                                          dst_thread_addr_offset,
                                                          dst_wave_addr_offset + i * sizeof(half2_t),
-                                                         coherence_flag);
+                                                         0);
             });
         }
         else if constexpr(N == 8)
@@ -690,7 +669,7 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                          dst_wave_buffer_resource,
                                                          dst_thread_addr_offset,
                                                          dst_wave_addr_offset + i * sizeof(half2_t),
-                                                         coherence_flag);
+                                                         0);
             });
         }
     }
@@ -702,7 +681,7 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset,
-                                                  coherence_flag);
+                                                  0);
         }
         else if constexpr(N == 2)
         {
@@ -712,13 +691,13 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset,
-                                                  coherence_flag);
+                                                  0);
 
             llvm_amdgcn_raw_buffer_atomic_add_i32(tmp.AsType<int32_t>()[Number<1>{}],
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset + sizeof(int32_t),
-                                                  coherence_flag);
+                                                  0);
         }
         else if constexpr(N == 4)
         {
@@ -728,40 +707,27 @@ __device__ void amd_buffer_atomic_add_impl(const typename vector_type<T, N>::typ
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset,
-                                                  coherence_flag);
+                                                  0);
 
             llvm_amdgcn_raw_buffer_atomic_add_i32(tmp.AsType<int32_t>()[Number<1>{}],
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset + sizeof(int32_t),
-                                                  coherence_flag);
+                                                  0);
 
             llvm_amdgcn_raw_buffer_atomic_add_i32(tmp.AsType<int32_t>()[Number<2>{}],
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset + 2 * sizeof(int32_t),
-                                                  coherence_flag);
+                                                  0);
 
             llvm_amdgcn_raw_buffer_atomic_add_i32(tmp.AsType<int32_t>()[Number<3>{}],
                                                   dst_wave_buffer_resource,
                                                   dst_thread_addr_offset,
                                                   dst_wave_addr_offset + 3 * sizeof(int32_t),
-                                                  coherence_flag);
+                                                  0);
         }
     }
-#if defined(__gfx125__)
-    else if constexpr(is_same<T, double>::value)
-    {
-        vector_type<double, N> tmp{src_thread_data};
-        static_for<0, N, 1>{}([&](auto i) {
-            llvm_amdgcn_raw_buffer_atomic_add_fp64(tmp.template AsType<double>()[i],
-                                                   dst_wave_buffer_resource,
-                                                   dst_thread_addr_offset,
-                                                   dst_wave_addr_offset + i * sizeof(double),
-                                                   coherence_flag);
-        });
-    }
-#endif
 }
 
 template <typename T, index_t N>

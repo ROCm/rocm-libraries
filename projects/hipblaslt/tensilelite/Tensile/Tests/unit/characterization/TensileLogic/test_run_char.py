@@ -263,9 +263,7 @@ def _stub_main(monkeypatch, results, *, verbose=2, known_bugs=frozenset(),
                kb_raises=None, files=None):
     if files is None:
         files = [Path("lib/a.yaml")]
-    args = SimpleNamespace(
-        KnownBugs=None, Verbose=verbose, Architecture="all", RequireGfx1250v0Overlay=False
-    )
+    args = SimpleNamespace(KnownBugs=None, Verbose=verbose)
     check = Run.Check(OnlyCustomKernels=False, All=True)
     monkeypatch.setattr(
         Run, "_setup",

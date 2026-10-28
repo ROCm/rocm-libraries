@@ -134,11 +134,11 @@ class StinkyWaitCntInsertionPass : public StinkyInstPass {
             d.dlcnt = spec.dsCount;
             w->addModifier<SWaitCntData>(d);
         }
-        if (spec.loadCount != WaitCountSpec::kUnused) {
+        if (spec.bufferCount != WaitCountSpec::kUnused) {
             StinkyInstruction* w = builder.create(getMCIDByUOp(GFX::s_wait_loadcnt, arch), anchor);
-            w->addSrcReg(StinkyRegister(spec.loadCount));
+            w->addSrcReg(StinkyRegister(spec.bufferCount));
             SWaitCntData d;
-            d.vlcnt = spec.loadCount;
+            d.vlcnt = spec.bufferCount;
             w->addModifier<SWaitCntData>(d);
         }
         if (spec.kmCount != WaitCountSpec::kUnused) {

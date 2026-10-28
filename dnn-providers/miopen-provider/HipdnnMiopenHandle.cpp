@@ -5,7 +5,7 @@
 #include "MiopenContainer.hpp"
 
 hipdnn_plugin_sdk::EngineManager<HipdnnMiopenHandle, HipdnnMiopenSettings, HipdnnMiopenContext>&
-    HipdnnMiopenHandle::getEngineManager() const
+    HipdnnMiopenHandle::getEngineManager()
 {
     return container->getEngineManager();
 }

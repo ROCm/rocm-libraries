@@ -32,18 +32,6 @@
 
 #include <hip/hip_runtime.h>
 
-// Compile-time guards: internal structs must fit inside the public opaque buffers.
-static_assert(sizeof(_rocsparselt_handle) <= sizeof(rocsparselt_handle),
-              "rocsparselt_handle buffer too small for _rocsparselt_handle");
-static_assert(sizeof(_rocsparselt_mat_descr) <= sizeof(rocsparselt_mat_descr),
-              "rocsparselt_mat_descr buffer too small for _rocsparselt_mat_descr");
-static_assert(sizeof(_rocsparselt_matmul_descr) <= sizeof(rocsparselt_matmul_descr),
-              "rocsparselt_matmul_descr buffer too small for _rocsparselt_matmul_descr");
-static_assert(sizeof(_rocsparselt_matmul_alg_selection) <= sizeof(rocsparselt_matmul_alg_selection),
-              "rocsparselt_matmul_alg_selection buffer too small");
-static_assert(sizeof(_rocsparselt_matmul_plan) <= sizeof(rocsparselt_matmul_plan),
-              "rocsparselt_matmul_plan buffer too small for _rocsparselt_matmul_plan");
-
 ROCSPARSELT_KERNEL void init_kernel(){};
 
 void _rocsparselt_handle::init()
@@ -104,7 +92,6 @@ void _rocsparselt_handle::init()
     THROW_IF_HIP_ERROR(hipGetDevice(&device));
     log_trace(this, "handle::init", "hipGetDevice");
 
-    hipDeviceProp_t properties;
     THROW_IF_HIP_ERROR(hipGetDeviceProperties(&properties, device));
     log_trace(this, "handle::init", "hipGetDeviceProperties", device);
 
@@ -126,20 +113,13 @@ void _rocsparselt_handle::init()
     has_fp8_fnuz = gpu_arch_match(rocsparselt_internal_get_arch_name(properties), "942");
 #endif
 
-    is_init = IMPL_MAGIC;
-    ownership = (uintptr_t)(&ownership); // self-referential: marks this as original
+    is_init = (uintptr_t)(this);
 }
 
 void _rocsparselt_handle::destroy()
 {
-    // Detect original vs byte-copied sibling (same pattern as alg_selection).
-    const bool is_original = (ownership == (uintptr_t)(&ownership));
-    is_init   = 0;
-    // Zero ownership: copies reading through their stored address see 0 → become invalid.
-    ownership = 0;
-    if(!is_original)
-        return; // copy: log streams are owned by original, do not free here
-    // original: free all resources
+    is_init = 0;
+    // Close log files
     if(log_trace_ofs)
     {
         if(log_trace_ofs->is_open())
@@ -174,18 +154,10 @@ std::ostream& operator<<(std::ostream& stream, const _rocsparselt_matmul_descr& 
 {
     stream << "{"
            << "ptr=" << (&t) << ", opA=" << rocsparselt_operation_to_string(t.op_A)
-           << ", opB=" << rocsparselt_operation_to_string(t.op_B);
-    stream << ", matA=";
-    operator<<(stream, *t.matrix_A);
-    stream << ", matB=";
-    operator<<(stream, *t.matrix_B);
-    stream << ", matC=";
-    operator<<(stream, *t.matrix_C);
+           << ", opB=" << rocsparselt_operation_to_string(t.op_B) << ", matA=" << *(t.matrix_A)
+           << ", matB=" << *(t.matrix_B) << ", matC=" << *(t.matrix_C);
     if(t.matrix_C != t.matrix_D)
-    {
-        stream << ", matD=";
-        operator<<(stream, *t.matrix_D);
-    }
+        stream << ", matD=" << *(t.matrix_D);
     stream << ", computeType=" << rocsparselt_compute_type_to_string(t.compute_type)
            << ", activation=" << rocsparselt_activation_type_to_string(t.activation)
            << ", activation_relu_upperbound=" << t.activation_relu_upperbound
@@ -195,15 +167,12 @@ std::ostream& operator<<(std::ostream& stream, const _rocsparselt_matmul_descr& 
            << ", activation_tanh_beta=" << t.activation_tanh_beta
            << ", activation_gelu_scaling=" << t.activation_gelu_scaling
            << ", bias_pointer=" << t.bias_pointer << ", bias_stride=" << t.bias_stride
-           << ", bias_type=" << hip_datatype_to_string(t.bias_type)
+           << ", bias_type=" << hip_datatype_to_string(t.bias_type) 
            << ", gate_pointer=" << t.gate_residual_mat_pointer;
     if(t.gate_residual_desc != nullptr)
-    {
-        stream << ", gate=";
-        operator<<(stream, *t.gate_residual_desc);
-    }
-    stream << ", m=" << t.m << ", n=" << t.n << ", k=" << t.k << ", is_sparse_a=" << t.is_sparse_a
-           << "}";
+        stream << ", gate="  << *(t.gate_residual_desc);
+    stream << ", m=" << t.m << ", n=" << t.n
+           << ", k=" << t.k << ", is_sparse_a=" << t.is_sparse_a << "}";
     return stream;
 }
 
@@ -219,74 +188,48 @@ std::ostream& operator<<(std::ostream& stream, const _rocsparselt_matmul_alg_sel
 std::ostream& operator<<(std::ostream& stream, const _rocsparselt_matmul_plan& t)
 {
     stream << "{"
-           << "ptr=" << (&t);
-    if(t.matmul_descr != nullptr)
-    {
-        stream << ", matmul=";
-        operator<<(stream, *t.matmul_descr);
-    }
-    else
-        stream << ", matmul=null";
-    if(t.alg_selection != nullptr)
-    {
-        stream << ", alg_selection=";
-        operator<<(stream, *t.alg_selection);
-    }
-    else
-        stream << ", alg_selection=null";
-    stream << "}";
+           << "ptr=" << (&t) << ", matmul=" << *(t.matmul_descr)
+           << ", alg_selection=" << *(t.alg_selection) << "}";
     return stream;
 }
 
-// ============================================================
-// Unified MAGIC-only check functions
-// All checks are pure integer comparisons — zero pointer dereferences,
-// zero SIGSEGV risk. The ownership field is used ONLY in clear() for
-// is_original detection, not in these check functions.
-// ============================================================
-
 bool check_is_init_handle(const _rocsparselt_handle* handle)
 {
-    return handle != nullptr && handle->is_init == _rocsparselt_handle::IMPL_MAGIC;
+    return handle != nullptr && handle->is_init != 0 && handle->is_init == (uintptr_t)handle;
 }
 
 bool check_is_init_mat_descr(const _rocsparselt_mat_descr* mat)
 {
-    return mat != nullptr
-           && mat->is_init == _rocsparselt_mat_descr::MAT_MAGIC
-           && mat->m_type != rocsparselt_matrix_type_unknown;
+    if(mat != nullptr && mat->is_init != 0 && mat->is_init == (uintptr_t)mat->handle)
+        return mat->m_type == rocsparselt_matrix_type_unknown ? false : true;
+    return false;
 }
 
 bool check_is_init_matmul_descr(const _rocsparselt_matmul_descr* matmul)
 {
-    return matmul != nullptr
-           && matmul->is_init == _rocsparselt_matmul_descr::MATMUL_MAGIC;
+    return matmul != nullptr && matmul->is_init != 0
+           && matmul->is_init == (uintptr_t)matmul->handle;
 }
 
 bool check_is_init_matmul_alg_selection(const _rocsparselt_matmul_alg_selection* alg_selection)
 {
-    return alg_selection != nullptr
-           && alg_selection->is_init == _rocsparselt_matmul_alg_selection::ALG_MAGIC;
+    return alg_selection != nullptr && alg_selection->is_init != 0
+           && alg_selection->is_init == (uintptr_t)alg_selection->handle;
 }
 
 bool check_is_init_plan(const _rocsparselt_matmul_plan* plan)
 {
-    // IMPL_MAGIC check: no pointer dereference, safe against stack garbage.
-    // Plan holds only non-owning references (no heap resources), so destroying
-    // both original and copy is safe — no double-free risk.
-    return plan != nullptr
-           && plan->is_init == _rocsparselt_matmul_plan::IMPL_MAGIC
-           && plan->matmul_descr != nullptr
-           && plan->alg_selection != nullptr;
+    if(plan != nullptr && plan->is_init != 0 && plan->is_init == (uintptr_t)plan->handle)
+        return (plan->matmul_descr == nullptr || plan->alg_selection == nullptr) ? false : true;
+    return false;
 }
 
-_rocsparselt_matmul_datatype is_matmul_datatype_valid(
-    hipDataType a, hipDataType b, hipDataType c, hipDataType d, rocsparselt_compute_type compute)
+_rocsparselt_matmul_datatype is_matmul_datatype_valid(hipDataType a, hipDataType b, hipDataType c, hipDataType d, rocsparselt_compute_type compute)
 {
     for(auto valid : valid_matmul_datatypes)
     {
         if(a == valid.a && b == valid.b && c == valid.c && d == valid.d && compute == valid.compute)
-            return valid.type;
+          return valid.type;
     }
     return MATMUL_DATATYPE_UNKNOWN;
 };

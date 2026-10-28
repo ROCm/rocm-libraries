@@ -39,10 +39,9 @@ struct WaveWisePipelineKernel
                                                    WaveTileK,
                                                    AccumPolicy,
                                                    TransposeC,
-                                                   1,     // SwizzleFactor
-                                                   1,     // AttrNumAccessAV
-                                                   1,     // AttrNumAccessBV
-                                                   false, // UsePackedNumAccess
+                                                   1, // SwizzleFactor
+                                                   1, // AttrNumAccessAV
+                                                   1, // AttrNumAccessBV
                                                    CompilerTarget>;
 
         using ATensor = typename Pipeline::AWarpTensor;
@@ -101,7 +100,6 @@ struct WaveWisePipelineFactory
                                          1,     // SwizzleFactor
                                          1,     // AttrNumAccessAV
                                          1,     // AttrNumAccessBV
-                                         false, // UsePackedNumAccess
                                          Target>;
     };
 };

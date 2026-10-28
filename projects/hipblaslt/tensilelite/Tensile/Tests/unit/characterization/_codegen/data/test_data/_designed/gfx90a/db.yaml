@@ -49,7 +49,6 @@ BenchmarkProblems:
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
-        - MaxOccupancy: [40]
       ForkParameters:
         - DepthU: [16]
         - ScheduleIterAlg: [3]

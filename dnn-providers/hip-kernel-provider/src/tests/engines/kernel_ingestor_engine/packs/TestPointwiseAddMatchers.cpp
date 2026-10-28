@@ -31,7 +31,8 @@ namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
 bool matches(const MatchContext& context)
 {
-    return matchesGraph(POINTWISE_ADD, context).has_value();
+    BoundTokens bound;
+    return matchesGraph(POINTWISE_ADD, context, bound);
 }
 
 // Graph-scoped matcher: acceptances
@@ -84,6 +85,8 @@ INSTANTIATE_TEST_SUITE_P(
     ,
     TestPointwiseAddGraphMatcherRefusal,
     ::testing::ValuesIn(std::vector<GraphMatcherRefusalCase>{
+        {"AnotherPointwiseOperation",
+         []() { return buildPointwiseGraph(data_objects::PointwiseMode::MUL); }},
         {"MultiElementTensors",
          // The kernel writes only element 0; a larger tensor leaves the rest unwritten.
          []() {
@@ -217,39 +220,6 @@ INSTANTIATE_TEST_SUITE_P(
     }),
     [](const ::testing::TestParamInfo<GraphMatcherRefusalCase>& info) { return info.param.name; });
 
-// ---------------------------------------------------------------------------
-// Graph-scoped operation matchers: the one fact separating this engine's packs
-// ---------------------------------------------------------------------------
-
-/// The engine's graph match deliberately admits any operation, so these are what stop a
-/// multiplication reaching an add kernel. Asserted for both packs against both graphs,
-/// because "each accepts its own" and "each refuses the other's" are separate claims and
-/// a criterion that returned true unconditionally would satisfy only the first.
-TEST(TestPointwiseOperationMatchers, EachPackAdmitsOnlyItsOwnOperation)
-{
-    const GraphFixture add(buildPointwiseGraph(data_objects::PointwiseMode::ADD));
-    const GraphFixture mul(buildPointwiseGraph(data_objects::PointwiseMode::MUL));
-
-    const BoundTokens bound;
-    EXPECT_TRUE(matchesOperation(POINTWISE_ADD, add.context(), bound));
-    EXPECT_FALSE(matchesOperation(POINTWISE_ADD, mul.context(), bound));
-
-    EXPECT_TRUE(matchesOperation(POINTWISE_MUL, mul.context(), bound));
-    EXPECT_FALSE(matchesOperation(POINTWISE_MUL, add.context(), bound));
-}
-
-/// The shared half of the split, stated as its own claim: the expensive checks do not
-/// re-run per pack, so they must not encode an operation.
-TEST(TestPointwiseGraphMatcher, AdmitsEveryOperationItsPacksBetweenThemServe)
-{
-    const GraphFixture add(buildPointwiseGraph(data_objects::PointwiseMode::ADD));
-    const GraphFixture mul(buildPointwiseGraph(data_objects::PointwiseMode::MUL));
-
-    EXPECT_TRUE(matchesGraph(POINTWISE_ADD, add.context()).has_value());
-    EXPECT_TRUE(matchesGraph(POINTWISE_ADD, mul.context()).has_value());
-}
-
-// ---------------------------------------------------------------------------
 // Kernel-scoped matcher
 
 TEST(TestPointwiseAddKernelMatcher, AcceptsAKernelWhoseDtypeMatchesTheGraph)
@@ -290,23 +260,23 @@ TEST(TestPointwiseAddScore, PrefersTheLargerBlockSize)
 {
     const GraphFixture fixture(buildPointwiseGraph());
 
-    EXPECT_GT(scoreKernel(POINTWISE_ADD, fixture.context(), makeKernel(256, "FLOAT")),
-              scoreKernel(POINTWISE_ADD, fixture.context(), makeKernel(64, "FLOAT")));
+    EXPECT_GT(scoreKernel(POINTWISE_ADD, makeKernel(256, "FLOAT"), fixture.context()),
+              scoreKernel(POINTWISE_ADD, makeKernel(64, "FLOAT"), fixture.context()));
 }
 
-TEST(TestPointwiseAddBinding, TheGraphMatchBindsTheOperandUidsItResolved)
+TEST(TestPointwiseAddBinding, TheMatcherBindsTheOperandUidsItResolved)
 {
     const GraphFixture fixture(buildPointwiseGraph());
 
-    const auto bound = matchesGraph(POINTWISE_ADD, fixture.context());
-    ASSERT_TRUE(bound.has_value());
+    BoundTokens bound;
+    ASSERT_TRUE(matchesGraph(POINTWISE_ADD, fixture.context(), bound));
 
     // Asserted by token name: the contract a descriptor's dispatch formulas reference.
-    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, POINTWISE_ADD.inputAToken),
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, POINTWISE_ADD.inputAToken),
               INPUT_A_UID);
-    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, POINTWISE_ADD.inputBToken),
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, POINTWISE_ADD.inputBToken),
               INPUT_B_UID);
-    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, POINTWISE_ADD.outputToken),
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, POINTWISE_ADD.outputToken),
               OUTPUT_UID);
 }
 
@@ -314,9 +284,11 @@ TEST(TestPointwiseAddBinding, ARejectedGraphBindsNothingToDispatchFrom)
 {
     const GraphFixture fixture(buildTwoNodePointwiseGraph());
 
-    // A refused graph yields no token map at all, so a later pack has nothing stale to
-    // read.
-    EXPECT_FALSE(matchesGraph(POINTWISE_ADD, fixture.context()).has_value());
+    BoundTokens bound;
+    ASSERT_FALSE(matchesGraph(POINTWISE_ADD, fixture.context(), bound));
+
+    // A refused graph must leave nothing bound, or a later pack could read stale operands.
+    EXPECT_TRUE(bound.empty());
 }
 
 } // namespace

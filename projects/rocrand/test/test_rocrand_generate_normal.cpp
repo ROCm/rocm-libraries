@@ -205,5 +205,4 @@ TEST(rocrand_generate_normal_tests, neg_test)
 
 INSTANTIATE_TEST_SUITE_P(rocrand_generate_normal_tests,
                          rocrand_generate_normal_tests,
-                         ::testing::ValuesIn(rng_types),
-                         rocrand_rng_type_test_name);
+                         ::testing::ValuesIn(rng_types));

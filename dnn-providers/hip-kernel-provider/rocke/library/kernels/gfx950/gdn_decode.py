@@ -29,29 +29,13 @@ contract:
     read/write_indices : [B]                          i32
     state        : [pool, num_v_heads, head_v_dim, head_k_dim]  state_dtype
 
-**Two emitters, one contract**, selected by ``GdnDecodeSpec.simple``.
-
-``simple=False`` -- the default, and the only path dispatch can reach -- is
-**warp-tiled**: ``num_warps * wave_size`` threads per workgroup and
-``blocks_per_v_dim`` workgroups per ``(sequence, value_head)``. Each warp splits
-the ``head_k_dim`` reduction across ``warp_threads_k`` lanes and recombines with
-an XOR butterfly (``quad_perm`` at offsets 1-2, ``ds_swizzle`` wider), so no LDS
-is allocated. The tile ``(num_warps, warp_threads_k, blocks_per_v_dim)`` is
-chosen per batch from the dispatcher's tuned table.
-
-``simple=True`` is the v1 reference: one workgroup per ``(sequence, value_head)``,
-``head_v_dim`` threads, thread ``t`` owning state row ``t`` (the full
+**v1 mapping (correctness-first):** one workgroup per ``(sequence, value_head)``;
+``block_size = head_v_dim`` threads; thread ``t`` owns state row ``t`` (the full
 ``head_k_dim``-wide key vector for value-dim ``t``) in registers, so every dot
 product is thread-local and needs no cross-thread reduction. Q/K L2 norms and
-``dot(k,q)`` are recomputed per thread -- redundant but simple -- which makes it
-VGPR-heavy by construction. It is **not reachable through dispatch**; it exists
-as the correctness baseline the warp-tiled path is validated against, and is
-selected only by naming the spec directly (see ``ALGORITHM.md`` section 4.7).
-
-Built for gfx950 (wave64) and placed alongside the KDA chunkwise kernel in
-``kernels/gfx950/``; the ``arch`` argument is a validation/target hook, not a
-portability claim -- a new arch adds its own tuned specs here rather than
-importing across folders.
+``dot(k,q)`` are recomputed per thread (redundant but simple). This is
+VGPR-heavy by design; the warp-tiled reduction is the first optimization pass,
+not part of the correctness baseline.
 """
 
 from __future__ import annotations
@@ -60,7 +44,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Tuple
 
-from rocke.core.ir import F32, I32, I64, IRBuilder, KernelDef, PtrType
+from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
@@ -86,10 +70,7 @@ LOG2E = 1.4426950408889634
 LN2 = 0.6931471805599453
 NORM_EPS = 1e-6
 SOFTPLUS_THRESHOLD = 20.0
-EXP2_CLAMP = 126.0  # f32 exp2 argument range; keeps exp2_fast inside its contract
 STATE_VEC = 8  # 16B bf16 vector load/store width
-# State element size in bytes; is_valid_spec bars any state dtype but these.
-_STATE_BYTES = {"f16": 2, "bf16": 2}
 
 
 @dataclass(frozen=True)
@@ -158,14 +139,6 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
 
     if spec.dtype not in ("f16", "bf16") or spec.state_dtype not in ("f16", "bf16"):
         return False, f"unsupported dtype {spec.dtype}/{spec.state_dtype}"
-    for _field, _value in (
-        ("num_k_heads", spec.num_k_heads),
-        ("num_v_heads", spec.num_v_heads),
-        ("head_k_dim", spec.head_k_dim),
-        ("head_v_dim", spec.head_v_dim),
-    ):
-        if _value <= 0:
-            return False, f"{_field} must be positive, got {_value}"
     if spec.num_v_heads % spec.num_k_heads:
         return False, "num_v_heads must be divisible by num_k_heads"
     if spec.head_k_dim % STATE_VEC or spec.head_v_dim % STATE_VEC:
@@ -176,14 +149,6 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
             f"{target.max_threads_per_block} on {arch}"
         )
     if not spec.simple:
-        for _field, _value in (
-            ("num_warps", spec.num_warps),
-            ("warp_threads_k", spec.warp_threads_k),
-            ("blocks_per_v_dim", spec.blocks_per_v_dim),
-            ("wave_size", spec.wave_size),
-        ):
-            if _value <= 0:
-                return False, f"{_field} must be positive, got {_value}"
         if spec.wave_size % spec.warp_threads_k:
             return False, "wave_size must be divisible by warp_threads_k"
         vpt = STATE_VEC
@@ -223,7 +188,6 @@ def _build_simple(spec: GdnDecodeSpec) -> KernelDef:
     Q_HN, Q_HK = HK * DK, DK  # query/key: [B,1,HK,DK]
     V_HN, V_HK = HV * DV, DV  # value/out: [B,1,HV,DV]
     S_POOL, S_HV, S_VR = HV * DV * DK, DV * DK, DK  # state: [pool,HV,DV,DK]
-    ST_BYTES = _STATE_BYTES[spec.state_dtype]
 
     io_ty = io_ir_type(spec.dtype)
     st_ty = io_ir_type(spec.state_dtype)
@@ -265,24 +229,8 @@ def _build_simple(spec: GdnDecodeSpec) -> KernelDef:
     )
     with b.scf_if(active):
         # ---- exp/sigmoid/softplus composed from exp2/log2/rcp (no native) ----
-        # exp2_fast emits no range guard, so its contract is that the *caller*
-        # bounds the argument. Every other exp2_fast in this repo is a softmax,
-        # whose argument is <= 0 by construction; a gate argument is not -- a,
-        # dt_bias, A_log and b come straight from caller tensors and nothing
-        # bounds them. We meet the contract explicitly instead, with the same
-        # fmin/fmax clamp the KDA emitter uses (``ex2``, kda_chunkwise.py).
-        #
-        # Measured on gfx950: unclamped exp2_fast and the guarded b.exp2 agree
-        # bit-for-bit on the whole positive range (both saturate to +inf past
-        # ~88) and differ only in the f32 denormal window, where exp2_fast
-        # flushes to 0 and exp2 returns the denormal. That difference cannot
-        # survive into a bf16 state, so this clamp buys contract compliance
-        # rather than accuracy -- which is why it is a 2-op clamp and not the
-        # ~5-op guarded lowering (that costs 2.7% at batch 1, this costs 0.8%).
         def exp_f32(x):
-            arg = b.fmul(x, b.const_f32(LOG2E))
-            arg = b.fmin(b.fmax(arg, b.const_f32(-EXP2_CLAMP)), b.const_f32(EXP2_CLAMP))
-            return b.exp2_fast(arg)
+            return b.exp2_fast(b.fmul(x, b.const_f32(LOG2E)))
 
         def log1p_f32(x):
             return b.fmul(b.log2(b.fadd(b.const_f32(1.0), x)), b.const_f32(LN2))
@@ -328,17 +276,17 @@ def _build_simple(spec: GdnDecodeSpec) -> KernelDef:
         dot_kq = tree_reduce(b, b.fadd, [b.fmul(kn[j], qn[j]) for j in range(DK)])
 
         # ---- load state row t=tid: state[read_pool, hv, tid, 0:DK] ----
-        # The pool base (read_pool * S_POOL) overflows i32 once the pool holds
-        # >=4096 slots, so advance the pointer by a 64-bit byte offset and keep
-        # the in-slot index (< S_POOL) in i32.
-        state_r = b.global_ptr_add(
-            STATE, b.mul(b.sext(read_pool, I64), b.const_i64(S_POOL * ST_BYTES))
+        rs_base = b.add(
+            b.add(
+                b.mul(read_pool, b.const_i32(S_POOL)),
+                b.mul(hv_i, b.const_i32(S_HV)),
+            ),
+            b.mul(tid, b.const_i32(S_VR)),
         )
-        rs_base = b.add(b.mul(hv_i, b.const_i32(S_HV)), b.mul(tid, b.const_i32(S_VR)))
         sv = []
         for c in range(0, DK, STATE_VEC):
             off = b.add(rs_base, b.const_i32(c))
-            sv += load_vec_as_f32(b, state_r, off, dtype=spec.state_dtype, n=STATE_VEC)
+            sv += load_vec_as_f32(b, STATE, off, dtype=spec.state_dtype, n=STATE_VEC)
         sv = [b.fmul(s, decay) for s in sv]  # gated forget
 
         # ---- S_row . k_hat  and  S_row . q_hat ----
@@ -355,14 +303,17 @@ def _build_simple(spec: GdnDecodeSpec) -> KernelDef:
         store_scalar_from_f32(b, OUT, v_idx, out_val, dtype=spec.dtype)
 
         # ---- rank-1 state write: S_row += k_hat * v_new ----
-        state_w = b.global_ptr_add(
-            STATE, b.mul(b.sext(write_pool, I64), b.const_i64(S_POOL * ST_BYTES))
+        ws_base = b.add(
+            b.add(
+                b.mul(write_pool, b.const_i32(S_POOL)),
+                b.mul(hv_i, b.const_i32(S_HV)),
+            ),
+            b.mul(tid, b.const_i32(S_VR)),
         )
-        ws_base = b.add(b.mul(hv_i, b.const_i32(S_HV)), b.mul(tid, b.const_i32(S_VR)))
         new_s = [b.fma(kn[j], v_new, sv[j]) for j in range(DK)]
         for c in range(0, DK, STATE_VEC):
             vec = pack_f32_to(b, new_s[c : c + STATE_VEC], dtype=spec.state_dtype)
-            store_vec(b, state_w, b.add(ws_base, b.const_i32(c)), vec, n=STATE_VEC)
+            store_vec(b, STATE, b.add(ws_base, b.const_i32(c)), vec, n=STATE_VEC)
 
     return b.kernel
 
@@ -395,7 +346,6 @@ def _build_warp_tiled(spec: GdnDecodeSpec) -> KernelDef:
     Q_HN, Q_HK = HK * DK, DK
     V_HN, V_HK = HV * DV, DV
     S_POOL, S_HV, S_VR = HV * DV * DK, DV * DK, DK
-    ST_BYTES = _STATE_BYTES[spec.state_dtype]
 
     io_ty = io_ir_type(spec.dtype)
     st_ty = io_ir_type(spec.state_dtype)
@@ -443,10 +393,8 @@ def _build_warp_tiled(spec: GdnDecodeSpec) -> KernelDef:
     )
     with b.scf_if(active):
 
-        def exp_f32(x):  # clamped exp2_fast; see the simple path
-            arg = b.fmul(x, b.const_f32(LOG2E))
-            arg = b.fmin(b.fmax(arg, b.const_f32(-EXP2_CLAMP)), b.const_f32(EXP2_CLAMP))
-            return b.exp2_fast(arg)
+        def exp_f32(x):
+            return b.exp2_fast(b.fmul(x, b.const_f32(LOG2E)))
 
         def log1p_f32(x):
             return b.fmul(b.log2(b.fadd(b.const_f32(1.0), x)), b.const_f32(LN2))
@@ -534,26 +482,22 @@ def _build_warp_tiled(spec: GdnDecodeSpec) -> KernelDef:
             )
         )
 
-        # load state tiles (decayed) into registers. The pool base overflows
-        # i32 for large pools, so advance the pointer by a 64-bit byte offset
-        # once and keep the in-slot index in i32.
-        state_r = b.global_ptr_add(
-            STATE, b.mul(b.sext(read_pool, I64), b.const_i64(S_POOL * ST_BYTES))
-        )
+        # load state tiles (decayed) into registers
         sv = {}
         for vi in range(WTV_ITERS):
             v_row = b.add(tile_v_start, b.add(gv_start, b.const_i32(vi * WGROUP_V)))
             rs_row = b.add(
-                b.mul(hv_i, b.const_i32(S_HV)), b.mul(v_row, b.const_i32(S_VR))
+                b.add(
+                    b.mul(read_pool, b.const_i32(S_POOL)),
+                    b.mul(hv_i, b.const_i32(S_HV)),
+                ),
+                b.mul(v_row, b.const_i32(S_VR)),
             )
             for ki in range(WTK_ITERS):
                 off = b.add(rs_row, b.add(warp_k_start, b.const_i32(ki * WARP_TILE_K)))
-                vec = load_vec_as_f32(b, state_r, off, dtype=spec.state_dtype, n=VPT)
+                vec = load_vec_as_f32(b, STATE, off, dtype=spec.state_dtype, n=VPT)
                 sv[(vi, ki)] = [b.fmul(s, decay) for s in vec]
 
-        state_w = b.global_ptr_add(
-            STATE, b.mul(b.sext(write_pool, I64), b.const_i64(S_POOL * ST_BYTES))
-        )
         for vi in range(WTV_ITERS):
             v_row = b.add(tile_v_start, b.add(gv_start, b.const_i32(vi * WGROUP_V)))
             phk = wsum(
@@ -589,13 +533,17 @@ def _build_warp_tiled(spec: GdnDecodeSpec) -> KernelDef:
             with b.scf_if(b.cmp_eq(k_lane, b.const_i32(0))):
                 store_scalar_from_f32(b, OUT, v_idx, out_val, dtype=spec.dtype)
             ws_row = b.add(
-                b.mul(hv_i, b.const_i32(S_HV)), b.mul(v_row, b.const_i32(S_VR))
+                b.add(
+                    b.mul(write_pool, b.const_i32(S_POOL)),
+                    b.mul(hv_i, b.const_i32(S_HV)),
+                ),
+                b.mul(v_row, b.const_i32(S_VR)),
             )
             for ki in range(WTK_ITERS):
                 new = [b.fma(kn[ki][i], v_new, sv[(vi, ki)][i]) for i in range(VPT)]
                 vec = pack_f32_to(b, new, dtype=spec.state_dtype)
                 off = b.add(ws_row, b.add(warp_k_start, b.const_i32(ki * WARP_TILE_K)))
-                store_vec(b, state_w, off, vec, n=VPT)
+                store_vec(b, STATE, off, vec, n=VPT)
 
     return b.kernel
 

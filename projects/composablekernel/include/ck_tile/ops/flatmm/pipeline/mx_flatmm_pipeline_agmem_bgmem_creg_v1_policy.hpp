@@ -65,14 +65,7 @@ struct MXFlatmmPipelineAgBgCrPolicy : UniversalFlatmmPipelineAgBgCrPolicy
             MPerXdl,
             NPerXdl,
             KPerXdl,
-            Problem::TransposeC,
-            false,                                                // SwizzleA
-            false,                                                // UseStructuredSparsity
-            WGAttrNumAccessEnum::Default,                         // AttrNumAccessA
-            WGAttrNumAccessEnum::Default,                         // AttrNumAccessB
-            false,                                                // IsScale16
-            false,                                                // UsePackedNumAccess
-            true>;                                                // UseMxScale
+            Problem::TransposeC>;
         using BlockFlatmmPolicy = BlockFlatmmASmemBSmemCRegV1CustomPolicy< //
             ADataType,
             BDataType,

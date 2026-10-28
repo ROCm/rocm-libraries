@@ -57,7 +57,7 @@
 # ---
 # name: test_problem_type_predicates
   dict({
-    'count': 29,
+    'count': 28,
     'tags': list([
       'Activation',
       'ActivationComputeType',
@@ -68,7 +68,6 @@
       'BiasSrcWhiteList',
       'DataTypeE',
       'F32XdlMathOp',
-      'FusedGemmA2A',
       'GateResidualDataTypeWhiteList',
       'GroupedGemm',
       'HighPrecisionAccumulate',

@@ -90,25 +90,13 @@ FP8 K/V cache + output scale/clamp is wired through `UnifiedAttentionProblem.use
 
 ## Linear Attention Family
 
-A gated delta-rule recurrence rather than softmax attention, so it shares no
-code with the family above.
-
-| File | Spec | Doc |
-|-----------------------------------|-------------------------------------------------------------------|------------------------------|
-| `gfx942/kda_chunkwise.py` | `KdaChunkFusedSpec`, `KdaChunkPrepSpec`, `KdaChunkScanSpec`, `KdaTileSpec` | `instances/kda.md` |
-| `gfx950/kda_chunkwise.py` | `KdaChunkFusedSpec`, `KdaChunkPrepSpec`, `KdaChunkScanSpec`, `KdaTileSpec` | `instances/kda.md` |
-
-Three kernels: a fused prefill, and a two-phase split path (per-chunk tile
-builder, then state scan). gfx942 and gfx950 are bf16-only; prefill only, no varlen.
-Dispatch is `library/dispatch/kda/` (`dispatch_kda`), which defaults to the
-fused kernel and keeps the split halves opt-in.
 | File | Spec | Doc |
 |-----------------------------------|-------------------------------------------------------------------|------------------------------|
 | `gdn_decode.py` | `GdnDecodeSpec` (gated delta rule; single-token decode over a paged recurrent state) | `instances/gdn_decode.md` |
 
-Runtime entry points: `dispatch_gdn_decode(GdnDecodeRequest(...))` (single-token decode) and `dispatch_gdn_prefill(GdnPrefillRequest(...))` (split, chunkwise prefill — the KDA chunkwise kernels in `gate_kind="gdn"` mode).
+Runtime entry point: `dispatch_gdn_decode(GdnDecodeRequest(...))`.
 
-Linear attention carries a fixed-size recurrent state per value head instead of re-reading past tokens, so cost per token does not grow with sequence length. GDN ships both a single-token decode kernel and a split (chunkwise) prefill mode built on the shared KDA chunkwise kernels; gfx950.
+Linear attention carries a fixed-size recurrent state per value head instead of re-reading past tokens, so cost per token does not grow with sequence length. Decode only (one token per sequence); gfx950.
 
 Tile selection is tuned per decode batch band, because the knob that splits a head's value dimension across workgroups buys occupancy at small batch and costs overhead at large batch.
 
@@ -178,7 +166,6 @@ From `helpers/README.md`:
 | attention_unified | - | Q + output + paged-KV | - | - | - | yes | - | `OnlineSoftmaxState`, `PagedKvDescriptor` |
 | attention_tiled_2d | - | Q + output + paged-KV | - | - | - | yes | - | `TransposeLdsReader`, `OnlineSoftmaxState`, MFMA helpers |
 | attention_tiled_3d | - | Q + workspace + paged-KV| - | - | - | yes | - | `TransposeLdsReader`, `OnlineSoftmaxState`, MFMA helpers |
-| kda_chunkwise | - | - | - | - | yes (grouped cumsum) | yes | - | `MfmaAtom` (bf16 16x16x16 / 32x32x8), `SignatureBuilder` |
 
 ## Building Any Instance
 

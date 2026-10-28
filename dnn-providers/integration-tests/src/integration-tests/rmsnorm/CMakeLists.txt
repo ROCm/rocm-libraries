@@ -1,7 +1,10 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-add_cpp_graph_test_sources(
-    IntegrationGpuRMSNorm.cpp
-    IntegrationGpuRMSNormBackward.cpp
-)
+if(BUILD_CPP_GRAPH_TESTS)
+    target_sources(${INTEGRATION_TESTS_EXE}
+        PRIVATE
+            IntegrationGpuRMSNorm.cpp
+            IntegrationGpuRMSNormBackward.cpp
+    )
+endif()

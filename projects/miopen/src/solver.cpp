@@ -382,9 +382,13 @@ inline SolverRegistrar::SolverRegistrar(IdRegistryData& registry)
 
     RegisterWithSolver(
         registry, ++id, conv::ConvHipImplicitGemmBwdDataV1R1{}, miopenConvolutionAlgoImplicitGEMM);
-    ++id; // removed solver ConvHipImplicitGemmBwdDataV4R1
+    RegisterWithSolver(
+        registry, ++id, conv::ConvHipImplicitGemmBwdDataV4R1{}, miopenConvolutionAlgoImplicitGEMM);
 
-    ++id; // removed solver ConvHipImplicitGemmBwdDataV1R1Xdlops
+    RegisterWithSolver(registry,
+                       ++id,
+                       conv::ConvHipImplicitGemmBwdDataV1R1Xdlops{},
+                       miopenConvolutionAlgoImplicitGEMM);
 
     ++id; // removed solver ConvHipImplicitGemmV4R4GenXdlopsFwdFp32
     ++id; // removed solver ConvHipImplicitGemmV4R4GenXdlopsWrWFp32
@@ -533,7 +537,8 @@ inline SolverRegistrar::SolverRegistrar(IdRegistryData& registry)
     // combine BnFwdTrainingSpatialMultiple and BnFwdTrainingSpatialSingle
     RegisterWithSolver<batchnorm::BnFwdTrainingSpatial>(registry, ++id, Primitive::Batchnorm);
 
-    ++id; // removed solver ConvCkIgemmFwdV6r1DlopsNchw
+    RegisterWithSolver(
+        registry, ++id, conv::ConvCkIgemmFwdV6r1DlopsNchw{}, miopenConvolutionAlgoImplicitGEMM);
 
     ++id; // removed solver BnFwdTrainingSpatialMultiple (it is now part of BnFwdTrainingSpatial)
     RegisterWithSolver<batchnorm::BnFwdTrainingPerActivation>(registry, ++id, Primitive::Batchnorm);
@@ -810,8 +815,6 @@ inline SolverRegistrar::SolverRegistrar(IdRegistryData& registry)
              Primitive::Fusion,
              fusion::ConvHipDirectFwdFused{}.SolverDbId(),
              miopenConvolutionAlgoDirect);
-    RegisterWithSolver(registry, ++id, conv::ConvHipConv{}, miopenConvolutionAlgoDirect);
-    Register(registry, ++id, Primitive::Softmax, softmax::SoftmaxNoncontiguous{}.SolverDbId());
     //  IMPORTANT: New solvers should be added to the end of the function, and don't leave a white
     //  space between this comment and the newly registered solver(s)!
 }

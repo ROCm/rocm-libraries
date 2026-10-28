@@ -76,7 +76,6 @@ void Backend::configurePassManager(ModulePassManager& pm) {
 
     // After the probe above, which replaces the whole struct.
     asmCapsConfig.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
-    asmCapsConfig.enableXnackReplay = opts.EnableXnackReplay;
 
     pm.setAsmCapsConfig(asmCapsConfig);
 

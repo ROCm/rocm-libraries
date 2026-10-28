@@ -212,10 +212,6 @@ globalParameters["DataInitValueActivationArgs"] = [2.0, 2.0]
 # host for non-SK5 solutions. Default keeps behavior unchanged for
 # existing tests.
 globalParameters["StreamKHybridMode"] = [0]
-# Runtime batch ABI used by the Tensile client: 0=strided, 1=pointer array.
-# This is intentionally independent of ProblemType.StridedBatched so universal
-# strided kernels can exercise their ArgType==3 general-batched path.
-globalParameters["BatchMode"] = 0
 globalParameters["CEqualD"] = (
     False  # Set to true if testing for the case where the pointer to C is the same as D.
 )
@@ -262,6 +258,9 @@ globalParameters["DumpTensors"] = (
 
 # If PrintMax* is greater than the dimension, the middle elements will be replaced with "..."
 
+
+# device selection
+globalParameters["Platform"] = 0  # select opencl platform
 
 # shouldn't need to change
 globalParameters["ClientExecutionLockPath"] = (
@@ -436,7 +435,7 @@ internalParameters = {
 
 # These parameters are used in ContractionSolutions for user arguments support.
 defaultInternalSupportParams = {
-    "KernArgsVersion": 3,
+    "KernArgsVersion": 2,
     # Information about user input internal kernel argument support
     # Change this to False if the CustomKernel does not support.
     "SupportUserGSU": True,
@@ -444,10 +443,6 @@ defaultInternalSupportParams = {
     # but WGM is not.
     "SupportCustomWGM": True,
     "SupportCustomStaggerU": True,
-    # Kernel distributes Stream-K extra iters within each tile when
-    # skGrid % skTiles == 0. Default False so older/custom kernels do not
-    # claim the capability; newly generated StreamK 3 / SK5 set it True.
-    "SupportStreamKPerTileExtraIters": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,
@@ -461,15 +456,15 @@ defaultBenchmarkCommonParameters = [
     {"LdsPadMXSA": [ -1 ] },
     {"LdsPadB": [-1]},
     {"LdsPadMXSB": [ -1 ] },
-    {"LdsPadMetadata": [-1]},
+    {"LdsPadMetadata": [0]},
     {"LdsBlockSizePerPadA": [-1]},
     {"LdsBlockSizePerPadMXSA": [ -1 ] },
     {"LdsBlockSizePerPadB": [-1]},
     {"LdsBlockSizePerPadMXSB": [ -1 ] },
-    {"LdsBlockSizePerPadMetadata": [-1]},
+    {"LdsBlockSizePerPadMetadata": [0]},
     {"TransposeLDS": [-1]},
     {"TransposeLDSMetadata": [-1]},
-    {"MaxOccupancy": [64]},
+    {"MaxOccupancy": [40]},
     {"MaxLDS": [-1]},
     {"VectorWidthA": [-1]},
     {"VectorWidthB": [-1]},
@@ -610,7 +605,6 @@ defaultBenchmarkCommonParameters = [
     {"SwapGlobalReadOrder": [0]},
     {"ScheduleGROverBarrier": [-1]},
     {"DtlPlusLdsBuf": [-1]},
-    {"TDMPlusLdsBuf": [0]},
     {"MinGRIncPerMfma": [-1]},
     {"UsePLRPack": [0]},
     {"TDMInst": [0]},
@@ -843,14 +837,6 @@ _GLOBAL_PARAMETER_IGNORE_KEYS = [
 ]
 
 
-def validateRuntimeLanguage(runtimeLanguage):
-    if runtimeLanguage is not None and runtimeLanguage not in {"HIP", "HSA"}:
-        printExit(
-            f"Unsupported RuntimeLanguage {runtimeLanguage!r}. "
-            "Supported runtime languages are HIP and HSA."
-        )
-
-
 def assignGlobalParameters(config, isaInfoMap: Dict[IsaVersion, IsaInfo]):
     """
     Assign Global Parameters
@@ -859,8 +845,6 @@ def assignGlobalParameters(config, isaInfoMap: Dict[IsaVersion, IsaInfo]):
     """
 
     global globalParameters
-
-    validateRuntimeLanguage(config.get("RuntimeLanguage"))
 
     # Minimum Required Version
     if "MinimumRequiredVersion" in config:

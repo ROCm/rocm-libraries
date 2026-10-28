@@ -35,7 +35,6 @@ BenchmarkProblems:
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
-        - MaxOccupancy: [40]
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]

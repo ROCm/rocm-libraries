@@ -42,12 +42,7 @@ struct intrin_smfmac_f32_16x16x32bf16<16, 16>
     {
 #if defined(__gfx94__)
         reg_c.template AsType<float4_t>()(Number<0>{}) = __builtin_amdgcn_smfmac_f32_16x16x32_bf16(
-            bit_cast<int16x4_t>(reg_a),
-            bit_cast<int16x8_t>(reg_b),
-            reg_c.template AsType<float4_t>()[Number<0>{}],
-            reg_idx,
-            0,
-            abid);
+            reg_a, reg_b, reg_c.template AsType<float4_t>()[Number<0>{}], reg_idx, 0, abid);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -91,12 +86,7 @@ struct intrin_smfmac_f32_32x32x16bf16<32, 32>
     {
 #if defined(__gfx94__)
         reg_c.template AsType<float16_t>()(Number<0>{}) = __builtin_amdgcn_smfmac_f32_32x32x16_bf16(
-            bit_cast<int16x4_t>(reg_a),
-            bit_cast<int16x8_t>(reg_b),
-            reg_c.template AsType<float16_t>()[Number<0>{}],
-            reg_idx,
-            0,
-            abid);
+            reg_a, reg_b, reg_c.template AsType<float16_t>()[Number<0>{}], reg_idx, 0, abid);
 #else
         ignore = reg_a;
         ignore = reg_b;

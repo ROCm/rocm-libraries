@@ -7,8 +7,7 @@ ComputeDataType: "S"
 ARCH: "gfx950"
 
 StreamK: true
-backend: tensile
-search_space: heuristic
+GA: false
 MACROTILE_OPT: false
 SIZE_OPTION: 0
 ONE_SIZE_PER_CONFIG: true
