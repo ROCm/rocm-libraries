@@ -867,6 +867,7 @@ enum class inference_mode_t : std::uint8_t {
   nn_fallback,  ///< ML if model available; else analytical
   from_env,     ///< Not chosen by the caller (default): ORIGAMI_INFERENCE_MODE=nn or nn_fallback
                 ///< selects that mode; unset or any other value means analytical
+  analytical_rerank,  ///< Analytical, then a re-rank backend (OLC) re-orders its top candidates
 };
 
 /**
@@ -878,6 +879,7 @@ enum class inference_mode_t : std::uint8_t {
 enum class nn_backend_t : std::uint8_t {
   auto_select,  ///< Resolve from handle, library_models, session default, env
   tilewright,   ///< Force tilewright_v1
+  olc,          ///< Force olc_v1 (re-rank backend, inference == analytical_rerank)
 };
 
 /**
