@@ -243,6 +243,7 @@ def _pip_install_rocisa(c, rocisa_dir=None, shared=True, rocm_path=None, build_e
         "enable_asan": "Enable AddressSanitizer.",
         "enable_tsan": "Enable ThreadSanitizer.",
         "enable_sdma": "Build the GPU-initiated SDMA transport path; needs hsakmt and hsa-runtime64.",
+        "enable_jit_python": "Build the tensilelite_jit and tensilelite_codegen nanobind Python modules.",
     }
 )
 def build_client(
@@ -260,6 +261,7 @@ def build_client(
     enable_asan=False,
     enable_tsan=False,
     enable_sdma=False,
+    enable_jit_python=False,
 ):
     """Build the tensilelite-client C++ executable.
 
@@ -267,6 +269,9 @@ def build_client(
     refresh Python packages: provision rocisa with ``invoke rocisa``.
 
     To run Tensile after building, use: tensilelite/bin/Tensile <args>
+    With --enable-jit-python, the tensilelite_jit and tensilelite_codegen
+    Python modules are built under <build_dir>/src/tensilelite/bindings; add
+    that directory to PYTHONPATH to import them.
     """
     build_env = _resolve_rocm_build_environment(rocm_path)
     _report_rocm_build_environment(build_env)
@@ -285,6 +290,7 @@ def build_client(
         enable_asan=enable_asan,
         enable_tsan=enable_tsan,
         enable_sdma=enable_sdma,
+        enable_jit_python=enable_jit_python,
     )
 
 
@@ -303,6 +309,7 @@ def _build_client(
     enable_asan=False,
     enable_tsan=False,
     enable_sdma=False,
+    enable_jit_python=False,
 ):
 
     if enable_asan and enable_tsan:
@@ -366,6 +373,8 @@ def _build_client(
             cmake_cmd.append("-DTENSILELITE_ENABLE_HOST_TSAN=ON")
         if enable_sdma:
             cmake_cmd.append("-DTENSILELITE_ENABLE_SDMA=ON")
+        if enable_jit_python:
+            cmake_cmd.append("-DTENSILELITE_ENABLE_JIT_PYTHON=ON")
         c.run(shlex.join(cmake_cmd))
 
     if build:
