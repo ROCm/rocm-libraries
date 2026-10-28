@@ -139,6 +139,10 @@ namespace TensileLite
         /// (OrigamiOLC::loadForLogic), loaded with the row; invalid_handle without one.
         origami::nn::model_handle_t olc_model = origami::nn::invalid_handle;
 
+        /// With an OLC model: per solution_list entry, the position of the first entry with
+        /// the same solutionName (the re-rank skips repeated kernels by name; set with the model).
+        std::vector<std::uint32_t> solution_name_ids;
+
         /// When set, called with each prediction row as it is deserialized on this thread
         /// (OrigamiOLC builds the library manifest of a model from it).
         static inline thread_local std::function<void(ProblemPredictionLibrary const&)> const*
@@ -301,7 +305,8 @@ namespace TensileLite
                                        MySolution,
                                        decltype(matches),
                                        decltype(keepOrder)>
-                rerankSource(problem, hardware, solution_list, matches, keepOrder);
+                rerankSource(
+                    problem, hardware, solution_list, solution_name_ids, matches, keepOrder);
 
 #endif
 
