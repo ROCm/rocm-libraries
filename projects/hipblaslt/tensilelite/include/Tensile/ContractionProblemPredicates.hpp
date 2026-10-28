@@ -767,7 +767,7 @@ namespace TensileLite
                 }
             };
 
-            // Divisibility of one A or B stride, in elements. A zero (broadcast) stride never
+            // Divisibility of one operand stride, in elements. A zero (broadcast) stride never
             // satisfies it, because the kernels that declare it take the stride as a byte kernarg.
             template <typename Class, TensorDescriptor const& (ContractionProblemGemm::*tensor)() const>
             struct OperandStrideMultiple : public Predicate_CRTP<Class, ContractionProblemGemm>
@@ -1007,6 +1007,30 @@ namespace TensileLite
                 {
                     return debugEvalCmp(
                         problem, stream, "prob", problem.d().strides()[index], "==", "sol", value);
+                }
+            };
+
+            struct StrideCMultiple
+                : public OperandStrideMultiple<StrideCMultiple, &ContractionProblemGemm::c>
+            {
+                using OperandStrideMultiple::OperandStrideMultiple;
+                StrideCMultiple() = default;
+
+                static std::string Type()
+                {
+                    return "StrideCMultiple";
+                }
+            };
+
+            struct StrideDMultiple
+                : public OperandStrideMultiple<StrideDMultiple, &ContractionProblemGemm::d>
+            {
+                using OperandStrideMultiple::OperandStrideMultiple;
+                StrideDMultiple() = default;
+
+                static std::string Type()
+                {
+                    return "StrideDMultiple";
                 }
             };
 

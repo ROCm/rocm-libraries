@@ -101,6 +101,7 @@ namespace TensileLite
                 iot::mapOptional(io, "occupancy", s.occupancy);
                 iot::mapOptional(io, "uniformSummationOrder", s.uniformSummationOrder);
                 iot::mapOptional(io, "unroll", s.unroll);
+                iot::mapOptional(io, "codeObjectFile", s.codeObjectFile);
             }
 
             const static bool flow = false;

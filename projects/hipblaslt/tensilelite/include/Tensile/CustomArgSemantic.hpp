@@ -181,7 +181,11 @@ namespace TensileLite
         X_MACRO(RR_NumTilesM) \
         X_MACRO(RR_NumTilesN) \
         /* K / mxBlockA, truncated: the K extent of A's MX scale tensor. */ \
-        X_MACRO(SizeSumScaleA)
+        X_MACRO(SizeSumScaleA) \
+        /* Per-dimension launched grid; unlike NumWorkGroups they are never flattened. */ \
+        X_MACRO(NumWorkGroupsX) \
+        X_MACRO(NumWorkGroupsY) \
+        X_MACRO(NumWorkGroupsZ)
 
     enum class CustomArgSemantic
     {
@@ -222,6 +226,10 @@ namespace TensileLite
         PersistentNoBatch,
         TilesYGSU,
         ComputeUnits,
+        // Tiles along the longer and the shorter free extent, so one kernel serves either skinny
+        // orientation.
+        TilesLong,
+        TilesShort,
         // Unscoped, so this cannot also be named RocRollerStreamK: that
         // enumerator belongs to CustomWorkspaceType. Logic files still
         // serialize it as "RocRollerStreamK".
@@ -249,6 +257,8 @@ namespace TensileLite
                 {CustomGridSize::PersistentNoBatch, "PersistentNoBatch"},
                 {CustomGridSize::TilesYGSU, "TilesYGSU"},
                 {CustomGridSize::ComputeUnits, "ComputeUnits"},
+                {CustomGridSize::TilesLong, "TilesLong"},
+                {CustomGridSize::TilesShort, "TilesShort"},
                 {CustomGridSize::RocRollerStreamKGrid, "RocRollerStreamK"},
             });
     };

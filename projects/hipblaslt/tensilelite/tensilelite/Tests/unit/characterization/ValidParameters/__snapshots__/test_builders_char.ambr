@@ -1369,11 +1369,17 @@
     'AdaptiveGemmNTAB',
     'AssertAIGreaterThanEqual',
     'AssertAILessThanEqual',
+    'AssertAlphaOne',
     'AssertAlphaValue',
     'AssertAnySizeLessThan',
+    'AssertBetaZero',
     'AssertFree0ElementMultiple',
     'AssertFree1ElementMultiple',
     'AssertMXScalesPreSwizzled',
+    'AssertNoActivation',
+    'AssertNoBias',
+    'AssertNoScaleAB',
+    'AssertNoScaleAlphaVec',
     'AssertSizeEqual',
     'AssertSizeGreaterThan',
     'AssertSizeLessThan',
@@ -1382,7 +1388,9 @@
     'AssertStrideBEqual',
     'AssertStrideBMultiple',
     'AssertStrideCEqual',
+    'AssertStrideCMultiple',
     'AssertStrideDEqual',
+    'AssertStrideDMultiple',
     'AssertSummationElementMultiple',
     'AssertTensorBytesLessThan',
     'BufferLoad',
@@ -1649,6 +1657,14 @@
       'type': 'int',
       'value': -1,
     }),
+    'AssertAlphaOne': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
     'AssertAlphaValue': dict({
       'head': list([
         1,
@@ -1659,6 +1675,14 @@
     'AssertAnySizeLessThan': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'AssertBetaZero': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
     }),
     'AssertFree0ElementMultiple': dict({
       'head': list([
@@ -1681,6 +1705,38 @@
     'AssertMXScalesPreSwizzled': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'AssertNoActivation': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'AssertNoBias': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'AssertNoScaleAB': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'AssertNoScaleAlphaVec': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
     }),
     'AssertSizeEqual': dict({
       'type': 'int',
@@ -1714,7 +1770,15 @@
       'type': 'int',
       'value': -1,
     }),
+    'AssertStrideCMultiple': dict({
+      'type': 'int',
+      'value': -1,
+    }),
     'AssertStrideDEqual': dict({
+      'type': 'int',
+      'value': -1,
+    }),
+    'AssertStrideDMultiple': dict({
       'type': 'int',
       'value': -1,
     }),

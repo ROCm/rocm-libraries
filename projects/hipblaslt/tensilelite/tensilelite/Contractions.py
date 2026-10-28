@@ -526,10 +526,12 @@ ASSERT_DIM_MAP_PREDICATES = {
     "AssertSizeLessThan": "SizeLessThan",
     "AssertStrideAEqual": "StrideAEqual",
     "AssertStrideBEqual": "StrideBEqual",
-    "AssertStrideAMultiple": "StrideAMultiple",
-    "AssertStrideBMultiple": "StrideBMultiple",
     "AssertStrideCEqual": "StrideCEqual",
     "AssertStrideDEqual": "StrideDEqual",
+    "AssertStrideAMultiple": "StrideAMultiple",
+    "AssertStrideBMultiple": "StrideBMultiple",
+    "AssertStrideCMultiple": "StrideCMultiple",
+    "AssertStrideDMultiple": "StrideDMultiple",
 }
 
 # Integer ids of the MXScaleFormat values, as the C++ ProblemType and the
@@ -611,6 +613,18 @@ class ProblemPredicate(Properties.Predicate):
                 cls("SizeLessThan", index=pos, value=val) for pos, val in value.items() if val != -1
             ]
             return cls.Or(predicates) if predicates else None
+        if key == "AssertAlphaOne":
+            return cls("AlphaValue", value="1") if value else None
+        if key == "AssertBetaZero":
+            return cls("BetaZero") if value else None
+        if key == "AssertNoBias":
+            return cls("UseBias", value=0) if value else None
+        if key == "AssertNoActivation":
+            return cls("Activation", value=ActivationType('none')) if value else None
+        if key == "AssertNoScaleAB":
+            return cls("UseScaleAB", value="") if value else None
+        if key == "AssertNoScaleAlphaVec":
+            return cls("UseScaleAlphaVec", value=0) if value else None
         if key in ASSERT_DIM_MAP_PREDICATES:
             if not isinstance(value, dict):
                 raise RuntimeError(
@@ -943,6 +957,9 @@ class CustomKernel:
                  'generated',
                  'uniformSummationOrder']
 
+    # Written only when set, so libraries without these keys serialize unchanged.
+    OptionalStateKeys = ['codeObjectFile']
+
     @classmethod
     def FromOriginalState(cls, d):
         return cls(name=d['name'],
@@ -962,7 +979,12 @@ class CustomKernel:
                    uniformSummationOrder=d.get('uniformSummationOrder', False),
                    # rocRoller's K-loop unroll. 0 means "not declared"; the
                    # rocRoller-off selector never picks such a kernel.
-                   unroll=d.get('unroll', 0))
+                   unroll=d.get('unroll', 0),
+                   codeObjectFile=d.get('codeObjectFile', ''))
+
+    def __init__(self, **kwargs):
+        for (key, value) in list(kwargs.items()):
+            setattr(self, key, value)
 
     def state(self):
         rv = {key: state(getattr(self, key)) for key in self.StateKeys}
@@ -973,11 +995,11 @@ class CustomKernel:
             rv['occupancy'] = self.occupancy
         if getattr(self, 'unroll', 0):
             rv['unroll'] = self.unroll
+        for key in self.OptionalStateKeys:
+            value = getattr(self, key, None)
+            if value:
+                rv[key] = state(value)
         return rv
-
-    def __init__(self, **kwargs):
-        for (key, value) in list(kwargs.items()):
-            setattr(self, key, value)
 
 class SizeMapping:
     StateKeys = ['a2aSubRounds',

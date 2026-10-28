@@ -41,6 +41,7 @@ from ..Common.Architectures import SUPPORTED_ISA
 from ..Common.Capabilities import makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, defaultSolution
 from ..CustomYamlLoader import archMatch, load_logic_gfx_arch
+from ..KernelGenerators import isGeneratorKernel
 from ..LibraryIO import readYAML
 from ..Toolchain.Validators import validateToolchain
 
@@ -55,6 +56,7 @@ from .known_bugs import (
 from .parse_arguments import BUNDLED_KNOWN_BUGS, parseArguments
 from .valid_chip_id import _validateChipId
 from .valid_corpus_consistency import check_corpus_invariants, report_corpus_invariant_violations
+from .valid_generator_kernel import _validateGeneratorKernel
 from .valid_matrix_instruction import _validateMatrixInstruction
 from .valid_work_group import _validateWorkGroup
 from .valid_work_group_mapping_xcc import _validateWorkGroupMappingXCC, reset_reported_failures
@@ -151,6 +153,11 @@ def _runChecks(
             solutions = all_solutions
 
         for list_idx, s in enumerate(solutions):
+            # Generator kernels are custom kernels that only their generator can validate.
+            if isGeneratorKernel(s.get("CustomKernel")):
+                keep += _validateGeneratorKernel(s, rel)
+                total += 1
+                continue
             s, isCustom = handleCustomKernel(s, isaInfoMap)
             if check.OnlyCustomKernels and not isCustom:
                 continue
