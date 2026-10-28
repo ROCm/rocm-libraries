@@ -109,6 +109,7 @@ if(ORIGAMI_ENABLE_OLC)
             "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/loaded_model.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/sha256.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/olc/types.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/features/gemm_olc.hpp"
     )
     target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_OLC=1)
 else()
@@ -226,6 +227,7 @@ if(ORIGAMI_ENABLE_OLC)
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/library_stamp.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/orr_loader.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/olc/sha256.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/nn/features/gemm_olc.cpp"
     )
 endif()
 
