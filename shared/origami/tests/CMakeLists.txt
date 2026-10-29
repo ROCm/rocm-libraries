@@ -73,8 +73,10 @@ if(ORIGAMI_ENABLE_OLC)
                 "${CMAKE_CURRENT_SOURCE_DIR}/test_nn_olc.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/test_data.cpp"
     )
+    get_filename_component(_origami_source_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
     target_compile_definitions(
         origami-tests PRIVATE ORIGAMI_OLC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/olc"
+                              ORIGAMI_OLC_SHIPPED_MODELS="${_origami_source_root}/data/nn/olc"
     )
 endif()
 
@@ -115,6 +117,11 @@ if(ORIGAMI_ENABLE_OLC)
     rocm_install(
         DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/olc/"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/origami/test-data/olc"
+        COMPONENT tests
+    )
+    rocm_install(
+        DIRECTORY "${_origami_source_root}/data/nn/olc/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/origami/test-data/nn/olc"
         COMPONENT tests
     )
 endif()
