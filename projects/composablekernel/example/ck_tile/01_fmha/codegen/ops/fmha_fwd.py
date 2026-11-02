@@ -1371,7 +1371,12 @@ class KernelComponentFactoryGfx950(
                 ["no", "causal"],
                 ["t", "f"],
             ):
-                pipelines.append(FmhaFwdPipeline("qr_async_trload_v3", "row", "t", "t", "f", "f", F_logits=logits, F_bias="no", F_lse=lse, F_dropout="f", F_qscale=qscale, F_mask=mask, F_skip="f", F_trload="t", F_sink="f"))  # fmt: skip
+                mask_constraint = (
+                    CppConstraint("a.window_size_left < 0 && a.window_size_right == 0")
+                    if mask == "causal"
+                    else CppConstraint()
+                )
+                pipelines.append(FmhaFwdPipeline("qr_async_trload_v3", "row", "t", "t", "f", "f", F_logits=logits, F_bias="no", F_lse=lse, F_dropout="f", F_qscale=qscale, F_mask=mask, F_skip="f", F_trload="t", F_sink="f", F_constraint=mask_constraint))  # fmt: skip
 
         elif dtype in cls._DT_MXFP8 or dtype in cls._DT_MXFP4:
             # no need dropout kernels
@@ -2305,6 +2310,42 @@ def get_product(receipt: int) -> Product:
             return cond
 
         return Product(name="PyTorch integration", rule=fit)
+    # CK Tile Python API
+    elif receipt == 5:
+
+        def fit(problem_ctx: ProblemContext, kernel_ctx: KernelContext) -> bool:
+            pipeline = kernel_ctx.pipeline
+            if problem_ctx.dtype == "fp8bf16":
+                return (
+                    problem_ctx.hdim == problem_ctx.hdim_v <= 256
+                    and pipeline.F_vlayout == "row"
+                    and (
+                        pipeline.F_qscale in ["no", "pertensor", "perhead"]
+                        or (
+                            problem_ctx.mode == "batch"
+                            and pipeline.F_qscale == "blockscale"
+                        )
+                    )
+                    and pipeline.F_bias == "no"
+                    and pipeline.F_dropout == "f"
+                    and pipeline.F_logits == "f"
+                    and pipeline.F_skip == "f"
+                    and pipeline.F_sink == "f"
+                )
+            cond = problem_ctx.dtype in ["fp16", "bf16"]
+            cond &= problem_ctx.hdim == problem_ctx.hdim_v <= 256
+            cond &= pipeline.F_vlayout == "row"
+            cond &= pipeline.F_bias in ["no", "alibi"] or (
+                problem_ctx.mode == "batch" and pipeline.F_bias == "bias"
+            )
+            cond &= pipeline.F_lse == "t"
+            cond &= pipeline.F_logits == "f"
+            cond &= pipeline.F_qscale == "no"
+            cond &= pipeline.F_skip == "f"
+            cond &= pipeline.F_sink == "f"
+            return cond
+
+        return Product(name="CK Tile Python API", rule=fit)
     # Aiter(mha_fwd) integration
     elif receipt == 100:
 
