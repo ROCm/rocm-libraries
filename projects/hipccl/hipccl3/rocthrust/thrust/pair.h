@@ -52,6 +52,10 @@ THRUST_NAMESPACE_BEGIN
  *
  *  \tparam N This parameter selects the member of interest.
  *  \tparam T A \c pair type of interest.
+ *
+ *  \verbatim embed:rst:leading-asterisk
+ *     .. versionadded:: 2.2.0
+ *  \endverbatim
  */
 #ifdef THRUST_DOXYGEN_INVOKED // Provide a fake alias for doxygen
 template <size_t N, class T>
@@ -65,6 +69,10 @@ using _THRUST_STD::tuple_element;
  *  in its nested data member, \c value.
  *
  *  \tparam Pair A \c pair type of interest.
+ *
+ *  \verbatim embed:rst:leading-asterisk
+ *     .. versionadded:: 2.2.0
+ *  \endverbatim
  */
 #ifdef THRUST_DOXYGEN_INVOKED // Provide a fake alias for doxygen
 template <class T>
@@ -85,6 +93,10 @@ using _THRUST_STD::tuple_size;
  *          provided by <tt>pair::second_type</tt>.
  *
  *  \note \p thrust::pair is an alias for \p hip::std::pair.
+ *
+ *  \verbatim embed:rst:leading-asterisk
+ *     .. versionadded:: 2.2.0
+ *  \endverbatim
  */
 #ifdef THRUST_DOXYGEN_INVOKED // Provide a fake alias for doxygen
 template <class T, class U>
