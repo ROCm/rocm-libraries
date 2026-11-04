@@ -10028,6 +10028,33 @@ int getMXScaleFormatFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmu
     return solution ? solution->problemType.mxScaleFormat : -1;
 }
 
+uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
+{
+    int* solutionIndex = (int*)algo.data;
+
+    // A negative index is not a TensileLite solution. An index at or above
+    // JitKernelIndexBase is a JIT or a registered local kernel, and neither is in
+    // the shipped UID map, so a UID reported for it could not be looked up again.
+    if(*solutionIndex < 0 || *solutionIndex >= TensileLite::JitKernelIndexBase)
+        return 0;
+
+    std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                           library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    // get_library_and_adapter can set the library and then fail to find the hardware.
+    if(!library || !hardware)
+        return 0;
+
+    auto solution = library->resolveSolutionByIndex(*hardware, *solutionIndex);
+    if(!solution)
+        return 0;
+    return solution->solutionUid;
+}
+
 /***************************************************************
  * ! \brief  Initialize rocblaslt for the current HIP device, to *
  * avoid costly startup time at the first call on that device. *
