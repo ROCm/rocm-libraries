@@ -5,6 +5,10 @@ solution. This first migration step provides the identifier format and
 maintenance tooling, but does not assign or consume UIDs in library generation
 or at runtime.
 
+Geko assigns a fresh UID to solutions copied into `final_libs` or `full_libs`,
+including copies from Origami. These are new records, even when they describe
+the same GPU kernel.
+
 ## Solution indices and the UID
 
 A solution has three numbers:
@@ -74,11 +78,12 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
-One Tensile process gives every solution it writes a UID that is unique in that
-run. A solution keeps its UID when the UID is non-zero, well-formed, and not
-used yet in the run. A missing, zero, malformed, or colliding UID is replaced
-with a new one. A normal tuning config builds its solutions from parameters, so
-they carry no UID, and every winner in `3_LibraryLogic` gets a new one. Only
+One Tensile process and one Geko generation each give every solution they write
+a UID that is unique in that run. In a Tensile process, a solution keeps its
+UID when the UID is non-zero, well-formed, and not used yet in the run. A
+missing, zero, malformed, or colliding UID is replaced with a new one. A normal
+tuning config builds its solutions from parameters, so they carry no UID, and
+every winner in `3_LibraryLogic` gets a new one. Only
 `TensileRetuneLibrary`, which benchmarks the solutions of an existing logic file
 again, keeps their stored UIDs. When the tuned file is merged,
 `TensileMergeLibrary` matches solutions by `SolutionNameMin`. A kernel the
