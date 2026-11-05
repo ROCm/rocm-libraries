@@ -14,6 +14,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_verify_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cblas_reference_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client_process_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_logging_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/grouped_predicate_problem_gtest.cpp
@@ -27,7 +28,6 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf1_0_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf2_0_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_case_gtest.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_process_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/yaml_conversion_gtest.cpp
 )
 
