@@ -94,9 +94,3 @@ BenchmarkProblems:
           - Exact: [4, 5120, 1, 96]
           - Exact: [2049, 1, 1, 2080]
           - Exact: [2049, 3, 1, 2080, 2056, 2064, 2096, 2112]
-
-LibraryLogic:
-    ScheduleName: "gfx950"
-    DeviceNames: ["Device 75a0"]
-    ArchitectureName: "gfx950"
-    LibraryType: "GridBased"
