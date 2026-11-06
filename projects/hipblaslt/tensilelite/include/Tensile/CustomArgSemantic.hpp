@@ -185,7 +185,9 @@ namespace TensileLite
         /* Per-dimension launched grid; unlike NumWorkGroups they are never flattened. */ \
         X_MACRO(NumWorkGroupsX) \
         X_MACRO(NumWorkGroupsY) \
-        X_MACRO(NumWorkGroupsZ)
+        X_MACRO(NumWorkGroupsZ) \
+        /* Split-K chunk of the skinny emitter kernels. */ \
+        X_MACRO(Spk)
 
     enum class CustomArgSemantic
     {
@@ -230,6 +232,8 @@ namespace TensileLite
         // orientation.
         TilesLong,
         TilesShort,
+        // The product of the long and short tile counts, a flat grid that the kernel decodes.
+        TilesLongShort,
         // Unscoped, so this cannot also be named RocRollerStreamK: that
         // enumerator belongs to CustomWorkspaceType. Logic files still
         // serialize it as "RocRollerStreamK".
@@ -259,6 +263,7 @@ namespace TensileLite
                 {CustomGridSize::ComputeUnits, "ComputeUnits"},
                 {CustomGridSize::TilesLong, "TilesLong"},
                 {CustomGridSize::TilesShort, "TilesShort"},
+                {CustomGridSize::TilesLongShort, "TilesLongShort"},
                 {CustomGridSize::RocRollerStreamKGrid, "RocRollerStreamK"},
             });
     };

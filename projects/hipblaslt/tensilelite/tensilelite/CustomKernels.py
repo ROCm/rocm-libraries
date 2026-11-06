@@ -118,6 +118,10 @@ _METADATA_NAME_TO_SEMANTIC = {
     "batchOffsetA":                              "BatchOffsetA",
     "batchOffsetB":                              "BatchOffsetB",
     "RNDSeed":                                   "RNDSeed",
+    "m":                                         "SizeFree0",
+    "n":                                         "SizeFree1",
+    "k":                                         "SizeSum",
+    "spk":                                       "Spk",
 }
 
 # rocRoller Stream-K hoists its work decomposition into kernargs whose names
