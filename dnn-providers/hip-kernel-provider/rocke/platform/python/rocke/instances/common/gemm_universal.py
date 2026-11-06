@@ -720,7 +720,8 @@ def _tdm_ring_depth(trait: "TraitSpec") -> int:
 
 # The pipelines the WMMA path builds, and the traits it refuses (see the WMMA
 # block of ``is_valid_spec`` for why). The GEMM dispatcher's support check reads
-# both, so dispatch and this validator cannot disagree on a WMMA spec.
+# both through ``wmma_pipelines`` / ``wmma_refused_traits``, so dispatch and
+# this validator cannot disagree on a WMMA spec.
 WMMA_PIPELINES: Tuple[str, ...] = ("mem", "wmma_v1")
 WMMA_REFUSED_TRAITS: Tuple[str, ...] = (
     "preshuffle_b",
@@ -730,6 +731,23 @@ WMMA_REFUSED_TRAITS: Tuple[str, ...] = (
     "chiplet_swizzle",
     "lds_swizzle",
 )
+# The WMMA targets whose double-buffered K loop (``compv4``) and ``lds_swizzle``
+# are verified on silicon. gfx1151 and gfx1250 keep the full refusal.
+WMMA_DOUBLE_BUFFER_ARCHES: Tuple[str, ...] = ("gfx1201",)
+
+
+def wmma_pipelines(arch: str) -> Tuple[str, ...]:
+    """The K-loop pipelines the WMMA path builds on ``arch``."""
+    if arch in WMMA_DOUBLE_BUFFER_ARCHES:
+        return WMMA_PIPELINES + ("compv4",)
+    return WMMA_PIPELINES
+
+
+def wmma_refused_traits(arch: str) -> Tuple[str, ...]:
+    """The traits the WMMA path refuses on ``arch``."""
+    if arch in WMMA_DOUBLE_BUFFER_ARCHES:
+        return tuple(t for t in WMMA_REFUSED_TRAITS if t != "lds_swizzle")
+    return WMMA_REFUSED_TRAITS
 
 
 def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, str]:
@@ -819,10 +837,13 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     # WMMA coverage is intentionally narrower than the full CDNA MFMA matrix:
     # the arch's ``gemm.wmma_atoms`` (16x16x16 on gfx11/gfx12 RDNA; 16x16x32
     # f16/bf16, 16x16x64 fp8/bf8 and the dedicated fp8 x fp8 16x16x128 on
-    # gfx1250), all through the simple ``mem`` / ``wmma_v1`` pipelines. The richer pipelines
-    # (compv3 / compv4 scheduler interleave), DTLA and preshuffle encode
-    # MFMA-shaped assumptions and are gated off until ported. CDNA MFMA keeps
-    # the full matrix.
+    # gfx1250), all through the simple ``mem`` / ``wmma_v1`` pipelines. gfx1201
+    # additionally takes ``compv4``: the double-buffered K loop, whose WMMA phase
+    # reads the LDS half the loop filled (``_emit_wmma_phase`` follows the parity
+    # under ``_db`` as under ``_prefetch``). It is verified on silicon there only.
+    # The other richer pipelines (compv3 / compv4 scheduler interleave), DTLA and
+    # preshuffle encode MFMA-shaped assumptions and are gated off until ported.
+    # CDNA MFMA keeps the full matrix.
     if family == "wmma":
         supported_atoms = set(target.gemm.wmma_atoms)
         if atom not in supported_atoms:
@@ -830,9 +851,11 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
                 f"{m}x{n}x{k}" for (m, n, k) in sorted(supported_atoms)
             )
             return False, f"WMMA path supports only {supported} (got {atom}) on {arch}"
-        if spec.trait.pipeline not in WMMA_PIPELINES:
+        pipelines = wmma_pipelines(arch)
+        if spec.trait.pipeline not in pipelines:
+            names = " or ".join(f"'{p}'" for p in pipelines)
             return False, (
-                f"WMMA path supports only the 'mem' or 'wmma_v1' pipeline "
+                f"WMMA path supports only the {names} pipeline "
                 f"(got {spec.trait.pipeline!r}) on {arch}"
             )
         # The cshuffle epilogue is admitted only where ``gemm.wmma_cshuffle``
@@ -850,18 +873,18 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
                 f"epilogue on {arch} "
                 f"(supported on: {_gemm_arches_with('wmma_cshuffle')})"
             )
-        # ``lds_swizzle`` is rejected for the whole family, not only the load
-        # paths that structurally cannot express it. It XORs the LDS *column*
-        # on the store side, and the inverse permutation is applied on the MFMA
-        # read path (``emit_mfma_phase``) but not on the WMMA one
-        # (``_emit_wmma_phase`` has no ``_swz_col``). Where it emits at all it
-        # therefore writes one address and reads another: fast, plausible, and
-        # numerically wrong, so a sweep ranks it as a winner while it is
-        # incorrect. Under TDM it emits nothing instead, the mover owning the
-        # LDS write -- silently inert rather than silently wrong. It is bit-exact
-        # on the CDNA MFMA path, hence family scope rather than a global gate.
-        # Every WMMA target is affected: gfx1151 returns wrong outputs with it too.
-        for label in WMMA_REFUSED_TRAITS:
+        # ``lds_swizzle`` XORs the LDS *column* on the store side, so the WMMA
+        # fragment read has to apply the same XOR. Without it the kernel writes
+        # one address and reads another: fast, plausible, and numerically wrong,
+        # so a sweep ranks it as a winner while it is incorrect. gfx1201's
+        # fragment read applies the XOR (``_emit_frag_smem_load``) keyed on the
+        # same parity-free row, verified on silicon, so it is admitted there; the
+        # other WMMA targets (gfx1151 returns wrong outputs with it) refuse it
+        # until they are verified too. gfx1201 has neither TDM (where the mover
+        # owns the LDS write and no store-side XOR exists) nor fp8 A/B (whose
+        # dword fragments are not element-indexed), so both excluded cases are
+        # already rejected above for it.
+        for label in wmma_refused_traits(arch):
             if getattr(spec.trait, label):
                 return False, f"WMMA path does not support {label} on {arch}"
 
@@ -2255,6 +2278,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         atom_mn_base: Value,
         k_tile_base: Value,
         frag_len: int,
+        swz_row: Optional[Value] = None,
     ) -> Value:
         """Load one ``frag_len``-wide operand fragment from a row-major LDS tile.
 
@@ -2272,6 +2296,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         dword per slot covering four K-contiguous bytes. The lane therefore
         reads ``4 * frag_len`` LDS elements, and the byte vector is bitcast to
         the dword vector the intrinsic takes.
+
+        ``swz_row`` is the parity-free tile row the store side keyed
+        ``lds_swizzle`` on; when given, every chunk's column goes through the
+        same ``_swz_col`` XOR. The XOR moves whole ``elem``-wide slots and
+        ``elem`` is at least the fragment width, so each 8-wide chunk stays
+        contiguous.
         """
         lds_row = b.add(atom_mn_base, mn_in_atom)
         lds_col = b.add(k_tile_base, k_in_atom)
@@ -2294,17 +2324,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             return frag
         max_vec = 8 if storage_dtype in (F16, BF16) else frag_len
         if frag_len <= max_vec:
-            return _emit_smem_load(b, src, lds_row, lds_col, frag_len, storage_dtype)
+            col = lds_col if swz_row is None else _swz_col(lds_col, swz_row)
+            return _emit_smem_load(b, src, lds_row, col, frag_len, storage_dtype)
         frag = None
         for off in range(0, frag_len, max_vec):
-            chunk = _emit_smem_load(
-                b,
-                src,
-                lds_row,
-                b.add(lds_col, b.const_i32(off)),
-                max_vec,
-                storage_dtype,
-            )
+            col = b.add(lds_col, b.const_i32(off))
+            if swz_row is not None:
+                col = _swz_col(col, swz_row)
+            chunk = _emit_smem_load(b, src, lds_row, col, max_vec, storage_dtype)
             frag = chunk if frag is None else b.vec_concat(frag, chunk)
         return frag
 
@@ -2340,12 +2367,15 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         warp_m_off = b.mul(warp_m_idx, b.const_i32(mfmas_m * t.warp_tile_m))
         warp_n_off = b.mul(warp_n_idx, b.const_i32(mfmas_n * t.warp_tile_n))
         # The ring/ping-pong slot this K-tile was filled into. The load side
-        # already offsets its LDS destination by the parity; without the same
-        # shift here every WMMA reads slot 0 while the mover is filling another,
-        # which is a read/write race rather than a wrong-address bug -- hence
-        # non-deterministic output that worsens with ring depth.
+        # already offsets its LDS destination by the parity, under both the
+        # DTL prefetch ring and the compv4 double buffer; without the same
+        # shift here every WMMA reads slot 0 while the next tile is being
+        # filled into the other, which is a read/write race rather than a
+        # wrong-address bug -- hence non-deterministic output that worsens
+        # with ring depth.
         _parity_is_value = isinstance(lds_parity, Value)
-        if _prefetch and _parity_is_value:
+        _two_buf = _prefetch or _db
+        if _two_buf and _parity_is_value:
             a_par_row_v = b.mul(lds_parity, b.const_i32(block_m))
             b_par_row_v = b.mul(lds_parity, b.const_i32(block_n))
             a_par_row_static = 0
@@ -2353,8 +2383,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         else:
             a_par_row_v = None
             b_par_row_v = None
-            a_par_row_static = lds_parity * block_m if _prefetch else 0
-            b_par_row_static = lds_parity * block_n if _prefetch else 0
+            a_par_row_static = lds_parity * block_m if _two_buf else 0
+            b_par_row_static = lds_parity * block_n if _two_buf else 0
         new_accs: List[Value] = list(iter_vars)
         for kk in range(k_atoms):
             k_tile_base = b.const_i32(kk * t.warp_tile_k)
@@ -2366,6 +2396,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 )
                 if a_par_row_v is not None:
                     atom_row = b.add(atom_row, a_par_row_v)
+                a_swz_row = (
+                    b.add(
+                        b.add(warp_m_off, b.const_i32(mi * t.warp_tile_m)),
+                        a_row_in_atom,
+                    )
+                    if _SWZ
+                    else None
+                )
                 a_rows.append(
                     _emit_frag_smem_load(
                         A_src,
@@ -2374,6 +2412,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         atom_row,
                         k_tile_base,
                         a_per_lane,
+                        a_swz_row,
                     )
                 )
             b_cols = []
@@ -2384,6 +2423,14 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 )
                 if b_par_row_v is not None:
                     atom_row = b.add(atom_row, b_par_row_v)
+                b_swz_row = (
+                    b.add(
+                        b.add(warp_n_off, b.const_i32(ni * t.warp_tile_n)),
+                        b_col_in_atom,
+                    )
+                    if _SWZ
+                    else None
+                )
                 b_cols.append(
                     _emit_frag_smem_load(
                         B_src,
@@ -2392,6 +2439,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                         atom_row,
                         k_tile_base,
                         b_per_lane,
+                        b_swz_row,
                     )
                 )
             if after_last_reads is not None and kk == k_atoms - 1:

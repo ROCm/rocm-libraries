@@ -10,9 +10,9 @@ from typing import Tuple
 
 from ...core.arch import ArchTarget
 from ...instances.common.gemm_universal import (
-    WMMA_PIPELINES,
-    WMMA_REFUSED_TRAITS,
     UniversalGemmSpec,
+    wmma_pipelines,
+    wmma_refused_traits,
 )
 from .common import GemmRequest, normalize_dtype
 
@@ -217,8 +217,9 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
                 False,
                 f"WMMA path supports only {supported or 'no atom'}, got {q.warp_tile}",
             )
-        if q.pipeline not in WMMA_PIPELINES:
-            supported = " or ".join(repr(p) for p in WMMA_PIPELINES)
+        pipelines = wmma_pipelines(q.arch)
+        if q.pipeline not in pipelines:
+            supported = " or ".join(repr(p) for p in pipelines)
             return (
                 False,
                 f"WMMA path supports only the {supported} pipeline, got {q.pipeline!r}",
@@ -228,7 +229,7 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
                 False,
                 f"WMMA path supports only the 'default' epilogue, got {q.epilogue!r}",
             )
-        for label in WMMA_REFUSED_TRAITS:
+        for label in wmma_refused_traits(q.arch):
             if getattr(q, label):
                 return False, f"WMMA path does not support {label} on {q.arch}"
 

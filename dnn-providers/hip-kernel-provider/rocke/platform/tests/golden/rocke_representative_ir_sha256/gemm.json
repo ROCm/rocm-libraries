@@ -92,6 +92,22 @@
           "sha256": "fa4af7d07cbcc2d1a9c972c92e0419736f47f84c73e85a53a44f9872446312a7",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225878,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "90e2e158fd09ae4147946878c6100816011c8d428e4661ce641fe0677ce553eb",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235456,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "eeedbb7a49c89f1da744a6d2e05a8430b082a48fde0fd5901c2ecaef0045e638",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16723,
@@ -330,6 +346,22 @@
           "sha256": "4cb83449506e58571690b89ab34c03541188ce66c70149b2deb5d0ecc90f27ce",
           "status": "ok"
         },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225885,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "5d90188efb2464c00320600e9d2f39486e7e8cb020b2c88253231bfaed545a70",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235463,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "dc7be7278b9b67fc69d3cad4ac7f89b6b7d7e291b2a08f790bd8379f3d601d5d",
+          "status": "ok"
+        },
         "gemm/gfx1201/t32x32x16": {
           "arch": "gfx1201",
           "bytes": 16730,
@@ -566,6 +598,22 @@
           "family": "gemm",
           "kernel_name": "irhash_gemm_1200_a_fp16_t32x32x16_w2x2x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "363d29ae9c620d7ddc26b0902e602651cc16149c3adb52faadfbabb0da9f6d78",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225949,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "32ff6d4cd9cd1e2bd1d26f43691f6342261858115b46d66621d8042a9841d7e7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235527,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "6bf3e80f14d7b6186be89285f51332644fc0b40fb062dff7582e2be9a6e3569d",
           "status": "ok"
         },
         "gemm/gfx1201/t32x32x16": {
@@ -835,6 +883,22 @@
           "family": "gemm",
           "kernel_name": "irhash_gemm_1200_a_fp16_t32x32x16_w2x2x1_wt16x16x16_mem_intrawave_default_pad",
           "sha256": "270a205e49a604a75622c619050bbe50d5722b14addae669992c393c4c61d430",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4": {
+          "arch": "gfx1201",
+          "bytes": 225949,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "32ff6d4cd9cd1e2bd1d26f43691f6342261858115b46d66621d8042a9841d7e7",
+          "status": "ok"
+        },
+        "gemm/gfx1201/t128x128x32_compv4_swz": {
+          "arch": "gfx1201",
+          "bytes": 235527,
+          "family": "gemm",
+          "kernel_name": "irhash_gemm_1201_compv4_swz_fp16_t128x128x32_w2x2x1_wt16x16x16_compv4_intrawave_default_pad",
+          "sha256": "6bf3e80f14d7b6186be89285f51332644fc0b40fb062dff7582e2be9a6e3569d",
           "status": "ok"
         },
         "gemm/gfx1201/t32x32x16": {

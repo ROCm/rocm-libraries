@@ -202,16 +202,20 @@ class TestGemmSupportPredicates(unittest.TestCase):
         from typing import get_args
 
         from rocke.instances.common.gemm_universal import (
-            WMMA_PIPELINES,
             WMMA_REFUSED_TRAITS,
             Pipeline,
             is_valid_spec,
+            wmma_pipelines,
+            wmma_refused_traits,
         )
 
         outcomes = set()
         for arch in _wmma_arches():
             atom = min(ArchTarget.from_gfx(arch).gemm.wmma_atoms)
-            base = _wmma_spec("fp16", (128, 128, 128), atom, "default")
+            # compv4 double-buffers at this tile (2 x the A+B tile fits two
+            # workgroups per CU), so it is a real compv4 verdict, not a
+            # single-buffered fallback.
+            base = _wmma_spec("fp16", (64, 64, 64), atom, "default")
             variants = [("pipeline", p, {"pipeline": p}) for p in get_args(Pipeline)]
             variants += [("trait", t, {t: True}) for t in WMMA_REFUSED_TRAITS]
             for kind, name, change in variants:
@@ -222,7 +226,10 @@ class TestGemmSupportPredicates(unittest.TestCase):
                     )
                     v_ok, v_why = is_valid_spec(spec, arch)
                     self.assertEqual(d_ok, v_ok, f"{d_why} | {v_why}")
-                    expected = name in WMMA_PIPELINES if kind == "pipeline" else False
+                    if kind == "pipeline":
+                        expected = name in wmma_pipelines(arch)
+                    else:
+                        expected = name not in wmma_refused_traits(arch)
                     self.assertEqual(d_ok, expected, d_why)
                     if not expected:
                         self.assertIn(name, d_why)
