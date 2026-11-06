@@ -185,9 +185,7 @@ namespace TensileLite
         /* Per-dimension launched grid; unlike NumWorkGroups they are never flattened. */ \
         X_MACRO(NumWorkGroupsX) \
         X_MACRO(NumWorkGroupsY) \
-        X_MACRO(NumWorkGroupsZ) \
-        /* Split-K chunk of the skinny emitter kernels. */ \
-        X_MACRO(Spk)
+        X_MACRO(NumWorkGroupsZ)
 
     enum class CustomArgSemantic
     {
