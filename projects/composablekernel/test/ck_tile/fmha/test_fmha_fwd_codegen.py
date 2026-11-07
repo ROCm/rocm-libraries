@@ -334,14 +334,14 @@ class _CompiledDispatcher:
             has_cu_sk=0,
             has_sk_ptr=0,
             has_sink_ptr=0,
-            kv_shared=0,
-            activation=0,  # BlockAttentionActivationEnum: 0 softmax, 1 fast_gelu
-            broadcast_q=0,
-            lse_log2=0,
             o_offset=0,
             stride_o=1024,
             nhead_stride_o=128,
             batch_stride_o=262144,
+            kv_shared=0,
+            activation=0,  # BlockAttentionActivationEnum: 0 softmax, 1 fast_gelu
+            broadcast_q=0,
+            lse_log2=0,
         )
         if changes.keys() - case.keys():
             raise ValueError(
@@ -505,6 +505,23 @@ endforeach()
                     Counter(k.F_tile.F_bm0 for k in candidates),
                     Counter({bm0: len(candidates) // 3 for bm0 in (16, 64, 128)}),
                 )
+
+    def test_tdm_unpadded_v_checks_the_v_row(self):
+        # (192, 128) stages a 192-column Q/K row but 128-column V rows: the unpadded-V
+        # kernels must take exactly hdim_v = 128, not a multiple of the Q/K row.
+        _, kernels = _generate(100)
+        tdm = [
+            kernel
+            for kernel in kernels
+            if kernel.F_pipeline.tag in ("qr_tdm", "qr_tdm_pingpong")
+            and kernel.F_hdim == 192
+            and kernel.F_pipeline.F_dvpad == "f"
+        ]
+        self.assertTrue(tdm)
+        for kernel in tdm:
+            with self.subTest(kernel=kernel.filename):
+                self.assertEqual(kernel.F_tile.F_bn1, 128)
+                self.assertEqual(kernel.api_trait().dvcheck, "a.hdim_v == 128")
 
     def test_d128_retains_short_query_fallback_tiles(self):
         for receipt in (100, 200, 600):
@@ -1278,7 +1295,12 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 with self.subTest(receipt=receipt, optdims=optdims):
                     dispatch, kernels = self.compile(receipt=receipt, optdims=optdims)
                     modes = sorted({kernel.F_mode for kernel in kernels})
-                    family = [kernel for kernel in kernels if _is_sched_kernel(kernel)]
+                    # softmax's: GDPA keeps a d64 qr_tdm_sched too (receipt 0)
+                    family = [
+                        kernel
+                        for kernel in _softmax(kernels)
+                        if _is_sched_kernel(kernel)
+                    ]
                     expected_family_dims = (
                         {128} if optdims == [-1] else {128}.intersection(optdims)
                     )
@@ -1632,20 +1654,21 @@ class TestGfx125V128Codegen(unittest.TestCase):
         factory = KernelComponentFactoryGfx125
         for dtype in ("fp16", "bf16"):
             inventory = factory.get_hdim_tile_size_dict(dtype)
-            # qr_tdm_sched is generated for d128 only, so no other head dim lists a
-            # tile of it.
+            # softmax's qr_tdm_sched is generated for d128 only, and GDPA's also for
+            # d64 (_QR_TDM_SCHED_GDPA_TILES), so no other head dim lists a tile of it.
+            self.assertEqual(set(factory._QR_TDM_SCHED_GDPA_TILES), {(64, 64)})
             for (hdim, hdim_v), tiles in inventory.items():
-                if (hdim, hdim_v) != (128, 128):
+                if (hdim, hdim_v) not in ((128, 128), (64, 64)):
                     self.assertFalse(
                         any(
                             factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                             for tile in tiles
                         )
                     )
-            for hdim in (128,):
+            for hdim in (64, 128):
                 tiles = [
                     tile
-                    for tile in inventory[(hdim, 128)]
+                    for tile in inventory[(hdim, hdim)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
                 self.assertEqual(len(tiles), 1)
@@ -1674,7 +1697,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 original_name = tile.name
                 tile.F_bm0 += 1
                 tile.F_constraint.bool_expr = "false"
-                fresh = factory.get_hdim_tile_size_dict(dtype)[(hdim, 128)]
+                fresh = factory.get_hdim_tile_size_dict(dtype)[(hdim, hdim)]
                 restored = next(t for t in fresh if t.name == original_name)
                 self.assertNotEqual(str(restored.F_constraint), "false")
 

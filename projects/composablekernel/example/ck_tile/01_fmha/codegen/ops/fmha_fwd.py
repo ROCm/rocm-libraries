@@ -510,7 +510,9 @@ class FmhaFwdApiTrait:
         elif self.pipeline_tag == "qr_tdm":
             if self.dvpad == "t":
                 return "a.hdim_v % 8 == 0"
-            return f"a.hdim_v % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
+            # an unpadded V row is exactly bn1 = hdim_v long; bk0max is the Q/K row,
+            # which differs for (192, 128)
+            return f"a.hdim_v == {self.bn1}"
         elif self.pipeline_tag in [
             "qr",
             "qs",
