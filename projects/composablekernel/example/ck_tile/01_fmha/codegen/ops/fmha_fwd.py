@@ -973,8 +973,8 @@ class FmhaFwdKernel:
             f"                               {spad}, {dvpad}>>;"
         )
 
-    # GDPA on qr_tdm_pingpong (its 128-row tile, the only one check_tile_owner gives it) takes
-    # several query tiles per workgroup (BlockFmhaPipelineQRKSVSTdmGdpaQLoop)
+    # GDPA on qr_tdm_pingpong (its own 128-row tile, GFX125_GDPA_TILE_OWNER) takes several query
+    # tiles per workgroup (BlockFmhaPipelineQRKSVSTdmGdpaQLoop)
     def _gdpa_q_loop(self):
         return (
             self.F_pipeline.tag == "qr_tdm_pingpong"
@@ -1805,6 +1805,10 @@ QR_TDM_LSE_LOG2_PIPELINES = (
 # BlockFmhaPipelineQRKSVSTdmGdpaQLoop (qr_tdm_pingpong's 128-row tile, several query tiles per
 # workgroup). The Python API's batch mode (gdpa_func) runs on it with equal-length batches.
 GFX125_GDPA_HDIMS = ((128, 128),)
+# The tile owner (FmhaFwdTileSize.F_pipeline_tag) of GDPA's tile: qr_tdm_pingpong's 128-row tile
+# with 32-key tiles, which leave room for a third K buffer in a workgroup's third of the LDS
+# (gfx1250, TCX 768 x 12288 queries x 256 keys: 2.93 ms, the 64-key tile 3.01 ms).
+GFX125_GDPA_TILE_OWNER = "gdpa"
 
 
 def _gfx125_qr_tdm_pingpong_tile_range(hdim_pair):
@@ -2020,11 +2024,10 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             # A tile with an owner pairs with that pipeline only, and a pipeline
             # that owns tiles runs on its own tiles only.
             owner = kernel_ctx.tile.F_pipeline_tag
-            # GDPA runs on BlockFmhaPipelineQRKSVSTdmGdpaQLoop, qr_tdm_pingpong's 128-row tile
-            if (
-                kernel_ctx.pipeline.F_activation != "softmax"
-                and kernel_ctx.tile.F_bm0 != 128
-            ):
+            # GDPA runs on BlockFmhaPipelineQRKSVSTdmGdpaQLoop, on its own tile only
+            if kernel_ctx.pipeline.F_activation != "softmax":
+                return owner == GFX125_GDPA_TILE_OWNER
+            if owner == GFX125_GDPA_TILE_OWNER:
                 return False
             if owner is not None:
                 # BlockDropout::Run walks P in the QK gemm's output layout, so dropout
@@ -2094,6 +2097,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                               pp_tiles[(128, 128)][0], pp_tiles[(128, 128)][1],
                               FmhaFwdTileSize( 64,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(m64_d128_constraint)),
                               pp_tiles[(128, 128)][2],
+                              FmhaFwdTileSize(128,  32,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(), GFX125_GDPA_TILE_OWNER),
                               FmhaFwdTileSize(128,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1)],
                 (160, 160) : [*pp_tiles[(160, 160)],
                               FmhaFwdTileSize(128,  64,  32, 160,  32,  160,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1)],
@@ -2222,7 +2226,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                             pipelines.append(FmhaFwdPipeline("qr_tdm_kvshared", "row", pad, pad, "f", "f", logits, bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=mask_constraint))  # fmt: skip
                 # GDPA, P = act(S) with no softmax: no mask, bias, LSE, dropout, soft cap
                 # or sink; d128 only (GFX125_GDPA_HDIMS, the head dim exactly: no head-dim
-                # padding), every call on the 128-row tile's
+                # padding), every call on GDPA's own tile's (GFX125_GDPA_TILE_OWNER)
                 # BlockFmhaPipelineQRKSVSTdmGdpaQLoop (check_tile_owner), whose async O
                 # store takes the O layouts of GFX125_QR_TDM_SCHED_D128_O_LAYOUT.
                 if (hdim, hdim_v) in GFX125_GDPA_HDIMS:
