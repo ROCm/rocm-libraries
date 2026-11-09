@@ -211,12 +211,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         auto s_acc = gemm_0.MakeCBlockTile();
         auto o_acc = gemm_1.MakeCBlockTile();
 
-        TDMConfig tdm_config_q = PingPong::template MakeTdmConfig<
-            typename Policy::template LdsPaddingConfigQ<Problem>>();
-        TDMConfig tdm_config_k = PingPong::template MakeTdmConfig<
-            typename Policy::template LdsPaddingConfigK<Problem>>();
-        TDMConfig tdm_config_v = PingPong::template MakeTdmConfig<
-            typename Policy::template LdsPaddingConfigV<Problem>>();
+        TDMConfig tdm_config_q =
+            detail::make_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
+        TDMConfig tdm_config_k =
+            detail::make_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
+        TDMConfig tdm_config_v =
+            detail::make_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         char* const arena = static_cast<char*>(smem_arena);
 
