@@ -46,6 +46,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/synchronizer_size_check_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/row_uniformity_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/algo_order_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/contraction_problem_update_gtest.cpp
