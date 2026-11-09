@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import LibraryIO
+from .valid_chip_id import logicDeviceNamesErrors
 from .valid_library_shape import (
     LIST_EXACT_LOGIC,
     library_shape_errors,
@@ -517,10 +518,26 @@ def _introduced(new_errors: list[str], base_errors: list[str]) -> list[str]:
     return introduced
 
 
+def file_errors(rel: str, data: Any) -> list[str]:
+    """Run the checks that read one revision of one file.
+
+    Args:
+        rel: Repository-relative posix path.
+        data: Parsed logic document.
+
+    Returns:
+        Error messages: the library shape, then the ``DeviceNames``.
+
+    Raises:
+        None.
+    """
+    return library_shape_errors(data, rel) + logicDeviceNamesErrors(data)
+
+
 def logic_change_errors(rel: str, new_data: Any, base_data: Any, added: bool) -> list[str]:
     """Run every change check on one added or modified logic file.
 
-    A modified file reports only the single-revision shape errors that its
+    A modified file reports only the single-revision errors that its
     base revision did not have, so a problem the change did not touch never
     fails it.
 
@@ -536,11 +553,11 @@ def logic_change_errors(rel: str, new_data: Any, base_data: Any, added: bool) ->
     Raises:
         TypeError: If a list-format mapping has keys that cannot be ordered.
     """
-    base_shape = [] if added else library_shape_errors(base_data, rel)
+    base_file = [] if added else file_errors(rel, base_data)
     return (
         format_errors(new_data, base_data, added)
         + problem_type_errors(new_data, base_data)
-        + _introduced(library_shape_errors(new_data, rel), base_shape)
+        + _introduced(file_errors(rel, new_data), base_file)
         + layout_errors(new_data, base_data)
         + solution_key_errors(new_data, base_data)
         + solution_uid_errors(new_data, base_data)

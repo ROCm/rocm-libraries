@@ -247,6 +247,12 @@ GFX_CHIP_IDS = {
     "gfx950": ["75a0", "75b0", "75a2", "75b2", "75a3", "75b3", "75a8", "75b8"],
 }
 
+# The DeviceNames that logic for an architecture without chip-ID predicates
+# declares. Chip-ID-aware logic is checked against GFX_CHIP_IDS instead.
+GFX_LOGIC_DEVICE_IDS = {
+    "gfx942": ["0049", "0050"],
+}
+
 # Source-of-truth CU counts used to generate build predicates.
 GFX_CU_COUNTS = {
     "gfx942": ["20", "38", "64", "80", "96", "228", "304"],

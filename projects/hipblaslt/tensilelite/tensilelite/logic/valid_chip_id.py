@@ -26,17 +26,20 @@
 ValidChipId
 ---
 For chip-ID-aware architectures, ensures logic YAML Device IDs are valid and
-placed under the directory that matches the chip-ID fallback rules.
+placed under the directory that matches the chip-ID fallback rules. For an
+architecture without chip-ID predicates, ``logicDeviceNamesErrors`` requires the
+``DeviceNames`` in ``GFX_LOGIC_DEVICE_IDS``.
 """
 
 import re
 import sys
 
 from pathlib import Path
-from typing import NamedTuple, Optional, Set
+from typing import Any, List, NamedTuple, Optional, Set
 
 from ..Common.Architectures import (
     GFX_CHIP_IDS,
+    GFX_LOGIC_DEVICE_IDS,
     LogicFileError,
     SUPPORTED_CHIP_ID_FALLBACKS,
     _extractArchInfo,
@@ -158,6 +161,50 @@ def _validateChipIdPlacement(gfx: str, device_ids: Set[str], filepath: Path) -> 
         )
 
     return None
+
+
+def _archAndDeviceNames(data: Any) -> tuple:
+    """Return the architecture and the ``DeviceNames`` value of a parsed logic file.
+
+    Args:
+        data: Parsed logic document in list or dict format.
+
+    Returns:
+        ``(gfx, device names)``. Either is None when the document lacks it.
+
+    Raises:
+        None.
+    """
+    if isinstance(data, dict):
+        return data.get("ArchitectureName"), data.get("DeviceNames")
+    if isinstance(data, list) and len(data) > 3:
+        arch = data[2].get("Architecture") if isinstance(data[2], dict) else data[2]
+        return arch, data[3]
+    return None, None
+
+
+def logicDeviceNamesErrors(data: Any) -> List[str]:
+    """Require the ``DeviceNames`` that logic for a non-chip-ID architecture ships.
+
+    Args:
+        data: Parsed logic document in list or dict format.
+
+    Returns:
+        One message when the declared IDs differ from ``GFX_LOGIC_DEVICE_IDS``,
+        otherwise an empty list. Other architectures are not checked.
+
+    Raises:
+        None.
+    """
+    gfx, names = _archAndDeviceNames(data)
+    expected = GFX_LOGIC_DEVICE_IDS.get(str(gfx))
+    if expected is None or supportsChipIdPredicate(str(gfx)):
+        return []
+    entries = names if isinstance(names, list) else []
+    found = sorted(i.lower() for entry in entries for i in re.findall(r"Device (\w+)", str(entry)))
+    if found == sorted(expected):
+        return []
+    return [f"{gfx} logic must declare DeviceNames {sorted(expected)}; found {found}."]
 
 
 def _validateChipId(
