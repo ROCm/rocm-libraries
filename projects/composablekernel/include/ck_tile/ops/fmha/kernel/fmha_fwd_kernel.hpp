@@ -613,6 +613,8 @@ struct FmhaFwdKernel
         // Every batch reads one Q block of seqlen_q rows (Q's batch offset is 0) and writes
         // its O and LSE rows from i_batch * seqlen_q; seqstart_q_ptr is not read
         bool broadcast_q = false;
+        // the batches' query and key lengths are about equal (see HasUniformWork)
+        bool uniform_seqlens = false;
     };
 
     using Kargs = std::conditional_t<kIsGroupMode, FmhaFwdGroupModeKargs, FmhaFwdBatchModeKargs>;
@@ -1775,14 +1777,16 @@ struct FmhaFwdKernel
     // Whether every (batch, head) has the same work. The grid is sized by the
     // longest sequence, so with per-batch lengths (group mode, or cu_seqlen_q/k
     // in batch mode) the short batches' blocks exit early and whole-batch XCD
-    // segments would leave the XCDs unbalanced; those keep the round-robin.
+    // segments would leave the XCDs unbalanced; those keep the round-robin,
+    // unless the caller vouches for about equal lengths (uniform_seqlens). The
+    // round-robin spreads the m-tiles of a (batch, head) over the XCDs, and each
+    // XCD's L2 fetches their K/V again (gfx1250, TCX: a 512-row broadcast Q over
+    // 768 x 12288 keys fetched 2.1x the K/V from HBM; 128 queries over 1152 x 772
+    // keys on 64-row tiles: -19% with the remap).
     CK_TILE_DEVICE static bool HasUniformWork([[maybe_unused]] const Kargs& kargs)
     {
-        // broadcast_q gives every batch the same Q block, hence the same number of m-tiles,
-        // and those m-tiles all stream the batch's K/V: TCX's 512-row Q over 768 x 12288
-        // keys fetches ~2x the K/V from HBM when the round-robin spreads them over XCDs.
         if constexpr(kIsGroupMode)
-            return kargs.broadcast_q;
+            return kargs.uniform_seqlens;
         else
             return kargs.cu_seqlen_q_ptr == nullptr && kargs.cu_seqlen_k_ptr == nullptr;
     }
