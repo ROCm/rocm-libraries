@@ -278,7 +278,7 @@ static void rocke_gemm_er_refill(rocke_gemm_build_ctx_t* ctx, void* user)
     {
         rocke_gemm_emit_hook_t wait = {rocke_gemm_er_wait, NULL};
         rocke_value_t* k_next = rocke_b_add(b, r->k_cur, r->bk2);
-        rocke_gemm_emit_load_phase_ex(ctx, ctx->A_smem, ctx->B_smem, k_next, r->p, NULL, wait);
+        rocke_gemm_emit_load_phase_ex(ctx, ctx->A_smem, ctx->B_smem, k_next, r->p, NULL, wait, NULL);
     }
     else
     {
