@@ -1778,8 +1778,11 @@ struct FmhaFwdKernel
     // segments would leave the XCDs unbalanced; those keep the round-robin.
     CK_TILE_DEVICE static bool HasUniformWork([[maybe_unused]] const Kargs& kargs)
     {
+        // broadcast_q gives every batch the same Q block, hence the same number of m-tiles,
+        // and those m-tiles all stream the batch's K/V: TCX's 512-row Q over 768 x 12288
+        // keys fetches ~2x the K/V from HBM when the round-robin spreads them over XCDs.
         if constexpr(kIsGroupMode)
-            return false;
+            return kargs.broadcast_q;
         else
             return kargs.cu_seqlen_q_ptr == nullptr && kargs.cu_seqlen_k_ptr == nullptr;
     }
