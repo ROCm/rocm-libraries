@@ -193,46 +193,17 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         return Policy::template GetPVBlockGemm<Problem>().MakeCBlockTile();
     }
 
-    // P = gelu_tanh(scale_s S) / (0.5 scale_s) = S (1 + tanh(u)), u = S (a0 + a1 S^2): the
-    // fast_gelu of attention_activation without its constant factor, which O takes once per
-    // query tile instead, two scores at a time (packed fp32 multiplies and fmas around the
-    // hardware tanh).
-    template <typename STile, typename PTile>
-    CK_TILE_DEVICE static void ApplyGeluUnscaled(const STile& s, PTile& p, float scale_s)
-    {
-        static_assert(Base::Activation == BlockAttentionActivationEnum::FAST_GELU);
-        constexpr float c0   = 0.7978845608028654f;
-        constexpr float c1   = c0 * 0.044715f;
-        const fp32x2_t a0    = {c0 * scale_s, c0 * scale_s};
-        const float a1s      = c1 * scale_s * scale_s * scale_s;
-        const fp32x2_t a1    = {a1s, a1s};
-        constexpr index_t kN = STile::get_thread_buffer_size();
-        static_assert(kN % 2 == 0);
-        const auto& sb = s.get_thread_buffer();
-        auto& pb       = p.get_thread_buffer();
-        // in three passes over the tile, so no tanh waits on its own input or feeds the next
-        // instruction
-        static_for<0, kN / 2, 1>{}([&](auto i) {
-            const fp32x2_t x        = {sb[number<2 * i>{}], sb[number<2 * i + 1>{}]};
-            const fp32x2_t u        = x * (a1 * (x * x) + a0);
-            pb(number<2 * i>{})     = u[0];
-            pb(number<2 * i + 1>{}) = u[1];
-        });
-        static_for<0, kN, 1>{}([&](auto i) { pb(i) = __builtin_amdgcn_tanhf(pb[i]); });
-        static_for<0, kN / 2, 1>{}([&](auto i) {
-            const fp32x2_t x        = {sb[number<2 * i>{}], sb[number<2 * i + 1>{}]};
-            const fp32x2_t t        = {pb[number<2 * i>{}], pb[number<2 * i + 1>{}]};
-            const fp32x2_t y        = x * t + x;
-            pb(number<2 * i>{})     = y[0];
-            pb(number<2 * i + 1>{}) = y[1];
-        });
-    }
+    // The activation's constant factor (attention_activation_out_factor) goes on O, once per query
+    // tile, instead of on every score; P is then 2 / scale_s times larger, which a bf16 P holds
+    // (fp16 would overflow at much smaller scores, so it takes the factor on P).
+    static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
 
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
     // barrier, every wave done with the last trip's buffers) waits for its V and K and issues
     // V of the next trip, K two trips ahead (three K buffers, so the next trip's K has landed
     // by this head too: its first slice is read under this trip's PV gemm and the next QK
-    // starts on registers) and, kQIssueAhead trips before a query tile's last, the next Q.
+    // starts on registers) and, kQIssueAhead trips before a query tile's last, the next Q
+    // (ahead of them).
     // store_o(o_acc, i_tile, o_lds) stores query tile i_tile (of this workgroup) from o_acc
     // through o_lds, Q's region: the next Q is read into registers first, and the copy is
     // waited for before that region takes the Q after it.
@@ -340,29 +311,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             return;
         }
 
-        // K of the next trip to issue into its slot, the key tile advancing by one (back to the
-        // first after the last)
-        index_t k_issue_tile = 0;
-        index_t k_issue_slot = 0;
-        const auto issue_k   = [&]() {
-            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_buf(k_issue_slot));
+        // K / V of key tile `tile` into a slot. The windows walk the key tiles in order, back to
+        // the first after the last, so they stand at `tile` and only its wrap is needed.
+        const auto issue_k = [&](index_t tile, index_t slot) {
+            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_buf(slot));
             load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
-            const bool wrap = k_issue_tile + 1 == nk;
-            move_tile_window(k_dram_window, {wrap ? -(nk - 1) * kN0 : kN0, 0});
-            k_issue_tile = wrap ? 0 : k_issue_tile + 1;
-            k_issue_slot = k_issue_slot == 2 ? 0 : k_issue_slot + 1;
+            move_tile_window(k_dram_window, {tile + 1 == nk ? -(nk - 1) * kN0 : kN0, 0});
         };
-        index_t v_issue_tile = 0;
-        index_t v_issue_slot = 0;
-        const auto issue_v   = [&]() {
-            v_lds_write_window.set_bottom_tensor_view_data_ptr(v_issue_slot ? v_buf1 : v_buf0);
-            v_issue_slot ^= 1;
+        const auto issue_v = [&](index_t tile, index_t slot) {
+            v_lds_write_window.set_bottom_tensor_view_data_ptr(slot ? v_buf1 : v_buf0);
             load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-            const bool wrap = v_issue_tile + 1 == nk;
-            move_tile_window(v_dram_window, PingPong::VSeqOffset(wrap ? -(nk - 1) * kN0 : kN0));
-            v_issue_tile = wrap ? 0 : v_issue_tile + 1;
+            move_tile_window(v_dram_window,
+                             PingPong::VSeqOffset(tile + 1 == nk ? -(nk - 1) * kN0 : kN0));
         };
-
+        // the key tile `ahead` (1 or 2) after key tile i_k
+        const auto tile_after = [&](index_t i_k, index_t ahead) {
+            index_t t = i_k + ahead;
+            t -= t >= nk ? nk : 0;
+            return t >= nk ? t - nk : t; // nk == 1
+        };
         // a trip's first kK0 slice of K, read ahead of its QK
         using KTile           = decltype(load_tile(k_lds_read_window));
         auto k_tiles          = generate_tuple([](auto) { return KTile{}; }, number<k0_loops>{});
@@ -376,9 +343,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // prologue: Q_0, V_0, K_0, K_1; every transfer landed
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         move_tile_window(q_dram_window, {kM0, 0});
-        issue_v();
-        for(index_t t = 0; t < 2 && t < num_total; ++t)
-            issue_k();
+        issue_v(0, 0);
+        issue_k(0, 0);
+        if(num_total > 1)
+            issue_k(tile_after(0, 1), 1);
         s_wait_tensorcnt_barrier<0>();
         auto q_tile = load_tile(q_lds_read_window);
         prefetch_k(0);
@@ -400,21 +368,22 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 o_pending = false;
             }
             // V, K (and a Q) of this trip landed (the next trip's K, issued a trip earlier,
-            // retired before them); every wave is done with the last trip's buffers
+            // retired before them); every wave is done with the last trip's buffers. The Q goes
+            // out ahead of the head's V and K: behind them (the next head waiting for all but
+            // the Q) GDPA at TCX's 256 keys took 1.6% longer.
             s_wait_tensorcnt_barrier<0, 0>();
-            q_pending = false;
-            if(i_k == q_issue_trip && i_q + 1 < num_q_tiles)
+            const index_t next_slot = k_slot == 2 ? 0 : k_slot + 1;
+            q_pending               = i_k == q_issue_trip && i_q + 1 < num_q_tiles;
+            if(q_pending)
             {
                 load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
                 move_tile_window(q_dram_window, {kM0, 0});
-                q_pending = true;
             }
             if(i_total + 1 < num_total)
-                issue_v();
+                issue_v(tile_after(i_k, 1), v_slot ^ 1);
             if(i_total + 2 < num_total)
-                issue_k();
+                issue_k(tile_after(i_k, 2), next_slot == 2 ? 0 : next_slot + 1);
 
-            const index_t next_slot = k_slot == 2 ? 0 : k_slot + 1;
             {
                 // S = Q K^T: the first slice already in registers
                 clear_tile(s_acc);
@@ -448,10 +417,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         });
                 }
 
-                // P = act(S) / (0.5 scale_s)
+                // P = act(scale_s S), without its constant factor where O takes it
                 auto p_compute = make_static_distributed_tensor<SMPLComputeDataType>(
                     s_acc.get_tile_distribution());
-                ApplyGeluUnscaled(s_acc, p_compute, scale_s);
+                attention_activation_x2<Base::Activation, kActFactorOnO>(
+                    s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
                 [[maybe_unused]] int32_t p_scale = 0;
                 auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
 
@@ -486,13 +456,18 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             {
                 if(i_q + 1 < num_q_tiles)
                 {
+                    // the next Q into registers, once it (not the transfers behind it) landed
                     // the next Q into registers (issued at an earlier head, or at this one)
                     if(q_pending)
                         s_wait_tensorcnt_barrier<0>();
                     q_tile = load_tile(q_lds_read_window);
                     block_sync_lds<0>(); // every wave read Q: its region takes the O shuffle
                 }
-                tile_elementwise_inout([&](auto& o) { o *= 0.5f * scale_s; }, o_acc);
+                if constexpr(kActFactorOnO)
+                {
+                    const float f = attention_activation_out_factor<Base::Activation>(scale_s);
+                    tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
+                }
                 store_o(o_acc, i_q, static_cast<void*>(o_stage));
                 o_pending = true;
                 clear_tile(o_acc);

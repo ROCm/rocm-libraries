@@ -373,8 +373,9 @@ struct fmha_fwd_args
 
     // Group mode: a hint that the batches' query and key lengths are about equal. FmhaFwdKernel
     // then keeps the m-tiles of a (batch, head), which stream the same K/V, on one XCD, as it
-    // does for batch mode; with uneven lengths, whole-batch XCD segments would leave the XCDs
-    // unbalanced. Performance only: any value gives the same results.
+    // does for batch mode (and always for broadcast_q); with uneven lengths whole-batch XCD
+    // segments would leave the XCDs unbalanced. Performance only: any value gives the same
+    // results.
     bool uniform_seqlens = false;
 };
 

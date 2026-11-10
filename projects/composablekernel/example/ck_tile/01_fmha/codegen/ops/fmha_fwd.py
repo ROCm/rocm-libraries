@@ -1793,7 +1793,6 @@ def _gfx125_seqlen_k_at_least(value):
     )
 
 
-GFX125_IS_SOFTMAX = "(t.activation == ck_tile::BlockAttentionActivationEnum::SOFTMAX)"
 # Pipelines that compute a base-2 LSE (fmha_fwd_args::lse_log2) themselves, through fmha_lse
 QR_TDM_LSE_LOG2_PIPELINES = (
     "qr_tdm",
@@ -1809,16 +1808,6 @@ GFX125_GDPA_HDIMS = ((128, 128),)
 # with 32-key tiles, which leave room for a third K buffer in a workgroup's third of the LDS
 # (gfx1250, TCX 768 x 12288 queries x 256 keys: 2.93 ms, the 64-key tile 3.01 ms).
 GFX125_GDPA_TILE_OWNER = "gdpa"
-
-
-def _gfx125_qr_tdm_pingpong_tile_range(hdim_pair):
-    """The range condition qr_tdm_pingpong's tiles carry for (hdim, hdim_v): softmax calls
-    follow _gfx125_qr_tdm_pingpong_range; GDPA, which only the 128-row tile serves, takes
-    every query."""
-    rng = _gfx125_qr_tdm_pingpong_range(hdim_pair)
-    if rng == "true":
-        return rng
-    return f"(!{GFX125_IS_SOFTMAX} || ({rng}))"
 
 
 # O layouts the d128 async O stores (qr_tdm_sched's kUseAsyncLdsOStore, the GDPA q-loop's) can
@@ -1868,7 +1857,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair):
         " || (t.mask_type == mask_enum::no_mask && a.max_seqlen_q >= "
         f"{GFX125_QR_TDM_PINGPONG_M128_DENSE_MIN_SEQLEN_Q}))"
     )
-    rng = _gfx125_qr_tdm_pingpong_tile_range(hdim_pair)
+    # softmax only: GDPA runs on its own tile (GFX125_GDPA_TILE_OWNER)
+    rng = _gfx125_qr_tdm_pingpong_range(hdim_pair)
     if hdim >= 512:
         # 32 keys per tile: two whole-row K buffers of 64 keys and V would take 192 KB,
         # leaving no second resident block. 32 keys hold two warps on N, so the
@@ -1895,7 +1885,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair):
     )  # fmt: skip
     if hdim >= 256:
         return tiles[:2]
-    # four warps on N need 64 V columns, so narrower heads have no short-query tile
+    # the warps on N need at least 64 V columns, so narrower heads have no short-query tile
     return tiles[1:] if hdim_v < 64 else tiles
 
 
@@ -2233,15 +2223,12 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # store takes the O layouts of GFX125_QR_TDM_SCHED_D128_O_LAYOUT.
                 if (hdim, hdim_v) in GFX125_GDPA_HDIMS:
                     no_mask = "no" if mask_impl == "generic" else "s_no"
-                    pp_sp, pp_vbs = GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE.get(
-                        (hdim, hdim_v), (0, 0)
-                    )
                     gdpa_constraint = CppConstraint(
                         f"a.hdim_q == {hdim} && a.hdim_v == {hdim_v} && "
                         + GFX125_QR_TDM_SCHED_D128_O_LAYOUT
                     )
                     for spad in ("f", "t"):
-                        pipelines.append(FmhaFwdPipeline("qr_tdm_pingpong", "row", spad, spad, "f", "f", "f", "no", "f", "f", qscale, no_mask, "f", "f", "f", F_constraint=gdpa_constraint, F_pp_slice_prefetch=pp_sp, F_pp_v_before_softmax=pp_vbs, F_activation="fast_gelu"))  # fmt: skip
+                        pipelines.append(FmhaFwdPipeline("qr_tdm_pingpong", "row", spad, spad, "f", "f", "f", "no", "f", "f", qscale, no_mask, "f", "f", "f", F_constraint=gdpa_constraint, F_activation="fast_gelu"))  # fmt: skip
 
             # qr_tdm_sched serves only the head dims qr_tdm_pingpong leaves queries to (see
             # _gfx125_qr_tdm_pingpong_range); the others would never be dispatched.

@@ -1777,16 +1777,19 @@ struct FmhaFwdKernel
     // Whether every (batch, head) has the same work. The grid is sized by the
     // longest sequence, so with per-batch lengths (group mode, or cu_seqlen_q/k
     // in batch mode) the short batches' blocks exit early and whole-batch XCD
-    // segments would leave the XCDs unbalanced; those keep the round-robin,
-    // unless the caller vouches for about equal lengths (uniform_seqlens). The
-    // round-robin spreads the m-tiles of a (batch, head) over the XCDs, and each
-    // XCD's L2 fetches their K/V again (gfx1250, TCX: a 512-row broadcast Q over
-    // 768 x 12288 keys fetched 2.1x the K/V from HBM; 128 queries over 1152 x 772
-    // keys on 64-row tiles: -19% with the remap).
+    // segments would leave the XCDs unbalanced; those keep the round-robin.
+    // Group mode with about equal lengths does not (uniform_seqlens, from the
+    // caller, or a broadcast Q block, which every batch shares): the round-robin
+    // spreads the m-tiles of a (batch, head) over the XCDs, and each XCD's L2
+    // fetches their K/V again (gfx1250, TCX: a 512-row broadcast Q over 768 x
+    // 12288 keys fetched 2.1x the K/V from HBM; 128 queries over 1152 x 772 keys
+    // on 64-row tiles: -19% with the remap). Checking the lengths here instead
+    // (seqstart against max_seqlen_q/k) cost every block two scalar loads ahead
+    // of its tile index: +2% on those 15-60 us kernels.
     CK_TILE_DEVICE static bool HasUniformWork([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode)
-            return kargs.uniform_seqlens;
+            return kargs.uniform_seqlens || kargs.broadcast_q;
         else
             return kargs.cu_seqlen_q_ptr == nullptr && kargs.cu_seqlen_k_ptr == nullptr;
     }
