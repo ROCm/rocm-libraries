@@ -104,7 +104,8 @@ compare UIDs across output files. When library generation reads a logic file
 whose solution has no `SolutionUID`, it assigns a UID for that build only and
 does not write it back to the file. Uniqueness across the shipped logic tree
 is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
-(`tox -e logic-corpus`).
+(`tox -e logic-corpus`), and `TensileCreateLibrary` fails when one
+architecture's assembled library maps a UID to two solution indices.
 
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
@@ -112,6 +113,3 @@ whatever UID the source solution had. Geko's `merge_solutions`, which a tune
 runs and which can also run on its own, replaces only missing, zero,
 malformed, or colliding UIDs in the libraries it returns, after merging
 solutions with the same `SolutionNameMin`. It does not edit its input files.
-
-Mandatory uniqueness in library generation is introduced by a later migration
-step.
