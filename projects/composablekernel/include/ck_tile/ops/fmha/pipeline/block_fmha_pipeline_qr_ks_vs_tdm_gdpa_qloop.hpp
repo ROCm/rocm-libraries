@@ -403,7 +403,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 PingPong::template SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
                                                          Gemm0T::MIterPerWarp *
                                                              Gemm0T::NIterPerWarp * k0_loops,
-                                                         0,
                                                          kQkReadAheadWmma>();
                 move_tile_window(k_lds_read_window, {0, -kK0 * (k0_loops - 1)});
 
@@ -448,7 +447,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 PingPong::template SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
                                                          Gemm1T::MIterPerWarp *
                                                              Gemm1T::NIterPerWarp * k1_loops,
-                                                         0,
                                                          kPvReadAheadWmma>();
             }
 

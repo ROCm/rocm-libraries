@@ -296,12 +296,11 @@ struct FmhaFwdKernel
     static constexpr index_t kAsyncOStoreBytes          = 16;
     static constexpr index_t kAsyncOStoreVec            = kAsyncOStoreBytes / sizeof(ODataType);
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
-    // Match qr_tdm plus the validated sched D64/D128 variants. Sched D192 keeps
-    // the existing head-major remap. GetTileIndex additionally requires batch
-    // BHSD, square causal attention, one V tile, and no dropout for this order.
+    // Match qr_tdm plus the validated sched D128 variant (the only one generated).
+    // GetTileIndex additionally requires batch BHSD, square causal attention, one V
+    // tile, and no dropout for this order.
     static constexpr bool kUseBatchLocalCausalOrder =
-        detail::uses_qr_tdm_lds_arena_v<FmhaPipeline> || kIsTdmSchedD128 ||
-        (kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 64);
+        detail::uses_qr_tdm_lds_arena_v<FmhaPipeline> || kIsTdmSchedD128;
 
     // This family was measured without LSE output. Keep LSE-writing variants
     // on their existing mapping until their performance is validated separately.
@@ -1779,18 +1778,22 @@ struct FmhaFwdKernel
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal
     // tiles within one sequence still have different amounts of work. Group mode
     // has per-batch lengths, so whole-batch XCD segments could leave the XCDs
-    // unbalanced, except with about equal lengths (uniform_seqlens, from the
-    // caller) or a broadcast Q block, which every batch shares: there the
-    // round-robin spreads the m-tiles of a (batch, head) over the XCDs, and each
-    // XCD's L2 fetches their K/V again (gfx1250, TCX: a 512-row broadcast Q over
-    // 768 x 12288 keys fetched 2.1x the K/V from HBM; 128 queries over 1152 x 772
-    // keys on 64-row tiles: -19% with the partitioning). Checking the lengths in
-    // the kernel (seqstart against max_seqlen_q/k) cost every block two scalar
-    // loads ahead of its tile index: +2% on those 15-60 us kernels.
+    // unbalanced; it takes the partitioning only for a broadcast Q block, which
+    // every batch shares, or when the caller vouches for about equal lengths
+    // (uniform_seqlens). There the round-robin would spread
+    // the m-tiles of a (batch, head) over the XCDs, and each XCD's L2 would fetch
+    // their K/V again (gfx1250, 2 heads x 1152 batches of 128 queries over ~772
+    // keys, d64 on 64-row tiles: -19% with the partitioning). The caller decides,
+    // not the kernel: checking the lengths here (seqstart against the longest)
+    // cost every workgroup two scalar loads ahead of its tile index, +2% on such
+    // 15-60 us kernels.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode)
-            return kargs.uniform_seqlens || kargs.broadcast_q;
+            return kargs.broadcast_q ||
+                   (kargs.uniform_seqlens && kargs.seqlen_q_ptr == nullptr &&
+                    kargs.seqlen_k_ptr == nullptr && kargs.cu_seqlen_q_ptr == nullptr &&
+                    kargs.cu_seqlen_k_ptr == nullptr);
         else
             return kargs.cu_seqlen_q_ptr == nullptr && kargs.cu_seqlen_k_ptr == nullptr;
     }
