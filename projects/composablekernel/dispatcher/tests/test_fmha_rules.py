@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -14,6 +15,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "codegen"))
 from fmha.validation import GFX11_BATCH_PREFILL_M0, validate_config, load_arch_specs
 
 SPECS = load_arch_specs()
+
+if importlib.util.find_spec("numpy"):
+    import numpy  # noqa: F401  # numpy cannot be re-imported after patch.dict(sys.modules)
 
 
 def _base_config(
@@ -100,6 +104,35 @@ class TestValidateConfig(unittest.TestCase):
         r = validate_config(_base_config(arch="gfx000"), SPECS)
         self.assertFalse(r.valid)
         self.assertTrue(any("architecture" in e for e in r.errors))
+
+    def test_bf8_rejected(self):
+        for family in ("fwd", "fwd_splitkv", "fwd_appendkv", "batch_prefill"):
+            with self.subTest(family=family):
+                cfg = _base_config(family=family, dtype="bf8", arch="gfx942")
+                r = validate_config(cfg, SPECS)
+                self.assertFalse(r.valid)
+                self.assertIn("bf8 was removed from FMHA; use fp8 or fp8bf16", r.errors)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("numpy"), "instance_gen imports fmha_utils (numpy)"
+    )
+    def test_sweep_warns_on_unsupported_dtype(self):
+        codegen_dir = os.path.join(os.path.dirname(__file__), "..", "codegen", "fmha")
+        sweep_cfg = {
+            "variant": "appendkv",
+            "trait_config": {"data_type": {"values": ["bf8"]}},
+        }
+        with mock.patch.object(sys, "path", [codegen_dir, *sys.path]):
+            with mock.patch.dict(sys.modules):
+                import instance_gen
+
+                with tempfile.TemporaryDirectory() as d:
+                    sweep = os.path.join(d, "bf8.json")
+                    with open(sweep, "w") as f:
+                        json.dump(sweep_cfg, f)
+                    with self.assertWarnsRegex(UserWarning, "bf8"):
+                        configs = instance_gen.expand_sweep(sweep, "gfx942")
+        self.assertEqual(configs, [])
 
     def test_v3_hdim128_valid(self):
         r = validate_config(_base_config(pipeline="v3", hdim_q=128, hdim_v=128), SPECS)

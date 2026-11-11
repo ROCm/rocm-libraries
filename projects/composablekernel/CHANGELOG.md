@@ -15,6 +15,8 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 ### Removed
 
+* Removed the CK Tile FMHA `bf8` data type from the FMHA example, the dispatcher FMHA code generator, and the Tile Engine FMHA benchmark; use `fp8` or `fp8bf16` instead.
+
 ### Optimized
 
 * Improved FMHA forward performance on gfx1250 for the FP16/BF16 qr_tdm_sched kernels by trying a 128-by-128 Q/K sequence tile for head dimension 64 and forming causal and sliding-window mask bounds once per row. Square top-left/bottom-right sliding windows with right window 0 now use the batch-local workgroup order of qr_tdm and scheduled head dimension 64/128 kernels, the global causal order of qr_tdm_fp8_sched, and the XCD grouping of eligible scheduled BF16 head dimension 128 MHA kernels.
