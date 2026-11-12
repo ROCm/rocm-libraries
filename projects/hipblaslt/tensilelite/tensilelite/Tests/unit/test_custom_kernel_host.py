@@ -81,6 +81,84 @@ def test_assign_custom_kernel_params_basic_derivation():
     assert state["_GlobalAccumulation"] is None  # GlobalSplitUAlgorithm == ""
 
 
+def _gsu_state(algorithm, **over):
+    state = _custom_kernel_state(
+        GlobalSplitU=16,
+        GlobalSplitUAlgorithm=algorithm,
+        InternalSupportParams={"SupportUserGSU": True},
+        **over,
+    )
+    state["CustomKernel"]["grid"] = ["TilesX", "TilesYGSU", "Batch"]
+    return state
+
+
+@pytest.mark.parametrize("algorithm, code", [
+    ("MultipleBuffer", 2),
+    ("MultipleBufferSingleKernel", 3),
+])
+def test_assign_custom_kernel_params_publishes_accumulation_on_descriptor(algorithm, code):
+    state = _gsu_state(algorithm)
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] == algorithm
+    assert state["CustomKernel"]["globalAccumulation"] == code
+
+
+def test_assign_custom_kernel_params_single_buffer_needs_a_conversion():
+    same = _gsu_state("SingleBuffer")
+    Solution._assignCustomKernelParameters(same)
+    assert same["CustomKernel"]["globalAccumulation"] == 0
+
+    wide = _gsu_state("SingleBuffer", ProblemType={"DestDataType": DataType("h")})
+    Solution._assignCustomKernelParameters(wide)
+    assert wide["CustomKernel"]["globalAccumulation"] == 1
+
+
+def test_assign_custom_kernel_params_streamk_publishes_partials_buffer():
+    state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] == "PartialsBuffer"
+    assert state["CustomKernel"]["globalAccumulation"] == 4
+
+
+def test_assign_custom_kernel_params_declared_accumulation_wins_over_algorithm():
+    state = _gsu_state("MultipleBufferSingleKernel")
+    state["CustomKernel"]["globalAccumulation"] = 2
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] == "MultipleBuffer"
+    assert state["CustomKernel"]["globalAccumulation"] == 2
+
+
+def test_assign_custom_kernel_params_declared_accumulation_beats_streamk_derivation():
+    state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
+    state["CustomKernel"]["globalAccumulation"] = 0
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] is None
+    assert state["CustomKernel"]["workspaceType"] == "None"
+    assert state["_WorkspaceSizePerElemC"] == 0
+
+
+def test_assign_custom_kernel_params_declared_partials_buffer_derives_workspace():
+    state = _custom_kernel_state()
+    state["CustomKernel"]["globalAccumulation"] = 4
+    Solution._assignCustomKernelParameters(state)
+
+    assert state["_GlobalAccumulation"] == "PartialsBuffer"
+    assert state["CustomKernel"]["workspaceType"] == "StreamKWithReduction"
+    assert state["CustomKernel"]["workspaceSizePerElemC"] == 4
+
+
+@pytest.mark.parametrize("bad", [5, -1, 2.0, "MultipleBuffer"])
+def test_assign_custom_kernel_params_rejects_unknown_accumulation(bad):
+    state = _custom_kernel_state()
+    state["CustomKernel"]["globalAccumulation"] = bad
+    with pytest.raises(RuntimeError, match="declares globalAccumulation"):
+        Solution._assignCustomKernelParameters(state)
+
+
 def test_assign_custom_kernel_params_unset_macrotile_falls_back_to_logic_file():
     # Any handwritten kernel without MI fields and without an MTxxx name token
     # reaches here with macrotile [0, 0, 0]. Taking that zero over the logic-file tile put

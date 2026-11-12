@@ -260,6 +260,7 @@ class TestForceGenerateKernel:
             "MacroTile1": 128,
             "DepthU": 32,
             "NumThreads": 256,
+            "_GlobalAccumulation": None,
         }
 
     def test_overflowing_kernel_is_rejected_by_default(self):

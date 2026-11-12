@@ -2444,21 +2444,35 @@ class Solution(collections.abc.Mapping):
     if oneSlicePerTile:
       state.setdefault("InternalSupportParams", {})["SupportUserGSU"] = False
 
-    # Derive _GlobalAccumulation from GlobalSplitUAlgorithm so the C++
-    # runtime sees a non-zero sizeMapping.globalAccumulation for GSU>1
-    # solutions.  Without this the legacy beta-only kernel
-    # (`Cijk_<dT>_BiasS`) was launched and not found in the library.
-    state["_GlobalAccumulation"]    = None
-    if requiresPartialReduction(state):
-      state["_GlobalAccumulation"] = 'PartialsBuffer'
-    elif state.get("GlobalSplitUAlgorithm", "") == 'SingleBuffer':
-      computeName = state["ProblemType"]["ComputeDataType"].toName()
-      if computeName != state["ProblemType"]["DestDataType"].toName():
-        state["_GlobalAccumulation"] = 'SingleBuffer'
-    elif state.get("GlobalSplitUAlgorithm", "") == 'MultipleBuffer':
-      state["_GlobalAccumulation"] = 'MultipleBuffer'
-    elif state.get("GlobalSplitUAlgorithm", "") == 'MultipleBufferSingleKernel':
-      state["_GlobalAccumulation"] = 'MultipleBufferSingleKernel'
+    accumulationModes = (None, 'SingleBuffer', 'MultipleBuffer',
+                         'MultipleBufferSingleKernel', 'PartialsBuffer')
+    declaredAccumulation = customKernelState.get("globalAccumulation")
+    if declaredAccumulation is not None:
+      if (not isinstance(declaredAccumulation, int)
+          or not 0 <= declaredAccumulation < len(accumulationModes)):
+        raise RuntimeError(
+          f"Custom kernel '{customKernelState.get('name', '?')}' declares "
+          f"globalAccumulation {declaredAccumulation!r}, which is not an integer "
+          f"from 0 to {len(accumulationModes) - 1}.")
+      state["_GlobalAccumulation"] = accumulationModes[declaredAccumulation]
+    else:
+      # Derive _GlobalAccumulation from GlobalSplitUAlgorithm so the C++
+      # runtime sees a non-zero sizeMapping.globalAccumulation for GSU>1
+      # solutions.  Without this the legacy beta-only kernel
+      # (`Cijk_<dT>_BiasS`) was launched and not found in the library.
+      state["_GlobalAccumulation"]    = None
+      if requiresPartialReduction(state):
+        state["_GlobalAccumulation"] = 'PartialsBuffer'
+      elif state.get("GlobalSplitUAlgorithm", "") == 'SingleBuffer':
+        computeName = state["ProblemType"]["ComputeDataType"].toName()
+        if computeName != state["ProblemType"]["DestDataType"].toName():
+          state["_GlobalAccumulation"] = 'SingleBuffer'
+      elif state.get("GlobalSplitUAlgorithm", "") == 'MultipleBuffer':
+        state["_GlobalAccumulation"] = 'MultipleBuffer'
+      elif state.get("GlobalSplitUAlgorithm", "") == 'MultipleBufferSingleKernel':
+        state["_GlobalAccumulation"] = 'MultipleBufferSingleKernel'
+    customKernelState["globalAccumulation"] = accumulationModes.index(state["_GlobalAccumulation"])
+
     state["CUOccupancy"]            = Solution._declaredCustomKernelOccupancy(state)
     state["MathClocksUnrolledLoop"] = 0
     state["PackedC0IndicesX"] = []

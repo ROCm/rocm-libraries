@@ -39,6 +39,7 @@ def _kernel():
         "MacroTile1": 128,
         "DepthU": 32,
         "NumThreads": 256,
+        "_GlobalAccumulation": None,
     }
 
 
