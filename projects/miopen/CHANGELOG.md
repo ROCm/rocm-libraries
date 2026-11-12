@@ -16,6 +16,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Reduce] Fixed an out-of-bounds shared-memory read in warp-wise reductions that return indices,
   when the compute type has no built-in shuffle support (compute types other than FP32 and FP64, for
   example FP16). The results were not affected.
+* [Tests] Install `addkernels` beside the combined `miopen_gtest` executable so the
+  installed quick CPU inliner test can execute its real helper instead of failing
+  with command-not-found.
 * [Conv] Fixed deterministic convolutions that reused the find-db record and the cached invokers
   of a non-deterministic call with the same problem. The deterministic call could return a stale
   time and, in one handle, run a non-deterministic split-K kernel. The find-db key now contains
@@ -85,7 +88,13 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace is reported.
 
 ### Added
-* [CI] Added gfx1250 FFM quick-subset coverage through the native TheRock `miopen-gfx1250-rocjitsu-quick` CPU test component. Its TheRock-owned source runner consumes existing MIOpen/CK artifacts without rebuilding them; test-only selection requires a TheRock ref containing the component.
+* [CI] Added a MIOpen-owned `rocjitsu-quick` category sharing the FFM baseline and
+  additional Smoke/CPU coverage. The installed architecture-aware runner consumes
+  PR-built MIOpen/CK artifacts through the native TheRock gfx1250 CPU component;
+  a single target registry enables adding further architectures after qualification.
+  Static exclusions and adaptive coverage policy live in `test_categories.yaml`.
+  CPU checks run in isolated parallel shards, followed by GPU checks at up to
+  16 simulator dispatch workers; merged reports require every selected identity.
 * [Conv] Added `ConvDirectDepthwiseFwd2D`, a direct 2D depthwise forward convolution solver for
   RDNA3, RDNA3.5 and RDNA4 (`gfx110X`, `gfx115X`, `gfx120X`). It covers fp16, bf16 and fp32 NCHW
   filters up to 7x7 and is selected through Find mode.
@@ -107,6 +116,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Conv] Refreshed the 2D and 3D TunaNet solver-selection heuristics for gfx942 and gfx950 to
   support the current solver set (including `ConvHipConv`, depthwise, and Winograd variants) and
   improve top-1 accuracy and time-regret across all four architecture/dimension combinations.
+* [CI] Temporarily exclude GPU HipConv solver suites from the `rocjitsu-quick` category
+  pending the HipConv kernel-image loading fix. Host checks and ordinary hardware
+  categories remain unchanged; remove the exclusion once the fix lands.
 * [Conv] Enabled the 2D and 3D grouped forward CK xdlops solvers in deterministic mode. Forward
   never uses split-K, so these solvers are deterministic; previously, deterministic forward
   convolutions could only use the GEMM and naive solvers.
