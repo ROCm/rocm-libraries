@@ -576,10 +576,12 @@ def test_kernel_source_failure_is_a_generation_failure(fakeCodegen):
 # Code object routing.
 # --------------------------------------------------------------------------- #
 def recordingLinker(links):
-    def link(objects, destination):
+    def link(objects, destination, threads=1):
         links[destination] = list(objects)
         Path(destination).write_bytes(b"")
 
+    # The build reads the compiler path off the linker; none means no target ID probing.
+    link.path = None
     return link
 
 
