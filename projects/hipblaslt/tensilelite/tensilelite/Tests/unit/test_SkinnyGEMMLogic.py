@@ -86,7 +86,7 @@ class TestPool:
             assert any((upIters - 1) * step < k <= upIters * step for k in ks), knobs
 
     def test_size(self, pool):
-        assert len(pool) == 172
+        assert len(pool) == 132
 
 
 class TestKCoverage:

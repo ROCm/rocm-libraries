@@ -147,8 +147,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2, 2, 1024, 1024, 1, 1, 2048, 2048]
   params: {bm: 2, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [2, 2, 1024, 1024, 1, 1, 3072, 3072]
-  params: {bm: 1, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2, 2, 1024, 1024, 1, 1, 4096, 8192]
   params: {bm: 1, tn: 1, lanesK: 64, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2, 2, 1024, 1024, 1, 1, 8193, 25600]
@@ -419,8 +417,6 @@
   params: {bm: 4, tn: 4, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [4, 4, 32769, 51200, 1, 1, 4100, 4100]
   params: {bm: 4, tn: 4, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [4, 4, 151936, 151936, 1, 1, 1024, 2048]
-  params: {bm: 4, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [4, 4, 151936, 151936, 1, 1, 4096, 4100]
   params: {bm: 4, tn: 4, lanesK: 8, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [4, 6, 2049, 4095, 1, 1, 4100, 4100]
@@ -499,8 +495,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [6, 6, 2048, 2048, 1, 1, 3072, 6144]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [6, 6, 2048, 2048, 1, 1, 6145, 8192]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [6, 6, 2048, 2048, 1, 1, 8193, 25600]
   params: {bm: 3, tn: 5, lanesK: 64, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [6, 6, 2049, 4095, 1, 1, 5120, 5120]
@@ -557,10 +551,6 @@
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [7, 7, 2048, 2048, 1, 1, 3072, 3072]
   params: {bm: 4, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [7, 7, 2048, 2048, 1, 1, 6144, 6144]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [7, 7, 2048, 2048, 1, 1, 7168, 8192]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [7, 7, 4096, 4096, 1, 1, 1024, 1024]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [7, 7, 4096, 4096, 1, 1, 7168, 7168]
@@ -593,8 +583,6 @@
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8, 8, 1025, 2047, 1, 1, 8192, 14336]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [8, 8, 2048, 2048, 1, 1, 1024, 2048]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8, 8, 2048, 2048, 1, 1, 2049, 3072]
   params: {bm: 4, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8, 8, 2048, 2048, 1, 1, 3073, 8192]
@@ -669,8 +657,6 @@
   params: {bm: 4, tn: 4, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [12, 12, 1024, 1024, 1, 1, 1024, 3072]
   params: {bm: 3, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [12, 12, 1024, 1024, 1, 1, 3073, 14336]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [12, 12, 1024, 1024, 1, 1, 25600, 25600]
   params: {bm: 3, tn: 5, lanesK: 64, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [12, 12, 1025, 2047, 1, 1, 1024, 1024]
@@ -745,8 +731,6 @@
   params: {bm: 4, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [16, 16, 2049, 4096, 1, 1, 5120, 5120]
   params: {bm: 2, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [16, 16, 4096, 4096, 1, 1, 25600, 25600]
-  params: {bm: 4, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [16, 16, 5120, 5120, 1, 1, 16384, 16384]
   params: {bm: 4, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [16, 16, 5121, 8191, 1, 1, 2048, 2048]
@@ -789,14 +773,10 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 2, prefetch: 3, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 2, 2, 1, 1, 4096, 4100]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 2, 2, 1, 1, 5120, 5120]
-  params: {bm: 1, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 2, 2, 1, 1, 6144, 14336]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 2, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 2, 3, 1, 1, 14337, 25600]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 3, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 3, 3, 1, 1, 1024, 1024]
-  params: {bm: 1, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 3, 3, 1, 1, 7168, 14336]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 3, 4, 1, 1, 4096, 4096]
@@ -805,8 +785,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 4, 4, 1, 1, 2048, 2048]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 4, 4, 1, 1, 3072, 3072]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 4, 4, 1, 1, 6145, 8192]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 4, 4, 1, 1, 8193, 14336]
@@ -817,8 +795,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 3, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 5, 5, 1, 1, 6144, 7168]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 6, 6, 1, 1, 1024, 1024]
-  params: {bm: 1, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 6, 6, 1, 1, 2048, 3072]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 2, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 6, 6, 1, 1, 3073, 4096]
@@ -857,10 +833,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 1024, 13, 15, 1, 1, 3072, 3072]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 13, 15, 1, 1, 4096, 8192]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [1024, 1024, 16, 16, 1, 1, 1024, 8192]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 2047, 1, 1, 1, 1, 3072, 3072]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1024, 2047, 3, 3, 1, 1, 2048, 2048]
@@ -937,20 +909,14 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 3, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [1025, 2048, 8, 8, 1, 1, 8193, 14336]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [2048, 2048, 1, 1, 1, 1, 1024, 1024]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 1, 1, 1, 1, 2048, 2048]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 1, 1, 1, 1, 3072, 4096]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 1, 1, 1, 1, 4100, 5120]
   params: {bm: 1, tn: 1, lanesK: 64, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [2048, 2048, 1, 1, 1, 1, 5121, 6144]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 2, 2, 1, 1, 2048, 4100]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 4, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [2048, 2048, 2, 2, 1, 1, 4101, 6144]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 2, 2, 1, 1, 6145, 7168]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2048, 2048, 2, 2, 1, 1, 7169, 8192]
@@ -1029,8 +995,6 @@
   params: {bm: 1, tn: 1, lanesK: 16, waves: 2, prefetch: 3, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2049, 4095, 1, 1, 1, 1, 5120, 5120]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [2049, 4095, 2, 2, 1, 1, 4096, 4096]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2049, 4095, 2, 2, 1, 1, 5120, 5120]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [2049, 4095, 2, 2, 1, 1, 14336, 14336]
@@ -1179,8 +1143,6 @@
   params: {bm: 3, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [5120, 5120, 1, 1, 1, 1, 1024, 1024]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 4, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [5120, 5120, 1, 1, 1, 1, 2048, 4096]
-  params: {bm: 1, tn: 3, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [5120, 5120, 1, 1, 1, 1, 4097, 6144]
   params: {bm: 1, tn: 2, lanesK: 16, waves: 1, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [5120, 5120, 1, 1, 1, 1, 6145, 25600]
@@ -1301,8 +1263,6 @@
   params: {bm: 4, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8193, 10239, 1, 1, 1, 1, 3072, 7168]
   params: {bm: 1, tn: 1, lanesK: 16, waves: 1, prefetch: 2, upIters: 0, group: 1, numXcds: 1, grid3d: true}
-- range: [8193, 10239, 2, 2, 1, 1, 2048, 2048]
-  params: {bm: 1, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8193, 10239, 2, 2, 1, 1, 3072, 3072]
   params: {bm: 2, tn: 2, lanesK: 16, waves: 2, prefetch: 1, upIters: 0, group: 1, numXcds: 1, grid3d: true}
 - range: [8193, 10239, 2, 2, 1, 1, 4096, 4096]

@@ -769,7 +769,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         NumericsCase{"P1_m5000_n1_k8192", 5000, 1, 8192, 1.0, 0.0, CLayout::SameAsD, 8},
         NumericsCase{"P2_m1_n5000_k8192", 1, 5000, 8192, 1.0, 0.0, CLayout::SameAsD, 8},
-        NumericsCase{"P3_m777_n3_k3000", 777, 3, 3000, 1.0, 0.0, CLayout::SameAsD, 4},
+        NumericsCase{"P3_m777_n3_k3000", 777, 3, 3000, 1.0, 0.0, CLayout::SameAsD, 6},
         NumericsCase{"P4_m3_n777_k3072", 3, 777, 3072, 1.0, 0.0, CLayout::SameAsD, 6},
         NumericsCase{"P1_alpha0p75_beta0", 5000, 1, 8192, 0.75, 0.0, CLayout::SameAsD, 8},
         NumericsCase{"P1_alpha2neg_beta0", 5000, 1, 8192, -2.0, 0.0, CLayout::SameAsD, 8},
@@ -780,17 +780,17 @@ INSTANTIATE_TEST_SUITE_P(
         NumericsCase{"P1_alpha2neg_beta1", 5000, 1, 8192, -2.0, 1.0, CLayout::SameAsD, 4},
         NumericsCase{"P1_alpha2neg_betaNegHalf", 5000, 1, 8192, -2.0, -0.5, CLayout::SameAsD, 4},
         NumericsCase{"P2_alpha0p75_betaNegHalf", 1, 5000, 8192, 0.75, -0.5, CLayout::SameAsD, 4},
-        NumericsCase{"P3_alpha2neg_betaNegHalf", 777, 3, 3000, -2.0, -0.5, CLayout::SameAsD, 2},
+        NumericsCase{"P3_alpha2neg_betaNegHalf", 777, 3, 3000, -2.0, -0.5, CLayout::SameAsD, 3},
         NumericsCase{"P4_alpha0p75_beta1", 3, 777, 3072, 0.75, 1.0, CLayout::SameAsD, 3},
         NumericsCase{"P1_paddedC_beta0", 5000, 1, 8192, 0.75, 0.0, CLayout::Padded, 8},
         NumericsCase{"P2_paddedC_beta1", 1, 5000, 8192, 0.75, 1.0, CLayout::Padded, 4},
         NumericsCase{"P4_paddedC_betaNegHalf", 3, 777, 3072, -2.0, -0.5, CLayout::Padded, 3},
         NumericsCase{"P1_oddLd_beta0", 5000, 1, 8192, 0.75, 0.0, CLayout::OddLd, 8},
         NumericsCase{"P2_oddLd_beta1", 1, 5000, 8192, 0.75, 1.0, CLayout::OddLd, 4},
-        NumericsCase{"P3_oddLd_betaNegHalf", 777, 3, 3000, -2.0, -0.5, CLayout::OddLd, 2},
+        NumericsCase{"P3_oddLd_betaNegHalf", 777, 3, 3000, -2.0, -0.5, CLayout::OddLd, 3},
         NumericsCase{"P1_aliasedC_beta1", 5000, 1, 8192, 0.75, 1.0, CLayout::Aliased, 4},
         NumericsCase{"P2_aliasedC_betaNegHalf", 1, 5000, 8192, -2.0, -0.5, CLayout::Aliased, 4},
-        NumericsCase{"P3_aliasedC_beta1", 777, 3, 3000, 1.0, 1.0, CLayout::Aliased, 2}),
+        NumericsCase{"P3_aliasedC_beta1", 777, 3, 3000, 1.0, 1.0, CLayout::Aliased, 3}),
     [](::testing::TestParamInfo<NumericsCase> const& info) {
         return std::string(info.param.name);
     });
