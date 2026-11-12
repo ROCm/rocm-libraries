@@ -14,9 +14,9 @@ import yaml
 
 pytestmark = pytest.mark.unit
 
-from Tensile.KernelGenerators import (SkinnyGEMM, SkinnyGEMMBench, SkinnyGEMMCells, SkinnyGEMMLogic,
+from tensilelite.KernelGenerators import (SkinnyGEMM, SkinnyGEMMBench, SkinnyGEMMCells, SkinnyGEMMLogic,
                                       SkinnyGEMMReport, SkinnyGEMMTune)
-from Tensile.KernelGenerators.SkinnyGEMMBench import Job, Point, RunRecord
+from tensilelite.KernelGenerators.SkinnyGEMMBench import Job, Point, RunRecord
 
 RING = (1, 1, 16, 1, 1, 0, 1, 1, True, False)
 RING_B = (1, 1, 16, 2, 1, 0, 1, 1, True, False)

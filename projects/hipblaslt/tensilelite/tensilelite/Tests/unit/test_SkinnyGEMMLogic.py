@@ -8,7 +8,7 @@ import yaml
 
 pytestmark = pytest.mark.unit
 
-from Tensile.KernelGenerators import SkinnyGEMM, SkinnyGEMMLogic
+from tensilelite.KernelGenerators import SkinnyGEMM, SkinnyGEMMLogic
 
 RING_PARAMS = {"bm": 1, "tn": 1, "lanesK": 16, "waves": 1, "prefetch": 1, "upIters": 0,
                "group": 1, "numXcds": 1, "grid3d": True}
