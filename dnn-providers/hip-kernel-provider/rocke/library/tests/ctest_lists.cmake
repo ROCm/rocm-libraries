@@ -300,7 +300,8 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TEST
 # bound against the compiled code object, the tiled C++ entries' head-count
 # and arch refusals, the dense segment-combine launch ABI, the drift guard
 # that pins the shared dense spec's C++ mirror to the Python, the
-# oracle-free uniform-probability checker and subject contracts, the gfx942
+# oracle-free uniform-probability checker and subject contracts, the
+# oracle-free coordinate-codeword case and scope contracts, the gfx942
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
 # varlen offset host checks, every attention problem's and spec's refusal of a
 # non-bool flag, the gfx950 dense varlen K/V buffer bound on the emitted
@@ -359,6 +360,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_bwd_memo_bound.py"
     "oracle_free/test_contracts.py"
     "oracle_free/test_permutation_contracts.py"
+    "oracle_free/test_p10_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
     "test_dense_prefill_emit_shapes.py"
