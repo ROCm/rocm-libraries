@@ -140,6 +140,7 @@ def gemm_args_signature(
     dtype: str = "fp16",
     c_dtype: str | None = None,
     c_name: str = "C",
+    row_strides: bool = False,
 ) -> List[Dict[str, Any]]:
     """Standard GEMM kernel args signature: A, B, C ptrs + M, N, K i32s.
 
@@ -153,6 +154,9 @@ def gemm_args_signature(
     but whose output is bf16 — an fp8 C would quantize the result to ~2
     decimal digits for no bandwidth win worth having — and for a split-K
     GEMM, whose output is an `fp32` workspace named by `c_name` (`Cf32`).
+
+    `row_strides=True` appends the A and B row strides in elements (`lda`,
+    `ldb`), the signature of a GEMM built with `TraitSpec.row_strides`.
     """
     _dtype_map = {
         "fp16": "f16",
@@ -193,6 +197,11 @@ def gemm_args_signature(
             {"name": "M", "type": "i32", "size_bytes": 4},
             {"name": "N", "type": "i32", "size_bytes": 4},
             {"name": "K", "type": "i32", "size_bytes": 4},
+        ]
+    if row_strides:
+        sig += [
+            {"name": "lda", "type": "i32", "size_bytes": 4},
+            {"name": "ldb", "type": "i32", "size_bytes": 4},
         ]
     return sig
 
