@@ -288,6 +288,16 @@ the strategy's biggest holes live (see
   leave that bound in every head. The lane needs NumPy and HIP only; its CPU
   contracts run in `rocke_library_attention_cpu_pytest`.
 
+- The [coordinate-codeword check](library/tests/oracle_free/README_codeword.md)
+  (same two CTest entries) launches that kernel on zero Q and a V whose every
+  value encodes its own batch, KV head, key and dimension, into an output
+  allocated between two guards. It requires every stored bit to equal the
+  correctly rounded mean over the legal keys and four store-safety counts to
+  be zero, so a wrong batch, head, row or dimension address, a dropped store or
+  a write outside the tensor fails it. Each owned mutation of the kernel's own
+  output must be rejected, and so must one privately built mutant kernel per
+  seam, including the shipped kernel launched one query row past a whole tile.
+
 - **Shipped packs through hipDNN.** The provider's external integration tests
   run each rocKE pack end to end through hipDNN, pinned to its engine
   (`--test-engine hipkernel:<engine>`). A lane is registered only when the

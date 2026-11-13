@@ -76,7 +76,7 @@ endfunction()
 # attention CPU lane.
 rocke_library_pytest_entry(rocke_oracle_free_pytest GPU
   TESTS oracle_free/test_analytical_dense.py oracle_free/test_permutation_dense.py
-        oracle_free/test_p10_dense.py oracle_free/test_p10_dense_controls.py
+        oracle_free/test_codeword_dense.py oracle_free/test_codeword_dense_controls.py
   ARGUMENTS -v -rs
   LABELS ckc python gpu standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
@@ -363,7 +363,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_bwd_memo_bound.py"
     "oracle_free/test_contracts.py"
     "oracle_free/test_permutation_contracts.py"
-    "oracle_free/test_p10_contracts.py"
+    "oracle_free/test_codeword_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
     "test_dense_prefill_emit_shapes.py"
