@@ -9,6 +9,10 @@ Documentation for rocRAND is available at
 
 * gfx1251 support.
 
+### Optimized
+
+* Improved MTGP32 performance by using one block-wide barrier per generation step instead of two. This affects both the host and device APIs, and the generated values are unchanged.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed
