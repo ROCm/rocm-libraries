@@ -33,8 +33,14 @@
 #include <iostream>
 
 #include "hipblaslt_host.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
+
+#include "hipblaslt_emulation.hpp"
 
 #if defined(HIPBLASLT_VERSION_MAJOR) && defined(HIPBLASLT_VERSION_MINOR) \
     && defined(HIPBLASLT_VERSION_PATCH)                                  \
@@ -125,6 +131,68 @@ namespace
             rocblas_cerr << std::endl << msg << std::endl;
         }
     }
+
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+    // ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES: a whole non-negative byte count (decimal, 0x hex or
+    // leading-0 octal). Any other value is ignored with a warning, leaving the default limit.
+    struct emulation_max_bytes_env
+    {
+        bool   set   = false;
+        size_t value = 0;
+    };
+
+    emulation_max_bytes_env read_emulation_max_bytes_env()
+    {
+        emulation_max_bytes_env result;
+        const char*             env = getenv("ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES");
+        if(!env || !*env)
+            return result;
+        const char* p = env;
+        while(isspace(static_cast<unsigned char>(*p)))
+            p++;
+        char* end                  = const_cast<char*>(p);
+        errno                      = 0;
+        const unsigned long long v = (*p == '-' || *p == '+') ? 0 : strtoull(p, &end, 0);
+        while(isspace(static_cast<unsigned char>(*end)))
+            end++;
+        if(end != p && !*end && errno != ERANGE)
+        {
+            result.set   = true;
+            result.value = v;
+        }
+        else
+        {
+            rocblas_cerr << "rocBLAS warning: ignoring ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES=\""
+                         << env << "\", which is not a byte count; using the default limit."
+                         << std::endl;
+        }
+        return result;
+    }
+
+    // Limit for growing the pool for emulation: ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES if set
+    // (0 = no growth), else a quarter of the headroom clamped to [256 MiB, 8 GiB]. The headroom
+    // keeps the default pool size plus 64 MiB free, because growing reallocates the pool.
+    size_t emulation_workspace_limit(rocblas_handle handle)
+    {
+        static const emulation_max_bytes_env env = read_emulation_max_bytes_env();
+        if(env.set && !env.value)
+            return 0;
+        auto   saved_device_id = handle->push_device_id();
+        size_t free_hbm = 0, total_hbm = 0;
+        if(hipMemGetInfo(&free_hbm, &total_hbm) != hipSuccess)
+            return 0;
+        const size_t reserve
+            = static_cast<size_t>(handle->getDefaultDeviceMemorySize()) + (size_t{64} << 20);
+        const size_t headroom = free_hbm > reserve ? free_hbm - reserve : 0;
+        const size_t limit
+            = env.set ? env.value : std::clamp(headroom / 4, size_t{256} << 20, size_t{8} << 30);
+        return std::min(limit, headroom);
+    }
+
+    // One warning per reason per process (file scope: the caller is a template).
+    std::atomic<unsigned> warned_emulation_cannot_grow{0}; // one bit per reason
+    std::atomic<bool>     warned_emulation_capped{false};
+#endif
 
 #define CHECK_SOLUTION_FOUND(SOL_COUNT)                                                 \
     do                                                                                  \
@@ -593,6 +661,13 @@ namespace
         hipblasLtMatmulPreference_t      pref{};
         hipblasLtMatmulHeuristicResult_t heuristicResult{};
         uint64_t                         last_use = 0; // set by the plan cache at each use
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+        // Holds the handle's emulation strategy. matmulDesc only references it.
+        hipblasLtEmulationDesc_t emulationDesc{};
+#endif
+        // Emulation wants more workspace than the pool has left. Whether the pool may grow can
+        // differ on the next call (capture, memory in use, free memory), so the plan is not cached.
+        bool exceeds_pool = false;
 
         hipblaslt_plan() = default;
 
@@ -605,8 +680,12 @@ namespace
             std::swap(matD, other.matD);
             std::swap(matmulDesc, other.matmulDesc);
             std::swap(pref, other.pref);
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+            std::swap(emulationDesc, other.emulationDesc);
+#endif
             heuristicResult = other.heuristicResult;
             last_use        = other.last_use;
+            exceeds_pool    = other.exceeds_pool;
         }
 
         hipblaslt_plan(const hipblaslt_plan&) = delete;
@@ -624,6 +703,13 @@ namespace
             {
                 HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmulDesc), status);
             }
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+            if(emulationDesc)
+            {
+                HANDLE_HIPBLASLT_ERROR(hipblasLtEmulationDescDestroy(emulationDesc), status);
+            }
+            emulationDesc = nullptr;
+#endif
             for(auto mat : {matD, matC, matB, matA})
             {
                 if(mat)
@@ -651,7 +737,16 @@ namespace
         hipblasOperation_t   transA;
         hipblasOperation_t   transB;
         hipblasComputeType_t computeType;
-        size_t               max_workspace_size;
+
+        // What the pool has left, rounded down to 64 B: allocations round up to 64 B, so an
+        // unaligned remainder could not be allocated and hipBLASLt would be skipped.
+        size_t max_workspace_size;
+
+        // GEMMs hipBLASLt can emulate: real FP64/FP32, one strided GEMM, no explicit solution
+        // index. hipBLASLt's HIPBLAS_EMULATE_* can request emulation without the rocBLAS request,
+        // so the strategy and the workspace query depend only on this.
+        bool    emulation_scope    = false;
+        int32_t emulation_strategy = rocblas_emulation_strategy_default;
 
         // Strided layouts use a batch stride; pointer arrays use a per-matrix buffer offset.
         size_t layoutOffsetA;
@@ -660,21 +755,149 @@ namespace
         size_t layoutOffsetD;
 
         template <typename Ti, typename To, typename Tc>
-        explicit hipblaslt_plan_params(const RocblasContractionProblem<Ti, To, Tc>& prob)
+        hipblaslt_plan_params(const RocblasContractionProblem<Ti, To, Tc>& prob,
+                              bool                                         explicit_solution)
             : batchCount(static_cast<int>(prob.batch_count > 0 ? prob.batch_count : 1))
             , batchMode(prob.strided_batch ? HIPBLASLT_BATCH_MODE_STRIDED
                                            : HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
             , transA(static_cast<hipblasOperation_t>(prob.trans_a))
             , transB(static_cast<hipblasOperation_t>(prob.trans_b))
             , computeType(hipblaslt_compute_type_for<Ti, Tc>(prob.handle))
-            , max_workspace_size(prob.handle->get_available_workspace())
+            , max_workspace_size(prob.handle->get_available_workspace() & ~size_t{63})
             , layoutOffsetA(prob.strided_batch ? prob.batch_stride_a : prob.buffer_offset_a)
             , layoutOffsetB(prob.strided_batch ? prob.batch_stride_b : prob.buffer_offset_b)
             , layoutOffsetC(prob.strided_batch ? prob.batch_stride_c : prob.buffer_offset_c)
             , layoutOffsetD(prob.strided_batch ? prob.batch_stride_d : prob.buffer_offset_d)
         {
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+            if constexpr(std::is_same<Ti, double>{} || std::is_same<Ti, float>{})
+            {
+                static_assert(std::is_same<To, Ti>{} && std::is_same<Tc, Ti>{},
+                              "FP64/FP32 emulation assumes To == Tc == Ti");
+                emulation_scope = prob.strided_batch && batchCount == 1 && !explicit_solution;
+                if(emulation_scope)
+                {
+                    emulation_strategy = static_cast<int32_t>(prob.handle->emulation_strategy);
+                    // xf32 keeps its compute type
+                    if(computeType == hipblaslt_compute_type<Tc>
+                       && (std::is_same<Ti, double>{} ? prob.handle->emulate_double_precision
+                                                      : prob.handle->emulate_single_precision))
+                        computeType = std::is_same<Ti, double>{}
+                                          ? HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT
+                                          : HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT;
+                }
+            }
+#endif
         }
     };
+
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+    // The workspace to offer hipBLASLt for a GEMM it can emulate. Emulation needs more than the
+    // pool remainder (2 GiB at 4096^3 FP64) and runs native below its minimum, so this is the size
+    // it asks for when the pool may grow, else pool_budget. exceeds_pool is set when emulation asks
+    // for more than pool_budget.
+    template <typename Ti, typename To, typename Tc>
+    size_t emulation_workspace_offer(const RocblasContractionProblem<Ti, To, Tc>& prob,
+                                     hipblasLtHandle_t                            handle,
+                                     hipblasLtMatmulDesc_t                        matmulDesc,
+                                     size_t                                       pool_budget,
+                                     bool&                                        exceeds_pool)
+    {
+        const size_t emul_ws = hipblasLtEmulationWorkspaceSize(handle,
+                                                               matmulDesc,
+                                                               hipblaslt_datatype<Ti>,
+                                                               static_cast<int64_t>(prob.m),
+                                                               static_cast<int64_t>(prob.n),
+                                                               static_cast<int64_t>(prob.k),
+                                                               1);
+        // 0 means emulation does not apply here.
+        exceeds_pool = emul_ws > pool_budget;
+        if(!exceeds_pool)
+            return pool_budget;
+
+        size_t offer = pool_budget;
+        // The allocator aborts if asked to grow while device memory is checked out.
+        bool may_grow = rocblas_is_managing_device_memory(prob.handle)
+                        && prob.handle->get_device_memory_in_use() == 0;
+        if(may_grow)
+        {
+            // Growing does hipFree + hipMalloc, which a capture cannot record. The null
+            // stream is queried too: that fails during another stream's global capture.
+            hipStreamCaptureStatus capture = hipStreamCaptureStatusActive;
+            may_grow = hipStreamIsCapturing(prob.handle->get_stream(), &capture) == hipSuccess
+                       && capture == hipStreamCaptureStatusNone;
+        }
+
+        if(!may_grow)
+        {
+            const auto   owner = prob.handle->get_device_memory_owner();
+            const size_t needed
+                = prob.handle->get_device_memory_in_use() + roundup_device_memory_size(emul_ws);
+            const char* reason;
+            const char* remedy;
+            unsigned    bit;
+            if(owner == rocblas_device_memory_ownership::user_owned)
+            {
+                bit    = 1;
+                reason = "it was set by rocblas_set_workspace";
+                remedy = "Passing rocblas_set_workspace a workspace of at least ";
+            }
+            else if(owner == rocblas_device_memory_ownership::user_managed)
+            {
+                bit    = 2;
+                reason = "its size was set by ROCBLAS_DEVICE_MEMORY_SIZE or "
+                         "rocblas_set_device_memory_size";
+                remedy = "Setting ROCBLAS_DEVICE_MEMORY_SIZE or "
+                         "rocblas_set_device_memory_size to at least ";
+            }
+            else if(prob.handle->get_device_memory_in_use() != 0)
+            {
+                bit    = 4;
+                reason = "the calling function holds rocBLAS device memory";
+                remedy = "Setting ROCBLAS_DEVICE_MEMORY_SIZE or "
+                         "rocblas_set_device_memory_size to at least ";
+            }
+            else
+            {
+                bit    = 8;
+                reason = "the stream is being captured, or its capture state could "
+                         "not be read";
+                remedy = "Running a call of this size before the capture, or setting "
+                         "ROCBLAS_DEVICE_MEMORY_SIZE or calling "
+                         "rocblas_set_device_memory_size before the capture with at "
+                         "least ";
+            }
+            if(!(warned_emulation_cannot_grow.fetch_or(bit) & bit))
+                rocblas_cerr << "rocBLAS warning: fixed-point emulation wants " << emul_ws
+                             << " bytes of workspace but the device memory pool "
+                                "cannot grow ("
+                             << reason << "); running with " << pool_budget
+                             << " bytes. Emulation runs slower with less workspace, "
+                                "and below its minimum hipBLASLt runs native GEMM "
+                                "instead. "
+                             << remedy << needed
+                             << " bytes covers this call; larger calls may need more." << std::endl;
+        }
+        else if(const size_t limit = emulation_workspace_limit(prob.handle); emul_ws > limit)
+        {
+            offer = std::max(pool_budget, limit);
+            if(!warned_emulation_capped.exchange(true))
+                rocblas_cerr << "rocBLAS warning: fixed-point emulation wants " << emul_ws
+                             << " bytes of workspace; running with " << offer << " bytes (limit "
+                             << limit
+                             << "). Emulation runs slower with less workspace, and below its "
+                                "minimum hipBLASLt runs native GEMM instead. "
+                                "ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES sets this limit "
+                                "(0 turns growth off)."
+                             << std::endl;
+        }
+        else
+        {
+            offer = emul_ws;
+        }
+        return offer;
+    }
+#endif
 
     // Build in the caller's empty plan so it owns the objects even if a later step throws.
     template <typename Ti, typename To, typename Tc>
@@ -759,12 +982,37 @@ namespace
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
             matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &params.transB, sizeof(int32_t)));
 
+        size_t max_workspace_size = params.max_workspace_size;
+#if ROCBLAS_HIPBLASLT_HAS_FP_EMULATION
+        if(params.emulation_scope)
+        {
+            // Pass a non-default handle strategy to hipBLASLt before the workspace query uses it.
+            if(params.emulation_strategy != rocblas_emulation_strategy_default)
+            {
+                // rocblas_emulation_strategy values match hipblasEmulationStrategy_t
+                THROW_IF_HIPBLASLT_ERROR(hipblasLtEmulationDescCreate(&plan.emulationDesc));
+                THROW_IF_HIPBLASLT_ERROR(
+                    hipblasLtEmulationDescSetAttribute(plan.emulationDesc,
+                                                       HIPBLASLT_EMULATION_DESC_STRATEGY,
+                                                       &params.emulation_strategy,
+                                                       sizeof(params.emulation_strategy)));
+                THROW_IF_HIPBLASLT_ERROR(
+                    hipblasLtMatmulDescSetAttribute(matmulDesc,
+                                                    HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR,
+                                                    &plan.emulationDesc,
+                                                    sizeof(plan.emulationDesc)));
+            }
+            max_workspace_size = emulation_workspace_offer(
+                prob, handle, matmulDesc, params.max_workspace_size, plan.exceeds_pool);
+        }
+#endif
+
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));
         THROW_IF_HIPBLASLT_ERROR(
             hipblasLtMatmulPreferenceSetAttribute(pref,
                                                   HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
-                                                  &params.max_workspace_size,
-                                                  sizeof(params.max_workspace_size)));
+                                                  &max_workspace_size,
+                                                  sizeof(max_workspace_size)));
 
         const int requestedAlgoCount = 1;
         int       returnedAlgoCount  = 0;
@@ -812,7 +1060,7 @@ namespace
         }
 
         CHECK_SOLUTION_FOUND(returnedAlgoCount);
-        CHECK_RETURNED_WORKSPACE_SIZE(workspaceSize, params.max_workspace_size);
+        CHECK_RETURNED_WORKSPACE_SIZE(workspaceSize, max_workspace_size);
     }
 } // namespace
 
@@ -826,11 +1074,11 @@ namespace
 struct rocblas_hipblaslt_plan_cache
 {
     // Cache size per handle = 64 x (4 x layout + matmul desc + pref + map node)
-    //   = 64 x (4 x 112 + 5912 + 119 + 312) B = 64 x 6.8 KB = 0.43 MB
+    //   = 64 x (4 x 112 + 5912 + 119 + 336) B = 64 x 6.8 KB = 0.44 MB
     static constexpr size_t max_plans = 64;
 
     // make_plan_key deduces the array length, so a mismatch with plan_key_size fails to compile.
-    static constexpr size_t plan_key_size = 20;
+    static constexpr size_t plan_key_size = 21;
     using key_type                        = std::array<size_t, plan_key_size>;
     std::map<key_type, hipblaslt_plan> plans;
 
@@ -862,7 +1110,8 @@ struct rocblas_hipblaslt_plan_cache
                           static_cast<size_t>(hipblaslt_datatype<To>),
                           static_cast<size_t>(params.computeType),
                           static_cast<size_t>(hipblaslt_scaletype<Tc>),
-                          params.max_workspace_size};
+                          params.max_workspace_size,
+                          static_cast<size_t>(params.emulation_strategy)};
     }
 
     // The cache of this handle, created on first use. nullptr when the cache is off:
@@ -948,12 +1197,12 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
                           && prob.flags & rocblas_gemm_flags_check_solution_index;
 
 #if ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY
-    hipblasLtHandle_t           handle = *prob.handle->getHipblasLtHandle();
-    const hipblaslt_plan_params params(prob);
-    rocblas_status              status = rocblas_status_success;
+    hipblasLtHandle_t handle = *prob.handle->getHipblasLtHandle();
+    rocblas_status    status = rocblas_status_success;
 
     // A cached plan holds the default heuristic's pick, so an explicit index bypasses the cache.
     const bool explicit_solution = explicit_hipblaslt_solution_index(algo, solution_index);
+    const hipblaslt_plan_params         params(prob, explicit_solution);
     rocblas_hipblaslt_plan_cache* const plan_cache
         = explicit_solution ? nullptr : rocblas_hipblaslt_plan_cache::get_plan_cache(prob.handle);
 
@@ -1054,7 +1303,7 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
     }
     if(!cached_plan)
     {
-        if(plan_cache && status == rocblas_status_success)
+        if(plan_cache && status == rocblas_status_success && !new_plan.exceeds_pool)
         {
             plan_cache->add_plan(plan_key, std::move(new_plan));
         }
