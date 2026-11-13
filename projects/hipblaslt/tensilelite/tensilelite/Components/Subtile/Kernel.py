@@ -10,7 +10,7 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy)
+      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -1705,8 +1705,14 @@ def mainLoop(writer, kernel):
   # The first candidate that fits the registers; the last one built when none
   # does (the register overflow is then reported where it happens).
   scheduler, chosen, fits, refused = None, None, False, []
+  # Candidates whose dual-period main loop has no half-disjoint schedule.
+  refusals = []
   for partSizeM, partSizeN in candidates:
-    candidate = buildSchedule(partSizeM, partSizeN)
+    try:
+      candidate = buildSchedule(partSizeM, partSizeN)
+    except HalfDisjointPlanRefused as refusal:
+      refusals.append(f"partition {partSizeM}x{partSizeN}: {refusal}")
+      continue
     if candidate.scaleSchemeUnserved:
       refused.append("%r x %r: its scale reads do not serve %s" % (
           partSizeM, partSizeN, ", ".join("\"%s\" on %s" % (scaleModeOf[t], t) for t in sorted(candidate.scaleSchemeUnserved))))
@@ -1718,6 +1724,12 @@ def mainLoop(writer, kernel):
     refused.append("%r x %r: %d vgprs%s, %d available" % (
         partSizeM, partSizeN, scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB),
         " + %d for the tail's iteration count" % tailScratch if tailScratch else "", vgprBudget - vgprUsed))
+  # The dual-period main loop is only built half-disjoint.  Raising rejects the
+  # kernel: getSourceFileString turns a RuntimeError into a codegen failure.
+  if scheduler is None and refusals:
+    raise RuntimeError(
+        "%s: no dual-period MXFP8 partition candidate has a half-disjoint schedule (%s)"
+        % (writer.states.kernelName, "; ".join(refusals + refused)))
   if scheduler is None or (cutDim is not None and not fits):
     # No partition for the scale scheme decided for this kernel; the kernel is
     # not generated with another scheme.  When a schedule serves the scheme
