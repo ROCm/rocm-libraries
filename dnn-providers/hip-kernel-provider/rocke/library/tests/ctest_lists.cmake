@@ -70,10 +70,13 @@ function(rocke_library_pytest_entry name)
 endfunction()
 
 # Oracle-free launches of the shipped dense kernels: the uniform-probability
-# gate and the key-permutation relation. Only the GPU modules run here; their
-# CPU contracts run in the attention CPU lane.
+# gate, the key-permutation relation, the coordinate-codeword placement gate,
+# and the placement gate's negative controls (private builds with one defect
+# each). Only the GPU modules run here; their CPU contracts run in the
+# attention CPU lane.
 rocke_library_pytest_entry(rocke_oracle_free_pytest GPU
   TESTS oracle_free/test_analytical_dense.py oracle_free/test_permutation_dense.py
+        oracle_free/test_p10_dense.py oracle_free/test_p10_dense_controls.py
   ARGUMENTS -v -rs
   LABELS ckc python gpu standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
@@ -301,7 +304,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TEST
 # and arch refusals, the dense segment-combine launch ABI, the drift guard
 # that pins the shared dense spec's C++ mirror to the Python, the
 # oracle-free uniform-probability checker and subject contracts, the
-# oracle-free coordinate-codeword case and scope contracts, the gfx942
+# oracle-free coordinate-codeword contracts, the gfx942
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
 # varlen offset host checks, every attention problem's and spec's refusal of a
 # non-bool flag, the gfx950 dense varlen K/V buffer bound on the emitted
