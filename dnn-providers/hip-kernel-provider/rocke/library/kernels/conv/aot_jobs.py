@@ -47,7 +47,10 @@ Per direction, on top of that:
   the degree a kernarg swept at launch) on the small tiles, pipelines and
   widths of ``CACHE_FWD_SPLIT_K_*`` (on MFMA the ``CACHE_FWD_SPLIT_K_MFMA_*``
   subset), and its cluster form where the target launches workgroup clusters
-  and the flavor lowers them.
+  and the flavor lowers them. On gfx950 (fp16 / bf16) the register-prefetch
+  K loop (``prefetch_global_regs``) is built next to the plain loop of the
+  8 / 8 / 8 cshuffle mem / compv3 / compv4 kernels on the
+  ``CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover.
 * **wgrad** -- tile_m/tile_n also take 144 and 192, and warp_m/warp_n also
   take 3 and 6 (``CACHE_WGRAD_EXTRA_*``): wgrad's GEMM N is Z*Y*X*cpg, which
   carries a factor of 9 for a 3x3 filter, and the base ladder steps by 2x, so
@@ -514,6 +517,57 @@ CACHE_FWD_SPLIT_K_CLUSTER_VEC = 8
 CACHE_FWD_SPLIT_K_ARCHS: Tuple[str, ...] = FWD_SPLIT_K_ARCHS
 CACHE_FWD_SPLIT_K_CLUSTER_FLAVORS: Tuple[str, ...] = ("llvm23",)
 
+# ---- forward K-loop variants (gfx950) ---------------------------------------
+# Extra forward kernels built next to the plain synchronous loop of the
+# widest-vector (8 / 8 / 8) cshuffle kernels, each on its own cover of
+# (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile) geometries, for every
+# cached mem / compv3 / compv4 pipeline. Profiling the forward layers of the
+# reference corpora with the variant built on every such configuration, each
+# geometry of a cover carried the fastest kernel of at least one layer; the
+# rest never did.
+#
+# The register-prefetch K loop (ImplicitGemmConvSpec.prefetch_global_regs).
+CACHE_FWD_LOOP_VARIANT_ARCHS: Tuple[str, ...] = ("gfx950",)
+CACHE_FWD_LOOP_VARIANT_DTYPES: Tuple[str, ...] = ("fp16", "bf16")
+CACHE_FWD_LOOP_VARIANT_PIPELINES: Tuple[str, ...] = ("mem", "compv3", "compv4")
+CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
+    Tuple[int, int, int, int, int, int], ...
+] = (
+    (16, 64, 64, 1, 2, 16),
+    (32, 32, 32, 2, 1, 16),
+    (32, 32, 64, 2, 2, 16),
+    (64, 32, 32, 1, 2, 16),
+    (64, 32, 32, 2, 1, 32),
+    (64, 32, 64, 2, 1, 32),
+    (64, 64, 16, 2, 1, 32),
+    (64, 64, 64, 2, 2, 32),
+    (64, 64, 64, 2, 4, 16),
+    (64, 64, 64, 4, 2, 16),
+    (64, 128, 64, 1, 4, 32),
+    (64, 128, 64, 2, 2, 32),
+    (64, 128, 64, 2, 4, 16),
+    (64, 128, 64, 2, 4, 32),
+    (64, 256, 64, 1, 4, 32),
+    (64, 256, 64, 1, 8, 32),
+    (128, 32, 32, 2, 1, 32),
+    (128, 64, 64, 4, 1, 32),
+    (128, 64, 64, 4, 2, 16),
+    (128, 64, 64, 4, 2, 32),
+    (128, 128, 16, 2, 2, 32),
+    (128, 128, 32, 4, 2, 32),
+    (128, 128, 64, 4, 2, 16),
+    (128, 128, 64, 4, 2, 32),
+    (128, 128, 64, 4, 4, 32),
+    (128, 256, 64, 2, 8, 32),
+    (128, 256, 64, 4, 4, 32),
+    (256, 64, 64, 4, 2, 32),
+    (256, 64, 64, 8, 1, 32),
+    (256, 128, 64, 4, 1, 32),
+    (256, 128, 64, 8, 2, 32),
+    (256, 256, 64, 4, 4, 32),
+    (256, 256, 64, 8, 2, 32),
+)
+
 # ---- wgrad stream-K axis (opt-in) -------------------------------------------
 # Stream-K (WgradConvSpec.streamk) bakes its launch mode and its partial-sum
 # reduction into the kernel; the CTA pool -- and with it the whole iteration
@@ -927,6 +981,30 @@ def _job_flavor(llvm_flavor: Optional[str]) -> str:
     return llvm_flavor if llvm_flavor is not None else current_llvm_flavor()
 
 
+def _fwd_loop_variants(
+    arch: str, dtype: str, geometry: tuple, pipeline: str, epilogue: str
+) -> Tuple[dict, ...]:
+    """The extra spec fields of the forward K-loop variants built next to a
+    plain-loop (8 / 8 / 8) kernel; empty off the gfx950 covers.
+
+    ``geometry`` is ``(tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile)``;
+    see :data:`CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES`. Shared by
+    :func:`_fwd_jobs` and :func:`count_jobs`.
+    """
+    if (
+        arch not in CACHE_FWD_LOOP_VARIANT_ARCHS
+        or dtype not in CACHE_FWD_LOOP_VARIANT_DTYPES
+        or pipeline not in CACHE_FWD_LOOP_VARIANT_PIPELINES
+        or epilogue != "cshuffle"
+    ):
+        return ()
+    geometry = tuple(geometry)
+    variants = []
+    if geometry in CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES:
+        variants.append(dict(prefetch_global_regs=True))
+    return tuple(variants)
+
+
 def _fwd_jobs(
     arch: str,
     dtype: str,
@@ -987,23 +1065,37 @@ def _fwd_jobs(
                     unroll_k=unroll_k,
                     async_dma=async_dma,
                 )
-                yield BuildJob(
-                    identity=KernelIdentity(
-                        arch=arch,
+                cfgs = [cfg]
+                if (vec_ab, vec_c) == (8, 8) and not (unroll_k or async_dma):
+                    # The K-loop variants of the plain loop, next to it.
+                    cfgs += [
+                        dict(cfg, **extra)
+                        for extra in _fwd_loop_variants(
+                            arch,
+                            dtype,
+                            (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                            pipeline,
+                            epilogue,
+                        )
+                    ]
+                for kc in cfgs:
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="fwd",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            **_async_chunks(kc, (da, db, dd), caps, arch),
+                            **kc,
+                        ),
                         direction="fwd",
-                        algorithm="implicit_gemm",
-                        llvm_flavor=flavor,
-                        dtype_a=da,
-                        dtype_b=db,
-                        dtype_d=dd,
-                        grouped=grouped,
-                        **_async_chunks(cfg, (da, db, dd), caps, arch),
-                        **cfg,
-                    ),
-                    direction="fwd",
-                    spec_kwargs=cfg,
-                    caps=caps,
-                )
+                        spec_kwargs=kc,
+                        caps=caps,
+                    )
         yield from _fwd_merged_jobs(
             arch,
             da,
@@ -2118,6 +2210,13 @@ def count_jobs(
                 continue
             if direction == "fwd":
                 total += vecs * len(_fwd_k_loops(pipeline)) * layouts
+                if 8 in _VECS:
+                    # The K-loop variants of the (8, 8, 8) plain-loop kernel.
+                    total += layouts * len(
+                        _fwd_loop_variants(
+                            target.gfx, dtype, geo[:6], pipeline, geo[7]
+                        )
+                    )
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
