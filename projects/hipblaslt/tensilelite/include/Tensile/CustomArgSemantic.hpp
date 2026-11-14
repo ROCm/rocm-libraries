@@ -182,7 +182,7 @@ namespace TensileLite
         X_MACRO(RR_NumTilesN) \
         /* K / mxBlockA, truncated: the K extent of A's MX scale tensor. */ \
         X_MACRO(SizeSumScaleA) \
-        /* Stream-K post-kernel args */ \
+        /* Stream-K args, taken by main and post kernels */ \
         X_MACRO(SKSplitFactor) \
         X_MACRO(NumTiles) \
         X_MACRO(WorkspaceOffsetPartials)
