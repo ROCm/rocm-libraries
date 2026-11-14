@@ -181,7 +181,11 @@ namespace TensileLite
         X_MACRO(RR_NumTilesM) \
         X_MACRO(RR_NumTilesN) \
         /* K / mxBlockA, truncated: the K extent of A's MX scale tensor. */ \
-        X_MACRO(SizeSumScaleA)
+        X_MACRO(SizeSumScaleA) \
+        /* Stream-K post-kernel args */ \
+        X_MACRO(SKSplitFactor) \
+        X_MACRO(NumTiles) \
+        X_MACRO(WorkspaceOffsetPartials)
 
     enum class CustomArgSemantic
     {
@@ -228,6 +232,8 @@ namespace TensileLite
         RocRollerStreamKGrid,
         // ceil(K / macrotile.z), for a kernel that splits K over workgroups.
         TilesK,
+        // One workgroup per (tile, band) of a post kernel.
+        TilesBands,
         CustomGridSize_Count,
     };
 
@@ -253,6 +259,7 @@ namespace TensileLite
                 {CustomGridSize::ComputeUnits, "ComputeUnits"},
                 {CustomGridSize::RocRollerStreamKGrid, "RocRollerStreamK"},
                 {CustomGridSize::TilesK, "TilesK"},
+                {CustomGridSize::TilesBands, "TilesBands"},
             });
     };
 
@@ -290,6 +297,47 @@ namespace TensileLite
 
     static_assert(EnumStrings<CustomWorkspaceType>::size()
                   == static_cast<std::size_t>(CustomWorkspaceType_Count));
+
+    enum class CustomReductionMode
+    {
+        Tree,
+        Parallel,
+        Count,
+    };
+
+    template <>
+    struct EnumStringTraits<CustomReductionMode>
+    {
+        static constexpr std::string_view typeName = "CustomReductionMode";
+        static constexpr auto entries = std::to_array<EnumStringEntry<CustomReductionMode>>(
+            {
+                {CustomReductionMode::Tree, "tree"},
+                {CustomReductionMode::Parallel, "parallel"},
+            });
+    };
+
+    static_assert(EnumStrings<CustomReductionMode>::size()
+                  == static_cast<std::size_t>(CustomReductionMode::Count));
+
+    // Role of a post kernel: when it is launched and which arguments it may take.
+    enum class CustomPostKernelKind
+    {
+        StreamKReduce,
+        Count,
+    };
+
+    template <>
+    struct EnumStringTraits<CustomPostKernelKind>
+    {
+        static constexpr std::string_view typeName = "CustomPostKernelKind";
+        static constexpr auto entries = std::to_array<EnumStringEntry<CustomPostKernelKind>>(
+            {
+                {CustomPostKernelKind::StreamKReduce, "streamKReduce"},
+            });
+    };
+
+    static_assert(EnumStrings<CustomPostKernelKind>::size()
+                  == static_cast<std::size_t>(CustomPostKernelKind::Count));
 
     struct CustomArgDefinition
     {

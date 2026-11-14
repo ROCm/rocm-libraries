@@ -66,6 +66,18 @@
 
 namespace TensileLite
 {
+    // A kernel in the main kernel's code object, named <main>_<kind>.
+    struct CustomPostKernel
+    {
+        CustomPostKernelKind             kind = CustomPostKernelKind::StreamKReduce;
+        std::string                      name;
+        std::vector<CustomArgDefinition> args;
+        dim3                             threads{0, 0, 0};
+        vector3<CustomGridSize> grid{CustomGridSize::One, CustomGridSize::One, CustomGridSize::One};
+        // Workgroups per tile for the TilesBands grid.
+        size_t bands = 1;
+    };
+
     struct CustomKernel
     {
         // Every member needs a default: mapOptional leaves absent keys untouched, so an
@@ -95,6 +107,11 @@ namespace TensileLite
         // with (rocRoller's prefetchInFlight). 0 means not declared, and
         // hipBLASLt's rocRoller-off selector never picks such a kernel.
         int unroll = 0;
+        // Stream-K reduction modes the kernel implements.
+        std::vector<CustomReductionMode> reductions{CustomReductionMode::Tree};
+        // Kernels launched after this one, in order. Requires persistent loop
+        // argument layout 3.
+        std::vector<CustomPostKernel> postKernels;
     };
   
     // Elements in one slot of the GSU (MBSK) reduction buffer. Usage there is
@@ -773,6 +790,8 @@ namespace TensileLite
         // Validate the complete descriptor when loading a solution. Programmatic
         // callers must also validate after constructing or changing a descriptor.
         void validatePersistentLoopArgs() const;
+        // Reduction modes and post kernels of the custom kernel descriptor.
+        void validateCustomPostKernels() const;
 
         // Prebuilt kernels retain their declared scheduling ABI even when their
         // cluster geometry also supports the spatial schedule. Policy and shape
