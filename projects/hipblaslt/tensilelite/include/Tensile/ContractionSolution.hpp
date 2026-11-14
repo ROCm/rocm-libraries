@@ -997,15 +997,6 @@ namespace TensileLite
             std::optional<uint32_t> rocRollerGrid;
         };
 
-        // Kernel an argument list is packed for. In Stream-K parallel reduction the
-        // main kernel's AddressC/D and their strides point at the workspace partials;
-        // a post kernel's point at the real C and D.
-        enum class CustomArgRole
-        {
-            Main,
-            Post,
-        };
-
         CustomCallSchedule customCallSchedule(Problem const&     problem,
                                               Hardware const&    hardware,
                                               GSUSettings const& gsuSettings) const;
@@ -1026,19 +1017,22 @@ namespace TensileLite
         template <bool T_Debug>
         void packCustomArgs(KernelInvocation&                       rv,
                             std::vector<CustomArgDefinition> const& args,
-                            CustomArgRole                           role,
                             Problem const&                          problem,
                             ContractionInputs const&                inputs,
                             Hardware const&                         hardware,
                             PersistentLaunchSettings const&         launch,
                             CustomCallSchedule const&               schedule) const;
 
+        // Under parallel reduction, postCalls (when given) receives one call per
+        // post kernel, packed from the main kernel's schedule and launch.
         template <bool T_Debug>
         KernelInvocation generateCustomCall(Problem const&                  problem,
                                             ContractionInputs const&        inputs,
                                             Hardware const&                 hardware,
                                             PersistentLaunchSettings const& launch,
-                                            GSUSettings const&              gsuSettings) const;
+                                            GSUSettings const&              gsuSettings,
+                                            std::vector<KernelInvocation>*  postCalls
+                                            = nullptr) const;
 
         // Temporary: the proven per-feature argument-packing path, restored from
         // develop and used for all Tensile-generated kernels while the generic
@@ -1403,6 +1397,17 @@ namespace TensileLite
         size_t requiredWorkspaceSizeForSplitTiles(Problem const& problem,
                                                  size_t         gsu,
                                                  size_t         tiles) const;
+
+        bool customKernelReduces(CustomReductionMode mode) const;
+        // A handwritten kernel without tree support launches data parallel
+        // whenever the resolved reduction is not parallel.
+        bool customDataParallelClamp(origami::reduction_t reduction) const;
+        // A handwritten parallel launch is exactly F workgroups per tile, each
+        // with at least one K unit; otherwise it demotes to tree.
+        void snapCustomParallelGrid(origami::reduction_t& reduction,
+                                    size_t&               grid,
+                                    size_t                tiles,
+                                    size_t                itersPerTile) const;
 
         // The Stream-K grid for a rocRoller custom kernel: the single source of
         // truth for both the launch geometry and the numWGs kernarg, which must
