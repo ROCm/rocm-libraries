@@ -1077,9 +1077,9 @@ bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_s
         return false;
     {
         const int threads = rocke_implicit_gemm_conv_spec_block_size(s);
-        const int vecs[2] = {s->has_vector_size_a ? s->vector_size_a : rocke_conv_default_load_vec(s),
-                             s->has_vector_size_b ? s->vector_size_b
-                                                  : rocke_conv_default_load_vec_b(s)};
+        const int vecs[2]
+            = {s->has_vector_size_a ? s->vector_size_a : rocke_conv_default_load_vec(s),
+               s->has_vector_size_b ? s->vector_size_b : rocke_conv_default_load_vec_b(s)};
         const int rows[2] = {s->tile_m, s->tile_n};
         for(int i = 0; i < 2; ++i)
         {

@@ -269,7 +269,9 @@ class TestKernelIdentityFwdPrefetchGlobalRegs(unittest.TestCase):
         old = dataclasses.asdict(ident)
         del old["prefetch_global_regs"]
         self.assertEqual(KernelIdentity.from_dict(old), ident)
-        self.assertEqual(KernelIdentity.from_dict(old).stable_hash(), ident.stable_hash())
+        self.assertEqual(
+            KernelIdentity.from_dict(old).stable_hash(), ident.stable_hash()
+        )
 
     def test_on_is_a_distinct_identity_with_a_label_tag(self):
         from kernels.conv.kernel_identity import KernelIdentity
@@ -311,7 +313,11 @@ class TestAotFwdPrefetchGlobalRegsGrid(unittest.TestCase):
         for pipeline in aj.CACHE_FWD_LOOP_VARIANT_PIPELINES:
             with self.subTest(pipeline=pipeline):
                 jobs = self._jobs("gfx950", [_geometry(*cover, pipeline, "cshuffle")])
-                pgr = [j for j in jobs if j.identity.prefetch_global_regs]
+                pgr = [
+                    j
+                    for j in jobs
+                    if j.identity.prefetch_global_regs and not j.identity.lds_k_pad
+                ]
                 # One per cover geometry and pipeline: the 8 / 8 / 8 plain loop.
                 self.assertEqual(len(pgr), 1)
                 i = pgr[0].identity
@@ -361,7 +367,11 @@ class TestAotFwdPrefetchGlobalRegsGrid(unittest.TestCase):
 
         target = ArchTarget.from_gfx("gfx950")
         jobs = list(aj._fwd_jobs("gfx950", "fp16", 64, "mma", target))
-        n_pgr = sum(1 for j in jobs if j.identity.prefetch_global_regs)
+        n_pgr = sum(
+            1
+            for j in jobs
+            if j.identity.prefetch_global_regs and not j.identity.lds_k_pad
+        )
         self.assertEqual(
             n_pgr,
             len(aj.CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES)

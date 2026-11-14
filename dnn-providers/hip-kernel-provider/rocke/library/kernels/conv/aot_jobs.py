@@ -50,7 +50,9 @@ Per direction, on top of that:
   and the flavor lowers them. On gfx950 (fp16 / bf16) the register-prefetch
   K loop (``prefetch_global_regs``) is built next to the plain loop of the
   8 / 8 / 8 cshuffle mem / compv3 / compv4 kernels on the
-  ``CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover.
+  ``CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, and the 16-element LDS
+  K-row pad (``lds_k_pad`` = 16), alone and with that loop, on the
+  ``CACHE_FWD_WIDE_LDS_K_PAD*_GEOMETRIES`` covers.
 * **wgrad** -- tile_m/tile_n also take 144 and 192, and warp_m/warp_n also
   take 3 and 6 (``CACHE_WGRAD_EXTRA_*``): wgrad's GEMM N is Z*Y*X*cpg, which
   carries a factor of 9 for a 3x3 filter, and the base ladder steps by 2x, so
@@ -568,6 +570,74 @@ CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     (256, 256, 64, 8, 2, 32),
 )
 
+# The 16-element LDS K-row pad (lds_k_pad = CACHE_FWD_WIDE_LDS_K_PAD) instead of
+# the default 8: on a tile_k = 64 row the default stride bank-conflicts on the
+# MFMA fragment reads. Alone, and together with the register-prefetch loop.
+CACHE_FWD_WIDE_LDS_K_PAD = 16
+CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (32, 64, 64, 1, 4, 16),
+    (64, 64, 64, 2, 2, 16),
+    (64, 64, 64, 2, 4, 16),
+    (64, 64, 64, 4, 2, 16),
+    (64, 256, 64, 1, 8, 16),
+    (64, 256, 64, 2, 4, 16),
+    (128, 32, 64, 4, 1, 16),
+    (128, 64, 64, 2, 2, 16),
+    (128, 64, 64, 4, 1, 16),
+    (128, 64, 64, 4, 1, 32),
+    (128, 64, 64, 4, 2, 16),
+    (128, 128, 64, 1, 4, 16),
+    (128, 128, 64, 2, 2, 16),
+    (128, 128, 64, 2, 4, 16),
+    (128, 128, 64, 4, 2, 16),
+    (128, 256, 64, 1, 4, 16),
+    (128, 256, 64, 2, 2, 16),
+    (128, 256, 64, 2, 4, 16),
+    (256, 64, 64, 4, 1, 16),
+    (256, 64, 64, 8, 1, 16),
+    (256, 128, 64, 4, 2, 16),
+)
+CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
+    Tuple[int, int, int, int, int, int], ...
+] = (
+    (16, 16, 64, 1, 1, 16),
+    (32, 32, 64, 2, 2, 16),
+    (32, 64, 64, 2, 2, 16),
+    (64, 32, 64, 2, 2, 16),
+    (64, 32, 64, 4, 1, 16),
+    (64, 64, 64, 2, 2, 16),
+    (64, 64, 64, 2, 4, 16),
+    (64, 64, 64, 4, 1, 16),
+    (64, 64, 64, 4, 2, 16),
+    (64, 128, 64, 1, 4, 16),
+    (64, 128, 64, 2, 4, 16),
+    (64, 128, 64, 2, 4, 32),
+    (128, 64, 64, 2, 2, 16),
+    (128, 64, 64, 2, 4, 16),
+    (128, 64, 64, 4, 1, 16),
+    (128, 64, 64, 4, 2, 16),
+    (128, 64, 64, 4, 2, 32),
+    (128, 64, 64, 8, 1, 16),
+    (128, 128, 64, 1, 4, 16),
+    (128, 128, 64, 2, 2, 16),
+    (128, 128, 64, 2, 4, 16),
+    (128, 128, 64, 2, 8, 16),
+    (128, 128, 64, 4, 2, 16),
+    (128, 128, 64, 8, 2, 16),
+    (128, 256, 64, 2, 4, 16),
+    (128, 256, 64, 2, 8, 16),
+    (128, 256, 64, 4, 4, 16),
+    (256, 64, 64, 2, 1, 16),
+    (256, 64, 64, 4, 2, 16),
+    (256, 64, 64, 8, 1, 16),
+    (256, 128, 64, 4, 2, 16),
+    (256, 128, 64, 4, 4, 16),
+    (256, 128, 64, 8, 1, 16),
+    (256, 256, 64, 2, 4, 16),
+    (256, 256, 64, 2, 8, 16),
+    (256, 256, 64, 4, 4, 16),
+)
+
 # ---- wgrad stream-K axis (opt-in) -------------------------------------------
 # Stream-K (WgradConvSpec.streamk) bakes its launch mode and its partial-sum
 # reduction into the kernel; the CTA pool -- and with it the whole iteration
@@ -1002,6 +1072,12 @@ def _fwd_loop_variants(
     variants = []
     if geometry in CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES:
         variants.append(dict(prefetch_global_regs=True))
+    if geometry in CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES:
+        variants.append(dict(lds_k_pad=CACHE_FWD_WIDE_LDS_K_PAD))
+    if geometry in CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES:
+        variants.append(
+            dict(lds_k_pad=CACHE_FWD_WIDE_LDS_K_PAD, prefetch_global_regs=True)
+        )
     return tuple(variants)
 
 
@@ -2213,9 +2289,7 @@ def count_jobs(
                 if 8 in _VECS:
                     # The K-loop variants of the (8, 8, 8) plain-loop kernel.
                     total += layouts * len(
-                        _fwd_loop_variants(
-                            target.gfx, dtype, geo[:6], pipeline, geo[7]
-                        )
+                        _fwd_loop_variants(target.gfx, dtype, geo[:6], pipeline, geo[7])
                     )
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
@@ -2423,3 +2497,4 @@ def kernel_for_job(job: BuildJob, arch: str, dtype: str):
         "block_size": spec_launch_block_size(spec),
     }
     return kernel, meta
+                                                            
