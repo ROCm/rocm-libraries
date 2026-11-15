@@ -23,15 +23,18 @@ A dense NHWC 3x3 stride-1 "same" convolution with large channel counts:
   barrier; MFMAs; setprio 0; barrier``, so one half's memory phase overlaps
   the other half's MFMAs. The stagger is kept across tiles.
 * **Persistent grid.** ``PERSIST`` blocks walk the tiles; the last chunk of a
-  tile DMAs the next tile's first chunk, and the next tile's first weights
-  are loaded before the epilogue's stores (its first wait lets the stores
-  stay in flight).
+  tile DMAs the next tile's first chunk and stores the tile (below), and the
+  next tile's first weights load while those stores are in flight.
 * **Register epilogue.** The output-channel order inside each 16-channel MFMA
   tile is interleaved by the weight format so that one ``permlane32_swap``
   per dword pair gives every lane 8 consecutive channels of one pixel, and a
   row-shift DPP exchange between pixel halves makes each 16-byte store cover
   8 whole pixels of the wave's 64 channels (full 128-byte lines). No LDS, no
   barrier: a channel half writes its tile while the other half computes.
+  The tile's last step runs its MFMAs row by row and issues row ``p - 1``'s
+  conversion and stores (non-temporal, except K96) between row ``p``'s MFMAs, so the
+  epilogue overlaps the matrix pipe instead of lengthening the next memory
+  phase; the stores stay in flight past the chunk's final wait.
 
 The DMA addressing is scalar: a wave always DMAs the same 8-pixel quarter of
 a halo row (the per-lane part is one VGPR per tile, the row goes in
@@ -88,6 +91,7 @@ _DMA_N = _DMA_MAIN + _DMA_SIDE
 _DMA_PER_STEP = 3  # steps 0..3 carry the DMA; 4..5 let it land
 _STEPS = 6  # 3 filter columns x 2 channel halves
 _TILE_B = 1024  # one 16 x 32 A-operand tile
+_ST_NT = 2  # store aux: nt (K128 / K64 epilogue; slower for the K96 half-line stores)
 KW16S = (4, 3, 2)  # 16-channel MFMA tiles per wave: block K 128 / 96 / 64
 
 
@@ -357,6 +361,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     STEP_B = _step_b(KW)
     CHUNK_B = _STEPS * STEP_B
     STORES = _stores(KW)
+    ST_AUX = 0 if KW == 3 else _ST_NT
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
@@ -506,10 +511,12 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         ]
 
     # ---- one 64-channel chunk -------------------------------------------------
-    def chunk(accs, wpre, cur: int, dctx, dch: Value, lt, ls, wsoff: Value, first: bool):
+    def chunk(accs, wpre, cur: int, dctx, dch: Value, lt, ls, wsoff: Value, first: bool, epi=None):
         """Chunk on buffer ``cur``; DMAs chunk ``dch`` of tile ``dctx`` into the
         other buffer. ``first``: the tile's first chunk (weights preloaded in
-        ``wpre``, the previous tile's stores may still be in flight)."""
+        ``wpre``). ``epi``: the tile's last chunk; ``epi()`` sets up the
+        epilogue and returns its per-row store emitter, interleaved into the
+        last step (the stores are left in flight)."""
         accs = list(accs)
         for j in range(_STEPS):
             s, half = divmod(j, 2)
@@ -525,18 +532,33 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             for d in range(nd):
                 dma_u(j * _DMA_PER_STEP + d, dctx, dch, 1 - cur, lt, ls)
             fr = read_in(cur, s, half)
-            b.s_waitcnt(vmcnt=nd + (STORES if first and j == 0 else 0), lgkmcnt=0)
+            b.s_waitcnt(vmcnt=nd, lgkmcnt=0)
             b.sched_barrier(0)
             b.s_setprio(1)
             b.s_barrier_bare()
             b.sched_barrier(0)
+            if epi is not None and j == _STEPS - 1:
+                # rows finish one by one; row pr - 1's epilogue rides on row
+                # pr's MFMAs (fenced: the scheduler would otherwise sink the
+                # stores to the end of the step)
+                store_row = epi()
+                for pr in range(_WP):
+                    for r in range(3):
+                        for k in range(KW):
+                            i = pr * KW + k
+                            accs[i] = _mfma(b, dtype, "16x16x32", wf[r][k], fr[pr + r], accs[i])
+                    if pr > 0:
+                        store_row(accs, pr - 1)
+                        b.sched_barrier(0)
+                store_row(accs, _WP - 1)
+                continue
             for r in range(3):
                 for k in range(KW):
                     for pr in range(_WP):
                         i = pr * KW + k
                         accs[i] = _mfma(b, dtype, "16x16x32", wf[r][k], fr[pr + r], accs[i])
         b.sched_barrier(0)
-        b.s_waitcnt(vmcnt=0)
+        b.s_waitcnt(vmcnt=STORES if epi is not None else 0)
         b.s_setprio(0)
         b.s_barrier_bare()
         b.sched_barrier(0)
@@ -546,7 +568,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     i32x2 = VectorType(I32, 2)
     half8 = VectorType(BF16 if dtype == "bf16" else F16, 8)
 
-    def epilogue(accs, ctx):
+    def epilogue(ctx):
+        """Epilogue setup for tile ``ctx``; returns ``store_row(accs, pr)``."""
         ln = opaque_lane()
         l16, lhi = b.mod(ln, ci(16)), b.div(ln, ci(16))
         # lane (px, g) stores granule 2 * (g >> 1) + (g & 1) (+ 4 for px >= 8)
@@ -564,11 +587,12 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         ok0 = b.cmp_lt(col0, p_Wo)
         ok1 = b.cmp_lt(b.add(col0, ci(8)), p_Wo)
         if KW < 4:
-            return epilogue_narrow(accs, ctx, ln, l16, lhi, d_rsrc)
+            return epilogue_narrow(ctx, ln, l16, lhi, d_rsrc)
         kch = b.add(b.add(b.mul(ctx["kb"], ci(TK)), b.mul(wk, ci(64))), b.mul(gran, ci(8)))
         voff0 = b.mul(b.add(pix0, kch), c2)
         step8 = b.mul(b.mul(sd_w, ci(8)), c2)
-        for pr in range(_WP):
+
+        def store_row(accs, pr: int):
             v = []
             for cc in range(2):
                 da = b.vec_bitcast(_trunc(accs[pr * KW + 2 * cc]), i32x2)
@@ -585,9 +609,11 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             voff = b.add(voff0, b.mul(b.mul(sd_h, c2), ci(pr)))
             for vals, off, ok in ((n0, voff, ok0), (n1, b.add(voff, step8), ok1)):
                 val = b.vec_bitcast(b.vec_pack(vals, I32), half8)
-                _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, val, 4)
+                _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, val, 4, cachepolicy=ST_AUX)
 
-    def epilogue_narrow(accs, ctx, ln, l16, lhi, d_rsrc):
+        return store_row
+
+    def epilogue_narrow(ctx, ln, l16, lhi, d_rsrc):
         """K96 / K64 block (32 * kw16 channels per wave pair): lane (pixel l16,
         q = lhi) stores 8 channels of tiles 0-1 after one permlane32_swap
         (16 bytes) and, for kw16 3, the 4 channels of tile 2 it holds (8 bytes)."""
@@ -598,7 +624,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         q1, q2 = b.mod(lhi, c2), b.div(lhi, c2)
         k_pair = b.add(kbase, b.add(b.mul(q2, ci(16)), b.mul(q1, ci(8))))
         k_one = b.add(kbase, b.add(ci(32), b.add(b.mul(q1, ci(8)), b.mul(q2, ci(4)))))
-        for pr in range(_WP):
+
+        def store_row(accs, pr: int):
             row = b.add(pix0, b.mul(sd_h, ci(pr)))
             da = b.vec_bitcast(_trunc(accs[pr * KW]), i32x2)
             db = b.vec_bitcast(_trunc(accs[pr * KW + 1]), i32x2)
@@ -606,10 +633,13 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             lo1, hi1 = b.permlane32_swap(b.vec_extract(da, 1), b.vec_extract(db, 1))
             val = b.vec_bitcast(b.vec_pack([lo0, lo1, hi0, hi1], I32), half8)
             off = b.mul(b.add(row, k_pair), c2)
-            _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, val, 4)
+            _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, val, 4, cachepolicy=ST_AUX)
             if KW == 3:
                 off = b.mul(b.add(row, k_one), c2)
-                _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, _trunc(accs[pr * KW + 2]), 2)
+                _buf_store_vN(b, dtype, d_rsrc, b.select(ok, off, oob), c0, _trunc(accs[pr * KW + 2]), 2,
+                              cachepolicy=ST_AUX)
+
+        return store_row
 
     def _trunc(acc: Value) -> Value:
         if dtype == "bf16":
@@ -665,11 +695,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         lt_n, ls_n = dma_lanes(cn)
         last = b.sub(nch, c1)
         accs = chunk(accs, None, p if ODD else 1 - p, cn, c0, lt_n, ls_n,
-                     b.add(wsoff, b.mul(last, ci(CHUNK_B))), False)
-        # the next tile's first weights before the stores (see chunk(first=True))
+                     b.add(wsoff, b.mul(last, ci(CHUNK_B))), False, epi=lambda: epilogue(ctx))
+        # the next tile's first weights (its first wait also drains the stores)
         wn = load_w(w_tile_off(cn))
-        b.sched_barrier(0)
-        epilogue(accs, ctx)
         b.sched_barrier(0)
         return [wn[r][k] for r in range(3) for k in range(KW)] + [lt_n, ls_n]
 
