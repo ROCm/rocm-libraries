@@ -2497,4 +2497,3 @@ def kernel_for_job(job: BuildJob, arch: str, dtype: str):
         "block_size": spec_launch_block_size(spec),
     }
     return kernel, meta
-                                                            
