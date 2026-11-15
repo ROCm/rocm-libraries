@@ -98,6 +98,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     _dgrad_fused_rule_block_groups,
     _helper_identity,
     _split_reduce_identity,
+    rr_wfmt_identity,
     count_direct_jobs,
     dgrad_rtc_k_atoms,
     dgrad_rtc_spills,
@@ -121,6 +122,8 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
+    DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
+    DIRECT_FWD_RR_WFMT as _RR_WFMT,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
     direct_dgrad_kernarg_direction,
@@ -594,6 +597,27 @@ def plan_for(
             DirectPlan(identity, (conv, fold), {"ws_split": spec.workspace_bytes}),
             "ok",
         )
+    if variant == _FWD_RR_MFMA:
+        # The weight-format pass (KRSC -> MFMA operand tiles in ws_wf), then
+        # the conv reading ws_wf as its weights.
+        wfmt_id = rr_wfmt_identity(identity.arch, identity.wave_size, identity.dtype_a)
+        entry = cache.entry_meta(wfmt_id)
+        if entry is None:
+            return None, f"missing cached {_RR_WFMT} helper (rebuild the cache)"
+        grid, block = make_spec(_RR_WFMT, problem, {}).launch_geometry()
+        fmt = DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(wfmt_id),
+            signature=conv_direct_transform_signature(identity.dtype_a, True),
+            grid=grid,
+            block=block,
+            buffers=("w", None, "ws_wf"),
+            scalars=(("p_cpg", problem.cpg), ("p_kpg", problem.kpg)),
+        )
+        conv = _conv_step(
+            identity, hsaco_path, meta, spec, problem, "fwd", ("x", "ws_wf", "y")
+        )
+        return DirectPlan(identity, (fmt, conv), {"ws_wf": spec.workspace_bytes()}), "ok"
     if identity.direction == "direct_fwd":
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "y")
