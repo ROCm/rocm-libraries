@@ -46,6 +46,7 @@ __all__ = [
     "DIRECT_FWD_RR_MFMA",
     "DIRECT_FWD_RR_WFMT",
     "DIRECT_FWD_TAP1D_MFMA",
+    "DIRECT_FWD_ROWSTREAM_MFMA",
     "DIRECT_WGRAD_REDUCE",
     "DIRECT_WGRAD_TWO_STAGE",
     "PER_AXIS_PAD_VARIANTS",
@@ -166,6 +167,10 @@ DIRECT_FWD_RR_WFMT = "direct_fwd_rr_wfmt"
 # Wave64 MFMA (gfx950) 1-D tap-reuse forward for dense 1 x S filters, stride 1,
 # any width dilation and padding (conv_direct_fwd_tap1d_mfma); workspace always 0.
 DIRECT_FWD_TAP1D_MFMA = "direct_fwd_tap1d_mfma"
+# Wave64 MFMA (gfx950) row-streaming forward for dense 3x3 stride-1 pad-1
+# layers with K 32/64 and C <= 192 (conv_direct_fwd_rowstream_mfma); C and K
+# are baked (weights live in VGPRs); workspace always 0.
+DIRECT_FWD_ROWSTREAM_MFMA = "direct_fwd_rowstream_mfma"
 # Stride-1 depthwise dgrad through the output-stationary forward kernel with
 # the filter rotated by 180 degrees (DirectDepthwiseTiledSpec(dgrad=True)).
 DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
@@ -524,6 +529,10 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         from kernels.common.conv_direct_fwd_tap1d_mfma import FwdTap1dMfmaSpec
 
         return FwdTap1dMfmaSpec(problem=problem, name="rocke_fwd_tap1d_mfma", **knobs)
+    if variant == DIRECT_FWD_ROWSTREAM_MFMA:
+        from kernels.common.conv_direct_fwd_rowstream_mfma import FwdRowstreamMfmaSpec
+
+        return FwdRowstreamMfmaSpec(problem=problem, name="rocke_fwd_rowstream_mfma", **knobs)
     if variant == "direct_wgrad_small_c":
         # Bakes its channel counts: the im2col decode walks the (s, c) run.
         return dc.DirectConvWgradSpec(
@@ -930,6 +939,11 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
 
             why = fwd_tap1d_mfma_reason(spec, arch)
             return why is None, why or "ok"
+        if variant == DIRECT_FWD_ROWSTREAM_MFMA:
+            from kernels.common.conv_direct_fwd_rowstream_mfma import fwd_rowstream_mfma_reason
+
+            why = fwd_rowstream_mfma_reason(spec, arch)
+            return why is None, why or "ok"
     except ValueError as e:
         return False, str(e)
     raise ValueError(f"unknown direct conv variant {variant!r}")
@@ -951,6 +965,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_direct_dw_fwd_wmma as dfw
     from kernels.common import conv_direct_fwd_flex_mfma as ffx
     from kernels.common import conv_direct_fwd_tap1d_mfma as ft1d
+    from kernels.common import conv_direct_fwd_rowstream_mfma as frs
     from kernels.common import conv_direct_fwd_gstream_wmma as fgs
     from kernels.common import conv_direct_fwd_pp_mfma as fpp
     from kernels.common import conv_direct_fwd_rr_mfma as frr
@@ -1019,6 +1034,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_FWD_RR_MFMA: frr.build_fwd_rr_mfma,
         DIRECT_FWD_RR_WFMT: frr.build_fwd_rr_wfmt,
         DIRECT_FWD_TAP1D_MFMA: ft1d.build_fwd_tap1d_mfma,
+        DIRECT_FWD_ROWSTREAM_MFMA: frs.build_fwd_rowstream_mfma,
     }
     return builders[variant](spec, arch=arch)
 

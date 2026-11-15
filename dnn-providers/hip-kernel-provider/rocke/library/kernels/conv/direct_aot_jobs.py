@@ -45,6 +45,7 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
     DIRECT_FWD_RR_WFMT as _RR_WFMT,
     DIRECT_FWD_TAP1D_MFMA as _FWD_TAP1D_MFMA,
+    DIRECT_FWD_ROWSTREAM_MFMA as _FWD_ROWSTREAM_MFMA,
     direct_spec_takes_target_wave,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
@@ -1192,6 +1193,14 @@ FWD_TAP1D_LAYERS = (
 FWD_TAP1D_KNOBS = tuple(
     (bk, nwv, ck, one) for bk in (128, 64, 32) for nwv in (8, 4) for ck in (64, 32) for one in (False, True)
 )
+# Row-streaming forward (direct_fwd_rowstream_mfma, gfx950): dense 3x3, pad 1,
+# stride 1. The weights live in VGPRs, so C and K are baked and travel as
+# knobs (c, k) next to the strip width pw and the strip height hs.
+FWD_ROWSTREAM_CK = tuple((c, k) for c in (32, 64, 96, 128, 160, 192) for k in (32, 64))
+FWD_ROWSTREAM_PW_HS = tuple((32, hs) for hs in (2, 4, 8, 16, 32, 64)) + tuple((64, hs) for hs in (16, 32, 64))
+FWD_ROWSTREAM_KNOBS = tuple(
+    (c, k, pw, hs) for c, k in FWD_ROWSTREAM_CK for pw, hs in FWD_ROWSTREAM_PW_HS
+)
 # Tap-outer WMMA forward (direct_fwd_tapouter_wmma): the "same"-padded dilated
 # 3x3 rows of atrous / ASPP layers it serves, (PAD, dil); stride 1.
 FWD_TAPOUTER_DILATIONS = (
@@ -1960,6 +1969,12 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k in FWD_PP_MFMA_FILTERS
         ),
     ),
+    # Row-streaming forward on wave64 MFMA (gfx950): dense 3x3, pad 1, stride
+    # 1; C and K baked through the knobs.
+    _FWD_ROWSTREAM_MFMA: (
+        "fwd",
+        (DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0),),
+    ),
     # Flattened-pixel implicit-GEMM forward on wave64 MFMA (gfx950): C, K
     # runtime; split_c > 1 pulls in the split-C fold (_split_reduce_job).
     _FWD_FLEX_MFMA: (
@@ -2669,6 +2684,11 @@ def _knob_grid(
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
         for bk, nwv, ck, one in FWD_TAP1D_KNOBS:
             yield dict(bk=bk, nwv=nwv, ck=ck, one=one)
+    elif variant == _FWD_ROWSTREAM_MFMA:
+        if arch != "gfx950" or dtype != "fp16":
+            return  # 16-byte LDS DMA: gfx950 only; fp16 screened only
+        for c, k, pw, hs in FWD_ROWSTREAM_KNOBS:
+            yield dict(c=c, k=k, pw=pw, hs=hs)
     elif variant == _FWD_SMALLK_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3367,6 +3387,22 @@ def probe_problem(
             dtype=dtype,
             pad_w=caps.pad_w,
         )
+    if caps.cpg == 0 and variant == _FWD_ROWSTREAM_MFMA:
+        # Row-streaming: C and K are the knobs' baked channel counts.
+        kn = knobs or {}
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=kn.get("c", 64),
+            kpg=kn.get("k", 64),
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype=dtype,
+        )
     if caps.cpg == 0 and variant == _FWD_TAP1D_MFMA:
         # 1-D tap-reuse: C follows the knobs' chunking (C == ck for the
         # single-chunk build, two chunks otherwise) and K one bk tile.
@@ -3554,6 +3590,7 @@ def _caps_jobs(
         "direct_wgrad_dw_mfma",
         _FWD_RR_MFMA,
         _FWD_TAP1D_MFMA,
+        _FWD_ROWSTREAM_MFMA,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
