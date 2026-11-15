@@ -44,6 +44,7 @@ from kernels.conv.direct_variants import (
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
     DIRECT_FWD_RR_WFMT as _RR_WFMT,
+    DIRECT_FWD_TAP1D_MFMA as _FWD_TAP1D_MFMA,
     direct_spec_takes_target_wave,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
@@ -1165,6 +1166,32 @@ FWD_FLEX_LAYERS = (
     (7, 1, 3, 0, 1, 1, 1),
 )
 FWD_FLEX_KNOBS = tuple((bk, sc) for bk in (256, 128) for sc in (1, 2, 4))
+# 1-D tap-reuse forward (direct_fwd_tap1d_mfma, gfx950): 1 x S filters, stride
+# 1, any width dilation and padding; (KW, pad_w, dil_w) rows.  The kernel bakes
+# filter width, padding, dilation, bk, nwv, seg, ck and the single-chunk flag;
+# N, H, W, C and K are kernargs.  "Same"-padded rows (pad_w = dil_w * (S-1)/2)
+# and "valid" rows (pad_w = 0) for the HiFi-GAN resblock and generator layers.
+FWD_TAP1D_LAYERS = (
+    # 1 x 3: "same"-padded at dilation 1, 3, 5; "valid" at dilation 1.
+    (3, 1, 1),
+    (3, 3, 3),
+    (3, 5, 5),
+    (3, 0, 1),
+    # 1 x 7: "same"-padded at dilation 1, 3, 5; "valid" at dilation 1.
+    (7, 3, 1),
+    (7, 9, 3),
+    (7, 15, 5),
+    (7, 0, 1),
+    # 1 x 11: "same"-padded at dilation 1, 3, 5.
+    (11, 5, 1),
+    (11, 15, 3),
+    (11, 25, 5),
+)
+# (bk, nwv, ck, one) knobs; seg is fixed at 9 (the spec default). ck and one
+# depend on C (ck 32 for C % 64 != 0; one when C == ck), so they are knobs.
+FWD_TAP1D_KNOBS = tuple(
+    (bk, nwv, ck, one) for bk in (128, 64, 32) for nwv in (8, 4) for ck in (64, 32) for one in (False, True)
+)
 # Tap-outer WMMA forward (direct_fwd_tapouter_wmma): the "same"-padded dilated
 # 3x3 rows of atrous / ASPP layers it serves, (PAD, dil); stride 1.
 FWD_TAPOUTER_DILATIONS = (
@@ -1959,6 +1986,25 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         "fwd",
         (DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0),),
     ),
+    # 1-D tap-reuse forward on wave64 MFMA (gfx950): KH=1, stride 1, C and K
+    # runtime; workspace is always 0 (no split-C helper needed).
+    _FWD_TAP1D_MFMA: (
+        "fwd",
+        tuple(
+            DirectCaps(
+                KH=1,
+                kw=kw,
+                PAD=0,
+                pad_w=pw,
+                stride=1,
+                cpg=0,
+                kpg=0,
+                dil_h=1,
+                dil_w=dw,
+            )
+            for kw, pw, dw in FWD_TAP1D_LAYERS
+        ),
+    ),
     _FWD_SMALLK: (
         "fwd",
         tuple(
@@ -2618,6 +2664,11 @@ def _knob_grid(
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
         for bk, sc in FWD_FLEX_KNOBS:
             yield dict(bk=bk, split_c=sc)
+    elif variant == _FWD_TAP1D_MFMA:
+        if arch != "gfx950":
+            return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        for bk, nwv, ck, one in FWD_TAP1D_KNOBS:
+            yield dict(bk=bk, nwv=nwv, ck=ck, one=one)
     elif variant == _FWD_SMALLK_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3316,6 +3367,27 @@ def probe_problem(
             dtype=dtype,
             pad_w=caps.pad_w,
         )
+    if caps.cpg == 0 and variant == _FWD_TAP1D_MFMA:
+        # 1-D tap-reuse: C follows the knobs' chunking (C == ck for the
+        # single-chunk build, two chunks otherwise) and K one bk tile.
+        kn = knobs or {}
+        ck = kn.get("ck", 64)
+        return DirectConvProblem(
+            N=1,
+            H=1,
+            W=64,
+            groups=1,
+            cpg=ck if kn.get("one", False) else 2 * ck,
+            kpg=kn.get("bk", 128),
+            KH=1,
+            KW=caps.KW,
+            PAD=0,
+            stride=1,
+            dtype=dtype,
+            dil_h=1,
+            dil_w=caps.dil_w,
+            pad_w=caps.pad_w,
+        )
     if caps.cpg == 0:
         # The non-grouped kernel's split-C rows need a whole chunk per split:
         # 1024 channels cover the deepest split (16 x ck 64).
@@ -3481,6 +3553,7 @@ def _caps_jobs(
         "direct_wgrad_dw_cols",
         "direct_wgrad_dw_mfma",
         _FWD_RR_MFMA,
+        _FWD_TAP1D_MFMA,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
