@@ -2636,6 +2636,8 @@ def _knob_grid(
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
         yield {}
+        yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
+        yield dict(kw16=2)  # K64 blocks
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3075,15 +3077,26 @@ def _split_reduce_job(
     )
 
 
+def _rr_wfmt_knobs(kw16: int) -> dict:
+    return {} if kw16 == 4 else {"kw16": kw16}
+
+
 def rr_wfmt_identity(
-    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4
 ) -> KernelIdentity:
-    """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype)."""
-    return _identity(arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, {}, dtype)
+    """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype
+    and K block)."""
+    return _identity(
+        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16), dtype
+    )
 
 
-def _rr_wfmt_job(arch: str, wave_size: int, dtype: str = DIRECT_DTYPE) -> BuildJob:
-    return _job(rr_wfmt_identity(arch, wave_size, dtype), _NO_CAPS, {})
+def _rr_wfmt_job(
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4
+) -> BuildJob:
+    return _job(
+        rr_wfmt_identity(arch, wave_size, dtype, kw16), _NO_CAPS, _rr_wfmt_knobs(kw16)
+    )
 
 
 def _caps_of(identity: KernelIdentity) -> DirectCaps:
@@ -3285,8 +3298,9 @@ def probe_problem(
         )
     if caps.cpg == 0:
         # The non-grouped kernel's split-C rows need a whole chunk per split:
-        # 1024 channels cover the deepest split (16 x ck 64).
-        channels = 1024 if variant == "direct_nongrouped" else 256
+        # 1024 channels cover the deepest split (16 x ck 64); 384 is a whole
+        # number of every rows-in-registers K block (128, 96, 64).
+        channels = {"direct_nongrouped": 1024, _FWD_RR_MFMA: 384}.get(variant, 256)
         return DirectConvProblem(
             N=1,
             H=64,
@@ -3513,7 +3527,7 @@ def _caps_jobs(
                 )
             )
         if variant == _FWD_RR_MFMA:
-            cell.append(_rr_wfmt_job(arch, wave_size, dtype))
+            cell.append(_rr_wfmt_job(arch, wave_size, dtype, knobs.get("kw16", 4)))
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1
@@ -3632,12 +3646,15 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
     caps = _caps_of(identity)
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     if identity.direction == _FWD_HELPER and identity.algorithm == _RR_WFMT:
-        rebuilt = rr_wfmt_identity(identity.arch, identity.wave_size, identity.dtype_a)
+        kw16 = (json.loads(identity.knobs) if identity.knobs else {}).get("kw16", 4)
+        rebuilt = rr_wfmt_identity(
+            identity.arch, identity.wave_size, identity.dtype_a, kw16
+        )
         if replace(rebuilt, llvm_flavor=identity.llvm_flavor) != identity:
             raise LookupError(
                 f"the direct grid cannot build this identity: {identity.label()}"
             )
-        return _job(identity, _NO_CAPS, {})
+        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16))
     if identity.direction == _FWD_HELPER:
         split_c = knobs.get("split_c")
         rebuilt = (

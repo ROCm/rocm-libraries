@@ -600,11 +600,15 @@ def plan_for(
     if variant == _FWD_RR_MFMA:
         # The weight-format pass (KRSC -> MFMA operand tiles in ws_wf), then
         # the conv reading ws_wf as its weights.
-        wfmt_id = rr_wfmt_identity(identity.arch, identity.wave_size, identity.dtype_a)
+        kw16 = spec.kw16
+        wfmt_id = rr_wfmt_identity(
+            identity.arch, identity.wave_size, identity.dtype_a, kw16
+        )
         entry = cache.entry_meta(wfmt_id)
         if entry is None:
             return None, f"missing cached {_RR_WFMT} helper (rebuild the cache)"
-        grid, block = make_spec(_RR_WFMT, problem, {}).launch_geometry()
+        wfmt_knobs = {} if kw16 == 4 else {"kw16": kw16}
+        grid, block = make_spec(_RR_WFMT, problem, wfmt_knobs).launch_geometry()
         fmt = DirectStep(
             kernel_name=entry["kernel_name"],
             hsaco_path=cache.hsaco_path(wfmt_id),
