@@ -128,6 +128,7 @@ class FwdRrMfmaSpec:
     name: str = "fwd_rr_mfma"
     wave_size: int = 64
     kw16: int = 4  # 16-channel MFMA tiles per wave (block K = 32 * kw16)
+    odd_c: bool = False  # C / 64 odd (>= 3): tiles alternate the LDS buffer parity
 
     @property
     def threads_per_block(self) -> int:
@@ -146,7 +147,7 @@ class FwdRrMfmaSpec:
             f"f{p.KH}x{p.KW}",
             f"p{p.PAD}",
             "" if self.kw16 == 4 else f"k{self.tk}",
-            flags={"bf16": p.dtype == "bf16"},
+            flags={"oddc": self.odd_c, "bf16": p.dtype == "bf16"},
         )
 
     def tiles(self) -> int:
@@ -184,7 +185,10 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return "groups must be 1"
     if (p.KH, p.KW, p.PAD, p.PAD_W, p.stride, p.dil_h, p.dil_w) != (3, 3, 1, 1, 1, 1, 1):
         return "3x3, pad 1, stride 1, dilation 1 only"
-    if p.total_c % (2 * _CK):
+    if spec.odd_c:
+        if p.total_c % _CK or (p.total_c // _CK) % 2 == 0 or p.total_c < 3 * _CK:
+            return f"odd_c needs C an odd multiple of {_CK}, at least {3 * _CK}"
+    elif p.total_c % (2 * _CK):
         return f"C {p.total_c} must be a multiple of {2 * _CK}"
     if spec.kw16 not in KW16S:
         return f"kw16 must be one of {KW16S}"
@@ -626,24 +630,19 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
     zero = b.zero_vec_f32(4)
     w_flat = [w0[r][k] for r in range(3) for k in range(KW)]
-    tiles = b.scf_for_iter(
-        c0,
-        rounds,
-        c1,
-        [(f"wp{i}", v) for i, v in enumerate(w_flat)] + [("lt", lt0), ("ls", ls0)],
-        iv_name="round",
-        elide_trailing_barrier=False,
-    )
-    with tiles as (rnd, carried):
+    ODD = spec.odd_c
+
+    def tile_body(t: Value, carried, p: int):
+        """One tile starting on LDS buffer ``p``; returns the next tile's
+        carried state (first weights, DMA lane offsets)."""
         wpre = [list(carried[r * KW : r * KW + KW]) for r in range(3)]
         lt, ls = carried[3 * KW], carried[3 * KW + 1]
-        t = b.add(blk, b.mul(rnd, ci(PERSIST)))
         ctx = decode(t)
         cn = decode(b.add(t, ci(PERSIST)))
         wsoff = w_tile_off(ctx)
         accs = [zero] * (_WP * KW)
-        accs = chunk(accs, wpre, 0, ctx, c1, lt, ls, wsoff, True)
-        mids = b.div(b.sub(nch, c2), c2)
+        accs = chunk(accs, wpre, p, ctx, c1, lt, ls, wsoff, True)
+        mids = b.div(b.sub(nch, ci(3) if ODD else c2), c2)
         mid = b.scf_for_iter(
             c0,
             mids,
@@ -654,22 +653,48 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         )
         with mid as (pi, macc):
             ch = b.add(c1, b.mul(pi, c2))
-            m = chunk(macc, None, 1, ctx, b.add(ch, c1), lt, ls,
+            m = chunk(macc, None, 1 - p, ctx, b.add(ch, c1), lt, ls,
                       b.add(wsoff, b.mul(ch, ci(CHUNK_B))), False)
-            m = chunk(m, None, 0, ctx, b.add(ch, c2), lt, ls,
+            m = chunk(m, None, p, ctx, b.add(ch, c2), lt, ls,
                       b.add(wsoff, b.mul(b.add(ch, c1), ci(CHUNK_B))), False)
             b.scf_yield(*m)
         accs = list(mid.results)
+        if ODD:  # one more chunk: the last one then lands on buffer p
+            accs = chunk(accs, None, 1 - p, ctx, b.sub(nch, c1), lt, ls,
+                         b.add(wsoff, b.mul(b.sub(nch, c2), ci(CHUNK_B))), False)
         lt_n, ls_n = dma_lanes(cn)
         last = b.sub(nch, c1)
-        accs = chunk(accs, None, 1, cn, c0, lt_n, ls_n,
+        accs = chunk(accs, None, p if ODD else 1 - p, cn, c0, lt_n, ls_n,
                      b.add(wsoff, b.mul(last, ci(CHUNK_B))), False)
         # the next tile's first weights before the stores (see chunk(first=True))
         wn = load_w(w_tile_off(cn))
         b.sched_barrier(0)
         epilogue(accs, ctx)
         b.sched_barrier(0)
-        b.scf_yield(*[wn[r][k] for r in range(3) for k in range(KW)], lt_n, ls_n)
+        return [wn[r][k] for r in range(3) for k in range(KW)] + [lt_n, ls_n]
+
+    init = [(f"wp{i}", v) for i, v in enumerate(w_flat)] + [("lt", lt0), ("ls", ls0)]
+    if not ODD:
+        tiles = b.scf_for_iter(c0, rounds, c1, init, iv_name="round", elide_trailing_barrier=False)
+        with tiles as (rnd, carried):
+            t = b.add(blk, b.mul(rnd, ci(PERSIST)))
+            b.scf_yield(*tile_body(t, carried, 0))
+    else:
+        # An odd chunk count flips the starting buffer every tile: two tiles
+        # per iteration (buffers 0 then 1), the second one guarded.
+        twos = b.div(b.add(rounds, c1), c2)
+        tiles = b.scf_for_iter(c0, twos, c1, init, iv_name="round2", elide_trailing_barrier=False)
+        with tiles as (r2, carried):
+            rnd = b.mul(r2, c2)
+            t = b.add(blk, b.mul(rnd, ci(PERSIST)))
+            nxt = tile_body(t, carried, 0)
+            second = b.scf_if_else(b.cmp_lt(b.add(rnd, c1), rounds), [v.type for v in nxt])
+            with second as (then_ctx, else_ctx):
+                with then_ctx:
+                    b.scf_yield(*tile_body(b.add(t, ci(PERSIST)), nxt, 1))
+                with else_ctx:
+                    b.scf_yield(*nxt)
+            b.scf_yield(*second.results)
     b.s_setprio(0)
     with b.scf_if(b.cmp_eq(wk, c0)):  # balance the barrier count
         b.s_barrier_bare()

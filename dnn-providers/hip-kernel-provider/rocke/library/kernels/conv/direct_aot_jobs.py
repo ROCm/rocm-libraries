@@ -2638,6 +2638,8 @@ def _knob_grid(
         yield {}
         yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
         yield dict(kw16=2)  # K64 blocks
+        for kw16 in (4, 3, 2):  # an odd number of 64-channel chunks
+            yield dict(kw16=kw16, odd_c=True) if kw16 != 4 else dict(odd_c=True)
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3296,11 +3298,28 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
+    if caps.cpg == 0 and variant == _FWD_RR_MFMA:
+        # 384 output channels are a whole number of every K block (128, 96,
+        # 64); 448 input channels are the odd_c rows' odd chunk count.
+        channels = 448 if (knobs or {}).get("odd_c") else 384
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=channels,
+            kpg=384,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            stride=caps.stride,
+            dtype=dtype,
+            pad_w=caps.pad_w,
+        )
     if caps.cpg == 0:
         # The non-grouped kernel's split-C rows need a whole chunk per split:
-        # 1024 channels cover the deepest split (16 x ck 64); 384 is a whole
-        # number of every rows-in-registers K block (128, 96, 64).
-        channels = {"direct_nongrouped": 1024, _FWD_RR_MFMA: 384}.get(variant, 256)
+        # 1024 channels cover the deepest split (16 x ck 64).
+        channels = 1024 if variant == "direct_nongrouped" else 256
         return DirectConvProblem(
             N=1,
             H=64,
@@ -3456,10 +3475,12 @@ def _caps_jobs(
     rtc_dgrad = variant == "direct_dgrad_mfma_rtc"
     # The runtime-channel dgrad probe follows each knob's tile counts, the
     # small-C depthwise wgrad's its baked channel count, the depthwise MFMA
-    # wgrad's its packed images (a narrow enough image).
+    # wgrad's its packed images (a narrow enough image), the rows-in-registers
+    # forward's its chunk parity.
     knob_probe = rtc_dgrad or variant in (
         "direct_wgrad_dw_cols",
         "direct_wgrad_dw_mfma",
+        _FWD_RR_MFMA,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
