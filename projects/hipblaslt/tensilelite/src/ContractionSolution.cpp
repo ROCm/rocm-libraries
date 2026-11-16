@@ -7632,6 +7632,7 @@ namespace TensileLite
                           && !self.sizeMapping.isPersistentDataParallel()
                           && reductionStrat != origami::reduction_t::parallel;
 
+                    static_assert(StreamKFlagElements == origami::streamk::FLAG_ELEMENTS);
                     if(g0 < tiles)
                     {
                         // A grid below the tile count is kept when every tile runs whole.

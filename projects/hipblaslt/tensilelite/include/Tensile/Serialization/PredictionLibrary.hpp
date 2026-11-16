@@ -130,6 +130,13 @@ namespace TensileLite
                             }
                             origami::config_t origami_config
                                 = makeOrigamiConfig(*solution, local_index);
+                            // The partial-tile size is the kernel's own, as at launch (the
+                            // per-call workspace is not known here and stays unbounded), and
+                            // so is how the kernel hands out a tile's extra iterations.
+                            origami_config.workspace_size_per_elem_c
+                                = solution->sizeMapping.workspaceSizePerElemC;
+                            origami_config.tensile().stream_k_per_tile_extra_iters
+                                = solution->internalArgsSupport.perTileExtraIters;
 
                             lib.origami_config_list.emplace_back(origami_config);
                         }

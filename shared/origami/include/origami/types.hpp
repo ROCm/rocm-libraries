@@ -510,6 +510,11 @@ struct tensile_params_t {
   /// 1-3, one-wave and subtile kernels: A and B have their own instructions and hints.
   int tdm_fuse = 0;
 
+  /// The Stream-K kernel can hand out a tile's extra iterations within the tile
+  /// (TensileLite InternalArgsSupport::perTileExtraIters); under uniform summation order its
+  /// split factor need not divide the tile's iterations (streamk::uniform_grid).
+  bool stream_k_per_tile_extra_iters = false;
+
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
            global_accumulation == o.global_accumulation && local_split_u == o.local_split_u &&
@@ -533,7 +538,8 @@ struct tensile_params_t {
            prefetch_gl2 == o.prefetch_gl2 && prefetch_local_read == o.prefetch_local_read &&
            half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm &&
            temporal_hint_a == o.temporal_hint_a && temporal_hint_b == o.temporal_hint_b &&
-           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse;
+           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse &&
+           stream_k_per_tile_extra_iters == o.stream_k_per_tile_extra_iters;
   }
 
   std::size_t hash() const {
@@ -576,7 +582,8 @@ struct tensile_params_t {
                               temporal_hint_a,
                               temporal_hint_b,
                               temporal_hint_d,
-                              tdm_fuse);
+                              tdm_fuse,
+                              stream_k_per_tile_extra_iters);
   }
 };
 
@@ -807,6 +814,10 @@ struct problem_t {
   /// MX block size.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
+
+  /// The launch keeps a uniform summation order (hipBLASLt's default): a static Stream-K grid
+  /// is snapped onto a row-uniform one (streamk::uniform_grid).
+  bool uniform_summation_order = false;
 };
 
 /**
