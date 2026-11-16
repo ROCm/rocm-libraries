@@ -25,6 +25,13 @@ from pathlib import Path
 from typing import Any, Callable, Deque, Optional, Tuple
 
 from .. import LibraryIO
+from .valid_library_shape import (
+    LIST_EXACT_LOGIC,
+    library_shape_errors,
+    root_format,
+    section as _section,
+    solutions_of,
+)
 
 _LOGIC_MARK = "src/amd_detail/rocblaslt/src/Tensile/Logic/"
 
@@ -41,67 +48,9 @@ MAX_PARSE_WORKERS = 4
 # SolutionUID names it across files, and the two names identify its kernel.
 REQUIRED_SOLUTION_KEYS = ("SolutionIndex", "SolutionUID", "KernelNameMin", "SolutionNameMin")
 
-# Position of each section in a list-format document (see parseLibraryLogicList).
+# Position of ProblemType in a list-format document (see parseLibraryLogicList).
 _LIST_PROBLEM_TYPE = 4
-_LIST_SOLUTIONS = 5
-_LIST_EXACT_LOGIC = 7
 _LIST_DEFAULT_SOLUTION = 12
-
-
-def root_format(data: Any) -> str:
-    """Classify a logic document root.
-
-    Args:
-        data: Parsed YAML document.
-
-    Returns:
-        ``list``, ``dict``, or ``other``.
-
-    Raises:
-        None.
-    """
-    if isinstance(data, list):
-        return "list"
-    if isinstance(data, dict):
-        return "dict"
-    return "other"
-
-
-def _section(data: Any, key: str, position: int) -> Any:
-    """Read one section of a logic document in either format.
-
-    Args:
-        data: Parsed logic document.
-        key: Dict-format root key.
-        position: List-format index of the same section.
-
-    Returns:
-        The section value, or None when the document does not have it.
-
-    Raises:
-        None.
-    """
-    if isinstance(data, dict):
-        return data.get(key)
-    if isinstance(data, list) and len(data) > position:
-        return data[position]
-    return None
-
-
-def solutions_of(data: Any) -> list[Any]:
-    """Return the solution list from either logic format.
-
-    Args:
-        data: Parsed logic document.
-
-    Returns:
-        The solutions. A document without a solution list contributes nothing.
-
-    Raises:
-        None.
-    """
-    solutions = _section(data, "Solutions", _LIST_SOLUTIONS)
-    return list(solutions) if isinstance(solutions, list) else []
 
 
 def _default_solution(data: Any) -> dict[str, Any]:
@@ -423,7 +372,7 @@ def _entries(data: Any) -> list[tuple[Any, Any, Any]]:
     Raises:
         None.
     """
-    rows = _section(data, "ExactLogic", _LIST_EXACT_LOGIC)
+    rows = _section(data, "ExactLogic", LIST_EXACT_LOGIC)
     out: list[tuple[Any, Any, Any]] = []
     for row in rows if isinstance(rows, list) else []:
         if isinstance(row, list) and len(row) == 2 and isinstance(row[1], list) and len(row[1]) == 2:
@@ -556,10 +505,38 @@ def problem_type_errors(new_data: Any, base_data: Any) -> list[str]:
     return ["ProblemType differs from the base revision."]
 
 
-def logic_change_errors(new_data: Any, base_data: Any, added: bool) -> list[str]:
-    """Run every change check on one added or modified logic file.
+def _introduced(new_errors: list[str], base_errors: list[str]) -> list[str]:
+    """Drop each new error that the base revision already had.
 
     Args:
+        new_errors: Messages for the changed file.
+        base_errors: Messages for the same file at the base revision.
+
+    Returns:
+        The messages the change added. A repeated message counts once per copy.
+
+    Raises:
+        None.
+    """
+    remaining = Counter(base_errors)
+    introduced = []
+    for message in new_errors:
+        if remaining[message]:
+            remaining[message] -= 1
+        else:
+            introduced.append(message)
+    return introduced
+
+
+def logic_change_errors(rel: str, new_data: Any, base_data: Any, added: bool) -> list[str]:
+    """Run every change check on one added or modified logic file.
+
+    A modified file reports only the single-revision shape errors that its
+    base revision did not have, so a problem the change did not touch never
+    fails it.
+
+    Args:
+        rel: Repository-relative posix path.
         new_data: Parsed changed file.
         base_data: Parsed base revision, or None when the file is new.
         added: True when the base revision has no such file.
@@ -570,9 +547,11 @@ def logic_change_errors(new_data: Any, base_data: Any, added: bool) -> list[str]
     Raises:
         TypeError: If a list-format mapping has keys that cannot be ordered.
     """
+    base_shape = [] if added else library_shape_errors(base_data, rel)
     return (
         format_errors(new_data, base_data, added)
         + problem_type_errors(new_data, base_data)
+        + _introduced(library_shape_errors(new_data, rel), base_shape)
         + layout_errors(new_data, base_data)
         + solution_key_errors(new_data, base_data)
         + solution_uid_errors(new_data, base_data)
@@ -605,7 +584,7 @@ def _check_parsed(
     """
     new_data = new_parse.result()
     base_data = base_parse.result() if base_parse is not None else None
-    messages = logic_change_errors(new_data, base_data, base_text is None)
+    messages = logic_change_errors(rel, new_data, base_data, base_text is None)
     errors = [f"{rel}: {message}" for message in messages[:MAX_MESSAGES_PER_FILE]]
     if len(messages) > MAX_MESSAGES_PER_FILE:
         errors.append(f"{rel}: {len(messages) - MAX_MESSAGES_PER_FILE} more errors not shown.")

@@ -91,6 +91,7 @@ class LogicCorpusSelectionTest(unittest.TestCase):
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/RuntimeGroup_Cijk_"
         "Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151.s",
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
+        "projects/hipblaslt/tensilelite/tensilelite/merge_library.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/instruction/mfma.hpp",
