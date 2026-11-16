@@ -879,7 +879,7 @@ suites:
         archs: [linux-cpu]
         gates: true
         required_check: Component CI Summary
-        notes: "On any change under Tensile/Logic/, the TensileLogic validators, or the corpus test plumbing. Runs these tests with the corpus required, after TensileLogic --check-all on the changed architectures. Added or modified logic files are also compared with HEAD^ using LibraryIO: dict or list format kept (a new file is dict), keys in writeLogicYAML order, SolutionIndex/SolutionUID/KernelNameMin/SolutionNameMin on every solution, SolutionUID kept on an unchanged solution, and no added ExactLogic row with a performance of 0.0 or inf."
+        notes: "On any change under Tensile/Logic/, the TensileLogic validators, or the corpus test plumbing. Runs these tests with the corpus required, after TensileLogic --check-all on the changed architectures. Added or modified logic files are also compared with HEAD^ using LibraryIO: dict or list format kept (a new file is dict), keys in writeLogicYAML order, SolutionIndex/SolutionUID/KernelNameMin/SolutionNameMin on every solution, SolutionUID kept on an unchanged solution, and no added ExactLogic row with a performance of 0.0 or inf. A dict library keeps its root keys, LibraryType matches the folder (Equality, GridBased, Prediction under Origami), and SolutionIndex values are unique and resolve ExactLogic; an edited file reports only the errors it adds."
         evidence: ["repo:.github/workflows/component-ci-logic-corpus.yml", "doc:tensilelite/TESTING.md#logic-corpus-consistency-regression-tests"]
         action: keep
     target:

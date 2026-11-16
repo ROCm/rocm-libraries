@@ -15,7 +15,10 @@
 # LibraryIO.writeLogicYAML writes; every solution has SolutionIndex,
 # SolutionUID, KernelNameMin and SolutionNameMin; a solution that did not change
 # keeps its SolutionUID; and an added exact-logic row has a finite performance
-# above 0.0. Only the files in the list are read.
+# above 0.0. A dict library also keeps the root keys the parser reads, its
+# LibraryType matches its folder, and its SolutionIndex values are unique and
+# resolve ExactLogic; an edited file reports only the shape errors that the
+# change adds. Only the files in the list are read.
 # If the current Python is missing deps (e.g. joblib), the script will re-run itself
 # with .venv/bin/python (Unix) or .venv\Scripts\python.exe (Windows) if that venv exists.
 # Requires: a full build first so rocisa exists under build/tensilelite/rocisa
@@ -180,6 +183,7 @@ def _changed_architectures(root: Path, list_file: Path):
         (tensilelite / "CustomKernels.py").resolve(),
         (tensilelite / "CustomKernels").resolve(),
         (tensilelite / "LibraryIO.py").resolve(),
+        (tensilelite / "merge_library.py").resolve(),
         (tensilelite / "resources.py").resolve(),
         (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "hardware_caps.hpp").resolve(),
         (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "instruction" / "mfma.hpp").resolve(),
