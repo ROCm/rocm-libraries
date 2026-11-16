@@ -1479,6 +1479,13 @@ void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const Logi
         if (!sub->name.empty()) lm.endGroup(sub->name);
         return;
     }
+    // Carrier leaf: the logical instruction is already built, so pass it straight
+    // through instead of converting a rocisa instruction. This is what makes a
+    // mixed rocisa/logical tree lower correctly on the logical-IR path.
+    if (const auto* leaf = dynamic_cast<const rocisa::LogicalLeaf*>(item)) {
+        lm.add(leaf->logical());
+        return;
+    }
     const auto* inst = dynamic_cast<const rocisa::Instruction*>(item);
     if (inst == nullptr) {
         throw std::runtime_error("rocisa item has no logical-IR form: " + item->toString());
@@ -1665,6 +1672,25 @@ static std::shared_ptr<StinkyAsmModule> toStinkyTofuModule(
             currentBB->appendIR(directive);
             stinkyAsmModule.updateInstructionGroups(moduleNames, instsCountBefore);
             return;
+        }
+
+        // A LogicalLeaf has ONLY a logical form (see code.hpp LogicalLeaf doc): a
+        // tree that contains one MUST be lowered through LowerViaLogicalIR. Reaching
+        // this direct rocisa->asm converter means the eager leaf-flip gate (ir.py,
+        // gated on TENSILELITE_LOGICALIR_TRIAL + region + logical ISA) fired while
+        // LowerViaLogicalIR was off -- two independent gates that got out of sync.
+        // A leaf is not a rocisa::Instruction, so it would otherwise fall through to
+        // the generic "non-instruction" skip below and be SILENTLY DROPPED (the WMMA
+        // / load / wait would just vanish from the kernel). Fail loud: a dropped
+        // instruction is a wrong kernel, not a warning.
+        if (dynamic_cast<rocisa::LogicalLeaf*>(item)) {
+            report_fatal_error(
+                "LogicalLeaf reached the direct rocisa->asm converter "
+                "(LowerViaLogicalIR=False). A tree containing logical leaves must be "
+                "lowered via LowerViaLogicalIR; the eager leaf flip "
+                "(TENSILELITE_LOGICALIR_TRIAL) ran without it. Enable LowerViaLogicalIR "
+                "or disable the trial flip. Item: " +
+                itemToString(item));
         }
 
         // Handle instructions
