@@ -104,9 +104,9 @@ namespace TensileLite
                 iot::mapOptional(io, "unroll", s.unroll);
                 // Sequence traits fill by index, so an explicit empty list would
                 // otherwise keep the default element.
-                if(!iot::outputting(io) && iot::hasKey(io, "reductions"))
-                    s.reductions.clear();
-                iot::mapOptional(io, "reductions", s.reductions);
+                if(!iot::outputting(io) && iot::hasKey(io, "streamKReductions"))
+                    s.streamKReductions.clear();
+                iot::mapOptional(io, "streamKReductions", s.streamKReductions);
                 iot::mapOptional(io, "postKernels", s.postKernels);
             }
 

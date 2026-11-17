@@ -3387,7 +3387,7 @@ class Solution(collections.abc.Mapping):
     if isStreamK(state) and list(state.get("ClusterDim", [1, 1]))[:2] != [1, 1]:
       raise RuntimeError(
         f"Custom kernel '{customKernelState.get('name', '?')}' is Stream-K and requires ClusterDim [1, 1].")
-    if "parallel" in customKernelState.get("reductions", []) and (
+    if "parallel" in customKernelState.get("streamKReductions", []) and (
         customKernelState.get("workspaceType") not in ("StreamK", "StreamKWithReduction")
         or not customKernelState.get("workspaceSizePerElemC")):
       raise RuntimeError(
