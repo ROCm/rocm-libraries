@@ -30,6 +30,7 @@ rocBLAS documentation is available at
 * Fix incorrect results and GPU memory faults from `rocblas_syrk_ex` with `f32_r` compute when `n` is greater than 46340. The kernel that copies the triangle of `C` the operation must preserve computed its packed index in a 32-bit `int`, which overflows at that order. The index is now 64-bit. `syrk`, `herk`, and `herk_ex` do not reach this kernel for those sizes.
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
 * Fix a leak of hipBLASLt matrix layouts, matmul descriptor, and preference on each `gemm_ex` solution query (`rocblas_gemm_flags_check_solution_index`) routed to hipBLASLt.
+* Fix rocBLAS aborting or failing to load Tensile kernels on Windows when a Tensile library or code-object file's full path is 260 characters or more and long paths are not enabled, for example with an install root of 107 characters or more. A library can't opt its process into long paths, so these files failed to open. Library, code-object, and search paths of that length are now used in their `\\?\` form.
 
 ## (Unreleased) rocBLAS 5.9.0
 
