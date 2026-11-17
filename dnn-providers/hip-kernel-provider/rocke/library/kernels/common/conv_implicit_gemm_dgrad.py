@@ -2875,7 +2875,18 @@ def _build_tilde_dgrad(
         use_cshuffle = spec.epilogue == "cshuffle"
         is_wmma = op.family == "wmma"
 
-        if spec.split_k > 1:
+        if spec.split_k > 1 and use_cshuffle and not is_wmma:
+            _emit_dgrad_tilde_cshuffle_epilogue(
+                b,
+                spec,
+                atom,
+                grid,
+                final_accs,
+                dx_rsrc,
+                atomic_dx_ptr=dX,
+                **_tilde_kwargs,
+            )
+        elif spec.split_k > 1:
             _emit_dgrad_tilde_atomic_epilogue(
                 b,
                 spec,
@@ -3991,8 +4002,14 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    atomic_dx_ptr: Optional[Value] = None,
 ) -> None:
-    """LDS-staged wide store for the tilde non-atomic path.
+    """LDS-staged wide store for the tilde path.
+
+    With ``atomic_dx_ptr`` (split-K, MFMA) the staged tile is atomic-added into
+    dX instead: each thread reads a ``vector_size_c``-wide run of one row and
+    issues packed ``<2 x dtype>`` atomics, so a width of 2 puts a wave's
+    atomics on consecutive dwords of the channel run.
 
     Mirrors _emit_dgrad_cshuffle_epilogue for the strided (tilde) case.
     The N dimension (channel index) is contiguous in dX for fixed m, so
@@ -4032,6 +4049,15 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     else:
         epi = CShuffleEpilogue.from_grid(atom=atom, grid=grid, **_cshuffle_kwargs)
     epi = dc_replace(epi, war_barriers=_war_barriers)
+    if atomic_dx_ptr is not None:
+        epi.atomic_store(
+            b,
+            accs=accs,
+            dw_ptr=atomic_dx_ptr,
+            addr_fn=dx_addr,
+            bounds=(bounds_m, bounds_n),
+        )
+        return
     epi.store(
         b,
         accs=accs,

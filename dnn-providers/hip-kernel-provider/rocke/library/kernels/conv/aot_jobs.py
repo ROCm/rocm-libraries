@@ -921,6 +921,36 @@ def _wgrad_vec_c(
     return vec_bc
 
 
+
+# Split-K dgrad (atomic dX, the degree baked), per arch: the small-M, deep-K
+# shapes (a few image rows of a wide layer) that leave most CUs idle without a
+# K split.
+CACHE_DGRAD_SPLIT_K_ARCHS: Tuple[str, ...] = ("gfx950",)
+CACHE_DGRAD_SPLIT_KS: Tuple[int, ...] = (2, 4, 8, 16)
+
+
+def _dgrad_split_ks(
+    arch, wave_size, vec_a, vec_bc, pipeline, epilogue, caps, tile_m, tile_n
+) -> Tuple[int, ...]:
+    """Split-K degrees a dgrad configuration is also built with.
+
+    Wave64 MFMA, the runtime-stride binary, the widest vectors, mem/compv3,
+    the cshuffle epilogue and tiles up to 64 x 128.
+    """
+    if (
+        arch in CACHE_DGRAD_SPLIT_K_ARCHS
+        and wave_size == 64
+        and (vec_a, vec_bc) == (8, 8)
+        and pipeline in ("mem", "compv3")
+        and epilogue == "cshuffle"
+        and not caps.get("stride", 0)
+        and tile_m <= 64
+        and tile_n <= 128
+    ):
+        return CACHE_DGRAD_SPLIT_KS
+    return ()
+
+
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
     """Two-stage variants for a split-K degree.
 
@@ -1920,6 +1950,7 @@ def _dgrad_jobs(
             # The stride-1 binary is the tap-outer K loop, which replaces the
             # uniform_k_decode loop and serves only problems whose kpg is a
             # multiple of tile_k (supports_problem).
+            base_cfg = cfg
             for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline):
                 if tapk:
                     cfg = {**cfg, "uniform_k_decode": False, "tap_outer_k": True}
@@ -1941,6 +1972,38 @@ def _dgrad_jobs(
                     ),
                     direction="dgrad",
                     spec_kwargs=cfg,
+                    caps=caps,
+                )
+            for sk in _dgrad_split_ks(
+                arch, wave_size, vec_a, vec_bc, pipeline, epilogue, caps, tile_m, tile_n
+            ):
+                # Split-K (atomic dX) for small-M, deep-K problems: the plain
+                # loop over one K slice, the degree baked. A cshuffle split
+                # kernel pairs its atomics lane-contiguous (dX width 2).
+                skcfg = {
+                    **base_cfg,
+                    "uniform_k_decode": False,
+                    "split_k": sk,
+                    "vector_size_c": 2 if epilogue == "cshuffle" else vec_c,
+                }
+                yield BuildJob(
+                    identity=KernelIdentity(
+                        arch=arch,
+                        direction="dgrad",
+                        algorithm="implicit_gemm",
+                        llvm_flavor=flavor,
+                        dtype_a=da,
+                        dtype_b=db,
+                        dtype_d=dd,
+                        grouped=grouped,
+                        stride_h=0,
+                        stride_w=0,
+                        dilation_h=0,
+                        dilation_w=0,
+                        **skcfg,
+                    ),
+                    direction="dgrad",
+                    spec_kwargs=skcfg,
                     caps=caps,
                 )
 
