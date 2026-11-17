@@ -5,16 +5,17 @@
 The subtile path is being taught LocalSplitU in stages. Two pieces are in
 place, and the rest is fenced off:
 
-  * ``TileInfo`` presents a *per-group* view of K. With LocalSplitU=L the tile
-    grids read exactly as they would for an LSU=1 kernel at DepthU/L, because a
-    wave group owns ``[g*DepthU/L, (g+1)*DepthU/L)``. The one quantity that
-    stays whole-loop is the per-iteration global pointer advance, which steps
-    over every group's slice at once -- that is ``loopDepthUBytes``.
+  * ``TileInfo`` splits only the *consumption* of K. With LocalSplitU=L a wave
+    group MACs over ``[g*DepthU/L, (g+1)*DepthU/L)``, so the grids the MMA and
+    the local read step over are 1/L -- but the tile the workgroup fetches is
+    the whole DepthU, as it would be unsplit, because the groups are extra
+    waves on one cooperative fetch rather than L separate fetches. The GR-facing
+    grids therefore do not move.
 
-  * ``SubtileLdsLayout`` gives each group its own slice of a region, so the
-    footprint still spans the loop's whole DepthU and matches an LSU=1 kernel
-    at the same DepthU. An LSU-blind layout would instead have multiplied LDS
-    by L and priced these solutions out of the device.
+  * ``SubtileLdsLayout`` leaves the regions at their unsplit size: the groups
+    share one tile and read different K windows out of it. Sizing a region per
+    group would have multiplied LDS by L and priced these solutions out of the
+    device.
 
   * The MX scale tiles split with the data they scale, so MX block scaling and
     LocalSplitU now derive together. The one exception is dual-period MXFP8,
@@ -297,8 +298,14 @@ def _tile_info_at(gfx950_iim, assembler, depth_u, lsu):
     return _tile_infos(state)
 
 
-def test_tile_grids_are_a_per_group_view_of_k(_gp_gfx950, gfx950_iim, assembler):
-    """LocalSplitU=L gives each group 1/L of the K tiles, and all of the free dim.
+def test_only_the_consumed_k_grids_are_split(_gp_gfx950, gfx950_iim, assembler):
+    """LocalSplitU=L gives each group 1/L of the K it multiplies -- and no less
+    of the K the workgroup fetches.
+
+    Both halves matter. If the fetch-side grids shrank too, the groups would
+    each fetch their own slice and the workgroup would cover 1/L of the tile;
+    if the MMA-side grids did not shrink, every group would redo the whole K
+    and the epilogue would sum L copies of the same product.
 
     Compared against LSU=1 at the *same* DepthU, so the only difference between
     the two arms is the split itself.
@@ -307,58 +314,75 @@ def test_tile_grids_are_a_per_group_view_of_k(_gp_gfx950, gfx950_iim, assembler)
     two = _tile_info_at(gfx950_iim, assembler, 512, 2)
 
     for tc in ("A", "B"):
-        assert two[tc].depthU * 2 == one[tc].depthU
-        # K halves...
+        # Consumed K halves...
         assert two[tc].localMMATileGrid[1] * 2 == one[tc].localMMATileGrid[1]
-        assert two[tc].globalMMATileGrid[1] * 2 == one[tc].globalMMATileGrid[1]
-        # ...while the free dim, which LocalSplitU does not partition, does not.
+        assert two[tc].lrLocalSubtileGrid[1] * 2 == one[tc].lrLocalSubtileGrid[1]
+        # ...fetched K does not...
+        assert two[tc].depthU == one[tc].depthU
+        assert two[tc].globalMMATileGrid[1] == one[tc].globalMMATileGrid[1]
+        assert two[tc].globalSubtileGrid[1] == one[tc].globalSubtileGrid[1]
+        assert two[tc].localSubtileGrid[1] == one[tc].localSubtileGrid[1]
+        # ...and the free dim, which LocalSplitU does not partition, does not.
         assert two[tc].localMMATileGrid[0] == one[tc].localMMATileGrid[0]
         assert two[tc].globalMMATileGrid[0] == one[tc].globalMMATileGrid[0]
 
 
-def test_global_pointer_advance_stays_whole_loop(_gp_gfx950, gfx950_iim, assembler):
-    """depthUBytes is the group's K extent; loopDepthUBytes is the iteration's.
+def test_lsu_groups_are_extra_waves_on_the_fetch(_gp_gfx950, gfx950_iim, assembler):
+    """numWaves counts the groups, so the cooperative-spread planner sees them.
 
-    One loop iteration consumes every group's slice, so the SRD advance must not
-    shrink with LocalSplitU -- if it did, iteration n+1 would re-read K that
-    iteration n already consumed.
+    This is what makes one fetch cover the whole tile: the planner treats the
+    groups as other-axis waves and hands each a share of the strip. Leaving
+    them out would have the group-0 waves fetch the whole tile alone while the
+    rest idled.
+    """
+    one = _tile_info_at(gfx950_iim, assembler, 512, 1)
+    two = _tile_info_at(gfx950_iim, assembler, 512, 2)
+
+    for tc in ("A", "B"):
+        assert two[tc].numWaves == one[tc].numWaves * 2
+
+
+def test_global_pointer_advance_stays_whole_loop(_gp_gfx950, gfx950_iim, assembler):
+    """The SRD advance is one whole DepthU, split or not.
+
+    One loop iteration fetches the whole tile however many groups then consume
+    it, so the advance must not shrink with LocalSplitU -- if it did, iteration
+    n+1 would re-read K that iteration n already fetched.
     """
     one = _tile_info_at(gfx950_iim, assembler, 512, 1)
     two = _tile_info_at(gfx950_iim, assembler, 512, 2)
 
     for tc in ("A", "B"):
         assert one[tc].loopDepthUBytes == one[tc].depthUBytes
+        assert two[tc].loopDepthUBytes == two[tc].depthUBytes
         assert two[tc].loopDepthUBytes == one[tc].loopDepthUBytes
-        assert two[tc].depthUBytes * 2 == two[tc].loopDepthUBytes
 
 
 def test_subiterk_bytes_are_unchanged_by_the_split(_gp_gfx950, gfx950_iim, assembler):
     """A K window is the same size in either arm.
 
-    subIterKBytes divides the group's K extent by the group's window count, and
-    LocalSplitU scales both, so the window itself must not move. It is the unit
-    the LDS swizzle and the GR block size are built on, so a change here would
-    silently relayout LDS rather than split the work.
+    subIterKBytes divides the fetched K extent by the fetched window count, and
+    LocalSplitU moves neither. It is the unit the LDS swizzle and the GR block
+    size are built on, so a change here would silently relayout LDS rather than
+    split the work.
     """
     one = _tile_info_at(gfx950_iim, assembler, 512, 1)
     two = _tile_info_at(gfx950_iim, assembler, 512, 2)
 
     for tc in ("A", "B"):
-        # Both halve, which is what makes their ratio holding steady a real
-        # claim rather than one that is true because nothing moved.
-        assert two[tc].depthUBytes * 2 == one[tc].depthUBytes
-        assert two[tc].localSubtileGrid[1] * 2 == one[tc].localSubtileGrid[1]
+        assert two[tc].depthUBytes == one[tc].depthUBytes
+        assert two[tc].localSubtileGrid[1] == one[tc].localSubtileGrid[1]
         assert two[tc].subIterKBytes == one[tc].subIterKBytes
 
 
 def test_lds_footprint_does_not_grow_with_localsplitu(
         _gp_gfx950, gfx950_iim, assembler):
-    """Each group gets a slice of one region, not a region of its own.
+    """The groups share one region; only where they read in it differs.
 
-    The region spans the loop's whole DepthU either way. Sizing it off the
-    per-group grids without re-multiplying by LocalSplitU would under-allocate
-    and let group 1 write over group 0; multiplying a region that was already
-    whole-DepthU would double LDS and price the solution out of the device.
+    The region spans the loop's whole DepthU either way, so LocalSplitU is free
+    in LDS -- which is the whole reason these solutions fit the device. The
+    group stride is the slice a group reads, and L of them must tile the region
+    exactly, or a group reads K that another group also read.
     """
     from tensilelite.Components.Subtile.SubtileLdsLayout import (
         subtileGroupStride, subtileRegionSize,
@@ -375,5 +399,6 @@ def test_lds_footprint_does_not_grow_with_localsplitu(
         region_two = subtileRegionSize(two[tc], macro_tiles[tc], lds_row_bank_size)
         assert region_two == region_one
 
-        stride = subtileGroupStride(two[tc], macro_tiles[tc], lds_row_bank_size)
-        assert stride * 2 == region_two
+        assert subtileGroupStride(one[tc]) == 0  # nothing to displace unsplit
+        stride = subtileGroupStride(two[tc])
+        assert 0 < stride <= region_two // 2

@@ -108,7 +108,7 @@ from .SubtileGREmit import (
     _emitGlobalReadOffset, _emitGlobalRead, _emitLocalWrite,
     _allocGROffsetRegisters, _deallocGROffsetRegisters,
     _emitDTLInit, _emitGRLDSBufferSwap, _emitGRPtrUpdate,
-    emitLsuGroupKOffset, graInitPointer, graTileAssignment,
+    graInitPointer, graTileAssignment,
     emitSingleBufferLoad, emitSubtileBufferLoad, globalReadDoSubtile,
     globalReadDTLInitCommonSgpr, globalReadLDSBufferSwap, globalReadPtrUpdates,
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
@@ -485,31 +485,29 @@ class TileInfo:
       self.waveGroupSize = kernel["MIWaveGroup"][0 if isA else 1]
       self.isSwizzled = isinstance(geometry, MXScaleTilePair)
       # LocalSplitU cuts the loop's K extent across LSU wave groups: group g
-      # owns [g*depthU/LSU, (g+1)*depthU/LSU).  Every grid below is therefore a
-      # per-group view -- the geometry reads exactly as it would for an LSU=1
-      # kernel at depthU/LSU, and the group's own K origin enters later as a
-      # displacement in the LDS and global addresses.  loopDepthU keeps the
-      # undivided extent for the one quantity that is still whole-loop: the
-      # per-iteration global pointer advance, which steps over every group's
-      # slice at once.
+      # accumulates over [g*depthU/LSU, (g+1)*depthU/LSU) and the epilogue sums
+      # the groups.  Only the *consumption* of K is split that way.  The tile
+      # the workgroup fetches and the LDS it fills are the whole depthU, as
+      # they would be without LocalSplitU: the groups are extra waves on the
+      # cooperative fetch, not separate fetches.  So depthU stays whole here,
+      # and the split lands further down on the two grids the MMA and the local
+      # read step over (localMMATileGrid[1] and lrLocalSubtileGrid[1]).
       #
       # An MX scale tile's K extent is the scale epoch (_ScalePeriodU) rather
       # than the loop DepthU.  On every path but one they are the same number,
-      # so the scales split exactly like the data they scale and the grids
-      # below become the same per-group view.  The exception is dual-period
-      # MXFP8, where one epoch feeds several data iterations: a group's scale
-      # slice would then not line up with its data slice, so the epoch stays
-      # whole here and Solution.py rejects the combination outright.
+      # so the scales split exactly like the data they scale.  The exception is
+      # dual-period MXFP8, where one epoch feeds several data iterations: a
+      # group's scale slice would then not line up with its data slice, so the
+      # epoch stays whole here and Solution.py rejects the combination outright.
       self.lsu = int(kernel.get("LocalSplitU", 1))
       if isMXSAB and kernel.get("_DualPeriodMXFP8"):
         self.lsu = 1
-      self.loopDepthU = self.depthU
       if self.lsu > 1:
         assert self.depthU % self.lsu == 0, \
             "LocalSplitU=%d does not divide %s depthU=%d; Solution.py's duUnit " \
             "check should have rejected this solution" % (self.lsu, tc, self.depthU)
-        self.depthU //= self.lsu
     elif isinstance(geometry, CDTileGeometry):
+      self.lsu = 1  # every LocalSplitU group owns the whole output tile
       self.macroTile = None  # C/D uses macroTile0/1
       self.macroTile0 = kernel["MacroTile0"]
       self.macroTile1 = kernel["MacroTile1"]
@@ -518,7 +516,13 @@ class TileInfo:
       self.isSwizzled = False
 
     self.waveSize = kernel["WavefrontSize"]
-    self.numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
+    # The LocalSplitU groups are extra waves over the same input tile, so for
+    # anything that divides a fetch they count like a wider MIWaveGroup: the
+    # cooperative-spread planner below sees them as other-axis waves and hands
+    # them a share of the strip.  They are *not* extra waves over the output
+    # tile, which every group owns in full, so the C/D geometry leaves lsu at 1.
+    self.numWaves = (kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
+                     * getattr(self, "lsu", 1))
     # Waves whose loads tile one strip between them.  Every wave, until the A/B
     # branch below narrows it to the cooperative fetch group.  Depends on
     # numWaves, so it cannot be a class default like the rest.
@@ -592,16 +596,32 @@ class TileInfo:
       self.lrSubtileSize       = lr_cfg.subtileSizeBytes()
       self.lrSubtileShape      = list(lr_cfg.subtileShape)
       self.lrLocalSubtileGrid  = list(self.localSubtileGrid)  # AB: LR iterates over GR subtile grid
+      # Here the two part company under LocalSplitU.  localSubtileGrid stays
+      # the whole K, because the global read covers the whole tile; what a wave
+      # reads back out of LDS and feeds the MMA is only its group's slice of
+      # it.  Dividing lrLocalSubtileGrid (and localMMATileGrid[1], the
+      # scheduler's numSubIterK) is the entire K split -- the group's origin
+      # within the shared LDS tile is then one offset on the local read.
+      if self.lsu > 1:
+        assert self.lrLocalSubtileGrid[1] % self.lsu == 0, \
+            "LocalSplitU=%d does not divide %s's %d K subtiles" \
+            % (self.lsu, tc, self.lrLocalSubtileGrid[1])
+        assert self.localMMATileGrid[1] % self.lsu == 0, \
+            "LocalSplitU=%d does not divide %s's %d MMA K steps" \
+            % (self.lsu, tc, self.localMMATileGrid[1])
+        self.lrLocalSubtileGrid[1] //= self.lsu
+        self.localMMATileGrid[1]  //= self.lsu
       # LR load counts: one ds_read per wave covers loadWidthLR * waveSize bytes
       _lrBytesPerLoad      = geometry.lr.loadWidth * self.waveSize
       self.loadRatioLR     = _lrBytesPerLoad / self.lrSubtileSize if self.lrSubtileSize else 0
       self.numLRPerSubtile = int(math.ceil(1.0 / self.loadRatioLR)) if self.loadRatioLR else 0
 
-      # Derived byte-counts for emit logic.  depthUBytes is the group's own K
-      # extent, matching the per-group grids above; loopDepthUBytes is the whole
-      # iteration's, which only the GR pointer advance wants.
+      # Derived byte-counts for emit logic.  The two spellings are the same
+      # number: the loop fetches a whole depthU per iteration whether or not
+      # LocalSplitU splits who consumes it.  loopDepthUBytes is kept where the
+      # quantity being named is specifically the per-iteration pointer advance.
       self.depthUBytes     = int(self.depthU * geometry.bpe)
-      self.loopDepthUBytes = int(self.loopDepthU * geometry.bpe)
+      self.loopDepthUBytes = self.depthUBytes
       self.subIterKBytes   = self.depthUBytes // self.localSubtileGrid[1]
       # TDM path. We apply 16 Bytes padding to each row.
       # TDM only exists on gfx1250, which is never swizzled (gfx950-only).
@@ -639,6 +659,19 @@ class TileInfo:
       self.lrSubtileShape      = list(lr_cfg.subtileShape)
       self.lrLocalSubtileGrid  = [int(self.localMMATileGrid[0] / lr_cfg.subtileShape[0]),
                                    int(self.localMMATileGrid[1] / lr_cfg.subtileShape[1])]
+      # The scales follow their data: a group MACs over its own K slice, so it
+      # reads the scales for that slice and no others.  Same split as the AB
+      # branch applies, and it has to be the same or the scheduler would see a
+      # scale K axis longer than the data one and stretch the data back to it.
+      if self.lsu > 1:
+        assert self.lrLocalSubtileGrid[1] % self.lsu == 0, \
+            "LocalSplitU=%d does not divide %s's %d K subtiles" \
+            % (self.lsu, tc, self.lrLocalSubtileGrid[1])
+        assert self.localMMATileGrid[1] % self.lsu == 0, \
+            "LocalSplitU=%d does not divide %s's %d MMA K steps" \
+            % (self.lsu, tc, self.localMMATileGrid[1])
+        self.lrLocalSubtileGrid[1] //= self.lsu
+        self.localMMATileGrid[1]  //= self.lsu
       self.loadRatioGR         = 0
       self.numGRPerSubtile     = 1
       self.numGRTotal          = 1  # one buffer_load covers the full scale tile grid

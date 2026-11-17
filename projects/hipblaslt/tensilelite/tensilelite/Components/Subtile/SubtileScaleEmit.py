@@ -96,10 +96,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   module = Module()
   tc = ti.tc
 
-  # The grid is one LocalSplitU group's view, but all the groups step to the
-  # next epoch together, so the advance spans the whole tile's K -- the same
-  # reason the data operands advance by loopDepthU rather than by depthU.
-  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
@@ -466,6 +463,13 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   vgprWaveId = writer.vgprPool.checkOut(1, tag="globalReadScaleSwizzledDTLInitCommonSgpr_vgprWaveId")
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
   module.add(VLShiftRightB32(dst=vgpr(vgprWaveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
+  # One block per wave *of a group*.  The LocalSplitU groups share the scale
+  # region -- they scale the same A and B tiles -- so the group index must not
+  # reach this base, or group 1 would write a second copy past the region.
+  if lsuEnabled(kernel):
+    perGroup = wavesPerLsuGroup(kernel)
+    module.add(VAndB32(dst=vgpr(vgprWaveId), src0=hex(perGroup - 1), src1=vgpr(vgprWaveId),
+               comment="scale: wave id within its LSU group (of %d)" % perGroup))
 
   tiMXSA_ = writer.states.mxsa.tileInfo
   tiMXSB_ = writer.states.mxsb.tileInfo
