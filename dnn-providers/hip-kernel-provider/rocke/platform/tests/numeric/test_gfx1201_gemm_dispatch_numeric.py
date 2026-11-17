@@ -54,6 +54,11 @@ from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_ge
         (1280, 1280, 10240),
         (480, 480, 8192),
         (800, 800, 8192),
+        (190, 250, 2064),
+        (300, 500, 4112),
+        (6001, 90, 1040),
+        (150, 3000, 1040),
+        (2500, 2500, 528),
     ),
     ids=lambda shape: "x".join(map(str, shape)),
 )
@@ -91,6 +96,8 @@ def _padded(values, stride):
         ((1024, 1024, 8192), 8224, 8224),
         ((1000, 1000, 8192), 8192, 8224),
         ((1280, 1280, 10256), 10288, 10288),
+        ((300, 500, 4112), 4144, 4112),
+        ((150, 3000, 1040), 1040, 1072),
     ),
     ids=lambda v: "x".join(map(str, v)) if isinstance(v, tuple) else str(v),
 )

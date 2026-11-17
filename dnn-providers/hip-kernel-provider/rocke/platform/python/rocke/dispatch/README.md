@@ -90,12 +90,17 @@ are exclusive and are read top to bottom:
 
 | Class | Tile M×N×K / waves | Constraint |
 |---|---|---|
+| Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride |
+| Deep 32 | 64×32×128 / 4×1, grouped-M 16 | K ≥ 2048, 2¹⁶ < output ≤ 2¹⁸, M and N ≥ 64, M not in 65..85, no 16 KiB stride |
 | Micro | 16×16×128 / 1×1 | output ≤ 2¹⁶, K ≥ 64 |
-| Tiny | 32×32×128 / 2×1 | output ≤ 2¹⁷, K ≥ 64 |
+| Tiny | 32×32×128 / 2×1 | output ≤ 2¹⁷ and K ≥ 64, or the Deep 32 band with M in 65..85 |
 | Small, short K | 64×64×64 / 4×1 | output ≤ 2¹⁹, 48 ≤ K < 128 |
+| Narrow 48 | 128×48×64 / 4×1, grouped-M 8 | K ≥ 128, output > 2¹⁸, M ≥ 8·N, N > 64 and N rounded up to 64 at least 15% above N rounded up to 48 (N in 65..96 or 129..144) |
 | Small | 64×64×64 / 4×1, grouped-M 8 when M ≥ 8·N | K ≥ 128 and `ceil(M/128)·ceil(N/64)` in 1..48 or 65..80 |
 | Tall | 128×64×64 / 4×1, grouped-M 8 | M ≥ 8·N |
+| Low 192 | 192×48×64 / 4×1, grouped-M 8 | output > 2¹⁸, M in 129..192 |
 | Wide 96 | 128×96×64 / 4×1 | K ≥ 10240 and output ≥ 3·2¹⁹, or N a multiple of 96 and output ≥ 2²⁰ |
+| Wide 128 | 128×128×32 / 4×1 | K ≤ 1024 and output ≥ 2²² |
 | Default | 128×64×64 / 4×1 | everything else with K ≥ 128 |
 
 All use LDS swizzle, grouped-M 4 unless noted, and stagger 8×1. The class
@@ -104,6 +109,21 @@ edges are measured. Short K loops do not amortise the prologue. The 64×64 and
 makes against the 64 compute units, not with the output size. From a long K
 on, the 128×64 tile falls behind on some row strides and the 96-wide one does
 not.
+
+The Deep, Narrow 48, Low 192 and Wide 128 classes come from timing every tile
+the pipeline admits (327 of them) on 120 random and framework-sized shapes,
+and each held on shapes drawn after its rule was fixed. A long K loop over a
+small output wants more workgroups than the square tiles make and fewer K
+trips: a narrow B tile with a 256- or 128-element K step. A partial tile is
+worth a tile of its own where it is a large share of the work: an M that
+leaves the second row of 128-row tiles mostly empty, and a tall output whose
+few columns pad a third more on 64-wide tiles. A short K loop over a very
+large output takes the widest B tile at half the K step. Each stops where it
+was measured to stop helping: Deep on a 16 KiB stride and below 64 rows or
+columns, Deep 32 where M leaves the second row of its 64-row tiles at most a
+third full (the 32-row Tiny tile is ahead there), Wide 128 on a tall output,
+and Low 192 inside the workgroup bands of the 64×64 tile, which has no mostly
+empty row there.
 
 A row stride that is a multiple of 8192 elements (16 KiB) makes the 16 rows
 of one A fragment load alias in the caches. Above the Tiny band such a

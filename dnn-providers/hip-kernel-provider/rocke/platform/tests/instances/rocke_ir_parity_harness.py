@@ -1195,13 +1195,18 @@ def cases():
             ),
         )
     # What dispatch selects: workgroups one K tile apart, the one- and two-wave
-    # K-128 tiles, and row strides as arguments.
-    for tm, tn, tk, wm, row_strides in (
-        (128, 64, 64, 4, False),
-        (128, 64, 64, 4, True),
-        (128, 96, 64, 4, True),
-        (32, 32, 128, 2, False),
-        (16, 16, 128, 1, True),
+    # K-128 tiles, row strides as arguments, and the swept class tiles.
+    for tm, tn, tk, wm, group_m, row_strides in (
+        (128, 64, 64, 4, 4, False),
+        (128, 64, 64, 4, 4, True),
+        (128, 96, 64, 4, 4, True),
+        (32, 32, 128, 2, 4, False),
+        (16, 16, 128, 1, 4, True),
+        (64, 16, 256, 4, 8, False),
+        (64, 32, 128, 4, 16, True),
+        (128, 48, 64, 4, 8, False),
+        (192, 48, 64, 4, 8, False),
+        (128, 128, 32, 4, 4, False),
     ):
         tag = f"t{tm}x{tn}x{tk}_direct_a_kst8x1" + ("_ld" if row_strides else "")
         add(
@@ -1223,7 +1228,7 @@ def cases():
                 "default",
                 32,
                 lds_swizzle=True,
-                group_m=4,
+                group_m=group_m,
                 k_stagger=8,
                 k_stagger_step=1,
                 row_strides=row_strides,

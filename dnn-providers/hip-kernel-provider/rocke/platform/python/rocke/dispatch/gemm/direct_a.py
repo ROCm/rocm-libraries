@@ -3,7 +3,9 @@
 
 """The gfx1201 ``direct_a`` GEMM candidates, shared by the FP16 and BF16 families.
 
-The palette is measured on gfx1201 FP16. Direct A fragment reads need a K loop
+The palette is measured on gfx1201 FP16. The classes come from timing every
+tile the pipeline admits on random and framework-sized shapes; each one held
+on shapes drawn after it was fixed. Direct A fragment reads need a K loop
 long enough to amortise the prologue. A row stride that is a multiple of
 16 KiB makes the 16 rows of one fragment load alias in the caches: packed
 requests the K-64 LDS tiles divide go to those, and the rest stay here at a
@@ -50,15 +52,41 @@ _ALIASING_STRIDE = 8192
 # follows how many 128x64 workgroups the output makes against the 64 compute
 # units. Measured bands of that count (inclusive) where the 64x64 tile is ahead.
 _SMALL_TILE_WORKGROUPS = ((1, 48), (65, 80))
+# A long K loop over a small output: a narrow B tile with a long K step keeps
+# the workgroup count up and the K loop short. Measured from 64 rows and
+# columns and 2^14 outputs up, on strides that do not alias.
+_DEEP_MIN_K = 2048
+_DEEP_MIN_SIDE = 64
+_DEEP_MIN_OUTPUT = 1 << 14
+_DEEP_MAX_OUTPUT = 1 << 18
+# M whose second row of 64-row tiles is at most a third full: above the
+# smallest outputs the two-wave 32-row tile is ahead there.
+_DEEP_LOW_M = (65, 85)
+# Above the Deep outputs a partial tile is worth a tile of its own where it is a
+# large share of the work: M that leaves the second row of 128-row tiles mostly
+# empty, and a tall output whose N pads at least this much (in percent) more on
+# 64-wide tiles than on 48-wide ones.
+_PARTIAL_TILE_MIN_OUTPUT = _DEEP_MAX_OUTPUT
+_LOW_M = (129, 192)
+_NARROW_N_PADDING = 115
+# A short K loop over a very large output takes the widest B tile at half the
+# K step.
+_WIDE128_MAX_K = 1024
+_WIDE128_MIN_OUTPUT = 1 << 22
 
 # class -> (tile M, N, K, waves), GROUP_M
 _CLASS_TILES = {
+    "deep16": ((64, 16, 256, 4), 8),
+    "deep32": ((64, 32, 128, 4), 16),
     "micro": ((16, 16, 128, 1), 4),
     "tiny": ((32, 32, 128, 2), 4),
     "small": ((64, 64, 64, 4), 4),
     "small_tall": ((64, 64, 64, 4), 8),
+    "narrow48": ((128, 48, 64, 4), 8),
+    "low192": ((192, 48, 64, 4), 8),
     "tall": ((128, 64, 64, 4), 8),
     "wide96": ((128, 96, 64, 4), 4),
+    "wide128": ((128, 128, 32, 4), 4),
     "default": ((128, 64, 64, 4), 4),
 }
 # Last resort: any M and N with K a multiple of 16.
@@ -70,11 +98,20 @@ def direct_a_class(req: GemmRequest) -> str:
     output = req.M * req.N
     if req.K % 16:
         return ""
+    aliasing = any(stride % _ALIASING_STRIDE == 0 for stride in req.row_strides())
+    if (
+        not aliasing
+        and req.K >= _DEEP_MIN_K
+        and _DEEP_MIN_OUTPUT <= output <= _DEEP_MAX_OUTPUT
+        and min(req.M, req.N) >= _DEEP_MIN_SIDE
+    ):
+        if output <= _MICRO_MAX_OUTPUT:
+            return "deep16"
+        return "tiny" if _DEEP_LOW_M[0] <= req.M <= _DEEP_LOW_M[1] else "deep32"
     if output <= _TINY_MAX_OUTPUT:
         if req.K < _TINY_MIN_K:
             return ""
         return "micro" if output <= _MICRO_MAX_OUTPUT else "tiny"
-    aliasing = any(stride % _ALIASING_STRIDE == 0 for stride in req.row_strides())
     if req.K < _MIN_K:
         # Short K loops are measured on the 64x64 tile alone.
         if not aliasing and output <= _SMALL_MAX_OUTPUT and req.K >= _SMALL_MIN_K:
@@ -86,16 +123,25 @@ def direct_a_class(req: GemmRequest) -> str:
             return ""
         return "wide96" if output > _SMALL_MAX_OUTPUT else "small"
     tall = req.M >= 8 * req.N
+    partial_tiles = output > _PARTIAL_TILE_MIN_OUTPUT
+    if partial_tiles and tall and req.N > 64:
+        padded_64, padded_48 = -(-req.N // 64) * 64, -(-req.N // 48) * 48
+        if padded_64 * 100 >= padded_48 * _NARROW_N_PADDING:
+            return "narrow48"
     workgroups = -(-req.M // 128) * -(-req.N // 64)
     if any(low <= workgroups <= high for low, high in _SMALL_TILE_WORKGROUPS):
         return "small_tall" if tall else "small"
     if tall:
         return "tall"
+    if partial_tiles and _LOW_M[0] <= req.M <= _LOW_M[1]:
+        return "low192"
     if req.K >= _LONG_K and output >= _LONG_K_WIDE_MIN_OUTPUT:
         return "wide96"
     # Below that a 96-wide tile only pays when N has no partial tile to waste.
     if req.N % 96 == 0 and output >= _WIDE_MIN_OUTPUT:
         return "wide96"
+    if req.K <= _WIDE128_MAX_K and output >= _WIDE128_MIN_OUTPUT:
+        return "wide128"
     return "default"
 
 

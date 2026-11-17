@@ -46,6 +46,15 @@ _TILES = [
     (64, 32, 32, 2),
     (64, 32, 16, 2),
 ]
+# The tiles of the swept dispatch classes: the narrowest B tile with the
+# longest K step, 48-wide B tiles, 48 rows a wave, and the widest B tile.
+_SWEPT_TILES = [
+    (64, 16, 256, 4),
+    (64, 32, 128, 4),
+    (128, 48, 64, 4),
+    (192, 48, 64, 4),
+    (128, 128, 32, 4),
+]
 _TRAITS = {
     "plain": dict(),
     "swizzle": dict(lds_swizzle=True),
@@ -139,7 +148,9 @@ def _check(tile, traits, shape, ab, c, strides=None):
 @arch_specific(("gfx1201",), reason="direct_a is a gfx1201 pipeline")
 @pytest.mark.parametrize("shape", _SHAPES, ids=lambda s: "x".join(map(str, s)))
 @pytest.mark.parametrize("traits", sorted(_TRAITS))
-@pytest.mark.parametrize("tile", _TILES, ids=lambda t: "x".join(map(str, t)))
+@pytest.mark.parametrize(
+    "tile", _TILES + _SWEPT_TILES, ids=lambda t: "x".join(map(str, t))
+)
 def test_gfx1201_direct_a_matches_exact_reference(tile, traits, shape):
     _check(tile, _TRAITS[traits], shape, "fp16", "fp16")
 
@@ -149,7 +160,9 @@ def test_gfx1201_direct_a_matches_exact_reference(tile, traits, shape):
 @pytest.mark.parametrize(
     "ab, c", [("bf16", "bf16"), ("fp16", "fp32"), ("bf16", "fp32")], ids=lambda v: v
 )
-@pytest.mark.parametrize("tile", _TILES[:3], ids=lambda t: "x".join(map(str, t)))
+@pytest.mark.parametrize(
+    "tile", _TILES[:3] + _SWEPT_TILES, ids=lambda t: "x".join(map(str, t))
+)
 def test_gfx1201_direct_a_bf16_and_fp32_output(tile, ab, c, shape):
     _check(tile, _TRAITS["palette"], shape, ab, c)
 
@@ -158,7 +171,9 @@ def test_gfx1201_direct_a_bf16_and_fp32_output(tile, ab, c, shape):
 @pytest.mark.parametrize("shape", _SHAPES, ids=lambda s: "x".join(map(str, s)))
 @pytest.mark.parametrize("strides", _STRIDES, ids=lambda s: "pad%dx%d" % s)
 @pytest.mark.parametrize(
-    "tile", _TILES[:5:2] + _TILES[1:2], ids=lambda t: "x".join(map(str, t))
+    "tile",
+    _TILES[:5:2] + _TILES[1:2] + _SWEPT_TILES,
+    ids=lambda t: "x".join(map(str, t)),
 )
 def test_gfx1201_direct_a_row_strides(tile, strides, shape):
     _check(tile, _TRAITS["palette"], shape, "fp16", "fp16", strides)

@@ -234,6 +234,11 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
             ((768, 1536, 2048), "gfx1201_direct_a_wide96", (128, 96, 64), 4),
             ((4096, 4096, 4096), "gfx1201_direct_a_default", (128, 64, 64), 4),
             ((128, 8192, 2048), "gfx1201_direct_a_default", (128, 64, 64), 4),
+            ((192, 192, 4096), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
+            ((384, 384, 4096), "gfx1201_direct_a_deep32", (64, 32, 128), 16),
+            ((6144, 96, 2048), "gfx1201_direct_a_narrow48", (128, 48, 64), 8),
+            ((192, 6144, 1536), "gfx1201_direct_a_low192", (192, 48, 64), 8),
+            ((4096, 4096, 512), "gfx1201_direct_a_wide128", (128, 128, 32), 4),
         )
         for shape, spec_id, tile, group in cases:
             with self.subTest(shape=shape):
@@ -273,6 +278,69 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 spec = self._pick(shape).spec
                 self.assertEqual(spec.trait.pipeline, "direct_a")
                 self.assertEqual((spec.tile.tile_m, spec.tile.tile_n), (128, tile_n))
+
+    def _classes(self, cases):
+        for shape, selectors, spec_id in cases:
+            with self.subTest(shape=shape, **selectors):
+                self.assertEqual(
+                    self._pick(shape, **selectors).candidate.spec_id,
+                    f"gfx1201_direct_a_{spec_id}",
+                )
+
+    def test_long_k_over_a_small_output_takes_a_narrow_long_step_tile(self):
+        self._classes(
+            (
+                ((256, 256, 2032), {}, "micro"),
+                ((256, 256, 2048), {}, "deep16"),
+                ((256, 257, 2048), {}, "deep32"),
+                ((512, 512, 24000), {}, "deep32"),
+                ((512, 513, 2048), {}, "small"),
+                # The second row of 64-row tiles at most a third full.
+                ((85, 2048, 4096), {}, "tiny"),
+                ((86, 2048, 4096), {}, "deep32"),
+                ((80, 512, 4096), {}, "deep16"),
+                # Below the measured sizes, and on a 16 KiB row stride.
+                ((48, 1024, 4096), {}, "micro"),
+                ((96, 96, 4096), {}, "micro"),
+                ((128, 128, 8192), {}, "micro"),
+                ((256, 256, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
+            )
+        )
+
+    def test_partial_tiles_take_a_tile_of_their_own_above_2_18_outputs(self):
+        self._classes(
+            (
+                # A tall output whose N pads a third more on 64-wide tiles.
+                ((8192, 65, 1024), {}, "narrow48"),
+                ((8192, 96, 1024), {}, "narrow48"),
+                ((8192, 144, 1024), {}, "narrow48"),
+                ((8192, 64, 1024), {}, "tall"),
+                ((8192, 128, 1024), {}, "tall"),
+                ((8192, 160, 1024), {}, "tall"),
+                ((2048, 96, 1024), {}, "small_tall"),
+                # M that leaves the second row of 128-row tiles mostly empty.
+                ((129, 6144, 1536), {}, "low192"),
+                ((192, 2048, 1024), {}, "low192"),
+                ((128, 6144, 1536), {}, "default"),
+                ((193, 6144, 1536), {}, "wide96"),
+                # The 64x64 tile has no such row: its workgroup band stays.
+                ((192, 1536, 1024), {}, "small"),
+                ((192, 1360, 1024), {}, "small"),
+            )
+        )
+
+    def test_short_k_over_a_very_large_output_takes_the_128_wide_tile(self):
+        self._classes(
+            (
+                ((4096, 4096, 128), {}, "wide128"),
+                ((4096, 4096, 1024), {}, "wide128"),
+                ((4096, 4096, 1040), {}, "default"),
+                ((2048, 2040, 512), {}, "default"),
+                ((4096, 4128, 512), {}, "wide96"),
+                ((8192, 512, 512), {}, "tall"),
+                ((4096, 4096, 512), {"lda": 8192, "ldb": 512}, "wide96"),
+            )
+        )
 
     def test_direct_a_takes_partial_m_n_and_k_tiles(self):
         for shape, grid in (

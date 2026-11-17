@@ -1007,6 +1007,12 @@ _GFX1201_DIRECT_A_CONFIGS = {
     53: (16, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
     54: (32, 32, 128, 2, True, 4, 8, 1, "bf16", "bf16", True),
     55: (128, 96, 64, 4, True, 4, 8, 1, "fp16", "fp32", True),
+    # The tiles of the swept dispatch classes.
+    56: (64, 16, 256, 4, True, 8, 8, 1, "fp16", "fp16", False),
+    57: (64, 32, 128, 4, True, 16, 8, 1, "fp16", "fp16", True),
+    58: (128, 48, 64, 4, True, 8, 8, 1, "bf16", "bf16", False),
+    59: (192, 48, 64, 4, True, 8, 8, 1, "fp16", "fp16", False),
+    60: (128, 128, 32, 4, True, 4, 8, 1, "fp16", "fp32", False),
 }
 
 
@@ -1014,7 +1020,7 @@ def main() -> int:
     return run_emit(
         _spec,
         build_universal_gemm,
-        usage="usage: gemm_emit.py <config_index 0..55>\n",
+        usage="usage: gemm_emit.py <config_index 0..60>\n",
     )
 
 

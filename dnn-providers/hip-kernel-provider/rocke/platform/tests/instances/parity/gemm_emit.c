@@ -793,6 +793,11 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
     case 53: /* direct_a 16x16x128, one wave */
     case 54: /* direct_a 32x32x128, two waves, BF16, row strides */
     case 55: /* direct_a 128x96x64, FP32 C, row strides */
+    case 56: /* direct_a 64x16x256, the narrowest B tile and longest K step */
+    case 57: /* direct_a 64x32x128, GROUP_M 16, row strides */
+    case 58: /* direct_a 128x48x64, BF16 */
+    case 59: /* direct_a 192x48x64, 48 rows a wave */
+    case 60: /* direct_a 128x128x32, FP32 C */
     {
         /* mirrors _GFX1201_DIRECT_A_CONFIGS in gemm_emit.py */
         static const struct
@@ -815,6 +820,11 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
             {16, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
             {32, 32, 128, 2, true, 4, 8, 1, "bf16", "bf16", true},
             {128, 96, 64, 4, true, 4, 8, 1, "fp16", "fp32", true},
+            {64, 16, 256, 4, true, 8, 8, 1, "fp16", "fp16", false},
+            {64, 32, 128, 4, true, 16, 8, 1, "fp16", "fp16", true},
+            {128, 48, 64, 4, true, 8, 8, 1, "bf16", "bf16", false},
+            {192, 48, 64, 4, true, 8, 8, 1, "fp16", "fp16", false},
+            {128, 128, 32, 4, true, 4, 8, 1, "fp16", "fp32", false},
         };
         static char name[64];
         const int i = idx - 45;
@@ -857,7 +867,7 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
     return 0;
 }
 
-/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; 33-55
+/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; 33-60
  * gfx1201; the rest use the gfx950 baseline. */
 static const char* arch_for(int idx)
 {
@@ -869,7 +879,7 @@ static const char* arch_for(int idx)
     {
         return "gfx1250";
     }
-    if(idx >= 33 && idx <= 55)
+    if(idx >= 33 && idx <= 60)
     {
         return "gfx1201";
     }
@@ -881,7 +891,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..55>\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..60>\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);
