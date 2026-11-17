@@ -27,10 +27,15 @@ from rocisa.instruction import (
     VLShiftLeftB32, VLShiftRightB32,
 )
 
+from .SubtileLsu import (
+    emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, wavesPerLsuGroup,
+)
+
 
 # ---------------------------------------------------------------------------
 # Scale GR load (DTL)
 # ---------------------------------------------------------------------------
+
 
 def emitScaleGRLoad(ti, writer, kernel):
   """Emit buffer_load_b128 DTL for scale data (global -> LDS)."""
@@ -91,7 +96,10 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   module = Module()
   tc = ti.tc
 
-  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
+  # The grid is one LocalSplitU group's view, but all the groups step to the
+  # next epoch together, so the advance spans the whole tile's K -- the same
+  # reason the data operands advance by loopDepthU rather than by depthU.
+  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
@@ -177,16 +185,32 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
 
   stmp = writer.sgprPool.checkOut(1, tag="_graTileAssignmentScaleSwizzledCommon_stmp")
 
+  # Under LocalSplitU the grid above describes one group's share of the scale
+  # tile, so the split below has to run on the thread's index within its group:
+  # the whole-workgroup Serial would carry the later groups' threads off the end
+  # of the M range and read another tile's scales.  Their own K origin comes
+  # back at the end of this function as a displacement.
+  serialVgpr = "Serial"
+  localSerial = None
+  if lsuEnabled(kernel):
+    threadsPerLsuGroup = int(kernel["WavefrontSize"]) * wavesPerLsuGroup(kernel)
+    localSerial = writer.vgprPool.checkOut(
+        1, tag="_graTileAssignmentScaleSwizzledCommon_localSerial")
+    module.add(VAndB32(dst=vgpr(localSerial), src0=hex(threadsPerLsuGroup - 1),
+               src1=vgpr("Serial"),
+               comment="%s: thread index within its LSU group" % tc))
+    serialVgpr = localSerial
+
   # numThreadsPerGroup is the scale K-subtile count times constants that are all
   # powers of two, and MX rejects a non-power-of-two DepthU, so the split is a
   # shift and a mask.
   splitComment = ("%s: groupId = serial / %u, threadId = serial %% %u"
                   % (tc, numThreadsPerGroup, numThreadsPerGroup))
   module.add(VLShiftRightB32(dst=vgpr(vtmp),
-             shiftHex=hex(numThreadsPerGroup.bit_length() - 1), src=vgpr("Serial"),
+             shiftHex=hex(numThreadsPerGroup.bit_length() - 1), src=vgpr(serialVgpr),
              comment=splitComment))
   module.add(VAndB32(dst=vgpr(ti_.sharedVgprGROffset[0]),
-             src0=hex(numThreadsPerGroup - 1), src1=vgpr("Serial"),
+             src0=hex(numThreadsPerGroup - 1), src1=vgpr(serialVgpr),
              comment=splitComment))
   module.add(SLShiftLeftB32(sgpr(stmp), int(math.log2(ti_.bpe)), sgpr("ScaleGroupSpan%s"%tc), comment="*= bpe (%d)"%(ti_.bpe)))
 
@@ -195,6 +219,14 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
                             shiftHex=hex(loadWidthShift), src=vgpr(ti_.sharedVgprGROffset[0]),
                             comment="Scale by load width for each thread in group"))
   module.add(VAddU32(dst=vgpr(ti_.sharedVgprGROffset[0]), src0=vgpr(ti_.sharedVgprGROffset[0]), src1=vgpr(vtmp), comment="Final offset calc"))
+  # No LocalSplitU term belongs in this register.  Under DTL the vaddr is both
+  # the global offset and the LDS offset, so displacing it to reach the group's
+  # K slice in memory would displace its LDS writes by the same amount and
+  # leave them where the local reads do not look.  The global displacement goes
+  # on the scale SRD instead (emitLsuGroupKOffset), which moves only the fetch;
+  # the LDS side needs nothing, because M0 already separates the groups.
+  if localSerial is not None:
+    writer.vgprPool.checkIn(localSerial)
   writer.vgprPool.checkIn(vtmp)
   writer.sgprPool.checkIn(stmp)
 
@@ -245,6 +277,13 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
     module.add(VAndB32(dst=vgpr(tmp), src0=kernel["MIWaveGroup"][0]-1, src1=vgpr(waveId), comment="scale%s: waveId %% 2"%tc))
   else:
     module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=int(math.log2(kernel["MIWaveGroup"][0])), src=vgpr(waveId), comment="scale%s: waveId / numWavesM"%tc))
+    # LocalSplitU stacks the group index above the M x N wave grid, so the
+    # shift leaves waveIdN + numWavesN*lsuId behind.  The A branch needs no
+    # equivalent: its mask already drops those bits.  Emits nothing at
+    # LocalSplitU=1.
+    if lsuEnabled(kernel):
+      module.add(VAndB32(dst=vgpr(tmp), src0=kernel["MIWaveGroup"][1]-1, src1=vgpr(tmp),
+                 comment="scale%s: drop the LSU group bits above waveIdN"%tc))
 
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=totalScaleBytes, comment="scale%s: scale region"%tc))
   module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
@@ -306,6 +345,14 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
   module.add(VAddU32(dst=vgpr(tiA_.sharedVgprLROffset[0]), src0=vgpr(tiA_.sharedVgprLROffset[0]), src1=sgpr(tmpSgpr), comment="scaleA: +=LDS offset"))
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(writer.ldsStartOffsetMXSB), comment="scale: LDS offset for B scale"))
   module.add(VAddU32(dst=vgpr(tiB_.sharedVgprLROffset[0]), src0=vgpr(tiB_.sharedVgprLROffset[0]), src1=sgpr(tmpSgpr), comment="scaleB: +=LDS offset"))
+  # Each group reads the scales it wrote, which sit one group block further in
+  # for each group index -- the same displacement the data LDS read base takes.
+  # It has to land before the swap VGPRs below, which are derived from whatever
+  # these registers hold.
+  for ti_ in (tiA_, tiB_):
+    emitAddLsuVgprOffset(writer, kernel, module, ti_.sharedVgprLROffset,
+                         ldsGroupStride(writer, ti_.tc),
+                         "%s LDS read base" % ti_.tc)
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=writer.ldsTotalSize, comment="scale: total LDS size for swap"))
   for ti_ in [tiA_, tiB_]:
     for i in range(len(ti_.sharedVgprLROffset)):

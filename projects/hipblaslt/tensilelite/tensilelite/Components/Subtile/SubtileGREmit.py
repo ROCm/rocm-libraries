@@ -41,6 +41,8 @@ from .SubtileGeometry import (
     RegList,
     GRTag_1x1, GRTag_1x2, GRTag_2x2, GRTag_TLU1,
 )
+from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
+                         lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
 from .SubtileTLUSwizzle import (selectTLUSwizzle, selectTLUColScatter, stripStrideBytes,
                                 tluPadBytes, grLoadBlockBytes)
@@ -377,7 +379,7 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False):
   # TDM path: advance Address{tc} and sync the TDM descriptor instead of SRD.
   if kernel.get("enableTDM%s" % tc, False):
     module = Module(f"TDM GR Ptr Update ({tc})")
-    inc = int(ti.depthUBytes)
+    inc = int(ti.loopDepthUBytes)
     module.addComment0("TDM addr update: %s += %u" % (tc, inc))
     module.add(SAddU64(dst=sgpr("Address%s" % tc, 2), src0=sgpr("Address%s" % tc, 2), src1=inc))
     group0 = "tdm%sGroup0" % tc
@@ -389,7 +391,7 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False):
   # Host-pre-shuffled data interleaves one K tile across all rows of an MFMA
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
   rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
-  inc = int(ti.depthUBytes * rowMultiplier)
+  inc = int(ti.loopDepthUBytes * rowMultiplier)
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
   return module
 
@@ -427,7 +429,7 @@ def _emitGRPtrUpdate_TLU1(tag, tile, ti, writer, kernel, holdOnLastIter=False):
     return _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel)
 
   module = Module(f"GR Ptr Update ({tc})")
-  inc = int(ti.depthUBytes)
+  inc = int(ti.loopDepthUBytes)
   incSgpr = writer.globalReadIncsOperand(tc, writer.states.unrollIdx)
   assert not isinstance(incSgpr, str), \
     f"GR Ptr Update ({tc}): TLU=1 must hold its K-window in a GlobalReadIncs SGPR"
@@ -437,6 +439,52 @@ def _emitGRPtrUpdate_TLU1(tag, tile, ti, writer, kernel, holdOnLastIter=False):
              comment=f"{tc}: advance SRD by DepthU K-window"))
   module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
              comment=f"{tc}: carry"))
+  return module
+
+
+def emitLsuGroupKOffset(writer, kernel):
+  """Move each LocalSplitU group onto its own K slice of A and B.
+
+  Group g begins at K = g*DepthU/L instead of 0.  That displacement is one
+  group's K extent, which is the per-iteration advance above divided by
+  LocalSplitU: the advance steps over every group's slice at once
+  (loopDepthUBytes) and a group owns one of them (depthUBytes).  The two are
+  deliberately written to the same shape -- rowMultiplier for pre-shuffled
+  data, strideK when K is strided -- because a disagreement between them is
+  not a crash but a group MACing a K range it never read.
+
+  Only the SRD moves.  Srd+2 is a tile-boundary limit relative to the base, so
+  it travels with it, exactly as it does for the advance.
+
+  Emits nothing at LocalSplitU=1.
+  """
+  module = Module("LSU per-group K offset")
+  if not lsuEnabled(kernel):
+    return module
+  for tc, ti in (("A", writer.states.a.tileInfo), ("B", writer.states.b.tileInfo)):
+    assert not kernel.get("enableTDM%s" % tc, False), \
+        "TDM with LocalSplitU>1 is rejected in Solution.py; the TDM descriptor " \
+        "carries its own copy of the global address and is not displaced here"
+    rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
+    groupBytes = int(ti.depthUBytes * rowMultiplier)
+    strideK = writer.strideRef(tc, kernel["ProblemType"]["IndexUnroll"])
+    emitLsuGlobalKOffset(writer, kernel, module, tc, groupBytes,
+                         None if writer.isConstUnitStride(strideK) else strideK)
+
+  # The MX scales move with the data they scale.  Their displacement has to
+  # land on the SRD and nowhere else: the scale fetch is a DTL load whose vaddr
+  # is simultaneously its LDS write offset, so putting the K origin there would
+  # also push the writes off the group's LDS block.  The SRD moves only the
+  # fetch.  One group's scale column is its K extent of one M position, which
+  # is what the per-iteration scale advance steps over divided by the group
+  # count -- the same relationship the data operands have above.  The swizzled
+  # scale column is contiguous in K, so no stride applies.
+  for tc in ("MXSA", "MXSB"):
+    if not kernel["ProblemType"]["MXBlock%s" % tc[-1]]:
+      continue
+    ti = writer.states.mxsa.tileInfo if tc == "MXSA" else writer.states.mxsb.tileInfo
+    columnBytes = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
+    emitLsuGlobalKOffset(writer, kernel, module, tc, columnBytes)
   return module
 
 
@@ -668,15 +716,19 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
   wavesPerPartition = int(2 * tileInfo.loadRatioGR)
   if tileInfo.loadRatioGR not in (0.5, 1.0, 2.0):
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
-  if wavesPerPartition == 1:
-    module.add(VMovB32(dst=vgpr(localRow), src=0, comment="%s: one wave per partition"%tc))
-    module.add(VMovB32(dst=vgpr(partitionRow), src=vgpr(waveId), comment="%s: partition = waveId"%tc))
-  else:
-    shift = wavesPerPartition.bit_length() - 1
-    module.add(VAndB32(dst=vgpr(localRow), src0=hex(wavesPerPartition - 1), src1=vgpr(waveId),
-                      comment="%s: waveId %% %u"%(tc, wavesPerPartition)))
-    module.add(VLShiftRightB32(dst=vgpr(partitionRow), shiftHex=hex(shift), src=vgpr(waveId),
-                              comment="%s: waveId / %u"%(tc, wavesPerPartition)))
+  # This splits the tile's rows between waves, so it counts waves within one
+  # LocalSplitU group: the groups repeat the split over their own K slices
+  # rather than extending it.
+  with waveIdInLsuGroup(writer, kernel, module, waveId, "%s row partition" % tc) as wid:
+    if wavesPerPartition == 1:
+      module.add(VMovB32(dst=vgpr(localRow), src=0, comment="%s: one wave per partition"%tc))
+      module.add(VMovB32(dst=vgpr(partitionRow), src=vgpr(wid), comment="%s: partition = waveId"%tc))
+    else:
+      shift = wavesPerPartition.bit_length() - 1
+      module.add(VAndB32(dst=vgpr(localRow), src0=hex(wavesPerPartition - 1), src1=vgpr(wid),
+                        comment="%s: waveId %% %u"%(tc, wavesPerPartition)))
+      module.add(VLShiftRightB32(dst=vgpr(partitionRow), shiftHex=hex(shift), src=vgpr(wid),
+                                comment="%s: waveId / %u"%(tc, wavesPerPartition)))
   module.add(VLShiftLeftB32(dst=vgpr(localRow), shiftHex=hex(numRowsPerWave.bit_length()-1), src=vgpr(localRow), comment="%s: local row offset"%tc))
   module.add(VMulLOU32(dst=vgpr(partitionRow), src0=sgpr(tmpSgpr), src1=vgpr(partitionRow), comment="%s: wave row offset"%tc))
   module.add(VAddU32(dst=vgpr(rowOffset), src0=vgpr(localRow), src1=vgpr(partitionRow), comment="%s: row offset"%tc))
@@ -724,6 +776,14 @@ def _grSwizzleColIds(module, writer, pairs, blockSize, numRowsPerLDSBanks,
   ldsRowId = tmpVgpr
   tmp = tmpVgpr + 1
   waveRotation = tmpVgpr + 2
+  # The rotation staggers waves across the LDS banks of one tile, so like the
+  # row partition it is indexed within a LocalSplitU group.  The local read
+  # undoes it from the group-local wave id too; the two have to agree or a
+  # wave reads back a column it did not write.
+  kernel = writer.states.kernel
+  lsuWaveId = contextlib.ExitStack()
+  waveId = lsuWaveId.enter_context(
+      waveIdInLsuGroup(writer, kernel, module, waveId, "GR swizzle"))
   half = blockSize // 2
   baseInfo, baseColId = pairs[0]
   copies = pairs[1:]
@@ -769,6 +829,7 @@ def _grSwizzleColIds(module, writer, pairs, blockSize, numRowsPerLDSBanks,
         module.add(VAddU32(dst=vgpr(cId), src0=vgpr(tmp), src1=vgpr(cId), comment=""))
     for _, cId in pairs:
       module.add(VAndB32(dst=vgpr(cId), src0=vgpr(cId), src1=hex(blockSize-1), comment="(col + offset) % block_size"))
+  lsuWaveId.close()
   writer.vgprPool.checkIn(tmpVgpr)
 
 def _isGRTLU1(tileInfo):
@@ -1164,6 +1225,12 @@ def _tluWaveAxisId(writer, kernel, module, tc, dst):
   else:
     module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=hex(mWaves.bit_length() - 1),
                src=vgpr(dst), comment="%s: waveIdN = waveId / %d" % (tc, mWaves)))
+    # LocalSplitU stacks the group index above the M x N wave grid, so the
+    # shift alone leaves waveIdN + nWaves*lsuId here.  Emits nothing at
+    # LocalSplitU=1.
+    if lsuEnabled(kernel):
+      module.add(VAndB32(dst=vgpr(dst), src0=vgpr(dst), src1=hex(axisWaves - 1),
+                 comment="%s: drop the LSU group bits above waveIdN" % tc))
   return True
 
 
@@ -1659,7 +1726,7 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
         _grDTLInitBase_tlu(writer, kernel, module, tc, ti)
       else:
         _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti)
-      _grDTLInitSwap(writer, module, tc)
+      _grDTLInitSwap(writer, module, tc, kernel)
     return module
   vgprWaveId = writer.vgprPool.checkOut(1, tag="_globalReadDTLInitCommonSgpr_legacy_vgprWaveId")
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
@@ -1675,6 +1742,10 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrA"), src=vgpr(rowOffsetA), comment="Store base LDS offset, will be modified"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrB"), src=vgpr(rowOffsetB), comment="Store base LDS offset, will be modified"))
+  # Same placement as _grDTLInitSwap's: before Swap is derived from the base.
+  for tc in ("A", "B"):
+    emitAddLsuSgprOffset(writer, kernel, module, "LocalWriteBaseAddr%s" % tc,
+                         ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   module.add(SAddU32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=writer.ldsTotalSize, comment=""))
   module.add(SXorB32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=sgpr("SwapA"), comment=""))
@@ -1696,7 +1767,7 @@ def _globalReadDTLInitCommonSgpr_tlu(writer, kernel, module, tileInfoA, tileInfo
   module.addComment0("TLU: per-wave DTL write base (M/N strip partition)")
   for tc, ti in (("A", tileInfoA), ("B", tileInfoB)):
     _grDTLInitBase_tlu(writer, kernel, module, tc, ti)
-    _grDTLInitSwap(writer, module, tc)
+    _grDTLInitSwap(writer, module, tc, kernel)
   return module
 
 
@@ -1773,9 +1844,15 @@ def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
   writer.vgprPool.checkIn(rowOffset)
 
 
-def _grDTLInitSwap(writer, module, tc):
+def _grDTLInitSwap(writer, module, tc, kernel=None):
   """Fold in the tensor's LDS start offset and build its double-buffer Swap mask."""
   base = "LocalWriteBaseAddr%s" % tc
+  # Must precede Swap, which is derived from whatever the base holds; the XOR
+  # delta is ldsTotalSize regardless, so every group still toggles between the
+  # same pair of buffers, just at its own offset within them.
+  if kernel is not None:
+    emitAddLsuSgprOffset(writer, kernel, module, base,
+                         ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
@@ -2039,12 +2116,12 @@ def tdmApplyTileKOffsetSubtile(writer, kernel, tP):
 
   StreamK=3 DP-partial work items have a nonzero StreamKLocalStart and must read
   their own K-slice. Advance Address{tc} by StreamKLocalStart unroll iterations
-  (inc = ti.depthUBytes, matching _emitGRPtrUpdate_TLU0's per-iteration advance)
+  (inc = ti.loopDepthUBytes, matching _emitGRPtrUpdate_TLU0's per-iteration advance)
   and re-sync the descriptor. No-op when StreamKLocalStart == 0.
   """
   tc = tP["tensorChar"]
   ti = writer.states.a.tileInfo if tc == 'A' else writer.states.b.tileInfo
-  inc = int(ti.depthUBytes)  # per-unroll TDM advance; same source as _emitGRPtrUpdate_TLU0
+  inc = int(ti.loopDepthUBytes)  # per-unroll TDM advance; same source as _emitGRPtrUpdate_TLU0
   group0 = f"tdm{tc}Group0"
   mod = Module(f"TDM StreamK K-offset subtile {tc}")
   # DP-only: StreamKLocalStart == 0, so the K-start offset is 0 and this is a

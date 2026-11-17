@@ -1,0 +1,290 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+################################################################################
+# LocalSplitU support for the subtile path.
+#
+# LocalSplitU cuts the loop's K extent across LSU wave groups: group g owns
+# ``[g*DepthU/L, (g+1)*DepthU/L)``.  ``TileInfo`` already presents every tile
+# grid as a *per-group* view, so the rest of the subtile emit reads exactly as
+# it would for an LSU=1 kernel at DepthU/L.  What remains is to move each group
+# off group 0's data, which is what this module emits: one displacement in the
+# global address, one in the LDS write base, one in the LDS read base.
+#
+# The three displacements are derived from a single group index so they cannot
+# drift apart -- a group reading at a different K origin than it wrote to is
+# silent corruption, not a crash.
+################################################################################
+
+import contextlib
+
+from rocisa.code import Module
+from rocisa.container import DSModifiers, vgpr, sgpr
+from rocisa.instruction import (
+    DSLoadB32, DSStoreB32, SAddCU32, SAddU32, SMovB32, SMulI32, SNop,
+    SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32, VLShiftRightB32,
+    VMulLOU32, VReadfirstlaneB32,
+)
+
+
+def lsuGroupCount(kernel) -> int:
+  """Number of LocalSplitU wave groups (1 when the kernel does not split K)."""
+  return int(kernel.get("LocalSplitU", 1))
+
+
+def lsuEnabled(kernel) -> bool:
+  return lsuGroupCount(kernel) > 1
+
+
+def wavesPerLsuGroup(kernel) -> int:
+  """Waves in one LocalSplitU group, i.e. the M x N wave grid."""
+  return int(kernel["MIWaveGroup"][0]) * int(kernel["MIWaveGroup"][1])
+
+
+def emitLsuGroupId(writer, kernel, module, dstVgpr) -> bool:
+  """Write this wave's LocalSplitU group index into dstVgpr.
+
+  The group index is the *high* part of the wave id::
+
+      waveId = Serial / WavefrontSize
+      lsuId  = waveId / (MIWaveGroup[0] * MIWaveGroup[1])
+
+  which is the same decomposition ``Components/LSU.py`` uses in the epilogue
+  (``wave_id = (Serial/WavefrontSize) / numWaves``).  They have to agree: the
+  reduction pairs each group's partial sums by that index, so a different
+  split here would reduce across the wrong groups.
+
+  Returns False without emitting anything when the kernel does not split K, so
+  callers stay byte-identical at LocalSplitU=1.
+  """
+  if not lsuEnabled(kernel):
+    return False
+  waveSize = int(kernel["WavefrontSize"])
+  perGroup = wavesPerLsuGroup(kernel)
+  # A single shift extracts the high part, which needs both counts to be powers
+  # of two.  The surrounding subtile emit already relies on that for the M/N
+  # wave decomposition (_tluWaveAxisId masks with mWaves-1), so this adds no new
+  # restriction -- but it is cheap to say so rather than emit a wrong shift.
+  assert perGroup & (perGroup - 1) == 0, \
+      "LocalSplitU group id needs a power-of-two MIWaveGroup product, got %d" % perGroup
+  assert waveSize & (waveSize - 1) == 0, \
+      "LocalSplitU group id needs a power-of-two WavefrontSize, got %d" % waveSize
+  shift = (waveSize * perGroup).bit_length() - 1
+  module.add(VLShiftRightB32(
+      dst=vgpr(dstVgpr), shiftHex=hex(shift), src=vgpr("Serial"),
+      comment="LSU: group id = Serial / (WavefrontSize * %d waves per group)" % perGroup))
+  return True
+
+
+@contextlib.contextmanager
+def waveIdInLsuGroup(writer, kernel, module, waveIdVgpr, what):
+  """Yield this wave's index *within* its LocalSplitU group.
+
+  Everything that splits a tile between waves -- which rows a wave loads, which
+  LDS rows it writes, which swizzle rotation it applies -- is expressed against
+  a wave id, and under LocalSplitU that id has to be the group-local one.  The
+  groups are not more waves over the same tile; each covers the whole tile over
+  its own K slice, so each has to repeat group 0's wave partitioning rather than
+  continue it.  The group's own position enters once, as a displacement, and
+  counting it a second time here would land the group on another group's rows.
+
+  The local id is the low part of the same decomposition ``emitLsuGroupId``
+  takes the high part of, so the two cannot disagree about where a group
+  starts.
+
+  Yields ``waveIdVgpr`` itself, emitting nothing, when the kernel does not
+  split K.
+  """
+  perGroup = wavesPerLsuGroup(kernel)
+  if not lsuEnabled(kernel):
+    yield waveIdVgpr
+    return
+  local = writer.vgprPool.checkOut(1, tag="lsuLocalWaveId_%s" % what)
+  module.add(VAndB32(dst=vgpr(local), src0=hex(perGroup - 1), src1=vgpr(waveIdVgpr),
+             comment="LSU: %s wave id within its group (of %d)" % (what, perGroup)))
+  try:
+    yield local
+  finally:
+    writer.vgprPool.checkIn(local)
+
+
+def emitAddLsuSgprOffset(writer, kernel, module, dstSgpr, strideBytes, what) -> bool:
+  """Add ``lsuGroupId * strideBytes`` to a wave-uniform SGPR.
+
+  The group id is wave-uniform, so it survives readfirstlane; that is what lets
+  a per-wave SGPR (an SRD base, an LDS write base) carry a per-group value.
+
+  No-op, emitting nothing, when the kernel does not split K.
+  """
+  if not lsuEnabled(kernel) or not strideBytes:
+    return False
+  gid = writer.vgprPool.checkOut(1, tag="lsuGroupId_%s" % what)
+  emitLsuGroupId(writer, kernel, module, gid)
+  tmpS = writer.sgprPool.checkOut(1, tag="lsuGroupOff_%s" % what,
+                                  preventOverflow=False)
+  module.add(VReadfirstlaneB32(dst=sgpr(tmpS), src=vgpr(gid),
+             comment="LSU: group id to a wave-uniform sgpr"))
+  module.add(SMulI32(dst=sgpr(tmpS), src0=sgpr(tmpS), src1=int(strideBytes),
+             comment="LSU: %s displacement = groupId * %d" % (what, int(strideBytes))))
+  module.add(SAddU32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=sgpr(tmpS),
+             comment="LSU: displace %s to this group's K slice" % what))
+  writer.sgprPool.checkIn(tmpS)
+  writer.vgprPool.checkIn(gid)
+  return True
+
+
+def emitAddLsuVgprOffset(writer, kernel, module, dstVgprs, strideBytes, what) -> bool:
+  """Add ``lsuGroupId * strideBytes`` to each VGPR in dstVgprs.
+
+  For addresses the hardware wants per-lane (the LDS read offsets), which are
+  wave-uniform in this term but live in VGPRs.
+
+  No-op, emitting nothing, when the kernel does not split K.
+  """
+  if not lsuEnabled(kernel) or not strideBytes or not dstVgprs:
+    return False
+  gid = writer.vgprPool.checkOut(1, tag="lsuGroupId_%s" % what)
+  emitLsuGroupId(writer, kernel, module, gid)
+  tmpS = writer.sgprPool.checkOut(1, tag="lsuGroupStride_%s" % what,
+                                  preventOverflow=False)
+  module.add(SMovB32(dst=sgpr(tmpS), src=hex(int(strideBytes)),
+             comment="LSU: %s bytes per group" % what))
+  module.add(VMulLOU32(dst=vgpr(gid), src0=sgpr(tmpS), src1=vgpr(gid),
+             comment="LSU: %s displacement = groupId * %d" % (what, int(strideBytes))))
+  writer.sgprPool.checkIn(tmpS)
+  for dst in dstVgprs:
+    module.add(VAddU32(dst=vgpr(dst), src0=vgpr(dst), src1=vgpr(gid),
+               comment="LSU: displace %s to this group's K slice" % what))
+  writer.vgprPool.checkIn(gid)
+  return True
+
+
+def ldsGroupStride(writer, tc) -> int:
+  """Bytes between consecutive groups' slices of tensor tc's LDS region.
+
+  Published by ``SubtileLdsLayout.applyLdsLayout``; equal to the whole region
+  when LocalSplitU is 1.
+  """
+  return int(getattr(writer, "ldsGroupStride%s" % tc, 0))
+
+
+def emitLsuGlobalKOffset(writer, kernel, module, tc, perGroupBytes, strideK=None):
+  """Displace tensor tc's SRD by ``lsuGroupId * perGroupBytes``.
+
+  ``strideK`` is the runtime K stride for a K-strided tensor and None when K is
+  contiguous, matching how the per-iteration advance treats the same quantity.
+  """
+  module = module or Module()
+  if not lsuEnabled(kernel) or not perGroupBytes:
+    return module
+  perGroupBytes = int(perGroupBytes)
+  gid = writer.vgprPool.checkOut(1, tag="lsuGroupId_gr%s" % tc)
+  emitLsuGroupId(writer, kernel, module, gid)
+  tmpS = writer.sgprPool.checkOut(1, tag="lsuGlobalK_%s" % tc,
+                                  preventOverflow=False)
+  module.add(VReadfirstlaneB32(dst=sgpr(tmpS), src=vgpr(gid),
+             comment="%s: LSU group id to a wave-uniform sgpr" % tc))
+  module.add(SMulI32(dst=sgpr(tmpS), src0=sgpr(tmpS), src1=perGroupBytes,
+             comment="%s: LSU K displacement = groupId * %d bytes" % (tc, perGroupBytes)))
+  if strideK is not None:
+    module.add(SMulI32(dst=sgpr(tmpS), src0=sgpr(tmpS), src1=strideK,
+               comment="%s: scale by the runtime K stride (K is strided)" % tc))
+  module.add(SAddU32(dst=sgpr("Srd%s" % tc), src0=sgpr("Srd%s" % tc), src1=sgpr(tmpS),
+             comment="%s: advance SRD to this LSU group's K slice" % tc))
+  module.add(SAddCU32(dst=sgpr("Srd%s+1" % tc), src0=sgpr("Srd%s+1" % tc), src1=0,
+             comment="%s: carry" % tc))
+  writer.sgprPool.checkIn(tmpS)
+  writer.vgprPool.checkIn(gid)
+  return module
+
+
+def emitLsuTileReduction(writer, kernel):
+  """Sum the LocalSplitU groups' partial D tiles into one whole tile.
+
+  Each group leaves the main loop holding a partial sum over its own K slice,
+  in the accumulators an LocalSplitU=1 kernel would hold the whole sum in.
+  This stages those through LDS and adds them back into the same registers, so
+  everything downstream -- the store, its D coordinates, its edge guards --
+  is the LocalSplitU=1 code, unchanged and unaware that K was split.
+
+  That is deliberately not what ``Components/LSU.py`` does.  The classic
+  epilogue hands each group a different slice of the *output* to reduce and
+  store, which pays for the reduction with a wider store.  It can only do that
+  because the classic store takes its coordinates from the element list it is
+  given.  The subtile store derives its own from the tile geometry and has no
+  way to be told a group owns part of a tile, so splitting the output there
+  leaves every group storing the whole tile from a quarter of the registers.
+  Reducing to one whole tile instead costs a store that only one group makes,
+  and keeps the subtile store out of this entirely.
+
+  The staging area is the front of LDS: the main loop is over by the time this
+  runs, and ``LdsNumBytes`` is already at least the A tile, which is larger.
+
+  Emits nothing at LocalSplitU=1.
+  """
+  module = Module("Subtile LocalSplitU reduction")
+  if not lsuEnabled(kernel):
+    return module
+  assert kernel["ProblemType"]["ComputeDataType"].isSingle(), \
+      "subtile LocalSplitU reduction is f32-only; got %s" \
+      % kernel["ProblemType"]["ComputeDataType"]
+
+  groups = lsuGroupCount(kernel)
+  numAcc = int(writer.states.c.numVgprValu)
+  waveSize = int(kernel["WavefrontSize"])
+  accBytes = 4 * waveSize            # one accumulator, across a wave
+  groupBytes = numAcc * accBytes     # one group's whole tile
+  needed = groupBytes * groups
+  assert needed <= int(writer.states.kernel["LdsNumBytes"]), \
+      "LocalSplitU reduction needs %d LDS bytes, kernel has %d" \
+      % (needed, writer.states.kernel["LdsNumBytes"])
+
+  module.addComment1("LocalSplitU: stage each group's partial tile in LDS")
+  module.add(writer._syncThreads(kernel, "pre-LSU-reduction"))
+
+  rdAddr = writer.vgprPool.checkOut(1, tag="lsuReduceRdAddr")
+  wrAddr = writer.vgprPool.checkOut(1, tag="lsuReduceWrAddr")
+  part = writer.vgprPool.checkOutAligned(groups, 1, tag="lsuReducePartials")
+
+  module.add(VAndB32(dst=vgpr(rdAddr), src0=hex(waveSize - 1), src1=vgpr("Serial"),
+             comment="LSU reduction: lane"))
+  module.add(VLShiftLeftB32(dst=vgpr(rdAddr), shiftHex=hex(2), src=vgpr(rdAddr),
+             comment="LSU reduction: read addr = lane * 4"))
+  emitLsuGroupId(writer, kernel, module, wrAddr)
+  tmpS = writer.sgprPool.checkOut(1, tag="lsuReduceStride", preventOverflow=False)
+  module.add(SMovB32(dst=sgpr(tmpS), src=hex(groupBytes),
+             comment="LSU reduction: bytes per group's tile"))
+  module.add(VMulLOU32(dst=vgpr(wrAddr), src0=sgpr(tmpS), src1=vgpr(wrAddr),
+             comment="LSU reduction: groupId * %d" % groupBytes))
+  writer.sgprPool.checkIn(tmpS)
+  module.add(VAddU32(dst=vgpr(wrAddr), src0=vgpr(wrAddr), src1=vgpr(rdAddr),
+             comment="LSU reduction: write addr = group slab + lane * 4"))
+
+  for i in range(numAcc):
+    readInst = writer.accVgprReadWriteFunction(kernel, i, True)
+    module.add(readInst(dst=vgpr(part), src=writer.accVgprReadWriteIndex(kernel, i),
+               comment="LSU reduction: stage acc[%u]" % i))
+    module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
+    module.add(DSStoreB32(dstAddr=vgpr(wrAddr), src=vgpr(part),
+               ds=DSModifiers(offset=i * accBytes), comment="acc[%u]" % i))
+  module.add(SWaitCnt(dscnt=0, comment="LSU reduction: writes landed"))
+  module.add(writer._syncThreads(kernel, "post-LSU-reduction-write"))
+
+  module.addComment1("LocalSplitU: add the groups' partial tiles")
+  for i in range(numAcc):
+    for g in range(groups):
+      module.add(DSLoadB32(dst=vgpr(part + g), src=vgpr(rdAddr),
+                 ds=DSModifiers(offset=g * groupBytes + i * accBytes),
+                 comment="group %u's acc[%u]" % (g, i)))
+    module.add(SWaitCnt(dscnt=0, comment="LSU reduction: partials are in"))
+    for g in range(1, groups):
+      module.add(VAddF32(dst=vgpr(part), src0=vgpr(part), src1=vgpr(part + g),
+                 comment="acc[%u] += group %u" % (i, g)))
+    writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
+    module.add(writeInst(dst=writer.accVgprReadWriteIndex(kernel, i), src=vgpr(part),
+               comment="LSU reduction: acc[%u] is now the whole K" % i))
+
+  writer.vgprPool.checkIn(part)
+  writer.vgprPool.checkIn(wrAddr)
+  writer.vgprPool.checkIn(rdAddr)
+  return module

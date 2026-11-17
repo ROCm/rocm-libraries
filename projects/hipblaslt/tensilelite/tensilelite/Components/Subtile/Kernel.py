@@ -107,7 +107,7 @@ from .SubtileGREmit import (
     _emitGlobalReadOffset, _emitGlobalRead, _emitLocalWrite,
     _allocGROffsetRegisters, _deallocGROffsetRegisters,
     _emitDTLInit, _emitGRLDSBufferSwap, _emitGRPtrUpdate,
-    graInitPointer, graTileAssignment,
+    emitLsuGroupKOffset, graInitPointer, graTileAssignment,
     emitSingleBufferLoad, emitSubtileBufferLoad, globalReadDoSubtile,
     globalReadDTLInitCommonSgpr, globalReadLDSBufferSwap, globalReadPtrUpdates,
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
@@ -482,6 +482,31 @@ class TileInfo:
         self.scaleDepthU = self.depthU
       self.waveGroupSize = kernel["MIWaveGroup"][0 if isA else 1]
       self.isSwizzled = isinstance(geometry, MXScaleTilePair)
+      # LocalSplitU cuts the loop's K extent across LSU wave groups: group g
+      # owns [g*depthU/LSU, (g+1)*depthU/LSU).  Every grid below is therefore a
+      # per-group view -- the geometry reads exactly as it would for an LSU=1
+      # kernel at depthU/LSU, and the group's own K origin enters later as a
+      # displacement in the LDS and global addresses.  loopDepthU keeps the
+      # undivided extent for the one quantity that is still whole-loop: the
+      # per-iteration global pointer advance, which steps over every group's
+      # slice at once.
+      #
+      # An MX scale tile's K extent is the scale epoch (_ScalePeriodU) rather
+      # than the loop DepthU.  On every path but one they are the same number,
+      # so the scales split exactly like the data they scale and the grids
+      # below become the same per-group view.  The exception is dual-period
+      # MXFP8, where one epoch feeds several data iterations: a group's scale
+      # slice would then not line up with its data slice, so the epoch stays
+      # whole here and Solution.py rejects the combination outright.
+      self.lsu = int(kernel.get("LocalSplitU", 1))
+      if isMXSAB and kernel.get("_DualPeriodMXFP8"):
+        self.lsu = 1
+      self.loopDepthU = self.depthU
+      if self.lsu > 1:
+        assert self.depthU % self.lsu == 0, \
+            "LocalSplitU=%d does not divide %s depthU=%d; Solution.py's duUnit " \
+            "check should have rejected this solution" % (self.lsu, tc, self.depthU)
+        self.depthU //= self.lsu
     elif isinstance(geometry, CDTileGeometry):
       self.macroTile = None  # C/D uses macroTile0/1
       self.macroTile0 = kernel["MacroTile0"]
@@ -570,9 +595,12 @@ class TileInfo:
       self.loadRatioLR     = _lrBytesPerLoad / self.lrSubtileSize if self.lrSubtileSize else 0
       self.numLRPerSubtile = int(math.ceil(1.0 / self.loadRatioLR)) if self.loadRatioLR else 0
 
-      # Derived byte-counts for emit logic
-      self.depthUBytes   = int(self.depthU * geometry.bpe)
-      self.subIterKBytes = self.depthUBytes // self.localSubtileGrid[1]
+      # Derived byte-counts for emit logic.  depthUBytes is the group's own K
+      # extent, matching the per-group grids above; loopDepthUBytes is the whole
+      # iteration's, which only the GR pointer advance wants.
+      self.depthUBytes     = int(self.depthU * geometry.bpe)
+      self.loopDepthUBytes = int(self.loopDepthU * geometry.bpe)
+      self.subIterKBytes   = self.depthUBytes // self.localSubtileGrid[1]
       # TDM path. We apply 16 Bytes padding to each row.
       # TDM only exists on gfx1250, which is never swizzled (gfx950-only).
       isTDM = kernel.get("enableTDM%s" % tc, False)
@@ -1305,7 +1333,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   Undo exactly one per-macro-iteration GR advance on each SRD. On this branch the
   per-macro-iteration advance is what the multi-DU GR_INC pass emits as one
   GRIncOp per (tensor, uid): `numUnroll[tensor]` increments per tensor, each of
-  `depthUBytes` for data (SubtileGREmit._emitGRPtrUpdate_TLU0) and of
+  `loopDepthUBytes` for data (SubtileGREmit._emitGRPtrUpdate_TLU0) and of
   `lrSubtileSize*lrGlobalSubtileGrid[1]` for scale (SubtileScaleEmit.emitScaleGRPtrUpdate).
   So the rewind is numUnroll[tensor] * (per-inc bytes). Verified by codegen + a
   runtime SrdX-AddressX probe: each of the four SRDs is over-advanced by exactly
@@ -1326,7 +1354,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
-  dataInc = lambda ti: int(ti.depthUBytes) * (
+  dataInc = lambda ti: int(ti.loopDepthUBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]

@@ -162,7 +162,13 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
                     writer.vgprs.coutRowPtrBias = writer.vgprPool.checkOut(1, "coutRowPtrBias")
                 if writer.states.useGateResidual:
                     writer.vgprs.coutRowPtrGate = writer.vgprPool.checkOut(1, "coutRowPtrGate")
-            if kernel["LocalSplitU"] > 1:
+            # The classic LocalSplitU store gives each group a different slice
+            # of the output, so it keeps the in-tile coordinates apart from the
+            # store coordinates and adds the group's offset back later.  The
+            # subtile path reduces to one whole tile before storing instead
+            # (Subtile/SubtileLsu.emitLsuTileReduction), so its store is the
+            # unsplit store and wants the unsplit coordinates.
+            if kernel["LocalSplitU"] > 1 and not kernel["UseSubtileImpl"]:
                 writer.vgprs.coord0InMT = writer.vgprPool.checkOut(1, "coord0InMT")
                 writer.vgprs.coord1InMT = writer.vgprPool.checkOut(1, "coord1InMT")
             else:
@@ -303,7 +309,13 @@ class ComputeStoreVgprsMFMASwap(ComputeStoreVgprs):
                     writer.vgprs.coutRowPtrBias = writer.vgprPool.checkOut(1, "coutRowPtrBias")
                 if writer.states.useGateResidual:
                     writer.vgprs.coutRowPtrGate = writer.vgprPool.checkOut(1, "coutRowPtrGate")
-            if kernel["LocalSplitU"] > 1:
+            # The classic LocalSplitU store gives each group a different slice
+            # of the output, so it keeps the in-tile coordinates apart from the
+            # store coordinates and adds the group's offset back later.  The
+            # subtile path reduces to one whole tile before storing instead
+            # (Subtile/SubtileLsu.emitLsuTileReduction), so its store is the
+            # unsplit store and wants the unsplit coordinates.
+            if kernel["LocalSplitU"] > 1 and not kernel["UseSubtileImpl"]:
                 writer.vgprs.coord0InMT = writer.vgprPool.checkOut(1, "coord0InMT")
                 writer.vgprs.coord1InMT = writer.vgprPool.checkOut(1, "coord1InMT")
             else:

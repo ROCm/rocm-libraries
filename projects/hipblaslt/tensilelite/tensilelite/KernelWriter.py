@@ -58,6 +58,7 @@ from .Components.CustomSchedule import customMainLoopSchedule
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
+from .Components.Subtile.SubtileLsu import emitLsuTileReduction
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
@@ -5658,6 +5659,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(initTDMDescriptorSubtile(self, kernel, tensorParametersB))
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
+      module.add(emitLsuGroupKOffset(self, kernel))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and
@@ -5796,10 +5798,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment0(" =============================================================== ")
 
       # ValuC aliases D-tile VGPRs on MIArchVgpr (see _subtileDtileBaseVgpr)
+      # Held separately from states.c.startVgprValu because the LocalSplitU
+      # reduction repoints that field at its own staging block; the register
+      # checked out here is still ours to return.
+      postLoopValuCVgpr = None
       if kernel["UseSubtileImpl"] and kernel["MIArchVgpr"] and self._subtileDtileBaseVgpr is not None:
         self.states.c.startVgprValu = self._subtileDtileBaseVgpr
       else:
-        self.states.c.startVgprValu = self.vgprPool.checkOutAligned(1, 4, tag="postLoop_startVgprValu")
+        postLoopValuCVgpr = self.vgprPool.checkOutAligned(1, 4, tag="postLoop_startVgprValu")
+        self.states.c.startVgprValu = postLoopValuCVgpr
 
       module.addComment0("ValuC range: [%u-%u), %s"%(self.states.c.startVgprValu, self.states.c.startVgprValu+self.states.c.numVgprValu, \
                              "serializedStore enabled" if self.states.serializedStore else ""))
@@ -5873,7 +5880,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           kernel,
           channels=["C"] if self.states.postLoopSrdDHoisted else None))
 
-      # global write indices
+      # Under LocalSplitU each group holds a partial sum over its own K slice,
+      # so the groups are added together first.  That reduction puts the whole
+      # sum back in the same accumulators an unsplit kernel would have, which
+      # is what lets everything below be the unsplit epilogue: the subtile
+      # store derives its D coordinates from the tile geometry and so has to
+      # be given whole tiles.  Every group then stores the same values to the
+      # same addresses, which is redundant but not wrong, and is what keeps
+      # the store itself free of any LocalSplitU special case.
+      module.add(emitLsuTileReduction(self, kernel))
+
       module.addComment1("not-LocalSplitU: global write indices")
       module.add(self.notLocalSplitUGlobalWriteIndices(kernel))
 
@@ -5888,8 +5904,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.updateBranchPlaceHolder(module, ["postLoopStoreDedup_placeholder"],
                                      [postLoopStoreDedupLabel.label], ["SBranch"])
 
-      if not (kernel["UseSubtileImpl"] and kernel["MIArchVgpr"] and self._subtileDtileBaseVgpr is not None):
-        self.vgprPool.checkIn(self.states.c.startVgprValu)
+      if postLoopValuCVgpr is not None:
+        self.vgprPool.checkIn(postLoopValuCVgpr)
 
     # Deallocate registers used for C/D tiles after store code instructions are emitted
     dtileInfo.deallocVgprTileRegisters_legacy(self, kernel)

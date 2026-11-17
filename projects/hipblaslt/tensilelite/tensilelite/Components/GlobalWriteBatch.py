@@ -1499,9 +1499,16 @@ class GlobalWriteBatchWriter:
     # MFMAs to hide the ds_bpermute latency. In weave mode the reads are popped PER PAIR
     # (into each pair's Phase1) at the paired-store site instead, in the same element
     # order so the AGPR->ValuC routing is byte-identical.
+    # The subtile LocalSplitU epilogue sums the groups back into the
+    # accumulators before the store (Subtile/SubtileLsu.emitLsuTileReduction),
+    # so from here on such a kernel is indistinguishable from an unsplit one.
+    # The classic epilogue instead leaves its result in ValuC, which is what
+    # every "LocalSplitU == 1" below is really asking about.
+    _accHoldsResult = (self.kernel["LocalSplitU"] == 1
+                       or self.kernel["UseSubtileImpl"])
     _weaveMode = (self.parentWriter.states.subtileFusedWeave
                   and self.codeAccVgprRead is not None
-                  and self.kernel["LocalSplitU"] == 1)
+                  and _accHoldsResult)
     # Store-site dispatch runs in _emitNonatomicAdd (separate method); expose the
     # decision there so per-pair accvgpr pops match the skipped up-front block.
     self._weaveMode = _weaveMode
@@ -1524,10 +1531,9 @@ class GlobalWriteBatchWriter:
     # Weave mode emits the accvgpr reads per-pair in the _emit16bitSubtilePairedStore
     # path below, so it must not pop them here. It implies LocalSplitU == 1, which
     # already excludes the LocalSplitU > 1 arm.
-    if not _weaveMode and self.codeAccVgprRead is not None and (self.kernel["LocalSplitU"] == 1 or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+    if not _weaveMode and self.codeAccVgprRead is not None and (_accHoldsResult or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
       regsPerScalar = self.parentWriter.states.bpeCinternal // self.parentWriter.states.bpr # register per scalar
-      #TODOBS: Need to change this, for LSU>1 + subtile impl case
-      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
+      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1 and not self.kernel["UseSubtileImpl"]:
         tmpStartVgprValuC = self.parentWriter.states.c.startVgprValu
         self.parentWriter.states.c.startVgprValu = 0
         module.add(RegSet("v", "vgprValuC", 0))
