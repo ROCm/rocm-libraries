@@ -99,7 +99,6 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | --- | --- | --- |
 | `stinkytofu-guide` | [`shared/stinkytofu/.claude/skills/stinkytofu-guide/`](shared/stinkytofu/.claude/skills/stinkytofu-guide/SKILL.md) | Finding where a feature lives in StinkyTofu, or where a new one should go. |
 | `add-logical-ir-instruction` | [`shared/stinkytofu/.cursor/skills/add-logical-ir-instruction/`](shared/stinkytofu/.cursor/skills/add-logical-ir-instruction/SKILL.md) | Adding an instruction to the logical IR path. |
-| `worktree-venv` | [`shared/stinkytofu/.claude/skills/worktree-venv/`](shared/stinkytofu/.claude/skills/worktree-venv/SKILL.md) | Same skill as the repo-wide one below, kept for StinkyTofu's Claude setup. |
 
 ### rocKE
 
@@ -114,7 +113,6 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 
 | Skill | Path | Use it when |
 | --- | --- | --- |
-| `worktree-venv` | [`skills/worktree-venv/`](skills/worktree-venv/SKILL.md) | Giving each git worktree its own Python venv for a rocm-libraries package. |
 | `split-to-stack` | [`skills/split-to-stack/`](skills/split-to-stack/SKILL.md) | Splitting an oversized branch, a range of stacked branches, or a whole stack into a linear stack of single-purpose, reviewable branches (plan first; local only unless publishing is requested). |
 
 ## Component entry points
