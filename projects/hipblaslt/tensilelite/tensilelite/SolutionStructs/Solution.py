@@ -3373,6 +3373,20 @@ class Solution(collections.abc.Mapping):
       raise RuntimeError(
         f"Custom kernel '{customKernelState.get('name', '?')}' has post kernels, which do not support "
         f"OutputAmaxD or a bias gradient.")
+    # LibraryIO replaces custom.config's ProblemType with the logic file's, and
+    # the logic file can supply the execution policy.
+    if customKernelState.get("postKernels") and state["ProblemType"].get("GroupedGemm", False):
+      raise RuntimeError(
+        f"Custom kernel '{customKernelState.get('name', '?')}' has post kernels, which do not support GroupedGemm.")
+    if customKernelState.get("postKernels") and (
+        not isStreamK(state) or hasDynamicAssignment(state) or hasHybridAssignment(state)):
+      raise RuntimeError(
+        f"Custom kernel '{customKernelState.get('name', '?')}' has post kernels, which require "
+        f"TileProcessingStrategy StreamK with WorkAssignment StaticGrid.")
+    # The host does not round a handwritten Stream-K grid to the cluster size.
+    if isStreamK(state) and list(state.get("ClusterDim", [1, 1]))[:2] != [1, 1]:
+      raise RuntimeError(
+        f"Custom kernel '{customKernelState.get('name', '?')}' is Stream-K and requires ClusterDim [1, 1].")
     if "parallel" in customKernelState.get("reductions", []) and (
         customKernelState.get("workspaceType") not in ("StreamK", "StreamKWithReduction")
         or not customKernelState.get("workspaceSizePerElemC")):

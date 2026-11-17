@@ -5231,6 +5231,49 @@ namespace TensileLite
             throw std::runtime_error("Post kernels require argument layout version 3");
     }
 
+    namespace
+    {
+        bool isRocRollerStreamKArg(CustomArgSemantic semantic)
+        {
+            switch(semantic)
+            {
+            case CustomArgSemantic::RR_SKNumTilesN:
+            case CustomArgSemantic::RR_SKNumWGs:
+            case CustomArgSemantic::RR_SKNumSKTiles:
+            case CustomArgSemantic::RR_SKNumSKTilesPerWG:
+            case CustomArgSemantic::RR_SKNumDPTiles:
+            case CustomArgSemantic::RR_SKNumDPTilesPerWG:
+            case CustomArgSemantic::RR_SKMagicMultipleIters:
+            case CustomArgSemantic::RR_SKMagicShiftsIters:
+            case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
+            case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // Stream-K words of the DynamicWorkQueue and Hybrid layouts.
+        bool isDynamicStreamKArg(CustomArgSemantic semantic)
+        {
+            switch(semantic)
+            {
+            case CustomArgSemantic::TotalItems:
+            case CustomArgSemantic::SKTiles:
+            case CustomArgSemantic::SKSplit:
+            case CustomArgSemantic::SKItersPerWI:
+            case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
+            case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
+            case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
+            case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
+            case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
+                return true;
+            default:
+                return false;
+            }
+        }
+    }
+
     void ContractionSolution::validateCustomPostKernels() const
     {
         std::array<bool, static_cast<size_t>(CustomReductionMode::Count)> modes{};
@@ -5317,6 +5360,24 @@ namespace TensileLite
         if(!customKernel.postKernels.empty()
            && (sizeMapping.hasDynamicAssignment() || sizeMapping.hasHybridAssignment()))
             throw std::runtime_error("Post kernels require StaticGrid work assignment");
+        for(auto const& post : customKernel.postKernels)
+        {
+            // The host resolves the rocRoller grid from the main kernel only.
+            bool rocRoller = post.grid.x == CustomGridSize::RocRollerStreamKGrid
+                             || post.grid.y == CustomGridSize::RocRollerStreamKGrid
+                             || post.grid.z == CustomGridSize::RocRollerStreamKGrid;
+            for(auto const& arg : post.args)
+            {
+                if(isDynamicStreamKArg(arg.semantic))
+                    throw std::runtime_error(concatenate("Post kernel argument ",
+                                                         toString(arg.semantic),
+                                                         " is not a StaticGrid argument"));
+                rocRoller = rocRoller || isRocRollerStreamKArg(arg.semantic);
+            }
+            if(rocRoller)
+                throw std::runtime_error(
+                    "Post kernels must not use rocRoller Stream-K arguments or grid");
+        }
         if(modes[static_cast<size_t>(CustomReductionMode::Parallel)]
            && ((customKernel.workspaceType != CustomWorkspaceType::StreamK
                 && customKernel.workspaceType != CustomWorkspaceType::StreamKWithReduction)
@@ -5355,6 +5416,10 @@ namespace TensileLite
         validateCustomPostKernels();
         if(customKernel.name.empty())
             return;
+        // These layouts launch launch.grid without rounding it to the cluster.
+        if(handwrittenCustomKernel() && sizeMapping.isStreamK()
+           && (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1))
+            throw std::runtime_error("Handwritten custom Stream-K kernels require ClusterDim [1, 1]");
 
         if(version == 0 || version == 3)
         {
@@ -6694,26 +6759,9 @@ namespace TensileLite
            || customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
            || customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
             return true;
-        for(auto const& arg : customKernel.args)
-        {
-            switch(arg.semantic)
-            {
-            case CustomArgSemantic::RR_SKNumTilesN:
-            case CustomArgSemantic::RR_SKNumWGs:
-            case CustomArgSemantic::RR_SKNumSKTiles:
-            case CustomArgSemantic::RR_SKNumSKTilesPerWG:
-            case CustomArgSemantic::RR_SKNumDPTiles:
-            case CustomArgSemantic::RR_SKNumDPTilesPerWG:
-            case CustomArgSemantic::RR_SKMagicMultipleIters:
-            case CustomArgSemantic::RR_SKMagicShiftsIters:
-            case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
-            case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
-                return true;
-            default:
-                break;
-            }
-        }
-        return false;
+        return std::any_of(customKernel.args.begin(), customKernel.args.end(), [](auto const& arg) {
+            return isRocRollerStreamKArg(arg.semantic);
+        });
     }
 
     bool ContractionSolution::customKernelReduces(CustomReductionMode mode) const
