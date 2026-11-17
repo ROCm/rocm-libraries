@@ -21,9 +21,9 @@ import contextlib
 from rocisa.code import Module
 from rocisa.container import DSModifiers, vgpr, sgpr
 from rocisa.instruction import (
-    DSLoadB32, DSStoreB32, SAddCU32, SAddU32, SMovB32, SMulI32, SNop,
-    SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32, VLShiftRightB32,
-    VMulLOU32, VReadfirstlaneB32,
+    DSLoadB32, DSStoreB32, SAddCU32, SAddU32, SCSelectB32, SMovB32, SMulI32,
+    SNop, SSubU32, SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32,
+    VLShiftRightB32, VMulLOU32, VReadfirstlaneB32,
 )
 
 
@@ -193,6 +193,16 @@ def emitLsuGlobalKOffset(writer, kernel, module, tc, perGroupBytes, strideK=None
              comment="%s: advance SRD to this LSU group's K slice" % tc))
   module.add(SAddCU32(dst=sgpr("Srd%s+1" % tc), src0=sgpr("Srd%s+1" % tc), src1=0,
              comment="%s: carry" % tc))
+  # Srd+2 counts bytes from the base, so moving the base carries the window's
+  # end along with it and a late group would be allowed to read past where
+  # group 0 had to stop.  Give those bytes back so every group's window ends
+  # on the same address.  Out-of-range lanes then clamp to zero instead of
+  # returning live memory, which matters here because one FP8 NaN encoding in
+  # the data survives any scale.
+  module.add(SSubU32(dst=sgpr("Srd%s+2" % tc), src0=sgpr("Srd%s+2" % tc), src1=sgpr(tmpS),
+             comment="%s: keep the window's end fixed across the group advance" % tc))
+  module.add(SCSelectB32(dst=sgpr("Srd%s+2" % tc), src0=0, src1=sgpr("Srd%s+2" % tc),
+             comment="%s: clamp to 0 when this group's slice is past the data" % tc))
   writer.sgprPool.checkIn(tmpS)
   writer.vgprPool.checkIn(gid)
   return module

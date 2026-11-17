@@ -486,8 +486,9 @@ def emitLsuGroupKOffset(writer, kernel):
   data, strideK when K is strided -- because a disagreement between them is
   not a crash but a group MACing a K range it never read.
 
-  Only the SRD moves.  Srd+2 is a tile-boundary limit relative to the base, so
-  it travels with it, exactly as it does for the advance.
+  Only the SRD moves, base and limit together: Srd+2 counts from the base, so
+  emitLsuGlobalKOffset gives back the bytes the advance would otherwise add to
+  the end of the window.
 
   Emits nothing at LocalSplitU=1.
   """
