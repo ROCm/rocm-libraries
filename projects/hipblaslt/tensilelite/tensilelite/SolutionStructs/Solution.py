@@ -110,7 +110,7 @@ def _oneSidedMXHead(state):
   problemType = state["ProblemType"]
   return ("MX scales on one tensor only (MXBlockA=%d, MXBlockB=%d)"
           % (problemType.get("MXBlockA", 0), problemType.get("MXBlockB", 0)))
-from .Validators.DirectToVgprDot2 import validateDirectToVgprDot2A
+from .Validators.DirectToVgprDot2 import dot2MaskedTail, validateDirectToVgprDot2A
 
 
 def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printRejectionReason):
@@ -3999,7 +3999,7 @@ class Solution(collections.abc.Mapping):
     # remainder is ASEM % DepthU != 0. ReuseAcrossPersistent never emits one: a
     # remainder is tail-folded into the main loop instead (_TailFolding, below).
     state["NoTailLoop"] = False
-    if state["AssertSummationElementMultiple"] % state["DepthU"] == 0 or state.get("ReuseAcrossPersistent", 0):
+    if state["AssertSummationElementMultiple"] % state["DepthU"] == 0 or state.get("ReuseAcrossPersistent", 0) or dot2MaskedTail(state):
       state["NoTailLoop"] = True
 
     # TailloopInNll optimization check
