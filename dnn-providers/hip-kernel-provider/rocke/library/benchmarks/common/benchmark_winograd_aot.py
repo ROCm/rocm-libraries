@@ -496,6 +496,10 @@ def _time_us(run, args) -> float:
 
         samples = time_launches_staged(run, warmup=args.warmup, iters=args.iters)
         return median(samples) * 1e3
+    if args.timing == "hcbatch":
+        from benchmarks.common.batched_timing import time_launches_hcbatch
+
+        return time_launches_hcbatch(run, warmup=args.warmup, iters=args.iters) * 1e3
     from rocke.runtime import time_launches
 
     return time_launches(run, warmup=args.warmup, iters=args.iters) * 1e3
