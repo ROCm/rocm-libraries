@@ -97,3 +97,10 @@ The bindings' Component CI lanes build them against an installed ROCm, the way a
   - values the header marks "Not supported yet";
   - the HIP data types and hipBLAS compute types hipBLASLt doesn't accept.
 - **The coverage check.** The coverage tests run the headers the bindings were built against through the build's own preprocessor, which removes comments and resolves every `#if`. `src/hipblaslt/_coverage.py` then reads each enum's value names from that text, using only the standard library. It doesn't read values: each binding takes its value from the compiled enumerator, so the compiler already checks it.
+
+## Handles and descriptor attributes
+
+- **`Handle()` checks for a device first.** `hipblasLtCreate` calls `exit()` when it can't allocate its device memory, including when there's no device, which would end the Python process with no error. So `Handle()` raises `HipblasLtError` instead, and tests that run without a GPU never construct one. Using a handle after `close()` raises rather than reaching hipBLASLt.
+- **Descriptors don't hold a handle.** hipBLASLt creates matmul descriptors, matrix layouts and preferences without one, so they work without a GPU and have no lifetime tie to a handle.
+- **One table-driven attribute API.** `set_attribute(attr, value)` and `get_attribute(attr)` look each attribute up in a table of its C storage type (`int32`, `uint32`, `int64`, `uint64`, `float32` or pointer) and its enum, if it has one, in `src/descriptors.cpp`. hipBLASLt checks only that an attribute buffer is big enough, copies `sizeof(attribute)` bytes, and accepts most values unchecked: an 8-byte `TRANSA`, a float's bits as an epilogue, a 4-byte workspace size. So the setter writes exactly the attribute's size, and refuses a value that doesn't fit, isn't a member of the attribute's enum, or is a member of a different enum, before hipBLASLt sees it. An attribute missing from the table raises rather than being guessed.
+- **Where the header and the implementation disagree, the table follows the implementation.** `EPILOGUE` and `BIAS_BATCH_STRIDE` are stored as `int32_t`; `BATCH_MODE` is `int32_t` and `OFFSET` is `int64_t`.
