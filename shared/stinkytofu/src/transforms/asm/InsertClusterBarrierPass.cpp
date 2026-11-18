@@ -442,7 +442,70 @@ void insertSccRestoreBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBu
     restore->addModifier<CommentData>(CommentData{"restore SCC after cluster signal"});
 }
 
+/// How many matrix instructions may sit between the WaveIdx `s_cmp` and its
+/// `s_cbranch`. The compare is inserted immediately after the next matrix
+/// instruction beyond that span, so the backward walk collects one more.
+constexpr int kWaveIdxCmpLeadGapWmmas = 2;
+
+/// Instruction the compare is inserted in front of so it lands immediately
+/// after \p wmma, or null when nothing follows it.
+IRBase* firstInstAfter(StinkyInstruction* wmma) {
+    BasicBlock* parent = wmma->getParent();
+    if (parent == nullptr) return nullptr;
+    for (auto after = std::next(BasicBlock::iterator(wmma)); after != parent->end(); ++after) {
+        if (dyn_cast<StinkyInstruction>(after.getNodePtr()) != nullptr) return after.getNodePtr();
+    }
+    return nullptr;
+}
+
+/// The WaveIdx `s_cmp` may sit immediately after a matrix instruction with up
+/// to \c kWaveIdxCmpLeadGapWmmas matrix instructions
+/// between it and \p branchAnchor. The `s_cbranch` / signal / label stay at the
+/// anchor. The furthest safe spot in that window wins. Returns null when none
+/// is safe and the compare must stay with the branch.
+IRBase* findWaveIdxCmpLeadInsertBefore(IRBase* branchAnchor) {
+    auto* branchInst = dyn_cast<StinkyInstruction>(branchAnchor);
+    if (branchInst == nullptr || branchInst->getParent() == nullptr) return nullptr;
+    BasicBlock* parent = branchInst->getParent();
+    // Nearest preceding WMMA first. A label, branch, call, or barrier ends the
+    // straight-line span, so a WMMA on the far side of one is not a candidate.
+    // Collect the gap plus the matrix instruction the compare sits behind.
+    std::vector<StinkyInstruction*> wmmas;
+    auto it = BasicBlock::iterator(branchInst);
+    while (it != parent->begin() &&
+           static_cast<int>(wmmas.size()) < kWaveIdxCmpLeadGapWmmas + 1) {
+        --it;
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst == nullptr) continue;
+        if (isSegmentBoundary(*inst) || isBarrier(*inst)) break;
+        if (isMatrixInstruction(*inst)) wmmas.push_back(inst);
+    }
+
+    auto spanIsSafe = [&](IRBase* cmpInsertBefore) {
+        if (cmpInsertBefore == nullptr || cmpInsertBefore == branchAnchor) return false;
+        auto* cmpAt = dyn_cast<StinkyInstruction>(cmpInsertBefore);
+        if (cmpAt == nullptr || isSccLiveIn(cmpAt)) return false;
+        // The WaveIdx SCC must survive until the branch.
+        for (auto mid = BasicBlock::iterator(cmpAt); mid != BasicBlock::iterator(branchInst);
+             ++mid) {
+            auto* inst = dyn_cast<StinkyInstruction>(mid.getNodePtr());
+            if (inst != nullptr && (writesScc(*inst) || readsScc(*inst))) return false;
+        }
+        return true;
+    };
+
+    // Furthest first, so a clear two-WMMA gap beats a shorter one.
+    for (auto wmma = wmmas.rbegin(); wmma != wmmas.rend(); ++wmma) {
+        IRBase* slot = firstInstAfter(*wmma);
+        if (spanIsSafe(slot)) return slot;
+    }
+    return nullptr;
+}
+
 /// The signal goes above the `s_wait_dscnt` run in front of \p anchor.
+/// The WaveIdx compare may move earlier, leaving up to two WMMAs between it and
+/// the branch. The branch, signal, and skip label stay at the (dscnt-hoisted)
+/// anchor.
 void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId,
                                           bool preserveLiveScc = true) {
     anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
@@ -459,7 +522,14 @@ void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilde
     const StinkyRegister spill = preserveScc ? allocateTemporarySgpr(anchorInst) : StinkyRegister{};
     if (preserveScc) insertSccSaveBefore(anchor, spill, irBuilder, archId);
 
-    StinkyInstruction* cmpInst = irBuilder.create(cmpDesc, anchor);
+    // The lead only applies when no SCC save sits in front of the compare; with a live SCC
+    // the compare must stay behind the save so the save captures the caller's SCC.
+    IRBase* cmpAnchor = anchor;
+    if (!preserveScc) {
+        if (IRBase* lead = findWaveIdxCmpLeadInsertBefore(anchor)) cmpAnchor = lead;
+    }
+
+    StinkyInstruction* cmpInst = irBuilder.create(cmpDesc, cmpAnchor);
     // Implicit-operand legalisation has already run, so declare the SCC write
     // that the branch below depends on.
     cmpInst->addDestReg(StinkyRegister::getSCCRegister());
