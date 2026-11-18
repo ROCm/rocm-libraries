@@ -515,6 +515,13 @@ struct tensile_params_t {
   /// split factor need not divide the tile's iterations (streamk::uniform_grid).
   bool stream_k_per_tile_extra_iters = false;
 
+  /// TensileLite TileProcessingStrategy is persistent (StreamK or DataParallel).
+  bool persistent = false;
+
+  /// TensileLite PersistentLoopArgsVersion 2: StreamK with spatial clusters, launched with
+  /// WGM 1 and WGMXCC 1.
+  bool stream_k_spatial_cluster = false;
+
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
            global_accumulation == o.global_accumulation && local_split_u == o.local_split_u &&
@@ -539,7 +546,8 @@ struct tensile_params_t {
            half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm &&
            temporal_hint_a == o.temporal_hint_a && temporal_hint_b == o.temporal_hint_b &&
            temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse &&
-           stream_k_per_tile_extra_iters == o.stream_k_per_tile_extra_iters;
+           stream_k_per_tile_extra_iters == o.stream_k_per_tile_extra_iters &&
+           persistent == o.persistent && stream_k_spatial_cluster == o.stream_k_spatial_cluster;
   }
 
   std::size_t hash() const {
@@ -583,7 +591,9 @@ struct tensile_params_t {
                               temporal_hint_b,
                               temporal_hint_d,
                               tdm_fuse,
-                              stream_k_per_tile_extra_iters);
+                              stream_k_per_tile_extra_iters,
+                              persistent,
+                              stream_k_spatial_cluster);
   }
 };
 
