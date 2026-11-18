@@ -1028,17 +1028,18 @@ _GFX1201_DIRECT_A_CONFIGS = {
     67: (32, 32, 64, 1, True, 4, 8, 1, "bf16", "fp32", True),
     68: (48, 16, 64, 1, False, 0, 0, 1, "fp16", "fp16", False),
     69: (32, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    70: (48, 48, 32, 1, True, 4, 8, 1, "fp16", "fp16", False),
 }
 
 # idx -> split_k: that many groups of warp_m waves in the block.
-_GFX1201_DIRECT_A_SPLIT_K = {61: 8, 62: 4, 63: 4, 64: 2, 65: 2, 66: 4, 67: 2}
+_GFX1201_DIRECT_A_SPLIT_K = {61: 8, 62: 4, 63: 4, 64: 2, 65: 2, 66: 4, 67: 2, 70: 4}
 
 
 def main() -> int:
     return run_emit(
         _spec,
         build_universal_gemm,
-        usage="usage: gemm_emit.py <config_index 0..69>\n",
+        usage="usage: gemm_emit.py <config_index 0..70>\n",
     )
 
 

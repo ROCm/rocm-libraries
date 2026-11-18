@@ -88,10 +88,25 @@ _SPLIT_MIN_OUTPUT = 1 << 10
 # The smallest outputs gain from a much shorter K.
 _SPLIT_SHORT_MIN_K = 768
 _SPLIT_SHORT_MAX_OUTPUT = 1 << 13
-# Many rows of A under a few columns do not gain: by 1024 rows the split
-# kernels were level with the unsplit tile on average and some shapes ran half
-# as fast again. The same shape turned on its side (N long) does gain.
+# Between the two, from this K: the 16-row tile's outputs split four ways,
+# and where both sides reach the Deep 16 sizes the split kernels are ahead of
+# the 64x16 tile on every shape measured, four groups of the 32-row one-wave
+# tile up to 2^15 outputs and two groups of the two-wave tile above.
+_SPLIT_MID_MIN_K = 2048
+_SPLIT_MID_WIDE_MAX_OUTPUT = 1 << 15
+# Many rows of A under a few columns do not gain from the one-wave split
+# tiles: by 1024 rows they were level with the unsplit tile on average and
+# some shapes ran half as fast again. The same shape turned on its side
+# (N long) does gain.
 _SPLIT_MAX_M = 896
+# More rows than that, under 33 to 64 columns. Beyond 1500 rows the
+# four-wave 64x32 tile is ahead. Up to 1500 rows, two groups of the two-wave
+# tile are from 48 columns, and below 48 four groups of a 48-wide one-wave
+# tile, which covers the columns with one tile. Below 33 columns no tile
+# measured is consistently ahead of the one-wave 16-wide one.
+_MANY_ROWS_N = (33, 64)
+_MANY_ROWS_SPLIT_MIN_N = 48
+_MANY_ROWS_SPLIT_MAX_M = 1500
 # (largest output, class), read in order. The one-wave tiles read B straight
 # into registers; four groups of them are ahead up to 2^15 outputs, on the
 # 16-row tile and then on the 32-row one, and two groups of the 32-row tile
@@ -107,6 +122,7 @@ _SPLIT_BANDS = (
 _CLASS_TILES = {
     "split4": ((16, 16, 128, 1), 4),
     "split4_wide": ((32, 32, 64, 1), 4),
+    "split4_48": ((48, 48, 32, 1), 4),
     "split2_wide": ((32, 32, 64, 1), 4),
     "split2": ((32, 32, 128, 2), 4),
     "deep16": ((64, 16, 256, 4), 8),
@@ -123,7 +139,13 @@ _CLASS_TILES = {
     "default": ((128, 64, 64, 4), 4),
 }
 # class -> split_k: that many groups of the tile's waves in one block.
-_CLASS_SPLIT_K = {"split4": 4, "split4_wide": 4, "split2_wide": 2, "split2": 2}
+_CLASS_SPLIT_K = {
+    "split4": 4,
+    "split4_wide": 4,
+    "split4_48": 4,
+    "split2_wide": 2,
+    "split2": 2,
+}
 # Last resort: any M and N with K a multiple of 16.
 _FALLBACK_TILE = ((64, 64, 64, 4), 4)
 
@@ -146,6 +168,26 @@ def direct_a_class(req: GemmRequest) -> str:
                     return shape_class
         elif req.K >= _SPLIT_SHORT_MIN_K and output <= _SPLIT_SHORT_MAX_OUTPUT:
             return "split4"
+        elif req.K >= _SPLIT_MID_MIN_K:
+            if output <= _SPLIT_BANDS[0][0]:
+                return "split4"
+            if (
+                min(req.M, req.N) >= _DEEP_MIN_SIDE
+                and _DEEP_MIN_OUTPUT <= output <= _MICRO_MAX_OUTPUT
+            ):
+                if output <= _SPLIT_MID_WIDE_MAX_OUTPUT:
+                    return "split4_wide"
+                return "split2"
+    if (
+        not aliasing
+        and req.K >= _SPLIT_MIN_K
+        and req.M > _SPLIT_MAX_M
+        and output <= _TINY_MAX_OUTPUT
+        and _MANY_ROWS_N[0] <= req.N <= _MANY_ROWS_N[1]
+    ):
+        if req.M > _MANY_ROWS_SPLIT_MAX_M:
+            return "deep32"
+        return "split2" if req.N >= _MANY_ROWS_SPLIT_MIN_N else "split4_48"
     if (
         not aliasing
         and req.K >= _DEEP_MIN_K

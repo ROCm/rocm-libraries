@@ -3,9 +3,10 @@
 """Real FP16 dispatch selections against exact independent GEMM references.
 
 The shapes exercise the direct-A classes (including M and N that are not
-whole tiles and K that is not, and the split-K classes with a K that leaves
-some groups a tail tile and others none), the compv4 output/reduction bands
-it leaves, short K, 16 KiB row strides and non-128/64 alignment. Integer
+whole tiles and K that is not, the split-K classes with a K that leaves some
+groups a tail tile and others none, their K-2048 and many-row extensions),
+the compv4 output/reduction bands it leaves, short K, 16 KiB row strides and
+non-128/64 alignment. Integer
 inputs keep accumulation exact; only C's fp16 store rounds. NaN-filled C
 exposes tiles a selected kernel never writes, and NaN in the row padding of a
 strided request exposes a read that strays into it.
@@ -67,6 +68,12 @@ from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_ge
         (300, 300, 6000),
         (70, 60, 1008),
         (8192, 520, 9232),
+        (100, 100, 2064),
+        (200, 150, 3008),
+        (300, 200, 3024),
+        (1000, 60, 6000),
+        (2000, 40, 6000),
+        (1200, 40, 6000),
     ),
     ids=lambda shape: "x".join(map(str, shape)),
 )

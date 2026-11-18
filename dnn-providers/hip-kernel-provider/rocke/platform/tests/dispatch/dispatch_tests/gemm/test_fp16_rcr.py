@@ -234,7 +234,7 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
             ((768, 1536, 2048), "gfx1201_direct_a_wide96", (128, 96, 64), 4),
             ((4096, 4096, 4096), "gfx1201_direct_a_default", (128, 64, 64), 4),
             ((128, 8192, 2048), "gfx1201_direct_a_default", (128, 64, 64), 4),
-            ((192, 192, 2048), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
+            ((1000, 64, 2048), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
             ((384, 384, 2048), "gfx1201_direct_a_deep32", (64, 32, 128), 16),
             ((6144, 96, 2048), "gfx1201_direct_a_narrow48", (128, 48, 64), 8),
             ((192, 6144, 1536), "gfx1201_direct_a_low192", (192, 48, 64), 8),
@@ -291,22 +291,63 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
         self._classes(
             (
                 ((256, 256, 2032), {}, "micro"),
-                ((256, 256, 2048), {}, "deep16"),
                 ((256, 257, 2048), {}, "deep32"),
                 ((512, 513, 2048), {}, "small"),
                 # From K 4096 split-K takes the outputs up to 2^17.
-                ((256, 256, 4080), {}, "deep16"),
                 ((362, 363, 24000), {}, "deep32"),
                 ((512, 512, 24000), {}, "deep32"),
                 # The second row of 64-row tiles at most a third full.
                 ((85, 2048, 4096), {}, "tiny"),
                 ((86, 2048, 4096), {}, "deep32"),
-                ((80, 512, 2048), {}, "deep16"),
+                # Deep 16 keeps the outputs with more rows than the split
+                # classes take.
+                ((1000, 64, 2048), {}, "deep16"),
+                ((1024, 64, 4080), {}, "deep16"),
                 # Below the measured sizes, and on a 16 KiB row stride.
                 ((48, 1024, 2048), {}, "micro"),
-                ((96, 96, 2048), {}, "micro"),
                 ((128, 128, 8192), {}, "micro"),
                 ((256, 256, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
+            )
+        )
+
+    def test_split_classes_take_k_from_2048_where_they_were_measured_ahead(self):
+        self._classes(
+            (
+                # The 16-row tile's outputs, whatever the sides.
+                ((96, 96, 2048), {}, "split4"),
+                ((110, 111, 2048), {}, "split4"),
+                ((96, 96, 2032), {}, "micro"),
+                # The Deep 16 sizes: both sides from 64, 2^14 to 2^16 outputs.
+                ((128, 128, 2048), {}, "split4_wide"),
+                ((181, 181, 4080), {}, "split4_wide"),
+                ((182, 181, 2048), {}, "split2"),
+                ((256, 256, 4080), {}, "split2"),
+                ((80, 512, 2048), {}, "split2"),
+                # Outside them the unsplit tiles stay.
+                ((111, 111, 2048), {}, "micro"),
+                ((48, 512, 2048), {}, "micro"),
+                ((256, 256, 2048), {"lda": 8192, "ldb": 2048}, "micro"),
+            )
+        )
+
+    def test_many_rows_under_two_column_tiles(self):
+        self._classes(
+            (
+                # Up to 1500 rows: two groups of the two-wave tile from 48
+                # columns, four of the 48-wide one-wave tile below.
+                ((897, 48, 8000), {}, "split2"),
+                ((1500, 64, 8000), {}, "split2"),
+                ((1500, 47, 8000), {}, "split4_48"),
+                ((897, 33, 8000), {}, "split4_48"),
+                ((897, 32, 8000), {}, "micro"),
+                # Beyond: the four-wave 64x32 tile from 33 columns.
+                ((1501, 33, 8000), {}, "deep32"),
+                ((2048, 64, 8000), {}, "deep32"),
+                ((1501, 32, 8000), {}, "micro"),
+                # Not below K 4096, above 2^17 outputs or on a 16 KiB stride.
+                ((1501, 40, 4080), {}, "micro"),
+                ((2100, 63, 8000), {}, "small_tall"),
+                ((1501, 40, 8192), {}, "micro"),
             )
         )
 
@@ -325,9 +366,9 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 ((362, 362, 24000), {}, "split2"),
                 ((128, 128, 4096), {"lda": 4128, "ldb": 4096}, "split4_wide"),
                 # Up to 896 rows; the same shape on its side still splits.
-                ((896, 36, 8000), {}, "split4_wide"),
-                ((897, 36, 8000), {}, "micro"),
-                ((36, 897, 8000), {}, "split4_wide"),
+                ((896, 30, 8000), {}, "split4_wide"),
+                ((897, 30, 8000), {}, "micro"),
+                ((30, 897, 8000), {}, "split4_wide"),
                 ((64, 2048, 8000), {}, "split2"),
                 # The smallest outputs split from a much shorter K.
                 ((64, 64, 768), {}, "split4"),
@@ -335,7 +376,7 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 ((90, 91, 768), {}, "split4"),
                 ((91, 91, 768), {}, "micro"),
                 # Below the measured K, sizes and outputs, and on a 16 KiB stride.
-                ((128, 128, 4080), {}, "deep16"),
+                ((111, 111, 2032), {}, "micro"),
                 ((15, 4096, 8000), {}, "micro"),
                 ((16, 60, 8000), {}, "micro"),
                 ((128, 128, 16384), {}, "micro"),
@@ -347,6 +388,7 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
             ((128, 150, 6000), (32, 32, 64, 1), 4),
             ((200, 300, 6000), (32, 32, 64, 1), 2),
             ((300, 300, 6000), (32, 32, 128, 2), 2),
+            ((1200, 40, 6000), (48, 48, 32, 1), 4),
         ):
             with self.subTest(shape=shape):
                 result = self._pick(shape)

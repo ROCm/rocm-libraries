@@ -6,7 +6,7 @@ The spec gate, the host launch contract, the loop structure that makes the
 single LDS buffer safe, the one-wave tiles that read B without it, and the
 split-K accumulator exchange. Numerical correctness on hardware is
 ``numeric/test_gfx1201_gemm_direct_a_numeric.py``; Python/C++ byte identity
-is the ``gemm`` differential family (configs 45-69).
+is the ``gemm`` differential family (configs 45-70).
 """
 
 from __future__ import annotations

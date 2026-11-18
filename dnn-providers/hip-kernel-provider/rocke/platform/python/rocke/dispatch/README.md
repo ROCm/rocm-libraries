@@ -90,11 +90,13 @@ are exclusive and are read top to bottom:
 
 | Class | Tile M×N×K / waves | Constraint |
 |---|---|---|
-| Split 4 | 16×16×128 / 1×1, 4 split-K groups | 2¹⁰ ≤ output ≤ 3·2¹², M and N ≥ 16, M ≤ 896, no 16 KiB stride, and K ≥ 4096 (K ≥ 768 up to 2¹³ outputs) |
-| Split 4 wide | 32×32×64 / 1×1, 4 split-K groups | the same with K ≥ 4096 and 3·2¹² < output ≤ 2¹⁵ |
-| Split 2 wide | 32×32×64 / 1×1, 2 split-K groups | the same with 2¹⁵ < output ≤ 2¹⁶ |
-| Split 2 | 32×32×128 / 2×1, 2 split-K groups | the same with 2¹⁶ < output ≤ 2¹⁷ |
-| Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride |
+| Split 4 | 16×16×128 / 1×1, 4 split-K groups | 2¹⁰ ≤ output ≤ 3·2¹², M and N ≥ 16, M ≤ 896, no 16 KiB stride, and K ≥ 2048 (K ≥ 768 up to 2¹³ outputs) |
+| Split 4 wide | 32×32×64 / 1×1, 4 split-K groups | the same with K ≥ 4096 and 3·2¹² < output ≤ 2¹⁵; from K 2048 where M and N ≥ 64 and output ≥ 2¹⁴ |
+| Split 2 wide | 32×32×64 / 1×1, 2 split-K groups | the same with K ≥ 4096 and 2¹⁵ < output ≤ 2¹⁶ |
+| Split 2 | 32×32×128 / 2×1, 2 split-K groups | the same with K ≥ 4096 and 2¹⁶ < output ≤ 2¹⁷; 2048 ≤ K < 4096 with M and N ≥ 64 and 2¹⁵ < output ≤ 2¹⁶; or 897 ≤ M ≤ 1500 with N in 48..64, K ≥ 4096 and output ≤ 2¹⁷ |
+| Split 4, 48 wide | 48×48×32 / 1×1, 4 split-K groups | 897 ≤ M ≤ 1500 with N in 33..47, K ≥ 4096, output ≤ 2¹⁷, no 16 KiB stride |
+| Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride, outside the Split classes (M > 896) |
+| Deep 32, many rows | 64×32×128 / 4×1, grouped-M 16 | M > 1500, N in 33..64, K ≥ 4096, output ≤ 2¹⁷, no 16 KiB stride |
 | Deep 32 | 64×32×128 / 4×1, grouped-M 16 | K ≥ 2048, 2¹⁶ < output ≤ 2¹⁸, M and N ≥ 64, M not in 65..85, no 16 KiB stride |
 | Micro | 16×16×128 / 1×1 | output ≤ 2¹⁶, K ≥ 64 |
 | Tiny | 32×32×128 / 2×1 | output ≤ 2¹⁷ and K ≥ 64, or the Deep 32 band with M in 65..85 |
@@ -142,14 +144,24 @@ no barrier; four groups of the 16-row tile, then of the 32-row tile, are
 ahead up to 2¹⁵ outputs and two groups of the 32-row tile up to 2¹⁶. Above
 that the two-wave tile, which shares B through LDS, is ahead to 2¹⁷, where
 the machine is full without splitting. Below K = 4096 the unsplit kernel is
-within a launch's fixed cost, except on the smallest outputs, which gain from
-K = 768. Many rows of A under a few columns do not gain either: by 1024 rows
-the split kernels were level with the unsplit tile on average and some shapes
-ran half as fast again, so the classes stop at 896 rows; the same shape on
-its side (N long) does gain. The bands come from timing 42 kernels on 130
-random shapes and the row limit from 178 more; both were checked on shapes
-drawn afterwards. A split kernel's C can differ from the unsplit kernel's in
-the last bit (the partial sums are added in another order).
+within a launch's fixed cost on most outputs. The exceptions are measured:
+the smallest outputs gain from K = 768, the 16-row tile's outputs from
+K = 2048, and so do the outputs the Deep 16 tile used to take with both
+sides from 64, where four groups of the 32-row tile (to 2¹⁵ outputs) and two
+groups of the two-wave tile (above) were ahead of it on every shape. Many
+rows of A under a few columns do not gain from the one-wave split tiles: by
+1024 rows they were level with the unsplit tile on average and some shapes
+ran half as fast again, so those classes stop at 896 rows; the same shape on
+its side (N long) does gain. With more rows, under 33 to 64 columns, the
+four-wave 64×32 tile is ahead beyond 1500 rows. Up to 1500 rows two groups
+of the two-wave tile are ahead from 48 columns, and below 48 four groups of
+a 48-wide one-wave tile, which covers the columns with a single tile; below
+33 columns no tile was consistently ahead of the one-wave 16-wide one. The
+bands come from timing
+42 kernels on 130 random shapes, the K and row extensions from 420 more;
+each was checked on shapes drawn afterwards. A split kernel's C can differ
+from the unsplit kernel's in the last bit (the partial sums are added in
+another order).
 
 A row stride that is a multiple of 8192 elements (16 KiB) makes the 16 rows
 of one A fragment load alias in the caches. Above the Tiny band such a
