@@ -96,7 +96,7 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
 from .SolutionStructs import isPackedIndex
 from .SolutionStructs.Problem import blockDequantItersPerGroupA, blockDequantPackedFp16A, usesBlockDequantA
 from .SolutionStructs.Validators.DirectToVgprDot2 import DOT2_DTVA_ITEM, dot2DtvADoubleBuffered, \
-  dot2DtvASlotPipelined, dot2MaskedTail, dot2NoLdsAB
+  dot2DtvASlotPipelined, dot2MaskedTail, dot2NoLdsAB, dot2PostScaleA
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
@@ -2003,6 +2003,8 @@ class KernelWriterAssembly(KernelWriter):
               self.startVgprGlobalReadOffsetScaleA))
           module.add(RegSet("v", "vgprG2LScaleA", \
               self.startVgprG2LScaleA))
+          if dot2PostScaleA(kernel):
+            module.add(RegSet("v", "vgprDot2PS", self.startVgprDot2PS))
           if kernel["ProblemType"]["ScaleZeroPointA"]:
             module.add(RegSet("v", "vgprG2LScaleZeroA", \
                 self.startVgprG2LScaleZeroA))
@@ -6712,6 +6714,9 @@ class KernelWriterAssembly(KernelWriter):
     into the bit pattern per exponent (c = z + 8 for Signed comes from adding the
     sign-extended z to the 2^E + 8 pattern), with no conversion.
     """
+    if dot2PostScaleA(kernel):
+      # Without the multiply and the rounds there is nothing to pipeline.
+      return self.blockScaleADequantBf16Serial(kernel, tP, destVgprPrefix, g2lIdx, loadIdx, numSrcDwords)
     module = Module("blockScaleADequantBf16")
     pt = kernel["ProblemType"]
     zeroPoint = pt["ScaleZeroPointA"]
@@ -6862,7 +6867,11 @@ class KernelWriterAssembly(KernelWriter):
     # Zero-point subtrahends for nibble positions 0 and 1 (different banks).
     vK = self.vgprPool.checkOutAligned(2, 2, tag="blockScaleADequantBf16_zp") if zeroPoint else None
 
-    module.add(VMovB32(dst=vgpr(vScale2), src=vgpr("G2LScaleA+%u" % loadIdx), comment="scaleA: copy on the other VGPR bank"))
+    # Dot2PostScaleA: the MAC applies the scale (already an f32 in G2LScaleA) to the
+    # slot's partial sums, so the dequantize stops at the exact (n - c).
+    postScale = dot2PostScaleA(kernel)
+    if not postScale:
+      module.add(VMovB32(dst=vgpr(vScale2), src=vgpr("G2LScaleA+%u" % loadIdx), comment="scaleA: copy on the other VGPR bank"))
     if zeroPoint:
       # n = stored nibble (xor 8 when signed); w = (n - c) * s with c = z
       # (UnsignedBias8) or 8 + z (two's complement, z sign-extended).
@@ -6915,6 +6924,13 @@ class KernelWriterAssembly(KernelWriter):
           module.add(VDualOp("subrev_f32", vgpr(ra), bias(ia), vgpr(ra),
                              "subrev_f32", vgpr(rb), bias(ib), vgpr(rb),
                              comment="w4a16: n - c, exact"))
+        if postScale:
+          # (n - c) is a small integer: its f32 low half is zero, so the high half is the exact bf16.
+          module.add(VPermB32(dst=out(2 * h), src0=vgpr(b[0]), src1=vgpr(a[0]), src2="0x07060302",
+                              comment="w4a16: pack 2 bf16 (n - c), exact"))
+          module.add(VPermB32(dst=out(2 * h + 1), src0=vgpr(b[1]), src1=vgpr(a[1]), src2="0x07060302",
+                              comment="w4a16: pack 2 bf16 (n - c), exact"))
+          continue
         module.add(VDualOp("mul_f32", vgpr(a[0]), vgpr(vScale), vgpr(a[0]), "mul_f32", vgpr(b[0]), vgpr(vScale2), vgpr(b[0]),
                            comment="w4a16: (n - c) * s, exact"))
         module.add(VDualOp("mul_f32", vgpr(a[1]), vgpr(vScale), vgpr(a[1]), "add_nc_u32", vgpr(a[0]), rnd, vgpr(a[0]),
@@ -7025,9 +7041,13 @@ class KernelWriterAssembly(KernelWriter):
                                  comment="w4a16: pack 2 bf16"))
       return insts
 
-    if fp16Pk:
+    if fp16Pk and dot2PostScaleA(kernel):
+      # The MAC applies the scale to the slot's partial sums (Dot2PostScaleA).
+      module.add(VCvtF16toF32(dst=vgpr(scaleVgpr), src=vgpr(scaleVgpr), comment="scaleA: fp16 -> f32, for the MAC"))
+    if fp16Pk and not dot2PostScaleA(kernel):
       module.add(VPackF16toB32(dst=vgpr(vScale), src0=vgpr(scaleVgpr), src1=vgpr(scaleVgpr),
                                comment="scaleA: duplicate fp16 scale"))
+    if fp16Pk:
       if zeroPoint:
         module.add(VAndB32(dst=vgpr(vLo), src0=1,
                            src1=vgpr("GlobalReadOffsetScaleZeroA+%u" % loadIdx)))
