@@ -973,8 +973,10 @@ typedef struct rocke_direct_a_ctx
     rocke_ir_builder_t* b;
     const rocke_gemm_universal_spec_t* spec;
     const rocke_mmaop_t* op;
-    int mm, nn, nk, slots, swizzle_shift;
+    int mm, nn, nk, slots, swizzle_shift, split;
     bool local_prefetch;
+    /* B is read straight into registers: no B tile in LDS. */
+    bool direct_b;
     bool c_f32;
     bool one_b_col;
     const rocke_type_t* ab_type;
@@ -982,7 +984,11 @@ typedef struct rocke_direct_a_ctx
     rocke_value_t *zero, *two, *c_bytes, *far, *M, *N, *K, *lda, *ldb;
     rocke_value_t *a_rsrc, *b_rsrc, *c_rsrc, *b_smem;
     rocke_value_t *b_k, *b_col, *stagger, *k_wrap, *oob;
-    std::vector<rocke_value_t*> a_base, b_base, b_cols, b_dest_row, b_dest_col;
+    /* Split-K: where K ends counted from the group's first element, the
+     * group's B tile in LDS, and the shifts to its tail tile. NULL or K
+     * without split-K. */
+    rocke_value_t *k_limit, *lds_row, *first_shift, *tail_shift;
+    std::vector<rocke_value_t*> a_base, b_frag_base, b_base, b_cols, b_dest_row, b_dest_col;
 } rocke_direct_a_ctx_t;
 
 static rocke_value_t*
@@ -1019,21 +1025,29 @@ static rocke_value_t* rocke_direct_a_k_tile(rocke_direct_a_ctx_t* c, rocke_value
     return rocke_b_select(b, wraps, wrapped, shifted);
 }
 
-/* load_a(k, partial): `partial` gives every K atom after the first its own
- * scalar offset, out of range past K. */
-static std::vector<rocke_value_t*>
-    rocke_direct_a_load_a(rocke_direct_a_ctx_t* c, rocke_value_t* k, bool partial)
+/* load_fragments(k, partial, shift): the tile's A fragments, followed by its
+ * B fragments when B is read straight into registers. `partial` gives every
+ * K atom after the first (every atom of a split-K tail tile) its own scalar
+ * offset, out of range past K. */
+static std::vector<rocke_value_t*> rocke_direct_a_load_fragments(rocke_direct_a_ctx_t* c,
+                                                                 rocke_value_t* k,
+                                                                 bool partial,
+                                                                 rocke_value_t* shift)
 {
     rocke_ir_builder_t* b = c->b;
+    if(shift != NULL)
+    {
+        k = rocke_b_add(b, k, shift);
+    }
     rocke_value_t* k_bytes = rocke_b_mul(b, k, c->two);
     std::vector<rocke_value_t*> offsets((size_t)c->nk, k_bytes);
     if(partial)
     {
-        for(int kk = 1; kk < c->nk; ++kk)
+        for(int kk = c->split > 1 ? 0 : 1; kk < c->nk; ++kk)
         {
             rocke_value_t* c_kk = rocke_b_const_i32(b, kk * c->spec->tile.warp_tile_k);
             rocke_value_t* atom_k = rocke_b_add(b, k, c_kk);
-            rocke_value_t* inside = rocke_b_cmp_lt(b, atom_k, c->K);
+            rocke_value_t* inside = rocke_b_cmp_lt(b, atom_k, c->k_limit);
             offsets[(size_t)kk] = rocke_b_select(b, inside, k_bytes, c->far);
         }
     }
@@ -1043,15 +1057,27 @@ static std::vector<rocke_value_t*>
         out.push_back(rocke_b_buffer_load_vN(
             b, c->a_rsrc, c->a_base[i], offsets[i / (size_t)c->mm], c->ab_type, 8));
     }
+    for(size_t i = 0; i < c->b_frag_base.size(); ++i)
+    {
+        out.push_back(rocke_b_buffer_load_vN(
+            b, c->b_rsrc, c->b_frag_base[i], offsets[i / (size_t)c->nn], c->ab_type, 8));
+    }
     return out;
 }
 
-/* load_b(k, partial): `partial` sends the vectors at or past K out of range. */
-static std::vector<rocke_value_t*>
-    rocke_direct_a_load_b(rocke_direct_a_ctx_t* c, rocke_value_t* k, bool partial)
+/* load_b(k, partial, shift): `partial` sends the vectors at or past K out of
+ * range. */
+static std::vector<rocke_value_t*> rocke_direct_a_load_b(rocke_direct_a_ctx_t* c,
+                                                         rocke_value_t* k,
+                                                         bool partial,
+                                                         rocke_value_t* shift)
 {
     rocke_ir_builder_t* b = c->b;
     std::vector<rocke_value_t*> out;
+    if(shift != NULL)
+    {
+        k = rocke_b_add(b, k, shift);
+    }
     rocke_value_t* k_bytes = rocke_b_mul(b, k, c->two);
     if(!partial)
     {
@@ -1061,7 +1087,7 @@ static std::vector<rocke_value_t*>
         }
         return out;
     }
-    rocke_value_t* left = rocke_b_sub(b, c->K, k);
+    rocke_value_t* left = rocke_b_sub(b, c->k_limit, k);
     rocke_value_t* inside = c->one_b_col ? rocke_b_cmp_lt(b, c->b_cols[0], left) : NULL;
     for(size_t i = 0; i < c->b_base.size(); ++i)
     {
@@ -1094,22 +1120,43 @@ static std::vector<rocke_value_t*> rocke_direct_a_read_b(rocke_direct_a_ctx_t* c
         rocke_value_t* c_k = rocke_b_const_i32(b, kk * t->warp_tile_k);
         rocke_value_t* k = rocke_b_add(b, c->b_k, c_k);
         rocke_value_t* col = rocke_direct_a_swizzle(c, k, row);
-        rocke_value_t* indices[2] = {row, col};
+        rocke_value_t* lds_row = c->lds_row != NULL ? rocke_b_add(b, row, c->lds_row) : row;
+        rocke_value_t* indices[2] = {lds_row, col};
         out.push_back(rocke_b_smem_load_vN(b, c->b_smem, indices, 2, c->ab_type, 8));
     }
     return out;
 }
 
-/* compute(a_fragments, accs, overwrite): `pending` non-NULL is the Python
+/* compute(fragments, accs, overwrite): `pending` non-NULL is the Python
  * overwrite callback (sync, then store the next B tile). */
 static std::vector<rocke_value_t*>
     rocke_direct_a_compute(rocke_direct_a_ctx_t* c,
-                           rocke_value_t* const* a_fragments,
+                           rocke_value_t* const* fragments,
                            rocke_value_t* const* accs,
                            const std::vector<rocke_value_t*>* pending)
 {
     rocke_ir_builder_t* b = c->b;
     std::vector<rocke_value_t*> out(accs, accs + c->mm * c->nn);
+    if(c->direct_b)
+    {
+        rocke_value_t* const* b_fragments = fragments + c->nk * c->mm;
+        for(int kk = 0; kk < c->nk; ++kk)
+        {
+            for(int mi = 0; mi < c->mm; ++mi)
+            {
+                for(int ni = 0; ni < c->nn; ++ni)
+                {
+                    const int index = mi * c->nn + ni;
+                    out[index] = rocke_gemm_emit_mma(b,
+                                                     c->op,
+                                                     fragments[kk * c->mm + mi],
+                                                     b_fragments[kk * c->nn + ni],
+                                                     out[index]);
+                }
+            }
+        }
+        return out;
+    }
     std::vector<rocke_value_t*> current, following;
     if(c->local_prefetch)
     {
@@ -1136,8 +1183,8 @@ static std::vector<rocke_value_t*>
             for(int ni = 0; ni < c->nn; ++ni)
             {
                 const int index = mi * c->nn + ni;
-                out[index] = rocke_gemm_emit_mma(
-                    b, c->op, a_fragments[kk * c->mm + mi], bb[ni], out[index]);
+                out[index]
+                    = rocke_gemm_emit_mma(b, c->op, fragments[kk * c->mm + mi], bb[ni], out[index]);
             }
         }
         if(c->local_prefetch)
@@ -1151,13 +1198,15 @@ static std::vector<rocke_value_t*>
 
 /* The accumulator scatter: each slot's (row, col) comes from the op's C
  * layout; a cell outside C gets an out-of-range byte offset, which the buffer
- * store drops. */
+ * store drops. `is_first` non-NULL drops every store but the first split-K
+ * group's. */
 static void rocke_direct_a_scatter(rocke_direct_a_ctx_t* c,
                                    rocke_value_t* lane,
                                    const std::vector<rocke_value_t*>& result,
                                    rocke_value_t* m_base,
                                    rocke_value_t* block_n,
-                                   int c_len)
+                                   int c_len,
+                                   rocke_value_t* is_first)
 {
     rocke_ir_builder_t* b = c->b;
     const rocke_gemm_tile_spec_t* t = &c->spec->tile;
@@ -1183,6 +1232,10 @@ static void rocke_direct_a_scatter(rocke_direct_a_ctx_t* c,
                 rocke_value_t* row_in = rocke_b_cmp_lt(b, row, c->M);
                 rocke_value_t* col_in = rocke_b_cmp_lt(b, col, c->N);
                 rocke_value_t* inside = rocke_b_land(b, row_in, col_in);
+                if(is_first != NULL)
+                {
+                    inside = rocke_b_land(b, inside, is_first);
+                }
                 rocke_value_t* row_off = rocke_b_mul(b, row, c->N);
                 rocke_value_t* elem = rocke_b_add(b, row_off, col);
                 rocke_value_t* offset = rocke_b_mul(b, elem, c->c_bytes);
@@ -1205,27 +1258,57 @@ static void rocke_direct_a_scatter(rocke_direct_a_ctx_t* c,
     }
 }
 
-/* step(progress, a_current, accs, partial): one K tile -- fetch the next
- * tile, then compute the current one. */
+/* step(progress, current, accs, partial): one K tile -- fetch the next tile,
+ * then compute the current one. */
 static void rocke_direct_a_step(rocke_direct_a_ctx_t* c,
                                 rocke_value_t* bk,
                                 rocke_value_t* progress,
-                                rocke_value_t* const* a_current,
+                                rocke_value_t* const* current,
                                 rocke_value_t* const* accs,
                                 bool partial,
-                                std::vector<rocke_value_t*>* next_a,
+                                std::vector<rocke_value_t*>* fetched,
                                 std::vector<rocke_value_t*>* updated)
 {
     rocke_ir_builder_t* b = c->b;
     rocke_value_t* following = rocke_b_add(b, progress, bk);
     rocke_value_t* next_k = partial ? following : rocke_direct_a_k_tile(c, following);
+    rocke_value_t* shift = partial ? c->tail_shift : NULL;
+    if(c->direct_b)
+    {
+        /* Nothing is shared between waves: no rendezvous in the loop. */
+        *fetched = rocke_direct_a_load_fragments(c, next_k, partial, shift);
+        rocke_b_sched_barrier(b, 0);
+        *updated = rocke_direct_a_compute(c, current, accs, NULL);
+        rocke_b_sched_barrier(b, 0);
+        return;
+    }
     /* Publish this tile's B before any wave reads it. */
     rocke_b_sync_fence(b, "compiler");
-    *next_a = rocke_direct_a_load_a(c, next_k, partial);
-    std::vector<rocke_value_t*> pending = rocke_direct_a_load_b(c, next_k, partial);
+    *fetched = rocke_direct_a_load_fragments(c, next_k, partial, shift);
+    std::vector<rocke_value_t*> pending = rocke_direct_a_load_b(c, next_k, partial, shift);
     rocke_b_sched_barrier(b, 0);
-    *updated = rocke_direct_a_compute(c, a_current, accs, &pending);
+    *updated = rocke_direct_a_compute(c, current, accs, &pending);
     rocke_b_sched_barrier(b, 0);
+}
+
+/* fragment_names(tag): the loop-carried fragments' argument names, A's then
+ * B's. */
+static void rocke_direct_a_fragment_names(const rocke_direct_a_ctx_t* c,
+                                          const char* tag,
+                                          std::vector<std::string>* names)
+{
+    /* A name ending in '_<digits>' is the form the builder gives the values it
+     * names, so the index follows the letters directly (a0, a_odd0). */
+    const std::string lead_a = tag[0] != '\0' ? std::string("a_") + tag : std::string("a");
+    const std::string lead_b = tag[0] != '\0' ? std::string("b_") + tag : std::string("b");
+    for(size_t i = 0; i < c->a_base.size(); ++i)
+    {
+        names->push_back(lead_a + std::to_string(i));
+    }
+    for(size_t i = 0; i < c->b_frag_base.size(); ++i)
+    {
+        names->push_back(lead_b + std::to_string(i));
+    }
 }
 
 /* one_tile_loop(start, stop, carried_in, tag, partial): a loop of single K
@@ -1244,12 +1327,11 @@ static bool rocke_direct_a_one_tile_loop(rocke_direct_a_ctx_t* c,
 {
     rocke_ir_builder_t* b = c->b;
     std::vector<rocke_iter_arg_t> args((size_t)(a_count + acc_count));
-    /* A name ending in '_<digits>' is the form the builder gives the values it
-     * names, so the index follows the letters directly (a_odd0). */
+    const size_t first_name = names->size();
+    rocke_direct_a_fragment_names(c, tag, names);
     for(int i = 0; i < a_count; ++i)
     {
-        names->push_back(std::string("a_") + tag + std::to_string(i));
-        args[(size_t)i].name = names->back().c_str();
+        args[(size_t)i].name = (*names)[first_name + (size_t)i].c_str();
         args[(size_t)i].init = carried_in[i];
     }
     for(int i = 0; i < acc_count; ++i)
@@ -1308,6 +1390,7 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
     c.nn = rocke_gemm_tile_mfmas_per_warp_n(t);
     c.nk = rocke_gemm_tile_k_atoms_per_tile_k(t);
     c.local_prefetch = rocke_gemm_direct_a_local_prefetch(spec);
+    c.direct_b = rocke_gemm_direct_a_direct_b(spec);
     c.stagger = NULL;
 
     {
@@ -1373,8 +1456,53 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
     rocke_value_t* wave = rocke_b_div(b, tid, c_wave);
     rocke_value_t* c_wave2 = rocke_b_const_i32(b, spec->wave_size);
     rocke_value_t* lane = rocke_b_mod(b, tid, c_wave2);
+    /* Split-K: the block is split_k groups of warp_m waves. Every group
+     * computes the same output tile over its own part of K, from its own B
+     * tile in LDS; the groups after the first then pass their accumulators to
+     * the first, which stores C. Each group runs the same count of whole
+     * tiles, k_whole elements, and the elements they leave go one tile to
+     * each group as its last, masked, tile. */
+    c.split = tr->split_k;
+    const int group_threads = t->warp_m * spec->wave_size;
+    rocke_value_t* group = NULL;
+    rocke_value_t* group_tid = tid;
+    rocke_value_t* wave_in_group = wave;
+    rocke_value_t* k_first = NULL;
+    rocke_value_t* k_whole = c.K;
+    c.lds_row = NULL;
+    c.first_shift = NULL;
+    c.tail_shift = NULL;
+    c.k_limit = c.K;
+    if(c.split > 1)
+    {
+        rocke_value_t* c_group_waves = rocke_b_const_i32(b, t->warp_m);
+        group = rocke_b_div(b, wave, c_group_waves);
+        rocke_value_t* c_group_threads = rocke_b_const_i32(b, group_threads);
+        group_tid = rocke_b_mod(b, tid, c_group_threads);
+        rocke_value_t* c_group_waves2 = rocke_b_const_i32(b, t->warp_m);
+        wave_in_group = rocke_b_mod(b, wave, c_group_waves2);
+        rocke_value_t* c_round = rocke_b_const_i32(b, c.split * t->tile_k);
+        rocke_value_t* whole_tiles = rocke_b_div(b, c.K, c_round);
+        k_whole = rocke_b_mul(b, whole_tiles, bk);
+        rocke_value_t* first_raw = rocke_b_mul(b, group, k_whole);
+        k_first = rocke_b_to_sgpr_u32(b, first_raw);
+        rocke_value_t* before = rocke_b_mul(b, group, k_whole);
+        rocke_value_t* limit_raw = rocke_b_sub(b, c.K, before);
+        c.k_limit = rocke_b_to_sgpr_u32(b, limit_raw);
+        rocke_value_t* group_tile = rocke_b_mul(b, group, bk);
+        rocke_value_t* c_last = rocke_b_const_i32(b, c.split - 1);
+        rocke_value_t* groups_after = rocke_b_sub(b, c_last, group);
+        rocke_value_t* whole_after = rocke_b_mul(b, groups_after, k_whole);
+        rocke_value_t* tail_raw = rocke_b_add(b, whole_after, group_tile);
+        c.tail_shift = rocke_b_to_sgpr_u32(b, tail_raw);
+        rocke_value_t* no_whole = rocke_b_cmp_eq(b, k_whole, c.zero);
+        rocke_value_t* first_shift_raw = rocke_b_select(b, no_whole, group_tile, c.zero);
+        c.first_shift = rocke_b_to_sgpr_u32(b, first_shift_raw);
+        rocke_value_t* c_group_rows = rocke_b_const_i32(b, t->tile_n);
+        c.lds_row = rocke_b_mul(b, group, c_group_rows);
+    }
     rocke_value_t* c_warp_rows = rocke_b_const_i32(b, c.mm * t->warp_tile_m);
-    rocke_value_t* warp_m = rocke_b_mul(b, wave, c_warp_rows);
+    rocke_value_t* warp_m = rocke_b_mul(b, wave_in_group, c_warp_rows);
 
     /* Whole and partial tiles: the grid is ceil(extent / tile). */
     rocke_value_t* c_tn1 = rocke_b_const_i32(b, t->tile_n - 1);
@@ -1459,51 +1587,100 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
             rocke_value_t* row = rocke_b_add(b, atom_row, a_row);
             rocke_value_t* c_kk = rocke_b_const_i32(b, kk * t->warp_tile_k);
             rocke_value_t* col = rocke_b_add(b, a_k, c_kk);
+            if(k_first != NULL)
+            {
+                col = rocke_b_add(b, col, k_first);
+            }
             rocke_value_t* row_off = rocke_b_mul(b, row, c.lda);
             rocke_value_t* elem = rocke_b_add(b, row_off, col);
             c.a_base.push_back(rocke_b_mul(b, elem, c.two));
         }
     }
 
-    /* This thread's share of the B tile copy: 8-element vectors, row-major. */
-    c.slots = t->tile_k / 8;
+    /* A one-wave group reads its B fragments the same way. */
+    if(c.direct_b)
     {
-        int shape[2] = {t->tile_n, t->tile_k};
-        c.b_smem = rocke_b_smem_alloc(b, c.ab_type, shape, 2, "B_smem");
+        for(int kk = 0; kk < c.nk; ++kk)
+        {
+            for(int ni = 0; ni < c.nn; ++ni)
+            {
+                rocke_value_t* c_ni = rocke_b_const_i32(b, ni * t->warp_tile_n);
+                rocke_value_t* atom_row = rocke_b_add(b, block_n, c_ni);
+                rocke_value_t* row = rocke_b_add(b, atom_row, c.b_col);
+                rocke_value_t* c_kk = rocke_b_const_i32(b, kk * t->warp_tile_k);
+                rocke_value_t* col = rocke_b_add(b, c.b_k, c_kk);
+                if(k_first != NULL)
+                {
+                    col = rocke_b_add(b, col, k_first);
+                }
+                rocke_value_t* row_off = rocke_b_mul(b, row, c.ldb);
+                rocke_value_t* elem = rocke_b_add(b, row_off, col);
+                c.b_frag_base.push_back(rocke_b_mul(b, elem, c.two));
+            }
+        }
     }
+
+    /* Otherwise B goes through LDS. This thread's share of the B tile copy:
+     * 8-element vectors, row-major. */
+    c.slots = t->tile_k / 8;
+    c.b_smem = NULL;
     c.swizzle_shift = rocke_gemm_wmma_lds_swizzle_row_shift(2 * t->tile_k);
     /* When the block holds whole rows of vectors, a thread's vectors all sit
      * at one K column, so one comparison per tile masks all of them. */
-    c.one_b_col = spec->block_size % c.slots == 0;
-    const int b_vectors = t->tile_n * t->tile_k / (8 * spec->block_size);
-    for(int e = 0; e < b_vectors; ++e)
+    c.one_b_col = group_threads % c.slots == 0;
+    if(!c.direct_b)
     {
-        rocke_value_t* c_e = rocke_b_const_i32(b, e * spec->block_size);
-        rocke_value_t* vi = rocke_b_add(b, c_e, tid);
-        rocke_value_t* c_slots = rocke_b_const_i32(b, c.slots);
-        rocke_value_t* row = rocke_b_div(b, vi, c_slots);
-        rocke_value_t* c_slots2 = rocke_b_const_i32(b, c.slots);
-        rocke_value_t* slot = rocke_b_mod(b, vi, c_slots2);
-        rocke_value_t* c8 = rocke_b_const_i32(b, 8);
-        rocke_value_t* col = rocke_b_mul(b, slot, c8);
-        rocke_value_t* global_row = rocke_b_add(b, block_n, row);
-        rocke_value_t* row_off = rocke_b_mul(b, global_row, c.ldb);
-        rocke_value_t* elem = rocke_b_add(b, row_off, col);
-        c.b_base.push_back(rocke_b_mul(b, elem, c.two));
-        c.b_cols.push_back(col);
-        c.b_dest_row.push_back(row);
-        c.b_dest_col.push_back(rocke_direct_a_swizzle(&c, col, row));
+        int shape[2] = {c.split * t->tile_n, t->tile_k};
+        c.b_smem = rocke_b_smem_alloc(b, c.ab_type, shape, 2, "B_smem");
+        const int b_vectors = t->tile_n * t->tile_k / (8 * group_threads);
+        for(int e = 0; e < b_vectors; ++e)
+        {
+            rocke_value_t* c_e = rocke_b_const_i32(b, e * group_threads);
+            rocke_value_t* vi = rocke_b_add(b, c_e, group_tid);
+            rocke_value_t* c_slots = rocke_b_const_i32(b, c.slots);
+            rocke_value_t* row = rocke_b_div(b, vi, c_slots);
+            rocke_value_t* c_slots2 = rocke_b_const_i32(b, c.slots);
+            rocke_value_t* slot = rocke_b_mod(b, vi, c_slots2);
+            rocke_value_t* c8 = rocke_b_const_i32(b, 8);
+            rocke_value_t* col = rocke_b_mul(b, slot, c8);
+            rocke_value_t* global_row = rocke_b_add(b, block_n, row);
+            rocke_value_t* row_off = rocke_b_mul(b, global_row, c.ldb);
+            rocke_value_t* elem = rocke_b_add(b, row_off, col);
+            if(k_first != NULL)
+            {
+                elem = rocke_b_add(b, elem, k_first);
+            }
+            c.b_base.push_back(rocke_b_mul(b, elem, c.two));
+            c.b_cols.push_back(col);
+            c.b_dest_row.push_back(c.lds_row != NULL ? rocke_b_add(b, row, c.lds_row) : row);
+            c.b_dest_col.push_back(rocke_direct_a_swizzle(&c, col, row));
+        }
     }
 
     /* K as whole tiles. The whole tiles run first, in the stagger's order,
      * and a partial last tile after them. k_wrap is the whole-tile range the
-     * stagger walks, one tile when K has none. */
-    rocke_value_t* c_tk1 = rocke_b_const_i32(b, t->tile_k - 1);
-    rocke_value_t* k_up = rocke_b_add(b, c.K, c_tk1);
-    rocke_value_t* k_up_tiles = rocke_b_div(b, k_up, bk);
-    rocke_value_t* k_ceil = rocke_b_mul(b, k_up_tiles, bk);
-    rocke_value_t* k_tiles = rocke_b_div(b, c.K, bk);
-    rocke_value_t* k_floor = rocke_b_mul(b, k_tiles, bk);
+     * stagger walks, one tile when K has none. With split-K these are one
+     * group's bounds. */
+    rocke_value_t *k_ceil, *k_floor;
+    if(c.split > 1)
+    {
+        rocke_value_t* c_split = rocke_b_const_i32(b, c.split);
+        rocke_value_t* whole_all = rocke_b_mul(b, k_whole, c_split);
+        rocke_value_t* leftover = rocke_b_sub(b, c.K, whole_all);
+        k_floor = k_whole;
+        rocke_value_t* has_tail = rocke_b_cmp_gt(b, leftover, c.zero);
+        rocke_value_t* tail_tile = rocke_b_select(b, has_tail, bk, c.zero);
+        k_ceil = rocke_b_add(b, k_whole, tail_tile);
+    }
+    else
+    {
+        rocke_value_t* c_tk1 = rocke_b_const_i32(b, t->tile_k - 1);
+        rocke_value_t* k_up = rocke_b_add(b, c.K, c_tk1);
+        rocke_value_t* k_up_tiles = rocke_b_div(b, k_up, bk);
+        k_ceil = rocke_b_mul(b, k_up_tiles, bk);
+        rocke_value_t* k_tiles = rocke_b_div(b, c.K, bk);
+        k_floor = rocke_b_mul(b, k_tiles, bk);
+    }
     rocke_value_t* no_tile = rocke_b_cmp_lt(b, k_floor, bk);
     c.k_wrap = rocke_b_select(b, no_tile, bk, k_floor);
 
@@ -1519,9 +1696,12 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
 
     /* The first tile is the partial one when K is shorter than a tile. */
     rocke_value_t* first_k = rocke_direct_a_k_tile(&c, c.zero);
-    std::vector<rocke_value_t*> first_a = rocke_direct_a_load_a(&c, first_k, true);
+    std::vector<rocke_value_t*> first_a
+        = rocke_direct_a_load_fragments(&c, first_k, true, c.first_shift);
+    if(!c.direct_b)
     {
-        std::vector<rocke_value_t*> first_b = rocke_direct_a_load_b(&c, first_k, true);
+        std::vector<rocke_value_t*> first_b
+            = rocke_direct_a_load_b(&c, first_k, true, c.first_shift);
         rocke_direct_a_store_b(&c, first_b);
     }
     rocke_value_t* acc_init = rocke_gemm_emit_zero_acc_op(b, c.op);
@@ -1530,10 +1710,10 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
     std::vector<std::string> names;
     std::vector<rocke_iter_arg_t> args((size_t)(a_count + acc_count));
     names.reserve(3 * args.size() + 2);
+    rocke_direct_a_fragment_names(&c, "", &names);
     for(int i = 0; i < a_count; ++i)
     {
-        names.push_back("a" + std::to_string(i));
-        args[(size_t)i].name = names.back().c_str();
+        args[(size_t)i].name = names[(size_t)i].c_str();
         args[(size_t)i].init = first_a[(size_t)i];
     }
     for(int i = 0; i < acc_count; ++i)
@@ -1593,13 +1773,94 @@ rocke_kernel_def_t* rocke_build_direct_a_gemm(rocke_ir_builder_t* b,
     {
         return NULL;
     }
-    rocke_b_sync_fence(b, "compiler");
+    if(!c.direct_b)
+    {
+        rocke_b_sync_fence(b, "compiler");
+    }
     std::vector<rocke_value_t*> result
         = rocke_direct_a_compute(&c, loop.op->results, loop.op->results + a_count, NULL);
 
+    rocke_value_t* is_first = NULL;
+    if(c.split > 1)
+    {
+        /* One row per sending wave's accumulator, 8 floats per lane. */
+        const int accs_per_wave = c.mm * c.nn;
+        int shape[2] = {(c.split - 1) * t->warp_m * accs_per_wave, spec->wave_size * c_len};
+        rocke_value_t* exchange = rocke_b_smem_alloc_f32(b, shape, 2, "splitk_acc");
+        const int four = c_len / 2;
+        rocke_value_t* c_lane_floats = rocke_b_const_i32(b, c_len);
+        rocke_value_t* lane_col = rocke_b_mul(b, lane, c_lane_floats);
+        is_first = rocke_b_cmp_eq(b, group, c.zero);
+        /* The LDS pool hands the exchange the bytes of the B tiles: every
+         * wave must have drained its last B reads before a sender overwrites
+         * them. */
+        if(!c.direct_b)
+        {
+            rocke_b_sync_fence(b, "compiler");
+        }
+        rocke_value_t* is_sender = rocke_b_cmp_gt(b, group, c.zero);
+        rocke_if_t send = rocke_b_scf_if(b, is_sender);
+        rocke_b_region_enter(b, send.then_region);
+        {
+            rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+            rocke_value_t* groups_before = rocke_b_sub(b, group, c_one);
+            rocke_value_t* c_group_waves = rocke_b_const_i32(b, t->warp_m);
+            rocke_value_t* first_wave = rocke_b_mul(b, groups_before, c_group_waves);
+            rocke_value_t* sender = rocke_b_add(b, first_wave, wave_in_group);
+            for(int index = 0; index < accs_per_wave; ++index)
+            {
+                rocke_value_t* c_accs = rocke_b_const_i32(b, accs_per_wave);
+                rocke_value_t* sender_row = rocke_b_mul(b, sender, c_accs);
+                rocke_value_t* c_index = rocke_b_const_i32(b, index);
+                rocke_value_t* row = rocke_b_add(b, sender_row, c_index);
+                for(int half = 0; half < 2; ++half)
+                {
+                    std::vector<rocke_value_t*> parts;
+                    for(int i = 0; i < four; ++i)
+                    {
+                        parts.push_back(
+                            rocke_b_vec_extract(b, result[(size_t)index], half * four + i));
+                    }
+                    rocke_value_t* part = rocke_b_vec_pack(b, parts.data(), four, rocke_f32());
+                    rocke_value_t* c_half = rocke_b_const_i32(b, half * four);
+                    rocke_value_t* col = rocke_b_add(b, lane_col, c_half);
+                    rocke_value_t* indices[2] = {row, col};
+                    rocke_b_smem_store_vN_f32(b, exchange, indices, 2, part, four);
+                }
+            }
+        }
+        rocke_b_region_leave(b);
+        rocke_b_sync_fence(b, "compiler");
+        /* Every group adds; only the first group's sums are stored. */
+        for(int index = 0; index < accs_per_wave; ++index)
+        {
+            rocke_value_t* acc = result[(size_t)index];
+            for(int g = 0; g < c.split - 1; ++g)
+            {
+                rocke_value_t* c_group = rocke_b_const_i32(b, g * t->warp_m);
+                rocke_value_t* wave_row = rocke_b_add(b, c_group, wave_in_group);
+                rocke_value_t* c_accs = rocke_b_const_i32(b, accs_per_wave);
+                rocke_value_t* acc_row = rocke_b_mul(b, wave_row, c_accs);
+                rocke_value_t* c_index = rocke_b_const_i32(b, index);
+                rocke_value_t* row = rocke_b_add(b, acc_row, c_index);
+                rocke_value_t* halves[2];
+                for(int half = 0; half < 2; ++half)
+                {
+                    rocke_value_t* c_half = rocke_b_const_i32(b, half * four);
+                    rocke_value_t* col = rocke_b_add(b, lane_col, c_half);
+                    rocke_value_t* indices[2] = {row, col};
+                    halves[half] = rocke_b_smem_load_vN_f32(b, exchange, indices, 2, four);
+                }
+                rocke_value_t* partial_sum = rocke_b_vec_concat(b, halves[0], halves[1]);
+                acc = rocke_b_fadd(b, acc, partial_sum);
+            }
+            result[(size_t)index] = acc;
+        }
+    }
+
     c.oob = rocke_b_const_i32(b, -1);
     rocke_value_t* m_base = rocke_b_add(b, block_m, warp_m);
-    rocke_direct_a_scatter(&c, lane, result, m_base, block_n, c_len);
+    rocke_direct_a_scatter(&c, lane, result, m_base, block_n, c_len, is_first);
     return b->kernel;
 }
 

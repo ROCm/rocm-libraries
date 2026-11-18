@@ -263,7 +263,9 @@ def compile_variant(
             warmup_iters=warmup_iters,
             timed_iters=timed_iters,
             args_signature=list(result.signature),
-            split_k=spec.trait.split_k,
+            # The launch grid's z extent: a direct-A spec's ``split_k`` counts
+            # K groups inside one workgroup, not K-slice CTAs.
+            split_k=int(result.grid[2]),
             c_accumulates=spec.output.accumulates,
             atoms=["dispatcher-gemm-fp16-rcr-sweep"],
             extra={"dispatcher_kernel_id": result.kernel_id.as_dict()},

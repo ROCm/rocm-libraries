@@ -168,6 +168,17 @@ void gfx1201_direct_a_tile(Spec& s)
     s.trait.lds_swizzle = true;
 }
 
+/* The one-wave direct-A tile, 16x16x128: one split-K group is one wave. */
+void gfx1201_direct_a_one_wave_tile(Spec& s)
+{
+    gfx1201_direct_a_tile(s);
+    s.tile.tile_m = 16;
+    s.tile.tile_n = 16;
+    s.tile.tile_k = 128;
+    s.tile.warp_m = 1;
+    s.block_size = 32;
+}
+
 void run(const Case& c)
 {
     Spec s = base_spec();
@@ -480,7 +491,7 @@ int main()
              gfx1201_direct_a_tile(s);
              s.trait.lds_store_after_mma = true;
          },
-         "direct_a takes only group_m, k_stagger, lds_swizzle, row_strides and"},
+         "direct_a takes only group_m, k_stagger, lds_swizzle, row_strides, split_k and"},
         {"direct_a tile beyond the register file",
          "gfx1201",
          [](Spec& s) {
@@ -495,6 +506,41 @@ int main()
              s.tile.tile_k = 48;
          },
          "lds_swizzle needs a power-of-two count of 8-element slots per row"},
+        /* direct_a split-K: the block is split_k groups of warp_m waves */
+        {"direct_a, four one-wave split-K groups",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 4;
+             s.block_size = 128;
+         },
+         nullptr},
+        {"direct_a split-K with the block of one group",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 4;
+         },
+         "block_size must be split_k groups of warp_m waves"},
+        {"direct_a split-K groups beyond the workgroup",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_one_wave_tile(s);
+             s.trait.split_k = 64;
+             s.block_size = 2048;
+         },
+         "the split-K groups exceed the workgroup size"},
+        {"direct_a split-K B tiles and exchange beyond the LDS",
+         "gfx1201",
+         [](Spec& s) {
+             gfx1201_direct_a_tile(s);
+             s.tile.tile_m = 64;
+             s.tile.tile_n = 16;
+             s.tile.tile_k = 256;
+             s.trait.split_k = 8;
+             s.block_size = 1024;
+         },
+         "the B tiles and the split-K exchange exceed the LDS capacity"},
         {"one-workgroup policy with direct-to-LDS retains earlier rejection",
          "gfx1201",
          [](Spec& s) {

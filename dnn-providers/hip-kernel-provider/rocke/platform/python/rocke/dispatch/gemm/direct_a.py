@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Callable, Tuple
 
 from ...helpers.manifest import gemm_args_signature
+from ...helpers.spec import ceil_div_grid
 from ...instances.common.gemm_direct_a import direct_a_launch_supported
 from ...instances.common.gemm_universal import (
     DataSpec,
@@ -42,6 +43,10 @@ _WIDE_MIN_OUTPUT = 1 << 20
 # 128x64 tile falls behind on some row strides there and the wide one does not.
 _LONG_K = 10240
 _LONG_K_WIDE_MIN_OUTPUT = 3 << 19
+# A large tall output takes it from a shorter K: the 128x64 tall tile falls
+# well behind there on every N measured, by more the larger the output.
+_TALL_WIDE_MIN_K = 9200
+_TALL_WIDE_MIN_OUTPUT = 1 << 22
 # The shortest K each output band is measured ahead of the LDS tiles on.
 _TINY_MIN_K = 64
 _SMALL_MIN_K = 48
@@ -73,9 +78,37 @@ _NARROW_N_PADDING = 115
 # K step.
 _WIDE128_MAX_K = 1024
 _WIDE128_MIN_OUTPUT = 1 << 22
+# A long K loop over an output too small to fill the machine splits K between
+# groups of waves in one block: several times the waves, in one launch. From
+# this K on it is ahead of every unsplit tile. Measured from 16 rows and
+# columns and 2^10 outputs up, on strides that do not alias.
+_SPLIT_MIN_K = 4096
+_SPLIT_MIN_SIDE = 16
+_SPLIT_MIN_OUTPUT = 1 << 10
+# The smallest outputs gain from a much shorter K.
+_SPLIT_SHORT_MIN_K = 768
+_SPLIT_SHORT_MAX_OUTPUT = 1 << 13
+# Many rows of A under a few columns do not gain: by 1024 rows the split
+# kernels were level with the unsplit tile on average and some shapes ran half
+# as fast again. The same shape turned on its side (N long) does gain.
+_SPLIT_MAX_M = 896
+# (largest output, class), read in order. The one-wave tiles read B straight
+# into registers; four groups of them are ahead up to 2^15 outputs, on the
+# 16-row tile and then on the 32-row one, and two groups of the 32-row tile
+# up to 2^16. Above that the two-wave tile shares its B tile through LDS.
+_SPLIT_BANDS = (
+    (3 << 12, "split4"),
+    (1 << 15, "split4_wide"),
+    (1 << 16, "split2_wide"),
+    (1 << 17, "split2"),
+)
 
 # class -> (tile M, N, K, waves), GROUP_M
 _CLASS_TILES = {
+    "split4": ((16, 16, 128, 1), 4),
+    "split4_wide": ((32, 32, 64, 1), 4),
+    "split2_wide": ((32, 32, 64, 1), 4),
+    "split2": ((32, 32, 128, 2), 4),
     "deep16": ((64, 16, 256, 4), 8),
     "deep32": ((64, 32, 128, 4), 16),
     "micro": ((16, 16, 128, 1), 4),
@@ -89,6 +122,8 @@ _CLASS_TILES = {
     "wide128": ((128, 128, 32, 4), 4),
     "default": ((128, 64, 64, 4), 4),
 }
+# class -> split_k: that many groups of the tile's waves in one block.
+_CLASS_SPLIT_K = {"split4": 4, "split4_wide": 4, "split2_wide": 2, "split2": 2}
 # Last resort: any M and N with K a multiple of 16.
 _FALLBACK_TILE = ((64, 64, 64, 4), 4)
 
@@ -99,6 +134,18 @@ def direct_a_class(req: GemmRequest) -> str:
     if req.K % 16:
         return ""
     aliasing = any(stride % _ALIASING_STRIDE == 0 for stride in req.row_strides())
+    if (
+        not aliasing
+        and output >= _SPLIT_MIN_OUTPUT
+        and min(req.M, req.N) >= _SPLIT_MIN_SIDE
+        and req.M <= _SPLIT_MAX_M
+    ):
+        if req.K >= _SPLIT_MIN_K:
+            for largest, shape_class in _SPLIT_BANDS:
+                if output <= largest:
+                    return shape_class
+        elif req.K >= _SPLIT_SHORT_MIN_K and output <= _SPLIT_SHORT_MAX_OUTPUT:
+            return "split4"
     if (
         not aliasing
         and req.K >= _DEEP_MIN_K
@@ -132,6 +179,8 @@ def direct_a_class(req: GemmRequest) -> str:
     if any(low <= workgroups <= high for low, high in _SMALL_TILE_WORKGROUPS):
         return "small_tall" if tall else "small"
     if tall:
+        if req.K >= _TALL_WIDE_MIN_K and output >= _TALL_WIDE_MIN_OUTPUT:
+            return "wide96"
         return "tall"
     if partial_tiles and _LOW_M[0] <= req.M <= _LOW_M[1]:
         return "low192"
@@ -151,6 +200,7 @@ def _spec(
     tile: Tuple[int, int, int, int],
     group_m: int,
     row_strides: bool,
+    split_k: int = 1,
 ) -> UniversalGemmSpec:
     tile_m, tile_n, tile_k, waves = tile
     return UniversalGemmSpec(
@@ -167,10 +217,19 @@ def _spec(
             k_stagger=8,
             k_stagger_step=1,
             row_strides=row_strides,
+            split_k=split_k,
         ),
         data=DataSpec(dtype_a=dtype, dtype_b=dtype, dtype_c=dtype, layout="RCR"),
         wave_size=32,
+        block_size=32 * waves * split_k,
     )
+
+
+def _grid(spec: UniversalGemmSpec, req: OperatorRequest) -> Tuple[int, int, int]:
+    # The split-K groups share a block, so K adds no grid dimension.
+    assert isinstance(req, GemmRequest)
+    t = spec.tile
+    return ceil_div_grid((req.N, t.tile_n), (req.M, t.tile_m))
 
 
 def _candidate(
@@ -180,13 +239,13 @@ def _candidate(
     shape_class: str | None,
     tile: Tuple[int, int, int, int],
     group_m: int,
+    split_k: int,
     priority: int,
     family: str,
     algorithm: str,
     abi_version: str,
     dtype: str,
     request_errors: Callable[[OperatorRequest], list],
-    grid: Callable,
 ) -> KernelCandidate:
     def support(req: OperatorRequest) -> Tuple[bool, str]:
         errors = request_errors(req)
@@ -198,7 +257,7 @@ def _candidate(
             return False, why
         if shape_class is not None and direct_a_class(req) != shape_class:
             return False, f"request is outside the direct-A {shape_class} class"
-        spec = _spec(name, dtype, tile, group_m, not req.packed())
+        spec = _spec(name, dtype, tile, group_m, not req.packed(), split_k)
         ok, why = is_valid_spec(spec, req.arch)
         if not ok:
             return False, why
@@ -209,7 +268,7 @@ def _candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, GemmRequest)
-        return _spec(name, dtype, tile, group_m, not req.packed())
+        return _spec(name, dtype, tile, group_m, not req.packed(), split_k)
 
     candidate = KernelCandidate(
         name=name,
@@ -227,7 +286,7 @@ def _candidate(
         signature=lambda spec: gemm_args_signature(
             dtype=dtype, row_strides=bool(spec and spec.trait.row_strides)
         ),
-        grid=grid,
+        grid=_grid,
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=build_universal_gemm,
@@ -243,7 +302,6 @@ def gfx1201_direct_a_candidates(
     algorithm: str,
     abi_version: str,
     request_errors: Callable[[OperatorRequest], list],
-    grid: Callable,
     class_priority: int,
     fallback_priority: int,
 ) -> Tuple[Tuple[KernelCandidate, ...], KernelCandidate]:
@@ -255,7 +313,6 @@ def gfx1201_direct_a_candidates(
         abi_version=abi_version,
         dtype=dtype,
         request_errors=request_errors,
-        grid=grid,
     )
     classes = tuple(
         _candidate(
@@ -265,6 +322,7 @@ def gfx1201_direct_a_candidates(
             shape_class=shape_class,
             tile=tile,
             group_m=group_m,
+            split_k=_CLASS_SPLIT_K.get(shape_class, 1),
             priority=class_priority,
             **common,
         )
@@ -277,6 +335,7 @@ def gfx1201_direct_a_candidates(
         shape_class=None,
         tile=tile,
         group_m=group_m,
+        split_k=1,
         priority=fallback_priority,
         **common,
     )

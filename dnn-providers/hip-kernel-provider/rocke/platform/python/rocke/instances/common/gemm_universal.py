@@ -256,6 +256,12 @@ class TraitSpec:
     # LDS-double-buffered ``compv4`` load/MFMA inner verbatim; only the
     # K-loop bound and the epilogue change. ``split_k == 1`` (default)
     # keeps the canonical single-K-pass body byte-identical.
+    #
+    # On ``pipeline="direct_a"`` it means something else: ``split_k`` groups
+    # of ``warp_m`` waves share one block (``block_size`` is all of them),
+    # each computes the same output tile over its own part of K, and they
+    # sum their accumulators through LDS. The grid and the arguments stay
+    # those of the unsplit kernel (see ``gemm_direct_a.py``).
     split_k: int = 1
     # compv4/compv3 schedule directives: the per-cluster s_setprio(1/0) +
     # sched_barrier(0) fences (_mma_cluster) AND the two-stage
@@ -448,7 +454,10 @@ class UniversalGemmSpec(WarpTileBlockSizeMixin):
     def output(self) -> UniversalGemmOutput:
         """The output buffer this spec's kernel writes, and the host's duties
         toward it (see :class:`UniversalGemmOutput`)."""
-        if self.trait.split_k > 1:
+        # ``direct_a`` reads ``split_k`` as K groups inside one workgroup (see
+        # ``TraitSpec.split_k``); its kernel writes C itself, so it never has
+        # the f32 workspace.
+        if self.trait.split_k > 1 and self.trait.pipeline != "direct_a":
             return UniversalGemmOutput(
                 param_name="Cf32",
                 dtype="fp32",

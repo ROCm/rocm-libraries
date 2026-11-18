@@ -301,11 +301,13 @@ typedef struct rocke_gemm_build_ctx
 void rocke_gemm_atom_frag_lengths(const rocke_mmaop_t* op, int* a_frag, int* b_frag, int* c_frag);
 
 /* gemm_direct_a.py: the VGPRs a direct_a tile's accumulators and fragments
- * hold at once, and whether its B fragments are read one K atom ahead. */
+ * hold at once, whether its B fragments are read one K atom ahead, and whether
+ * a one-wave group reads B straight into registers instead of through LDS. */
 int rocke_gemm_direct_a_fragment_vgprs(const rocke_gemm_universal_spec_t* spec,
                                        bool local_prefetch);
 int rocke_gemm_direct_a_held_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch);
 bool rocke_gemm_direct_a_local_prefetch(const rocke_gemm_universal_spec_t* spec);
+bool rocke_gemm_direct_a_direct_b(const rocke_gemm_universal_spec_t* spec);
 
 /* gemm_universal.py :: wmma_lds_swizzle_row_shift: the row shift of the LDS
  * XOR swizzle key for 16-byte accesses on gfx1201. */

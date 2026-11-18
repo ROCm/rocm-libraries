@@ -898,7 +898,8 @@ def _spec(idx: int) -> UniversalGemmSpec:
         )
     if idx in _GFX1201_DIRECT_A_CONFIGS:
         # direct_a: A fragments straight from global memory, B through one LDS
-        # buffer, bounded buffer loads and stores with partial M/N tiles.
+        # buffer (or straight into registers on a one-wave tile), bounded
+        # buffer loads and stores with partial M/N tiles.
         (
             tm,
             tn,
@@ -912,6 +913,7 @@ def _spec(idx: int) -> UniversalGemmSpec:
             c,
             row_strides,
         ) = _GFX1201_DIRECT_A_CONFIGS[idx]
+        split_k = _GFX1201_DIRECT_A_SPLIT_K.get(idx, 1)
         return (
             UniversalGemmSpec(
                 name=f"test_gfx1201_direct_a_{tm}x{tn}x{tk}",
@@ -925,10 +927,11 @@ def _spec(idx: int) -> UniversalGemmSpec:
                     k_stagger=k_stagger,
                     k_stagger_step=k_stagger_step,
                     row_strides=row_strides,
+                    split_k=split_k,
                 ),
                 data=DataSpec(dtype_a=ab, dtype_b=ab, dtype_c=c),
                 wave_size=32,
-                block_size=32 * wm,
+                block_size=32 * wm * split_k,
                 batched=False,
             ),
             "gfx1201",
@@ -1013,14 +1016,29 @@ _GFX1201_DIRECT_A_CONFIGS = {
     58: (128, 48, 64, 4, True, 8, 8, 1, "bf16", "bf16", False),
     59: (192, 48, 64, 4, True, 8, 8, 1, "fp16", "fp16", False),
     60: (128, 128, 32, 4, True, 4, 8, 1, "fp16", "fp32", False),
+    # Split-K (the group counts are in _GFX1201_DIRECT_A_SPLIT_K).
+    61: (16, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    62: (16, 16, 128, 1, True, 4, 8, 1, "bf16", "bf16", True),
+    63: (32, 32, 128, 2, True, 4, 8, 1, "fp16", "fp32", False),
+    64: (32, 32, 128, 2, True, 4, 8, 1, "fp16", "fp16", False),
+    65: (64, 16, 256, 4, False, 8, 0, 1, "fp16", "fp16", False),
+    # One-wave tiles that read B straight into registers, split and whole,
+    # and one whose fragments do not fit, which keeps B in LDS.
+    66: (32, 32, 64, 1, True, 4, 8, 1, "fp16", "fp16", False),
+    67: (32, 32, 64, 1, True, 4, 8, 1, "bf16", "fp32", True),
+    68: (48, 16, 64, 1, False, 0, 0, 1, "fp16", "fp16", False),
+    69: (32, 16, 128, 1, True, 4, 8, 1, "fp16", "fp16", False),
 }
+
+# idx -> split_k: that many groups of warp_m waves in the block.
+_GFX1201_DIRECT_A_SPLIT_K = {61: 8, 62: 4, 63: 4, 64: 2, 65: 2, 66: 4, 67: 2}
 
 
 def main() -> int:
     return run_emit(
         _spec,
         build_universal_gemm,
-        usage="usage: gemm_emit.py <config_index 0..60>\n",
+        usage="usage: gemm_emit.py <config_index 0..69>\n",
     )
 
 

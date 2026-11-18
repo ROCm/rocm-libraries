@@ -234,12 +234,18 @@ which stores the fp32 accumulator unrounded and halves the C span limit:
 
 - each wave owns its M rows and loads its A fragments from global memory in
   the matrix operand layout, so A never enters LDS and is never read twice;
-- B goes through one LDS buffer. The next B tile is stored after the last K
-  atom's LDS reads and before that atom's matrix operations, between two
-  workgroup barriers;
+- B goes through one LDS buffer, which the waves of a group share. The next B
+  tile is stored after the last K atom's LDS reads and before that atom's
+  matrix operations, between two workgroup barriers;
 - when the tile's accumulators and fragments leave room
   (`direct_a_local_prefetch`), each K atom's B fragments are read one atom
   ahead;
+- a one-wave tile (`warp_m == 1`) shares its B tile with no other wave, so
+  when two tiles of both operands' fragments fit the register file
+  (`direct_a_direct_b`) it reads B straight into registers, one tile ahead,
+  exactly as it reads A. Its K loop has no LDS traffic and no barrier, and
+  its LDS holds nothing but the split-K exchange. The choice follows from the
+  tile alone, so a spec always builds the same kernel;
 - A, B and C go through bounded buffer resources. A load past the end of A or
   B reads zero and a store outside C is dropped, so the grid is
   `ceil(N / tile_n) x ceil(M / tile_m)` and M and N need not divide the tile;
@@ -248,11 +254,27 @@ which stores the fp32 accumulator unrounded and halves the C span limit:
   operands, so only the prologue and that one loop trip carry the masks;
 - `TraitSpec(row_strides=True)` appends `(lda, ldb)`, the row strides of A and
   B in elements, to the `(A, B, C, M, N, K)` arguments. C stays packed. Names
-  append `ld`.
+  append `ld`;
+- `TraitSpec(split_k=S)` with `S > 1` makes the block S groups of `warp_m`
+  waves (`block_size = 32 * warp_m * S`, spelled out in the spec). Every group
+  computes the same output tile over its own part of K, from its own B tile;
+  the groups after the first then store their accumulators to LDS and the
+  first adds them and stores C. Each group runs `K // (S * tile_k)` whole
+  tiles, and the elements they leave go one tile to each group as its last,
+  masked, tile, so the loop bounds and the barriers are the same in every
+  group. The grid, the arguments and the launch contract are the unsplit
+  kernel's. Names append `spk<S>`. This is the lever for a long K loop over an
+  output too small to fill the machine: S times the waves in one launch. Where
+  B tiles are in LDS the accumulator exchange takes their bytes, between two
+  barriers; a one-wave tile needs only the barrier between the stores and the
+  reads, and up to 32 groups fit. C can differ from the unsplit kernel's in
+  the last bit, because S partial fp32 sums are added where one accumulator
+  ran through K.
 
 The traits it reads are `group_m`, `k_stagger` / `k_stagger_step`,
-`lds_swizzle`, `row_strides` and `waves_per_eu`; every other non-default trait
-is rejected. Keep `lds_swizzle` on: without it the B fragment reads conflict
+`lds_swizzle`, `row_strides`, `split_k` and `waves_per_eu`; every other
+non-default trait is rejected. Keep `lds_swizzle` on: without it the B fragment
+reads of a tile that keeps B in LDS conflict
 in LDS and the kernel is much slower. The swizzle keys a B row on the
 128-byte window it falls in (`wmma_lds_swizzle_row_shift`), so a tile whose
 B rows are shorter than 128 bytes still spreads its reads; the gfx1201 compv4

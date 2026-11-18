@@ -21,8 +21,8 @@ from rocke.tests.arch_marks import COVERED_ARCHES, arch_specific
 _REGISTRIES = (("fp16", GEMM_FP16_REGISTRY), ("bf16", GEMM_BF16_REGISTRY))
 
 # Wide enough that every registered tile divides some entry, skinny enough to
-# reach the decode candidate, and with the partial M and N tiles that have
-# candidates of their own.
+# reach the decode candidate, and with the partial M and N tiles and the K
+# below the split-K range that have candidates of their own.
 _DIMS = (1, 2, 16, 32, 64, 128, 256, 512, 1024, 4096)
 _SHAPES = tuple((m, n, k) for m in _DIMS for n in _DIMS for k in _DIMS) + (
     (256, 256, 8192),
@@ -31,6 +31,7 @@ _SHAPES = tuple((m, n, k) for m in _DIMS for n in _DIMS for k in _DIMS) + (
     (2048, 6144, 2560),
     (6144, 96, 2048),
     (192, 6144, 1536),
+    (192, 192, 2048),
 )
 
 

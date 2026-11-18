@@ -348,7 +348,6 @@ _DIRECT_A, _DIRECT_A_FALLBACK = gfx1201_direct_a_candidates(
     algorithm=_ALGORITHM,
     abi_version=GEMM_FP16_RCR_ABI_VERSION,
     request_errors=_request_errors,
-    grid=_grid,
     class_priority=0,
     fallback_priority=90,
 )

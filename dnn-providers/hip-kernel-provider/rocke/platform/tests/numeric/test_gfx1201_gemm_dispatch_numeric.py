@@ -3,11 +3,12 @@
 """Real FP16 dispatch selections against exact independent GEMM references.
 
 The shapes exercise the direct-A classes (including M and N that are not
-whole tiles and K that is not), the compv4 output/reduction bands it leaves,
-short K, 16 KiB row strides and non-128/64 alignment. Integer inputs keep
-accumulation exact; only C's fp16 store rounds. NaN-filled C exposes tiles a
-selected kernel never writes, and NaN in the row padding of a strided request
-exposes a read that strays into it.
+whole tiles and K that is not, and the split-K classes with a K that leaves
+some groups a tail tile and others none), the compv4 output/reduction bands
+it leaves, short K, 16 KiB row strides and non-128/64 alignment. Integer
+inputs keep accumulation exact; only C's fp16 store rounds. NaN-filled C
+exposes tiles a selected kernel never writes, and NaN in the row padding of a
+strided request exposes a read that strays into it.
 """
 
 import numpy as np
@@ -59,6 +60,13 @@ from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_ge
         (6001, 90, 1040),
         (150, 3000, 1040),
         (2500, 2500, 528),
+        (64, 100, 6000),
+        (37, 53, 10000),
+        (128, 100, 4112),
+        (300, 200, 6000),
+        (300, 300, 6000),
+        (70, 60, 1008),
+        (8192, 520, 9232),
     ),
     ids=lambda shape: "x".join(map(str, shape)),
 )
@@ -98,6 +106,9 @@ def _padded(values, stride):
         ((1280, 1280, 10256), 10288, 10288),
         ((300, 500, 4112), 4144, 4112),
         ((150, 3000, 1040), 1040, 1072),
+        ((128, 100, 4112), 4144, 4112),
+        ((300, 200, 6000), 6000, 6032),
+        ((300, 300, 6000), 6032, 6000),
     ),
     ids=lambda v: "x".join(map(str, v)) if isinstance(v, tuple) else str(v),
 )

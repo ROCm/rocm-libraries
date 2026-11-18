@@ -90,6 +90,10 @@ are exclusive and are read top to bottom:
 
 | Class | Tile M×N×K / waves | Constraint |
 |---|---|---|
+| Split 4 | 16×16×128 / 1×1, 4 split-K groups | 2¹⁰ ≤ output ≤ 3·2¹², M and N ≥ 16, M ≤ 896, no 16 KiB stride, and K ≥ 4096 (K ≥ 768 up to 2¹³ outputs) |
+| Split 4 wide | 32×32×64 / 1×1, 4 split-K groups | the same with K ≥ 4096 and 3·2¹² < output ≤ 2¹⁵ |
+| Split 2 wide | 32×32×64 / 1×1, 2 split-K groups | the same with 2¹⁵ < output ≤ 2¹⁶ |
+| Split 2 | 32×32×128 / 2×1, 2 split-K groups | the same with 2¹⁶ < output ≤ 2¹⁷ |
 | Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride |
 | Deep 32 | 64×32×128 / 4×1, grouped-M 16 | K ≥ 2048, 2¹⁶ < output ≤ 2¹⁸, M and N ≥ 64, M not in 65..85, no 16 KiB stride |
 | Micro | 16×16×128 / 1×1 | output ≤ 2¹⁶, K ≥ 64 |
@@ -97,9 +101,9 @@ are exclusive and are read top to bottom:
 | Small, short K | 64×64×64 / 4×1 | output ≤ 2¹⁹, 48 ≤ K < 128 |
 | Narrow 48 | 128×48×64 / 4×1, grouped-M 8 | K ≥ 128, output > 2¹⁸, M ≥ 8·N, N > 64 and N rounded up to 64 at least 15% above N rounded up to 48 (N in 65..96 or 129..144) |
 | Small | 64×64×64 / 4×1, grouped-M 8 when M ≥ 8·N | K ≥ 128 and `ceil(M/128)·ceil(N/64)` in 1..48 or 65..80 |
-| Tall | 128×64×64 / 4×1, grouped-M 8 | M ≥ 8·N |
+| Tall | 128×64×64 / 4×1, grouped-M 8 | M ≥ 8·N, below the tall Wide 96 sizes |
 | Low 192 | 192×48×64 / 4×1, grouped-M 8 | output > 2¹⁸, M in 129..192 |
-| Wide 96 | 128×96×64 / 4×1 | K ≥ 10240 and output ≥ 3·2¹⁹, or N a multiple of 96 and output ≥ 2²⁰ |
+| Wide 96 | 128×96×64 / 4×1 | M ≥ 8·N with K ≥ 9200 and output ≥ 2²², or K ≥ 10240 and output ≥ 3·2¹⁹, or N a multiple of 96 and output ≥ 2²⁰ |
 | Wide 128 | 128×128×32 / 4×1 | K ≤ 1024 and output ≥ 2²² |
 | Default | 128×64×64 / 4×1 | everything else with K ≥ 128 |
 
@@ -108,7 +112,9 @@ edges are measured. Short K loops do not amortise the prologue. The 64×64 and
 128×64 tiles trade places with the number of 128×64 workgroups the output
 makes against the 64 compute units, not with the output size. From a long K
 on, the 128×64 tile falls behind on some row strides and the 96-wide one does
-not.
+not. A large tall output takes the 96-wide tile from a shorter K: on every N
+measured the tall 128×64 tile fell well behind there, by more the larger the
+output.
 
 The Deep, Narrow 48, Low 192 and Wide 128 classes come from timing every tile
 the pipeline admits (327 of them) on 120 random and framework-sized shapes,
@@ -124,6 +130,26 @@ columns, Deep 32 where M leaves the second row of its 64-row tiles at most a
 third full (the 32-row Tiny tile is ahead there), Wide 128 on a tall output,
 and Low 192 inside the workgroup bands of the 64×64 tile, which has no mostly
 empty row there.
+
+The Split classes are the `split_k` trait of the pipeline: several groups of
+waves in one block, each over its own part of K, summed through LDS before C
+is stored. A long K loop over an output of a few thousand elements launches
+too few waves to fill the 64 compute units, and no unsplit tile changes that;
+splitting K multiplies the waves in the same launch, with the same arguments
+and grid. A one-wave tile shares its B tile with no other wave, so it reads B
+straight into registers as it reads A, and its K loop has no LDS traffic and
+no barrier; four groups of the 16-row tile, then of the 32-row tile, are
+ahead up to 2¹⁵ outputs and two groups of the 32-row tile up to 2¹⁶. Above
+that the two-wave tile, which shares B through LDS, is ahead to 2¹⁷, where
+the machine is full without splitting. Below K = 4096 the unsplit kernel is
+within a launch's fixed cost, except on the smallest outputs, which gain from
+K = 768. Many rows of A under a few columns do not gain either: by 1024 rows
+the split kernels were level with the unsplit tile on average and some shapes
+ran half as fast again, so the classes stop at 896 rows; the same shape on
+its side (N long) does gain. The bands come from timing 42 kernels on 130
+random shapes and the row limit from 178 more; both were checked on shapes
+drawn afterwards. A split kernel's C can differ from the unsplit kernel's in
+the last bit (the partial sums are added in another order).
 
 A row stride that is a multiple of 8192 elements (16 KiB) makes the 16 rows
 of one A fragment load alias in the caches. Above the Tiny band such a

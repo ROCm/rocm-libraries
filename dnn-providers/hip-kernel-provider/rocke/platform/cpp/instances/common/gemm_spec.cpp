@@ -890,17 +890,24 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("tile must be whole 16x16x16 atoms per wave");
         }
-        if(spec->block_size != dt->warp_m * spec->wave_size)
+        /* One split-K group: warp_m waves. */
+        const int group_threads = dt->warp_m * spec->wave_size;
+        if(dtr->split_k < 1 || spec->block_size != dtr->split_k * group_threads)
         {
-            CK_GEMM_REJECT("block_size must be warp_m waves");
+            CK_GEMM_REJECT("block_size must be split_k groups of warp_m waves");
         }
-        if((dt->tile_n * dt->tile_k) % (8 * spec->block_size) != 0)
+        if(spec->block_size > rocke_archtarget_max_threads_per_block(target))
+        {
+            CK_GEMM_REJECT("the split-K groups exceed the workgroup size");
+        }
+        const bool direct_b = rocke_gemm_direct_a_direct_b(spec);
+        if(!direct_b && (dt->tile_n * dt->tile_k) % (8 * group_threads) != 0)
         {
             CK_GEMM_REJECT("the B tile must be whole 8-element vectors per thread");
         }
-        if(spec->batched || dtr->persistent || dtr->split_k != 1)
+        if(spec->batched || dtr->persistent)
         {
-            CK_GEMM_REJECT("direct_a does not support batching, persistence or split-K");
+            CK_GEMM_REJECT("direct_a does not support batching or persistence");
         }
         if(spec->_fused_epilogue != NULL)
         {
@@ -912,9 +919,9 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
            || dtr->split_barrier || dtr->lds_k_pad != 0 || dtr->ab_load_elem_bytes_set
            || (dtr->global_addressing != NULL && strcmp(dtr->global_addressing, "legacy") != 0))
         {
-            CK_GEMM_REJECT("direct_a takes only group_m, k_stagger, lds_swizzle, row_strides and "
-                           "waves_per_eu; partial M/N tiles, the K tail and bounded addressing "
-                           "are built in");
+            CK_GEMM_REJECT("direct_a takes only group_m, k_stagger, lds_swizzle, row_strides, "
+                           "split_k and waves_per_eu; partial M/N tiles, the K tail and bounded "
+                           "addressing are built in");
         }
         if(dtr->group_m < 0 || dtr->k_stagger < 0 || dtr->k_stagger_step < 1)
         {
@@ -936,11 +943,20 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                 CK_GEMM_REJECT("direct_a requires the gfx12 eight-element WMMA fragments");
             }
         }
-        if(!rocke_archtarget_fits_lds(target, (long)(2 * dt->tile_n * dt->tile_k)))
         {
-            CK_GEMM_REJECT("the B tile exceeds the LDS capacity");
+            /* The B tile of every group, unless B is read straight into
+             * registers, and the accumulators the groups after the first pass
+             * through LDS. */
+            const long exchange = (long)(dtr->split_k - 1) * dt->warp_m
+                                  * rocke_gemm_tile_mfmas_per_warp_m(dt)
+                                  * rocke_gemm_tile_mfmas_per_warp_n(dt) * spec->wave_size * 8 * 4;
+            const long b_tiles = direct_b ? 0 : (long)2 * dtr->split_k * dt->tile_n * dt->tile_k;
+            if(!rocke_archtarget_fits_lds(target, b_tiles + exchange))
+            {
+                CK_GEMM_REJECT("the B tiles and the split-K exchange exceed the LDS capacity");
+            }
         }
-        if(rocke_gemm_direct_a_held_vgprs(spec, false) > 228)
+        if(!direct_b && rocke_gemm_direct_a_held_vgprs(spec, false) > 228)
         {
             CK_GEMM_REJECT("the tile's accumulators and fragments exceed the VGPR file");
         }
@@ -1512,16 +1528,30 @@ int rocke_gemm_direct_a_fragment_vgprs(const rocke_gemm_universal_spec_t* spec, 
  * thread copies to LDS, and one offset per A load, B load and B store. */
 int rocke_gemm_direct_a_held_vgprs(const rocke_gemm_universal_spec_t* spec, bool local_prefetch)
 {
-    const int b_vectors = spec->tile.tile_n * spec->tile.tile_k / (8 * spec->block_size);
+    const int b_vectors = spec->tile.tile_n * spec->tile.tile_k
+                          / (8 * spec->tile.warp_m * spec->wave_size);
     const int offsets = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile)
                             * rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile)
                         + 2 * b_vectors;
     return rocke_gemm_direct_a_fragment_vgprs(spec, local_prefetch) + 4 * b_vectors + offsets;
 }
 
+/* gemm_direct_a.py :: direct_a_direct_b: a one-wave group reads B straight
+ * into registers when the accumulators, two tiles of both operands' fragments
+ * and one offset per load fit the register file. */
+bool rocke_gemm_direct_a_direct_b(const rocke_gemm_universal_spec_t* spec)
+{
+    const int mm = rocke_gemm_tile_mfmas_per_warp_m(&spec->tile);
+    const int nn = rocke_gemm_tile_mfmas_per_warp_n(&spec->tile);
+    const int nk = rocke_gemm_tile_k_atoms_per_tile_k(&spec->tile);
+    const int held = 8 * mm * nn + (2 * 4 + 1) * nk * (mm + nn);
+    return spec->tile.warp_m == 1 && held <= 228;
+}
+
 bool rocke_gemm_direct_a_local_prefetch(const rocke_gemm_universal_spec_t* spec)
 {
-    return rocke_gemm_direct_a_fragment_vgprs(spec, true) <= 176
+    return !rocke_gemm_direct_a_direct_b(spec)
+           && rocke_gemm_direct_a_fragment_vgprs(spec, true) <= 176
            && rocke_gemm_direct_a_held_vgprs(spec, true) <= 228;
 }
 

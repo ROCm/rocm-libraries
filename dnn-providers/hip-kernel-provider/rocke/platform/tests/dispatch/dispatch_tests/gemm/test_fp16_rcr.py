@@ -234,8 +234,8 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
             ((768, 1536, 2048), "gfx1201_direct_a_wide96", (128, 96, 64), 4),
             ((4096, 4096, 4096), "gfx1201_direct_a_default", (128, 64, 64), 4),
             ((128, 8192, 2048), "gfx1201_direct_a_default", (128, 64, 64), 4),
-            ((192, 192, 4096), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
-            ((384, 384, 4096), "gfx1201_direct_a_deep32", (64, 32, 128), 16),
+            ((192, 192, 2048), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
+            ((384, 384, 2048), "gfx1201_direct_a_deep32", (64, 32, 128), 16),
             ((6144, 96, 2048), "gfx1201_direct_a_narrow48", (128, 48, 64), 8),
             ((192, 6144, 1536), "gfx1201_direct_a_low192", (192, 48, 64), 8),
             ((4096, 4096, 512), "gfx1201_direct_a_wide128", (128, 128, 32), 4),
@@ -293,19 +293,73 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 ((256, 256, 2032), {}, "micro"),
                 ((256, 256, 2048), {}, "deep16"),
                 ((256, 257, 2048), {}, "deep32"),
-                ((512, 512, 24000), {}, "deep32"),
                 ((512, 513, 2048), {}, "small"),
+                # From K 4096 split-K takes the outputs up to 2^17.
+                ((256, 256, 4080), {}, "deep16"),
+                ((362, 363, 24000), {}, "deep32"),
+                ((512, 512, 24000), {}, "deep32"),
                 # The second row of 64-row tiles at most a third full.
                 ((85, 2048, 4096), {}, "tiny"),
                 ((86, 2048, 4096), {}, "deep32"),
-                ((80, 512, 4096), {}, "deep16"),
+                ((80, 512, 2048), {}, "deep16"),
                 # Below the measured sizes, and on a 16 KiB row stride.
-                ((48, 1024, 4096), {}, "micro"),
-                ((96, 96, 4096), {}, "micro"),
+                ((48, 1024, 2048), {}, "micro"),
+                ((96, 96, 2048), {}, "micro"),
                 ((128, 128, 8192), {}, "micro"),
                 ((256, 256, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
             )
         )
+
+    def test_long_k_over_a_tiny_output_splits_k_between_wave_groups(self):
+        self._classes(
+            (
+                # Four groups of the 16-row tile, then of the 32-row tile;
+                # two groups of it; two of the two-wave tile up to 2^17.
+                ((16, 64, 8000), {}, "split4"),
+                ((110, 111, 4096), {}, "split4"),
+                ((111, 111, 4096), {}, "split4_wide"),
+                ((181, 181, 4096), {}, "split4_wide"),
+                ((182, 181, 4096), {}, "split2_wide"),
+                ((256, 256, 4096), {}, "split2_wide"),
+                ((256, 257, 4096), {}, "split2"),
+                ((362, 362, 24000), {}, "split2"),
+                ((128, 128, 4096), {"lda": 4128, "ldb": 4096}, "split4_wide"),
+                # Up to 896 rows; the same shape on its side still splits.
+                ((896, 36, 8000), {}, "split4_wide"),
+                ((897, 36, 8000), {}, "micro"),
+                ((36, 897, 8000), {}, "split4_wide"),
+                ((64, 2048, 8000), {}, "split2"),
+                # The smallest outputs split from a much shorter K.
+                ((64, 64, 768), {}, "split4"),
+                ((64, 64, 752), {}, "micro"),
+                ((90, 91, 768), {}, "split4"),
+                ((91, 91, 768), {}, "micro"),
+                # Below the measured K, sizes and outputs, and on a 16 KiB stride.
+                ((128, 128, 4080), {}, "deep16"),
+                ((15, 4096, 8000), {}, "micro"),
+                ((16, 60, 8000), {}, "micro"),
+                ((128, 128, 16384), {}, "micro"),
+                ((128, 128, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
+            )
+        )
+        for shape, tile, split_k in (
+            ((64, 100, 6000), (16, 16, 128, 1), 4),
+            ((128, 150, 6000), (32, 32, 64, 1), 4),
+            ((200, 300, 6000), (32, 32, 64, 1), 2),
+            ((300, 300, 6000), (32, 32, 128, 2), 2),
+        ):
+            with self.subTest(shape=shape):
+                result = self._pick(shape)
+                spec, t = result.spec, result.spec.tile
+                self.assertEqual((t.tile_m, t.tile_n, t.tile_k, t.warp_m), tile)
+                self.assertEqual(spec.trait.split_k, split_k)
+                # The groups share a block: one launch, no K grid dimension.
+                self.assertEqual(spec.block_size, 32 * tile[3] * split_k)
+                self.assertEqual(
+                    tuple(result.grid),
+                    (-(-shape[1] // tile[1]), -(-shape[0] // tile[0]), 1),
+                )
+                self.assertEqual(is_valid_spec(spec, "gfx1201"), (True, "ok"))
 
     def test_partial_tiles_take_a_tile_of_their_own_above_2_18_outputs(self):
         self._classes(

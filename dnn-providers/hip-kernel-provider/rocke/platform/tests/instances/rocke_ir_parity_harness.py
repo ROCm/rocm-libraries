@@ -63,6 +63,7 @@ def gemm_spec(
     cshuffle_no_alias=False,
     dtype="fp16",
     c_dtype=None,
+    block_size=0,
     **trait,
 ):
     from rocke.instances.common.gemm_universal import (
@@ -98,6 +99,7 @@ def gemm_spec(
             else DataSpec(dtype_a=dtype, dtype_b=dtype, dtype_c=c_dtype or dtype)
         ),
         wave_size=wave_size,
+        block_size=block_size,
     )
 
 
@@ -1232,6 +1234,46 @@ def cases():
                 k_stagger=8,
                 k_stagger_step=1,
                 row_strides=row_strides,
+                pad_m=False,
+                pad_n=False,
+                pad_k=False,
+            ),
+        )
+    # Split-K: split_k groups of warp_m waves in one block, one part of K each.
+    # The one-wave tiles read B straight into registers.
+    for tm, tn, tk, wm, split_k, row_strides in (
+        (16, 16, 128, 1, 4, True),
+        (32, 32, 64, 1, 4, False),
+        (32, 32, 64, 1, 2, False),
+        (32, 32, 128, 2, 4, False),
+        (32, 32, 128, 2, 2, False),
+    ):
+        tag = f"t{tm}x{tn}x{tk}_direct_a_spk{split_k}" + ("_ld" if row_strides else "")
+        add(
+            "gemm",
+            f"gemm/gfx1201/{tag}",
+            "gfx1201",
+            build_gemm(
+                f"irhash_gemm_1201_{tag}",
+                "gfx1201",
+                tm,
+                tn,
+                tk,
+                wm,
+                1,
+                16,
+                16,
+                16,
+                "direct_a",
+                "default",
+                32,
+                block_size=32 * wm * split_k,
+                lds_swizzle=True,
+                group_m=4,
+                k_stagger=8,
+                k_stagger_step=1,
+                row_strides=row_strides,
+                split_k=split_k,
                 pad_m=False,
                 pad_n=False,
                 pad_k=False,

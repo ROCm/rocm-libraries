@@ -118,7 +118,12 @@ typedef struct rocke_gemm_trait_spec
      * [z*ks, (z+1)*ks) (ks = K // split_k) for the CTA's K-loop, replaces the
      * C output param with an f32 workspace Cf32[M, N], and the epilogue
      * atomic-adds each warp's f32 accumulator into it. split_k == 1 (default)
-     * keeps the canonical single-K-pass body byte-identical. */
+     * keeps the canonical single-K-pass body byte-identical.
+     *
+     * On pipeline "direct_a" it is instead the count of groups of warp_m waves
+     * in one block (block_size is all of them): each computes the same output
+     * tile over its own part of K and they sum their accumulators through
+     * LDS. The grid and the arguments stay those of the unsplit kernel. */
     int split_k; /* default 1 */
     /* cshuffle epilogue LDS aliasing. False (default): the smem-pool packer
      * aliases the cshuffle C tile onto the A/B staging bytes (pool = max(ab,c))

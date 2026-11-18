@@ -798,6 +798,15 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
     case 58: /* direct_a 128x48x64, BF16 */
     case 59: /* direct_a 192x48x64, 48 rows a wave */
     case 60: /* direct_a 128x128x32, FP32 C */
+    case 61: /* direct_a 16x16x128, split-K 8 */
+    case 62: /* direct_a 16x16x128, split-K 4, BF16, row strides */
+    case 63: /* direct_a 32x32x128, split-K 4, FP32 C */
+    case 64: /* direct_a 32x32x128, split-K 2 */
+    case 65: /* direct_a 64x16x256, split-K 2, no swizzle, no stagger */
+    case 66: /* direct_a 32x32x64 one wave, B in registers, split-K 4 */
+    case 67: /* direct_a 32x32x64 one wave, split-K 2, BF16, FP32 C, row strides */
+    case 68: /* direct_a 48x16x64 one wave, no swizzle, raster or stagger */
+    case 69: /* direct_a 32x16x128 one wave, fragments do not fit: B in LDS */
     {
         /* mirrors _GFX1201_DIRECT_A_CONFIGS in gemm_emit.py */
         static const struct
@@ -825,9 +834,21 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
             {128, 48, 64, 4, true, 8, 8, 1, "bf16", "bf16", false},
             {192, 48, 64, 4, true, 8, 8, 1, "fp16", "fp16", false},
             {128, 128, 32, 4, true, 4, 8, 1, "fp16", "fp32", false},
+            {16, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {16, 16, 128, 1, true, 4, 8, 1, "bf16", "bf16", true},
+            {32, 32, 128, 2, true, 4, 8, 1, "fp16", "fp32", false},
+            {32, 32, 128, 2, true, 4, 8, 1, "fp16", "fp16", false},
+            {64, 16, 256, 4, false, 8, 0, 1, "fp16", "fp16", false},
+            {32, 32, 64, 1, true, 4, 8, 1, "fp16", "fp16", false},
+            {32, 32, 64, 1, true, 4, 8, 1, "bf16", "fp32", true},
+            {48, 16, 64, 1, false, 0, 0, 1, "fp16", "fp16", false},
+            {32, 16, 128, 1, true, 4, 8, 1, "fp16", "fp16", false},
         };
+        /* mirrors _GFX1201_DIRECT_A_SPLIT_K: groups of warp_m waves */
+        static const int split_ks[] = {8, 4, 4, 2, 2, 4, 2, 1, 1};
         static char name[64];
         const int i = idx - 45;
+        const int split_k = idx >= 61 ? split_ks[idx - 61] : 1;
         snprintf(name,
                  sizeof(name),
                  "test_gfx1201_direct_a_%dx%dx%d",
@@ -852,11 +873,12 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
         spec->trait.k_stagger = cfgs[i].k_stagger;
         spec->trait.k_stagger_step = cfgs[i].k_stagger_step;
         spec->trait.row_strides = cfgs[i].row_strides;
+        spec->trait.split_k = split_k;
         spec->data.dtype_a = cfgs[i].ab;
         spec->data.dtype_b = cfgs[i].ab;
         spec->data.dtype_c = cfgs[i].c;
         spec->wave_size = 32;
-        spec->block_size = 32 * cfgs[i].wm;
+        spec->block_size = 32 * cfgs[i].wm * split_k;
         spec->batched = false;
         break;
     }
@@ -867,7 +889,7 @@ static int make_spec(int idx, rocke_gemm_universal_spec_t* spec)
     return 0;
 }
 
-/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; 33-60
+/* Configs 9, 11 and 12 exercise gfx942; configs 13-30 and 32 gfx1250; 33-69
  * gfx1201; the rest use the gfx950 baseline. */
 static const char* arch_for(int idx)
 {
@@ -879,7 +901,7 @@ static const char* arch_for(int idx)
     {
         return "gfx1250";
     }
-    if(idx >= 33 && idx <= 60)
+    if(idx >= 33 && idx <= 69)
     {
         return "gfx1201";
     }
@@ -891,7 +913,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..60>\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..69>\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);
