@@ -172,7 +172,11 @@
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
     X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
-    X(VgprMsbUnusedSlotsDontCare, bool, true)
+    X(VgprMsbUnusedSlotsDontCare, bool, true)                                                      \
+    /* gfx1250 logical-IR migration: mirror rocIsaPassOption::removeDupAssign (true     */         \
+    /* except ActivationType=="all") so the Step-B dedup of leaf-carried duplicate      */         \
+    /* s_mov_b32 runs exactly when rocisa's own removeDuplicateAssignment would.        */         \
+    X(RemoveDupAssign, bool, true)
 
 namespace stinkytofu {
 /// Module option `DsCatchUpMode`: 0 / Manual, 1 / Auto. A yaml string and `--ds-catch-up-mode`
