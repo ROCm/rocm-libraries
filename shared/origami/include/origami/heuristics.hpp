@@ -242,6 +242,11 @@ struct heuristic_defaults_t {
   static constexpr double GFX1250_MAX_RESIDENT_WGS    = 2.0;
   /// Scale of the LocalSplitU LDS reduction.
   static constexpr double GFX1250_LSU_REDUCTION_SCALE = 3.5;
+
+  /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
+  /// cycles (it tracks the shader clock).  Fitted to memory-only kernel timings
+  /// (tests/test_gemm.cpp, gfx1151 L_mem reference).
+  static constexpr double GFX1151_LOAD_LATENCY_CYCLES = 1050.0;
 };
 
 /**
