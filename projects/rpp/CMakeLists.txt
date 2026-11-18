@@ -201,7 +201,8 @@ message("-- ${Cyan}     -D CODE_COVERAGE=${CODE_COVERAGE} [Select RPP code cover
 message("-- ${Cyan}     -D RPP_HIP_FATBIN_LAYOUT=${RPP_HIP_FATBIN_LAYOUT} [Select RPP HIP fat binary section placement [options:ON/OFF](default:ON)]${ColourReset}")
 
 # OpenMP
-find_package(OpenMP COMPONENTS CXX REQUIRED)
+include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+rocm_find_openmp(REQUIRED COMPONENTS CXX)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 
 # STD Filesystem (private to rpp; not part of the link interface)

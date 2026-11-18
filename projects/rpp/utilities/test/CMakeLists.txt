@@ -82,6 +82,43 @@ target_compile_options(rpp_tests PRIVATE -Wall -Wextra -Werror)
 # src/main.cpp provides main() (it installs the suite's own reporter), so gtest_main is not used.
 target_link_libraries(rpp_tests PRIVATE ${RPP_TEST_LINK_LIB} GTest::gtest)
 
+# librpp needs the ROCm/LLVM OpenMP package. CONFIG REQUIRED fails the configure
+# when FindOpenMP would have selected libgomp. rocm_openmp_build_rpath embeds
+# openmp_LIB_INSTALL_DIR so POST_BUILD --gtest_list_tests can load libomp.
+if(NOT COMMAND rocm_find_openmp)
+    if(NOT DEFINED ROCM_LIBRARIES_ROOT)
+        get_filename_component(ROCM_LIBRARIES_ROOT
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
+    endif()
+    include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+endif()
+rocm_find_openmp(CONFIG REQUIRED COMPONENTS CXX)
+
+# Bare -fopenmp selects libomp on Clang and pulls -lgomp on g++. The flag still
+# lives on OpenMP::omp and reaches OpenMP::OpenMP_CXX through
+# INTERFACE_LINK_LIBRARIES, so strip both for a non-Clang link.
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_rpp_omp_targets OpenMP::OpenMP_CXX)
+    if(TARGET OpenMP::omp)
+        list(APPEND _rpp_omp_targets OpenMP::omp)
+    endif()
+    foreach(_rpp_omp_tgt IN LISTS _rpp_omp_targets)
+        get_property(_rpp_omp_link_opts TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_LINK_OPTIONS)
+        if(_rpp_omp_link_opts)
+            list(REMOVE_ITEM _rpp_omp_link_opts "-fopenmp")
+            set_property(TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_LINK_OPTIONS "${_rpp_omp_link_opts}")
+        endif()
+        get_property(_rpp_omp_comp_opts TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_COMPILE_OPTIONS)
+        if(_rpp_omp_comp_opts)
+            list(REMOVE_ITEM _rpp_omp_comp_opts "-fopenmp")
+            set_property(TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_COMPILE_OPTIONS "${_rpp_omp_comp_opts}")
+        endif()
+    endforeach()
+endif()
+
+target_link_libraries(rpp_tests PRIVATE OpenMP::OpenMP_CXX)
+rocm_openmp_build_rpath(rpp_tests)
+
 # One CTest test per GTest suite (per operator) by default; see cmake/grouped_tests.cmake.
 # Per-case registration isolates each case in its own process, at the cost of one start per case.
 option(RPP_TEST_CTEST_PER_CASE "Register one CTest test per GTest case (slow: one process each)" OFF)
