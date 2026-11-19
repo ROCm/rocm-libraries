@@ -37,6 +37,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import os
 import struct
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -835,7 +836,80 @@ def direct_plans(
             rejected.append((identity, why))
         else:
             plans.append(plan)
+    if direction == "dgrad" and DGRAD_VIA_FWD:
+        via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
+        plans += via
+        rejected += via_rejected
     return plans, rejected
+
+
+#: WIP (hipconv comparison, python only): serve a dense stride-1 dgrad with
+#: every cached forward kernel as well (ROCKE_DGRAD_VIA_FWD=0 turns it off).
+DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
+
+
+def transpose_rtc_caps(problem) -> DirectCaps:
+    """The caps the runtime-channel weight transpose of ``problem``'s filter
+    is cached under (it bakes the filter alone)."""
+    return DirectCaps(
+        KH=problem.KH,
+        kw=0 if problem.KW == problem.KH else problem.KW,
+        PAD=0,
+        stride=0,
+        cpg=0,
+        kpg=0,
+        dil_h=problem.dil_h,
+        dil_w=problem.dil_w,
+    )
+
+
+def dgrad_via_fwd_plans(
+    cache: KernelCache, problem, arch: str
+) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
+    """A dense stride-1 dgrad as a forward over dY: the runtime-channel
+    transpose writes the flipped, C/K-swapped filter into ``ws_t``, then any
+    cached forward plan of the transposed problem
+    (``dgrad_4c_transposed_problem``) runs with ``dy`` / ``ws_t`` / ``dx`` as
+    its ``x`` / ``w`` / ``y``. The plans keep the forward kernel's identity
+    (and label)."""
+    from kernels.common import conv_direct_grouped as dc
+
+    if problem.groups != 1 or problem.stride != 1:
+        return [], []
+    tp = dc.dgrad_4c_transposed_problem(problem)
+    if tp.PAD < 0 or tp.pad_w < -1:
+        return [], []
+    dtype = getattr(problem, "dtype", DIRECT_DTYPE)
+    hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), {}, dtype)
+    entry = cache.entry_meta(hid)
+    if entry is None:
+        return [], []
+    tspec = make_spec(_TRANSPOSE_RTC, problem, {})
+    grid, block = dc.direct_launch_geometry(tspec)
+    tstep = DirectStep(
+        kernel_name=entry["kernel_name"],
+        hsaco_path=cache.hsaco_path(hid),
+        signature=conv_direct_transform_signature(dtype, True),
+        grid=grid,
+        block=block,
+        buffers=("w", None, "ws_t"),
+        scalars=tuple(
+            zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+        ),
+    )
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
+    out = []
+    for fp in fplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        steps = (tstep,) + tuple(
+            replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        ws = dict(fp.workspaces, ws_t=dc.direct_dgrad_workspace_bytes(problem))
+        out.append(DirectPlan(fp.identity, steps, ws, fp.zeroed))
+    return out, rejected
 
 
 def launch_values(

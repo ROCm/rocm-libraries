@@ -1149,6 +1149,19 @@ FWD_SMALLK_LAYERS = (
 # (tile K, split_c) knobs.
 FWD_FLEX_LAYERS = (
     (3, 3, 1, 1, 2, 1, 1),
+    # WIP (hipconv comparison): the dense stride-1 3x3 "same" / "valid" and
+    # 3x1 "valid" layers and the "valid" stride-2 3x3, where hipconv's
+    # flattened-pixel kernel wins.
+    (3, 3, 1, 1, 1, 1, 1),
+    (3, 3, 0, 0, 1, 1, 1),
+    (3, 1, 0, 0, 1, 1, 1),
+    (3, 1, 1, 0, 1, 1, 1),
+    (1, 3, 0, 0, 1, 1, 1),
+    (3, 3, 0, 0, 2, 1, 1),
+    # ... and the forwards stride-1 "valid" dgrads run as (dgrad via forward)
+    (3, 3, 2, 2, 1, 1, 1),
+    (1, 3, 0, 2, 1, 1, 1),
+    (3, 1, 2, 0, 1, 1, 1),
     (1, 1, 0, 0, 2, 1, 1),
     (2, 2, 0, 0, 2, 1, 1),
     (3, 3, 24, 24, 1, 24, 24),
@@ -1166,7 +1179,9 @@ FWD_FLEX_LAYERS = (
     (1, 11, 0, 25, 1, 1, 5),
     (7, 1, 3, 0, 1, 1, 1),
 )
-FWD_FLEX_KNOBS = tuple((bk, sc) for bk in (256, 128) for sc in (1, 2, 4))
+FWD_FLEX_KNOBS = tuple(
+    (bk, sc) for bk in (256, 128) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
+)  # WIP: hipconv sizes its split-K pieces to fill the CUs
 # 1-D tap-reuse forward (direct_fwd_tap1d_mfma, gfx950): 1 x S filters, stride
 # 1, any width dilation and padding; (KW, pad_w, dil_w) rows.  The kernel bakes
 # filter width, padding, dilation, bk, nwv, seg, ck and the single-chunk flag;
@@ -3242,6 +3257,11 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant == _FWD_FLEX_MFMA and (knobs or {}).get("split_c", 1) * 64 > 256:
+        # WIP: a split-C beyond 4 needs a chunk per piece.
+        return replace(
+            probe_problem(caps, dtype, None, None), cpg=64 * knobs["split_c"]
+        )
     if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA):
         # Ungrouped, the small channel count baked; 128 of the runtime one
         # (a multiple of every channel block and chunk) on a 64x64 image.
@@ -3591,6 +3611,7 @@ def _caps_jobs(
         _FWD_RR_MFMA,
         _FWD_TAP1D_MFMA,
         _FWD_ROWSTREAM_MFMA,
+        _FWD_FLEX_MFMA,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
