@@ -124,6 +124,9 @@ _BODIES = {
     ("gfx942", "kdb"): {**_KDB_942, "lds_num_buffers": 2},
     ("gfx942", "vpf"): {**_KDB_942, "v_reg_prefetch": True},
     ("gfx942", "paged"): _PAGED,
+    # The fp8 sync-dequant loader reads a flat base + row*token_stride offset
+    # off the raw pointer, so this body keeps packed addressing like gfx950's.
+    ("gfx942", "fp8_kv"): {"kv_storage_dtype": "fp8e4m3", "head_size": 64},
 }
 
 _DEF = re.compile(r"^\s+(%[-\w.]+) = (.+)$")

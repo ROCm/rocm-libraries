@@ -43,7 +43,10 @@ from kernels.common._attention_dense_strides import (
     dense_strides_admit,
     packed_launch_strides,
 )
-from kernels.common.attention_dense_spec import OCP_FP8_KV_DTYPE
+from kernels.common.attention_dense_spec import (
+    FNUZ_FP8_KV_DTYPE,
+    OCP_FP8_KV_DTYPE,
+)
 from kernels.gfx942 import attention_dense as k942
 from kernels.gfx950 import attention_dense as k950
 
@@ -304,24 +307,38 @@ def test_a_gqa_pair_persistent_order_stays_packed_only(arm, order, monkeypatch):
 
 
 @pytest.mark.parametrize("tensor", ["q", "k", "v", "o"])
+@pytest.mark.parametrize(
+    "arch,module,arm,kv_dtype,extra",
+    [
+        ("gfx950", k950, "gfx950-grid", OCP_FP8_KV_DTYPE, {}),
+        # gfx942 decodes the fp8 byte as FNUZ, and its fp8 gate refuses the
+        # transposed V path, so the body runs at D64.
+        ("gfx942", k942, "gfx942-grid", FNUZ_FP8_KV_DTYPE, {"head_size": 64}),
+    ],
+    ids=["gfx950", "gfx942"],
+)
 def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
-    tensor, monkeypatch
+    arch, module, arm, kv_dtype, extra, tensor, monkeypatch
 ):
     """The fp8 K/V-cache body declares the 12 stride kernargs like every dense body
     but loads K and V through plain packed pointers: a view that is not packed is
     refused with the packed-only reason before anything is built or compiled, and
-    packed views launch with the scales and the packed stride values."""
-    spec = dataclasses.replace(_spec("gfx950-grid"), kv_storage_dtype="fp8e4m3")
-    assert k950.body_serves_strides(spec) is False
-    assert [a["name"] for a in k950.attention_dense_signature(spec)][-12:] == list(
+    packed views launch with the scales and the packed stride values.
+
+    Both arches, because each has its own loader and its own ``_reads_dense_strides``
+    term. Dropping the gfx942 term only crashed the builder with ``k_base`` None,
+    so nothing pinned the runner's refusal there."""
+    spec = dataclasses.replace(_spec(arm), kv_storage_dtype="fp8e4m3", **extra)
+    assert module.body_serves_strides(spec) is False
+    assert [a["name"] for a in module.attention_dense_signature(spec)][-12:] == list(
         DENSE_STRIDE_NAMES
     )
 
     def run(views):
-        # The runner holds K and V to the OCP fp8 dtype before anything else.
+        # The runner holds K and V to the arch's own fp8 encoding before anything else.
         for name in ("k", "v"):
-            views[name].dtype = OCP_FP8_KV_DTYPE
-        return k950.run_attention_dense_torch(
+            views[name].dtype = kv_dtype
+        return module.run_attention_dense_torch(
             spec=spec,
             q=views["q"],
             k=views["k"],
@@ -332,14 +349,14 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
             v_scale=0.25,
         )
 
-    _forbid_build(monkeypatch, k950)
+    _forbid_build(monkeypatch, module)
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     with pytest.raises(
         ValueError, match=rf"{tensor} is not packed.*reads packed \[B, S, H, D\] only"
     ):
         run(views)
-    launches, _ = _record_launches(monkeypatch, k950, spec)
+    launches, _ = _record_launches(monkeypatch, module, spec)
     run(_packed_views(spec))
     (values,) = launches
     assert {n: values[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)

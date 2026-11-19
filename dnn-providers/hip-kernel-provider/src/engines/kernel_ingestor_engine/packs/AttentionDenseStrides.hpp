@@ -77,9 +77,11 @@ inline constexpr std::array<std::string_view, ATTENTION_DENSE_STRIDE_COUNT> DENS
     "stride_o_token"};
 
 /// Bytes per element of every dense tensor (fp16 and bf16). The Python twin sizes K and V with
-/// `dense_kv_elem_bytes`, which is 1 for the gfx950 fp8 K/V-cache spec. That spec has no twin
-/// here: the graph match admits only BFLOAT16 and HALF operands of one data type, so no fp8 K/V
-/// reaches this predicate. Serving one needs an element-size parameter and a vectors-file row.
+/// `dense_kv_elem_bytes`, which is 1 for the gfx942 and gfx950 fp8 K/V-cache specs. Those specs
+/// have no twin here: the graph match admits only BFLOAT16 and HALF operands of one data type, so
+/// no fp8 K/V reaches this predicate. Serving one needs an element-size parameter and a
+/// vectors-file row. Both fp8 bodies are packed-only on the rocKE side in any case, so neither
+/// reads the strides this header admits.
 inline constexpr int64_t DENSE_ELEM_BYTES = 2;
 /// Bytes per element of the LSE (stats) output and of the additive bias: the graph match admits
 /// only FLOAT for both.
