@@ -88,15 +88,12 @@ finally:
 """
 
 
-def resolve_arch(arch, targets, env, *, overrides=False):
-    """Select only exact registered CI targets; explicit experiments may opt out."""
+def resolve_arch(arch, targets, env):
+    """Select one registered target from the explicit option or CI inputs."""
     if arch is not None:
         target_version(arch)
-        if arch not in targets and not overrides:
-            raise ValueError(
-                f"Unregistered rocjitsu target {arch}; supply both "
-                "--rocjitsu-bin and --rocjitsu-config for a local experiment"
-            )
+        if arch not in targets:
+            raise ValueError(f"Unregistered rocjitsu target {arch}")
         return arch
     raw_targets = env.get("AMDGPU_TARGETS", "").strip()
     if raw_targets:
@@ -126,22 +123,11 @@ def resolve_arch(arch, targets, env, *, overrides=False):
     return candidates.pop()
 
 
-def runtime_paths(dist, arch, targets, rocjitsu_bin=None, rocjitsu_config=None):
-    """Discover installed artifacts, never a source or prepared build tree."""
-    if bool(rocjitsu_bin) != bool(rocjitsu_config):
-        raise ValueError(
-            "--rocjitsu-bin and --rocjitsu-config must be supplied together"
-        )
-    if rocjitsu_bin is not None:
-        launcher, config = rocjitsu_bin.resolve(), rocjitsu_config.resolve()
-    else:
-        if arch not in targets:
-            raise ValueError(f"No packaged rocjitsu profile registered for {arch}")
-        launcher = dist / "bin/rocjitsu"
-        config = dist / "share/rocjitsu/configs" / targets[arch]["profile"]
-    artifact_hint = (
-        "Install/fetch the rocjitsu run artifacts or supply both prebuilt overrides."
-    )
+def runtime_paths(dist, arch, targets):
+    """Discover the launcher and registered profile in the artifact prefix."""
+    launcher = dist / "bin/rocjitsu"
+    config = dist / "share/rocjitsu/configs" / targets[arch]["profile"]
+    artifact_hint = "Install/fetch the rocjitsu run artifacts."
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
         raise RuntimeError(
             f"rocjitsu launcher missing or not executable: {launcher}. {artifact_hint}"
@@ -330,34 +316,8 @@ def suite_environment(properties):
     for entry in properties.get("ENVIRONMENT", []):
         name, value = entry.split("=", 1)
         env[name] = value
-    original = env.copy()
-    for entry in properties.get("ENVIRONMENT_MODIFICATION", []):
-        name, modification = entry.split("=", 1)
-        operation, value = modification.split(":", 1)
-        if operation == "reset":
-            if name in original:
-                env[name] = original[name]
-            else:
-                env.pop(name, None)
-        elif operation == "set":
-            env[name] = value
-        elif operation == "unset":
-            env.pop(name, None)
-        elif operation in ("string_append", "string_prepend"):
-            old = env.get(name, "")
-            env[name] = old + value if operation == "string_append" else value + old
-        elif operation in (
-            "path_list_append",
-            "path_list_prepend",
-            "cmake_list_append",
-            "cmake_list_prepend",
-        ):
-            separator = os.pathsep if operation.startswith("path_") else ";"
-            old = env.get(name, "")
-            parts = [old, value] if operation.endswith("append") else [value, old]
-            env[name] = separator.join(part for part in parts if part)
-        else:
-            raise RuntimeError(f"Unsupported CTest environment modification: {entry}")
+    if properties.get("ENVIRONMENT_MODIFICATION"):
+        raise RuntimeError("Unsupported CTest ENVIRONMENT_MODIFICATION")
     env.pop("HSA_OVERRIDE_GFX_VERSION", None)
     env.pop("HSA_DISABLE_GFX12_STRICT", None)
     return env
@@ -440,12 +400,6 @@ def main():
         "--arch", help="Exact AMDGPU target (default: unambiguous CI target/family)"
     )
     parser.add_argument(
-        "--rocjitsu-bin", type=Path, help="Real prebuilt rocjitsu launcher"
-    )
-    parser.add_argument(
-        "--rocjitsu-config", type=Path, help="Matching emulator configuration"
-    )
-    parser.add_argument(
         "--dispatch-threads",
         type=int,
         default=None,
@@ -477,15 +431,12 @@ def main():
         (
             Path("rocjitsu-work") / startup_arch / "reports" / f"{REPORT_NAME}.xml"
         ).unlink(missing_ok=True)
-    if bool(args.rocjitsu_bin) != bool(args.rocjitsu_config):
-        parser.error("--rocjitsu-bin and --rocjitsu-config must be supplied together")
     policy = load_policy(Path(__file__).with_name("rocjitsu_policy.json"))
     try:
         args.arch = resolve_arch(
             args.arch,
             policy["targets"],
             os.environ,
-            overrides=args.rocjitsu_bin is not None,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -508,9 +459,7 @@ def main():
         parser.error(f"--dispatch-threads must be between 1 and {min(16, cpu_count)}")
     if args.cpu_timeout <= 0 or args.gpu_timeout <= 0:
         parser.error("--cpu-timeout and --gpu-timeout must be positive")
-    rocjitsu, config = runtime_paths(
-        dist, args.arch, policy["targets"], args.rocjitsu_bin, args.rocjitsu_config
-    )
+    rocjitsu, config = runtime_paths(dist, args.arch, policy["targets"])
     config_data = validated_config(config, args.arch, dispatch_threads)
     representative_cases = policy["representative_cases"]
     bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", str(dist / "bin"))).resolve()
@@ -659,6 +608,7 @@ def main():
             except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
                 errors.append(f"GPU phase: {error}")
         gpu_seconds = time.monotonic() - gpu_start
+        print(f"GPU phase: {gpu_seconds:.3f}s", flush=True)
         if gpu_names:
             phase_reports.append(gpu_phase_report)
             try:
@@ -666,23 +616,6 @@ def main():
             except ValueError as error:
                 errors.append(f"GPU report: {error}")
         elapsed = time.monotonic() - execution_start
-        (reports / "execution-phases.json").write_text(
-            json.dumps(
-                {
-                    "cpu_workers": cpu_workers if cpu_names else 0,
-                    "cpu_selected": len(cpu_names),
-                    "gpu_selected": len(gpu_names),
-                    "cpu_dispatch_threads": cpu_dispatch_threads,
-                    "gpu_dispatch_threads": dispatch_threads,
-                    "cpu_seconds": cpu_seconds,
-                    "gpu_seconds": gpu_seconds,
-                    "execution_seconds": elapsed,
-                    "errors": errors,
-                },
-                indent=2,
-            )
-            + "\n"
-        )
         try:
             counts = merge_reports(phase_reports, expected_names, report, elapsed)
         except ValueError as error:

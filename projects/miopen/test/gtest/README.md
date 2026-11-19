@@ -79,9 +79,8 @@ export AMDGPU_TARGETS=gfx1250
 python "${OUTPUT_ARTIFACTS_DIR}/share/miopen/rocjitsu/run_rocjitsu.py"
 ```
 
-Without CI environment inputs, pass `--arch gfx1250`. Paired `--rocjitsu-bin PATH`
-and `--rocjitsu-config PATH` remain available for experiments with another real
-prebuilt runtime/profile. There is no source-build or obsolete prepared-tree fallback.
+Without CI environment inputs, pass `--arch gfx1250`. The launcher and registered
+profile must come from the installed prefix; there is no source-build fallback.
 Missing installed category, exported policy, matching CK plugin, runtime or profile
 fails rather than selecting an older artifact's ordinary quick category.
 Inherited architecture/strict overrides are removed; memory-wait diagnostics remain

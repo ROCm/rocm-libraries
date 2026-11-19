@@ -159,34 +159,12 @@ class RuntimeContractTests(unittest.TestCase):
             "gfx1251",
         )
 
-    def test_explicit_unregistered_target_requires_paired_real_overrides(self):
+    def test_explicit_target_must_be_registered_and_valid(self):
         with self.assertRaisesRegex(ValueError, "Unregistered rocjitsu target gfx950"):
             resolve_arch("gfx950", self.targets, {})
-        self.assertEqual(
-            resolve_arch("gfx950", self.targets, {}, overrides=True), "gfx950"
-        )
         for arch in ("gfx1250-strict", "../gfx1250"):
             with self.subTest(arch=arch), self.assertRaises(ValueError):
-                resolve_arch(arch, self.targets, {}, overrides=True)
-        launcher = self.directory / "launcher"
-        config = self.directory / "local.json"
-        for supplied in ((launcher, None), (None, config)):
-            with self.subTest(supplied=supplied), self.assertRaisesRegex(
-                ValueError, "must be supplied together"
-            ):
-                runtime_paths(self.directory, "gfx950", self.targets, *supplied)
-        with self.assertRaisesRegex(RuntimeError, "launcher missing or not executable"):
-            runtime_paths(self.directory, "gfx950", self.targets, launcher, config)
-        launcher.write_text("#!/bin/sh\nexit 0\n")
-        launcher.chmod(0o755)
-        with self.assertRaisesRegex(RuntimeError, "config missing"):
-            runtime_paths(self.directory, "gfx950", self.targets, launcher, config)
-        config.write_text('{"vm":{"gpu":{"device":{"gfx_target_version":90500}}}}')
-        _, found_config = runtime_paths(
-            self.directory, "gfx950", self.targets, launcher, config
-        )
-        with self.assertRaisesRegex(ValueError, "does not target gfx1250"):
-            validated_config(found_config, "gfx1250", 4)
+                resolve_arch(arch, self.targets, {})
 
     def test_installed_package_requires_executable_launcher_and_policy_profile(self):
         launcher = self.directory / "bin/rocjitsu"
@@ -336,37 +314,16 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(cpu_names, [])
         self.assertEqual(gpu_names, ["Smoke/GPU_Op_FP32.case"])
 
-    def test_ctest_environment_modifications_and_architecture_overrides(self):
-        with patch.dict(
-            os.environ,
-            {
-                "ROCJITSU_TEST_LIST": "host",
-                "HSA_OVERRIDE_GFX_VERSION": "12.5.0",
-                "HSA_DISABLE_GFX12_STRICT": "1",
-            },
-        ):
+    def test_ctest_environment_cannot_override_architecture(self):
+        with patch.dict(os.environ, {"HSA_DISABLE_GFX12_STRICT": "1"}):
             env = suite_environment(
-                {
-                    "ENVIRONMENT": [
-                        "ROCJITSU_TEST_LIST=packaged",
-                        "ROCJITSU_TEMP=remove",
-                    ],
-                    "ENVIRONMENT_MODIFICATION": [
-                        "ROCJITSU_TEST_LIST=path_list_prepend:first",
-                        "ROCJITSU_TEST_LIST=reset:",
-                        "ROCJITSU_TEST_LIST=path_list_append:last",
-                        "ROCJITSU_TEMP=unset:",
-                        "HSA_OVERRIDE_GFX_VERSION=set:9.5.0",
-                        "HSA_DISABLE_GFX12_STRICT=set:1",
-                    ],
-                }
+                {"ENVIRONMENT": ["ROCJITSU_TEST_LIST=packaged", "HSA_OVERRIDE_GFX_VERSION=9.5.0"]}
             )
-        self.assertEqual(env["ROCJITSU_TEST_LIST"], f"packaged{os.pathsep}last")
-        self.assertNotIn("ROCJITSU_TEMP", env)
+        self.assertEqual(env["ROCJITSU_TEST_LIST"], "packaged")
         self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", env)
         self.assertNotIn("HSA_DISABLE_GFX12_STRICT", env)
         with self.assertRaisesRegex(RuntimeError, "Unsupported CTest"):
-            suite_environment({"ENVIRONMENT_MODIFICATION": ["X=unknown:value"]})
+            suite_environment({"ENVIRONMENT_MODIFICATION": ["PATH=path_list_prepend:/opt/rocm"]})
 
     def metadata(self, name=SUITE, label=CATEGORY, properties=""):
         (self.directory / "CTestTestfile.cmake").write_text(
