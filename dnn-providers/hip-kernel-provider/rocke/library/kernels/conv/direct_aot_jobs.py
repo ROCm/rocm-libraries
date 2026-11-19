@@ -1198,13 +1198,12 @@ FWD_FLEX_LAYERS = (
     (1, 11, 0, 15, 1, 1, 3),
     (1, 11, 0, 25, 1, 1, 5),
     (7, 1, 3, 0, 1, 1, 1),
-    # ... the dilation-4 3x3, the 5x5 forwards of "same" / "valid" 5x5 dgrads
-    # and the dilated 4x4
+    # ... the dilation-4 3x3 and the 5x5 forwards of "same" / "valid" 5x5
+    # dgrads
     (3, 3, 4, 4, 1, 4, 4),
     (5, 5, 0, 0, 1, 1, 1),
     (5, 5, 2, 2, 1, 1, 1),
     (5, 5, 4, 4, 1, 1, 1),
-    (4, 4, 2, 2, 1, 2, 2),
 )
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
 FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
@@ -2646,12 +2645,15 @@ def _knob_grid(
                 yield knobs
                 yield dict(knobs, row_tail=True)
     elif variant == "direct_wgrad_dw":
-        # WIP: 5x5 / 7x7 hold 4 / 2 channels per lane (64-channel tiles)
-        lch = 8 if caps.KH * caps.KW <= 16 else (4 if caps.KH * caps.KW <= 32 else 2)
-        for lw, pf, rps, tb in itertools.product(
-            WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
+        # WIP: (channels per lane, lanes along channels): 5x5 / 7x7 hold 4 / 2
+        # channels per lane; narrower channel tiles for small C
+        taps = caps.KH * caps.KW
+        lanes = ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16)) if taps <= 16 else (
+            ((4, 16), (4, 8), (2, 32), (2, 16), (2, 8)) if taps <= 32 else ((2, 32), (2, 16), (2, 8)))
+        for (lch, lc), lw, pf, rps, tb in itertools.product(
+            lanes, WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
         ):
-            k = dict(lanes_c=64 // lch, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb)
+            k = dict(lanes_c=lc, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb)
             yield k if lch == 8 else dict(k, lane_ch=lch)
     elif variant == "direct_wgrad_dw_cols":
         for c, st, th, tb in itertools.product(
