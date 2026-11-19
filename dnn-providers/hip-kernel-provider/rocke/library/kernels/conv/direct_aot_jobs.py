@@ -35,6 +35,7 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_SMALLC_MFMA as _FWD_SMALLC_MFMA,
     DIRECT_FWD_SMALLK_MFMA as _FWD_SMALLK_MFMA,
     DIRECT_FWD_FLEX_MFMA as _FWD_FLEX_MFMA,
+    DIRECT_DGRAD_TRANSPOSE_RTC as _TRANSPOSE_RTC,
     DIRECT_FWD_PP_MFMA as _FWD_PP_MFMA,
     DIRECT_FWD_SMALLK_WMMA as _FWD_SMALLK,
     DIRECT_FWD_WMMA as _FWD_WMMA,
@@ -1197,6 +1198,13 @@ FWD_FLEX_LAYERS = (
     (1, 11, 0, 15, 1, 1, 3),
     (1, 11, 0, 25, 1, 1, 5),
     (7, 1, 3, 0, 1, 1, 1),
+    # ... the dilation-4 3x3, the 5x5 forwards of "same" / "valid" 5x5 dgrads
+    # and the dilated 4x4
+    (3, 3, 4, 4, 1, 4, 4),
+    (5, 5, 0, 0, 1, 1, 1),
+    (5, 5, 2, 2, 1, 1, 1),
+    (5, 5, 4, 4, 1, 1, 1),
+    (4, 4, 2, 2, 1, 2, 2),
 )
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
 FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
@@ -1832,9 +1840,10 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     "direct_wgrad_dw": (
         "wgrad",
         tuple(
-            DirectCaps(KH=3, PAD=pad, stride=s, cpg=1, kpg=1)
+            DirectCaps(KH=k, PAD=pad, stride=s, cpg=1, kpg=1)
+            for k in (3, 5, 7)  # WIP: 5x5 and 7x7 (lane_ch knob)
             for s in _STRIDES
-            for pad in _col_pads(3)
+            for pad in _col_pads(k)
         ),
     ),
     # Small-C depthwise wgrad (stem layers): every depthwise filter; the
@@ -2637,12 +2646,13 @@ def _knob_grid(
                 yield knobs
                 yield dict(knobs, row_tail=True)
     elif variant == "direct_wgrad_dw":
+        # WIP: 5x5 / 7x7 hold 4 / 2 channels per lane (64-channel tiles)
+        lch = 8 if caps.KH * caps.KW <= 16 else (4 if caps.KH * caps.KW <= 32 else 2)
         for lw, pf, rps, tb in itertools.product(
             WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
         ):
-            yield dict(
-                lanes_c=8, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb
-            )
+            k = dict(lanes_c=64 // lch, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb)
+            yield k if lch == 8 else dict(k, lane_ch=lch)
     elif variant == "direct_wgrad_dw_cols":
         for c, st, th, tb in itertools.product(
             WGRAD_DW_COLS_CHANNELS,
@@ -3237,6 +3247,15 @@ def _identity(
         cpg=caps.cpg,
         kpg=caps.kpg,
         knobs=json.dumps(knobs, sort_keys=True),
+    )
+
+
+def dgrad_transpose_rtc_caps(caps) -> DirectCaps:
+    """The caps the runtime-channel dgrad weight transpose of a ``caps.KH x
+    caps.KW`` filter is cached under: it bakes the filter alone (no padding,
+    stride, channel count or dilation)."""
+    return DirectCaps(
+        KH=caps.KH, kw=0 if caps.KW == caps.KH else caps.KW, PAD=0, stride=0, cpg=0, kpg=0
     )
 
 
@@ -3875,6 +3894,18 @@ def _caps_jobs(
             and knobs.get("split_c", 1) > 1
         ):
             cell.append(_split_reduce_job(arch, wave_size, knobs["split_c"], dtype))
+        if variant == _FWD_FLEX_MFMA and caps.stride == 1:
+            # WIP: the runtime-channel filter transpose of dgrad via forward
+            # (direct_kernel_sweep.dgrad_via_fwd_plans) for this filter
+            cell.append(
+                _job(
+                    _helper_identity(
+                        arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), {}, dtype
+                    ),
+                    dgrad_transpose_rtc_caps(caps),
+                    {},
+                )
+            )
         if variant in _MFMA_DGRAD:
             for helper, helper_knobs, _, _ in direct_dgrad_weight_transforms(
                 knobs, variant

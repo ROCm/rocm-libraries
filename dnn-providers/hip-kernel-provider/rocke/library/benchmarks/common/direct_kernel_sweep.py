@@ -919,17 +919,10 @@ DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
 
 def transpose_rtc_caps(problem) -> DirectCaps:
     """The caps the runtime-channel weight transpose of ``problem``'s filter
-    is cached under (it bakes the filter alone)."""
-    return DirectCaps(
-        KH=problem.KH,
-        kw=0 if problem.KW == problem.KH else problem.KW,
-        PAD=0,
-        stride=0,
-        cpg=0,
-        kpg=0,
-        dil_h=problem.dil_h,
-        dil_w=problem.dil_w,
-    )
+    is cached under (it bakes the filter alone; the flip ignores dilation)."""
+    from kernels.conv.direct_aot_jobs import dgrad_transpose_rtc_caps
+
+    return dgrad_transpose_rtc_caps(problem)
 
 
 def dgrad_via_fwd_plans(
