@@ -91,12 +91,15 @@ class FwdFlexMfmaSpec:
     # WIP: a channel tail (C % 64 != 0, C % 8 == 0): ceil(C / 64) chunks, the
     # last chunk's granules past C load zeros (input and weights).
     c_tail: bool = False
+    # WIP: pixels per block tile, 256 or 128 (128: a 1 x 4 wave grid per group,
+    # for small outputs, as hipconv's X(128) tiles)
+    bx: int = 256
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
     @property
     def kt(self) -> int:
-        return {256: 8, 128: 4, 64: 2}[self.bk]
+        return self.bk // (16 * (4 // (self.bx // 128)))
 
     @property
     def threads_per_block(self) -> int:
@@ -114,12 +117,13 @@ class FwdFlexMfmaSpec:
             f"d{p.dil_h}x{p.dil_w}",
             f"k{self.bk}",
             f"sc{self.split_c}",
+            f"x{self.bx}" if self.bx != 256 else "",
             flags={"bf16": p.dtype == "bf16", "xcd": self.xcd, "ct": self.c_tail},
         )
 
     def items(self) -> int:
         p = self.problem
-        tiles = ceil_div(p.N * p.Ho * p.Wo, _BX) * ceil_div(p.total_k, self.bk)
+        tiles = ceil_div(p.N * p.Ho * p.Wo, self.bx) * ceil_div(p.total_k, self.bk)
         return tiles * self.split_c
 
     def grid(self) -> Tuple[int, int, int]:
@@ -143,7 +147,9 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "fwd_flex_mfma is a wave64 MFMA kernel"
     if target.async_lds_max_dwords < 4:
         return f"fwd_flex_mfma needs the 16-byte LDS DMA (absent on {arch})"
-    stage = (_BX + spec.bk) * _CK * 2
+    if spec.bx not in (128, 256) or (spec.bx == 128 and spec.bk == 64):
+        return "bx must be 256, or 128 with bk 128 / 256"
+    stage = (spec.bx + spec.bk) * _CK * 2
     if not target.fits_lds(2 * stage):
         return f"LDS {2 * stage} B > {target.lds_capacity_bytes}"
     if p.dtype not in ("fp16", "bf16"):
@@ -205,13 +211,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     dtype = p.dtype
     io_type = _io_type(dtype)
     BK, KT, SP = spec.bk, spec.kt, spec.split_c
+    BX = spec.bx
     WKN = BK // (KT * 16)  # waves of a group along K
     WXN = 4 // WKN  # ... and along X
-    assert WKN * WXN == 4 and WXN * 64 * 2 == _BX
-    NXI, NWI = _BX // 64, BK // 64  # DMA instructions per wave per step
+    assert WKN * WXN == 4 and WXN * 64 * 2 == BX
+    NXI, NWI = BX // 64, BK // 64  # DMA instructions per wave per step
     R, S = p.KH, p.KW
     SH, PH, PW, DH, DW = p.stride, p.PAD, p.PAD_W, p.dil_h, p.dil_w
-    IN_E, W_E = _BX * _CK, BK * _CK  # elements per stage
+    IN_E, W_E = BX * _CK, BK * _CK  # elements per stage
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
@@ -243,7 +250,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     hw = b.mul(p_Ho, p_Wo)
     NX = b.mul(p_N, hw)
-    nxt = b.div(b.add(NX, ci(_BX - 1)), ci(_BX))
+    nxt = b.div(b.add(NX, ci(BX - 1)), ci(BX))
     nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
@@ -268,8 +275,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         pc = b.mod(t, ci(SP))
         tx = b.div(tl, nkt)
         tk = b.mod(tl, nkt)
-        x0 = b.mul(tx, ci(_BX))
-        x1 = b.sub(b.smin(b.add(x0, ci(_BX)), NX), c1)
+        x0 = b.mul(tx, ci(BX))
+        x1 = b.sub(b.smin(b.add(x0, ci(BX)), NX), c1)
         n0, n1 = b.div(x0, hw), b.div(x1, hw)
         same = b.cmp_eq(n0, n1)
         q0 = b.sub(x0, b.mul(n0, hw))
@@ -311,7 +318,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         out = {}
         for i in range(NXI):
             x = b.add(
-                b.mul(info["tx"], ci(_BX)),
+                b.mul(info["tx"], ci(BX)),
                 b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8),
             )
             n = b.div(x, hw)
@@ -455,7 +462,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         a, bb = [], []
         for h in range(2):
             sl = b.mul(b.xor(b.add(ci(h * 4), q), b.mod(r16, ci(8))), ci(8))
-            xrow = b.add(b.add(b.mul(g, ci(_BX // 2)), b.mul(wx, ci(64))), r16)
+            xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(64))), r16)
             krow = b.add(b.mul(wk, ci(KT * 16)), r16)
             bb.append(
                 [
@@ -509,7 +516,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         ln = opaque_lane()
         l16, q = b.mod(ln, ci(16)), b.div(ln, ci(16))
         xbase = b.add(
-            b.add(b.mul(tx, ci(_BX)), b.mul(g, ci(_BX // 2))),
+            b.add(b.mul(tx, ci(BX)), b.mul(g, ci(BX // 2))),
             b.add(b.mul(wx, ci(64)), l16),
         )
         kbase = b.add(b.mul(tk, ci(BK)), b.mul(wk, ci(KT * 16)))
