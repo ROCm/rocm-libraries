@@ -83,6 +83,14 @@ class FwdFlexMfmaSpec:
     problem: DirectConvProblem
     bk: int = 256  # output channels per block tile (256 or 128)
     split_c: int = 1  # pieces of the channel chunks (fp32 slabs when > 1)
+    # WIP: renumber the blocks so each of the 8 XCDs (blocks dealt round-robin)
+    # walks a contiguous run of the tile order, as hipconv's direct_flex does:
+    # neighbouring X tiles (shared input rows) and the K tiles of one X tile
+    # then share an L2.
+    xcd: bool = False
+    # WIP: a channel tail (C % 64 != 0, C % 8 == 0): ceil(C / 64) chunks, the
+    # last chunk's granules past C load zeros (input and weights).
+    c_tail: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -106,7 +114,7 @@ class FwdFlexMfmaSpec:
             f"d{p.dil_h}x{p.dil_w}",
             f"k{self.bk}",
             f"sc{self.split_c}",
-            flags={"bf16": p.dtype == "bf16"},
+            flags={"bf16": p.dtype == "bf16", "xcd": self.xcd, "ct": self.c_tail},
         )
 
     def items(self) -> int:
@@ -160,11 +168,14 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return why
     if spec.bk not in (128, 256):
         return "bk must be 128 or 256"
-    if p.total_c % _CK:
+    if spec.c_tail:
+        if p.total_c % 8 or p.total_c % _CK == 0:
+            return f"c_tail: C {p.total_c} must be a multiple of 8 and not of {_CK}"
+    elif p.total_c % _CK:
         return f"C {p.total_c} must be a multiple of {_CK}"
     if p.total_k % 8:
         return f"K {p.total_k} must be a multiple of 8 (16-byte output writes)"
-    if spec.split_c < 1 or spec.split_c > p.total_c // _CK:
+    if spec.split_c < 1 or spec.split_c > ceil_div(p.total_c, _CK):
         return f"split_c {spec.split_c} must be in [1, C / {_CK}]"
     if p.KH * p.KW > 32:
         return "more than 32 taps (one valid-tap bit per tap)"
@@ -236,9 +247,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
-    nch = b.div(C, ci(_CK))
+    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK)) if spec.c_tail else b.div(C, ci(_CK))
     RSC = b.mul(ci(R * S), C)
     blk = b.block_id_x()
+    if spec.xcd:
+        # 8 XCDs; only when G is a multiple of 8 (else keep the dealt order)
+        g8 = b.div(G, ci(8))
+        xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
+        blk = b.select(b.cmp_eq(b.mod(G, ci(8)), c0), xr, blk)
     full, part = b.div(TI, G), b.mod(TI, G)
     last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
     rounds = b.add(full, b.select(last_ok, c1, c0))
@@ -391,8 +407,17 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         xr = b.buffer_rsrc(params["A"], b.select(live, params["A_bytes"], c0))
         tap = b.add(b.mul(cur["r"], ci(S)), cur["s"])
         sh_t = b.sub(ci(31), tap)
+        if spec.c_tail:
+            # this lane's granule lies past C in the last chunk: zeros
+            tl_ln = opaque_lane()
+            tl_c8 = b.xor(b.mod(tl_ln, ci(8)), b.div(tl_ln, ci(8)))
+            g_ok = b.cmp_lt(
+                b.add(b.mul(cur["ch"], ci(_CK)), b.mul(b.mod(tl_c8, ci(8)), ci(8))), C
+            )
         for i in range(NXI):
             ok = b.cmp_lt(b.shl(cur[f"vm{i}"], sh_t), c0)  # bit tap set
+            if spec.c_tail:
+                ok = b.land(ok, g_ok)
             voff = b.select(ok, b.add(cur[f"xb{i}"], toff), oob)
             dst = b.smem_ptr_add(
                 in_a[st],
@@ -408,7 +433,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             )
             wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
             b.async_buffer_load_lds(
-                wr, dst, cur["wo"], b.add(woff, b.mul(RSC, ci(wsh))), 4
+                wr,
+                dst,
+                b.select(g_ok, cur["wo"], oob) if spec.c_tail else cur["wo"],
+                b.add(woff, b.mul(RSC, ci(wsh))),
+                4,
             )
 
     def frags(st: int):

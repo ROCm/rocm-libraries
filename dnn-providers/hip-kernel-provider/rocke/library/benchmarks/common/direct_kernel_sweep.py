@@ -866,7 +866,7 @@ def transpose_rtc_caps(problem) -> DirectCaps:
 def dgrad_via_fwd_plans(
     cache: KernelCache, problem, arch: str
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
-    """A dense stride-1 dgrad as a forward over dY: the runtime-channel
+    """A stride-1 dgrad (dense, grouped or depthwise) as a forward over dY: the runtime-channel
     transpose writes the flipped, C/K-swapped filter into ``ws_t``, then any
     cached forward plan of the transposed problem
     (``dgrad_4c_transposed_problem``) runs with ``dy`` / ``ws_t`` / ``dx`` as
@@ -874,7 +874,7 @@ def dgrad_via_fwd_plans(
     (and label)."""
     from kernels.common import conv_direct_grouped as dc
 
-    if problem.groups != 1 or problem.stride != 1:
+    if problem.stride != 1:
         return [], []
     tp = dc.dgrad_4c_transposed_problem(problem)
     if tp.PAD < 0 or tp.pad_w < -1:

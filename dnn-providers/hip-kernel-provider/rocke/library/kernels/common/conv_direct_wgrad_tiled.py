@@ -183,7 +183,7 @@ class DirectWgradTiledSpec:
             flags["pp"] = True
         return kernel_name_join(
             self.name,
-            f"f{p.KH}x{p.KW}p{p.PAD}",
+            f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
             f"wt{self.wave_k}x{self.wave_c}",
             f"w{self.waves_k}x{self.waves_c}",
             f"rps{self.rows_per_seg}" if self.rows_per_seg else "rpsH",
@@ -561,7 +561,7 @@ def build_direct_wgrad_tiled(
         xs = []
         for img, col, ch, okr in x_lanes:
             n_i = b.add(n0, img)
-            wi = b.add(q0, b.sub(col, ci(PAD)))
+            wi = b.add(q0, b.sub(col, ci(p.PAD_W)))
             ok = b.land(
                 okr,
                 b.land(b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, p_W)), b.cmp_lt(n_i, p_N)),

@@ -182,6 +182,7 @@ DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # identity lookup (direct_aot_jobs.direct_job_for_identity) both read it.
 PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
+    "direct_wgrad_tiled",
     DIRECT_FWD_FLEX_MFMA,
     DIRECT_FWD_TAP1D_MFMA,
     DIRECT_FWD_SMALLK_WMMA,

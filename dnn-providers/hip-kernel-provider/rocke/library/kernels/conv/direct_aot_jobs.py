@@ -1034,8 +1034,8 @@ DW_WGRAD_CONFIGS = (
 WGRAD_TILED_WAVES = ((2, 2, 2, 2), (2, 2, 4, 2), (2, 1, 2, 2))
 WGRAD_TILED_PIPE = ((2, 0), (5, 6))
 WGRAD_TILED_RPS = (15, 30)
-WGRAD_TILED_BLOCKS = (256, 512)
-WGRAD_TILED_UNFOLD = (1, 4)
+WGRAD_TILED_BLOCKS = (256, 512, 1024)  # WIP: 1024 added
+WGRAD_TILED_UNFOLD = (1, 2, 4, 8)  # WIP: 2 and 8 added
 # Eight-wave blocks of two ping-ponged wave groups, on
 # the plain two-row prefetch of four-wave 32x32 tiles.
 WGRAD_TILED_PINGPONG = ((2, 2, 2, 2), (2, 0), (30,), (256,), (1,))
@@ -1792,6 +1792,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=pad, stride=1, cpg=0, kpg=0)
             for k in (3,)
             for pad in _col_pads(k)
+        )
+        # WIP: the 1x3 / 3x1 layers, "valid" and "same" (per-axis padding).
+        + tuple(
+            DirectCaps(KH=kh, kw=kw, PAD=ph, pad_w=-1 if pw == ph else pw, stride=1, cpg=0, kpg=0)
+            for kh, kw, ph, pw in ((1, 3, 0, 0), (1, 3, 0, 1), (3, 1, 0, 0), (3, 1, 1, 0))
         ),
     ),
     # Depthwise wgrad through LDS rings: 3x3 (8 channels x 9 taps of fp32
@@ -2694,6 +2699,8 @@ def _knob_grid(
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
         for bk, sc in FWD_FLEX_KNOBS:
             yield dict(bk=bk, split_c=sc)
+            yield dict(bk=bk, split_c=sc, xcd=True)
+            yield dict(bk=bk, split_c=sc, c_tail=True)
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
@@ -3257,11 +3264,14 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
-    if variant == _FWD_FLEX_MFMA and (knobs or {}).get("split_c", 1) * 64 > 256:
-        # WIP: a split-C beyond 4 needs a chunk per piece.
-        return replace(
-            probe_problem(caps, dtype, None, None), cpg=64 * knobs["split_c"]
-        )
+    if variant == _FWD_FLEX_MFMA and (
+        (knobs or {}).get("split_c", 1) * 64 > 256 or (knobs or {}).get("c_tail")
+    ):
+        # WIP: a split-C beyond 4 needs a chunk per piece; a channel tail a C
+        # that is not a multiple of 64.
+        sc = knobs.get("split_c", 1)
+        cpg = max(64 * sc, 256) + (8 if knobs.get("c_tail") else 0)
+        return replace(probe_problem(caps, dtype, None, None), cpg=cpg)
     if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA):
         # Ungrouped, the small channel count baked; 128 of the runtime one
         # (a multiple of every channel block and chunk) on a 64x64 image.
