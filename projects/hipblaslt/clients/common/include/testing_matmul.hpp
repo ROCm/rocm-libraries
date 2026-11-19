@@ -2102,12 +2102,7 @@ void testing_matmul(const Arguments& arg)
                                       + " bounds |alpha * D| by " + std::to_string(bound)
                                       + ", which is not below 2^24, so the exact host check "
                                         "does not hold";
-#ifdef GOOGLE_TEST
-                    FAIL() << why;
-#else
-                    hipblaslt_cerr << why << std::endl;
-                    return;
-#endif
+                    HIPBLASLT_FAIL(why);
                 }
             }
         }
