@@ -98,7 +98,7 @@ are exclusive and are read top to bottom:
 | Deep 16 | 64×16×256 / 4×1, grouped-M 8 | K ≥ 2048, 2¹⁴ ≤ output ≤ 2¹⁶, M and N ≥ 64, no 16 KiB stride, outside the Split classes (M > 896) |
 | Deep 32, many rows | 64×32×128 / 4×1, grouped-M 16 | M > 1500, N in 33..64, K ≥ 4096, output ≤ 2¹⁷, no 16 KiB stride |
 | Deep 32 | 64×32×128 / 4×1, grouped-M 16 | K ≥ 2048, 2¹⁶ < output ≤ 2¹⁸, M and N ≥ 64, M not in 65..85, no 16 KiB stride |
-| Micro | 16×16×128 / 1×1 | output ≤ 2¹⁶, K ≥ 64 |
+| Micro | 16×16×128 / 1×1, stagger 4×1 | output ≤ 2¹⁶, K ≥ 64 |
 | Tiny | 32×32×128 / 2×1 | output ≤ 2¹⁷ and K ≥ 64, or the Deep 32 band with M in 65..85 |
 | Small, short K | 64×64×64 / 4×1 | output ≤ 2¹⁹, 48 ≤ K < 128 |
 | Narrow 48 | 128×48×64 / 4×1, grouped-M 8 | K ≥ 128, output > 2¹⁸, M ≥ 8·N, N > 64 and N rounded up to 64 at least 15% above N rounded up to 48 (N in 65..96 or 129..144) |
@@ -109,7 +109,13 @@ are exclusive and are read top to bottom:
 | Wide 128 | 128×128×32 / 4×1 | K ≤ 1024 and output ≥ 2²² |
 | Default | 128×64×64 / 4×1 | everything else with K ≥ 128 |
 
-All use LDS swizzle, grouped-M 4 unless noted, and stagger 8×1. The class
+All use LDS swizzle, grouped-M 4 unless noted, and stagger 8×1 unless noted.
+The stagger and the raster interact: on the one-wave 16-wide tile, eight
+phases with grouped-M 4 run far behind on some outputs of many rows whose
+columns leave a partial second column tile (N in 17..31), and changing either
+one removes it. Micro therefore runs four phases, which is level or ahead on
+every other output measured; dropping the raster instead costs outputs of
+many columns. The class
 edges are measured. Short K loops do not amortise the prologue. The 64×64 and
 128×64 tiles trade places with the number of 128×64 workgroups the output
 makes against the 64 compute units, not with the output size. From a long K

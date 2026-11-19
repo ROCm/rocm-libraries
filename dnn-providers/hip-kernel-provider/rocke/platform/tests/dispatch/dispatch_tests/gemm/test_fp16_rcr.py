@@ -224,23 +224,26 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
         return dispatch_gemm_fp16(GemmRequest(*shape, arch="gfx1201", **selectors))
 
     def test_direct_a_classes_choose_their_tiles(self):
+        # (shape, class, tile, grouped-M raster, K stagger phases)
         cases = (
-            ((160, 160, 1024), "gfx1201_direct_a_micro", (16, 16, 128), 4),
-            ((300, 400, 640), "gfx1201_direct_a_tiny", (32, 32, 128), 4),
-            ((512, 512, 512), "gfx1201_direct_a_small", (64, 64, 64), 4),
-            ((3072, 128, 4096), "gfx1201_direct_a_small_tall", (64, 64, 64), 8),
-            ((8192, 128, 2048), "gfx1201_direct_a_tall", (128, 64, 64), 8),
-            ((2048, 6144, 2560), "gfx1201_direct_a_wide96", (128, 96, 64), 4),
-            ((768, 1536, 2048), "gfx1201_direct_a_wide96", (128, 96, 64), 4),
-            ((4096, 4096, 4096), "gfx1201_direct_a_default", (128, 64, 64), 4),
-            ((128, 8192, 2048), "gfx1201_direct_a_default", (128, 64, 64), 4),
-            ((1000, 64, 2048), "gfx1201_direct_a_deep16", (64, 16, 256), 8),
-            ((384, 384, 2048), "gfx1201_direct_a_deep32", (64, 32, 128), 16),
-            ((6144, 96, 2048), "gfx1201_direct_a_narrow48", (128, 48, 64), 8),
-            ((192, 6144, 1536), "gfx1201_direct_a_low192", (192, 48, 64), 8),
-            ((4096, 4096, 512), "gfx1201_direct_a_wide128", (128, 128, 32), 4),
+            ((160, 160, 1024), "gfx1201_direct_a_micro", (16, 16, 128), 4, 4),
+            ((300, 400, 640), "gfx1201_direct_a_tiny", (32, 32, 128), 4, 8),
+            ((300, 300, 6144), "gfx1201_direct_a_split2", (32, 32, 128), 4, 8),
+            ((64, 100, 6144), "gfx1201_direct_a_split4", (16, 16, 128), 4, 8),
+            ((512, 512, 512), "gfx1201_direct_a_small", (64, 64, 64), 4, 8),
+            ((3072, 128, 4096), "gfx1201_direct_a_small_tall", (64, 64, 64), 8, 8),
+            ((8192, 128, 2048), "gfx1201_direct_a_tall", (128, 64, 64), 8, 8),
+            ((2048, 6144, 2560), "gfx1201_direct_a_wide96", (128, 96, 64), 4, 8),
+            ((768, 1536, 2048), "gfx1201_direct_a_wide96", (128, 96, 64), 4, 8),
+            ((4096, 4096, 4096), "gfx1201_direct_a_default", (128, 64, 64), 4, 8),
+            ((128, 8192, 2048), "gfx1201_direct_a_default", (128, 64, 64), 4, 8),
+            ((1000, 64, 2048), "gfx1201_direct_a_deep16", (64, 16, 256), 8, 8),
+            ((384, 384, 2048), "gfx1201_direct_a_deep32", (64, 32, 128), 16, 8),
+            ((6144, 96, 2048), "gfx1201_direct_a_narrow48", (128, 48, 64), 8, 8),
+            ((192, 6144, 1536), "gfx1201_direct_a_low192", (192, 48, 64), 8, 8),
+            ((4096, 4096, 512), "gfx1201_direct_a_wide128", (128, 128, 32), 4, 8),
         )
-        for shape, spec_id, tile, group in cases:
+        for shape, spec_id, tile, group, stagger in cases:
             with self.subTest(shape=shape):
                 result = self._pick(shape)
                 spec = result.spec
@@ -248,7 +251,9 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 self.assertEqual(
                     (spec.tile.tile_m, spec.tile.tile_n, spec.tile.tile_k), tile
                 )
-                self.assertEqual(spec.trait.group_m, group)
+                self.assertEqual(
+                    (spec.trait.group_m, spec.trait.k_stagger), (group, stagger)
+                )
                 self.assertEqual(is_valid_spec(spec, "gfx1201"), (True, "ok"))
 
     def test_small_and_default_tiles_follow_the_workgroup_count(self):

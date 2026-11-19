@@ -146,6 +146,14 @@ _CLASS_SPLIT_K = {
     "split2_wide": 2,
     "split2": 2,
 }
+# Workgroups that share rows start one K tile apart, eight phases of them. A
+# longer step spreads them further than the caches keep the shared rows.
+_K_STAGGER = 8
+# class -> its own K stagger. On the one-wave 16-wide tile, eight phases with
+# the grouped-M raster run far behind on some outputs of many rows whose
+# columns leave a partial second tile. Four phases do not, and are level or
+# ahead elsewhere; dropping the raster instead costs outputs of many columns.
+_CLASS_K_STAGGER = {"micro": 4}
 # Last resort: any M and N with K a multiple of 16.
 _FALLBACK_TILE = ((64, 64, 64, 4), 4)
 
@@ -243,6 +251,7 @@ def _spec(
     group_m: int,
     row_strides: bool,
     split_k: int = 1,
+    k_stagger: int = _K_STAGGER,
 ) -> UniversalGemmSpec:
     tile_m, tile_n, tile_k, waves = tile
     return UniversalGemmSpec(
@@ -254,9 +263,7 @@ def _spec(
             epilogue="default",
             lds_swizzle=True,
             group_m=group_m,
-            # Workgroups that share rows start one K tile apart. A longer step
-            # spreads them further than the caches keep the shared rows.
-            k_stagger=8,
+            k_stagger=k_stagger,
             k_stagger_step=1,
             row_strides=row_strides,
             split_k=split_k,
@@ -282,6 +289,7 @@ def _candidate(
     tile: Tuple[int, int, int, int],
     group_m: int,
     split_k: int,
+    k_stagger: int,
     priority: int,
     family: str,
     algorithm: str,
@@ -299,7 +307,7 @@ def _candidate(
             return False, why
         if shape_class is not None and direct_a_class(req) != shape_class:
             return False, f"request is outside the direct-A {shape_class} class"
-        spec = _spec(name, dtype, tile, group_m, not req.packed(), split_k)
+        spec = _spec(name, dtype, tile, group_m, not req.packed(), split_k, k_stagger)
         ok, why = is_valid_spec(spec, req.arch)
         if not ok:
             return False, why
@@ -310,7 +318,7 @@ def _candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, GemmRequest)
-        return _spec(name, dtype, tile, group_m, not req.packed(), split_k)
+        return _spec(name, dtype, tile, group_m, not req.packed(), split_k, k_stagger)
 
     candidate = KernelCandidate(
         name=name,
@@ -365,6 +373,7 @@ def gfx1201_direct_a_candidates(
             tile=tile,
             group_m=group_m,
             split_k=_CLASS_SPLIT_K.get(shape_class, 1),
+            k_stagger=_CLASS_K_STAGGER.get(shape_class, _K_STAGGER),
             priority=class_priority,
             **common,
         )
@@ -378,6 +387,7 @@ def gfx1201_direct_a_candidates(
         tile=tile,
         group_m=group_m,
         split_k=1,
+        k_stagger=_K_STAGGER,
         priority=fallback_priority,
         **common,
     )
