@@ -96,7 +96,7 @@ class FwdFlexMfmaSpec:
 
     @property
     def kt(self) -> int:
-        return 8 if self.bk == 256 else 4
+        return {256: 8, 128: 4, 64: 2}[self.bk]
 
     @property
     def threads_per_block(self) -> int:
@@ -166,8 +166,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = pad_w_reason(p)
     if why is not None:
         return why
-    if spec.bk not in (128, 256):
-        return "bk must be 128 or 256"
+    if spec.bk not in (64, 128, 256):
+        return "bk must be 64, 128 or 256"
     if spec.c_tail:
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"c_tail: C {p.total_c} must be a multiple of 8 and not of {_CK}"
@@ -352,7 +352,16 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         m = l8
         gq = b.div(m, ci(4))
         chan = b.add(b.mul(gq, ci(8)), b.mod(m, ci(4)))
-        k = b.add(b.add(b.mul(info["tk"], ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
+        if NWI == 1:
+            # WIP bk 64: one weight DMA per wave; row group w holds channels
+            # (w // 2) * 16 + (w % 2) * 4 + chan (the interleave the wider
+            # tiles reach through their per-instruction channel offsets)
+            wbase = b.add(
+                b.mul(b.div(wave, ci(2)), ci(16)), b.mul(b.mod(wave, ci(2)), ci(4))
+            )
+            k = b.add(b.add(b.mul(info["tk"], ci(BK)), wbase), chan)
+        else:
+            k = b.add(b.add(b.mul(info["tk"], ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
         out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
         return out
 

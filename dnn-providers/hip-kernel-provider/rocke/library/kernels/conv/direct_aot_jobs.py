@@ -1180,7 +1180,7 @@ FWD_FLEX_LAYERS = (
     (7, 1, 3, 0, 1, 1, 1),
 )
 FWD_FLEX_KNOBS = tuple(
-    (bk, sc) for bk in (256, 128) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
+    (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: hipconv sizes its split-K pieces to fill the CUs
 # 1-D tap-reuse forward (direct_fwd_tap1d_mfma, gfx950): 1 x S filters, stride
 # 1, any width dilation and padding; (KW, pad_w, dil_w) rows.  The kernel bakes
