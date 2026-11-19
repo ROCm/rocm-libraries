@@ -15,6 +15,7 @@ instance itself.
 from __future__ import annotations
 
 import itertools
+import os
 import json
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -2715,6 +2716,16 @@ def _knob_grid(
     elif variant == _FWD_FLEX_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        exp = os.environ.get("ROCKE_FLEX_EXP")
+        if exp:
+            # WIP experiments: only the knob set named by ROCKE_FLEX_EXP (a
+            # python dict literal merged into every bk / split_c pair).
+            import ast
+
+            extra = ast.literal_eval(exp)
+            for bk, sc in FWD_FLEX_KNOBS:
+                yield dict(bk=bk, split_c=sc, **extra)
+            return
         for bk, sc in FWD_FLEX_KNOBS:
             yield dict(bk=bk, split_c=sc)
             yield dict(bk=bk, split_c=sc, xcd=True)
