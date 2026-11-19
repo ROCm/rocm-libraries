@@ -15,15 +15,18 @@ chunks:
   and ``kt`` weight fragments from LDS and runs ``4 * kt`` ``mfma_16x16x32``.
 * **LDS-DMA for both operands.** Two stages of (input X256 x 64 channels,
   weights ``bk`` x 64 channels), 16-byte ``buffer_load ... lds`` with the
-  granule swizzle applied on the global side. im2col is a per-lane pixel base
-  (tile constant) plus a scalar tap offset; taps outside the image are
-  dropped by an out-of-range offset (zero fill).
+  granule swizzle applied on the global side. im2col reads a per-wave LDS
+  offset table built at each tile change (per tap and pixel: the input
+  fibre's byte offset, or an out-of-range offset for padding, which zero
+  fills); the chunk is the scalar offset.
 * **Ping-pong DMA schedule.** Barrier instances alternate between the
-  groups' memory and MFMA phases; the DMA of step ``j + 1`` is issued right
-  after instance ``2j`` and waited right before ``2j + 2`` (group 0 issues at
-  its memory-phase start and waits at its MFMA-phase end, group 1, one
-  barrier behind, issues at its MFMA-phase start and waits at its
-  memory-phase end), so every DMA has a whole step to land.
+  groups' memory and MFMA phases; the DMA of step ``j + 1`` is issued after
+  instance ``2j`` and waited right before ``2j + 2`` (group 0 issues at its
+  memory-phase start and waits at its MFMA-phase end; group 1, one barrier
+  behind, forms its offsets in its memory phase, spreads its DMAs over its
+  MFMA phase and waits at its memory-phase end), so every DMA has about a
+  step to land. The kernel must not spill: scratch stores share the DMAs'
+  vmcnt, so a spill puts a full DMA drain into the step.
 * **Tap skipping.** A tile's output rows (and columns, when it lies inside
   one output row) bound the rows / columns each tap reads; the taps whose
   window is entirely padding form a prefix / suffix of the filter rows and
@@ -94,28 +97,6 @@ class FwdFlexMfmaSpec:
     # WIP: pixels per block tile, 256 or 128 (128: a 1 x 4 wave grid per group,
     # for small outputs, as hipconv's X(128) tiles)
     bx: int = 256
-    # WIP: group 1 computes its next cursor and DMA addresses in its memory
-    # phase, so its MFMA phase only issues the DMAs and the MFMAs.
-    pre: bool = False
-    # DEBUG timing probes (wrong results): 1 = no vmcnt waits in the main
-    # loop, 2 = no main-loop DMAs either, 4 = DMAs at fixed (tile) offsets, 5 = real offsets
-    # without the tap-validity mask, 6 = 4-byte DMAs (a quarter of the bytes)
-    dbg: int = 0
-    # WIP issue order: bit 1 = group 0 issues its fragment reads before its
-    # DMAs; bit 2 = group 1 issues its DMAs after the first C(32) half's MFMAs;
-    # bit 4 = group 1 issues them at the end of its memory phase; bit 8 = lane
-    # math by shifts and masks; bit 16 = 32-MFMA phases (two per step and group);
-    # bit 32 = lane-derived LDS / table bases hoisted (no per-step recompute);
-    # bit 64 = group 1 advances its cursor before its fragment reads; bit 128 =
-    # that plus its DMAs spread over its MFMA phase; group 0 order: bit 256 =
-    # offsets + cursor, fragment reads, DMAs; bit 512 = fragment reads, DMAs, cursor;
-    # bit 1024 = group 1's spread DMAs in the first half of its MFMA phase
-    ord: int = 0
-    # WIP: input DMA offsets from a per-wave LDS table (one entry per tap and
-    # pixel, built at each tile change, zero-fill offset for padding taps), as
-    # hipconv's direct_flex does: the cursor keeps no per-pixel registers and
-    # a DMA needs one table read plus the lane's granule
-    tab: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -144,10 +125,6 @@ class FwdFlexMfmaSpec:
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
                 "ct": self.c_tail,
-                "pre": self.pre,
-                f"dbg{self.dbg}": self.dbg > 0,
-                f"o{self.ord}": self.ord > 0,
-                "tab": self.tab,
             },
         )
 
@@ -190,7 +167,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.bx not in (128, 256) or (spec.bx == 128 and spec.bk == 64):
         return "bx must be 256, or 128 with bk 128 / 256"
     stage = (spec.bx + spec.bk) * _CK * 2
-    lds = 2 * stage + (_tab_bytes(spec) if spec.tab else 0)
+    lds = 2 * stage + _tab_bytes(spec)
     if not target.fits_lds(lds):
         return f"LDS {lds} B > {target.lds_capacity_bytes}"
     if p.dtype not in ("fp16", "bf16"):
@@ -225,7 +202,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.split_c < 1 or spec.split_c > ceil_div(p.total_c, _CK):
         return f"split_c {spec.split_c} must be in [1, C / {_CK}]"
     if p.KH * p.KW > 32:
-        return "more than 32 taps (one valid-tap bit per tap)"
+        return "more than 32 taps (the DMA offset table's LDS)"
     if p.Ho < 1 or p.Wo < 1:
         return "empty output"
     # every buffer offset is an i32 over the whole tensor (or workspace slab)
@@ -270,16 +247,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     def ci(v: int) -> Value:
         return b.const_i32(v)
 
-    LB = bool(spec.ord & 8)  # WIP: power-of-two lane math as shifts / masks
-
     def dv(a: Value, n: int) -> Value:
-        if LB and n & (n - 1) == 0:
-            return b.lshr(a, ci(n.bit_length() - 1))
         return b.div(a, ci(n))
 
     def md(a: Value, n: int) -> Value:
-        if LB and n & (n - 1) == 0:
-            return b.land(a, ci(n - 1))
         return b.mod(a, ci(n))
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
@@ -362,12 +333,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     # ---- DMA cursor ------------------------------------------------------------
     SC = ["i", "t", "ch", "ch1", "r", "s", "r0", "r1", "s0", "s1"]
-    LN = [f"xb{i}" for i in range(NXI)] + [f"vm{i}" for i in range(NXI)] + ["wo"]
-    TAB = spec.tab
-    if TAB:
-        LN = ["wo"]
-        RSP = _tab_taps(spec)
-        tab_s = b.smem_alloc(I32, [1, RSP * 64 * NXI], name_hint="flex_tab")
+    LN = ["wo"]
+    # Input DMA offsets: a per-wave LDS table [tap][wave][pixel of 8][instr]
+    # built at each tile change (byte offset of the tap's input fibre, or the
+    # zero-fill offset), as hipconv's direct_flex does: the cursor keeps no
+    # per-pixel registers and a DMA takes one table read plus the lane's
+    # granule. A wave reads only its own rows, so no barrier guards it.
+    RSP = _tab_taps(spec)
+    tab_s = b.smem_alloc(I32, [1, RSP * 64 * NXI], name_hint="flex_tab")
 
     def tab_index(tap: Value, l8: Value) -> Value:
         return b.mul(b.add(b.mul(b.add(b.mul(tap, ci(8)), wave), ci(8)), l8), ci(NXI))
@@ -415,41 +388,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         l8 = dv(ln, 8)
         c8 = b.xor(md(ln, 8), l8)
         out = {}
-        if TAB:
-            build_tab(info, ln, l8)
-        for i in range(0 if TAB else NXI):
-            x = b.add(
-                b.mul(info["tx"], ci(BX)),
-                b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8),
-            )
-            n = b.div(x, hw)
-            rem = b.sub(x, b.mul(n, hw))
-            ho = b.div(rem, p_Wo)
-            wo = b.sub(rem, b.mul(ho, p_Wo))
-            hb = b.sub(b.mul(ho, ci(SH)), ci(PH))
-            wb = b.sub(b.mul(wo, ci(SH)), ci(PW))
-            pix = b.add(b.mul(b.add(b.mul(n, p_Hi), hb), p_Wi), wb)
-            out[f"xb{i}"] = b.mul(b.add(b.mul(pix, C), b.mul(c8, ci(8))), c2)
-            # bit (r * S + s) set: tap (r, s) reads an in-image pixel
-            vm = c0
-            xok = b.cmp_lt(x, NX)
-            for r in range(R):
-                hok = b.land(xok, b.cmp_ult(b.add(hb, ci(r * DH)), p_Hi))
-                for s_ in range(S):
-                    ok = b.land(hok, b.cmp_ult(b.add(wb, ci(s_ * DW)), p_Wi))
-                    vm = b.add(
-                        vm,
-                        b.select(
-                            ok,
-                            (
-                                ci(1 << (r * S + s_))
-                                if r * S + s_ < 31
-                                else ci(-(1 << 31))
-                            ),
-                            c0,
-                        ),
-                    )
-            out[f"vm{i}"] = vm
+        build_tab(info, ln, l8)
         # weight rows: wave w DMAs LDS rows (w * NWI + i) * 8 + l / 8. Row
         # 4g + j of a 16-row tile holds channel (g & 1) * 8 + (g >> 1) * 4 + j,
         # so the permlane32_swap pairs of the epilogue (lane rows 0/2 and 1/3)
@@ -513,48 +452,38 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     in_a = [b.smem_addr_of(v) for v in in_s]
     w_a = [b.smem_addr_of(v) for v in w_s]
 
-    HOIST = bool(spec.ord & 32)  # WIP: lane-derived LDS / table bases live in VGPRs
-    if HOIST:
-        h_r16, h_q = md(lane, 16), dv(lane, 16)
-        h_l8 = dv(lane, 8)
-        h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
-        h_xin, h_kw = [], []
-        for h in range(2):
-            sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
-            xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(64))), h_r16)
-            krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
-            h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
-            h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
-        if TAB:
-            h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+    # lane-derived LDS bases, formed once (the fragment reads add constants)
+    h_r16, h_q = md(lane, 16), dv(lane, 16)
+    h_l8 = dv(lane, 8)
+    h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
+    h_xin, h_kw = [], []
+    for h in range(2):
+        sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
+        xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(64))), h_r16)
+        krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
+        h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
+        h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
+    h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
 
     def dma(cur, st: int):
         """This wave's NXI input + NWI weight DMAs of the cursor's step into stage st."""
         dma_issue(dma_prep(cur), st)
 
     def dma_issue(ops, st: int):
-        if spec.dbg == 2:
-            return
         for kind, i, rsrc, voff, soff in ops:
             base, n = (in_a, NXI) if kind == "x" else (w_a, NWI)
             dst = b.smem_ptr_add(
                 base[st],
                 b.zext(b.mul(b.add(b.mul(wave, ci(n)), ci(i)), ci(1024)), I64),
             )
-            b.async_buffer_load_lds(rsrc, dst, voff, soff, 1 if spec.dbg == 6 else 4)
+            b.async_buffer_load_lds(rsrc, dst, voff, soff, 4)
 
     def dma_prep(cur):
         """(operand, instruction, rsrc, voffset, soffset) of the cursor's DMAs."""
         ops = []
         live = b.cmp_lt(cur["t"], TI)
-        dh = b.mul(cur["r"], ci(DH))
-        dw = b.mul(cur["s"], ci(DW))
-        toff = b.mul(
-            b.add(b.mul(b.add(b.mul(dh, p_Wi), dw), C), b.mul(cur["ch"], ci(_CK))), c2
-        )
         xr = b.buffer_rsrc(params["A"], b.select(live, params["A_bytes"], c0))
         tap = b.add(b.mul(cur["r"], ci(S)), cur["s"])
-        sh_t = b.sub(ci(31), tap)
         if spec.c_tail:
             # this lane's granule lies past C in the last chunk: zeros
             tl_ln = opaque_lane()
@@ -562,34 +491,16 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             g_ok = b.cmp_lt(
                 b.add(b.mul(cur["ch"], ci(_CK)), b.mul(md(tl_c8, 8), ci(8))), C
             )
-        if TAB and HOIST:
-            gran = h_gran
-            ent = b.smem_load_vN(
-                tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
-            )
-        elif TAB:
-            ln = opaque_lane()
-            l8 = dv(ln, 8)
-            gran = b.mul(b.xor(md(ln, 8), l8), ci(16))
-            ent = b.smem_load_vN(tab_s, c0, tab_index(tap, l8), dtype=I32, n=NXI)
-        if TAB:
-            soff = b.mul(cur["ch"], ci(_CK * 2))
-            for i in range(NXI):
-                e = ent if NXI == 1 else b.vec_extract(ent, i)
-                voff = b.add(e, gran)
-                if spec.c_tail:
-                    voff = b.select(g_ok, voff, oob)
-                ops.append(("x", i, xr, voff, soff))
-        for i in range(0 if TAB else NXI):
-            ok = b.cmp_lt(b.shl(cur[f"vm{i}"], sh_t), c0)  # bit tap set
+        ent = b.smem_load_vN(
+            tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
+        )
+        soff = b.mul(cur["ch"], ci(_CK * 2))
+        for i in range(NXI):
+            e = ent if NXI == 1 else b.vec_extract(ent, i)
+            voff = b.add(e, h_gran)
             if spec.c_tail:
-                ok = b.land(ok, g_ok)
-            voff = b.select(ok, b.add(cur[f"xb{i}"], toff), oob)
-            if spec.dbg == 4:
-                voff = cur[f"xb{i}"]
-            elif spec.dbg == 5:
-                voff = b.add(cur[f"xb{i}"], toff)
-            ops.append(("x", i, xr, voff, c0))
+                voff = b.select(g_ok, voff, oob)
+            ops.append(("x", i, xr, voff, soff))
         woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         wr = b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
         for i in range(NWI):
@@ -600,53 +511,20 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     i,
                     wr,
                     b.select(g_ok, cur["wo"], oob) if spec.c_tail else cur["wo"],
-                    ci(0) if spec.dbg == 4 else b.add(woff, b.mul(RSC, ci(wsh))),
+                    b.add(woff, b.mul(RSC, ci(wsh))),
                 )
             )
         return ops
 
-    def frags(st: int, hs=(0, 1)):
-        if HOIST:
-            a, bb = [], []
-            for h in hs:
-                bb.append(
-                    [
-                        b.smem_load_vN(
-                            in_s[st],
-                            c0,
-                            b.add(h_xin[h], ci(xt * 16 * _CK)),
-                            dtype=io_type,
-                            n=8,
-                        )
-                        for xt in range(_XT)
-                    ]
-                )
-                a.append(
-                    [
-                        b.smem_load_vN(
-                            w_s[st],
-                            c0,
-                            b.add(h_kw[h], ci(kt * 16 * _CK)),
-                            dtype=io_type,
-                            n=8,
-                        )
-                        for kt in range(KT)
-                    ]
-                )
-            return a, bb
-        ln = opaque_lane()
-        r16, q = md(ln, 16), dv(ln, 16)
+    def frags(st: int):
         a, bb = [], []
-        for h in hs:
-            sl = b.mul(b.xor(b.add(ci(h * 4), q), md(r16, 8)), ci(8))
-            xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(64))), r16)
-            krow = b.add(b.mul(wk, ci(KT * 16)), r16)
+        for h in range(2):
             bb.append(
                 [
                     b.smem_load_vN(
                         in_s[st],
                         c0,
-                        b.add(b.mul(b.add(xrow, ci(xt * 16)), ci(_CK)), sl),
+                        b.add(h_xin[h], ci(xt * 16 * _CK)),
                         dtype=io_type,
                         n=8,
                     )
@@ -658,7 +536,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     b.smem_load_vN(
                         w_s[st],
                         c0,
-                        b.add(b.mul(b.add(krow, ci(kt * 16)), ci(_CK)), sl),
+                        b.add(h_kw[h], ci(kt * 16 * _CK)),
                         dtype=io_type,
                         n=8,
                     )
@@ -667,16 +545,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             )
         return a, bb
 
-    def mfmas(accs, a, bb, hs=(0, 1), inter=()):
+    def mfmas(accs, a, bb, inter=()):
         """The step's MFMAs; ``inter`` callables are spread evenly between them
         (pinned by scheduling barriers)."""
         accs = list(accs)
-        n = len(hs) * _XT * KT
+        n = 2 * _XT * KT
         every = n // len(inter) if inter else 0
-        if spec.ord & 1024:
-            every //= 2  # WIP: in the first half of the phase
         j = 0
-        for h in hs:
+        for h in range(2):
             for xt in range(_XT):
                 for kt in range(KT):
                     if every and j % every == 0 and j // every < len(inter):
@@ -754,159 +630,35 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     nacc = _XT * KT
     vec4 = zero.type
 
-    def step_ph2(accs, cur, st: int, g1: bool):
-        """WIP (ord bit 16): one step as two ping-pong phase pairs, one per
-        C(32) half: 32-MFMA phases, half the fragments live at a time."""
-        for h in (0, 1):
-            a, bb = frags(st, (h,))
-            if not g1 and h == 0:
-                b.sched_barrier(0)
-                dma(cur, 1 - st)
-                cur = dict(zip(names, cur_adv(cur)))
-            if g1 and h == 1:
-                b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            else:
-                b.s_waitcnt(lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            if g1 and h == 1:
-                dma(cur, st)  # step + 2 into this stage (read by both groups)
-                cur = dict(zip(names, cur_adv(cur)))
-            # mfmas indexes the fragments by half
-            accs = mfmas(accs, [a[0]] * 2, [bb[0]] * 2, (h,))
-            b.sched_barrier(0)
-            if not g1 and h == 1:
-                b.s_waitcnt(vmcnt=0)
-            bar(0)
-        return accs, cur
-
     def step(accs, cur, st: int, g1: bool):
         """One step reading stage st (static); returns (accs, cursor)."""
-        if spec.ord & 16:
-            return step_ph2(accs, cur, st, g1)
-        if not g1 and spec.ord & (256 | 512):
-            if spec.ord & 256:
-                # offsets and the cursor first, then the fragment reads, then
-                # the DMAs (LDS reads ahead of the DMA writes)
-                ops = dma_prep(cur)
-                cur = dict(zip(names, cur_adv(cur)))
-                b.sched_barrier(0)
-                a, bb = frags(st)
-                b.sched_barrier(0)
-                dma_issue(ops, 1 - st)
-            else:
-                # fragment reads, then the DMAs, then the cursor
-                a, bb = frags(st)
-                b.sched_barrier(0)
-                dma(cur, 1 - st)
-                b.sched_barrier(0)
-                cur = dict(zip(names, cur_adv(cur)))
-            b.s_waitcnt(lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            accs = mfmas(accs, a, bb)
-            b.sched_barrier(0)
-            if spec.dbg not in (1, 2, 4):
-                b.s_waitcnt(vmcnt=0)
-            bar(0)
-        elif not g1:
-            if spec.ord & 1:
-                a, bb = frags(st)
-                b.sched_barrier(0)
-                dma(cur, 1 - st)
-                cur = dict(zip(names, cur_adv(cur)))
-            else:
-                dma(cur, 1 - st)
-                cur = dict(zip(names, cur_adv(cur)))
-                a, bb = frags(st)
-            b.s_waitcnt(lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            accs = mfmas(accs, a, bb)
-            b.sched_barrier(0)
-            if spec.dbg not in (1, 2, 4):
-                b.s_waitcnt(vmcnt=0)
-            bar(0)
-        elif spec.pre:
-            a, bb = frags(st)
-            ops = dma_prep(cur)
+        if not g1:
+            dma(cur, 1 - st)
             cur = dict(zip(names, cur_adv(cur)))
-            if spec.dbg in (1, 2, 4):
-                b.s_waitcnt(lgkmcnt=0)
-            else:
-                b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            dma_issue(ops, st)  # step + 2 into this stage (read by both groups)
-            accs = mfmas(accs, a, bb)
-            b.sched_barrier(0)
-            bar(0)
-        elif spec.ord & 128:
-            # as bit 64, with the DMA offsets formed in the memory phase and the
-            # DMAs spread over the MFMA phase (group 0 issues all of its own at
-            # the barrier this phase starts on)
-            cur = dict(zip(names, cur_adv(cur)))
-            b.sched_barrier(0)
-            a, bb = frags(st)
-            ops = dma_prep(cur)
-            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            inter = [
-                (lambda op=op: dma_issue([op], st)) for op in ops
-            ]
-            accs = mfmas(accs, a, bb, inter=inter)
-            b.sched_barrier(0)
-            bar(0)
-        elif spec.ord & 64:
-            # group 1 advances its cursor at the start of its memory phase,
-            # before the fragment reads (nothing but the accumulators live
-            # across a tile change), and issues the DMA at its MFMA phase start
-            cur = dict(zip(names, cur_adv(cur)))
-            b.sched_barrier(0)
-            a, bb = frags(st)
-            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            dma(cur, st)  # step + 2 into this stage (read by both groups)
-            accs = mfmas(accs, a, bb)
-            b.sched_barrier(0)
-            bar(0)
-        elif spec.ord & 4:
-            # group 1 issues its DMA (step + 2 into this stage) at the end of
-            # its memory phase, once its own fragment reads are done (group
-            # 0's reads of this stage ended at the previous barrier); it
-            # waits for all but these DMAs
             a, bb = frags(st)
             b.s_waitcnt(lgkmcnt=0)
             b.sched_barrier(0)
-            dma(cur, st)
-            cur = dict(zip(names, cur_adv(cur)))
-            b.s_waitcnt(vmcnt=NXI + NWI)
-            b.sched_barrier(0)
             bar(1)
             accs = mfmas(accs, a, bb)
             b.sched_barrier(0)
+            b.s_waitcnt(vmcnt=0)
             bar(0)
-        elif spec.ord & 2:
-            a, bb = frags(st)
-            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            b.sched_barrier(0)
-            bar(1)
-            accs = mfmas(accs, a, bb, (0,))
-            b.sched_barrier(0)
-            dma(cur, st)  # step + 2 into this stage (read by both groups)
-            cur = dict(zip(names, cur_adv(cur)))
-            b.sched_barrier(0)
-            accs = mfmas(accs, a, bb, (1,))
         else:
+            # Group 1 advances its cursor at the start of its memory phase,
+            # before the fragment reads (only the accumulators are live across
+            # a tile change: no spills, whose stores would share the DMAs'
+            # vmcnt), forms its DMA offsets there and spreads its DMAs (step +
+            # 2 into this stage, read by both groups) over its MFMA phase;
+            # group 0 issues all of its own at the barrier this phase starts on.
+            cur = dict(zip(names, cur_adv(cur)))
+            b.sched_barrier(0)
             a, bb = frags(st)
+            ops = dma_prep(cur)
             b.s_waitcnt(vmcnt=0, lgkmcnt=0)
             b.sched_barrier(0)
             bar(1)
-            dma(cur, st)  # step + 2 into this stage (read by both groups)
-            cur = dict(zip(names, cur_adv(cur)))
-            accs = mfmas(accs, a, bb)
+            inter = [(lambda op=op: dma_issue([op], st)) for op in ops]
+            accs = mfmas(accs, a, bb, inter=inter)
             b.sched_barrier(0)
             bar(0)
         return accs, cur
@@ -950,9 +702,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         b.s_barrier_bare()
         if g1:
             b.s_barrier_bare()  # group 1 runs one barrier behind
-            dma(cur, 1)
-            if not spec.ord & (64 | 128):
-                cur = dict(zip(names, cur_adv(cur)))
+            dma(cur, 1)  # group 1 advances at its next memory phase
         b.sched_barrier(0)
         outer = b.scf_for_iter(
             c0,
