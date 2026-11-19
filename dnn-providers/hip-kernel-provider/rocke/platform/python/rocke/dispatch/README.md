@@ -85,8 +85,9 @@ Selection is a pure function of the request; it never probes a GPU or timings.
 A request is in the direct-A domain when K is a multiple of 16 and long
 enough for its output band, and the A, B and C byte spans (M and N rounded up
 to whole tiles) are each below 2 GiB. M and N need not divide the tile, and K
-need not be whole tiles: partial tiles are part of the pipeline. The classes
-are exclusive and are read top to bottom:
+need not be whole tiles: partial tiles are part of the pipeline. A packed
+request whose K is a multiple of 8192 is classed by the second table first.
+The classes are exclusive and are read top to bottom:
 
 | Class | Tile M×N×K / waves | Constraint |
 |---|---|---|
@@ -170,11 +171,58 @@ from the unsplit kernel's in the last bit (the partial sums are added in
 another order).
 
 A row stride that is a multiple of 8192 elements (16 KiB) makes the 16 rows
-of one A fragment load alias in the caches. Above the Tiny band such a
-request leaves the classes above: a packed request whose M and N are
-multiples of 64 goes to the long-stride compv4 band below, and every other
-one takes the Small tile up to 2¹⁹ outputs and the Wide 96 tile above. Both
-are slower than the same request at a stride that does not alias.
+of one A fragment load alias in the caches. The split kernels lose far less
+to it than the unsplit ones, so a request with such a stride, with at least
+2¹⁰ outputs, takes a class by its output, read left to right, where one was
+measured ahead. The rows are those of the stride: K for a packed request,
+and the larger multiple when the two strides differ:
+
+| Rows (K) | Class by output |
+|---|---|
+| 16 KiB (8192) | Split 4 to 3·2¹²; Split 4 wide to 2¹⁸ |
+| other odd multiples (24576, 40960, …) | Split 4 to 3·2¹²; Split 4 wide to 2¹⁶; Split 2 to 2¹⁸. With M > 896, Split 2 throughout |
+| multiples of 32 KiB (16384, 32768, …) | Split 4 to 3·2¹²; Split 4 wide to 3·2¹³; Split 2 to 2¹⁶. With M > 896, Split 2 throughout. Deep 32 for 2¹⁷ < output ≤ 3·2¹⁶ with M and N ≥ 160 and not both multiples of 64 |
+
+The output each multiple stops at is measured: on rows of a 32 KiB multiple
+every split kernel is far behind above 2¹⁶ outputs, and the one-wave tiles
+fall behind on some shapes from 3·2¹³; on the other odd multiples the
+two-wave split tile is behind from 2¹⁸. The table comes from 570 shapes
+drawn in five rounds, K from 8192 to 65536, each round checking the rules of
+the one before, and held on 120 shapes drawn after it was fixed. The shapes
+it can lose on have one side of 33 to 47 on rows of a 32 KiB multiple, or
+many rows over that few columns; no stagger or raster setting of a split
+tile recovers them, and neighbouring shapes gain.
+
+Two more cases follow the same table. An output with one side of 7 to 15
+takes Split 4 up to 2¹⁷ outputs, whatever the multiple. A request whose
+stride is such a multiple but not its K follows the table from K 2048 and up
+to 2¹⁷ outputs; above that the unsplit tiles are level or ahead. Both held
+on shapes drawn after they were fixed, the second with both strides and with
+only one of them on such a multiple.
+
+Above those outputs such a request takes the unsplit Small tile up to 2¹⁹
+outputs and the Wide 96 tile above, but with a K stagger made for the
+aliasing. The usual eight phases one K tile apart keep the workgroups within
+512 elements of each other, so they all read the columns that alias. Above
+2¹⁷ outputs they are instead spread over the whole 16 KiB period: four
+phases 2048 elements apart where the output has at most 16 column tiles, and
+32 phases 256 apart where it has more. Either setting is behind on the other
+kind of output, and the eight adjacent phases are behind on both. The
+two-wave Tiny tile takes the same stagger from 2¹⁶ outputs; the 64×32 tile
+gains nothing from it. Both strides have to be on such a multiple: with only
+one, the long stagger gains nothing and loses on some shapes. The phase
+follows the launch index. Taken from the tile's row and column instead, in
+any combination measured, it is behind on most shapes. With the long
+stagger the unsplit tiles are ahead of every split kernel above 2¹⁸ outputs
+on rows of exactly 16 KiB, and ahead of the K-64 LDS tiles on the outputs
+those divide between 2¹⁸ and 2²¹. The rule held on 88 shapes above 2¹⁷
+outputs drawn after it was fixed, 18 of them outputs the LDS tiles divide.
+
+A packed request whose M and N are multiples of 64 goes to the long-stride
+compv4 band below up to 2¹⁸ outputs and above 2²¹. A request with such a
+stride that none of the above takes (a K under 2048 on a stride that is not
+K, a side under 7) keeps the unsplit tiles with the usual stagger, and is
+slower than the same request at a stride that does not alias.
 
 `GemmRequest(lda=..., ldb=...)` gives the row strides of A and B in elements
 (0, the default, is packed). A request with a stride other than K is served

@@ -74,6 +74,26 @@ from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_ge
         (1000, 60, 6000),
         (2000, 40, 6000),
         (1200, 40, 6000),
+        # Packed 16 KiB rows: each class the multiples of 8192 select.
+        (96, 128, 8192),
+        (100, 37, 16384),
+        (300, 300, 8192),
+        (2000, 100, 8192),
+        (1100, 700, 8192),
+        (300, 4000, 8192),
+        (700, 700, 8192),
+        (300, 500, 24576),
+        (200, 200, 32768),
+        (1000, 40, 16384),
+        (300, 500, 16384),
+        # The unsplit tiles there, with either long K stagger, and an output
+        # the LDS tiles divide.
+        (197, 1426, 24576),
+        (832, 832, 16384),
+        # A side under 16 on the split tile, and the two-wave tile with the
+        # long stagger.
+        (15, 3000, 8192),
+        (256, 300, 16384),
     ),
     ids=lambda shape: "x".join(map(str, shape)),
 )
@@ -116,6 +136,12 @@ def _padded(values, stride):
         ((128, 100, 4112), 4144, 4112),
         ((300, 200, 6000), 6000, 6032),
         ((300, 300, 6000), 6032, 6000),
+        # Strides of a 16 KiB multiple that are not the packed K: the split
+        # classes, the long stagger, and one such stride only.
+        ((300, 300, 6000), 8192, 8192),
+        ((100, 90, 12000), 16384, 16384),
+        ((1100, 700, 6000), 8192, 8192),
+        ((200, 300, 6000), 8192, 6032),
     ),
     ids=lambda v: "x".join(map(str, v)) if isinstance(v, tuple) else str(v),
 )

@@ -308,10 +308,8 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 # classes take.
                 ((1000, 64, 2048), {}, "deep16"),
                 ((1024, 64, 4080), {}, "deep16"),
-                # Below the measured sizes, and on a 16 KiB row stride.
+                # Below the measured sizes.
                 ((48, 1024, 2048), {}, "micro"),
-                ((128, 128, 8192), {}, "micro"),
-                ((256, 256, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
             )
         )
 
@@ -331,7 +329,6 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 # Outside them the unsplit tiles stay.
                 ((111, 111, 2048), {}, "micro"),
                 ((48, 512, 2048), {}, "micro"),
-                ((256, 256, 2048), {"lda": 8192, "ldb": 2048}, "micro"),
             )
         )
 
@@ -349,10 +346,9 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 ((1501, 33, 8000), {}, "deep32"),
                 ((2048, 64, 8000), {}, "deep32"),
                 ((1501, 32, 8000), {}, "micro"),
-                # Not below K 4096, above 2^17 outputs or on a 16 KiB stride.
+                # Not below K 4096 or above 2^17 outputs.
                 ((1501, 40, 4080), {}, "micro"),
                 ((2100, 63, 8000), {}, "small_tall"),
-                ((1501, 40, 8192), {}, "micro"),
             )
         )
 
@@ -380,12 +376,10 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 ((64, 64, 752), {}, "micro"),
                 ((90, 91, 768), {}, "split4"),
                 ((91, 91, 768), {}, "micro"),
-                # Below the measured K, sizes and outputs, and on a 16 KiB stride.
+                # Below the measured K, sizes and outputs.
                 ((111, 111, 2032), {}, "micro"),
                 ((15, 4096, 8000), {}, "micro"),
                 ((16, 60, 8000), {}, "micro"),
-                ((128, 128, 16384), {}, "micro"),
-                ((128, 128, 4096), {"lda": 8192, "ldb": 4096}, "micro"),
             )
         )
         for shape, tile, split_k in (
@@ -454,22 +448,78 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
                 self.assertEqual(result.spec.trait.pipeline, "direct_a")
                 self.assertEqual(tuple(result.grid), grid)
 
+    def test_packed_16_kib_rows_split_k_up_to_an_output_set_by_the_multiple(self):
+        self._classes(
+            (
+                # K 8192: four groups, of the 16-row tile and then of the
+                # 32-row one up to 2^18 outputs, whatever M is.
+                ((96, 128, 8192), {}, "split4"),
+                ((111, 111, 8192), {}, "split4_wide"),
+                ((512, 512, 8192), {}, "split4_wide"),
+                ((2048, 128, 8192), {}, "split4_wide"),
+                # Above, the unsplit tiles: no split kernel is ahead of them
+                # with the long stagger.
+                ((897, 512, 8192), {}, "small"),
+                ((896, 400, 8192), {}, "small"),
+                ((896, 513, 8192), {}, "small"),
+                ((896, 600, 8192), {}, "wide96"),
+                ((896, 1171, 8192), {}, "wide96"),
+                ((1024, 3073, 8192), {}, "wide96"),
+                # The other odd multiples: the two-wave tile from 2^16
+                # outputs to 2^18.
+                ((256, 256, 24576), {}, "split4_wide"),
+                ((256, 257, 24576), {}, "split2"),
+                ((512, 512, 40960), {}, "split2"),
+                ((512, 513, 40960), {}, "small"),
+                # Multiples of 32 KiB: the two-wave tile from 3·2^13 outputs,
+                # and no split kernel above 2^16.
+                ((96, 128, 16384), {}, "split4"),
+                ((96, 256, 32768), {}, "split4_wide"),
+                ((96, 257, 32768), {}, "split2"),
+                ((256, 256, 16384), {}, "split2"),
+                ((256, 257, 16384), {}, "tiny"),
+                # There the 64x32 tile takes 2^17 to 3·2^16 outputs with
+                # both sides from 160.
+                ((362, 363, 16384), {}, "deep32"),
+                ((1024, 129, 16384), {}, "small"),
+                ((384, 513, 16384), {}, "small"),
+                # More than 896 rows take the two-wave tile there.
+                ((897, 30, 16384), {}, "split2"),
+                ((897, 30, 24576), {}, "split2"),
+                ((897, 30, 8192), {}, "split4_wide"),
+                # A side from 7 to 15 takes the 16-row split tile.
+                ((15, 4096, 8192), {}, "split4"),
+                ((7, 4096, 16384), {}, "split4"),
+                ((6, 4096, 8192), {}, "micro"),
+                # Not below 2^10 outputs.
+                ((16, 60, 8192), {}, "micro"),
+                # A stride of such a multiple that is not the packed K counts
+                # the same from K 2048: by the stride, and by the larger
+                # multiple when the two differ.
+                ((128, 128, 4096), {"lda": 8192, "ldb": 4096}, "split4_wide"),
+                ((256, 256, 2048), {"lda": 8192, "ldb": 2048}, "split4_wide"),
+                ((256, 256, 2032), {"lda": 8192, "ldb": 2032}, "micro"),
+                ((128, 128, 8192), {"lda": 8192, "ldb": 16384}, "split4_wide"),
+                ((256, 256, 8192), {"lda": 8192, "ldb": 16384}, "split2"),
+                # Such a request keeps the unsplit tiles above 2^17 outputs.
+                ((362, 362, 6000), {"lda": 8192, "ldb": 8192}, "split4_wide"),
+                ((362, 363, 6000), {"lda": 8192, "ldb": 8192}, "small"),
+            )
+        )
+
     def test_direct_a_refuses_what_it_measured_slower_or_cannot_address(self):
-        # Short K loops, 16 KiB row strides above the smallest outputs, and a
-        # C span of 2 GiB or more.
+        # Short K loops, 16 KiB row strides the K-64 LDS tiles divide above
+        # the split-K outputs, and a C span of 2 GiB or more.
         for shape in (
             (1024, 1024, 96),
             (512, 512, 32),
             (256, 256, 48),
             (2048, 2048, 8192),
+            (512, 512, 16384),
             (46336, 46336, 256),
         ):
             with self.subTest(shape=shape):
                 self.assertEqual(self._pick(shape).spec.trait.pipeline, "compv4")
-        # The smallest outputs stay direct on a 16 KiB row stride.
-        self.assertEqual(
-            self._pick((192, 192, 8192)).candidate.spec_id, "gfx1201_direct_a_micro"
-        )
 
     def test_output_bands_and_reduction_bands_choose_legal_tiles(self):
         cases = (
@@ -532,13 +582,49 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
 
     def test_16_kib_strides_stay_direct_where_no_k64_lds_tile_divides(self):
         for shape, spec_id in (
-            ((480, 480, 8192), "gfx1201_direct_a_small"),
+            ((480, 480, 16384), "gfx1201_direct_a_small"),
             ((800, 800, 8192), "gfx1201_direct_a_wide96"),
-            ((1000, 1000, 8192), "gfx1201_direct_a_wide96"),
-            ((832, 832, 8192), "gfx1201_compv4_long_stride_small_grouped"),
+            ((1000, 1000, 16384), "gfx1201_direct_a_wide96"),
+            # And where one divides, between 2^18 and 2^21 outputs.
+            ((576, 576, 8192), "gfx1201_direct_a_small"),
+            ((832, 832, 8192), "gfx1201_direct_a_wide96"),
+            ((1024, 1024, 16384), "gfx1201_direct_a_wide96"),
+            ((2048, 1024, 16384), "gfx1201_direct_a_wide96"),
+            ((512, 512, 16384), "gfx1201_compv4_long_stride_small"),
+            ((2048, 1088, 16384), "gfx1201_compv4_long_stride_small_grouped"),
         ):
             with self.subTest(shape=shape):
                 self.assertEqual(self._pick(shape).candidate.spec_id, spec_id)
+
+    def test_unsplit_tiles_on_packed_16_kib_rows_spread_k_over_the_aliasing_period(
+        self,
+    ):
+        # (phases, step in K tiles): 2048 elements apart up to 16 column
+        # tiles, 256 apart above; the eight adjacent phases everywhere else.
+        for shape, selectors, spec_id, stagger in (
+            ((1100, 700, 8192), {}, "wide96", (4, 32)),
+            ((1100, 1536, 8192), {}, "wide96", (4, 32)),
+            ((1100, 1537, 8192), {}, "wide96", (32, 4)),
+            ((700, 700, 16384), {}, "small", (4, 32)),
+            ((197, 1426, 24576), {}, "small", (32, 4)),
+            ((256, 257, 16384), {}, "tiny", (4, 16)),
+            # With a stride that is not the packed K, from K 2048.
+            ((1100, 700, 6000), {"lda": 8192, "ldb": 8192}, "wide96", (4, 32)),
+            ((1100, 700, 2032), {"lda": 8192, "ldb": 8192}, "wide96", (8, 1)),
+            # Not with only one of the two strides on such a multiple.
+            ((1100, 700, 8192), {"lda": 8192, "ldb": 8224}, "wide96", (8, 1)),
+            # Not on the 64x32 tile or on other strides.
+            ((362, 363, 16384), {}, "deep32", (8, 1)),
+            ((1100, 700, 8000), {}, "default", (8, 1)),
+        ):
+            with self.subTest(shape=shape, **selectors):
+                result = self._pick(shape, **selectors)
+                self.assertEqual(
+                    result.candidate.spec_id, f"gfx1201_direct_a_{spec_id}"
+                )
+                trait = result.spec.trait
+                self.assertEqual((trait.k_stagger, trait.k_stagger_step), stagger)
+                self.assertEqual(is_valid_spec(result.spec, "gfx1201"), (True, "ok"))
 
     def test_row_strides_are_refused_where_no_kernel_takes_them(self):
         with self.assertRaises(ValueError):
@@ -566,11 +652,9 @@ class TestGfx1201Compv4Dispatch(unittest.TestCase):
     def test_long_row_stride_never_takes_a_k32_tile(self):
         for shape, spec_id in (
             ((4096, 4096, 8192), "gfx1201_compv4_long_stride"),
-            ((1024, 1024, 8192), "gfx1201_compv4_long_stride_medium"),
-            ((1024, 1088, 16384), "gfx1201_compv4_long_stride_small_grouped"),
-            ((576, 576, 8192), "gfx1201_compv4_long_stride_small_grouped"),
-            ((512, 512, 8192), "gfx1201_compv4_long_stride_small"),
-            ((384, 384, 8192), "gfx1201_compv4_long_stride_small"),
+            ((3008, 832, 16384), "gfx1201_compv4_long_stride_small_grouped"),
+            ((512, 512, 16384), "gfx1201_compv4_long_stride_small"),
+            ((384, 384, 16384), "gfx1201_compv4_long_stride_small"),
         ):
             with self.subTest(shape=shape):
                 result = self._pick(shape)

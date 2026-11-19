@@ -7,9 +7,11 @@ The palette is measured on gfx1201 FP16. The classes come from timing every
 tile the pipeline admits on random and framework-sized shapes; each one held
 on shapes drawn after it was fixed. Direct A fragment reads need a K loop
 long enough to amortise the prologue. A row stride that is a multiple of
-16 KiB makes the 16 rows of one fragment load alias in the caches: packed
-requests the K-64 LDS tiles divide go to those, and the rest stay here at a
-loss a padded stride avoids. Partial M/N tiles and the K tail are built into
+16 KiB makes the 16 rows of one fragment load alias in the caches. Requests
+with such a stride take the split-K tiles, which lose far less to it, over
+the outputs they were measured ahead on, and above those the unsplit tiles
+with a K stagger spread over the 16 KiB; packed requests the K-64 LDS tiles
+divide go to those where they are ahead. Partial M/N tiles and the K tail are built into
 the pipeline, so M and N are free and K is any multiple of 16. A request with
 row strides other than K gets the same tile with ``row_strides`` set. BF16
 uses the same classes: the kernel differs only in the matrix atom.
@@ -117,6 +119,63 @@ _SPLIT_BANDS = (
     (1 << 16, "split2_wide"),
     (1 << 17, "split2"),
 )
+# Rows of a 16 KiB multiple (a stride of 8192 j elements; packed, that is
+# K = 8192 j). The split kernels are ahead there by more than on other
+# strides, up to an output that depends on the multiple. (largest output,
+# class), read in order; "" leaves the request to the unsplit tiles. Rows of
+# exactly 16 KiB: four groups of the 32-row tile up to 2^18 outputs. Above
+# that the unsplit tiles with the long stagger below are ahead of every
+# split kernel.
+_ALIASING_16K_SPLIT_BANDS = (
+    (3 << 12, "split4"),
+    (1 << 18, "split4_wide"),
+)
+# The other odd multiples (48 KiB, 80 KiB, 112 KiB): the two-wave tile from
+# 2^16 to 2^18 outputs, behind above.
+_ALIASING_SPLIT_BANDS = (
+    (3 << 12, "split4"),
+    (1 << 16, "split4_wide"),
+    (1 << 18, "split2"),
+)
+# Multiples of 32 KiB: the one-wave tiles fall far behind on some shapes from
+# 3·2^13 outputs and every split kernel is behind above 2^16. From 2^17 to
+# 3·2^16 the four-wave 64x32 tile is ahead of the 64x64 one where both sides
+# reach 160; with a shorter side it loses on some shapes. It is not measured
+# against the K-64 LDS tiles, which keep the outputs they divide.
+_ALIASING_32K_ROWS = 16384
+_ALIASING_32K_DEEP_MIN_SIDE = 160
+_ALIASING_32K_SPLIT_BANDS = (
+    (3 << 12, "split4"),
+    (3 << 13, "split4_wide"),
+    (1 << 16, "split2"),
+    (1 << 17, ""),
+    (3 << 16, "deep32"),
+)
+# On such rows the 16-row split tile is also ahead where one side is under
+# 16, down to the 7 measured. A request with a stride other than K was
+# measured from K 2048, and its split classes stop at 2^17 outputs: above,
+# the unsplit tiles are level or ahead.
+_ALIASING_SPLIT_MIN_SIDE = 7
+_ALIASING_THIN_MAX_OUTPUT = 1 << 17
+_ALIASING_STRIDED_MIN_K = 2048
+_ALIASING_STRIDED_MAX_OUTPUT = 1 << 17
+# Above the split outputs, 16 KiB rows take the unsplit two-wave, 64x64 and
+# 128x96 tiles with a K stagger that spreads the workgroups over the whole
+# 16 KiB the rows alias at, instead of over eight adjacent K tiles: four
+# phases 2048 elements apart where the output has at most 16 column tiles,
+# and 32 phases 256 apart where it has more. Either one is behind on the
+# other kind of output, and the eight adjacent phases are behind on both.
+# The 64x32 tile gains nothing from it. The phase has to follow the launch
+# index: taken from the tile's row and column instead, in any combination
+# measured, it is behind.
+_ALIASING_STAGGER_CLASSES = ("tiny", "small", "wide96")
+_ALIASING_STAGGER_MIN_OUTPUT = (1 << 16) + 1
+_ALIASING_STAGGER_FEW_COLUMNS = 16
+_ALIASING_STAGGER_PHASES = (4, 32)
+# With that stagger the direct tiles are ahead of the K-64 LDS tiles on the
+# outputs those divide, between these sizes.
+_ALIASING_LDS_TILE_MAX_SMALL_OUTPUT = 1 << 18
+_ALIASING_LDS_TILE_MIN_LARGE_OUTPUT = (1 << 21) + 1
 
 # class -> (tile M, N, K, waves), GROUP_M
 _CLASS_TILES = {
@@ -158,12 +217,49 @@ _CLASS_K_STAGGER = {"micro": 4}
 _FALLBACK_TILE = ((64, 64, 64, 4), 4)
 
 
+def _aliasing_class(req: GemmRequest, output: int) -> str:
+    """The class of a request with a row stride that is a multiple of 8192
+    where one is measured ahead on such rows, or ``""``."""
+    side = min(req.M, req.N)
+    if output < _SPLIT_MIN_OUTPUT or side < _ALIASING_SPLIT_MIN_SIDE:
+        return ""
+    if not req.packed() and (
+        req.K < _ALIASING_STRIDED_MIN_K or output > _ALIASING_STRIDED_MAX_OUTPUT
+    ):
+        return ""
+    if side < _SPLIT_MIN_SIDE:
+        return "split4" if output <= _ALIASING_THIN_MAX_OUTPUT else ""
+    many_rows = req.M > _SPLIT_MAX_M
+    strides = [s for s in req.row_strides() if s % _ALIASING_STRIDE == 0]
+    rows_16k = all(stride == _ALIASING_STRIDE for stride in strides)
+    if rows_16k:
+        bands = _ALIASING_16K_SPLIT_BANDS
+    elif all(stride % _ALIASING_32K_ROWS for stride in strides):
+        bands = _ALIASING_SPLIT_BANDS
+    else:
+        bands = _ALIASING_32K_SPLIT_BANDS
+    shape_class = next((name for largest, name in bands if output <= largest), "")
+    if many_rows and shape_class in ("split4", "split4_wide") and not rows_16k:
+        # The one-wave tiles are not reliably ahead under many rows of A.
+        return "split2"
+    if shape_class == "deep32" and (
+        min(req.M, req.N) < _ALIASING_32K_DEEP_MIN_SIDE
+        or (req.M % 64 == 0 and req.N % 64 == 0)
+    ):
+        return ""
+    return shape_class
+
+
 def direct_a_class(req: GemmRequest) -> str:
     """The measured direct-A class of ``req``, or ``""`` when it has none."""
     output = req.M * req.N
     if req.K % 16:
         return ""
     aliasing = any(stride % _ALIASING_STRIDE == 0 for stride in req.row_strides())
+    if aliasing:
+        shape_class = _aliasing_class(req, output)
+        if shape_class:
+            return shape_class
     if (
         not aliasing
         and output >= _SPLIT_MIN_OUTPUT
@@ -215,8 +311,18 @@ def direct_a_class(req: GemmRequest) -> str:
             return "small"
         return ""
     if aliasing:
-        # The K-64 LDS tiles are ahead where they can take the request.
-        if req.packed() and req.M % 64 == 0 and req.N % 64 == 0:
+        # The K-64 LDS tiles keep the outputs they divide, outside the sizes
+        # the long stagger puts the direct tiles ahead on.
+        if (
+            req.packed()
+            and req.M % 64 == 0
+            and req.N % 64 == 0
+            and not (
+                _ALIASING_LDS_TILE_MAX_SMALL_OUTPUT
+                < output
+                < _ALIASING_LDS_TILE_MIN_LARGE_OUTPUT
+            )
+        ):
             return ""
         return "wide96" if output > _SMALL_MAX_OUTPUT else "small"
     tall = req.M >= 8 * req.N
@@ -244,6 +350,28 @@ def direct_a_class(req: GemmRequest) -> str:
     return "default"
 
 
+def _k_stagger(
+    req: GemmRequest,
+    shape_class: str | None,
+    tile: Tuple[int, int, int, int],
+    phases: int,
+) -> Tuple[int, int]:
+    """The K stagger of ``req`` on its class: (phases, step in K tiles)."""
+    # Both strides have to alias: with only one on such a stride the long
+    # stagger gains nothing and loses on some shapes.
+    if (
+        shape_class in _ALIASING_STAGGER_CLASSES
+        and req.M * req.N >= _ALIASING_STAGGER_MIN_OUTPUT
+        and all(stride % _ALIASING_STRIDE == 0 for stride in req.row_strides())
+        and (req.packed() or req.K >= _ALIASING_STRIDED_MIN_K)
+    ):
+        few, many = _ALIASING_STAGGER_PHASES
+        columns = -(-req.N // tile[1])
+        phases = few if columns <= _ALIASING_STAGGER_FEW_COLUMNS else many
+        return phases, max(1, _ALIASING_STRIDE // phases // tile[2])
+    return phases, 1
+
+
 def _spec(
     name: str,
     dtype: str,
@@ -252,6 +380,7 @@ def _spec(
     row_strides: bool,
     split_k: int = 1,
     k_stagger: int = _K_STAGGER,
+    k_stagger_step: int = 1,
 ) -> UniversalGemmSpec:
     tile_m, tile_n, tile_k, waves = tile
     return UniversalGemmSpec(
@@ -264,7 +393,7 @@ def _spec(
             lds_swizzle=True,
             group_m=group_m,
             k_stagger=k_stagger,
-            k_stagger_step=1,
+            k_stagger_step=k_stagger_step,
             row_strides=row_strides,
             split_k=split_k,
         ),
@@ -297,6 +426,12 @@ def _candidate(
     dtype: str,
     request_errors: Callable[[OperatorRequest], list],
 ) -> KernelCandidate:
+    def spec_for(req: GemmRequest) -> UniversalGemmSpec:
+        phases, step = _k_stagger(req, shape_class, tile, k_stagger)
+        return _spec(
+            name, dtype, tile, group_m, not req.packed(), split_k, phases, step
+        )
+
     def support(req: OperatorRequest) -> Tuple[bool, str]:
         errors = request_errors(req)
         if errors:
@@ -307,7 +442,7 @@ def _candidate(
             return False, why
         if shape_class is not None and direct_a_class(req) != shape_class:
             return False, f"request is outside the direct-A {shape_class} class"
-        spec = _spec(name, dtype, tile, group_m, not req.packed(), split_k, k_stagger)
+        spec = spec_for(req)
         ok, why = is_valid_spec(spec, req.arch)
         if not ok:
             return False, why
@@ -318,7 +453,7 @@ def _candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, GemmRequest)
-        return _spec(name, dtype, tile, group_m, not req.packed(), split_k, k_stagger)
+        return spec_for(req)
 
     candidate = KernelCandidate(
         name=name,
