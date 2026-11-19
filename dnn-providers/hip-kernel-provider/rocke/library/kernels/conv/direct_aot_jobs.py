@@ -2026,7 +2026,15 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     # helper (_rr_wfmt_job).
     _FWD_RR_MFMA: (
         "fwd",
-        (DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0),),
+        # WIP: pad 0 and 2 as well (pad 2 = the forward over dY of a pad-0
+        # 3x3 dgrad)
+        tuple(DirectCaps(KH=3, PAD=pd, stride=1, cpg=0, kpg=0) for pd in (1, 0, 2))
+        # WIP: 3x1 (column padding 0), incl. the unfolded width-1 tiles that
+        # run folded 1x3 layers
+        + tuple(
+            DirectCaps(KH=3, kw=1, PAD=pd, pad_w=-1 if pd == 0 else 0, stride=1, cpg=0, kpg=0)
+            for pd in (0, 1, 2)
+        ),
     ),
     # 1-D tap-reuse forward on wave64 MFMA (gfx950): KH=1, stride 1, C and K
     # runtime; workspace is always 0 (no split-C helper needed).
@@ -2749,11 +2757,29 @@ def _knob_grid(
     elif variant == _FWD_RR_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        if caps is not None and caps.KW == 1:
+            # WIP: 3x1 tiles, plain and unfolded (32 images per tile)
+            for unf in (False, True):
+                for kw16 in (4, 3, 2):
+                    for odd in (False, True):
+                        kn = {} if kw16 == 4 else {"kw16": kw16}
+                        if odd:
+                            kn["odd_c"] = True
+                        if unf:
+                            kn["unfold"] = True
+                        yield kn
+                        if kw16 == 2:
+                            yield dict(kn, c64=True)
+            return
         yield {}
         yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
         yield dict(kw16=2)  # K64 blocks
         for kw16 in (4, 3, 2):  # an odd number of 64-channel chunks
             yield dict(kw16=kw16, odd_c=True) if kw16 != 4 else dict(odd_c=True)
+        # WIP: one step per filter column (both channel halves) for the K64
+        # block (K96 / K128 would not fit the register file)
+        yield dict(kw16=2, c64=True)
+        yield dict(kw16=2, c64=True, odd_c=True)
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3195,25 +3221,28 @@ def _split_reduce_job(
     )
 
 
-def _rr_wfmt_knobs(kw16: int) -> dict:
-    return {} if kw16 == 4 else {"kw16": kw16}
+def _rr_wfmt_knobs(kw16: int, fw: int = 3) -> dict:
+    kn = {} if kw16 == 4 else {"kw16": kw16}
+    if fw != 3:
+        kn["fw"] = fw
+    return kn
 
 
 def rr_wfmt_identity(
-    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4, fw: int = 3
 ) -> KernelIdentity:
-    """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype
-    and K block)."""
+    """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
+    K block and filter width)."""
     return _identity(
-        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16), dtype
+        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw), dtype
     )
 
 
 def _rr_wfmt_job(
-    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4
+    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4, fw: int = 3
 ) -> BuildJob:
     return _job(
-        rr_wfmt_identity(arch, wave_size, dtype, kw16), _NO_CAPS, _rr_wfmt_knobs(kw16)
+        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw), _NO_CAPS, _rr_wfmt_knobs(kw16, fw)
     )
 
 
@@ -3426,10 +3455,11 @@ def probe_problem(
         # 384 output channels are a whole number of every K block (128, 96,
         # 64); 448 input channels are the odd_c rows' odd chunk count.
         channels = 448 if (knobs or {}).get("odd_c") else 384
+        unf = (knobs or {}).get("unfold", False)
         return DirectConvProblem(
-            N=1,
+            N=64 if unf else 1,
             H=64,
-            W=64,
+            W=1 if unf else 64,
             groups=1,
             cpg=channels,
             kpg=384,
@@ -3712,7 +3742,9 @@ def _caps_jobs(
                 )
             )
         if variant == _FWD_RR_MFMA:
-            cell.append(_rr_wfmt_job(arch, wave_size, dtype, knobs.get("kw16", 4)))
+            cell.append(
+                _rr_wfmt_job(arch, wave_size, dtype, knobs.get("kw16", 4), caps.KW or caps.KH)
+            )
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1

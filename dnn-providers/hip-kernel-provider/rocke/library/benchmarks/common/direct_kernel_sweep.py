@@ -602,13 +602,16 @@ def plan_for(
         # The weight-format pass (KRSC -> MFMA operand tiles in ws_wf), then
         # the conv reading ws_wf as its weights.
         kw16 = spec.kw16
+        fw = problem.KW
         wfmt_id = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw
         )
         entry = cache.entry_meta(wfmt_id)
         if entry is None:
             return None, f"missing cached {_RR_WFMT} helper (rebuild the cache)"
         wfmt_knobs = {} if kw16 == 4 else {"kw16": kw16}
+        if fw != 3:
+            wfmt_knobs["fw"] = fw
         grid, block = make_spec(_RR_WFMT, problem, wfmt_knobs).launch_geometry()
         fmt = DirectStep(
             kernel_name=entry["kernel_name"],
@@ -840,7 +843,40 @@ def direct_plans(
         via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
         plans += via
         rejected += via_rejected
+    if direction == "fwd" and FOLD_1D:
+        fp = folded_1d_problem(problem)
+        if fp is not None:
+            fplans, _ = direct_plans(cache, fp, "fwd", arch)
+            plans += [p for p in fplans if p.identity.algorithm in FOLD_1D_FAMILIES]
     return plans, rejected
+
+
+#: WIP (hipconv comparison, python only): run a 1xS stride-1 forward with no
+#: row padding as the Sx1 forward over [N*H, W, 1, C] (the same bytes), on the
+#: width-1 (unfolded) tiles (ROCKE_FOLD_1D=0 turns it off).
+FOLD_1D = os.environ.get("ROCKE_FOLD_1D", "1") != "0"
+FOLD_1D_FAMILIES = ("direct_fwd_rr_mfma",)
+
+
+def folded_1d_problem(problem):
+    """The Sx1 layer over ``[N*H, W, 1, C]`` equal to the 1xS ``problem``, or None."""
+    from dataclasses import replace as dc_replace
+
+    p = problem
+    if (
+        p.KH != 1
+        or p.KW < 2
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+        or p.groups != 1
+        or getattr(p, "is_3d", False)
+        or p.N * p.H > 2**31 - 64
+    ):
+        return None
+    pw = p.PAD_W
+    return dc_replace(p, N=p.N * p.H, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
 
 
 #: WIP (hipconv comparison, python only): serve a dense stride-1 dgrad with
