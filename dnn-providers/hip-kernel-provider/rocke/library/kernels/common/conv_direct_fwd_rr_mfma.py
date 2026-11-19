@@ -95,9 +95,9 @@ _ST_NT = 2  # store aux: nt (K128 / K64 epilogue; slower for the K96 half-line s
 KW16S = (4, 3, 2)  # 16-channel MFMA tiles per wave: block K 128 / 96 / 64
 
 
-def _step_b(kw16: int) -> int:
-    """Formatted weight bytes per step: [wave_k 2][r 3][k16 kw16] tiles."""
-    return 6 * kw16 * _TILE_B
+def _step_b(kw16: int, nwk: int = 2) -> int:
+    """Formatted weight bytes per step: [wave_k nwk][r 3][k16 kw16] tiles."""
+    return nwk * 3 * kw16 * _TILE_B
 
 
 def _stores(kw16: int) -> int:
@@ -141,6 +141,17 @@ class FwdRrMfmaSpec:
     # WIP: the tile's 32 columns are 32 images of a width-1 layer (a 1xS
     # layer folded to Sx1 over [N*H, W, 1, C]: rows run along the original W)
     unfold: bool = False
+    # WIP: 4 waves along K (2 x 4 wave grid, 8-row tile, block K = 64 * kw16):
+    # half the input re-reads of the K128 block per output channel
+    k4w: bool = False
+
+    @property
+    def nwk(self) -> int:  # waves along K
+        return 4 if self.k4w else 2
+
+    @property
+    def tp(self) -> int:  # output rows per tile
+        return 8 if self.k4w else _TP
 
     @property
     def threads_per_block(self) -> int:
@@ -148,7 +159,7 @@ class FwdRrMfmaSpec:
 
     @property
     def tk(self) -> int:
-        return 32 * self.kw16
+        return 16 * self.nwk * self.kw16
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -163,6 +174,7 @@ class FwdRrMfmaSpec:
                 "oddc": self.odd_c,
                 "c64": self.c64,
                 "unf": self.unfold,
+                "k4w": self.k4w,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -170,7 +182,7 @@ class FwdRrMfmaSpec:
     def tiles(self) -> int:
         p = self.problem
         cols = ceil_div(p.N, _TQ) if self.unfold else p.N * ceil_div(p.Wo, _TQ)
-        return cols * ceil_div(p.Ho, _TP) * (p.total_k // self.tk)
+        return cols * ceil_div(p.Ho, self.tp) * (p.total_k // self.tk)
 
     def grid(self) -> Tuple[int, int, int]:
         return (min(self.tiles(), PERSIST), 1, 1)
@@ -237,7 +249,9 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
 # ---------------------------------------------------------------------------
 
 
-def _wfmt_source(o: int, C: int, kw16: int = 4, fw: int = 3) -> Tuple[int, int, int, int]:
+def _wfmt_source(
+    o: int, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2
+) -> Tuple[int, int, int, int]:
     """KRSC source ``(k, r, s, c)`` of formatted 8-element granule ``o``.
 
     Layout: ``[K/tk][C/64][step 6][wave_k 2][r 3][k16 kw16][lane 64]`` granules
@@ -251,27 +265,27 @@ def _wfmt_source(o: int, C: int, kw16: int = 4, fw: int = 3) -> Tuple[int, int, 
     o //= kw16
     r = o % 3
     o //= 3
-    wk = o % 2
-    o //= 2
+    wk = o % nwk
+    o //= nwk
     st = o % (2 * fw)
     o //= 2 * fw
     nch = C // _CK
     ch = o % nch
     kb = o // nch
     s, half = divmod(st, 2)
-    k = kb * 32 * kw16 + wk * 16 * kw16 + k4 * 16 + _chan(lane % 16)
+    k = kb * 16 * nwk * kw16 + wk * 16 * kw16 + k4 * 16 + _chan(lane % 16)
     c = ch * _CK + half * 32 + (lane // 16) * 8
     return k, r, s, c
 
 
-def fwd_rr_format_weights_reference(w, C: int, kw16: int = 4, fw: int = 3):
+def fwd_rr_format_weights_reference(w, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2):
     """Host reference of the weight format: ``w`` is a KRSC array (numpy or
     torch, any device); returns the formatted flat array."""
     K = w.shape[0]
     flat = w.reshape(K, 3, fw, C)
     out = []
     for o in range(K * 3 * fw * C // 8):
-        k, r, s, c = _wfmt_source(o, C, kw16, fw)
+        k, r, s, c = _wfmt_source(o, C, kw16, fw, nwk)
         out.append(flat[k, r, s, c : c + 8])
     try:
         import torch
@@ -294,6 +308,7 @@ class FwdRrWfmtSpec:
     threads: int = 256
     kw16: int = 4  # the conv's FwdRrMfmaSpec.kw16
     fw: int = 3  # filter width (3x3 or 3x1)
+    nwk: int = 2  # the conv's waves along K
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -302,6 +317,7 @@ class FwdRrWfmtSpec:
             self.name,
             "" if self.kw16 == 4 else f"k{32 * self.kw16}",
             "" if self.fw == 3 else f"w{self.fw}",
+            "" if self.nwk == 2 else f"wk{self.nwk}",
             flags={"bf16": self.problem.dtype == "bf16"},
         )
 
@@ -341,8 +357,9 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     rest = b.div(rest, ci(KW))
     r = b.mod(rest, ci(3))
     rest = b.div(rest, ci(3))
-    wk = b.mod(rest, ci(2))
-    rest = b.div(rest, ci(2))
+    NWKF = spec.nwk
+    wk = b.mod(rest, ci(NWKF))
+    rest = b.div(rest, ci(NWKF))
     FW = spec.fw
     st = b.mod(rest, ci(2 * FW))
     rest = b.div(rest, ci(2 * FW))
@@ -356,7 +373,7 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     chan = b.add(
         b.add(b.mul(b.mod(g, ci(2)), ci(8)), b.mul(b.div(g, ci(2)), ci(4))), b.mod(m, ci(4))
     )
-    k = b.add(b.add(b.mul(kb, ci(32 * KW)), b.mul(wk, ci(16 * KW))), b.add(b.mul(k4, ci(16)), chan))
+    k = b.add(b.add(b.mul(kb, ci(16 * NWKF * KW)), b.mul(wk, ci(16 * KW))), b.add(b.mul(k4, ci(16)), chan))
     c = b.add(
         b.add(b.mul(ch, ci(_CK)), b.mul(half, ci(32))), b.mul(b.div(lane, ci(16)), ci(8))
     )
@@ -388,12 +405,15 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     FW = p.KW  # filter width: 3, or 1 (3x1)
     UNF = spec.unfold
     TC = _TQ + FW - 1  # staged columns
-    DMA_N = _DMA_MAIN + (_DMA_SIDE if FW == 3 else 0)
+    NWK, TPV = spec.nwk, spec.tp
+    TR = TPV + 2  # staged rows
+    DMA_MAIN = ceil_div(TR, 2)  # row pairs (one per ping-pong group)
+    DMA_N = DMA_MAIN + (ceil_div(TR, 8) if FW == 3 else 0)
     FSTEPS = 2 * FW  # formatted-weight steps per chunk (column x half)
     NSTEP = FW if C64 else FSTEPS  # steps per chunk
     # DMAs per carrying step: spread over all but the last step
     DPS = ceil_div(DMA_N, max(1, NSTEP - 1))
-    STEP_B = _step_b(KW)
+    STEP_B = _step_b(KW, NWK)
     CHUNK_B = FSTEPS * STEP_B
     STORES = _stores(KW)
     ST_AUX = 0 if KW == 3 else _ST_NT
@@ -424,7 +444,13 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     wave = b.readfirstlane(b.div(tid, ci(_WAVE)))
     wp = b.mod(wave, c2)
     wq = b.mod(b.div(wave, c2), c2)
-    wk = b.div(wave, ci(4))  # channel half == ping-pong group
+    grp = b.div(wave, ci(4))  # ping-pong group
+    if spec.k4w:  # 1 x 2 x 4 grid: wave = wk * 2 + wq
+        wp = c0
+        wq = b.mod(wave, c2)
+        wk = b.div(wave, c2)
+    else:  # 2 x 2 x 2 grid: the channel half is the ping-pong group
+        wk = grp
 
     def opaque_lane() -> Value:
         # An opaque copy of the lane id: lane-derived addressing is recomputed
@@ -434,7 +460,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
     # ---- tile walk: t -> (k block fastest, pixel tile, row tile, image) ------
     nkb = b.div(K, ci(TK))
-    n_ht = b.div(b.add(p_Ho, ci(_TP - 1)), ci(_TP))
+    n_ht = b.div(b.add(p_Ho, ci(TPV - 1)), ci(TPV))
     if UNF:  # column tiles of 32 images
         n_wt = b.div(b.add(p_N, ci(_TQ - 1)), ci(_TQ))
         T = b.mul(b.mul(n_ht, n_wt), nkb)
@@ -452,7 +478,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         rest = b.div(t, nkb)
         w0 = b.mul(b.mod(rest, n_wt), ci(_TQ))
         rest = b.div(rest, n_wt)
-        h0 = b.mul(b.mod(rest, n_ht), ci(_TP))
+        h0 = b.mul(b.mod(rest, n_ht), ci(TPV))
         n = b.div(rest, n_ht)
         valid = b.cmp_lt(t, T)
         if UNF:  # w0 is the first image; columns are images
@@ -466,7 +492,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
     def w_tile_off(ctx) -> Value:  # this wave's weights of the tile's chunk 0
         return b.mul(
-            b.add(b.mul(b.mul(ctx["kb"], nch), ci(FSTEPS * 6 * KW)), b.mul(wk, ci(3 * KW))),
+            b.add(b.mul(b.mul(ctx["kb"], nch), ci(FSTEPS * NWK * 3 * KW)), b.mul(wk, ci(3 * KW))),
             ci(_TILE_B),
         )
 
@@ -510,22 +536,22 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     def dma_u(u: int, ctx, ch: Value, buf: int, lt: Value, ls: Value):
         """DMA ``u`` (0..11) of this wave for chunk ``ch`` of tile ``ctx``."""
         sh = b.select(b.cmp_gt(ctx["w0"], c0), ci(PW), c0)
-        if u < _DMA_MAIN:
-            r = b.add(wk, ci(2 * u))
+        if u < DMA_MAIN:
+            r = b.add(grp, ci(2 * u))  # < TR: TR is even
             dst = b.add(b.mul(r, ci(TC * _PX_B)), b.mul(b.mod(wave, ci(4)), ci(1024)))
             voff, dw = lt, 4
         else:
-            r = b.add(wave, ci(8 * (u - _DMA_MAIN)))
-            real = b.cmp_lt(r, ci(_TR))
+            r = b.add(wave, ci(8 * (u - DMA_MAIN)))
+            real = b.cmp_lt(r, ci(TR))
             dst = b.select(
                 real,
                 b.add(b.mul(r, ci(TC * _PX_B)), ci(32 * _PX_B)),
-                b.add(ci(_TR * TC * _PX_B), b.mul(b.sub(r, ci(_TR)), ci(256))),
+                b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(256))),
             )
             voff, dw = ls, 1
         h = b.add(b.sub(ctx["h0"], ci(PH)), r)
         rok = b.land(ctx["valid"], b.land(b.cmp_ge(h, c0), b.cmp_lt(h, p_Hi)))
-        if u >= _DMA_MAIN:
+        if u >= DMA_MAIN:
             rok = b.land(rok, real)
         row = b.mul(b.add(b.mul(h, p_Wi), b.sub(ctx["w0"], sh)), b.mul(C, c2))
         so = b.select(rok, b.add(row, b.mul(ch, ci(_PX_B))), c0)
@@ -731,7 +757,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         w0b = load_w(b.add(w_tile_off(ctx0), ci(STEP_B)))
     b.s_waitcnt(vmcnt=0)
     b.s_barrier_bare()
-    with b.scf_if(b.cmp_eq(wk, c1)):  # channel half 1 runs one barrier behind
+    with b.scf_if(b.cmp_eq(grp, c1)):  # group 1 runs one barrier behind
         b.s_barrier_bare()
     b.sched_barrier(0)
 
@@ -813,6 +839,6 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
                     b.scf_yield(*nxt)
             b.scf_yield(*second.results)
     b.s_setprio(0)
-    with b.scf_if(b.cmp_eq(wk, c0)):  # balance the barrier count
+    with b.scf_if(b.cmp_eq(grp, c0)):  # balance the barrier count
         b.s_barrier_bare()
     return b.kernel

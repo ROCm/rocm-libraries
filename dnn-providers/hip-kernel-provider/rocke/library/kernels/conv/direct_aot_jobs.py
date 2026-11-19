@@ -2770,7 +2770,12 @@ def _knob_grid(
                         yield kn
                         if kw16 == 2:
                             yield dict(kn, c64=True)
+                        if kw16 == 4:
+                            yield dict(kn, k4w=True)  # K256
             return
+        # WIP: the K256 block (4 waves along K, 8-row tile)
+        yield dict(k4w=True)
+        yield dict(k4w=True, odd_c=True)
         yield {}
         yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
         yield dict(kw16=2)  # K64 blocks
@@ -3221,28 +3226,42 @@ def _split_reduce_job(
     )
 
 
-def _rr_wfmt_knobs(kw16: int, fw: int = 3) -> dict:
+def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2) -> dict:
     kn = {} if kw16 == 4 else {"kw16": kw16}
     if fw != 3:
         kn["fw"] = fw
+    if nwk != 2:
+        kn["nwk"] = nwk
     return kn
 
 
 def rr_wfmt_identity(
-    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4, fw: int = 3
+    arch: str,
+    wave_size: int,
+    dtype: str = DIRECT_DTYPE,
+    kw16: int = 4,
+    fw: int = 3,
+    nwk: int = 2,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
-    K block and filter width)."""
+    K block, filter width and K wave count)."""
     return _identity(
-        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw), dtype
+        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk), dtype
     )
 
 
 def _rr_wfmt_job(
-    arch: str, wave_size: int, dtype: str = DIRECT_DTYPE, kw16: int = 4, fw: int = 3
+    arch: str,
+    wave_size: int,
+    dtype: str = DIRECT_DTYPE,
+    kw16: int = 4,
+    fw: int = 3,
+    nwk: int = 2,
 ) -> BuildJob:
     return _job(
-        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw), _NO_CAPS, _rr_wfmt_knobs(kw16, fw)
+        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw, nwk),
+        _NO_CAPS,
+        _rr_wfmt_knobs(kw16, fw, nwk),
     )
 
 
@@ -3462,7 +3481,7 @@ def probe_problem(
             W=1 if unf else 64,
             groups=1,
             cpg=channels,
-            kpg=384,
+            kpg=768 if (knobs or {}).get("k4w") else 384,
             KH=caps.KH,
             KW=caps.KW,
             PAD=caps.PAD,
@@ -3743,7 +3762,14 @@ def _caps_jobs(
             )
         if variant == _FWD_RR_MFMA:
             cell.append(
-                _rr_wfmt_job(arch, wave_size, dtype, knobs.get("kw16", 4), caps.KW or caps.KH)
+                _rr_wfmt_job(
+                    arch,
+                    wave_size,
+                    dtype,
+                    knobs.get("kw16", 4),
+                    caps.KW,
+                    4 if knobs.get("k4w") else 2,
+                )
             )
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA)

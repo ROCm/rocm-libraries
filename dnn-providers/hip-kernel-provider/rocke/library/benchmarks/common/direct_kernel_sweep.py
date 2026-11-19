@@ -603,8 +603,9 @@ def plan_for(
         # the conv reading ws_wf as its weights.
         kw16 = spec.kw16
         fw = problem.KW
+        nwk = spec.nwk
         wfmt_id = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
         )
         entry = cache.entry_meta(wfmt_id)
         if entry is None:
@@ -612,6 +613,8 @@ def plan_for(
         wfmt_knobs = {} if kw16 == 4 else {"kw16": kw16}
         if fw != 3:
             wfmt_knobs["fw"] = fw
+        if nwk != 2:
+            wfmt_knobs["nwk"] = nwk
         grid, block = make_spec(_RR_WFMT, problem, wfmt_knobs).launch_geometry()
         fmt = DirectStep(
             kernel_name=entry["kernel_name"],
