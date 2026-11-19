@@ -271,8 +271,11 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "pingpong with q_groups == 1 needs an even wave count"
     if spec.threads_per_block > target.max_threads_per_block:
         return False, "too many threads per block"
-    if p.cpg % _VEC or p.kpg % _VEC:
-        return False, "cpg and kpg must be multiples of 8 (16-byte chunks)"
+    if p.cpg % _VEC or p.kpg % 4:
+        # dY's 16-byte chunks need only 8-byte alignment (kpg % 4): a chunk
+        # that runs past kpg reads the next pixel's channels into dW rows
+        # the epilogue does not store.
+        return False, "cpg must be a multiple of 8 and kpg of 4"
     if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
         return False, "wave tile wider than the group's channels"
     if spec.acc_vgprs() > 192:

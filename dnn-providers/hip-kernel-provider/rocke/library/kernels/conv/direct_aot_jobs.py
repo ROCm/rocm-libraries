@@ -1080,6 +1080,12 @@ WGRAD_TILED_PPX_WAVES = ((2, 2, 4, 2), (2, 2, 2, 4), (2, 1, 4, 2), (1, 2, 2, 4))
 WGRAD_TILED_PPX_PIPE = ((2, 0), (3, 0), (2, 4))
 WGRAD_TILED_PPX_RPS = (0, 48, 96, 192)
 WGRAD_TILED_PPX_UNFOLD = (1, 2, 4)
+# WIP: small 3x3 layers: auto launch with the row tail, four-wave blocks
+# (two per CU) and q-group pairs of small wave tiles.
+WGRAD_TILED_SMALL_WAVES = ((2, 2, 2, 2), (2, 1, 2, 2), (1, 2, 2, 2), (1, 1, 2, 2), (1, 2, 2, 1))
+WGRAD_TILED_SMALL_PIPE = ((2, 0), (3, 0))
+WGRAD_TILED_SMALL_BLOCKS = (256, 512, 1024)
+WGRAD_TILED_SMALL_UNFOLD = (1, 2, 4)
 # Depthwise LDS-ring wgrad (DwWgradLdsSpec): lanes along columns, prefetch,
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
@@ -2583,6 +2589,29 @@ def _knob_grid(
                 yield knobs
                 if rps == 0:
                     yield dict(knobs, row_tail=True)
+        if caps.KH == 3 and caps.kw in (0, 3):
+            for (wk16, wc16, wk, wc), (pf, ru), tb, un, qg in itertools.product(
+                WGRAD_TILED_SMALL_WAVES,
+                WGRAD_TILED_SMALL_PIPE,
+                WGRAD_TILED_SMALL_BLOCKS,
+                WGRAD_TILED_SMALL_UNFOLD,
+                (1, 2),
+            ):
+                knobs = dict(
+                    wave_k16=wk16,
+                    wave_c16=wc16,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=pf,
+                    row_unroll=ru,
+                    rows_per_seg=0,
+                    target_blocks=tb,
+                    unfold_n=un,
+                    row_tail=True,
+                )
+                if qg == 2:
+                    knobs.update(q_groups=2, pingpong=True)
+                yield knobs
         if caps.kw == 1 and caps.KH > 1:
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
                 WGRAD_TILED_COL_WAVES,
