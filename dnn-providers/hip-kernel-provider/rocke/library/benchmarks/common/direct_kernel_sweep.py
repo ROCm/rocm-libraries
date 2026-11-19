@@ -851,6 +851,11 @@ def direct_plans(
         if fp is not None:
             fplans, _ = direct_plans(cache, fp, "fwd", arch)
             plans += [p for p in fplans if p.identity.algorithm in FOLD_1D_FAMILIES]
+    xp = exchanged_hw_problem(problem) if WGRAD_EXCHANGE_HW else None
+    if direction == "wgrad" and xp is not None:
+        via, via_rejected = direct_plans(cache, xp, "wgrad", arch)
+        plans += via
+        rejected += via_rejected
     return plans, rejected
 
 
@@ -880,6 +885,31 @@ def folded_1d_problem(problem):
         return None
     pw = p.PAD_W
     return dc_replace(p, N=p.N * p.H, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
+
+
+#: WIP (python only): also serve a 1xN wgrad on a one-row image with the
+#: cached Nx1 kernels (ROCKE_WGRAD_EXCHANGE_HW=0 turns it off).
+WGRAD_EXCHANGE_HW = os.environ.get("ROCKE_WGRAD_EXCHANGE_HW", "1") != "0"
+
+
+def exchanged_hw_problem(problem):
+    """``problem`` with H and W (and the filter's and padding's axes) swapped,
+    when that is the same bytes: one input row (H = 1) under a 1xN filter
+    without row padding, stride and dilation 1. Packed NHWC [N, 1, W, C] is
+    [N, W, 1, C], and the [K, 1, N, C] filter is [K, N, 1, C]. None otherwise."""
+    p = problem
+    if (
+        p.H != 1
+        or p.KH != 1
+        or p.KW < 2
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+    ):
+        return None
+    pw = p.PAD_W
+    return replace(p, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
 
 
 #: WIP (hipconv comparison, python only): serve a dense stride-1 dgrad with

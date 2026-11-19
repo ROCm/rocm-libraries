@@ -81,7 +81,9 @@ class DirectWgradTiledSpec:
     row_unroll: int = 0
     # Images packed into one 32-column strip: the MFMA reduction runs over
     # unfold_n images x 32 / unfold_n columns, so a narrow image (W = 40, say)
-    # does not leave most of a 32-wide strip empty.
+    # does not leave most of a 32-wide strip empty. Above 4 (up to 32: one
+    # column per image) only for KW == 1, e.g. a 1xN layer run as its Nx1
+    # exchanged view (H = 1: the same bytes with H and W swapped).
     unfold_n: int = 1
     # Two wave groups per block, each streaming its own segments of the same
     # channel tile; their partial gradients meet in LDS before the atomics,
@@ -250,8 +252,13 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     for n, v in (("waves_k", spec.waves_k), ("waves_c", spec.waves_c)):
         if v < 1 or v & (v - 1):
             return False, f"{n} must be a power of two"
-    if spec.unfold_n not in (1, 2, 4):
-        return False, "unfold_n must be 1, 2 or 4"
+    if spec.unfold_n not in (1, 2, 4, 8, 16, 32):
+        return False, "unfold_n must be a power of two up to 32"
+    if spec.unfold_n > 4 and p.KW != 1:
+        # A lane's 8 reduction elements must be 8 consecutive X tile rows:
+        # with fewer than 8 columns per image that holds only without a
+        # column halo (KW == 1: the packed images' columns are contiguous).
+        return False, "unfold_n above 4 needs KW == 1"
     if spec.q_groups not in (1, 2):
         return False, "q_groups must be 1 or 2"
     if spec.pingpong_halves and spec.n_waves % 2:

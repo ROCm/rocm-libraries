@@ -1067,6 +1067,13 @@ WGRAD_TILED_AUTO = (
     ((2, 2, 2, 2), (3, 4), 1),
     ((2, 2, 2, 2), (3, 4), 4),
 )
+# WIP: Nx1 filters (and so 1xN layers on one-row images, run exchanged): up
+# to 32 one-column images packed per strip; eight-wave blocks.
+WGRAD_TILED_COL_WAVES = ((2, 4, 4, 2), (4, 2, 2, 4), (2, 2, 4, 2), (2, 2, 2, 4))
+WGRAD_TILED_COL_UNFOLD = (8, 16, 32)
+WGRAD_TILED_COL_PIPE = ((2, 0), (3, 0))
+# (target_blocks, pingpong) of the auto launch (rows_per_seg 0)
+WGRAD_TILED_COL_LAUNCH = ((256, False), (512, False), (256, True))
 # Depthwise LDS-ring wgrad (DwWgradLdsSpec): lanes along columns, prefetch,
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
@@ -2548,6 +2555,27 @@ def _knob_grid(
                 target_blocks=WGRAD_TILED_AUTO_BLOCKS,
                 unfold_n=un,
             )
+        if caps.kw == 1 and caps.KH > 1:
+            for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
+                WGRAD_TILED_COL_WAVES,
+                WGRAD_TILED_COL_UNFOLD,
+                WGRAD_TILED_COL_PIPE,
+                WGRAD_TILED_COL_LAUNCH,
+            ):
+                knobs = dict(
+                    wave_k16=wk16,
+                    wave_c16=wc16,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=pf,
+                    row_unroll=ru,
+                    rows_per_seg=0,
+                    target_blocks=tb,
+                    unfold_n=un,
+                )
+                if pp:
+                    knobs["pingpong"] = True
+                yield knobs
     elif variant == "direct_wgrad_dw":
         for lw, pf, rps, tb in itertools.product(
             WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
