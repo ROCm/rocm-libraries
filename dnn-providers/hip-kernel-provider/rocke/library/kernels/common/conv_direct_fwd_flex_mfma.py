@@ -84,7 +84,7 @@ class FwdFlexMfmaSpec:
     """One configuration of :func:`build_fwd_flex_mfma`."""
 
     problem: DirectConvProblem
-    bk: int = 256  # output channels per block tile (256 or 128)
+    bk: int = 256  # output channels per block tile (256, 192 (bx 256), 128 or 64)
     split_c: int = 1  # pieces of the channel chunks (fp32 slabs when > 1)
     # WIP: renumber the blocks so each of the 8 XCDs (blocks dealt round-robin)
     # walks a contiguous run of the tile order, as hipconv's direct_flex does:
@@ -184,8 +184,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.cs == 4:
         if spec.bx != 128 or spec.bk != 128 or spec.c_tail:
             return "cs 4: bx 128 and bk 128 only, no c_tail"
-        if p.total_c % (2 * _CK * spec.split_c):
-            return f"cs 4: C must be a multiple of {2 * _CK * spec.split_c} (an even chunk count per piece)"
+        if p.total_c % _CK or p.total_c < 2 * _CK * spec.split_c:
+            return f"cs 4: C must be a multiple of {_CK} and >= {2 * _CK * spec.split_c} (two chunks per piece)"
     stage = (spec.bx + spec.bk) * _CK * 2 * (2 if spec.cs == 4 else 1)
     lds = 2 * stage + _tab_bytes(spec)
     if not target.fits_lds(lds):
@@ -210,8 +210,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = pad_w_reason(p)
     if why is not None:
         return why
-    if spec.bk not in (64, 128, 256):
-        return "bk must be 64, 128 or 256"
+    if spec.bk not in (64, 128, 192, 256):
+        return "bk must be 64, 128, 192 or 256"
+    if spec.bk == 192 and spec.bx != 256:
+        return "bk 192 needs bx 256"
     if spec.c_tail:
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"c_tail: C {p.total_c} must be a multiple of 8 and not of {_CK}"
@@ -429,6 +431,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 b.mul(dv(wave, 2), ci(16)), b.mul(md(wave, 2), ci(4))
             )
             k = b.add(b.add(b.mul(info["tk"], ci(BK)), wbase), chan)
+        elif NWI == 3:
+            # WIP bk 192: a wave's 3 DMAs straddle the 16-row tiles, so the
+            # instruction's channel offset carries the wave too
+            k = b.add(b.mul(info["tk"], ci(BK)), chan)
         else:
             k = b.add(b.add(b.mul(info["tk"], ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
         out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
@@ -526,14 +532,19 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         wr = b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
         for i in range(NWI):
-            wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
+            wsh = ci(((i & 1) * 4 + (i >> 1) * 16) * 2)
+            if NWI == 3:
+                ii = b.add(b.mul(wave, ci(3)), ci(i))
+                wsh = b.mul(
+                    b.add(b.mul(dv(ii, 2), ci(16)), b.mul(md(ii, 2), ci(4))), c2
+                )
             ops.append(
                 (
                     "w",
                     i,
                     wr,
                     b.select(g_ok, cur["wo"], oob) if spec.c_tail else cur["wo"],
-                    b.add(woff, b.mul(RSC, ci(wsh))),
+                    b.add(woff, b.mul(RSC, wsh)),
                 )
             )
         return ops
@@ -1008,14 +1019,14 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             b.s_barrier_bare()
             b.sched_barrier(0)
 
-        CN = ["r", "s", "ch", "r0", "r1", "s0", "s1", "ent"]
+        CN = ["r", "s", "ch", "r0", "r1", "s0", "s1", "ch1", "ent"]
         nacc = _XT * KT
         zero = b.zero_vec_f32(4)
         vec4 = zero.type
 
         def step(accs, cur, wo, j: Value, NS: Value, st: int):
             live = b.cmp_lt(b.add(j, c1), NS)
-            dma(cur, cur["ent"], wo, live, 1 - st)
+            dma(cur, cur["ent"], wo, b.land(live, b.cmp_lt(cur["ch"], cur["ch1"])), 1 - st)
             cur = adv(cur)
             cur["ent"] = entries(cur)
             a, bb = frags(st)
@@ -1126,18 +1137,21 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             info = item_info(t)
             build_tab(info["tx"])
             wo = wlane(info["tk"])
+            # an odd chunk count leaves group 1 a last chunk past ch1: its
+            # DMAs are dead (zero fill) and both groups keep one step count
             NS = b.mul(
                 b.mul(b.sub(info["r1"], info["r0"]), b.sub(info["s1"], info["s0"])),
-                dv(b.sub(info["ch1"], info["ch0"]), 2),
+                dv(b.add(b.sub(info["ch1"], info["ch0"]), c1), 2),
             )
             cur = dict(
                 r=info["r0"], s=info["s0"], ch=b.add(info["ch0"], ci(g)),
                 r0=info["r0"], r1=info["r1"], s0=info["s0"], s1=info["s1"],
+                ch1=info["ch1"],
             )
             # the previous tile's partial reads are done in every wave
             b.s_waitcnt(lgkmcnt=0)
             b.s_barrier_bare()
-            dma(cur, entries(cur), wo, b.cmp_lt(c0, NS), 0)
+            dma(cur, entries(cur), wo, b.cmp_lt(cur["ch"], cur["ch1"]), 0)
             cur = adv(cur)
             cur["ent"] = entries(cur)
             b.s_waitcnt(vmcnt=0)

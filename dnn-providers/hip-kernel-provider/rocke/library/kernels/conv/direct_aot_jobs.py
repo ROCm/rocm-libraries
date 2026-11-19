@@ -2832,6 +2832,9 @@ def _knob_grid(
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
             if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
                 yield dict(bk=bk, split_c=sc, bx=128, cs=4)
+                # WIP: K192 tiles (X256 x K192), plain and channel tail
+                yield dict(bk=192, split_c=sc)
+                yield dict(bk=192, split_c=sc, c_tail=True)
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
