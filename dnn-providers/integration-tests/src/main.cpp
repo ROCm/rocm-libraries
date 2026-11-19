@@ -29,6 +29,7 @@
 #include "harness/SharedHandle.hpp"
 #include "harness/SupportMatrixCollector.hpp"
 #include "harness/TestConfig.hpp"
+#include "harness/TestReport.hpp"
 #include "harness/bundle/BundleRegistration.hpp"
 #include "harness/bundle/HarnessPolicy.hpp"
 #include "harness/bundle/LoadedEngineTable.hpp"
@@ -168,6 +169,10 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--capture-bundles")
             .help("Capture C++ graph tests as JSON bundles into the given directory. "
                   "Each test writes a {suite}/{case}/{case}.json + .meta.json pair.");
+        parser.add_argument("--report-dir")
+            .help("Also write the end-of-run summaries as JSON, to "
+                  "<dir>/hipdnn-<epoch ms>-<n>/report.json. Can also be set via "
+                  "HIPDNN_TEST_REPORT_DIR env var.");
         // On by default so that a lane which forgets to ask for it still gets it: the
         // failure this guards against is a sidecar quietly going stale, and a default
         // of off means every new engine has to remember to opt in before it is
@@ -386,6 +391,12 @@ int main(int argc, char** argv) noexcept
         {
             captureDir = parser.get<std::string>("--capture-bundles");
         }
+
+        // Empty unless --report-dir or HIPDNN_TEST_REPORT_DIR asks for a report.
+        const std::filesystem::path reportDir = hipdnn_integration_tests::resolveReportDir(
+            parser.is_used("--report-dir")
+                ? std::optional<std::filesystem::path>(parser.get<std::string>("--report-dir"))
+                : std::nullopt);
 
         // Parse --test-article argument and load explicit plugin if provided
         std::optional<std::filesystem::path> articlePath;
@@ -661,21 +672,21 @@ int main(int argc, char** argv) noexcept
         // Informational only — the tests themselves already carry the verdict, so
         // this does not touch `result`.
         hipdnn_integration_tests::bundle::UnverifiableBundleReport::get().print();
-        if(!hipdnn_integration_tests::TestConfig::get().writeSupportClaims())
+        const auto& config = hipdnn_integration_tests::TestConfig::get();
+
+        // The same arch token and platform the verdicts were recorded under, so an
+        // entry only repeats them when it genuinely differs from the run.
+        hipdnn_integration_tests::bundle::SupportClaimRunContext run;
+        if(config.hasEngineName())
         {
-            const auto& config = hipdnn_integration_tests::TestConfig::get();
+            run.engine = std::string(config.getEngineName());
+        }
+        run.arch = hipdnn_integration_tests::bundle::baseArchToken(config.getCurrentArch());
+        run.platform = hipdnn_integration_tests::currentPlatform();
+        run.bundleRoot = hipdnn_integration_tests::bundle::resolveDataDir();
 
-            // The same arch token and platform the verdicts were recorded under, so an
-            // entry only repeats them when it genuinely differs from the run.
-            hipdnn_integration_tests::bundle::SupportClaimRunContext run;
-            if(config.hasEngineName())
-            {
-                run.engine = std::string(config.getEngineName());
-            }
-            run.arch = hipdnn_integration_tests::bundle::baseArchToken(config.getCurrentArch());
-            run.platform = hipdnn_integration_tests::currentPlatform();
-            run.bundleRoot = hipdnn_integration_tests::bundle::resolveDataDir();
-
+        if(!config.writeSupportClaims())
+        {
             hipdnn_integration_tests::bundle::printSupportClaimSummary(
                 hipdnn_integration_tests::bundle::supportClaimCoverage(),
                 hipdnn_integration_tests::bundle::SupportClaimVerdicts::get(),
@@ -683,6 +694,38 @@ int main(int argc, char** argv) noexcept
                 run,
                 std::cerr);
         }
+
+        // The summaries printed here and below, as report.json for CI to upload.
+        const auto exportReport = [&](int code) {
+            if(reportDir.empty())
+            {
+                return;
+            }
+            const auto* tests = ::testing::UnitTest::GetInstance();
+            hipdnn_integration_tests::TestReport report;
+            report.run = run;
+            report.gtestFilter = GTEST_FLAG_GET(filter);
+            report.exitCode = code;
+            report.total = tests->test_to_run_count();
+            report.passed = tests->successful_test_count();
+            report.skipped = tests->skipped_test_count();
+            report.failed = tests->failed_test_count();
+            report.verifiers = hipdnn_integration_tests::bundle::VerifierTally::get().counts();
+            if(graphCapture.settings.has_value())
+            {
+                report.captures = hipdnn_integration_tests::CaptureTally::get().counts();
+            }
+            if(!config.writeSupportClaims())
+            {
+                report.supportClaimSummary
+                    = hipdnn_integration_tests::bundle::buildSupportClaimSummary(
+                        hipdnn_integration_tests::bundle::supportClaimCoverage(),
+                        hipdnn_integration_tests::bundle::SupportClaimVerdicts::get(),
+                        hipdnn_integration_tests::bundle::claimMode(),
+                        run);
+            }
+            hipdnn_integration_tests::exportTestReport(reportDir, report, std::cerr);
+        };
 
         int exitCode = result;
 
@@ -784,6 +827,7 @@ int main(int argc, char** argv) noexcept
                               << " more suite(s)\n";
                 }
 
+                exportReport(1);
                 return 1;
             }
         }
@@ -862,6 +906,8 @@ int main(int argc, char** argv) noexcept
 
             hipdnn_integration_tests::SupportMatrixCollector::get().writeMarkdown(allEngineNames);
         }
+
+        exportReport(exitCode);
 
         // handleGuard / streamGuard clean up on the way out.
         return exitCode;

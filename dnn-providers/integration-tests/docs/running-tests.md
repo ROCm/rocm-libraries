@@ -477,6 +477,7 @@ Otherwise, you test the old tree.
 | `--fail-on-unsupported` | | off | Fail instead of skip when no engine supports a graph. **C++ graph tests only.** |
 | `--generate-support-matrix[=file]` | | off | Write a markdown matrix. **C++ graph tests only**; on a default build it writes an empty table. |
 | `--capture-bundles <dir>` | | off | Dump compiled-in C++ graph tests as bundle JSON (see [Adding Tests](adding-tests.md#from-an-existing-c-graph-test)). |
+| `--report-dir <dir>` | `HIPDNN_TEST_REPORT_DIR` | off | Also write the end-of-run summaries as JSON. See [Machine-readable report](#machine-readable-report---report-dir). |
 | `--benchmark` | | off | Time each verified test. See [Time the engine](#4-time-the-engine---benchmark). |
 | `--benchmark-iterations` | | 20 | Timed executions per test. Requires `--benchmark`. |
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
@@ -904,6 +905,35 @@ is green. To tell an expected skip from a regression, read the skip reasons:
 
 The zero-tests guard applies only when bundles are enabled **and** you gave
 `--test-engine` or the bundle root exists.
+
+### Machine-readable report (`--report-dir`)
+
+With `--report-dir <dir>` or `HIPDNN_TEST_REPORT_DIR=<dir>`, the run also writes the
+summaries above as JSON, in a new directory per invocation so that several engines
+and retries in one job never overwrite each other:
+
+```text
+<dir>/hipdnn-<epoch ms>-<n>/report.json
+```
+
+TheRock's test jobs point `HIPDNN_TEST_REPORT_DIR` at the directory they upload to
+S3 after the tests, whether the tests passed or failed; the job summary links to the
+uploaded files.
+
+| Key | Content |
+|---|---|
+| `schema_version` | `1`. |
+| `run` | `engine` (empty without `--test-engine`), `arch`, `platform`, `gtest_filter`. |
+| `exit_code` | The binary's exit code. |
+| `test_coverage` | `total`, `passed`, `skipped`, `failed`: the TEST COVERAGE SUMMARY counts. |
+| `verified_by` | `golden`, `gpu_ref`, `cpu_ref`, `rejected`, `none`: the `Verified by` line. |
+| `graph_capture` | `replayed`, `mismatch`, `declined`, `failed`, `allocated`. Only with `--graph-capture` or `--graph-capture-first-execute`. |
+| `support_claim_summary` | The same object as the support-claim summary block. Only when that block printed. |
+
+The run also writes the report when it stops at `Error: zero tests ran.`, with
+`exit_code` 1 and zero counts. It writes none for the other hard stops, which exit
+before any test runs. A report that cannot be written prints
+`WARNING: could not write the test report …` and does not change the exit code.
 
 ## Runs that look green but are not
 

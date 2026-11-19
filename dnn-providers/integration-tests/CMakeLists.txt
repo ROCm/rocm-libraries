@@ -278,6 +278,7 @@ add_executable(${INTEGRATION_TESTS_EXE}
     src/harness/CpuReferenceGraphExecutorAdapter.cpp
     src/harness/ReferenceExecutorPool.cpp
     src/harness/ReferenceGraphExecutorFactory.cpp
+    src/harness/TestReport.cpp
     src/harness/bundle/FrontendGraphEngineRunner.cpp
     src/harness/bundle/GraphSession.cpp
     src/harness/bundle/HarnessDependencies.cpp
