@@ -217,6 +217,10 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return "3x3 or 3x1, stride 1, dilation 1 only"
     if p.pad_w < -1 or not (0 <= p.PAD <= 2 and 0 <= p.PAD_W <= p.KW - 1):
         return f"padding must be 0..2 (rows) and 0..KW-1 (columns) (got {p.PAD}x{p.PAD_W})"
+    if spec.c64 and p.KW == 1:
+        # one step per chunk: no DMA-free step lets the lagging group's DMAs
+        # land before the other group reads the buffer
+        return "c64 needs at least 2 filter columns"
     if spec.unfold and (p.KW != 1 or p.W != 1):
         return "unfold needs a width-1 layer with a 3x1 filter"
     if p.KW == 1 and not spec.unfold and p.Wo <= 8:

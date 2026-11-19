@@ -2768,8 +2768,6 @@ def _knob_grid(
                         if unf:
                             kn["unfold"] = True
                         yield kn
-                        if kw16 == 2:
-                            yield dict(kn, c64=True)
                         if kw16 == 4:
                             yield dict(kn, k4w=True)  # K256
             return
