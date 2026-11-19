@@ -55,9 +55,7 @@ class RuntimeContractTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.targets = deepcopy(self.policy["targets"])
 
-    def test_config_requires_exact_target_version_for_registered_and_override_arches(
-        self,
-    ):
+    def test_config_requires_exact_target_version(self):
         for arch, version in (("gfx1250", 120500), ("gfx950", 90500)):
             with self.subTest(arch=arch):
                 profile = {
@@ -317,13 +315,20 @@ class RuntimeContractTests(unittest.TestCase):
     def test_ctest_environment_cannot_override_architecture(self):
         with patch.dict(os.environ, {"HSA_DISABLE_GFX12_STRICT": "1"}):
             env = suite_environment(
-                {"ENVIRONMENT": ["ROCJITSU_TEST_LIST=packaged", "HSA_OVERRIDE_GFX_VERSION=9.5.0"]}
+                {
+                    "ENVIRONMENT": [
+                        "ROCJITSU_TEST_LIST=packaged",
+                        "HSA_OVERRIDE_GFX_VERSION=9.5.0",
+                    ]
+                }
             )
         self.assertEqual(env["ROCJITSU_TEST_LIST"], "packaged")
         self.assertNotIn("HSA_OVERRIDE_GFX_VERSION", env)
         self.assertNotIn("HSA_DISABLE_GFX12_STRICT", env)
         with self.assertRaisesRegex(RuntimeError, "Unsupported CTest"):
-            suite_environment({"ENVIRONMENT_MODIFICATION": ["PATH=path_list_prepend:/opt/rocm"]})
+            suite_environment(
+                {"ENVIRONMENT_MODIFICATION": ["PATH=path_list_prepend:/opt/rocm"]}
+            )
 
     def metadata(self, name=SUITE, label=CATEGORY, properties=""):
         (self.directory / "CTestTestfile.cmake").write_text(
