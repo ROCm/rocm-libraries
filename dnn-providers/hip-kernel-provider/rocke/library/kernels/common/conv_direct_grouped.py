@@ -10950,7 +10950,7 @@ class DirectDepthwiseDgradWindowedSpec:
                     "bf16": p.dtype == "bf16",
                     "fwd": self.fwd,
                     f"g{p.cpg}": self.grouped,
-                    "s2": self.out_stride == 2,
+                    "s2": self.out_stride == 2 or (not self.fwd and p.stride == 2),
                 },
             )
         return kernel_name_join(
@@ -11055,9 +11055,10 @@ def _depthwise_dgrad_win_check(
     p = spec.problem
     if p.dtype not in ("fp16", "bf16"):
         return False, f"unsupported dtype {p.dtype!r}; expected fp16 or bf16"
+    # WIP: the dgrad form (not fwd) is grouped too, on the wave64 MFMA.
     grouped = (
         spec.mfma
-        and spec.fwd
+        and (spec.fwd or spec.wave_size == 64)
         and p.cpg == p.kpg
         and p.cpg % DW_DGRAD_MFMA_CH == 0
         and p.cpg <= DW_WIN_MAX_GROUP_CH
@@ -11070,7 +11071,16 @@ def _depthwise_dgrad_win_check(
             f"cpg={p.cpg})"
         )
     if p.stride != 1:
-        return False, f"requires stride=1 (got {p.stride})"
+        # WIP: a stride-2 dgrad walks the zero-upsampled dY (wave64 MFMA, an
+        # even row tile so every tile starts on a real dY row).
+        if not (
+            p.stride == 2
+            and spec.mfma
+            and not spec.fwd
+            and spec.wave_size == 64
+            and spec.block_h % 2 == 0
+        ):
+            return False, f"requires stride=1, or 2 on the mfma dgrad form (got {p.stride})"
     why = dilation_reason(p)
     if why is not None:
         return False, why
@@ -11627,6 +11637,11 @@ def _build_dw_dgrad_win_toeplitz(
 
     FWD = spec.fwd
     S = spec.out_stride
+    # WIP (hipconv comparison): a stride-2 dgrad is the stride-1 dgrad over
+    # dY upsampled with zeros (dY_up[2 i] = dY[i], odd rows/columns zero). The
+    # kernel walks dY_up: odd window rows are skipped at build time (block_h is
+    # even, so h0 is), odd window columns read zero.
+    IS = 1 if FWD else p.stride
     # First window column relative to the tile: the forward pads both axes
     # by the same amount, the row's (equal to the dgrad's for a square filter).
     COL0 = PAD - (KH - 1) if FWD else PAD - (KW - 1)
@@ -11703,6 +11718,17 @@ def _build_dw_dgrad_win_toeplitz(
     # chunk h at slots 0..7.
     tap_bytes = CPG * 2
     w_base = b.mul(b.add(c_wave, k), b.const_i32(KH * KW * tap_bytes))
+    if G8 and not FWD:
+        # The grouped dgrad (WIP) contracts the group's dY channels: slot j of
+        # input chunk h is W[kb + 8 h + j, r, KW - 1 - s, c_loc], gathered with
+        # 16-bit loads (the forward layout [K][KH][KW][cpg] keeps the dX
+        # channel innermost).
+        c_cpg_w = b.const_i32(CPG)
+        kb = b.mul(b.div(c_wave, c_cpg_w), c_cpg_w)
+        c_loc = b.add(b.mod(c_wave, c_cpg_w), k)
+        w_base = b.add(
+            b.mul(kb, b.const_i32(KH * KW * tap_bytes)), b.mul(c_loc, b.const_i32(2))
+        )
     c_KW = b.const_i32(KW)
     is_k = [] if G8 else [b.cmp_eq(k, b.const_i32(j)) for j in range(DW_DGRAD_MFMA_CH)]
     weights: List[List[Value]] = []
@@ -11722,6 +11748,26 @@ def _build_dw_dgrad_win_toeplitz(
                 off = b.select(
                     ok, b.add(w_base, b.mul(tap, b.const_i32(tap_bytes))), oob_lane
                 )
+                if G8 and not FWD:
+                    kk_bytes = KH * KW * tap_bytes
+                    comps = []
+                    for h in range(H8):
+                        halves = [
+                            _buf_load_half(
+                                b,
+                                p.dtype,
+                                b_rsrc,
+                                b.select(
+                                    ok,
+                                    b.add(off, b.const_i32((8 * h + i) * kk_bytes)),
+                                    oob_lane,
+                                ),
+                                c0,
+                            )
+                            for i in range(DW_DGRAD_MFMA_CH)
+                        ]
+                        comps.append(b.vec_pack(halves, io_type))
+                    continue
                 if G8:
                     comps = [
                         _buf_load_vN(
@@ -11811,8 +11857,14 @@ def _build_dw_dgrad_win_toeplitz(
         img_i = b.add(img0, b.div(px, c_U))
         wo = b.add(x0, b.add(b.mod(px, c_U), b.const_i32(COL0)))
         ch_i = b.add(ch_blk, ch8)
+        ok = b.land(b.cmp_lt(idx, b.const_i32(n_in)), b.cmp_lt(img_i, p_N))
+        if IS > 1:
+            # dY_up column wo is dY column wo / 2 when even, zero when odd.
+            c_IS = b.const_i32(IS)
+            ok = b.land(ok, b.cmp_eq(b.mod(wo, c_IS), c0))
+            wo = b.div(wo, c_IS)
         ok = b.land(
-            b.land(b.cmp_lt(idx, b.const_i32(n_in)), b.cmp_lt(img_i, p_N)),
+            ok,
             b.land(b.land(b.cmp_ge(wo, c0), b.cmp_lt(wo, p_Wo)), b.cmp_lt(ch_i, p_G)),
         )
         g_off = b.add(
@@ -11828,11 +11880,27 @@ def _build_dw_dgrad_win_toeplitz(
         for ph in range(KWP)
     ]
 
-    row_ok: Dict[int, Value] = {}
+    row_ok: Dict[int, Optional[Value]] = {}
 
     def load_row(y: int) -> List[Value]:
         """Issue the 16-byte dY window loads of local row ``y``."""
         rel_ho = y + PAD - (KH - 1)
+        if IS > 1:
+            # dY_up row h0 + rel_ho (h0 even): an odd one is zero (never
+            # loaded), an even one is dY row h0 / IS + rel_ho / IS.
+            if rel_ho % IS:
+                row_ok[y] = None
+                return []
+            ho = b.add(b.div(h0, b.const_i32(IS)), b.const_i32(rel_ho // IS))
+            ok = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho))
+            row_ok[y] = ok
+            dy_row = b.select(ok, b.mul(ho, dy_row_bytes), oob_uniform)
+            vals = [
+                _buf_load_vN(b, p.dtype, a_rsrc, b.add(off, dy_row), c0, 4)
+                for _, _, off in in_plan
+            ]
+            b.sched_barrier(0)
+            return vals
         ho = b.add(h0, b.const_i32(rel_ho))
         ok = b.cmp_lt(ho, p_Ho)
         if rel_ho < 0:
@@ -11922,8 +11990,10 @@ def _build_dw_dgrad_win_toeplitz(
         buf = b.const_i32(y % 2)
         rel_ho = y + PAD - (KH - 1)
         halo = rel_ho < 0 or rel_ho >= ROWS
-
-        if halo:
+        if row_ok[y] is None:
+            # A zero row of dY_up (IS > 1): no staging, no MFMAs.
+            rs, slots = [], []
+        elif halo:
             with b.scf_if(row_ok[y]):
                 stage_row(raw, buf)
         else:

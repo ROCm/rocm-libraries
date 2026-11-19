@@ -1652,6 +1652,13 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=pad, stride=1, cpg=1, kpg=1)
             for k in _DEPTHWISE_FILTERS
             for pad in _all_pads(k)
+        )
+        # WIP (hipconv comparison): the MFMA form's stride-2 grouped dgrad
+        # over the zero-upsampled dY ("same" 3x3).
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=c, kpg=c)
+            for k in DW_WIN_FWD_G8_FILTERS
+            for c in DW_WIN_FWD_GROUP_CH
         ),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
@@ -2293,8 +2300,19 @@ def _knob_grid(
         block_hs = DW_WIN_MFMA_BLOCK_H
         if arch in DW_DGRAD_WMMA_ARCHES:
             block_hs += DW_WIN_WMMA_BLOCK_H
+        waves_grid = DW_WIN_MFMA_WAVES
+        if caps is not None and caps.cpg > 1:
+            # The grouped stride-2 dgrad (WIP): whole groups per block, even
+            # row tiles.
+            per_group = caps.cpg // 8
+            waves_grid = tuple(
+                w
+                for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
+                if w <= 8 and w % per_group == 0
+            )
+            block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
         for fold, waves, bh in itertools.product(
-            DW_WIN_MFMA_FOLDS, DW_WIN_MFMA_WAVES, block_hs
+            DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
             yield dict(
                 mfma=True,
@@ -2865,6 +2883,8 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
 
     if knobs.get("mfma"):
+        if caps.stride == 2 and caps.cpg > 1:
+            return None
         if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
             return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
         return None
