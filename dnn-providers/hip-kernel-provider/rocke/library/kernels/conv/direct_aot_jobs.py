@@ -1074,6 +1074,12 @@ WGRAD_TILED_COL_UNFOLD = (8, 16, 32)
 WGRAD_TILED_COL_PIPE = ((2, 0), (3, 0))
 # (target_blocks, pingpong) of the auto launch (rows_per_seg 0)
 WGRAD_TILED_COL_LAUNCH = ((256, False), (512, False), (256, True))
+# WIP: a wider eight-wave ping-pong (halves) search for the dense 3x3 layers:
+# wave tile, (prefetch, row_unroll), rows_per_seg (0: auto), unfold_n.
+WGRAD_TILED_PPX_WAVES = ((2, 2, 4, 2), (2, 2, 2, 4), (2, 1, 4, 2), (1, 2, 2, 4))
+WGRAD_TILED_PPX_PIPE = ((2, 0), (3, 0), (2, 4))
+WGRAD_TILED_PPX_RPS = (0, 48, 96, 192)
+WGRAD_TILED_PPX_UNFOLD = (1, 2, 4)
 # Depthwise LDS-ring wgrad (DwWgradLdsSpec): lanes along columns, prefetch,
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
@@ -2555,6 +2561,28 @@ def _knob_grid(
                 target_blocks=WGRAD_TILED_AUTO_BLOCKS,
                 unfold_n=un,
             )
+        if caps.KH == 3 and caps.kw in (0, 3):
+            for (wk16, wc16, wk, wc), (pf, ru), rps, un in itertools.product(
+                WGRAD_TILED_PPX_WAVES,
+                WGRAD_TILED_PPX_PIPE,
+                WGRAD_TILED_PPX_RPS,
+                WGRAD_TILED_PPX_UNFOLD,
+            ):
+                knobs = dict(
+                    wave_k16=wk16,
+                    wave_c16=wc16,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=pf,
+                    row_unroll=ru,
+                    rows_per_seg=rps,
+                    target_blocks=256,
+                    unfold_n=un,
+                    pingpong=True,
+                )
+                yield knobs
+                if rps == 0:
+                    yield dict(knobs, row_tail=True)
         if caps.kw == 1 and caps.KH > 1:
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
                 WGRAD_TILED_COL_WAVES,
@@ -2576,6 +2604,7 @@ def _knob_grid(
                 if pp:
                     knobs["pingpong"] = True
                 yield knobs
+                yield dict(knobs, row_tail=True)
     elif variant == "direct_wgrad_dw":
         for lw, pf, rps, tb in itertools.product(
             WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS

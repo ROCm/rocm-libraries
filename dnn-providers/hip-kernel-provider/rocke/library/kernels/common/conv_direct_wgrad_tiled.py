@@ -94,6 +94,10 @@ class DirectWgradTiledSpec:
     # the block's waves, which share one row stream.
     q_groups: int = 1
     pingpong: bool = False
+    # WIP (auto launch only): run the strip's H rows as whole unrolled blocks
+    # plus a tail of nested row tests, instead of rounding H up to the
+    # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
+    row_tail: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -183,6 +187,8 @@ class DirectWgradTiledSpec:
             flags[f"qg{self.q_groups}"] = True
         if self.pingpong:
             flags["pp"] = True
+        if self.row_tail:
+            flags["rt"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -271,6 +277,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "wave tile wider than the group's channels"
     if spec.acc_vgprs() > 192:
         return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
+    if spec.row_tail and spec.rows_per_seg:
+        return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if spec.row_unroll < 0:
         return False, "row_unroll must be >= 0"
     if spec.target_blocks < 1:
@@ -467,7 +475,11 @@ def build_direct_wgrad_tiled(
     if AUTO:
         # One segment per strip: all H rows, the row loop's trip count
         # rounded up to the unroll.
-        n_rb = b.div(b.add(p_H, ci(U - 1)), ci(U))
+        if spec.row_tail:
+            n_rb = b.div(p_H, ci(U))
+            n_tail = b.sub(p_H, b.mul(n_rb, ci(U)))
+        else:
+            n_rb = b.div(b.add(p_H, ci(U - 1)), ci(U))
         total_segs = b.mul(n_ng, n_q)
     else:
         n_hb = b.div(b.add(p_H, ci(HPB - 1)), ci(HPB))
@@ -811,6 +823,36 @@ def build_direct_wgrad_tiled(
                 )
             b.scf_yield(*accs_i, *[v for j in range(1, KH) for v in ring_i[j]])
         accs_out = list(row_loop.results[:n_acc])
+        if spec.row_tail and U > 1:
+            ring_t = [[zero_frag] * WK16] + [
+                list(row_loop.results[n_acc + (j - 1) * WK16 : n_acc + j * WK16])
+                for j in range(1, KH)
+            ]
+            t_tail = b.add(b.mul(n_rb, ci(U)), ci(T_PRO))
+            acc_type = zero_acc.type
+
+            def tail(u, ring_u, accs_u):
+                """Tail rows u.. of the strip, each nested in the previous
+                row's test (one straight path with exits off it)."""
+                branch = b.scf_if_else(b.cmp_lt(ci(u), n_tail), [acc_type] * n_acc)
+                with branch as (then_ctx, else_ctx):
+                    with then_ctx:
+                        ring_n, accs_n = step(
+                            (T_PRO + u) % NB,
+                            b.add(t_tail, ci(u)),
+                            ring_u,
+                            accs_u,
+                            True,
+                            issue,
+                        )
+                        if u + 1 < U - 1:
+                            accs_n = tail(u + 1, ring_n, accs_n)
+                        b.scf_yield(*accs_n)
+                    with else_ctx:
+                        b.scf_yield(*accs_u)
+                return list(branch.results)
+
+            accs_out = tail(0, ring_t, accs_out)
         # Drain the dummy tail DMAs before the next segment reuses the buffers.
         b.s_waitcnt(vmcnt=0, lgkmcnt=0)
         b.s_barrier_bare()
