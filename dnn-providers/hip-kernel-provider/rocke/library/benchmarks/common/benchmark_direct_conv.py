@@ -328,6 +328,10 @@ def parse_miopen_cmd_direct(cmd: str):
     # variant. Every other problem keeps one padding for both axes.
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
+        # WIP: a stride-1 dgrad runs as a forward (dgrad via forward), and the
+        # tiled wgrad takes a column padding
+        or (miopen_args.forw == 2 and sH == 1 and not dilated)
+        or (miopen_args.forw == 4 and groups == 1 and sH == 1 and not dilated)
         or (
             miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated
         )
