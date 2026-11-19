@@ -98,6 +98,14 @@ class DirectWgradTiledSpec:
     # plus a tail of nested row tests, instead of rounding H up to the
     # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
     row_tail: bool = False
+    # WIP (small images): one block per channel tile walks every segment, so
+    # nothing else adds into its dW tile and the epilogue stores instead of
+    # adding atomically (dW-bound layers: big C x K, few pixels).
+    one_split: bool = False
+    # WIP (grouped, small groups): every wave owns a whole group (kpg ==
+    # wave_k, cpg == wave_c), so a block covers n_waves consecutive groups,
+    # whose dY / X channels are one contiguous run each.
+    gpack: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -109,11 +117,11 @@ class DirectWgradTiledSpec:
 
     @property
     def block_k(self) -> int:
-        return self.wave_k * self.waves_k
+        return self.wave_k * (self.n_waves if self.gpack else self.waves_k)
 
     @property
     def block_c(self) -> int:
-        return self.wave_c * self.waves_c
+        return self.wave_c * (self.n_waves if self.gpack else self.waves_c)
 
     @property
     def n_waves(self) -> int:
@@ -189,6 +197,10 @@ class DirectWgradTiledSpec:
             flags["pp"] = True
         if self.row_tail:
             flags["rt"] = True
+        if self.one_split:
+            flags["os"] = True
+        if self.gpack:
+            flags["gp"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -203,6 +215,8 @@ class DirectWgradTiledSpec:
     # ---- host-side launch geometry (mirrors the in-kernel decode) ----
     def n_channel_tiles(self) -> int:
         p = self.problem
+        if self.gpack:
+            return ceil_div(p.groups, self.n_waves)
         return p.groups * ceil_div(p.kpg, self.block_k) * ceil_div(p.cpg, self.block_c)
 
     def n_segments(self) -> int:
@@ -214,6 +228,8 @@ class DirectWgradTiledSpec:
         )
 
     def n_splits(self) -> int:
+        if self.one_split:
+            return 1
         tiles = self.n_channel_tiles()
         if self.rows_per_seg:
             per_tile = ceil_div(self.target_blocks, tiles)
@@ -276,6 +292,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         # that runs past kpg reads the next pixel's channels into dW rows
         # the epilogue does not store.
         return False, "cpg must be a multiple of 8 and kpg of 4"
+    if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
+        return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
     if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
         return False, "wave tile wider than the group's channels"
     if spec.acc_vgprs() > 192:
@@ -424,14 +442,15 @@ def build_direct_wgrad_tiled(
     DY_ELEMS = QG * GDY_ELEMS
     X_ELEMS = QG * GX_ELEMS
 
+    GP = spec.gpack
     k_origins = tuple(
         wk * spec.wave_k + mi * _ATOM
-        for wk in range(spec.waves_k)
+        for wk in range(NW if GP else spec.waves_k)
         for mi in range(WK16)
     )
     c_origins = tuple(
         wc * spec.wave_c + ni * _ATOM
-        for wc in range(spec.waves_c)
+        for wc in range(NW if GP else spec.waves_c)
         for ni in range(WC16)
     )
     swz_k = pick_swizzle(CHK, (0,), WU, WU, k_origins)
@@ -470,9 +489,12 @@ def build_direct_wgrad_tiled(
         qg, wave = c0, wave_all
 
     # ---- grid decode --------------------------------------------------------
-    n_k_tiles = b.div(b.add(c_kpg, ci(BK - 1)), ci(BK))
-    n_c_tiles = b.div(b.add(c_cpg, ci(BC - 1)), ci(BC))
-    n_ch_tiles = b.mul(b.mul(p_groups, n_k_tiles), n_c_tiles)
+    if GP:
+        n_ch_tiles = b.div(b.add(p_groups, ci(NW - 1)), ci(NW))
+    else:
+        n_k_tiles = b.div(b.add(c_kpg, ci(BK - 1)), ci(BK))
+        n_c_tiles = b.div(b.add(c_cpg, ci(BC - 1)), ci(BC))
+        n_ch_tiles = b.mul(b.mul(p_groups, n_k_tiles), n_c_tiles)
     n_q = b.div(b.add(p_Wo, ci(WU - 1)), ci(WU))
     n_ng = b.div(b.add(p_N, ci(UN - 1)), ci(UN))
     if AUTO:
@@ -495,7 +517,7 @@ def build_direct_wgrad_tiled(
         per_tile = b.div(
             b.add(ci(spec.target_blocks), b.sub(n_ch_tiles, c1)), n_ch_tiles
         )
-    n_splits = b.smin(seg_splits, per_tile)
+    n_splits = c1 if spec.one_split else b.smin(seg_splits, per_tile)
 
     # Dispatch deals block ids round-robin over 8 XCDs; renumber so each XCD
     # gets a contiguous run, i.e. the channel tiles of the same segments,
@@ -509,16 +531,26 @@ def build_direct_wgrad_tiled(
     lin = b.add(b.add(b.mul(xcd, per), b.smin(xcd, rem)), pos)
     ch_tile = b.mod(lin, n_ch_tiles)
     split = b.div(lin, n_ch_tiles)
-    c_tile = b.mod(ch_tile, n_c_tiles)
-    gk = b.div(ch_tile, n_c_tiles)
-    k_tile = b.mod(gk, n_k_tiles)
-    group = b.div(gk, n_k_tiles)
-    k_blk0 = b.add(b.mul(group, c_kpg), b.mul(k_tile, ci(BK)))  # global k
-    c_blk0 = b.mul(c_tile, ci(BC))  # in-group c
-    c_glb0 = b.add(b.mul(group, c_cpg), c_blk0)
+    if GP:
+        # Block = NW consecutive groups; wave w owns group gb * NW + w.
+        g_blk0 = b.mul(ch_tile, ci(NW))
+        k_blk0 = b.mul(g_blk0, c_kpg)  # global k
+        c_glb0 = b.mul(g_blk0, c_cpg)
+        c_blk0 = c0
+        group = b.add(g_blk0, wave)
+        wave_k_id = wave
+        wave_c_id = wave
+    else:
+        c_tile = b.mod(ch_tile, n_c_tiles)
+        gk = b.div(ch_tile, n_c_tiles)
+        k_tile = b.mod(gk, n_k_tiles)
+        group = b.div(gk, n_k_tiles)
+        k_blk0 = b.add(b.mul(group, c_kpg), b.mul(k_tile, ci(BK)))  # global k
+        c_blk0 = b.mul(c_tile, ci(BC))  # in-group c
+        c_glb0 = b.add(b.mul(group, c_cpg), c_blk0)
 
-    wave_k_id = b.mod(wave, ci(spec.waves_k))
-    wave_c_id = b.div(wave, ci(spec.waves_k))
+        wave_k_id = b.mod(wave, ci(spec.waves_k))
+        wave_c_id = b.div(wave, ci(spec.waves_k))
 
     a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
     b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
@@ -926,11 +958,25 @@ def build_direct_wgrad_tiled(
 
     # ---- epilogue: atomic add into dW[total_k, KH, KW, cpg] -----------------
     D_ptr = params["D"]
+
+    def _put(ptr, off, val):
+        if spec.one_split:
+            b.global_store(ptr, off, val, align=4)
+        else:
+            b.global_atomic_add(ptr, off, val)
+
     rs_stride = c_cpg
     k_stride = b.mul(c_cpg, ci(KH * KW))
     k_lane0 = b.add(b.add(k_blk0, k_wave0), b.mul(lane_hi, ci(4)))
     k_in_grp0 = b.sub(k_lane0, b.mul(group, c_kpg))
-    c_lane0 = b.add(b.add(c_blk0, c_wave0), b.mod(lane, ci(16)))
+    if GP:
+        # In-group c is the lane's column alone; groups past the last are
+        # masked through k (k_in >= kpg never holds, so test the group).
+        c_lane0 = b.mod(lane, ci(16))
+        c_cpg_ok = b.select(b.cmp_lt(group, p_groups), c_cpg, c0)
+    else:
+        c_lane0 = b.add(b.add(c_blk0, c_wave0), b.mod(lane, ci(16)))
+        c_cpg_ok = c_cpg
     if QG > 1:
         # Tap t is summed and written by group t % 2; the other group hands
         # its accumulators over through LDS, double-buffered on the tap
@@ -968,7 +1014,7 @@ def build_direct_wgrad_tiled(
                 with b.scf_if(is_recv):
                     for ni in range(WC16):
                         c_in = b.add(c_lane0, ci(ni * _ATOM))
-                        c_ok = b.cmp_lt(c_in, c_cpg)
+                        c_ok = b.cmp_lt(c_in, c_cpg_ok)
                         for mi in range(WK16):
                             tot = b.fadd(
                                 accs[acc_index(r, s, mi, ni)],
@@ -985,13 +1031,11 @@ def build_direct_wgrad_tiled(
                                     b.mul(ci(tap), rs_stride),
                                 )
                                 with b.scf_if(ok):
-                                    b.global_atomic_add(
-                                        D_ptr, off, b.vec_extract(tot, slot)
-                                    )
+                                    _put(D_ptr, off, b.vec_extract(tot, slot))
         return b.kernel
     for ni in range(WC16):
         c_in = b.add(c_lane0, ci(ni * _ATOM))
-        c_ok = b.cmp_lt(c_in, c_cpg)
+        c_ok = b.cmp_lt(c_in, c_cpg_ok)
         for mi in range(WK16):
             for slot in range(4):
                 k_in = b.add(k_in_grp0, ci(mi * _ATOM + slot))
@@ -1003,5 +1047,5 @@ def build_direct_wgrad_tiled(
                         val = b.vec_extract(accs[acc_index(r, s, mi, ni)], slot)
                         off = b.add(base, b.mul(ci(r * KW + s), rs_stride))
                         with b.scf_if(ok):
-                            b.global_atomic_add(D_ptr, off, val)
+                            _put(D_ptr, off, val)
     return b.kernel
