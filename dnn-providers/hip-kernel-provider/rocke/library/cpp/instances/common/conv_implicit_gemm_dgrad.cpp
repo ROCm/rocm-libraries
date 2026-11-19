@@ -2821,6 +2821,7 @@ static rocke_kernel_def_t*
 
     // split_k>1 uses atomic_add (multiple blocks accumulate into same dX elements).
     // Tilde sub-GEMMs with split_k=1 use direct buffer_store (disjoint writes), so writeonly.
+    // Python passes writeonly= either way, so the IR records writeonly = false too.
     bool uses_atomic_store = (spec->split_k > 1);
     rocke_param_opts_t d_opts;
     memset(&d_opts, 0, sizeof(d_opts));
