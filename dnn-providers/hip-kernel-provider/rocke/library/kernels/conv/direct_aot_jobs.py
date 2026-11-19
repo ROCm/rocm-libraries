@@ -2774,6 +2774,11 @@ def _knob_grid(
         # WIP: the K256 block (4 waves along K, 8-row tile)
         yield dict(k4w=True)
         yield dict(k4w=True, odd_c=True)
+        # WIP: C not a multiple of 64 (K128 / K256 blocks)
+        # (K128 + odd_c + c_tail spills: not offered)
+        yield dict(c_tail=True)
+        yield dict(k4w=True, c_tail=True)
+        yield dict(k4w=True, c_tail=True, odd_c=True)
         yield {}
         yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
         yield dict(kw16=2)  # K64 blocks
@@ -3472,6 +3477,8 @@ def probe_problem(
         # 384 output channels are a whole number of every K block (128, 96,
         # 64); 448 input channels are the odd_c rows' odd chunk count.
         channels = 448 if (knobs or {}).get("odd_c") else 384
+        if (knobs or {}).get("c_tail"):  # 7 / 8 chunks, the last one partial
+            channels -= 56
         unf = (knobs or {}).get("unfold", False)
         return DirectConvProblem(
             N=64 if unf else 1,

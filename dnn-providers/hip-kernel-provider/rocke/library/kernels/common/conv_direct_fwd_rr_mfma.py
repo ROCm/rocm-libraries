@@ -110,7 +110,7 @@ assert _PAD_B + 6 * 256 <= _BUF_B
 
 def fwd_rr_weight_bytes(problem: DirectConvProblem) -> int:
     """Bytes of the formatted weights (same element count as the filter)."""
-    return 2 * problem.total_k * 3 * problem.KW * problem.total_c
+    return 2 * problem.total_k * 3 * problem.KW * ceil_div(problem.total_c, _CK) * _CK
 
 
 def _chan(m: int) -> int:
@@ -144,6 +144,9 @@ class FwdRrMfmaSpec:
     # WIP: 4 waves along K (2 x 4 wave grid, 8-row tile, block K = 64 * kw16):
     # half the input re-reads of the K128 block per output channel
     k4w: bool = False
+    # WIP: C not a multiple of 64 (a multiple of 8): the last chunk's DMA lanes
+    # past C read zeros (the weight format zero-pads C to 64)
+    c_tail: bool = False
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -175,6 +178,7 @@ class FwdRrMfmaSpec:
                 "c64": self.c64,
                 "unf": self.unfold,
                 "k4w": self.k4w,
+                "ctail": self.c_tail,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -227,11 +231,19 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return f"output width {p.Wo} wastes most of the 32-column tile (unfold runs width 1)"
     if spec.unfold and 32 * 2 * p.H * p.total_c > I32_MAX:
         return "unfold: 32 images exceed the i32 buffer range"
+    if spec.c_tail:
+        if p.total_c % 8 or p.total_c % _CK == 0:
+            return f"c_tail needs C a multiple of 8 but not of {_CK}"
+        nchk = ceil_div(p.total_c, _CK)
+    elif p.total_c % _CK:
+        return f"C {p.total_c} must be a multiple of {_CK} (c_tail takes the rest)"
+    else:
+        nchk = p.total_c // _CK
     if spec.odd_c:
-        if p.total_c % _CK or (p.total_c // _CK) % 2 == 0 or p.total_c < 3 * _CK:
-            return f"odd_c needs C an odd multiple of {_CK}, at least {3 * _CK}"
-    elif p.total_c % (2 * _CK):
-        return f"C {p.total_c} must be a multiple of {2 * _CK}"
+        if nchk % 2 == 0 or nchk < 3:
+            return f"odd_c needs an odd number (>= 3) of {_CK}-channel chunks"
+    elif nchk % 2:
+        return f"an odd number of {_CK}-channel chunks needs odd_c"
     if spec.kw16 not in KW16S:
         return f"kw16 must be one of {KW16S}"
     if p.total_k % spec.tk:
@@ -326,7 +338,7 @@ class FwdRrWfmtSpec:
         )
 
     def launch_geometry(self):
-        granules = self.problem.total_k * 3 * self.fw * self.problem.total_c // 8
+        granules = self.problem.total_k * 3 * self.fw * ceil_div(self.problem.total_c, _CK) * _CK // 8
         return (ceil_div(granules, self.threads), 1, 1), (self.threads, 1, 1)
 
 
@@ -367,7 +379,7 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     FW = spec.fw
     st = b.mod(rest, ci(2 * FW))
     rest = b.div(rest, ci(2 * FW))
-    nch = b.div(C, ci(_CK))
+    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
     ch = b.mod(rest, nch)
     kb = b.div(rest, nch)
     s = b.div(st, ci(2))
@@ -383,10 +395,13 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     )
     src_el = b.add(b.mul(b.add(b.mul(b.add(b.mul(k, ci(3)), r), ci(FW)), s), C), c)
     ok = b.cmp_lt(o, n_gran)
+    c_ok = b.cmp_lt(c, C)  # zero-pad C to a whole chunk
     src_rsrc = b.buffer_rsrc(src, src_bytes)
     dst_rsrc = b.buffer_rsrc(dst, dst_bytes)
     oob = ci(I32_MAX)
-    v = _buf_load_vN(b, dtype, src_rsrc, b.select(ok, b.mul(src_el, ci(2)), oob), ci(0), 4)
+    v = _buf_load_vN(
+        b, dtype, src_rsrc, b.select(b.land(ok, c_ok), b.mul(src_el, ci(2)), oob), ci(0), 4
+    )
     _buf_store_vN(b, dtype, dst_rsrc, b.select(ok, b.mul(o, ci(16)), oob), ci(0), v, 4)
     return b.kernel
 
@@ -471,7 +486,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     else:
         n_wt = b.div(b.add(p_Wo, ci(_TQ - 1)), ci(_TQ))
         T = b.mul(b.mul(b.mul(p_N, n_ht), n_wt), nkb)
-    nch = b.div(C, ci(_CK))
+    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
     blk = b.block_id_x()
     rounds = b.div(b.add(b.sub(T, blk), ci(PERSIST - 1)), ci(PERSIST))
     img_a = b.mul(sa_n, c2)  # bytes per input / output image
@@ -559,6 +574,15 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             rok = b.land(rok, real)
         row = b.mul(b.add(b.mul(h, p_Wi), b.sub(ctx["w0"], sh)), b.mul(C, c2))
         so = b.select(rok, b.add(row, b.mul(ch, ci(_PX_B))), c0)
+        if spec.c_tail:  # lanes past C (the last chunk) read zeros
+            ln = opaque_lane()
+            if u < DMA_MAIN:
+                lch = b.mul(b.xor(b.mod(ln, ci(8)), b.div(ln, ci(8))), ci(8))
+            else:
+                sg = b.xor(b.div(b.mod(ln, ci(32)), ci(4)), b.div(ln, ci(32)))
+                lch = b.add(b.mul(sg, ci(8)), b.mul(b.mod(ln, ci(4)), c2))
+            cok = b.cmp_lt(b.add(lch, b.mul(ch, ci(_CK))), C)
+            voff = b.select(cok, voff, oob)
         rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
         rsrc = b.buffer_rsrc(a_base(ctx), b.select(rok, rng, c0))
         b.async_buffer_load_lds(rsrc, lds_at(buf, dst), voff, so, dw)
