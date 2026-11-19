@@ -73,7 +73,7 @@ arguments, so the kernel ABI is one; the host admits only packed tensors for the
 | | read the strides | packed-only |
 |---|---|---|
 | gfx950 | grid, its KV-segment form, persistent in every work order that decodes through the shape arguments, wide-DMA persistent | `gqa_pair` work orders, ragged, varlen, paged, fp8 K/V-cache and additive-bias bodies |
-| gfx942 | default grid, persistent grid, KV-segment grid | the opt-in K LDS double-buffer and V register-prefetch pipelines, compile-time-shape specs (paged), additive-bias bodies |
+| gfx942 | default grid, persistent grid, KV-segment grid | the opt-in K LDS double-buffer and V register-prefetch pipelines, compile-time-shape specs (paged), fp8 K/V-cache and additive-bias bodies |
 
 The additive-bias bodies (`use_additive_bias`, hipDNN's `attn_mask`) are packed-only on both
 architectures. Their bias read indexes only by the bias's own three strides. They ignore the twelve
@@ -634,7 +634,7 @@ This is independent of the strides and is relevant to any regeneration of these 
 - **Bodies that ignore the strides** (section 1). A strided layout for one of them still needs a
   copy; serving them is open work, per body family:
   - the additive-bias bodies, on both architectures;
-  - the gfx950 fp8 K/V-cache bodies;
+  - the fp8 K/V-cache bodies, on both architectures;
   - the ragged, varlen and paged bodies (on gfx942, paged);
   - the gfx950 `gqa_pair` persistent work orders and the gfx942 K double-buffer and V
     register-prefetch pipelines.

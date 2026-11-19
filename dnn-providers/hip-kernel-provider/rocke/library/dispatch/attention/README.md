@@ -129,10 +129,11 @@ cannot be read. An O whose bytes meet those of Q, K or V also raises
 so an O cut out of a fused QKV buffer would give a wrong result. The bodies
 that keep packed `[B, S, H, D]` addressing take the same twelve arguments but
 do not read them (`body_serves_strides` is False), and the runner admits packed
-tensors only for them: on gfx950 the `gqa_pair` orders, the fp8 K/V-cache
-bodies, ragged, varlen and paged specs; on gfx942 the `v_reg_prefetch=1` and
-`lds_num_buffers=2` pipelines and paged specs; and the additive-bias bodies on
-both (a request with `use_attn_bias=True` needs packed Q, K, V and O).
+tensors only for them: on gfx950 the `gqa_pair` orders, ragged, varlen and
+paged specs; on gfx942 the `v_reg_prefetch=1` and `lds_num_buffers=2` pipelines
+and paged specs; and on both the fp8 K/V-cache bodies and the additive-bias
+bodies (a request with `use_attn_bias=True` needs packed Q, K, V and O, and so
+does one with `use_fp8=True`).
 
 ## Tuning knob space
 

@@ -141,7 +141,9 @@ std::optional<bool> candidateWritesLse(const KernelDefinition& kernel)
  *
  * rocKE's `body_serves_strides` (`_reads_dense_strides`, kernels/gfx942/attention_dense.py): a
  * runtime-shape body (not ragged), not two K LDS buffers (KDB, lds_num_buffers 2) and not the
- * next-tile V prefetch (VPF, v_reg_prefetch 1). The additive-bias bodies do not read them either,
+ * next-tile V prefetch (VPF, v_reg_prefetch 1). The fp8 K/V-cache bodies do not read them either,
+ * but no fp8 K/V reaches this predicate: the graph match admits only BFLOAT16 and HALF operands
+ * of one data type. The additive-bias bodies do not read them either,
  * but this rule does not read use_additive_bias: for a bias record it answers as for the body
  * without the bias, which may be true. AttentionDenseArch::readsStrides, its only caller, answers
  * for the bias bodies before it asks this rule. A record without
