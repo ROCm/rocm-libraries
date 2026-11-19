@@ -793,6 +793,8 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
         return rocblaslt_status_invalid_value;
     }
 
+    const auto refLayout = layoutA ? layoutA : layoutB;
+
     if(!A && !layoutA)
     {
         layoutA = dummyMatrixLayout();
@@ -805,7 +807,7 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
 
     size_t vw  = layoutC->m < 4 || layoutC->n < 4 ? 1 : 4;
     auto   key = std::make_tuple(
-        layoutA->type, desc->scaleType, layoutA->order, layoutB->order, layoutC->order, vw);
+        refLayout->type, desc->scaleType, layoutA->order, layoutB->order, layoutC->order, vw);
 
     if(!transformKernels.count(key))
     {
@@ -828,8 +830,8 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
                                               layoutA->ld,
                                               layoutB->ld,
                                               layoutC->ld,
-                                              layoutA->batch_count,
-                                              layoutA->batch_stride,
+                                              refLayout->batch_count,
+                                              refLayout->batch_stride,
                                               transA,
                                               transB,
                                               stream,
