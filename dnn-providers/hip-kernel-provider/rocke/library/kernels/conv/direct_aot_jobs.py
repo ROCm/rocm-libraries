@@ -1826,7 +1826,7 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         "wgrad",
         tuple(
             DirectCaps(KH=k, PAD=pad, stride=1, cpg=0, kpg=0)
-            for k in (3,)
+            for k in (3, 5)  # WIP: 5x5 on the one-split grid only
             for pad in _col_pads(k)
         )
         # WIP: the 1x3 / 3x1 layers, "valid" and "same" (per-axis padding).
@@ -2663,6 +2663,29 @@ def _knob_grid(
                     unfold_n=un,
                     row_tail=True,
                     gpack=True,
+                )
+                if os_:
+                    knobs["one_split"] = True
+                yield knobs
+        if caps.KH == 5 and caps.kw in (0, 5):
+            # WIP: 5x5 (16x16 wave tiles: 25 taps of accumulators), auto launch.
+            for (wk, wc), (pf, ru), un, (tb, os_) in itertools.product(
+                ((2, 2), (4, 2), (4, 4)),
+                WGRAD_TILED_OS_PIPE,
+                WGRAD_TILED_OS_UNFOLD,
+                ((256, False), (512, False), (1024, False), (256, True)),
+            ):
+                knobs = dict(
+                    wave_k16=1,
+                    wave_c16=1,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=pf,
+                    row_unroll=ru,
+                    rows_per_seg=0,
+                    target_blocks=tb,
+                    unfold_n=un,
+                    row_tail=True,
                 )
                 if os_:
                     knobs["one_split"] = True
