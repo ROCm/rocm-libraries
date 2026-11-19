@@ -280,7 +280,11 @@ endif()
 # (tests/library/tests, where their pytest.ini is), the form --deselect matches.
 set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
     "test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
-    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg"
+    # Host-only, and the only CPU gate on the gfx942 dense kernarg list: its
+    # fp8 arm fails if k_scale/v_scale go missing from the signature, which
+    # mis-binds every kernarg after them and otherwise shows up on GPU only.
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_signature_matches_the_built_kernels_params")
 # The compile-backed test of test_attention_dense_gfx942_lds.py (the qk_lookahead code
 # object's LDS against the budget): it needs comgr and the HSACO tools, so it runs in
 # the builds entry below, which has the compiler environment, and the CPU entry
@@ -374,6 +378,11 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
+    # The shared fp8 KV sync-dequant loader both dense kernels call: the
+    # host-side chunk deal and the emitted op mix of its loop. Host unit
+    # and IR structure (TESTING.md 5.0.3 levels 1 and 2), no GPU, so it
+    # joins this standard CPU lane rather than taking an entry of its own.
+    "test_attention_fp8_kv_load_helper.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
     "test_selector_parity.py"
