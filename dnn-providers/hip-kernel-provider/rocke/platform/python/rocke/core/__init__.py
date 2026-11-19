@@ -38,7 +38,8 @@ Modules:
                      writer / CLI (`write_golden_shards`, `golden_main`).
   - ``backend``    : python/cpp/both lowering selection
                      (`lower_universal_gemm`, `lower_family`, `import_engine`,
-                     `name_of`, `GemmLowerResult`, `Backend*` errors).
+                     `lower_kernel_python`, `name_of`, `GemmLowerResult`,
+                     `Backend*` errors).
   - ``native_engine``: the C++ engine's shared library over its C ABI
                      (`lower_serialized_ir`, `lower_serialized_ir_to_hip`,
                      `native_lowering_available`), through ctypes.
@@ -103,6 +104,7 @@ from .backend import (
     GemmLowerResult,
     import_engine,
     lower_family,
+    lower_kernel_python,
     lower_universal_gemm,
     name_of,
     resolve_backend,
@@ -173,6 +175,7 @@ __all__ = [
     "GemmLowerResult",
     "import_engine",
     "lower_family",
+    "lower_kernel_python",
     "lower_universal_gemm",
     "name_of",
     "resolve_backend",
