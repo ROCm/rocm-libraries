@@ -1198,6 +1198,8 @@ FWD_FLEX_LAYERS = (
     (1, 11, 0, 25, 1, 1, 5),
     (7, 1, 3, 0, 1, 1, 1),
 )
+# WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
+FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
 FWD_FLEX_KNOBS = tuple(
     (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: hipconv sizes its split-K pieces to fill the CUs
@@ -2816,6 +2818,8 @@ def _knob_grid(
             if bk != 64:
                 yield dict(bk=bk, split_c=sc, bx=128)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
+            if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
+                yield dict(bk=bk, split_c=sc, bx=128, cs=4)
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
@@ -3424,6 +3428,10 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant == _FWD_FLEX_MFMA and (knobs or {}).get("cs", 1) == 4:
+        # WIP: the in-block split needs an even chunk count per split-C piece
+        cpg = max(128 * knobs.get("split_c", 1), 256)
+        return replace(probe_problem(caps, dtype, None, None), cpg=cpg)
     if variant == _FWD_FLEX_MFMA and (
         (knobs or {}).get("split_c", 1) * 64 > 256 or (knobs or {}).get("c_tail")
     ):
