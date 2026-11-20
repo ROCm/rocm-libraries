@@ -1890,7 +1890,32 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
     )
 
 
-def _dgrad_jobs(
+#: WIP (gfx950): every uniform_k_decode dgrad job also gets its
+#: register-prefetch twin (DgradConvSpec.prefetch_global_regs, tagged ``pgr``).
+CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+
+
+def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw) -> Iterator[BuildJob]:
+    from dataclasses import replace
+
+    for job in _dgrad_jobs_base(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw):
+        yield job
+        kw_ = job.spec_kwargs
+        if (
+            arch in CACHE_DGRAD_PGR_ARCHS
+            and kw_.get("uniform_k_decode")
+            and not kw_.get("async_dma")
+            and kw_.get("pipeline") != "wavelet"
+        ):
+            cfg = {**kw_, "prefetch_global_regs": True}
+            yield replace(
+                job,
+                identity=replace(job.identity, prefetch_global_regs=True),
+                spec_kwargs=cfg,
+            )
+
+
+def _dgrad_jobs_base(
     arch,
     dtype,
     wave_size,

@@ -819,6 +819,12 @@ class DgradConvSpec:
     #
     # Default False: strictly additive.
     patch: bool = False
+    # WIP: register-prefetch form of the uniform_k_decode loop: tile k+1's
+    # global reads are issued into VGPRs right after tile k is published to
+    # LDS and stay in flight under tile k's MFMAs (LDS-only barriers), as
+    # ImplicitGemmConvSpec.prefetch_global_regs does for the forward. Default
+    # False: strictly additive.
+    prefetch_global_regs: bool = False
     # Stride-1 tap-outer K loop: the reduction runs as two nested loops,
     # filter tap (y, x) outer and output-channel chunk inner, instead of one
     # loop over k_dg = (y, x, k_out). Stride 1 and dilation 1 make tap (y, x)
@@ -1108,6 +1114,7 @@ class DgradConvSpec:
                 # A different K-loop body; only tagged when set.
                 "ukd": self.uniform_k_decode,
                 "patch": self.patch,
+                "pgr": self.prefetch_global_regs,
                 # The A row pad changes the LDS layout, so a non-default pad
                 # must reach the name or it collides with the default build.
                 f"kp{self.lds_k_pad}": self.lds_k_pad is not None
@@ -1237,6 +1244,9 @@ class DgradConvSpec:
         _patch_why = _patch_conflict(self)
         if _patch_why:
             raise ValueError(_patch_why)
+        _pgr_why = _pgr_conflict(self)
+        if _pgr_why:
+            raise ValueError(_pgr_why)
         _tapk_why = _tap_outer_k_conflict(self)
         if _tapk_why:
             raise ValueError(_tapk_why)
@@ -1347,6 +1357,23 @@ def _patch_conflict(spec: "DgradConvSpec") -> str:
             "patch serves patch embeddings only (no padding or dilation, "
             "stride >= filter)"
         )
+    return ""
+
+
+def _pgr_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""`` if it can.
+
+    Only the uniform_k_decode loop has the register-prefetch form; the split-K,
+    tap-outer, dY-halo, async and wavelet loops keep their own schedules.
+    """
+    if not spec.prefetch_global_regs:
+        return ""
+    if not spec.uniform_k_decode:
+        return "prefetch_global_regs needs the uniform_k_decode loop"
+    if spec.async_dma or spec.unroll_k or spec.pipeline == "wavelet":
+        return "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet"
+    if spec.tap_outer_k or spec.dy_halo:
+        return "prefetch_global_regs is not supported with tap_outer_k or dy_halo"
     return ""
 
 
@@ -1641,6 +1668,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _patch_why = _patch_conflict(spec)
     if _patch_why:
         return False, _patch_why
+    _pgr_why = _pgr_conflict(spec)
+    if _pgr_why:
+        return False, _pgr_why
     _n_sub = len(spec.compute_sub_gemms())
     if _n_sub > spec.max_sub_gemms:
         return False, (
@@ -3080,27 +3110,8 @@ def _build_tilde_dgrad(
             w_uk_fn = w_uk
 
         n_acc = len(accs)
-        uk_iter = list(accs) + [("uk_k", uk_k0), ("uk_x", uk_x0), ("uk_y", uk_y0)]
-        for_uk = b.scf_for_iter(k_lo, uk_hi, c_block_k, uk_iter, iv_name="k0")
-        with for_uk as (_k0, iter_vars):
-            ko, xd, yd = iter_vars[n_acc:]
-            uk_cap[0] = tile_uniforms(ko, xd, yd)
-            # Every global read of the tile before the first LDS write. With
-            # the address math this short there is nothing left to interleave
-            # with, and a read-then-write per chunk lets the register allocator
-            # recycle one staging register across all chunks, which serialises
-            # the reads on their full latency.
-            a_staged = a_sync_loader.load_global(
-                b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
-            )
-            b_staged = b_sync_loader.load_global(
-                b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
-            )
-            a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
-            b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
-            b.sync()
-            new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
-            b.sync()
+
+        def next_tile(ko: Value, xd: Value, yd: Value) -> Tuple[Value, Value, Value]:
             # Next tile: k_out wraps into the next filter tap.
             nk = b.add(ko, c_block_k)
             wrap_k = b.cmp_ge(nk, c_kd)
@@ -3109,8 +3120,71 @@ def _build_tilde_dgrad(
             wrap_x = b.cmp_ge(nx, c_xs)
             nx = b.select(wrap_x, c0, nx)
             ny = b.add(yd, b.select(wrap_x, c1, c0))
-            b.scf_yield(*new_accs, nk, nx, ny)
-        uk_accs = list(for_uk.results)[:n_acc]
+            return nk, nx, ny
+
+        uk_iter = list(accs) + [("uk_k", uk_k0), ("uk_x", uk_x0), ("uk_y", uk_y0)]
+        if spec.prefetch_global_regs:
+            # Register-prefetch form: the tile carried in VGPRs is written to
+            # LDS and published, then the next tile's reads are issued and stay
+            # in flight under this tile's MFMAs (LDS-only barriers). The reads
+            # issued by the last iteration are never stored.
+            def load_tile(ko: Value, xd: Value, yd: Value):
+                uk_cap[0] = tile_uniforms(ko, xd, yd)
+                a_st = a_sync_loader.load_global(b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc)
+                b_st = b_sync_loader.load_global(b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc)
+                return a_st, b_st
+
+            a0, b0 = load_tile(uk_k0, uk_x0, uk_y0)
+            n_a = len(a0)
+            pgr_iter = (
+                uk_iter
+                + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(a0)]
+                + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(b0)]
+            )
+            for_pg = b.scf_for_iter(k_lo, uk_hi, c_block_k, pgr_iter, iv_name="k0")
+            with for_pg as (_k0, iter_vars):
+                ko, xd, yd = iter_vars[n_acc : n_acc + 3]
+                av = iter_vars[n_acc + 3 : n_acc + 3 + n_a]
+                bv = iter_vars[n_acc + 3 + n_a :]
+                a_sync_loader.store_lds(
+                    b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(a0, av)]
+                )
+                b_sync_loader.store_lds(
+                    b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)]
+                )
+                b.sync_lds_only()
+                nk, nx, ny = next_tile(ko, xd, yd)
+                an, bn = load_tile(nk, nx, ny)
+                new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
+                b.sync_lds_only()
+                b.scf_yield(
+                    *new_accs, nk, nx, ny, *[v for _, _, v in an], *[v for _, _, v in bn]
+                )
+            uk_accs = list(for_pg.results)[:n_acc]
+        else:
+            for_uk = b.scf_for_iter(k_lo, uk_hi, c_block_k, uk_iter, iv_name="k0")
+            with for_uk as (_k0, iter_vars):
+                ko, xd, yd = iter_vars[n_acc:]
+                uk_cap[0] = tile_uniforms(ko, xd, yd)
+                # Every global read of the tile before the first LDS write. With
+                # the address math this short there is nothing left to interleave
+                # with, and a read-then-write per chunk lets the register allocator
+                # recycle one staging register across all chunks, which serialises
+                # the reads on their full latency.
+                a_staged = a_sync_loader.load_global(
+                    b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
+                )
+                b_staged = b_sync_loader.load_global(
+                    b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
+                )
+                a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
+                b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
+                b.sync()
+                new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
+                b.sync()
+                nk, nx, ny = next_tile(ko, xd, yd)
+                b.scf_yield(*new_accs, nk, nx, ny)
+            uk_accs = list(for_uk.results)[:n_acc]
 
         fb_lo = b.select(uk_ok, k_hi, k_lo)
         fb_iter = [(f"fb_{name}", v) for (name, _), v in zip(accs, uk_accs)]
