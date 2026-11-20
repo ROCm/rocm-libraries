@@ -133,6 +133,10 @@ struct PassFeatureConfig {
         /// per-width lifetimes). A positive value is that b64 lifetime; gfx1250's
         /// experimental measurement is HWModel::lds.readCreditLifetimeB64 (64).
         int dsReadCreditLifetimeB64 = 0;
+        /// Number of WMMA windows to shift an exclusive ds_read-drain barrier
+        /// and its following tensor-side barrier. Both ends move together so
+        /// their WMMA spacing is preserved; 0 keeps the estimator's placement.
+        int dsReadBarrierDelayWmmas = 0;
         /// ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the region's even share when
         /// the batch began behind the even line (a dependency delayed its loads), so the region
         /// closes the gap gradually. 0 = no catching up.

@@ -589,6 +589,12 @@ class CDNA5ReadyQueue : public ReadyQueue {
         return std::max(
             0, getPassContext().getPassFeatureConfig().dagFeatures.tensorLoadDsLoadGapCycles);
     }
+    // Extra WMMAs issued before an exclusive ds_read-drain barrier pair.
+    // Moving both halves together keeps the pair adjacent.
+    int dsReadBarrierDelayWmmas() const {
+        return std::max(
+            0, getPassContext().getPassFeatureConfig().dagFeatures.dsReadBarrierDelayWmmas);
+    }
     // Cycles the LDS needs to return one ds_load (its return rate); 0 = off.
     int dsReadCyclesPerLoad() const {
         return std::max(0, getPassContext().getPassFeatureConfig().dagFeatures.dsReadCyclesPerLoad);
@@ -3830,6 +3836,45 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         // groupings is not shifted twice.
         normalizeBarrierPairs(/*useSrcTokens=*/true);
         normalizeBarrierPairs(/*useSrcTokens=*/false);
+
+        // Translate the whole dscnt-to-tensor barrier window. The after-group is
+        // the dscnt-side fence and the before-group is its tensor-side end.
+        // Moving both pair halves at both ends preserves their WMMA spacing.
+        const int barrierDelayWmmas = dsReadBarrierDelayWmmas();
+        if (barrierDelayWmmas > 0) {
+            auto delayBarrierGroups = [&](const auto& groups, const char* side) {
+                for (const auto& group : groups) {
+                    int pairThreshold = -1;
+                    bool hasSignal = false;
+                    bool hasWait = false;
+                    for (StinkyInstruction* barrier : group.barriers) {
+                        auto it = barrierWmmaThresholds_.find(barrier);
+                        if (it == barrierWmmaThresholds_.end()) continue;
+                        if (isBarrierSignal(*barrier)) {
+                            pairThreshold = it->second;
+                            hasSignal = true;
+                        }
+                        if (isBarrierWait(*barrier)) hasWait = true;
+                    }
+                    if (pairThreshold < 0 || !hasSignal || !hasWait) continue;
+
+                    const int delayedThreshold =
+                        std::clamp(pairThreshold + barrierDelayWmmas, 0, totalWmma);
+                    for (StinkyInstruction* barrier : group.barriers) {
+                        if (!isBarrierSignal(*barrier) && !isBarrierWait(*barrier)) continue;
+                        auto it = barrierWmmaThresholds_.find(barrier);
+                        if (it != barrierWmmaThresholds_.end()) it->second = delayedThreshold;
+                    }
+                    PASS_DEBUG(std::cerr
+                               << "[CDNA5 onInitRegion dsReadBarrierDelayWmmas] side=" << side
+                               << " anchor=" << group.anchor << " pairThreshold=" << pairThreshold
+                               << " delayedThreshold=" << delayedThreshold
+                               << " requested=" << barrierDelayWmmas << "\n");
+                }
+            };
+            delayBarrierGroups(exclusiveAfterGroups, "dscnt");
+            delayBarrierGroups(exclusiveBeforeGroups, "tensor");
+        }
 
         // Keep the thresholds of the exclusive groups' barriers inside the region, except for a
         // pair Layer 2 packed proportionally. After: the wait half; before: the signal half.

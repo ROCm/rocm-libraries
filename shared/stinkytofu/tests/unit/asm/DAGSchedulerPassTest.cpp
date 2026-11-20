@@ -299,6 +299,16 @@ class DAGSchedulerPassTest : public ::testing::Test {
         pass->run(*func, ctx, am);
     }
 
+    void runPassWithDsReadBarrierDelayWmmas(int count) {
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadBarrierDelayWmmas = count;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+    }
+
     // Linearized mnemonic order of a block (skips PHIs and non-Stinky IR).
     static std::vector<std::string> mnemonicSequence(const BasicBlock& block) {
         std::vector<std::string> seq;
@@ -990,6 +1000,110 @@ TEST_F(DAGSchedulerPassTest, NonOverlappingBarrierPairKeepsTensorLoadBetweenGrou
     const auto* overlaps = am.getCachedResult<Layer2BarrierOverlapAnalysis>();
     ASSERT_NE(overlaps, nullptr);
     EXPECT_FALSE(overlaps->contains(afterSignal, beforeSignal)) << scheduleOrder(*bb);
+}
+
+// Delaying the dscnt-side pair must move two WMMAs from after the baseline
+// wait to before the signal. Its following tensor-side pair moves by the same
+// amount, preserving the WMMA window between the two adjacent pairs.
+TEST_F(DAGSchedulerPassTest, DsReadBarrierDelayTranslatesWholeBarrierWindow) {
+    struct Case {
+        StinkyInstruction* signal = nullptr;
+        StinkyInstruction* wait = nullptr;
+        StinkyInstruction* tensorSignal = nullptr;
+        StinkyInstruction* tensorWait = nullptr;
+        std::vector<StinkyInstruction*> wmmas;
+    };
+    auto buildCase = [&]() {
+        Case out;
+        bb->addSuccessor(bb);
+
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
+        out.wmmas.push_back(createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0));
+        for (int i = 0; i < 22; ++i)
+            out.wmmas.push_back(createWmmaF32_16x16x16_bf16(
+                /*destStart=*/400 + i * 16, /*src0Start=*/64 + i * 16));
+
+        std::tie(out.tensorSignal, out.tensorWait) =
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        std::tie(out.signal, out.wait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/204, /*ldsToken=*/1);
+        out.wmmas.push_back(createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500));
+        createUnrelatedDsLoads(22);
+        return out;
+    };
+    auto wmmaIndicesAfter = [&](const Case& c) {
+        std::vector<int> indices;
+        bool started = false;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == c.wait) {
+                started = true;
+                continue;
+            }
+            if (!started || !isMatrixInstruction(*inst)) continue;
+            const auto found = std::find(c.wmmas.begin(), c.wmmas.end(), inst);
+            EXPECT_NE(found, c.wmmas.end());
+            if (found == c.wmmas.end()) continue;
+            indices.push_back(static_cast<int>(found - c.wmmas.begin()));
+        }
+        return indices;
+    };
+    auto lastWmmaIndicesBefore = [&](const Case& c, size_t count) {
+        std::vector<int> indices;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == c.signal) break;
+            if (!isMatrixInstruction(*inst)) continue;
+            const auto found = std::find(c.wmmas.begin(), c.wmmas.end(), inst);
+            EXPECT_NE(found, c.wmmas.end());
+            if (found == c.wmmas.end()) continue;
+            indices.push_back(static_cast<int>(found - c.wmmas.begin()));
+        }
+        if (indices.size() > count) indices.erase(indices.begin(), indices.end() - count);
+        return indices;
+    };
+    auto wmmasBetween = [&](const StinkyInstruction* from, const StinkyInstruction* to) {
+        int count = 0;
+        bool started = false;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == to) return started ? count : -1;
+            if (started && isMatrixInstruction(*inst)) ++count;
+            if (inst == from) started = true;
+        }
+        return -1;
+    };
+
+    const Case baseline = buildCase();
+    runPassWithDsReadBarrierDelayWmmas(/*count=*/0);
+    EXPECT_EQ(positionOf(*bb, baseline.wait), positionOf(*bb, baseline.signal) + 1)
+        << scheduleOrder(*bb);
+    const std::vector<int> baselinePostWait = wmmaIndicesAfter(baseline);
+    ASSERT_GE(baselinePostWait.size(), 3u) << scheduleOrder(*bb);
+    const std::vector<int> expectedMoved(baselinePostWait.begin(), baselinePostWait.begin() + 2);
+    const std::vector<int> expectedRemaining(baselinePostWait.begin() + 2, baselinePostWait.end());
+    const int baselineWindow = wmmasBetween(baseline.wait, baseline.tensorSignal);
+    ASSERT_GT(baselineWindow, 0) << scheduleOrder(*bb);
+    const int baselineTensorThreshold = wmmaCountBefore(*bb, baseline.tensorSignal);
+
+    SetUp();
+    const Case delayed = buildCase();
+    runPassWithDsReadBarrierDelayWmmas(/*count=*/2);
+
+    EXPECT_EQ(positionOf(*bb, delayed.wait), positionOf(*bb, delayed.signal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, delayed.tensorWait), positionOf(*bb, delayed.tensorSignal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(lastWmmaIndicesBefore(delayed, 2), expectedMoved) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaIndicesAfter(delayed), expectedRemaining) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBetween(delayed.wait, delayed.tensorSignal), baselineWindow)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, delayed.tensorSignal), baselineTensorThreshold + 2)
+        << scheduleOrder(*bb);
 }
 
 // The latest matching ds_load does not overlap any WMMA, so lastOverlap is 0.

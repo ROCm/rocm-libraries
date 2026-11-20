@@ -154,6 +154,7 @@
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
     X(DsReadCreditLifetimeB64, int, 0)    /* b64 ds_read credit lifetime; 0 = shared lifetime */   \
+    X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(ClusterBarrierSignalCmpLead, bool, false) /* WaveIdx s_cmp with up to two WMMAs before branch */ \
