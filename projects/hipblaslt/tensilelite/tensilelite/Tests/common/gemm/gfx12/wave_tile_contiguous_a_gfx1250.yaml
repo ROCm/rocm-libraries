@@ -634,3 +634,227 @@ BenchmarkProblems:
       - Exact: [256, 320, 1, 1024]
       - Exact: [258, 322, 1, 1056]
       - Exact: [256, 320, 2, 1024]
+
+# VectorWidthA=4: stores, A iterate, no A padding and MX scales.
+- - OperationType: GEMM
+    DataType: F8
+    DestDataType: F8
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Activation: false
+    SupportUserArgs: true
+    UseBias: 0
+    MXBlockA: 0
+    MXBlockB: 0
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - UseSgprForGRO: [0]
+    - ForceDisableShadowInit: [true]
+    - DepthU: [128]
+    - TDMInst: [3]
+    - TDMPlusLdsBuf: [-1]
+    - PrefetchGL2: [1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [1]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - InitCIterWmma: [0]
+    - SwInstructionPrefetch: [0]
+    - WorkGroupMapping: [1]
+    - NumElementsPerBatchStore: [16]
+    - GroupLoadStore: [true]
+    - InterleaveAlpha: [2]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    - CompactLoopStore: [false]
+    - PreloadKernArgs: [true]
+    - MatrixInstruction:
+      - [16, 16, 128, 1, 1, 8, 1, 2, 2]
+    - ClusterDim:
+      - [4, 4]
+    - ClusterAIDMapping: [-2]
+    - VectorWidthA: [4]
+    - VectorWidthB: [1]
+    - HalfPLR: [0]
+    - TDMSplit: [false]
+    - LDSSegmentInterleave: [1]
+    - SourceSwap: [true]
+    - LDSSegmentBRotate: [0]
+    - StoreVectorWidth: [-1, 1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - TDMIterateMode: [-1]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 32, 1, 256]
+      - Exact: [264, 34, 1, 288]
+      - Exact: [256, 32, 2, 256]
+- - OperationType: GEMM
+    DataType: H
+    DestDataType: H
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Activation: false
+    SupportUserArgs: true
+    UseBias: 0
+    MXBlockA: 0
+    MXBlockB: 0
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - UseSgprForGRO: [0]
+    - ForceDisableShadowInit: [true]
+    - DepthU: [256]
+    - TDMInst: [3]
+    - TDMPlusLdsBuf: [-1]
+    - PrefetchGL2: [1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [1]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - InitCIterWmma: [0]
+    - SwInstructionPrefetch: [0]
+    - WorkGroupMapping: [1]
+    - NumElementsPerBatchStore: [16]
+    - GroupLoadStore: [true]
+    - InterleaveAlpha: [2]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    - CompactLoopStore: [false]
+    - PreloadKernArgs: [true]
+    - MatrixInstruction:
+      - [16, 16, 32, 1, 1, 8, 1, 2, 2]
+    - ClusterDim:
+      - [4, 4]
+    - ClusterAIDMapping: [-2]
+    - VectorWidthA: [4]
+    - VectorWidthB: [1]
+    - HalfPLR: [1]
+    - TDMSplit: [false]
+    - LDSSegmentInterleave: [1]
+    - SourceSwap: [true]
+    - LDSSegmentBRotate: [0]
+    - StoreVectorWidth: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LdsPadA: [-1, 0]
+    - LdsPadB: [-1]
+    - TDMIterateMode: [-1]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 32, 1, 512]
+      - Exact: [264, 34, 1, 544]
+      - Exact: [256, 32, 2, 512]
+- - OperationType: GEMM
+    DataType: F4
+    DestDataType: S
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Activation: false
+    SupportUserArgs: true
+    UseBias: 0
+    MXBlockA: 32
+    MXBlockB: 32
+    DataTypeMXSA: E8
+    DataTypeMXSB: E8
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - UseSgprForGRO: [0]
+    - ForceDisableShadowInit: [true]
+    - DepthU: [1024]
+    - TDMInst: [3]
+    - TDMPlusLdsBuf: [-1]
+    - PrefetchGL2: [1]
+    - TransposeLDS: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [1]
+    - GlobalSplitUAlgorithm: [MultipleBuffer]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - InitCIterWmma: [0]
+    - SwInstructionPrefetch: [0]
+    - WorkGroupMapping: [1]
+    - NumElementsPerBatchStore: [16]
+    - GroupLoadStore: [true]
+    - InterleaveAlpha: [2]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    - CompactLoopStore: [false]
+    - PreloadKernArgs: [true]
+    - MatrixInstruction:
+      - [16, 16, 128, 1, 1, 8, 1, 2, 2]
+    - ClusterDim:
+      - [4, 4]
+    - ClusterAIDMapping: [-2]
+    - VectorWidthA: [4]
+    - VectorWidthB: [1]
+    - HalfPLR: [1]
+    - TDMSplit: [false]
+    - LDSSegmentInterleave: [1]
+    - SourceSwap: [true]
+    - LDSSegmentBRotate: [0]
+    - StoreVectorWidth: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - TDMIterateMode: [-1]
+    - MXScaleFormat: [InMemorySwizzle]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 32, 1, 2048]
+      - Exact: [264, 34, 1, 2080]
+      - Exact: [256, 32, 2, 2048]
