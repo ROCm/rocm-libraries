@@ -77,6 +77,8 @@ _BX = 256  # pixels per block tile
 _XT = 4  # 16-pixel MFMA tiles per wave
 PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
 ROT = 97  # per-round rotation of the item walk
+EPI_CONC = True  # group 1 takes its post-MFMA barrier at its next step's start
+EPI_COAL = True  # the epilogue regroups lanes so 4 neighbours store a pixel's 64 B
 
 
 class _Div:
@@ -913,6 +915,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         tk = b.sub(tl, b.mul(tx, nkt))
         ln = opaque_lane()
         l16, q = md(ln, 16), dv(ln, 16)
+        coal = EPI_COAL and SP == 1
+        if coal:
+            # lane 4 p + j stores pixel p's channels 8 j .. 8 j + 7, which
+            # lane 16 j + p holds: one ds_bpermute per dword pair, and a
+            # store's lanes then cover 16 64-byte rows, 4 lanes per row
+            # (16 lanes per pixel row touched 4x as many cache lines)
+            l16, q = dv(ln, 4), md(ln, 4)
+            src = b.mul(b.add(b.mul(q, ci(16)), l16), ci(4))
         xbase = b.add(
             b.add(b.mul(tx, ci(BX)), b.mul(g, ci(BX // 2))),
             b.add(b.mul(wx, ci(64)), l16),
@@ -935,9 +945,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             return b.cmp_ge(e, c0), e
 
         if SP == 1:
-            kq = b.add(b.mul(dv(q, 2), ci(16)), b.mul(md(q, 2), ci(8)))
+            kq = b.add(b.mul(dv(q, 2), ci(16)), b.mul(md(q, 2), ci(8)))  # = 8 q
+            packed = {}
             for xt in range(_XT):
-                xok, xp = opix(b.add(xbase, ci(xt * 16)))
                 for cc in range(KT // 2):
                     da = b.vec_bitcast(
                         _trunc_f32(b, dtype, accs[xt * KT + 2 * cc]), i32x2
@@ -951,7 +961,25 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     lo1, hi1 = b.permlane32_swap(
                         b.vec_extract(da, 1), b.vec_extract(db, 1)
                     )
-                    val = b.vec_bitcast(b.vec_pack([lo0, lo1, hi0, hi1], I32), half8)
+                    packed[xt, cc] = [lo0, lo1, hi0, hi1]
+            if coal:
+                # every accumulator narrowed first: the permutes then take
+                # registers from the freed half (interleaved, K256 spills)
+                b.sched_barrier(0)
+            for xt in range(_XT):
+                xok, xp = opix(b.add(xbase, ci(xt * 16)))
+                for cc in range(KT // 2):
+                    words = packed[xt, cc]
+                    if coal:
+                        lo0, lo1, hi0, hi1 = words
+                        words = []
+                        for u, v in ((lo0, lo1), (hi0, hi1)):
+                            pr = b.ds_bpermute_b64(
+                                src, b.vec_bitcast(b.vec_pack([u, v], I32), I64)
+                            )
+                            pr = b.vec_bitcast(pr, i32x2)
+                            words += [b.vec_extract(pr, j) for j in range(2)]
+                    val = b.vec_bitcast(b.vec_pack(words, I32), half8)
                     k = b.add(b.add(kbase, ci(cc * 32)), kq)
                     ok = b.land(xok, b.cmp_lt(k, K))
                     off = b.select(ok, b.mul(b.add(b.mul(xp, K), k), c2), oob)
@@ -999,6 +1027,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             # vmcnt), forms its DMA offsets there and spreads its DMAs (step +
             # 2 into this stage, read by both groups) over its MFMA phase;
             # group 0 issues all of its own at the barrier this phase starts on.
+            if EPI_CONC:
+                # the barrier that ends group 1's MFMA phase opens its next
+                # memory phase instead: an item's epilogue runs before it,
+                # beside group 0's epilogue, not one phase after it
+                bar(0)
             cur = dict(zip(names, cur_adv(cur)))
             b.sched_barrier(0)
             a, bb = frags(st)
@@ -1009,7 +1042,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             inter = [(lambda op=op: dma_issue([op], st)) for op in ops]
             accs = mfmas(accs, a, bb, inter=inter)
             b.sched_barrier(0)
-            bar(0)
+            if not EPI_CONC:
+                bar(0)
         return accs, cur
 
     def item_steps(accs, cur, steps: Value, p: int, g1: bool, tag: str):
@@ -1050,7 +1084,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=0)
         b.s_barrier_bare()
         if g1:
-            b.s_barrier_bare()  # group 1 runs one barrier behind
+            if not EPI_CONC:
+                b.s_barrier_bare()  # group 1 runs one barrier behind
             dma(cur, 1)  # group 1 advances at its next memory phase
         b.sched_barrier(0)
         outer = b.scf_for_iter(
@@ -1085,7 +1120,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             b.sched_barrier(0)
             b.scf_yield(*[cur[k] for k in names], st)
         b.s_setprio(0)
-        if not g1:
+        if not g1 or EPI_CONC:
             b.s_barrier_bare()  # balance the barrier count
 
     with b.scf_if_else(b.cmp_eq(g, c0)) as (then_ctx, else_ctx):
