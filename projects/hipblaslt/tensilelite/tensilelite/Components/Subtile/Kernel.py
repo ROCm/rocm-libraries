@@ -113,6 +113,7 @@ from .SubtileGREmit import (
     globalReadDTLInitCommonSgpr, globalReadLDSBufferSwap, globalReadPtrUpdates,
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
 )
+from .SubtileLsu import emitLsuTailSrdClamp
 from .SubtileLREmit import (
     _emitLocalReadOffset, _emitLocalRead,
     _allocLROffsetRegisters, _deallocLROffsetRegisters,
@@ -1684,6 +1685,10 @@ def mainLoop(writer, kernel):
         mxScaleTPs.append(tensorParametersB["MX"])
       if mxScaleTPs:
         module.add(writer.computeTailLoopSrdLimit(kernel, mxScaleTPs))
+      module.add(emitLsuTailSrdClamp(
+          writer, kernel,
+          [tensorParametersA["tensorChar"], tensorParametersB["tensorChar"]]
+          + [tp["tensorChar"] for tp in mxScaleTPs]))
       if kernel.get("_DualPeriodMXFP8"):
         module.add(_emitDualPeriodTailScalePhase(
             writer, kernel, writer.states.unrollIdx, scaleTiA, scaleTiB))

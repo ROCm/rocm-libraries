@@ -29,6 +29,19 @@ from math import ceil, trunc, modf
 from dataclasses import dataclass, field
 from typing import Optional
 
+def _storeLsu(kernel):
+    """The LocalSplitU count as the store sees it.
+
+    The classic split store gives each group its own slice of the output, so
+    the groups' values arrive packed in one block of reduced VGPRs and the
+    store has to walk that block.  The subtile path sums the groups back into
+    the accumulators they came from (Subtile/SubtileLsu.emitLsuTileReduction)
+    and then stores one whole tile, which is the unsplit store in every
+    respect, so it reports 1 however many groups the kernel ran.
+    """
+    return 1 if kernel["UseSubtileImpl"] else kernel["LocalSplitU"]
+
+
 @dataclass
 class VectorUnit:
   dataType: Optional[DataType] = None
@@ -72,7 +85,7 @@ class StoreState:
     class StoreConstConfig:
         def __init__(self, kernelWriter, kernel, ss, gwvw, edge, beta, atomic, isWorkspace=False):
             self.gwvw = gwvw
-            self.lsu = kernel["LocalSplitU"]
+            self.lsu = _storeLsu(kernel)
 
             if ss.optSingleColVgpr:
                 # use one vgpr (allocated in ss.sharedColDVgprs) for all addressing
@@ -144,7 +157,7 @@ class StoreState:
                  emitGateResidual=False):
         self.kernelWriter = kernelWriter
         self.kernel = kernel
-        self.lsu = kernel["LocalSplitU"]
+        self.lsu = _storeLsu(kernel)
         self.lsuStartVgprOffset = 0
         self.factorDim = dim
         self.vectorDataTypes = vectorDataTypes
@@ -557,7 +570,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:
@@ -863,7 +876,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:

@@ -30,7 +30,8 @@ from rocisa.instruction import (
 from .SubtileGeometry import (
     LRTag_1x1, LRTag_1x2, LRTag_TLU1,
 )
-from .SubtileLsu import emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled
+from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
+                         wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -317,6 +318,11 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
       _maskOffLsuBits(module, writer, kernel, waveId, tc)
     sInterval = partitionOffset * subIterKBytes
   elif tileInfo.loadRatioGR == 0.5:
+    # Here the wave id is used whole as the partition index, so under
+    # LocalSplitU it has to be the wave's position within its group: the group
+    # index sits in the bits above, and leaving it in adds a partition stride
+    # on top of the group's own K displacement.
+    _maskOffLsuGroupBits(module, writer, kernel, waveId, tc)
     sInterval = partitionOffset * subIterKBytes
   else:
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
@@ -369,6 +375,26 @@ def _maskOffLsuBits(module, writer, kernel, waveIdVgpr, tc):
     return
   module.add(VAndB32(dst=vgpr(waveIdVgpr), src0=hex(nWaves - 1), src1=vgpr(waveIdVgpr),
              comment="%s: drop the LSU group bits above waveIdN" % tc))
+
+
+def _maskOffLsuGroupBits(module, writer, kernel, waveIdVgpr, tc):
+  """Reduce a whole wave id to the wave's index within its LocalSplitU group.
+
+  A partition that indexes waves whole is counting waves that share one tile.
+  The LocalSplitU groups do not share a tile -- each owns its own K slice --
+  so the group index must not reach the partition, or a late group would sit a
+  partition stride past the slice it already displaced itself onto.  Emits
+  nothing at LocalSplitU=1.
+  """
+  if not lsuEnabled(kernel):
+    return
+  perGroup = wavesPerLsuGroup(kernel)
+  if perGroup <= 1:
+    module.add(VMovB32(dst=vgpr(waveIdVgpr), src=0,
+               comment="%s: one wave per LSU group, so no partition" % tc))
+    return
+  module.add(VAndB32(dst=vgpr(waveIdVgpr), src0=hex(perGroup - 1), src1=vgpr(waveIdVgpr),
+             comment="%s: wave id within its LSU group (of %d)" % (tc, perGroup)))
 
 
 def _lraWavePartitioning_legacy(module, writer, kernel):

@@ -38,7 +38,7 @@ from ..AsmStoreState import VectorDataTypes
 from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
-                    roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
+                    roundUpToNearestMultiple, ceilDivide, effectiveMatrixInstMN, isPow2, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
@@ -4569,6 +4569,32 @@ class Solution(collections.abc.Mapping):
                          and SCALE_SWIZZLE_K // depthU >= 2)
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
+      # Dual-period turns on the scheduler's partition-directed prefetch, which
+      # halves the wave's MFMA-tile grid along each dimension and then requires
+      # the split to yield more than one partition
+      # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__). A boundary
+      # has to land on a scale local-read boundary, so the half is rounded up to
+      # the read's span -- Subtile/Kernel.py takes that from lrSubtileShape, the
+      # same MXScaleLRGeometry.subtileShape that fixes subtileNumSubIterK above.
+      # A dimension holding exactly one whole read therefore rounds back to its
+      # own size and cannot be cut. Mirror the scheduler's arithmetic rather
+      # than a derived tile size, so this relaxes on its own if that shape ever
+      # stops being a hardcoded 2. Without the check the solution validates and
+      # then asserts out of code-gen.
+      if dualPeriodMXFP8:
+        scaleLRTiles = 2  # MXScaleLRGeometry.subtileShape[0]
+        def _partitionSize(tiles):
+          return max(1, min(tiles, roundUpToNearestMultiple(
+              ceilDivide(tiles, 2), scaleLRTiles)))
+        if all(_partitionSize(t) >= t for t in state["MIWaveTile"]):
+          reject(state, printRejectionReason,
+                 "dual-period MXFP8 needs a MIWaveTile dimension spanning at "
+                 "least two scale local reads (%d scale MMA tiles each) so the "
+                 "partition-directed prefetch has a second partition to cycle "
+                 "through; got [%d, %d]"
+                 % (scaleLRTiles, state["MIWaveTile"][0], state["MIWaveTile"][1]))
+          return
+
       # Scale epoch period, in K.  The dual-period path decouples the scale
       # cadence from the data unroll: it loads the fixed 256-K swizzle tile,
       # which then feeds (256/depthU) consecutive data iterations.  Every other
@@ -6006,7 +6032,12 @@ class Solution(collections.abc.Mapping):
             state["StoreVectorWidth"] = state["MIOutputVectorWidth"]
             if state["VectorWidthA"] * state["MIOutputVectorWidth"] <= 4 / state["ProblemType"]["DestDataType"].numRegisters():
               state["StoreVectorWidth"] = state["VectorWidthA"] * state["MIOutputVectorWidth"]
-          if state["LocalSplitU"] > 1:
+          # The classic LocalSplitU store hands each group a strided slice of
+          # the output, so a thread's elements are not contiguous and the store
+          # can only go one element at a time. The subtile path reduces to one
+          # whole tile before storing (Subtile/SubtileLsu.emitLsuTileReduction)
+          # and then takes the unsplit store, so it keeps the unsplit width.
+          if state["LocalSplitU"] > 1 and not state["UseSubtileImpl"]:
             state["StoreVectorWidth"] = state["VectorWidthA"]
         else:
           state["StoreVectorWidth"] = state["VectorWidthA"]
@@ -6062,7 +6093,8 @@ class Solution(collections.abc.Mapping):
       if not state["BufferStore"]:
         reject(state, printRejectionReason, "LocalSplitU > 1 requires BufferStore")
         return
-      if not state["SourceSwap"] and state["StoreVectorWidth"] > state["VectorWidthA"]:
+      if not state["SourceSwap"] and not state["UseSubtileImpl"] \
+          and state["StoreVectorWidth"] > state["VectorWidthA"]:
         reject(state, printRejectionReason, "LSU and non-SourceSwap doesn't support StoreVectorWidth(%u)>VWA(%u)." \
             % (state["StoreVectorWidth"], state["VectorWidthA"]))
         return

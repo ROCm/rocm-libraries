@@ -21,7 +21,9 @@ import contextlib
 from rocisa.code import Module
 from rocisa.container import DSModifiers, vgpr, sgpr
 from rocisa.instruction import (
-    DSLoadB32, DSStoreB32, SAddCU32, SAddU32, SCSelectB32, SMovB32, SMulI32,
+    DSLoadB32, DSLoadB64, DSLoadB128, DSStoreB32, DSStoreB64, DSStoreB128,
+    SAddCU32, SAddU32, SCmpLeI32, SCSelectB32, SMovB32,
+    SMulI32,
     SNop, SSubU32, SWaitCnt, VAddF32, VAddU32, VAndB32, VLShiftLeftB32,
     VLShiftRightB32, VMulLOU32, VReadfirstlaneB32,
 )
@@ -122,6 +124,7 @@ def emitAddLsuSgprOffset(writer, kernel, module, dstSgpr, strideBytes, what) -> 
   emitLsuGroupId(writer, kernel, module, gid)
   tmpS = writer.sgprPool.checkOut(1, tag="lsuGroupOff_%s" % what,
                                   preventOverflow=False)
+  module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
   module.add(VReadfirstlaneB32(dst=sgpr(tmpS), src=vgpr(gid),
              comment="LSU: group id to a wave-uniform sgpr"))
   module.add(SMulI32(dst=sgpr(tmpS), src0=sgpr(tmpS), src1=int(strideBytes),
@@ -182,6 +185,7 @@ def emitLsuGlobalKOffset(writer, kernel, module, tc, perGroupBytes, strideK=None
   emitLsuGroupId(writer, kernel, module, gid)
   tmpS = writer.sgprPool.checkOut(1, tag="lsuGlobalK_%s" % tc,
                                   preventOverflow=False)
+  module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
   module.add(VReadfirstlaneB32(dst=sgpr(tmpS), src=vgpr(gid),
              comment="%s: LSU group id to a wave-uniform sgpr" % tc))
   module.add(SMulI32(dst=sgpr(tmpS), src0=sgpr(tmpS), src1=perGroupBytes,
@@ -205,6 +209,27 @@ def emitLsuGlobalKOffset(writer, kernel, module, tc, perGroupBytes, strideK=None
              comment="%s: clamp to 0 when this group's slice is past the data" % tc))
   writer.sgprPool.checkIn(tmpS)
   writer.vgprPool.checkIn(gid)
+  return module
+
+
+def emitLsuTailSrdClamp(writer, kernel, tcs):
+  """Shut a group's tail-loop reads off once its K slice is spent.
+
+  Every group runs the tail loop -- it carries barriers, so they cannot take
+  different trip counts -- and ``computeTailLoopSrdLimit`` already narrows each
+  group's window to the K it owns.  That arithmetic rounds up for the MX scale
+  operands, so a group with nothing left can still be left holding a scale
+  window; close it explicitly rather than rely on its data reading as zero.
+  """
+  module = Module("LSU tail SRD clamp")
+  if not lsuEnabled(kernel):
+    return module
+  module.add(SCmpLeI32(src0=sgpr("LSUTailLoopOffset"), src1=0,
+             comment="LSU: has this group any tail K left?"))
+  for tc in tcs:
+    module.add(SCSelectB32(dst=sgpr("Srd%s+2" % tc), src0=0,
+               src1=sgpr("Srd%s+2" % tc),
+               comment="%s: no tail K for this group -> read zeros" % tc))
   return module
 
 
@@ -240,59 +265,124 @@ def emitLsuTileReduction(writer, kernel):
       % kernel["ProblemType"]["ComputeDataType"]
 
   groups = lsuGroupCount(kernel)
+  wavesPerGroup = wavesPerLsuGroup(kernel)
   numAcc = int(writer.states.c.numVgprValu)
   waveSize = int(kernel["WavefrontSize"])
   accBytes = 4 * waveSize            # one accumulator, across a wave
-  groupBytes = numAcc * accBytes     # one group's whole tile
+  waveBytes = numAcc * accBytes      # one wave's share of its group's tile
+  groupBytes = waveBytes * wavesPerGroup   # one group's whole tile
   needed = groupBytes * groups
+
+  # Stage several accumulators per DS instruction, the way Components/LSU.py
+  # sizes its access off the store's vector width.  That needs a lane's
+  # accumulators adjacent in LDS, so the slab is interleaved: accumulators are
+  # grouped into chunks of regsPerStep, and within a chunk a lane's registers
+  # sit together.  The alternative -- one accumulator per 'accBytes' run -- puts
+  # a lane's neighbours a whole wave apart and forces b32.
+  regsPerStep = 4 if numAcc % 4 == 0 else (2 if numAcc % 2 == 0 else 1)
+  DSStoreBX, DSLoadBX = {
+      1: (DSStoreB32, DSLoadB32),
+      2: (DSStoreB64, DSLoadB64),
+      4: (DSStoreB128, DSLoadB128),
+  }[regsPerStep]
+  chunkBytes = regsPerStep * 4 * waveSize
+  numChunks = numAcc // regsPerStep
+  maxOffset = (groups - 1) * groupBytes + (numChunks - 1) * chunkBytes
+  assert maxOffset <= int(writer.states.regCaps["maxLDSConstOffset"]), \
+      "LocalSplitU reduction offset %d exceeds the DS immediate (%d)" \
+      % (maxOffset, writer.states.regCaps["maxLDSConstOffset"])
   assert needed <= int(writer.states.kernel["LdsNumBytes"]), \
       "LocalSplitU reduction needs %d LDS bytes, kernel has %d" \
       % (needed, writer.states.kernel["LdsNumBytes"])
 
   module.addComment1("LocalSplitU: stage each group's partial tile in LDS")
+  # The staging area is space the main loop was still using: it overlaps the
+  # groups' A tiles.  At PrefetchGlobalRead>=2 syncThreads emits a bare
+  # s_barrier, which orders the waves against each other but not their
+  # outstanding memory, so the last iteration's local reads and direct-to-LDS
+  # loads can still be landing in bytes another group is about to overwrite.
+  # That is a cross-wave hazard the main loop never has, because there every
+  # wave owns the LDS it touches.  Drain this wave's traffic before the barrier.
+  module.add(SWaitCnt(dscnt=0, vlcnt=0, kmcnt=0,
+             comment="LSU reduction: drain the loop's memory before reusing its LDS"))
   module.add(writer._syncThreads(kernel, "pre-LSU-reduction"))
 
   rdAddr = writer.vgprPool.checkOut(1, tag="lsuReduceRdAddr")
   wrAddr = writer.vgprPool.checkOut(1, tag="lsuReduceWrAddr")
-  part = writer.vgprPool.checkOutAligned(groups, 1, tag="lsuReducePartials")
+  part = writer.vgprPool.checkOutAligned(regsPerStep * groups, 4,
+                                         tag="lsuReducePartials")
 
   module.add(VAndB32(dst=vgpr(rdAddr), src0=hex(waveSize - 1), src1=vgpr("Serial"),
              comment="LSU reduction: lane"))
-  module.add(VLShiftLeftB32(dst=vgpr(rdAddr), shiftHex=hex(2), src=vgpr(rdAddr),
-             comment="LSU reduction: read addr = lane * 4"))
-  emitLsuGroupId(writer, kernel, module, wrAddr)
-  tmpS = writer.sgprPool.checkOut(1, tag="lsuReduceStride", preventOverflow=False)
-  module.add(SMovB32(dst=sgpr(tmpS), src=hex(groupBytes),
-             comment="LSU reduction: bytes per group's tile"))
-  module.add(VMulLOU32(dst=vgpr(wrAddr), src0=sgpr(tmpS), src1=vgpr(wrAddr),
-             comment="LSU reduction: groupId * %d" % groupBytes))
-  writer.sgprPool.checkIn(tmpS)
-  module.add(VAddU32(dst=vgpr(wrAddr), src0=vgpr(wrAddr), src1=vgpr(rdAddr),
-             comment="LSU reduction: write addr = group slab + lane * 4"))
+  module.add(VLShiftLeftB32(dst=vgpr(rdAddr), shiftHex=hex((regsPerStep * 4).bit_length() - 1),
+             src=vgpr(rdAddr),
+             comment="LSU reduction: lane's %d bytes within a wave's slot" % (regsPerStep * 4)))
 
-  for i in range(numAcc):
-    readInst = writer.accVgprReadWriteFunction(kernel, i, True)
-    module.add(readInst(dst=vgpr(part), src=writer.accVgprReadWriteIndex(kernel, i),
-               comment="LSU reduction: stage acc[%u]" % i))
+  # A slab per wave, numbered by the absolute wave id.  The M x N wave grid
+  # splits the tile between the waves of a group, so a wave holds only its own
+  # quarter of the tile and reduces against the *same* wave of the other
+  # groups -- never against its neighbours in the grid.  Since group g owns the
+  # contiguous wave run [g*wavesPerGroup, (g+1)*wavesPerGroup), numbering the
+  # slabs this way already places group g's at g*groupBytes, so the write
+  # address needs no separate group term.
+  waveShift = waveSize.bit_length() - 1
+  module.add(VLShiftRightB32(dst=vgpr(wrAddr), shiftHex=hex(waveShift), src=vgpr("Serial"),
+             comment="LSU reduction: wave id"))
+  tmpS = writer.sgprPool.checkOut(1, tag="lsuReduceStride", preventOverflow=False)
+  module.add(SMovB32(dst=sgpr(tmpS), src=hex(waveBytes),
+             comment="LSU reduction: bytes per wave's slot"))
+  module.add(VMulLOU32(dst=vgpr(wrAddr), src0=sgpr(tmpS), src1=vgpr(wrAddr),
+             comment="LSU reduction: waveId * %d" % waveBytes))
+  module.add(VAddU32(dst=vgpr(wrAddr), src0=vgpr(wrAddr), src1=vgpr(rdAddr),
+             comment="LSU reduction: write addr = this wave's slot + lane"))
+
+  if wavesPerGroup > 1:
+    # The read walks the groups at a fixed position inside each slab: this
+    # wave's own index in the grid.  Masking is exact because emitLsuGroupId
+    # already requires a power-of-two MIWaveGroup product.
+    localWave = writer.vgprPool.checkOut(1, tag="lsuReduceLocalWave")
+    module.add(VLShiftRightB32(dst=vgpr(localWave), shiftHex=hex(waveShift), src=vgpr("Serial"),
+               comment="LSU reduction: wave id"))
+    module.add(VAndB32(dst=vgpr(localWave), src0=hex(wavesPerGroup - 1), src1=vgpr(localWave),
+               comment="LSU reduction: this wave's index within its group (of %d)"
+                       % wavesPerGroup))
+    module.add(VMulLOU32(dst=vgpr(localWave), src0=sgpr(tmpS), src1=vgpr(localWave),
+               comment="LSU reduction: * %d bytes per wave's slot" % waveBytes))
+    module.add(VAddU32(dst=vgpr(rdAddr), src0=vgpr(rdAddr), src1=vgpr(localWave),
+               comment="LSU reduction: read this wave's slot in every group"))
+    writer.vgprPool.checkIn(localWave)
+  writer.sgprPool.checkIn(tmpS)
+
+  for c in range(numChunks):
+    for r in range(regsPerStep):
+      i = c * regsPerStep + r
+      readInst = writer.accVgprReadWriteFunction(kernel, i, True)
+      module.add(readInst(dst=vgpr(part + r), src=writer.accVgprReadWriteIndex(kernel, i),
+                 comment="LSU reduction: stage acc[%u]" % i))
     module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
-    module.add(DSStoreB32(dstAddr=vgpr(wrAddr), src=vgpr(part),
-               ds=DSModifiers(offset=i * accBytes), comment="acc[%u]" % i))
+    module.add(DSStoreBX(dstAddr=vgpr(wrAddr), src=vgpr(part, regsPerStep),
+               ds=DSModifiers(offset=c * chunkBytes),
+               comment="acc[%u:%u]" % (c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
   module.add(SWaitCnt(dscnt=0, comment="LSU reduction: writes landed"))
   module.add(writer._syncThreads(kernel, "post-LSU-reduction-write"))
 
   module.addComment1("LocalSplitU: add the groups' partial tiles")
-  for i in range(numAcc):
+  for c in range(numChunks):
     for g in range(groups):
-      module.add(DSLoadB32(dst=vgpr(part + g), src=vgpr(rdAddr),
-                 ds=DSModifiers(offset=g * groupBytes + i * accBytes),
-                 comment="group %u's acc[%u]" % (g, i)))
+      module.add(DSLoadBX(dst=vgpr(part + g * regsPerStep, regsPerStep), src=vgpr(rdAddr),
+                 ds=DSModifiers(offset=g * groupBytes + c * chunkBytes),
+                 comment="group %u's acc[%u:%u]"
+                         % (g, c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
     module.add(SWaitCnt(dscnt=0, comment="LSU reduction: partials are in"))
-    for g in range(1, groups):
-      module.add(VAddF32(dst=vgpr(part), src0=vgpr(part), src1=vgpr(part + g),
-                 comment="acc[%u] += group %u" % (i, g)))
-    writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
-    module.add(writeInst(dst=writer.accVgprReadWriteIndex(kernel, i), src=vgpr(part),
-               comment="LSU reduction: acc[%u] is now the whole K" % i))
+    for r in range(regsPerStep):
+      i = c * regsPerStep + r
+      for g in range(1, groups):
+        module.add(VAddF32(dst=vgpr(part + r), src0=vgpr(part + r),
+                   src1=vgpr(part + g * regsPerStep + r),
+                   comment="acc[%u] += group %u" % (i, g)))
+      writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
+      module.add(writeInst(dst=writer.accVgprReadWriteIndex(kernel, i), src=vgpr(part + r),
+                 comment="LSU reduction: acc[%u] is now the whole K" % i))
 
   writer.vgprPool.checkIn(part)
   writer.vgprPool.checkIn(wrAddr)
