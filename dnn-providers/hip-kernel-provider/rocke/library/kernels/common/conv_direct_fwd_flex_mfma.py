@@ -471,7 +471,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
-    f_hw, f_wo, f_nkt, f_g = _Div(b, hw), _Div(b, p_Wo), _Div(b, nkt), _Div(b, G)
+    # ds forms its pixel indices in ds_pix (no hw)
+    f_hw = None if DS else _Div(b, hw)
+    f_wo, f_nkt, f_g = _Div(b, p_Wo), _Div(b, nkt), _Div(b, G)
     nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK)) if spec.c_tail else b.div(C, ci(_CK))
     RSC = b.mul(ci(R * S), C)
     RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
