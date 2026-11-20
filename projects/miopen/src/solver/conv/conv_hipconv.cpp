@@ -12,10 +12,9 @@
 #include <miopen/hipoc_kernel.hpp>
 #include <miopen/kernel_tuning_mode.hpp>
 #include <miopen/solver/implicitgemm_ck_util_common.hpp>
+#include <miopen/solver/hipconv_plugin.hpp>
 #include <miopen/solver/problem_description_interpreter.hpp>
 #include <miopen/tensor_ops.hpp>
-
-#include <hipconv/hipconv.hpp>
 
 #include <hip/hip_runtime.h>
 
@@ -24,7 +23,6 @@
 #include <cstddef>
 #include <exception>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -46,30 +44,43 @@ using ProblemDescription = miopen::conv::ProblemDescription;
 // index is consistent across calls.
 constexpr std::size_t MAX_CONFIGS = hipconv::ALL_RANKED_CONFIGS;
 
-// hipconv throws std::invalid_argument; Find catches only miopen::Exception.
-static void LogHipConvError(const char* where, const std::exception& ex)
+// Whether the plugin rejected the layer as invalid: hipconv's std::invalid_argument, which the
+// plugin reports as miopenStatusBadParm. The solver does not apply to such a layer.
+static bool IsHipConvRejection(const Exception& ex, const char* where)
 {
+    if(ex.status != miopenStatusBadParm)
+        return false;
     MIOPEN_LOG_W("ConvHipConv: " << where << ": " << ex.what());
+    return true;
 }
 
-// The device the context's stream runs on, or nullopt for an architecture hipconv lacks, a
-// handle without compute units (HIPNOGPU) or a libMIOpen built without hipconv's code for
-// the device.
-static std::optional<hipconv::Device> ResolveDevice(const ExecutionContext& ctx)
+// The hipconv plugin of the device the context's stream runs on, and the device.
+struct HipConvTarget
 {
-    const auto arch = hipconv::resolve_arch(ctx.GetStream().GetDeviceName());
+    const HipConvPlugin* plugin;
+    hipconv::Device device;
+};
+
+// nullopt when MIOpen has no hipconv plugin for the device, the plugin does not resolve the
+// device's name, or the handle has no compute units.
+static std::optional<HipConvTarget> ResolveTarget(const ExecutionContext& ctx)
+{
+    const auto& name         = ctx.GetStream().GetDeviceName();
+    const auto* const plugin = HipConvPlugin::Get(name);
+    if(plugin == nullptr)
+        return std::nullopt;
+    const auto arch = plugin->ResolveArch(name);
     if(!arch.has_value())
         return std::nullopt;
     const auto cu_count = static_cast<int>(ctx.GetStream().GetMaxComputeUnits());
     if(cu_count <= 0)
         return std::nullopt;
-    if(!hipconv::has_device_code(ctx.GetStream().GetDeviceId()))
-        return std::nullopt;
-    return hipconv::Device{*arch, cu_count};
+    return HipConvTarget{plugin, hipconv::Device{*arch, cu_count}};
 }
 
 // Translate a MIOpen problem into hipconv's parameter struct.
-static hipconv::ConvParams ToHipconvParams(const ProblemDescription& problem)
+static hipconv::ConvParams ToHipconvParams(const HipConvPlugin& plugin,
+                                           const ProblemDescription& problem)
 {
     hipconv::ConvParams par{};
 
@@ -151,7 +162,7 @@ static hipconv::ConvParams ToHipconvParams(const ProblemDescription& problem)
     //
     // unfolded() does not read par.order, and folding depth into the batch is a
     // reshape only when channels are last.
-    return par.order == hipconv::TensorOrder::NHWC ? par.unfolded() : par;
+    return par.order == hipconv::TensorOrder::NHWC ? plugin.Unfolded(par) : par;
 }
 
 // ===================== NCHW staging =====================
@@ -336,27 +347,28 @@ static bool IsSupportedProblem(const ProblemDescription& problem)
 //
 // A full description selects one config only within a hipconv minor version, so a record
 // from another version, or from a build with no version, must match nothing.
-static std::string HipConvConfigRecord(hipconv::ConvKernelHandle kernel)
+static std::string HipConvConfigRecord(const HipConvPlugin& plugin,
+                                       hipconv::ConvKernelHandle kernel)
 {
-    return std::string{hipconv::config_version()} + ":" + hipconv::describe_kernel(kernel);
+    return std::string{plugin.ConfigVersion()} + ":" + plugin.DescribeKernel(kernel);
 }
 
-// Whether `record` carries this build's config version; "unknown" carries none.
-static bool HasCurrentConfigVersion(std::string_view record)
+// Whether `record` carries the plugin's config version; "unknown" carries none.
+static bool HasCurrentConfigVersion(const HipConvPlugin& plugin, std::string_view record)
 {
-    const auto version = hipconv::config_version();
+    const auto version = plugin.ConfigVersion();
     return version != "unknown" && record.starts_with(version) && record.size() > version.size() &&
            record[version.size()] == ':';
 }
 
 // The kernel a perf-db record names, or nullptr if the record has another config version or
 // names no kernel of this architecture.
-static hipconv::ConvKernelHandle FindKernel(const hipconv::Device& device, std::string_view record)
+static hipconv::ConvKernelHandle FindKernel(const HipConvTarget& target, std::string_view record)
 {
-    if(!HasCurrentConfigVersion(record))
+    if(!HasCurrentConfigVersion(*target.plugin, record))
         return nullptr;
-    record.remove_prefix(hipconv::config_version().size() + 1);
-    return hipconv::find_kernel(device.arch, record).value_or(nullptr);
+    record.remove_prefix(target.plugin->ConfigVersion().size() + 1);
+    return target.plugin->FindKernel(target.device.arch, std::string{record});
 }
 
 // `par` with dw in the weight type.
@@ -369,11 +381,12 @@ static hipconv::ConvParams WithNarrowDw(hipconv::ConvParams par)
 // The params the solver launches `kernel` with: dw in the weight type if `kernel` accepts that,
 // else fp32.
 static hipconv::ConvParams GetKernelParams(hipconv::ConvKernelHandle kernel,
-                                           const hipconv::Device& device,
+                                           const HipConvTarget& target,
                                            const ProblemDescription& problem)
 {
-    auto par = ToHipconvParams(problem);
-    if(HasNarrowDw(problem) && hipconv::is_applicable(kernel, device, WithNarrowDw(par)))
+    auto par = ToHipconvParams(*target.plugin, problem);
+    if(HasNarrowDw(problem) &&
+       target.plugin->IsApplicable(kernel, target.device, WithNarrowDw(par)))
         par.weight_grad_type = par.weight_type;
     return par;
 }
@@ -381,13 +394,13 @@ static hipconv::ConvParams GetKernelParams(hipconv::ConvKernelHandle kernel,
 // Whether the solver may launch `kernel` on `problem`, the condition under which GetConfigs()
 // lists it.
 static bool IsSelectable(hipconv::ConvKernelHandle kernel,
-                         const hipconv::Device& device,
+                         const HipConvTarget& target,
                          const ProblemDescription& problem)
 {
-    const auto par = GetKernelParams(kernel, device, problem);
-    return hipconv::is_applicable(kernel, device, par) &&
+    const auto par = GetKernelParams(kernel, target, problem);
+    return target.plugin->IsApplicable(kernel, target.device, par) &&
            (!problem.GetConv().attribute.deterministic ||
-            hipconv::is_deterministic(kernel, device, par));
+            target.plugin->IsDeterministic(kernel, target.device, par));
 }
 
 // The configs the solver chooses among, best first.
@@ -397,25 +410,26 @@ static bool IsSelectable(hipconv::ConvKernelHandle kernel,
 // kernel is listed once, with the narrower dw where it writes it, and the union is ranked by
 // each entry's WTI. Under the deterministic attribute, the kernels that add into their output
 // atomically are dropped.
-static std::vector<hipconv::ConvKernelHandle> GetConfigs(const hipconv::Device& device,
+static std::vector<hipconv::ConvKernelHandle> GetConfigs(const HipConvTarget& target,
                                                          const ProblemDescription& problem)
 {
+    const auto& plugin       = *target.plugin;
+    const auto& device       = target.device;
     const bool deterministic = problem.GetConv().attribute.deterministic;
     std::vector<std::pair<hipconv::ConvKernelHandle, float>> ranked;
     std::unordered_set<hipconv::ConvKernelHandle> listed;
     const auto add = [&](const hipconv::ConvParams& par) {
-        for(auto* kernel : hipconv::get_valid_configs(device, par, MAX_CONFIGS))
+        for(auto* kernel : plugin.GetValidConfigs(device, par, MAX_CONFIGS))
         {
             if(!listed.insert(kernel).second)
                 continue;
-            if(deterministic && !hipconv::is_deterministic(kernel, device, par))
+            if(deterministic && !plugin.IsDeterministic(kernel, device, par))
                 continue;
-            ranked.emplace_back(kernel,
-                                hipconv::get_weighted_throughput_index(kernel, device, par));
+            ranked.emplace_back(kernel, plugin.GetWeightedThroughputIndex(kernel, device, par));
         }
     };
 
-    const auto par = ToHipconvParams(problem);
+    const auto par = ToHipconvParams(plugin, problem);
     if(HasNarrowDw(problem))
         add(WithNarrowDw(par));
     add(par);
@@ -435,12 +449,12 @@ static std::vector<hipconv::ConvKernelHandle> GetConfigs(const hipconv::Device& 
 // IsValid() caches it, so a config already validated for this problem resolves without
 // enumerating.
 static hipconv::ConvKernelHandle ResolveKernel(const ExecutionContext& ctx,
-                                               const hipconv::Device& device,
+                                               const HipConvTarget& target,
                                                const ProblemDescription& problem,
                                                const PerformanceConfigConvHipConv& config)
 {
     auto* const cached = static_cast<hipconv::ConvKernelHandle>(config.kernel);
-    if(cached != nullptr && IsSelectable(cached, device, problem))
+    if(cached != nullptr && IsSelectable(cached, target, problem))
         return cached;
     if(!config.IsValid(ctx, problem))
         return nullptr;
@@ -455,13 +469,13 @@ static hipconv::ConvKernelHandle ResolveKernel(const ExecutionContext& ctx,
 // bracketed half is verbatim what hipconv::matches_descriptor() accepts, so a consumer
 // that splits on '[' can hand it back to hipconv to re-select this exact kernel. A family
 // that publishes no descriptor fields reports the bare family name.
-static std::string HipConvKernelLabel(hipconv::ConvKernelHandle kernel)
+static std::string HipConvKernelLabel(const HipConvPlugin& plugin, hipconv::ConvKernelHandle kernel)
 {
-    const auto family = hipconv::name(kernel);
-    const auto config = hipconv::describe_config(kernel);
-    if(config.empty())
-        return std::string{family};
-    return std::string{family} + "[" + config + "]";
+    auto label        = plugin.Name(kernel);
+    const auto config = plugin.DescribeConfig(kernel);
+    if(!config.empty())
+        label += "[" + config + "]";
+    return label;
 }
 
 // Time one hipconv launch and file it under `label` in the performance log.
@@ -519,31 +533,33 @@ private:
 
 // ===================== PerformanceConfigConvHipConv =====================
 
-void PerformanceConfigConvHipConv::InitFromDevice(const void* device,
+void PerformanceConfigConvHipConv::InitFromDevice(const void* target,
                                                   const ProblemDescription& problem)
 {
+    const auto& t = *static_cast<const HipConvTarget*>(target);
     std::vector<hipconv::ConvKernelHandle> cfgs;
     try
     {
-        cfgs = GetConfigs(*static_cast<const hipconv::Device*>(device), problem);
+        cfgs = GetConfigs(t, problem);
     }
-    catch(const std::invalid_argument& ex)
+    catch(const Exception& ex)
     {
-        LogHipConvError("InitFromDevice", ex);
+        if(!IsHipConvRejection(ex, "InitFromDevice"))
+            throw;
     }
     config_count = static_cast<int>(cfgs.size());
     index        = cfgs.empty() ? -1 : 0;
     kernel       = cfgs.empty() ? nullptr : cfgs[0];
-    descriptor   = cfgs.empty() ? std::string{} : HipConvConfigRecord(cfgs[0]);
+    descriptor   = cfgs.empty() ? std::string{} : HipConvConfigRecord(*t.plugin, cfgs[0]);
 }
 
 void PerformanceConfigConvHipConv::HeuristicInit(const ExecutionContext& ctx,
                                                  const ProblemDescription& problem)
 {
-    const auto device = ResolveDevice(ctx);
-    if(!device.has_value())
+    const auto target = ResolveTarget(ctx);
+    if(!target.has_value())
         return;
-    InitFromDevice(&*device, problem);
+    InitFromDevice(&*target, problem);
 }
 
 bool PerformanceConfigConvHipConv::SetNextValue(const ProblemDescription&)
@@ -560,15 +576,15 @@ bool PerformanceConfigConvHipConv::IsValid(const ExecutionContext& ctx,
                                            const ProblemDescription& problem) const
 try
 {
-    const auto device = ResolveDevice(ctx);
-    if(!device.has_value())
+    const auto target = ResolveTarget(ctx);
+    if(!target.has_value())
         return false;
 
     // Search path: `index` selects from GetConfigs(), and `descriptor` is set from that kernel
     // so the perf db stores a benchmarked pick by name.
     if(index >= 0)
     {
-        const auto cfgs = GetConfigs(*device, problem);
+        const auto cfgs = GetConfigs(*target, problem);
         // Also sizes the config list on behalf of SetNextValue, which has no
         // ExecutionContext to resolve the device with. ComputedIterator
         // (generic_search.hpp) calls IsValid before every SetNextValue.
@@ -576,20 +592,21 @@ try
         if(index >= config_count)
             return false;
         kernel     = cfgs[index];
-        descriptor = HipConvConfigRecord(cfgs[index]);
+        descriptor = HipConvConfigRecord(*target->plugin, cfgs[index]);
         return true;
     }
 
     // Perf-db and perf-config-picker path: look the record up without enumerating.
-    auto* const found = FindKernel(*device, descriptor);
-    if(found == nullptr || !IsSelectable(found, *device, problem))
+    auto* const found = FindKernel(*target, descriptor);
+    if(found == nullptr || !IsSelectable(found, *target, problem))
         return false;
     kernel = found;
     return true;
 }
-catch(const std::invalid_argument& ex)
+catch(const Exception& ex)
 {
-    LogHipConvError("IsValid", ex);
+    if(!IsHipConvRejection(ex, "IsValid"))
+        throw;
     return false;
 }
 
@@ -609,8 +626,8 @@ bool ConvHipConv::IsApplicable(const ExecutionContext& ctx, const ProblemDescrip
     if(!IsSupportedProblem(problem))
         return false;
 
-    const auto device = ResolveDevice(ctx);
-    if(!device.has_value())
+    const auto target = ResolveTarget(ctx);
+    if(!target.has_value())
         return false;
 
     // Every kernel that writes 16-bit dw also writes fp32 dw, so find_config() on the fp32-dw
@@ -619,12 +636,14 @@ bool ConvHipConv::IsApplicable(const ExecutionContext& ctx, const ProblemDescrip
     try
     {
         if(!problem.GetConv().attribute.deterministic)
-            return hipconv::find_config(*device, ToHipconvParams(problem)).has_value();
-        return !GetConfigs(*device, problem).empty();
+            return target->plugin->FindConfig(target->device,
+                                              ToHipconvParams(*target->plugin, problem)) != nullptr;
+        return !GetConfigs(*target, problem).empty();
     }
-    catch(const std::invalid_argument& ex)
+    catch(const Exception& ex)
     {
-        LogHipConvError("IsApplicable", ex);
+        if(!IsHipConvRejection(ex, "IsApplicable"))
+            throw;
         return false;
     }
 }
@@ -640,25 +659,17 @@ size_t ConvHipConv::GetWorkspaceSize(const ExecutionContext& ctx,
     // vary by config.
     const auto plan = MakeTransposePlan(ctx, problem);
     size_t size     = GetWorkspaceLayout(plan, 0, 0).GetSize();
-    if(const auto device = ResolveDevice(ctx); device.has_value())
+    if(const auto target = ResolveTarget(ctx); target.has_value())
     {
-        // Rethrown: a guessed size could undersize the caller's buffer.
-        try
+        // A plugin error propagates: a guessed size could undersize the caller's buffer.
+        for(auto* kernel : GetConfigs(*target, problem))
         {
-            for(auto* kernel : GetConfigs(*device, problem))
-            {
-                const auto par = GetKernelParams(kernel, *device, problem);
-                const auto wt =
-                    GetWorkspaceLayout(plan,
-                                       GetWgradCastSize(problem, par),
-                                       hipconv::get_workspace_size(kernel, *device, par));
-                size = std::max(size, wt.GetSize());
-            }
-        }
-        catch(const std::invalid_argument& ex)
-        {
-            MIOPEN_THROW(miopenStatusInternalError,
-                         std::string("ConvHipConv: GetWorkspaceSize: ") + ex.what());
+            const auto par = GetKernelParams(kernel, *target, problem);
+            const auto wt =
+                GetWorkspaceLayout(plan,
+                                   GetWgradCastSize(problem, par),
+                                   target->plugin->GetWorkspaceSize(kernel, target->device, par));
+            size = std::max(size, wt.GetSize());
         }
     }
     return size;
@@ -672,20 +683,21 @@ size_t ConvHipConv::GetWorkspaceSize(const ExecutionContext& ctx,
 // is unaffected: it benchmarks and ignores this.
 float ConvHipConv::GetWti(const ExecutionContext& ctx, const ProblemDescription& problem) const
 {
-    const auto device = ResolveDevice(ctx);
-    if(!device.has_value())
+    const auto target = ResolveTarget(ctx);
+    if(!target.has_value())
         return wti_approximate_worst;
     try
     {
-        const auto cfgs = GetConfigs(*device, problem);
+        const auto cfgs = GetConfigs(*target, problem);
         if(cfgs.empty())
             return wti_approximate_worst;
-        return hipconv::get_weighted_throughput_index(
-            cfgs[0], *device, GetKernelParams(cfgs[0], *device, problem));
+        return target->plugin->GetWeightedThroughputIndex(
+            cfgs[0], target->device, GetKernelParams(cfgs[0], *target, problem));
     }
-    catch(const std::invalid_argument& ex)
+    catch(const Exception& ex)
     {
-        LogHipConvError("GetWti", ex);
+        if(!IsHipConvRejection(ex, "GetWti"))
+            throw;
         return wti_approximate_worst;
     }
 }
@@ -719,29 +731,30 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
 {
     ConvSolution result;
 
-    const auto resolved = ResolveDevice(ctx);
-    if(!resolved.has_value())
+    const auto target = ResolveTarget(ctx);
+    if(!target.has_value())
         MIOPEN_THROW("ConvHipConv: unsupported architecture.");
-    const hipconv::Device device = *resolved;
+    const auto* const plugin     = target->plugin;
+    const hipconv::Device device = target->device;
 
-    auto* const kernel = ResolveKernel(ctx, device, problem, config);
+    auto* const kernel = ResolveKernel(ctx, *target, problem, config);
     if(kernel == nullptr)
         MIOPEN_THROW("ConvHipConv: performance config does not resolve to a kernel.");
-    const auto par = GetKernelParams(kernel, device, problem);
+    const auto par = GetKernelParams(kernel, *target, problem);
 
-    MIOPEN_LOG_I(hipconv::name(kernel) << ": " << hipconv::describe_config(kernel));
+    MIOPEN_LOG_I(plugin->Name(kernel) << ": " << plugin->DescribeConfig(kernel));
 
     // Name the kernel for MIOPEN_PERFORMANCE_LOGS. Empty unless logging is on, which
     // leaves ScopedHipConvKernelLog inert; each invoker below captures it by copy.
     const std::string kernel_label =
-        IsPerformanceLoggingEnabled() ? HipConvKernelLabel(kernel) : std::string{};
+        IsPerformanceLoggingEnabled() ? HipConvKernelLabel(*plugin, kernel) : std::string{};
 
     // NCHW staging. Empty for an NHWC problem, in which case no transpose kernel is
     // built, every staging size below is 0, and the invokers hand hipconv the caller's
     // tensors directly.
     const auto plan          = MakeTransposePlan(ctx, problem);
     const auto cast_sz       = GetWgradCastSize(problem, par);
-    const auto hipconv_ws_sz = hipconv::get_workspace_size(kernel, device, par);
+    const auto hipconv_ws_sz = plugin->GetWorkspaceSize(kernel, device, par);
     const auto wt            = GetWorkspaceLayout(plan, cast_sz, hipconv_ws_sz);
 
     result.workspace_sz = wt.GetSize();
@@ -827,7 +840,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
 
                 {
                     const ScopedHipConvKernelLog kernel_log(handle, kernel_label);
-                    if(const auto status = hipconv::launch(
+                    if(const auto status = plugin->Launch(
                            kernel,
                            device,
                            par,
@@ -891,7 +904,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
 
                 {
                     const ScopedHipConvKernelLog kernel_log(handle, kernel_label);
-                    if(const auto status = hipconv::launch(
+                    if(const auto status = plugin->Launch(
                            kernel,
                            device,
                            par,
@@ -921,9 +934,10 @@ ConvSolution ConvHipConv::GetSolution(const ExecutionContext& ctx,
     {
         return MakeSolution(ctx, problem, config);
     }
-    catch(const std::invalid_argument& ex)
+    catch(const Exception& ex)
     {
-        LogHipConvError("GetSolution", ex);
+        if(!IsHipConvRejection(ex, "GetSolution"))
+            throw;
         return {miopenStatusInternalError};
     }
 }

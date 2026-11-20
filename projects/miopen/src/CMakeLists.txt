@@ -11,8 +11,7 @@ endif()
 if(MIOPEN_USE_HIPCONV)
     # MIOpen provides its own 1x1/pointwise path, so drop hipconv's hipBLASLt-backed ones.
     set(HIPCONV_ENABLE_EXPLICIT_GEMM OFF CACHE BOOL "" FORCE)
-    # MIOpen installs only libMIOpen.so, so libhipconv must be linked into it.
-    set(HIPCONV_FORCE_STATIC ON)
+    # Builds a static hipconv_<gpu> per supported GPU; hipconv_impl makes each a plugin.
     add_subdirectory(hipconv)
 endif()
 
@@ -194,6 +193,7 @@ set( MIOpen_Source
     op_args.cpp
     operator.cpp
     performance_config.cpp
+    plugin_library.cpp
     pooling/problem_description.cpp
     pooling_api.cpp
     prelu/problem_description.cpp
@@ -411,6 +411,9 @@ if(MIOPEN_ENABLE_SQLITE)
 endif()
 
 list(APPEND MIOpen_Source solver/conv/conv_hipconv.cpp)
+if(MIOPEN_USE_HIPCONV)
+    list(APPEND MIOpen_Source solver/conv/hipconv_plugin.cpp)
+endif()
 
 if(MIOPEN_ENABLE_SQLITE AND MIOPEN_ENABLE_SQLITE_KERN_CACHE)
     list(APPEND MIOpen_Source kern_db.cpp bz2.cpp)
@@ -1091,9 +1094,13 @@ endif()
 if(MIOPEN_DISABLE_DEVICE_UBSAN)
     target_compile_options(${_MIOPEN_IMPL_TARGET} PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_device -fno-sanitize=undefined>")
-    foreach(_miopen_lib IN LISTS _MIOPEN_INSTALL_TARGETS)
-        target_link_options(${_miopen_lib} PRIVATE "SHELL:-Xarch_device -fno-sanitize=undefined")
-    endforeach()
+    # Only the HIPOC and HIP backends link hip::device, which adds --hip-link; without --hip-link
+    # clang rejects the option as unused.
+    if(MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP")
+        foreach(_miopen_lib IN LISTS _MIOPEN_INSTALL_TARGETS)
+            target_link_options(${_miopen_lib} PRIVATE "SHELL:-Xarch_device -fno-sanitize=undefined")
+        endforeach()
+    endif()
 endif()
 
 # Add dependency on inlined rocrand header if it was created
@@ -1141,6 +1148,10 @@ if(MIOPEN_USE_COMPOSABLEKERNEL)
     add_subdirectory(ck_impl)
 endif()
 
+if(MIOPEN_USE_HIPCONV)
+    add_subdirectory(hipconv_impl)
+endif()
+
 # Proxy target that bundles MIOpen linkage with build-order dependencies on the
 # CK plugin shared libraries (MIOpenCKGroupedConv_*.so).  Internal consumers
 # (tests, driver, speedtests) link this instead of MIOpen directly so that
@@ -1154,6 +1165,9 @@ target_link_libraries(MIOpen_with_plugins INTERFACE MIOpen)
 if(CK_PLUGIN_TARGETS)
     add_dependencies(MIOpen_with_plugins ${CK_PLUGIN_TARGETS})
 endif()
+if(HIPCONV_PLUGIN_TARGETS)
+    add_dependencies(MIOpen_with_plugins ${HIPCONV_PLUGIN_TARGETS})
+endif()
 
 if(WIN32)
     # Refer to https://en.cppreference.com/w/cpp/language/types for details.
@@ -1165,7 +1179,8 @@ target_include_directories(${_MIOPEN_IMPL_TARGET} SYSTEM PUBLIC $<BUILD_INTERFAC
 #               We can remove ${CMAKE_DL_LIBS} once root cause is identified.
 target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE ${CMAKE_DL_LIBS} Threads::Threads BZip2::BZip2)
 if(MIOPEN_USE_HIPCONV)
-    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE hipconv)
+    # hipconv's types only: the solver calls hipconv through the plugins.
+    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE hipconv_headers)
     target_compile_definitions(${_MIOPEN_IMPL_TARGET} PRIVATE MIOPEN_USE_HIPCONV=1)
 endif()
 miopen_generate_export_header(MIOpen)
