@@ -79,6 +79,14 @@ PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
 ROT = 97  # per-round rotation of the item walk
 EPI_CONC = True  # group 1 takes its post-MFMA barrier at its next step's start
 EPI_COAL = True  # the epilogue regroups lanes so 4 neighbours store a pixel's 64 B
+# WIP cs 4: the filter taps of a chunk unrolled (compile-time tap offsets, no
+# scalar cursor; every tap runs, padding taps load zeros)
+CS4_UNROLL = 1
+# WIP cs 4 (with CS4_UNROLL): DMA look-ahead of two steps; a group's DMAs of
+# step j + 2 go into the stage step j just read and are spread over step j's
+# MFMA phase (inline asm, counted vmcnt waits)
+CS4_PF2 = 1
+CS4_PROBE = 0  # timing probes (wrong results): 1 no epilogue, 2 no table build, 4 no item prologue wait
 
 
 class _Div:
@@ -1212,9 +1220,11 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     RSC = b.mul(ci(R * S), C)
     blk = b.block_id_x()
     if spec.xcd:
+        # any G: the first 8 * (G // 8) blocks are renumbered XCD-major, the
+        # last G % 8 keep their number (a bijection of [0, G))
         g8 = b.div(G, ci(8))
         xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
-        blk = b.select(b.cmp_eq(b.mod(G, ci(8)), c0), xr, blk)
+        blk = b.select(b.cmp_lt(blk, b.mul(g8, ci(8))), xr, blk)
     full, part = b.div(TI, G), b.mod(TI, G)
     last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
     rounds = b.add(full, b.select(last_ok, c1, c0))
@@ -1306,6 +1316,313 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
     h_sl = b.mul(b.xor(b.add(b.mul(sl, ci(4)), h_q), md(h_r16, 8)), ci(8))
     h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+
+    RS = R * S
+    C2 = b.mul(C, c2)
+
+    def run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc):
+        """Group g's items, taps of a chunk unrolled, DMA look-ahead of two
+        steps. Lookahead slot m of a chunk pair (step m from the pair's start,
+        m < 2 RS + 2) is chunk cA + 2 (m // RS), tap m % RS; it is live while
+        that chunk is one of the group's (index < NQ) and < ch1, else its DMAs
+        are dead (zero fill, kept so every step waits the same vmcnt)."""
+        NDMA = NXI + NWI
+
+        def ent_of(tap: int) -> Value:
+            return b.smem_load_vN(tab_s, c0, b.add(h_tab, ci(tap * 64 * NXI)), dtype=I32, n=NXI)
+
+        def rsrcs(ok: Value):
+            return (
+                b.buffer_rsrc(params["A"], b.select(ok, params["A_bytes"], c0)),
+                b.buffer_rsrc(params["B"], b.select(ok, params["B_bytes"], c0)),
+            )
+
+        def dma_ops(rs, ent: Value, chb: Value, tap: int, wo: Value, st: int):
+            xr, wr = rs
+            ops = []
+            for i in range(NXI):
+                dst = b.smem_ptr_add(
+                    st_a[st],
+                    b.zext(
+                        b.add(ci(gb * 2), b.mul(b.add(b.mul(wq, ci(NXI)), ci(i)), ci(1024))),
+                        I64,
+                    ),
+                )
+                ops.append((xr, dst, b.add(b.vec_extract(ent, i), h_gran), chb))
+            woff = b.add(b.mul(ci(tap), C2), chb)
+            for i in range(NWI):
+                wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
+                dst = b.smem_ptr_add(
+                    st_a[st],
+                    b.zext(
+                        b.add(
+                            ci((gb + IN_E) * 2),
+                            b.mul(b.add(b.mul(wq, ci(NWI)), ci(i)), ci(1024)),
+                        ),
+                        I64,
+                    ),
+                )
+                ops.append((wr, dst, wo, b.add(woff, b.mul(RSC, ci(wsh)))))
+            return ops
+
+        def issue(op):
+            _dma_lds(b, *op)
+
+        def step2(accs, st: int, tgt):
+            """Step on stage st; tgt = (rsrcs, chunk bytes, tap, wo) of step j + 2
+            (DMAs into stage st during the MFMA phase)."""
+            rs, chb, tap, wo = tgt
+            ent = ent_of(tap)
+            a, bb = frags(st)
+            b.s_waitcnt(lgkmcnt=0)
+            b.sched_barrier(0)
+            bar(1)
+            ops = dma_ops(rs, ent, chb, tap, wo, st)
+            every = (_XT * KT) // len(ops)
+            accs = list(accs)
+            j = 0
+            for xt in range(_XT):
+                for kt in range(KT):
+                    if j % every == 0 and j // every < len(ops):
+                        b.sched_barrier(0)
+                        issue(ops[j // every])
+                        b.sched_barrier(0)
+                    i = xt * KT + kt
+                    accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+                    j += 1
+            b.sched_barrier(0)
+            b.s_waitcnt(vmcnt=NDMA)
+            bar(0)
+            return accs
+
+        outer = b.scf_for_iter(c0, rounds, c1, [("o_d", c0)], iv_name="rnd",
+                               elide_trailing_barrier=False)
+        with outer as (rnd, oc):
+            t = tile_of(rnd)
+            info = item_info(t)
+            if not CS4_PROBE & 2:
+                build_tab(info["tx"])
+            wo = wlane(info["tk"])
+            ch0, ch1 = info["ch0"], info["ch1"]
+            NQ = dv(b.add(b.sub(ch1, ch0), c1), 2)  # chunks per group
+            chA = b.add(ch0, ci(g))
+
+            def slot(base_q: Value, cbase: Value, m: int):
+                q = m // RS
+                ch = b.add(cbase, ci(2 * q))
+                ok = b.land(b.cmp_lt(b.add(base_q, ci(q)), NQ), b.cmp_lt(ch, ch1))
+                return ok, b.mul(ch, ci(_CK * 2)), m % RS
+
+            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
+            b.s_barrier_bare()
+            for m in range(2):
+                ok, chb, tap = slot(c0, chA, m)
+                ent = ent_of(tap)
+                b.s_waitcnt(lgkmcnt=0)
+                for op in dma_ops(rsrcs(ok), ent, chb, tap, wo, m % 2):
+                    issue(op)
+            b.s_waitcnt(vmcnt=NDMA)
+            b.s_barrier_bare()
+            if g == 1:
+                b.s_barrier_bare()  # group 1 runs one barrier behind
+            b.sched_barrier(0)
+            accs = [zero] * nacc
+            NP = dv(NQ, 2)
+            loop = b.scf_for_iter(
+                c0, NP, c1, [(f"a{i}", v) for i, v in enumerate(accs)],
+                iv_name="cpair", elide_trailing_barrier=False,
+            )
+            with loop as (qp, lc):
+                la = list(lc[:nacc])
+                q0 = b.mul(qp, c2)
+                cA = b.add(chA, b.mul(qp, ci(4)))
+                sl = {}
+                for m in range(2, 2 * RS + 2):
+                    q = m // RS
+                    if q not in sl:
+                        ok, chb, _ = slot(q0, cA, m)
+                        sl[q] = (rsrcs(ok), chb)
+                for k in range(2 * RS):
+                    m = k + 2
+                    rs, chb = sl[m // RS]
+                    la = step2(la, k % 2, (rs, chb, m % RS, wo))
+                b.scf_yield(*la)
+            accs = list(loop.results)
+            tail = b.scf_if_else(b.cmp_eq(md(NQ, 2), c1), [vec4] * nacc)
+            with tail as (then_ctx, else_ctx):
+                with then_ctx:
+                    ta = accs
+                    qT = b.mul(NP, c2)
+                    cT = b.add(chA, b.mul(NP, ci(4)))
+                    sl = {}
+                    for m in range(2, RS + 2):
+                        q = m // RS
+                        if q not in sl:
+                            ok, chb, _ = slot(qT, cT, m)
+                            sl[q] = (rsrcs(ok), chb)
+                    for k in range(RS):
+                        m = k + 2
+                        rs, chb = sl[m // RS]
+                        ta = step2(ta, k % 2, (rs, chb, m % RS, wo))
+                    b.scf_yield(*ta)
+                with else_ctx:
+                    b.scf_yield(*accs)
+            accs = list(tail.results)
+            # the last steps' (dead) DMAs land before any wave reuses the stages
+            b.s_waitcnt(vmcnt=0)
+            b.s_barrier_bare()
+            b.s_setprio(0)
+            if g == 0:
+                b.s_barrier_bare()  # wait out group 1's last MFMA phase
+            if not CS4_PROBE & 1:
+                reduce_store(accs, info)
+            else:
+                acc = accs[0]
+                for v in accs[1:]:
+                    acc = b.fadd(acc, v)
+                bits = b.bitcast(b.vec_extract(acc, 0), I32)
+                off = b.select(b.cmp_eq(bits, ci(0x7FC01234)), c0, oob)
+                b.buffer_store_vN_f32(b.buffer_rsrc(params["D"], params["D_bytes"]), off, c0, acc, 4)
+            b.sched_barrier(0)
+            b.scf_yield(c0)
+
+    def run_unrolled(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc):
+        """Group g's items with the taps of a chunk unrolled: step k of a
+        chunk pair is chunk k // RS, tap k % RS, stage k % 2 (pairs are an
+        even step count, so a pair and the odd tail chunk start on stage 0)."""
+
+        def ent_of(tap: int) -> Value:
+            return b.smem_load_vN(tab_s, c0, b.add(h_tab, ci(tap * 64 * NXI)), dtype=I32, n=NXI)
+
+        def rsrcs(ok: Value):
+            return (
+                b.buffer_rsrc(params["A"], b.select(ok, params["A_bytes"], c0)),
+                b.buffer_rsrc(params["B"], b.select(ok, params["B_bytes"], c0)),
+            )
+
+        def dma_u(rs, ent: Value, chb: Value, tap: int, wo: Value, st: int):
+            xr, wr = rs
+            for i in range(NXI):
+                dst = b.smem_ptr_add(
+                    st_a[st],
+                    b.zext(
+                        b.add(ci(gb * 2), b.mul(b.add(b.mul(wq, ci(NXI)), ci(i)), ci(1024))),
+                        I64,
+                    ),
+                )
+                b.async_buffer_load_lds(xr, dst, b.add(b.vec_extract(ent, i), h_gran), chb, 4)
+            woff = b.add(b.mul(ci(tap), C2), chb)
+            for i in range(NWI):
+                wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
+                dst = b.smem_ptr_add(
+                    st_a[st],
+                    b.zext(
+                        b.add(
+                            ci((gb + IN_E) * 2),
+                            b.mul(b.add(b.mul(wq, ci(NWI)), ci(i)), ci(1024)),
+                        ),
+                        I64,
+                    ),
+                )
+                b.async_buffer_load_lds(wr, dst, wo, b.add(woff, b.mul(RSC, ci(wsh))), 4)
+
+        def step_u(accs, st: int, nxt):
+            """One step on stage st; nxt = (rsrcs, ent, chunk bytes, tap, wo) of
+            the next step's DMA (into 1 - st) and the tap whose entries to read
+            for the step after (or None)."""
+            rs, ent, chb, tap, wo, tap2 = nxt
+            dma_u(rs, ent, chb, tap, wo, 1 - st)
+            e2 = ent_of(tap2) if tap2 is not None else ent
+            a, bb = frags(st)
+            b.s_waitcnt(lgkmcnt=0)
+            b.sched_barrier(0)
+            bar(1)
+            accs = list(accs)
+            for xt in range(_XT):
+                for kt in range(KT):
+                    i = xt * KT + kt
+                    accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+            b.sched_barrier(0)
+            b.s_waitcnt(vmcnt=0)
+            bar(0)
+            return accs, e2
+
+        outer = b.scf_for_iter(c0, rounds, c1, [("o_d", c0)], iv_name="rnd",
+                               elide_trailing_barrier=False)
+        with outer as (rnd, oc):
+            t = tile_of(rnd)
+            info = item_info(t)
+            build_tab(info["tx"])
+            wo = wlane(info["tk"])
+            ch0, ch1 = info["ch0"], info["ch1"]
+            NQ = dv(b.add(b.sub(ch1, ch0), c1), 2)  # chunks per group
+            chA = b.add(ch0, ci(g))
+            b.s_waitcnt(lgkmcnt=0)
+            b.s_barrier_bare()
+            ent0 = ent_of(0)
+            b.s_waitcnt(lgkmcnt=0)
+            dma_u(rsrcs(b.cmp_lt(chA, ch1)), ent0, b.mul(chA, ci(_CK * 2)), 0, wo, 0)
+            ent1 = ent_of(1 % RS)
+            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
+            b.s_barrier_bare()
+            if g == 1:
+                b.s_barrier_bare()  # group 1 runs one barrier behind
+            b.sched_barrier(0)
+            accs = [zero] * nacc
+            NP = dv(NQ, 2)
+            ivt = ent1.type
+            loop = b.scf_for_iter(
+                c0, NP, c1,
+                [(f"a{i}", v) for i, v in enumerate(accs)] + [("ent", ent1)],
+                iv_name="cpair", elide_trailing_barrier=False,
+            )
+            with loop as (qp, lc):
+                la, ent = list(lc[:nacc]), lc[nacc]
+                cA = b.add(chA, b.mul(qp, ci(4)))
+                cB = b.add(cA, c2)
+                cN = b.add(cA, ci(4))
+                okA, okB = b.cmp_lt(cA, ch1), b.cmp_lt(cB, ch1)
+                okN = b.land(b.cmp_lt(b.add(b.mul(qp, c2), c2), NQ), b.cmp_lt(cN, ch1))
+                rA, rB, rN = rsrcs(okA), rsrcs(okB), rsrcs(okN)
+                bA, bB, bN = (b.mul(x, ci(_CK * 2)) for x in (cA, cB, cN))
+                for k in range(2 * RS):
+                    k1, k2 = k + 1, k + 2
+                    if k1 < RS:
+                        nx = (rA, bA, k1)
+                    elif k1 < 2 * RS:
+                        nx = (rB, bB, k1 - RS)
+                    else:
+                        nx = (rN, bN, 0)
+                    tap2 = k2 % RS
+                    la, ent = step_u(la, k % 2, (nx[0], ent, nx[1], nx[2], wo, tap2))
+                b.scf_yield(*la, ent)
+            res = list(loop.results)
+            accs, ent = res[:nacc], res[nacc]
+            tail = b.scf_if_else(b.cmp_eq(md(NQ, 2), c1), [vec4] * nacc)
+            with tail as (then_ctx, else_ctx):
+                with then_ctx:
+                    ta = accs
+                    cT = b.add(chA, b.mul(NP, ci(4)))
+                    rT = rsrcs(b.cmp_lt(cT, ch1))
+                    bT = b.mul(cT, ci(_CK * 2))
+                    rD = rsrcs(b.cmp_lt(ch1, ch0))  # dead (never true)
+                    e = ent
+                    for k in range(RS):
+                        if k + 1 < RS:
+                            nx = (rT, bT, k + 1)
+                        else:
+                            nx = (rD, bT, 0)
+                        ta, e = step_u(ta, k % 2, (nx[0], e, nx[1], nx[2], wo, (k + 2) % RS))
+                    b.scf_yield(*ta)
+                with else_ctx:
+                    b.scf_yield(*accs)
+            accs = list(tail.results)
+            b.s_setprio(0)
+            if g == 0:
+                b.s_barrier_bare()  # wait out group 1's last MFMA phase
+            reduce_store(accs, info)
+            b.sched_barrier(0)
+            b.scf_yield(c0)
 
     def run(g: int):
         gb = g * GE  # this group's half of a stage, elements
@@ -1497,6 +1814,12 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 b.s_waitcnt(lgkmcnt=0)
                 b.s_barrier_bare()
 
+        if CS4_UNROLL and CS4_PF2:
+            run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc)
+            return
+        if CS4_UNROLL:
+            run_unrolled(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc)
+            return
         outer = b.scf_for_iter(c0, rounds, c1, [("o_d", c0)], iv_name="rnd",
                                elide_trailing_barrier=False)
         with outer as (rnd, oc):
