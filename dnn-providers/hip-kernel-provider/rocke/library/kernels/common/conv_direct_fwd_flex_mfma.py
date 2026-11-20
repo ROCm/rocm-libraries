@@ -86,6 +86,7 @@ CS4_UNROLL = 1
 # step j + 2 go into the stage step j just read and are spread over step j's
 # MFMA phase (inline asm, counted vmcnt waits)
 CS4_PF2 = 1
+CS4_PRO = 1  # WIP cs 4: an item's first weight DMAs before its table build
 CS4_PROBE = 0  # timing probes (wrong results): 1 no epilogue, 2 no table build, 4 no item prologue wait
 
 
@@ -1340,10 +1341,10 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 b.buffer_rsrc(params["B"], b.select(ok, params["B_bytes"], c0)),
             )
 
-        def dma_ops(rs, ent: Value, chb: Value, tap: int, wo, st: int):
+        def dma_ops(rs, ent, chb: Value, tap: int, wo, st: int, parts: str = "xw"):
             xr, wr = rs
             ops = []
-            for i in range(NXI):
+            for i in range(NXI if "x" in parts else 0):
                 dst = b.smem_ptr_add(
                     st_a[st],
                     b.zext(
@@ -1352,6 +1353,8 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     ),
                 )
                 ops.append((xr, dst, b.add(b.vec_extract(ent, i), h_gran), chb))
+            if "w" not in parts:
+                return ops
             if spec.wt:
                 # piece q = wq * 4 + i: reduction rows 4 q + lane // 16 of the
                 # flipped tap (lane parts and K-tile columns in wo, per item)
@@ -1438,8 +1441,6 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         with outer as (rnd, oc):
             t = tile_of(rnd)
             info = item_info(t)
-            if not CS4_PROBE & 2:
-                build_tab(info["tx"])
             if spec.wt:
                 wl = opaque_lane()
                 lg = b.xor(md(wl, 16), b.mul(md(dv(wl, 16), 4), c2))
@@ -1464,15 +1465,26 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 ok = b.land(b.cmp_lt(b.add(base_q, ci(q)), NQ), b.cmp_lt(ch, ch1))
                 return ok, b.mul(ch, ci(_CK * 2)), m % RS
 
-            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
-            b.s_barrier_bare()
-            for m in range(2):
-                ok, chb, tap = slot(c0, chA, m)
+            # the previous item's reduce ended on a barrier: the stages are
+            # free. The weight DMAs of steps 0 and 1 need no table: they go
+            # first and land while this wave builds its table rows.
+            pro = [slot(c0, chA, m) for m in range(2)]
+            if CS4_PRO:
+                for m, (ok, chb, tap) in enumerate(pro):
+                    for op in dma_ops(rsrcs(ok), None, chb, tap, wo, m % 2, parts="w"):
+                        issue(op)
+            if not CS4_PROBE & 2:
+                build_tab(info["tx"])
+            if not CS4_PRO:
+                b.s_waitcnt(vmcnt=0, lgkmcnt=0)
+                b.s_barrier_bare()
+            for m, (ok, chb, tap) in enumerate(pro):
                 ent = ent_of(tap)
                 b.s_waitcnt(lgkmcnt=0)
-                for op in dma_ops(rsrcs(ok), ent, chb, tap, wo, m % 2):
+                for op in dma_ops(rsrcs(ok), ent, chb, tap, wo, m % 2,
+                                  parts="x" if CS4_PRO else "xw"):
                     issue(op)
-            b.s_waitcnt(vmcnt=NDMA)
+            b.s_waitcnt(vmcnt=NXI if CS4_PRO else NDMA)
             b.s_barrier_bare()
             if g == 1:
                 b.s_barrier_bare()  # group 1 runs one barrier behind
