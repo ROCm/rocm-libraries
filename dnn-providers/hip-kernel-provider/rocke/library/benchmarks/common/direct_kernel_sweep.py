@@ -885,8 +885,11 @@ def folded_n_wgrad_problem(problem):
     dilation 1 never mixes rows, so [N, H, W, C] is [1, N*H, W, C]. None
     otherwise (or for a single image)."""
     p = problem
+    # One-row images only: the folded plan keeps the kernel's label, so on a
+    # taller image it would shadow the unfolded plan of the same binary.
     if (
         p.N < 2
+        or p.H != 1
         or p.KH != 1
         or p.PAD != 0
         or p.stride != 1
