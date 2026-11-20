@@ -116,6 +116,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     wgrad_waves,
 )
 from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_spec re-exported)
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_REORGANIZE as _REORGANIZE,
     DIRECT_DGRAD_REORGANIZE_RTC as _REORGANIZE_RTC,
     DIRECT_DGRAD_TRANSPOSE as _TRANSPOSE,
@@ -727,6 +728,8 @@ def plan_for(
             identity, hsaco_path, meta, spec, spec.problem, "fwd", ("dy", "w", "dx")
         )
         return DirectPlan(identity, (step,)), "ok"
+    if variant == DIRECT_DGRAD_FLEX_MFMA:
+        return _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem)
     if variant not in _MFMA_DGRAD:
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", "w", "dx")
@@ -810,6 +813,75 @@ def _batch_split_plan(
         steps.append(replace(step, views=views))
         n0 += n
     return DirectPlan(identity, tuple(steps)), "ok"
+
+
+def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
+    """WIP: a strided dgrad on direct_dgrad_flex_mfma: [the runtime-channel
+    filter transpose into ws_t (wt off)], the phase kernel (dgrad ABI) into dx
+    or, with split_c > 1, into fp32 slabs [split_c, N, H, W, C] that the
+    forward split-C fold sums over a 1x1 problem of dX's extents."""
+    from kernels.common import conv_direct_grouped as dc
+    from kernels.common.conv_abi import conv_direct_args_signature
+    from kernels.common.conv_args import ConvArgs
+
+    steps, ws = [], {}
+    weights = "w"
+    if not spec.wt:
+        dtype = identity.dtype_a
+        tkn = {"tiled": True}
+        hid = _helper_identity(
+            identity.arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+        )
+        entry = cache.entry_meta(hid)
+        if entry is None:
+            return None, "missing cached filter transpose (rebuild the cache)"
+        grid, block = dc.direct_launch_geometry(make_spec(_TRANSPOSE_RTC, problem, tkn))
+        steps.append(
+            DirectStep(
+                kernel_name=entry["kernel_name"],
+                hsaco_path=cache.hsaco_path(hid),
+                signature=conv_direct_transform_signature(dtype, True),
+                grid=grid,
+                block=block,
+                buffers=("w", None, "ws_t"),
+                scalars=tuple(
+                    zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+                ),
+            )
+        )
+        ws["ws_t"] = dc.direct_dgrad_workspace_bytes(problem)
+        weights = "ws_t"
+    if spec.split_c == 1:
+        steps.append(
+            _conv_step(identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", weights, "dx"))
+        )
+        return DirectPlan(identity, tuple(steps), ws), "ok"
+    reduce_id = _split_reduce_identity(
+        identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+    )
+    entry = cache.entry_meta(reduce_id)
+    if entry is None:
+        return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
+    fp = replace(problem, kpg=problem.cpg, KH=1, KW=1, PAD=0, stride=1, pad_w=-1)
+    reduce_spec = make_spec(_SPLIT_REDUCE, fp, {"split_c": spec.split_c})
+    steps.append(
+        _conv_step(identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", weights, "ws_split"))
+    )
+    steps.append(
+        DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(reduce_id),
+            signature=conv_direct_args_signature(
+                direct_storage_dtype(identity.dtype_a), direction="fwd"
+            ),
+            grid=reduce_spec.grid(fp),
+            block=(reduce_spec.threads, 1, 1),
+            buffers=("ws_split", "w", "dx"),
+            conv_args=ConvArgs.from_problem(fp, direction="fwd"),
+        )
+    )
+    ws["ws_split"] = spec.workspace_bytes
+    return DirectPlan(identity, tuple(steps), ws), "ok"
 
 
 def _reads_krsc_dgrad_filter(identity) -> bool:
