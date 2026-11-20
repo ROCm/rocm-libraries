@@ -1078,7 +1078,9 @@ def _is_patch_geometry(geometry: tuple) -> bool:
         atom.family == "mma"
         and epilogue == "cshuffle"
         and (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
-        in CACHE_DGRAD_PATCH_GEOMETRIES | CACHE_DGRAD_PATCH_GEOMETRIES_V8
+        in CACHE_DGRAD_PATCH_GEOMETRIES
+        | CACHE_DGRAD_PATCH_GEOMETRIES_V8
+        | CACHE_DGRAD_TK128_GEOMETRIES
     )
 
 
@@ -1893,6 +1895,19 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
 #: WIP (gfx950): every uniform_k_decode dgrad job also gets its
 #: register-prefetch twin (DgradConvSpec.prefetch_global_regs, tagged ``pgr``).
 CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+#: WIP (gfx950): tile_k 128 dgrad geometries (tile_m, tile_n, tile_k, warp_m,
+#: warp_n, warp_tile, pipeline): half the K-loop barriers on small-M strided /
+#: patch dgrads (the winners of a tile_k 128 twin search on 42 patch / 1x1 s2
+#: rows); also patch geometries.
+CACHE_DGRAD_TK128_GEOMETRIES: frozenset = frozenset((
+    (32, 32, 128, 2, 2, 16, "mem"),
+    (32, 64, 128, 2, 2, 16, "mem"),
+    (64, 32, 128, 4, 2, 16, "mem"),
+    (64, 64, 128, 2, 4, 16, "compv4"),
+    (64, 128, 128, 1, 4, 16, "mem"),
+    (64, 128, 128, 2, 4, 32, "compv3"),
+    (64, 128, 128, 2, 4, 32, "compv4"),
+))
 #: WIP: split-K degrees of the patch dgrad (gfx950).
 CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
@@ -1900,6 +1915,18 @@ CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw) -> Iterator[BuildJob]:
     from dataclasses import replace
 
+    if kw.get("geometries") is None and arch in CACHE_DGRAD_PGR_ARCHS:
+        # WIP: the tile_k 128 geometries (small-M strided / patch dgrads).
+        da, db, _ = dtype_triple(dtype)
+        base = list(_geometries(target, mma_family, da, db, "dgrad"))
+        extra = [
+            g[:2] + (128,) + g[3:]
+            for g in base
+            if g[2] == 64
+            and g[7] == "cshuffle"
+            and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
+        ]
+        kw = {**kw, "geometries": base + extra}
     for job in _dgrad_jobs_base(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw):
         yield job
         kw_ = job.spec_kwargs
