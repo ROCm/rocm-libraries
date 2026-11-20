@@ -1226,10 +1226,11 @@ FWD_FLEX_LAYERS = (
     (5, 5, 2, 2, 1, 1, 1),
     (5, 5, 4, 4, 1, 1, 1),
 )
-# WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, PAD, stride),
+# WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, KW, PAD,
+# pad_w, stride) (a 1 x S filter: one-row dX, h1),
 # and its (bk, split_c, bx, wt) knobs (wt: the dgrad's own filter, else the
 # transposed one; wt with bk 256 at bx 256 spills)
-DGRAD_FLEX_LAYERS = ((3, 1, 2), (3, 0, 2))
+DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (1, 16, 0, 4, 8), (2, 2, 0, 0, 2))
 DGRAD_FLEX_KNOBS = tuple(
     (bk, sc, bx, wt)
     for sc in (1, 2, 4)
@@ -2089,8 +2090,16 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     _DGRAD_FLEX_MFMA: (
         "dgrad",
         tuple(
-            DirectCaps(KH=kh, PAD=pad, stride=st, cpg=0, kpg=0)
-            for kh, pad, st in DGRAD_FLEX_LAYERS
+            DirectCaps(
+                KH=kh,
+                kw=0 if kw == kh else kw,
+                PAD=pad,
+                pad_w=-1 if pw == pad else pw,
+                stride=st,
+                cpg=0,
+                kpg=0,
+            )
+            for kh, kw, pad, pw, st in DGRAD_FLEX_LAYERS
         ),
     ),
     # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3, pad 1,
@@ -2940,6 +2949,8 @@ def _knob_grid(
                 kn["bx"] = bx
             if wt:
                 kn["wt"] = True
+            if caps is not None and caps.KH == 1:
+                kn["h1"] = True
             yield kn
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
@@ -3558,6 +3569,9 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant == _DGRAD_FLEX_MFMA:
+        base = probe_problem(caps, dtype, None, None)
+        return replace(base, H=1) if (knobs or {}).get("h1") else base
     if variant == _FWD_FLEX_MFMA and (knobs or {}).get("cs", 1) == 4:
         # WIP: the in-block split needs an even chunk count per split-C piece
         cpg = max(128 * knobs.get("split_c", 1), 256)
@@ -3927,6 +3941,7 @@ def _caps_jobs(
         _FWD_TAP1D_MFMA,
         _FWD_ROWSTREAM_MFMA,
         _FWD_FLEX_MFMA,
+        _DGRAD_FLEX_MFMA,
         "direct_wgrad_tiled",
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)

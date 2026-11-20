@@ -115,6 +115,10 @@ class FwdFlexMfmaSpec:
     # that phase; the pixel space is phase-major (each phase padded to whole
     # tiles), so a tile runs only its phase's taps and stores with stride s
     ds: bool = False
+    # WIP ds on a one-row dX (H = 1, a 1 x S filter, no row padding): the row
+    # stride is moot, so the phases run along the columns only (a 1-D
+    # dgrad with a column stride, e.g. 1 x 16 stride 8)
+    h1: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -146,15 +150,16 @@ class FwdFlexMfmaSpec:
                 "cs4": self.cs == 4,
                 "wt": self.wt,
                 "ds": self.ds,
+                "h1": self.h1,
             },
         )
 
     def items(self) -> int:
         p = self.problem
         if self.ds:
-            st = p.stride
-            nxp = p.N * ceil_div(p.H, st) * ceil_div(p.W, st)
-            return st * st * ceil_div(nxp, self.bx) * ceil_div(p.total_c, self.bk) * self.split_c
+            sh, sw = ds_strides(self)
+            nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
+            return sh * sw * ceil_div(nxp, self.bx) * ceil_div(p.total_c, self.bk) * self.split_c
         tiles = ceil_div(p.N * p.Ho * p.Wo, self.bx) * ceil_div(p.total_k, self.bk)
         return tiles * self.split_c
 
@@ -179,9 +184,8 @@ def ds_phases(spec: FwdFlexMfmaSpec):
     pa, filter position of tap 0): dX[s i + a] = sum_t dY[i - pa + t] *
     W[f0 - s t], t < T."""
     p = spec.problem
-    st = p.stride
     out = []
-    for n, pad in ((p.KH, p.PAD), (p.KW, p.PAD_W)):
+    for n, pad, st in zip((p.KH, p.KW), (p.PAD, p.PAD_W), ds_strides(spec)):
         ax = []
         for a in range(st):
             r0 = (a + pad) % st
@@ -190,6 +194,12 @@ def ds_phases(spec: FwdFlexMfmaSpec):
             ax.append((t, t - 1 - q, r0 + st * (t - 1)))
         out.append(ax)
     return out
+
+
+def ds_strides(spec: FwdFlexMfmaSpec) -> Tuple[int, int]:
+    """Row and column phases of a ``ds`` dgrad (h1: one row phase)."""
+    p = spec.problem
+    return (1 if spec.h1 else p.stride), p.stride
 
 
 def _tap_grid(spec: FwdFlexMfmaSpec) -> Tuple[int, int]:
@@ -222,6 +232,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.ds:
         if p.stride < 2 or p.is_dilated or p.groups != 1 or p.pad_w < -1:
             return "ds: a dense strided dgrad without dilation"
+        if spec.h1 and (p.H != 1 or p.KH != 1 or p.PAD != 0):
+            return "h1: one dX row, a 1 x S filter and no row padding"
         if any(t < 1 or pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax):
             return "ds: an output phase without taps"
         if p.Ho < 1 or p.Wo < 1:
@@ -364,10 +376,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         # the forward over dY: input dY [N, Ho, Wo, K], output dX [N, H, W, C]
         p_Hi, p_Wi, p_Ho, p_Wo = p_Ho, p_Wo, p_Hi, p_Wi
         C, K = K, C
-        SD = p.stride
+        SDH, SDW = ds_strides(spec)
         PHS_H, PHS_W = ds_phases(spec)
         PORD = sorted(
-            ((a, c) for a in range(SD) for c in range(SD)),
+            ((a, c) for a in range(SDH) for c in range(SDW)),
             key=lambda ac: -PHS_H[ac[0]][0] * PHS_W[ac[1]][0],
         )
 
@@ -385,14 +397,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         return b.inline_asm("", "=v,0", [lane], I32, sideeffect=True)
 
     if DS:
-        # phase-major pixels: phase ph = a * SD + b holds dX[n, SD i + a, SD j + b]
+        # phase-major pixels: phase (a, b) holds dX[n, SDH i + a, SDW j + b]
         # for i < Hq, j < Wq, padded to TPP whole tiles
-        Hq = b.div(b.add(p_Ho, ci(SD - 1)), ci(SD))
-        Wq = b.div(b.add(p_Wo, ci(SD - 1)), ci(SD))
+        Hq = b.div(b.add(p_Ho, ci(SDH - 1)), ci(SDH))
+        Wq = b.div(b.add(p_Wo, ci(SDW - 1)), ci(SDW))
         hwq = b.mul(Hq, Wq)
         NXP = b.mul(p_N, hwq)
         TPP = b.div(b.add(NXP, ci(BX - 1)), ci(BX))
-        nxt = b.mul(TPP, ci(SD * SD))
+        nxt = b.mul(TPP, ci(SDH * SDW))
         NX = b.mul(p_N, b.mul(p_Ho, p_Wo))  # dX pixels (split-C slab rows)
     else:
         hw = b.mul(p_Ho, p_Wo)
@@ -538,8 +550,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 wb = b.sub(qj, phase_sel(pb, [v for _, v, _ in PHS_W]))
                 base = b.add(b.mul(b.add(b.mul(n, p_Hi), hb), p_Wi), wb)
                 pix.append((xok, hb, wb, base))
-                oh = b.add(b.mul(qi, ci(SD)), pa)
-                ow = b.add(b.mul(qj, ci(SD)), pb)
+                oh = b.add(b.mul(qi, ci(SDH)), pa)
+                ow = b.add(b.mul(qj, ci(SDW)), pb)
                 ook = b.land(xok, b.land(b.cmp_lt(oh, p_Ho), b.cmp_lt(ow, p_Wo)))
                 op = b.add(b.mul(b.add(b.mul(n, p_Ho), oh), p_Wo), ow)
                 b.smem_store_vN(
@@ -720,7 +732,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             if DS:
                 tapf = b.sub(
                     cur["fb"],
-                    b.add(b.mul(cur["r"], ci(SD * S)), b.mul(cur["s"], ci(SD))),
+                    b.add(b.mul(cur["r"], ci(SDH * S)), b.mul(cur["s"], ci(SDW))),
                 )
             else:
                 tapf = b.sub(ci(R * S - 1), tap)
@@ -741,7 +753,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             # the transposed filter (C/K swapped, flipped): position R*S-1-f
             tap = b.sub(
                 ci(R * S - 1),
-                b.sub(cur["fb"], b.add(b.mul(cur["r"], ci(SD * S)), b.mul(cur["s"], ci(SD)))),
+                b.sub(cur["fb"], b.add(b.mul(cur["r"], ci(SDH * S)), b.mul(cur["s"], ci(SDW)))),
             )
         woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         for i in range(NWI):
@@ -869,7 +881,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
         def opix(x: Value):
             """(valid, output pixel) of tile pixel x: x itself, or for ds the
-            dX pixel of its phase (stride SD)."""
+            dX pixel of its phase."""
             if not DS:
                 return b.cmp_lt(x, NX), x
             e = b.smem_load_vN(
