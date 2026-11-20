@@ -1411,6 +1411,9 @@ fn compile_with(
     }
     validate::kernel(&kernel, target)?;
     lanes::check(&kernel)?;
+    if target.gfx12() {
+        kernel.external_writes = crate::target::gfx12::fence::check_kernel(&kernel)?;
+    }
     let (mut lds, lds_size) = analysis::lds_layout(&kernel);
     validate::lds_pool(lds_size, target.info())?;
     laps.lap("parse");
