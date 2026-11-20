@@ -253,6 +253,9 @@ DW_WIN_MFMA_BLOCK_H = (4, 7, 8, 12, 14, 16)
 # grid stays at DW_WIN_MFMA_BLOCK_H.
 DW_WIN_WMMA_BLOCK_H = (28, 32)
 DW_WIN_MFMA_PREFETCH = 2
+# WIP: grouped (cpg > 1) stride-1 row tiles that split small odd images
+# (25x25: 13 + 12, or the whole image) instead of 14 + 11 of 14.
+DW_WIN_GRP_EXTRA_BLOCK_H = (5, 9, 13, 25)
 # The forward pass on the same Toeplitz MFMA kernel (rotated filter,
 # direct_depthwise_win): "same"-padded square filters, stride 1.
 DW_WIN_FWD_FILTERS = (3, 5, 7, 9)
@@ -2376,7 +2379,10 @@ def _knob_grid(
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
                 if w <= 8 and w % per_group == 0
             )
-            block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
+            if caps.stride == 2:
+                block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
+            else:
+                block_hs = block_hs + DW_WIN_GRP_EXTRA_BLOCK_H
         for fold, waves, bh in itertools.product(
             DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
@@ -2398,8 +2404,11 @@ def _knob_grid(
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
                 if w <= 8 and w % per_group == 0
             )
+        block_hs = DW_WIN_MFMA_BLOCK_H
+        if caps is not None and caps.cpg > 1:
+            block_hs = block_hs + DW_WIN_GRP_EXTRA_BLOCK_H
         for fold, waves, bh in itertools.product(
-            DW_WIN_MFMA_FOLDS, waves_grid, DW_WIN_MFMA_BLOCK_H
+            DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
             yield dict(
                 w_fold=fold,
