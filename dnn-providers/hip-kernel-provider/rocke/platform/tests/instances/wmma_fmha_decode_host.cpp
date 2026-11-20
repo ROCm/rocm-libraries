@@ -134,6 +134,7 @@ static void test_heads(void)
     }
     static const int tiles[][5] = {
         /* Hq, Hkv, Hv, Sq, row tiles */
+        {64, 8, 8, 0, 0},
         {64, 8, 8, 1, 1},
         {64, 8, 8, 4, 2},
         {32, 8, 4, 3, 1},
@@ -190,6 +191,16 @@ static void test_num_splits(void)
     int out = 0;
     rocke_wmma_fmha_decode_num_splits(&s, 1, 8, 1, 8192, 60, 3, 2, &out);
     check_int("num_splits nw2 wg3 min2", out, 22);
+    /* Standalone sizing permits an empty launch domain (one effective group
+     * as in Python). The whole-operation plan still refuses to launch it. */
+    const int empty[][3] = {{0, 8, 1}, {1, 0, 1}, {INT32_MAX, INT32_MAX, 0}};
+    for(const auto& dims : empty)
+    {
+        check_int("empty num_splits status",
+                  rocke_wmma_fmha_decode_num_splits(&s, dims[0], dims[1], dims[2], 8192, 60, 0, 0, &out),
+                  ROCKE_OK);
+        check_int("empty num_splits", out, 32);
+    }
     /* An unresolved spec has no dv_split: rejected, as Python raises. */
     rocke_wmma_fmha_decode_spec_t u = rocke_wmma_fmha_decode_spec_default();
     check_int("num_splits unresolved",

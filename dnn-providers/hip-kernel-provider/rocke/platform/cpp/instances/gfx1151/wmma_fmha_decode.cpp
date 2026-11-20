@@ -3291,7 +3291,7 @@ rocke_status_t rocke_wmma_fmha_decode_row_tiles(
         return ROCKE_ERR_VALUE;
     const int64_t rows = (int64_t)(num_query_heads / groups) * seqlen_q;
     /* The kernel evaluates (rows + 15) / 16 in signed i32. */
-    if(rows <= 0 || rows > INT32_MAX - (DEC_ROWS - 1))
+    if(rows < 0 || rows > INT32_MAX - (DEC_ROWS - 1))
         return ROCKE_ERR_VALUE;
     *out = (int)((rows + DEC_ROWS - 1) / DEC_ROWS);
     return ROCKE_OK;
@@ -3313,8 +3313,13 @@ rocke_status_t rocke_wmma_fmha_decode_num_splits(const rocke_wmma_fmha_decode_sp
         wg_per_cu = 2;
     if(min_tiles_per_wave <= 0)
         min_tiles_per_wave = 4;
-    int64_t groups;
-    if(!positive_product({batch, pack_groups, row_tiles, spec->dv_split}, INT64_MAX, &groups))
+    if(batch < 0 || pack_groups < 0 || row_tiles < 0)
+        return ROCKE_ERR_VALUE;
+    // A size query may describe no work. Python clamps that group product to
+    // one; do not multiply large factors before noticing a zero factor.
+    int64_t groups = 1;
+    if(batch && pack_groups && row_tiles
+       && !positive_product({batch, pack_groups, row_tiles, spec->dv_split}, INT64_MAX, &groups))
         return ROCKE_ERR_VALUE;
     const int64_t kl = kv_len > 0 ? kv_len : 0;
     const int64_t tiles = (kl + DEC_SPLIT_KEYS - 1) / DEC_SPLIT_KEYS;
