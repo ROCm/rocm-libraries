@@ -28,6 +28,7 @@
  *   wmma_fmha_decode_merge_grid(...)          rocke_wmma_fmha_decode_merge_grid(...)
  *   wmma_fmha_decode_workspace(spec, ...)     rocke_wmma_fmha_decode_workspace(...)
  *   wmma_fmha_decode_fused_merge(num_splits)  rocke_wmma_fmha_decode_fused_merge(...)
+ *   dispatch.attention.gfx1151.decode_launch_plan(...) -> rocke_wmma_fmha_decode_launch_plan(...)
  *   (build -> lower .ll convenience)          rocke_wmma_fmha_decode_lower_to_llvm(...)
  *
  * The spec carries only compile-time facts (dtype, head-width bucket, bias
@@ -227,6 +228,87 @@ rocke_status_t rocke_wmma_fmha_decode_workspace(const rocke_wmma_fmha_decode_spe
 
 /* Merge in the last split (pass WS_CNT) rather than launch the merge kernel. */
 bool rocke_wmma_fmha_decode_fused_merge(int num_splits);
+
+/* ---- whole-operation host plan (no device queries, allocation or submission) ---- */
+
+typedef struct rocke_wmma_fmha_decode_problem
+{
+    int batch;
+    int num_query_heads;
+    int num_kv_heads;
+    int num_v_heads;
+    int seqlen_q; /* for packed layouts the declared maximum, not total tokens */
+    int seqlen_k;
+    int head_dim_q; /* actual widths served by spec->head_size, not padded widths */
+    int head_dim_v;
+    bool bottom_right;
+    int window_left;  /* -1 = unbounded */
+    int window_right; /* -1 = unbounded */
+    int num_cus; /* physical CUs, as in decode_launch_plan; NOT HIP multiProcessorCount */
+} rocke_wmma_fmha_decode_problem_t;
+
+enum
+{
+    ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO = 0,
+    ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED,
+    ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE
+};
+
+typedef struct rocke_wmma_fmha_decode_policy
+{
+    int num_splits;   /* 0 = selector, 1 = unsplit, 2..64 = explicit split count */
+    int merge_policy; /* MERGE_AUTO or, for multiple splits, MERGE_FUSED / MERGE_SEPARATE */
+} rocke_wmma_fmha_decode_policy_t;
+
+typedef enum rocke_wmma_fmha_decode_stage_kind
+{
+    ROCKE_WMMA_FMHA_DECODE_MAIN,
+    ROCKE_WMMA_FMHA_DECODE_MERGE
+} rocke_wmma_fmha_decode_stage_kind_t;
+
+typedef struct rocke_wmma_fmha_decode_stage
+{
+    rocke_wmma_fmha_decode_stage_kind_t kind;
+    int grid[3];
+    int block[3];
+    int dynamic_lds_bytes; /* launch argument, NOT fixed kernel LDS */
+} rocke_wmma_fmha_decode_stage_t;
+
+typedef struct rocke_wmma_fmha_decode_range
+{
+    int64_t offset; /* bytes from the 16-byte aligned workspace base */
+    int64_t bytes;
+} rocke_wmma_fmha_decode_range_t;
+
+typedef struct rocke_wmma_fmha_decode_plan
+{
+    rocke_wmma_fmha_decode_spec_t resolved_spec; /* borrows strings as in _resolve */
+    int num_splits;
+    bool fused;
+    int stage_count;
+    rocke_wmma_fmha_decode_stage_t stages[2]; /* execute [0, stage_count) in order */
+    int64_t workspace_bytes;
+    rocke_wmma_fmha_decode_range_t ws_o, ws_lse, ws_cnt;
+    bool zero_counter_once;
+} rocke_wmma_fmha_decode_plan_t;
+
+/* Compose the buildable spec, split policy, active stages and Python workspace layout.
+ * NULL policy = {0, MERGE_AUTO}. Dimensions, lengths and num_cus must be positive;
+ * unknown policies and ineligible forced merges return ROCKE_ERR_VALUE. On failure
+ * *out is unchanged. Resolution does not validate the caller's actual tensor strides,
+ * alignment, extents, ragged lengths or page tables.
+ *
+ * One split: pass null WS_O/LSE/CNT. Otherwise bind partials at ws_o/ws_lse. Bind
+ * ws_cnt ONLY for fused: zero its whole range before first use. On completion the
+ * kernel re-arms it for ordered reuse of the same layout, without another clear.
+ * In two-pass mode ws_cnt is reserved for parity but unused; pass null WS_CNT.
+ * All stages and subsequent uses of shared workspace must be ordered (one stream
+ * or equivalent dependencies); use distinct workspace for concurrent operations. */
+rocke_status_t rocke_wmma_fmha_decode_launch_plan(const rocke_wmma_fmha_decode_spec_t* spec,
+                                                  const char* arch,
+                                                  const rocke_wmma_fmha_decode_problem_t* problem,
+                                                  const rocke_wmma_fmha_decode_policy_t* policy,
+                                                  rocke_wmma_fmha_decode_plan_t* out);
 
 /* Convenience: resolve, build and lower to LLVM .ll text (merge kernel when
  * `merge`). On ROCKE_OK *out_ll is a malloc'd string the caller frees; on

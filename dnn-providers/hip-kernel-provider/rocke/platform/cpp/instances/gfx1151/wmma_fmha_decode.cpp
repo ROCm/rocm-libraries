@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -1213,7 +1214,7 @@ rocke_status_t dec_emit_body(rocke_ir_builder_t* b,
     {
         const int ps = s->page_block_size;
         int shift = 0;
-        while((1 << (shift + 1)) <= ps)
+        while((ps >> shift) > 1)
             ++shift;
         page_shift = e.ci(shift);
         page_mask = e.ci(ps - 1);
@@ -2982,9 +2983,19 @@ rocke_status_t dec_signature(const rocke_wmma_fmha_decode_spec_t* spec,
     return ROCKE_OK;
 }
 
-bool fits_i32(int64_t n)
+/* Validate before multiplying: a grid/row product can exceed even INT64_MAX
+ * although every individual kernel argument fits in i32. */
+bool positive_product(std::initializer_list<int> factors, int64_t limit, int64_t* out)
 {
-    return 0 < n && n <= 0x7FFFFFFF;
+    int64_t product = 1;
+    for(int factor : factors)
+    {
+        if(factor <= 0 || product > limit / factor)
+            return false;
+        product *= factor;
+    }
+    *out = product;
+    return true;
 }
 
 } // namespace
@@ -3019,6 +3030,8 @@ rocke_wmma_fmha_decode_spec_t rocke_wmma_fmha_decode_spec_default(void)
 
 int rocke_wmma_fmha_decode_block_size(const rocke_wmma_fmha_decode_spec_t* spec)
 {
+    if(spec == NULL || spec->num_waves <= 0 || spec->num_waves > INT32_MAX / 32)
+        return 0;
     return 32 * spec->num_waves;
 }
 
@@ -3277,10 +3290,10 @@ rocke_status_t rocke_wmma_fmha_decode_row_tiles(
               != ROCKE_OK)
         return ROCKE_ERR_VALUE;
     const int64_t rows = (int64_t)(num_query_heads / groups) * seqlen_q;
-    const int64_t tiles = (rows + DEC_ROWS - 1) / DEC_ROWS;
-    if(tiles < 0 || tiles > 0x7FFFFFFF)
+    /* The kernel evaluates (rows + 15) / 16 in signed i32. */
+    if(rows <= 0 || rows > INT32_MAX - (DEC_ROWS - 1))
         return ROCKE_ERR_VALUE;
-    *out = (int)tiles;
+    *out = (int)((rows + DEC_ROWS - 1) / DEC_ROWS);
     return ROCKE_OK;
 }
 
@@ -3300,9 +3313,9 @@ rocke_status_t rocke_wmma_fmha_decode_num_splits(const rocke_wmma_fmha_decode_sp
         wg_per_cu = 2;
     if(min_tiles_per_wave <= 0)
         min_tiles_per_wave = 4;
-    int64_t groups = (int64_t)batch * pack_groups * row_tiles * spec->dv_split;
-    if(groups < 1)
-        groups = 1;
+    int64_t groups;
+    if(!positive_product({batch, pack_groups, row_tiles, spec->dv_split}, INT64_MAX, &groups))
+        return ROCKE_ERR_VALUE;
     const int64_t kl = kv_len > 0 ? kv_len : 0;
     const int64_t tiles = (kl + DEC_SPLIT_KEYS - 1) / DEC_SPLIT_KEYS;
     int64_t by_work = tiles / ((int64_t)spec->num_waves * min_tiles_per_wave);
@@ -3329,14 +3342,17 @@ rocke_status_t rocke_wmma_fmha_decode_grid(const rocke_wmma_fmha_decode_spec_t* 
 {
     if(spec == NULL || grid == NULL || block == NULL || spec->dv_split <= 0)
         return ROCKE_ERR_VALUE;
-    const int64_t n
-        = (int64_t)batch * num_splits * pack_groups * spec->dv_split * (int64_t)row_tiles;
-    if(!fits_i32(n))
+    int64_t n;
+    const int threads = rocke_wmma_fmha_decode_block_size(spec);
+    if(threads == 0
+       || !positive_product({batch, num_splits, pack_groups, spec->dv_split, row_tiles},
+                            INT32_MAX,
+                            &n))
         return ROCKE_ERR_VALUE;
     grid[0] = (int)n;
     grid[1] = 1;
     grid[2] = 1;
-    block[0] = rocke_wmma_fmha_decode_block_size(spec);
+    block[0] = threads;
     block[1] = 1;
     block[2] = 1;
     return ROCKE_OK;
@@ -3347,8 +3363,8 @@ rocke_status_t rocke_wmma_fmha_decode_merge_grid(
 {
     if(grid == NULL || block == NULL)
         return ROCKE_ERR_VALUE;
-    const int64_t n = (int64_t)batch * num_query_heads * seqlen_q;
-    if(!fits_i32(n))
+    int64_t n;
+    if(!positive_product({batch, num_query_heads, seqlen_q}, INT32_MAX, &n))
         return ROCKE_ERR_VALUE;
     grid[0] = (int)n;
     grid[1] = 1;
@@ -3371,15 +3387,15 @@ rocke_status_t rocke_wmma_fmha_decode_workspace(const rocke_wmma_fmha_decode_spe
 {
     if(spec == NULL || out == NULL)
         return ROCKE_ERR_VALUE;
+    /* Size query, not problem validation: Python returns no workspace here. */
     if(num_splits <= 1)
     {
-        out->ws_o = out->ws_lse = out->ws_cnt = out->bytes = 0;
+        *out = {};
         return ROCKE_OK;
     }
-    if(spec->dv_split <= 0)
-        return ROCKE_ERR_VALUE;
-    const int64_t rows = (int64_t)batch * num_query_heads * seqlen_q * num_splits;
-    if(rows * ((int64_t)head_dim_v + 1) > 0x7FFFFFFF)
+    int64_t rows;
+    if(head_dim_v <= 0
+       || !positive_product({batch, num_query_heads, seqlen_q, num_splits}, INT32_MAX, &rows))
         return ROCKE_ERR_VALUE;
     int row_tiles = 0, groups = 0;
     if(rocke_wmma_fmha_decode_row_tiles(
@@ -3388,9 +3404,14 @@ rocke_status_t rocke_wmma_fmha_decode_workspace(const rocke_wmma_fmha_decode_spe
        || rocke_wmma_fmha_decode_pack_groups(num_query_heads, num_kv_heads, num_v_heads, &groups)
               != ROCKE_OK)
         return ROCKE_ERR_VALUE;
+    int64_t counters;
+    if(rows > INT32_MAX / ((int64_t)head_dim_v + 1)
+       || !positive_product({batch, groups, spec->dv_split, row_tiles}, INT32_MAX, &counters))
+        return ROCKE_ERR_VALUE;
+    /* Partial and counter element counts are each <= INT32_MAX. Byte offsets
+     * can exceed i32; multiplying by sizeof(float/i32) and adding fits i64. */
     const int64_t lse = rows * head_dim_v * 4;
     const int64_t cnt = lse + rows * 4;
-    const int64_t counters = (int64_t)batch * groups * spec->dv_split * row_tiles;
     out->ws_o = 0;
     out->ws_lse = lse;
     out->ws_cnt = cnt;
@@ -3401,6 +3422,102 @@ rocke_status_t rocke_wmma_fmha_decode_workspace(const rocke_wmma_fmha_decode_spe
 bool rocke_wmma_fmha_decode_fused_merge(int num_splits)
 {
     return 1 < num_splits && num_splits <= DEC_FUSED_MAX_SPLITS;
+}
+
+rocke_status_t rocke_wmma_fmha_decode_launch_plan(const rocke_wmma_fmha_decode_spec_t* spec,
+                                                  const char* arch,
+                                                  const rocke_wmma_fmha_decode_problem_t* problem,
+                                                  const rocke_wmma_fmha_decode_policy_t* policy,
+                                                  rocke_wmma_fmha_decode_plan_t* out)
+{
+    if(spec == NULL || arch == NULL || problem == NULL || out == NULL)
+        return ROCKE_ERR_VALUE;
+    const auto& p = *problem;
+    if(p.batch <= 0 || p.seqlen_q <= 0 || p.seqlen_k <= 0 || p.num_cus <= 0 || p.window_left < -1
+       || p.window_right < -1
+       || (int64_t)p.batch * p.num_query_heads > INT32_MAX / p.seqlen_q
+       || rocke_wmma_fmha_decode_bucket(p.head_dim_q, p.head_dim_v) != spec->head_size)
+        return ROCKE_ERR_VALUE;
+    const int splits = policy != NULL ? policy->num_splits : 0;
+    const int merge = policy != NULL ? policy->merge_policy : ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO;
+    if(splits < 0 || splits > DEC_MAX_SPLITS || merge < ROCKE_WMMA_FMHA_DECODE_MERGE_AUTO
+       || merge > ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE)
+        return ROCKE_ERR_VALUE;
+
+    rocke_wmma_fmha_decode_plan_t plan{};
+    auto& s = plan.resolved_spec;
+    // Resolve AND check the fixed LDS budget, just as the main builder does.
+    const auto status = ckc::guard_status(NULL, [&]() {
+        return dec_valid(spec, arch, &s, NULL, NULL, NULL, 0) ? ROCKE_OK : ROCKE_ERR_VALUE;
+    });
+    if(status != ROCKE_OK)
+        return status;
+
+    // The device computes the mask bounds before clamping, in signed i32.
+    // In packed layouts actual lengths can independently be below their maxima.
+    const int64_t sq = p.seqlen_q, sk = p.seqlen_k;
+    const int64_t min_ctx = !p.bottom_right ? 0 : (dec_packed(&s) ? -sq : sk - sq);
+    if((p.window_left >= 0 && min_ctx - p.window_left < INT32_MIN)
+       || (p.window_right >= 0 && (p.bottom_right ? sk : sq) + p.window_right > INT32_MAX))
+        return ROCKE_ERR_VALUE;
+    int lo, hi;
+    rocke_wmma_fmha_decode_kv_range(
+        p.seqlen_q, p.seqlen_k, p.bottom_right, p.window_left, p.window_right, &lo, &hi);
+    if(hi > INT32_MAX - (DEC_TILE - 1)) // device ceil(hi / tile)
+        return ROCKE_ERR_VALUE;
+    int groups, tiles;
+    if(rocke_wmma_fmha_decode_pack_groups(p.num_query_heads, p.num_kv_heads, p.num_v_heads, &groups)
+           != ROCKE_OK
+       || rocke_wmma_fmha_decode_row_tiles(
+              p.num_query_heads, p.num_kv_heads, p.num_v_heads, p.seqlen_q, &tiles)
+              != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    plan.num_splits = splits;
+    if(splits == 0
+       && rocke_wmma_fmha_decode_num_splits(
+              &s, p.batch, groups, tiles, hi - lo, p.num_cus / 2, 0, 0, &plan.num_splits)
+              != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    plan.fused = rocke_wmma_fmha_decode_fused_merge(plan.num_splits);
+    if((merge == ROCKE_WMMA_FMHA_DECODE_MERGE_FUSED && !plan.fused)
+       || (merge == ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE && plan.num_splits == 1))
+        return ROCKE_ERR_VALUE;
+    if(merge == ROCKE_WMMA_FMHA_DECODE_MERGE_SEPARATE)
+        plan.fused = false;
+
+    auto& main = plan.stages[0];
+    main.kind = ROCKE_WMMA_FMHA_DECODE_MAIN;
+    plan.stage_count = 1;
+    if(rocke_wmma_fmha_decode_grid(&s, p.batch, groups, tiles, plan.num_splits, main.grid, main.block)
+       != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    if(plan.num_splits > 1 && !plan.fused)
+    {
+        auto& next = plan.stages[plan.stage_count++];
+        next.kind = ROCKE_WMMA_FMHA_DECODE_MERGE;
+        if(rocke_wmma_fmha_decode_merge_grid(p.batch, p.num_query_heads, p.seqlen_q, next.grid, next.block)
+           != ROCKE_OK)
+            return ROCKE_ERR_VALUE;
+    }
+    // Both stages use only statically allocated LDS (dynamic_lds_bytes stays zero).
+    rocke_wmma_fmha_decode_workspace_t w;
+    if(rocke_wmma_fmha_decode_workspace(&s,
+                                        p.batch,
+                                        p.num_query_heads,
+                                        p.num_kv_heads,
+                                        p.num_v_heads,
+                                        p.seqlen_q,
+                                        p.head_dim_v,
+                                        plan.num_splits,
+                                        &w) != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    plan.workspace_bytes = w.bytes;
+    plan.ws_o = {w.ws_o, w.ws_lse - w.ws_o};
+    plan.ws_lse = {w.ws_lse, w.ws_cnt - w.ws_lse};
+    plan.ws_cnt = {w.ws_cnt, w.bytes - w.ws_cnt};
+    plan.zero_counter_once = plan.fused;
+    *out = plan;
+    return ROCKE_OK;
 }
 
 rocke_status_t rocke_wmma_fmha_decode_lower_to_llvm(const rocke_wmma_fmha_decode_spec_t* spec,

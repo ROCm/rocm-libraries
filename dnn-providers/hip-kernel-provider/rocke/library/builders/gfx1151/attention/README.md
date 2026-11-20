@@ -94,6 +94,42 @@ python -m benchmarks.gfx1151.attention.benchmark_sdpa [--arch gfx1151]
 - **Buckets.** 64, 128 and 256, with the same runtime shapes, masks, bias kinds
   and score features as the prefill.
 
+### Native decode launch plan
+
+Given a decode spec and an architecture, call `rocke_wmma_fmha_decode_launch_plan`
+from [`rocke/instance_gfx1151_wmma_fmha_decode.h`](../../../../platform/cpp/include/rocke/instance_gfx1151_wmma_fmha_decode.h).
+It is a host calculation: no device query, compilation, allocation or launch.
+Supply positive dimensions and actual Q/K and V/O widths; for packed layouts use
+the maximum sequence lengths. `num_cus` is the **physical CU count**, as in
+Python's `decode_launch_plan`. The planner converts it to WGPs for the split
+selector (`max(1, num_cus / 2)`); on RDNA, HIP's `multiProcessorCount` is
+already in WGPs. Do not pass that value as a physical CU count.
+
+A null policy selects the Python defaults. To compare policies for the same
+kernels, set `num_splits` to 1 for direct or 2..64 for split-KV (0 keeps the
+selector). `MERGE_AUTO` keeps the normal merge choice; `MERGE_SEPARATE` and
+`MERGE_FUSED` require multiple splits, and the latter must be fused-eligible.
+Use `resolved_spec` to build or look up the kernels. Submit **only** the
+`stage_count` entries of `stages` in order, with the indicated grid, block and
+`dynamic_lds_bytes` (zero for both kernels; fixed kernel LDS is not a launch
+argument).
+
+| Plan | Stages | Workspace bindings |
+|---|---|---|
+| Direct | main | All three pointers null; no allocation. |
+| Fused | main, including last-split merge | Bind `ws_o`, `ws_lse`, `ws_cnt`. Zero exactly the counter range before first use. |
+| Separate | main then merge | Bind `ws_o`, `ws_lse` to both stages. Pass null `WS_CNT` to main; the reserved counter range is unused. |
+
+Each range is `(offset, bytes)` from one 16-byte-aligned allocation of
+`workspace_bytes`. Byte sizes can exceed 32 bits; do not narrow them. Fused
+completion re-arms the counters. Reuse the **same layout** on one ordered
+stream without clearing again; order both stages before reusing a separate
+plan's partials. Independent streams need independent scratch or explicit
+completion dependencies. Changing layouts can move the counter region, so
+initialize it anew. The caller owns streams, buffers and the strings referenced
+by the resolved spec. A valid plan does not validate kernel argument packets,
+strides, pointer alignment/extent, aliasing, or device-resident metadata.
+
 ## Selection
 
 Routes, priorities, the decode/prefill rule (`rdna_attention_use_decode`),
