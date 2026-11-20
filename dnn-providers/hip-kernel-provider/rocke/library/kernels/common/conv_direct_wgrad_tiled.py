@@ -337,6 +337,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "cpg must be a multiple of 8 and kpg of 4"
     if spec.dw16 and not spec.one_split:
         return False, "dw16 stores dW whole: needs one_split"
+    if spec.pk16 and p.dtype != "fp16":
+        return False, "pk16: bf16 pair atomics lose too much precision"
     if spec.pk16 and spec.one_split:
         return False, "pk16 adds atomically: not with one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):

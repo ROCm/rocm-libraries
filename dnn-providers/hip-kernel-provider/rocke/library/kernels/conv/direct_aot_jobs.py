@@ -2356,12 +2356,13 @@ def _knob_grid(
         yield knobs
         if (
             variant == "direct_wgrad_tiled"
-            and dtype in ("fp16", "bf16")
+            and dtype == "fp16"
             and not knobs.get("one_split")
             and not knobs.get("ws_replicas")
         ):
-            # WIP: the same tile adding packed 16-bit pairs into the 16-bit
-            # dW (no fp32 dW, no cast launch)
+            # WIP: the same tile adding packed fp16 pairs into the fp16 dW
+            # (no fp32 dW, no cast launch); bf16 pairs lose too much (verify
+            # rel_err 5e-2..8e-2 at 256-way splits)
             yield dict(knobs, pk16=True)
 
 
