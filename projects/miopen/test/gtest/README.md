@@ -27,11 +27,11 @@ HipConv image-loading fix lands. HipConv host checks remain selected.
 
 ### PR CI and ownership
 
-The single TheRock component `miopen-rocjitsu` invokes the installed MIOpen runner
-from the current PR build. MIOpen owns the category, target/profile map, runtime
-discovery, execution and validation. Existing MIOpen and CK downstream selection
-schedule this CPU-only component through `base_project=miopen`; no per-architecture
-component names, labels or generic CI registry imports are required.
+The installed runner is usable before CI rollout. The companion TheRock
+component, `miopen-rocjitsu`, is intended to run it from the current PR build.
+MIOpen owns the category, target/profile map, runtime discovery, execution and
+validation. The companion uses `base_project=miopen` for MIOpen and CK downstream
+selection, without per-architecture component names or a generic CI registry.
 
 TheRock's normal emulation **build** stage supplies rocjitsu. Artifact installation
 uses `--rocjitsu`, providing `bin/rocjitsu`, `lib/librocjitsu.so`, its memory helper
@@ -41,10 +41,9 @@ come from the build under test.
 The component is omitted when `compiler-runtime`, `math-libs`, `ml-libs` or
 `emulation` is excluded from the build. Reused stages still provide artifacts.
 
-Only gfx1250 is enabled for PR execution. The component uses the validated medium
-CPU pool, not a GPU runner, and excludes unqualified sanitizer variants.
-Use the existing `test:miopen` selection; there are no new rocjitsu-specific labels.
-Parent tiers do not widen `rocjitsu-quick`. Existing dbsync behavior is unchanged.
+The companion qualifies gfx1250 only, on a Linux CPU runner without sanitizers.
+Automatic scheduling is a separate rollout. The installed runner always uses
+`rocjitsu-quick`, regardless of the parent tier. The `miopen-dbsync` job is separate.
 
 ### Adding and testing an architecture
 
