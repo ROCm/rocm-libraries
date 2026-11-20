@@ -91,9 +91,18 @@ class DirectWgradTiledSpec:
     # half a row behind the first (one extra barrier at the start), so one
     # group's MFMA phase covers the other's DMA issue and fragment reads.
     # With ``q_groups == 1`` the two ping-pong groups are the two halves of
-    # the block's waves, which share one row stream.
+    # the block's waves, which share one row stream. ``q_groups == 4`` (WIP)
+    # runs four segments at once, one per wave group (the group index is the
+    # wave index's fastest digit), and ping-pongs the halves of every group:
+    # the first half of the block's waves against the second, so each SIMD
+    # holds one wave of either half. Its partial gradients meet in LDS as with
+    # two groups.
     q_groups: int = 1
     pingpong: bool = False
+    # WIP (ping-pong in halves): no extra row buffer; each half waits for its
+    # own LDS reads at the barrier that ends its read phase instead, so a
+    # buffer is free again one barrier after its last read.
+    pp_tight: bool = False
     # WIP (auto launch only): run the strip's H rows as whole unrolled blocks
     # plus a tail of nested row tests, instead of rounding H up to the
     # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
@@ -139,14 +148,14 @@ class DirectWgradTiledSpec:
     @property
     def pingpong_halves(self) -> bool:
         """Single-group ping-pong: the two groups are the block's wave halves."""
-        return self.pingpong and self.q_groups == 1
+        return self.pingpong and self.q_groups in (1, 4)
 
     @property
     def n_buffers(self) -> int:
         # The q_groups == 1 ping-pong keeps one more row buffer: a row's
         # buffer is then refilled a full step after its reads were issued,
         # so the reads need not complete before the mid barrier.
-        if self.pingpong_halves:
+        if self.pingpong_halves and not self.pp_tight:
             return self.prefetch + 2
         return self.prefetch + 1
 
@@ -179,8 +188,27 @@ class DirectWgradTiledSpec:
         slot = self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
         red = 0
         if self.q_groups > 1:
-            red = 2 * self.n_waves * self.wave_k16 * self.wave_c16 * _WAVE * 4 * 4
+            red = self.red_buffers() * self.red_slices() * self.red_slice_bytes()
         return self.n_buffers * slot + red
+
+    def red_slice_bytes(self) -> int:
+        """One wave group's accumulators of one tap."""
+        return self.n_waves * self.wave_k16 * self.wave_c16 * _WAVE * 16
+
+    def red_slices(self) -> int:
+        # Two groups: the sender's slice. Four: every group's, each group
+        # then sums a quarter of the tap's atoms.
+        return 1 if self.q_groups == 2 else self.q_groups
+
+    def red_buffers(self) -> int:
+        """LDS buffers of the q-group reduction: two (one barrier per tap)
+        where they fit, else one (two barriers per tap)."""
+        if self.q_groups == 2:
+            return 2
+        ik, ic = self.dma_instrs()
+        rings = self.n_buffers * self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
+        one = self.red_slices() * self.red_slice_bytes()
+        return 2 if rings + 2 * one <= 160 * 1024 else 1
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -195,6 +223,8 @@ class DirectWgradTiledSpec:
             flags[f"qg{self.q_groups}"] = True
         if self.pingpong:
             flags["pp"] = True
+        if self.pp_tight:
+            flags["ppt"] = True
         if self.row_tail:
             flags["rt"] = True
         if self.one_split:
@@ -281,10 +311,12 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         # with fewer than 8 columns per image that holds only without a
         # column halo (KW == 1: the packed images' columns are contiguous).
         return False, "unfold_n above 4 needs KW == 1"
-    if spec.q_groups not in (1, 2):
-        return False, "q_groups must be 1 or 2"
+    if spec.q_groups not in (1, 2, 4):
+        return False, "q_groups must be 1, 2 or 4"
+    if spec.pp_tight and not spec.pingpong_halves:
+        return False, "pp_tight needs the ping-pong in halves"
     if spec.pingpong_halves and spec.n_waves % 2:
-        return False, "pingpong with q_groups == 1 needs an even wave count"
+        return False, "pingpong in halves needs an even wave count per group"
     if spec.threads_per_block > target.max_threads_per_block:
         return False, "too many threads per block"
     if p.cpg % _VEC or p.kpg % 4:
@@ -482,7 +514,12 @@ def build_direct_wgrad_tiled(
     tid = b.thread_id_x()
     lane = b.mod(tid, ci(_WAVE))
     wave_all = b.readfirstlane(b.div(tid, ci(_WAVE)))
-    if QG > 1:
+    if QG > 2:
+        # Group fastest: wave w's group is w % QG, so the block's first half
+        # (the ping waves) holds wave 0 of every group.
+        qg = b.mod(wave_all, ci(QG))
+        wave = b.div(wave_all, ci(QG))
+    elif QG > 1:
         qg = b.div(wave_all, ci(NW))
         wave = b.mod(wave_all, ci(NW))
     else:
@@ -735,8 +772,12 @@ def build_direct_wgrad_tiled(
                 # Both groups wait (a per-group branch costs ~40 VGPRs here).
                 # No lgkm wait: the extra row buffer (n_buffers) covers the
                 # reads still in flight, which the MFMAs then wait for one
-                # fragment at a time.
-                b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
+                # fragment at a time. Without it (pp_tight) the reads retire
+                # here.
+                if spec.pp_tight:
+                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
+                else:
+                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
         elif lead:
             b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
         else:
@@ -746,7 +787,7 @@ def build_direct_wgrad_tiled(
         """The ping-pong barrier between a group's reads and its MFMAs."""
         wait_rows(False)
         b.s_barrier_bare()
-        if QG == 1:
+        if spec.pingpong_halves:
             b.sched_barrier(0)
 
     def step(buf: int, t: Value, ring, accs, compute: bool, issue):
@@ -794,7 +835,7 @@ def build_direct_wgrad_tiled(
                             b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
                         )
         if spec.pingpong:
-            if QG == 1:
+            if spec.pingpong_halves:
                 b.sched_barrier(0)
             b.s_setprio(0)
         elif AUTO:
@@ -916,7 +957,8 @@ def build_direct_wgrad_tiled(
     pp_grp = qg
     if spec.pingpong_halves:
         pp_grp = b.div(wave, ci(NW // 2))
-    if spec.pingpong and QG > 1:
+    pp_groups = spec.pingpong and not spec.pingpong_halves
+    if pp_groups:
         # Group 1 starts one barrier late: from here on its every barrier
         # pairs with group 0's next one, half a row ahead of it.
         with b.scf_if(b.cmp_eq(pp_grp, c1)):
@@ -952,7 +994,7 @@ def build_direct_wgrad_tiled(
             )
             b.scf_yield(*accs_out)
     accs = list(seg_loop.results)
-    if spec.pingpong and QG > 1:
+    if pp_groups:
         with b.scf_if(b.cmp_eq(pp_grp, c0)):
             b.s_barrier_bare()
 
@@ -977,6 +1019,76 @@ def build_direct_wgrad_tiled(
     else:
         c_lane0 = b.add(b.add(c_blk0, c_wave0), b.mod(lane, ci(16)))
         c_cpg_ok = c_cpg
+    if QG == 4:
+        # Every group hands a tap's accumulators over through LDS, and group
+        # g sums its quarter of the tap's floats over the four slices, so all
+        # waves issue the atomics. Double-buffered on the tap parity (one
+        # barrier per tap) where it fits.
+        n_atoms = WK16 * WC16
+        per_g = n_atoms * 4 // QG  # floats of a lane a group sums per tap
+        vw = min(per_g, 4)
+        slice_f = NW * n_atoms * _WAVE * 4
+        red = [
+            b.smem_alloc_f32([1, QG * slice_f], name_hint=f"red{i}")
+            for i in range(spec.red_buffers())
+        ]
+
+        def red_index(src: Value, flt: Value) -> Value:
+            # flt = atom * 4 + slot of this lane
+            atom = b.div(flt, ci(4))
+            return b.add(
+                b.mul(src, ci(slice_f)),
+                b.add(
+                    b.mul(
+                        b.add(b.mul(b.add(b.mul(wave, ci(n_atoms)), atom), ci(_WAVE)), lane),
+                        ci(4),
+                    ),
+                    b.mod(flt, ci(4)),
+                ),
+            )
+
+        for r in range(KH):
+            for s in range(KW):
+                tap = r * KW + s
+                buf = red[tap % len(red)]
+                for mi in range(WK16):
+                    for ni in range(WC16):
+                        b.smem_store_vN_f32(
+                            buf,
+                            [c0, red_index(qg, ci((mi * WC16 + ni) * 4))],
+                            accs[acc_index(r, s, mi, ni)],
+                            4,
+                        )
+                b.s_waitcnt(lgkmcnt=0)
+                b.s_barrier_bare()
+                for q in range(per_g // vw):
+                    flt = b.add(b.mul(qg, ci(per_g)), ci(q * vw))
+                    atom = b.div(flt, ci(4))
+                    mi_v = b.div(atom, ci(WC16))
+                    ni_v = b.mod(atom, ci(WC16))
+                    tot = None
+                    for src in range(QG):
+                        v = b.smem_load_vN_f32(buf, c0, red_index(ci(src), flt), n=vw)
+                        tot = v if tot is None else b.fadd(tot, v)
+                    c_in = b.add(c_lane0, b.mul(ni_v, ci(_ATOM)))
+                    c_ok = b.cmp_lt(c_in, c_cpg_ok)
+                    for e in range(vw):
+                        k_off = b.add(b.mul(mi_v, ci(_ATOM)), b.add(b.mod(flt, ci(4)), ci(e)))
+                        k_in = b.add(k_in_grp0, k_off)
+                        k_glb = b.add(k_lane0, k_off)
+                        ok = b.land(c_ok, b.cmp_lt(k_in, c_kpg))
+                        off = b.add(
+                            b.add(b.mul(k_glb, k_stride), c_in),
+                            b.mul(ci(tap), rs_stride),
+                        )
+                        val = b.vec_extract(tot, e)
+                        with b.scf_if(ok):
+                            _put(D_ptr, off, val)
+                if len(red) == 1:
+                    # The reads retire before the next tap's stores.
+                    b.s_waitcnt(lgkmcnt=0)
+                    b.s_barrier_bare()
+        return b.kernel
     if QG > 1:
         # Tap t is summed and written by group t % 2; the other group hands
         # its accumulators over through LDS, double-buffered on the tap
