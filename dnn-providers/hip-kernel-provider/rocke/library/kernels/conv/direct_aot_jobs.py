@@ -1088,14 +1088,24 @@ WGRAD_TILED_SMALL_BLOCKS = (256, 512, 1024)
 WGRAD_TILED_SMALL_UNFOLD = (1, 2, 4)
 # WIP: dW-bound small images (few pixels, big C x K): one block per channel
 # tile walks every segment and stores its tile (one_split): no atomics.
-WGRAD_TILED_OS_WAVES = WGRAD_TILED_SMALL_WAVES + ((2, 2, 4, 2),)
-WGRAD_TILED_OS_PIPE = ((2, 0), (3, 0))
-WGRAD_TILED_OS_UNFOLD = (1, 2, 4)
-# WIP: grouped layers with 16 / 32 channels per group: one group per wave
-# (gpack), four or eight groups per block.
-WGRAD_TILED_GP_WAVE16 = (1, 2)
-WGRAD_TILED_GP_WAVES = (4, 8)
-WGRAD_TILED_GP_LAUNCH = ((256, False), (512, False), (1024, False), (256, True))
+# (wave_k16, wave_c16, waves_k, waves_c, prefetch, unfold_n, q_groups): the
+# points that won a row by > 1% (greedy 1% cover of a wider sweep).
+WGRAD_TILED_OS = (
+    (2, 1, 2, 2, 2, 1, 1),
+    (1, 1, 2, 2, 2, 2, 1),
+    (2, 1, 2, 2, 2, 2, 1),
+    (2, 2, 2, 2, 2, 2, 1),
+    (1, 1, 2, 2, 2, 4, 1),
+    (2, 1, 2, 2, 2, 4, 1),
+    (1, 1, 2, 2, 2, 1, 2),
+    (2, 1, 2, 2, 2, 1, 2),
+    (2, 1, 2, 2, 2, 2, 2),
+)
+# WIP: grouped layers with 16 channels per group: one group per wave
+# (gpack), four groups per block; (prefetch, unfold_n).
+WGRAD_TILED_GP = ((2, 1), (2, 2), (3, 2))
+# WIP: 5x5 on 16x16 wave tiles, 2x2 waves, unfold_n 4: (prefetch, one_split).
+WGRAD_TILED_5X5 = ((2, False), (3, True))
 # Depthwise LDS-ring wgrad (DwWgradLdsSpec): lanes along columns, prefetch,
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
@@ -2622,19 +2632,14 @@ def _knob_grid(
                 if qg == 2:
                     knobs.update(q_groups=2, pingpong=True)
                 yield knobs
-            for (wk16, wc16, wk, wc), (pf, ru), un, qg in itertools.product(
-                WGRAD_TILED_OS_WAVES,
-                WGRAD_TILED_OS_PIPE,
-                WGRAD_TILED_OS_UNFOLD,
-                (1, 2),
-            ):
+            for wk16, wc16, wk, wc, pf, un, qg in WGRAD_TILED_OS:
                 knobs = dict(
                     wave_k16=wk16,
                     wave_c16=wc16,
                     waves_k=wk,
                     waves_c=wc,
                     prefetch=pf,
-                    row_unroll=ru,
+                    row_unroll=0,
                     rows_per_seg=0,
                     target_blocks=256,
                     unfold_n=un,
@@ -2644,47 +2649,32 @@ def _knob_grid(
                 if qg == 2:
                     knobs.update(q_groups=2, pingpong=True)
                 yield knobs
-            for w16, nw, (pf, ru), un, (tb, os_) in itertools.product(
-                WGRAD_TILED_GP_WAVE16,
-                WGRAD_TILED_GP_WAVES,
-                WGRAD_TILED_OS_PIPE,
-                WGRAD_TILED_OS_UNFOLD,
-                WGRAD_TILED_GP_LAUNCH,
-            ):
-                knobs = dict(
-                    wave_k16=w16,
-                    wave_c16=w16,
-                    waves_k=nw,
+            for pf, un in WGRAD_TILED_GP:
+                yield dict(
+                    wave_k16=1,
+                    wave_c16=1,
+                    waves_k=4,
                     waves_c=1,
                     prefetch=pf,
-                    row_unroll=ru,
+                    row_unroll=0,
                     rows_per_seg=0,
-                    target_blocks=tb,
+                    target_blocks=256,
                     unfold_n=un,
                     row_tail=True,
                     gpack=True,
                 )
-                if os_:
-                    knobs["one_split"] = True
-                yield knobs
         if caps.KH == 5 and caps.kw in (0, 5):
-            # WIP: 5x5 (16x16 wave tiles: 25 taps of accumulators), auto launch.
-            for (wk, wc), (pf, ru), un, (tb, os_) in itertools.product(
-                ((2, 2), (4, 2), (4, 4)),
-                WGRAD_TILED_OS_PIPE,
-                WGRAD_TILED_OS_UNFOLD,
-                ((256, False), (512, False), (1024, False), (256, True)),
-            ):
+            for pf, os_ in WGRAD_TILED_5X5:
                 knobs = dict(
                     wave_k16=1,
                     wave_c16=1,
-                    waves_k=wk,
-                    waves_c=wc,
+                    waves_k=2,
+                    waves_c=2,
                     prefetch=pf,
-                    row_unroll=ru,
+                    row_unroll=0,
                     rows_per_seg=0,
-                    target_blocks=tb,
-                    unfold_n=un,
+                    target_blocks=256,
+                    unfold_n=4,
                     row_tail=True,
                 )
                 if os_:

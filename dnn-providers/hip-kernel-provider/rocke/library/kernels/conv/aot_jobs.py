@@ -427,6 +427,20 @@ CACHE_DGRAD_PATCH_GEOMETRIES: frozenset = frozenset(
     )
     for pipe in pipes
 )
+# WIP: more patch geometries (vector width 8 only), the ones that won a
+# patch-embedding / 1x1 stride-2 dgrad by > 1% in a sweep of every cshuffle
+# MMA geometry (greedy 1% cover).
+CACHE_DGRAD_PATCH_GEOMETRIES_V8: frozenset = frozenset((
+    (64, 64, 64, 2, 2, 32, 'compv3'),
+    (64, 64, 64, 4, 2, 16, 'mem'),
+    (64, 128, 64, 4, 2, 16, 'compv4'),
+    (64, 256, 64, 1, 4, 16, 'mem'),
+    (64, 256, 64, 2, 2, 16, 'compv3'),
+    (128, 64, 64, 2, 2, 32, 'mem'),
+    (128, 128, 64, 4, 1, 16, 'mem'),
+    (128, 128, 64, 4, 2, 16, 'mem'),
+    (128, 256, 64, 1, 4, 16, 'mem'),
+))
 # wgrad group merging (WgradConvSpec.group_merge): Gm depthwise groups share
 # one workgroup. The degree is baked in and the binary serves depthwise
 # problems only (groups divisible by Gm, Y*X*Gm within the tile). Mirrors
@@ -1064,8 +1078,16 @@ def _is_patch_geometry(geometry: tuple) -> bool:
         atom.family == "mma"
         and epilogue == "cshuffle"
         and (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
-        in CACHE_DGRAD_PATCH_GEOMETRIES
+        in CACHE_DGRAD_PATCH_GEOMETRIES | CACHE_DGRAD_PATCH_GEOMETRIES_V8
     )
+
+
+def _patch_vecs(geometry: tuple) -> Tuple[int, ...]:
+    """B/D widths the patch dgrad builds on ``geometry`` (WIP: 8 only on
+    the CACHE_DGRAD_PATCH_GEOMETRIES_V8 additions)."""
+    if tuple(geometry[:7]) in CACHE_DGRAD_PATCH_GEOMETRIES:
+        return tuple(_VECS)
+    return (8,)
 
 
 def _job_flavor(llvm_flavor: Optional[str]) -> str:
@@ -2084,7 +2106,7 @@ def _dgrad_jobs(
         ):
             continue
         caps = dict(grouped=False, tilde=True, patch=True)
-        for vec_bc in _VECS:
+        for vec_bc in _patch_vecs((tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)):
             cfg = dict(
                 tile_m=tile_m,
                 tile_n=tile_n,
@@ -2395,7 +2417,7 @@ def count_jobs(
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
                 if _is_patch_geometry(geo):
-                    total += len(_VECS)
+                    total += len(_patch_vecs(geo))
     return total
 
 
