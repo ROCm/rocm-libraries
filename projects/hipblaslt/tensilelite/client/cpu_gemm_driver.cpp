@@ -1353,15 +1353,29 @@ int main(int argc, char* argv[])
         "computeInputA", po::value<std::string>()->default_value(""), "Override A compute-input type for MAC (defaults to --typeA). Set smaller than storage to mimic kernels that quantize A.")(
         "computeInputB", po::value<std::string>()->default_value(""), "Override B compute-input type for MAC (defaults to --typeB). Set smaller than storage to mimic kernels that quantize B.")(
         "validate", po::value<bool>()->default_value(true), "Run validation against ref")(
-        "injectValidationFailure", po::value<bool>()->default_value(false), "Perturb D before validation (negative-test hook)")(
-        "tryFastPath", po::value<bool>()->default_value(false), "Select the Blocked backend instead of automatic selection")(
+        "injectValidationFailure",
+        po::value<bool>()->default_value(false),
+        "Perturb D before validation (negative-test hook)")(
+        "tryFastPath",
+        po::value<bool>()->default_value(false),
+        "Select the Blocked backend instead of automatic selection")(
         "bias", po::value<bool>()->default_value(false), "Enable bias vector")(
         "activation", po::value<std::string>()->default_value("none"), "Activation (none, relu)")(
         "scaleAlphaVec", po::value<bool>()->default_value(false), "Enable per-row alpha scaling")(
-        "factorDim", po::value<int>()->default_value(0), "ScaleAlphaVec dimension: 0=row(M), 1=col(N)")(
-        "useScaleAB", po::value<std::string>()->default_value("none"), "ScaleAB mode (none, Scalar, Vector)")(
-        "mxBlockA", po::value<int>()->default_value(0), "MX block size for the A side (FP4 only, must be power of 2; both --mxBlockA and --mxBlockB must be set together)")(
-        "mxBlockB", po::value<int>()->default_value(0), "MX block size for the B side (FP4 only, must be power of 2; both --mxBlockA and --mxBlockB must be set together)")(
+        "factorDim",
+        po::value<int>()->default_value(0),
+        "ScaleAlphaVec dimension: 0=row(M), 1=col(N)")(
+        "useScaleAB",
+        po::value<std::string>()->default_value("none"),
+        "ScaleAB mode (none, Scalar, Vector)")(
+        "mxBlockA",
+        po::value<int>()->default_value(0),
+        "MX block size for the A side (FP4 only, must be power of 2; both --mxBlockA and "
+        "--mxBlockB must be set together)")(
+        "mxBlockB",
+        po::value<int>()->default_value(0),
+        "MX block size for the B side (FP4 only, must be power of 2; both --mxBlockA and "
+        "--mxBlockB must be set together)")(
         "batchCount", po::value<size_t>()->default_value(1), "Batch count (default 1)")(
         "outputAmaxD", po::value<bool>()->default_value(false), "Also output AMAX-D (max |D|) and validate it against the golden GEMM")(
         "int8Min", po::value<int>()->default_value(-128), "Smallest i8 A/B value (i8 inputs only; default -128)")(
