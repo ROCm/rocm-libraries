@@ -377,3 +377,180 @@ def test_lds_footprint_does_not_grow_with_localsplitu(
 
         stride = subtileGroupStride(two[tc], macro_tiles[tc], lds_row_bank_size)
         assert stride * 2 == region_two
+
+
+# ---------------------------------------------------------------------------
+# The epilogue reduction's LDS addressing.
+#
+# The reduction stages every group's partial tile in LDS and adds them back.
+# Which bytes a wave writes, and which it reads, is the whole correctness
+# argument: a wave must reduce against the *same* wave of the other groups and
+# against nothing else. With more than one wave per group that needs two terms,
+# the group's and the wave's-within-the-group, and dropping the second one is
+# not a fault -- the kernel builds, runs, and returns wrong numbers, because
+# the waves of a group silently share one slab.
+#
+# These assert the addressing straight off the emitted module, with a stub
+# writer, so they hold without a device and without building a library.
+# ---------------------------------------------------------------------------
+class _StubRegPool:
+    """Hands out ascending register numbers and never reuses them."""
+
+    def __init__(self, base):
+        self.next = base
+
+    def checkOut(self, n=1, tag="", preventOverflow=False):
+        got, self.next = self.next, self.next + n
+        return got
+
+    def checkOutAligned(self, n, align, tag="", preventOverflow=False):
+        self.next += -self.next % align
+        return self.checkOut(n)
+
+    def checkIn(self, *args, **kwargs):
+        pass
+
+
+class _StubWriter:
+    """The slice of KernelWriterAssembly that emitLsuTileReduction touches."""
+
+    def __init__(self, num_acc):
+        from rocisa.container import accvgpr
+        from rocisa.instruction import VAccvgprReadB32, VAccvgprWriteB32
+
+        self._accvgpr = accvgpr
+        self._read, self._write = VAccvgprReadB32, VAccvgprWriteB32
+        self.vgprPool = _StubRegPool(100)
+        self.sgprPool = _StubRegPool(10)
+        self.states = type("S", (), {
+            "c": type("C", (), {"numVgprValu": num_acc})(),
+            "regCaps": {"maxLDSConstOffset": 65535},
+            "kernel": {"LdsNumBytes": 163840},
+        })()
+
+    def _syncThreads(self, kernel, comment=""):
+        from rocisa.code import Module
+        return Module("sync")
+
+    def accVgprReadWriteFunction(self, kernel, idx, read):
+        return self._read if read else self._write
+
+    def accVgprReadWriteIndex(self, kernel, idx):
+        return self._accvgpr(idx)
+
+
+@pytest.fixture(scope="module")
+def _rocisa_gfx950(gfx950_iim):
+    """rocisa needs an ISA and a wavefront size before instructions stringify."""
+    import shutil
+
+    import rocisa
+    from tensilelite.Common.Architectures import gfxToIsa
+    from tensilelite.Toolchain.Validators import validateToolchain
+
+    isa = gfxToIsa("gfx950")
+    inst = rocisa.rocIsa.getInstance()
+    inst.init(tuple(isa), shutil.which(validateToolchain("amdclang++")))
+    inst.setKernel(tuple(isa), 64)
+    return isa
+
+
+_WAVE_SIZE = 64
+_NUM_ACC = 16          # 16 f32 accumulators per lane
+_WAVE_BYTES = _NUM_ACC * 4 * _WAVE_SIZE
+
+
+def _reduction_asm(lsu, miwg, num_acc=_NUM_ACC):
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuTileReduction
+
+    kernel = {
+        "LocalSplitU": lsu,
+        "MIWaveGroup": list(miwg),
+        "WavefrontSize": _WAVE_SIZE,
+        "ProblemType": {"ComputeDataType": type("T", (), {"isSingle": lambda s: True})()},
+    }
+    return str(emitLsuTileReduction(_StubWriter(num_acc), kernel))
+
+
+def _ds_offsets(asm, op):
+    return [int(line.split("offset:")[1].split()[0])
+            for line in asm.splitlines() if op in line and "offset:" in line]
+
+
+@pytest.mark.parametrize("miwg,waves_per_group",
+                         [((1, 1), 1), ((1, 2), 2), ((2, 1), 2), ((2, 2), 4)])
+def test_reduction_slab_is_per_wave_not_per_group(
+        _gp_gfx950, _rocisa_gfx950, miwg, waves_per_group):
+    """A group's slab holds every wave in the group, so it scales with the grid.
+
+    The reads walk the groups in order within a chunk, so the second read's
+    offset *is* the distance between two groups' slabs. Sizing that off the
+    group alone -- which is right only at one wave per group -- makes the waves
+    of a group overwrite each other, and no other assertion here would notice.
+    """
+    asm = _reduction_asm(2, miwg)
+    group_stride = _ds_offsets(asm, "ds_read")[1]
+    assert group_stride == _WAVE_BYTES * waves_per_group
+
+
+@pytest.mark.parametrize("miwg", [(1, 1), (1, 2), (2, 1), (2, 2)])
+def test_reduction_write_address_is_keyed_by_the_whole_wave_id(
+        _gp_gfx950, _rocisa_gfx950, miwg):
+    """Every wave in the workgroup gets a distinct slab, numbered by wave id.
+
+    Group g owns the contiguous wave run [g*wavesPerGroup, (g+1)*wavesPerGroup),
+    so numbering slabs by the absolute wave id already lands group g's at
+    g*groupBytes and the write needs no group term of its own. Shifting Serial
+    by more than the wavefront size -- which is what extracting the group id
+    does -- is exactly the bug this guards.
+    """
+    asm = _reduction_asm(2, miwg)
+    shifts = [int(line.split(",")[1].strip(), 16) for line in asm.splitlines()
+              if "v_lshrrev_b32" in line and "vgprSerial" in line]
+    assert shifts, "the write address must be derived from Serial"
+    assert set(shifts) == {_WAVE_SIZE.bit_length() - 1}
+
+
+def test_reduction_reads_this_waves_slot_in_every_group(
+        _gp_gfx950, _rocisa_gfx950):
+    """Multi-wave groups need the read displaced to the wave's slot in the slab.
+
+    At one wave per group the slot is always 0 and the term is absent, which is
+    what keeps the single-wave kernels byte-identical.
+    """
+    one_wave = _reduction_asm(2, (1, 1))
+    four_wave = _reduction_asm(2, (2, 2))
+
+    assert "index within its group" not in one_wave
+    assert "index within its group (of 4)" in four_wave
+    # The mask has to select the low bits of the wave id -- the group-local
+    # part -- and not the group id sitting above them.
+    assert "v_and_b32" in four_wave
+    masks = [line for line in four_wave.splitlines()
+             if "index within its group" in line]
+    assert len(masks) == 1 and "0x3" in masks[0]
+
+
+def test_reduction_slabs_tile_lds_without_overlap(_gp_gfx950, _rocisa_gfx950):
+    """Every (group, wave, chunk) lands on its own bytes, and they pack tight.
+
+    Reconstructed from the emitted offsets rather than recomputed from the
+    formula, so a change to either the chunking or the slab stride has to keep
+    the staging area a partition.
+    """
+    groups, waves_per_group = 2, 4
+    asm = _reduction_asm(groups, (2, 2))
+    writes = _ds_offsets(asm, "ds_write")
+    reads = _ds_offsets(asm, "ds_read")
+    chunk_bytes = writes[1] - writes[0]
+    group_stride = _WAVE_BYTES * waves_per_group
+
+    # Chunks tile one wave's slot exactly.
+    assert writes == [c * chunk_bytes for c in range(len(writes))]
+    assert len(writes) * chunk_bytes == _WAVE_BYTES
+
+    # Reads cover the same chunks in every group, and stay inside the slabs.
+    assert sorted(set(reads)) == sorted(
+        g * group_stride + c * chunk_bytes
+        for g in range(groups) for c in range(len(writes)))
+    assert max(reads) + chunk_bytes <= group_stride * groups
