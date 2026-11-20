@@ -1915,6 +1915,18 @@ def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw)
                 identity=replace(job.identity, prefetch_global_regs=True),
                 spec_kwargs=cfg,
             )
+            if kw_.get("tile_k") == 64 and kw_.get("lds_k_pad") is None:
+                # WIP: a 160-byte A row (pad 16) instead of 144 bytes (pad 8),
+                # which conflicts on gfx950's LDS banks.
+                for pgr in (False, True):
+                    cfg = {**kw_, "prefetch_global_regs": pgr, "lds_k_pad": 16}
+                    yield replace(
+                        job,
+                        identity=replace(
+                            job.identity, prefetch_global_regs=pgr, lds_k_pad=16
+                        ),
+                        spec_kwargs=cfg,
+                    )
 
 
 def _dgrad_jobs_base(
