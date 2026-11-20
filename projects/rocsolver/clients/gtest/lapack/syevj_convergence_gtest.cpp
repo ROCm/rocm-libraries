@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <random>
 
 #include "common/misc/client_util.hpp"
 #include "common/misc/clientcommon.hpp"
@@ -308,4 +309,50 @@ TEST(checkin_lapack, HEEVJ_dominant_axis_does_not_mask_block)
     EXPECT_NEAR(hW[0], 0.5f, 1e-4f);
     EXPECT_NEAR(hW[1], 1.5f, 1e-4f);
     EXPECT_NEAR(double(hW[2]), double(K), double(K) * 1e-5);
+}
+
+/* SYEVDJ without eigenvectors runs SYEVJ under an internal sweep cap, which
+   must leave room for rank-deficient input. Eigenvalues: |u|^2 and n-1 zeros,
+   up to the rounding of u_i * u_j. */
+TEST(daily_lapack, SYEVDJ_rank_deficient_does_not_hit_the_sweep_cap)
+{
+    const rocblas_int n = 2048;
+
+    mt19937 gen(12345);
+    uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    vector<float> u(n);
+    double unorm2 = 0;
+    for(auto& x : u)
+    {
+        x = dist(gen);
+        unorm2 += double(x) * x;
+    }
+
+    vector<float> hA(size_t(n) * n);
+    for(rocblas_int j = 0; j < n; j++)
+        for(rocblas_int i = 0; i < n; i++)
+            hA[i + size_t(j) * n] = u[i] * u[j];
+
+    rocblas_local_handle handle;
+    device_strided_batch_vector<float> dA(size_t(n) * n, 1, size_t(n) * n, 1);
+    device_strided_batch_vector<float> dW(n, 1, n, 1);
+    device_strided_batch_vector<rocblas_int> dinfo(1, 1, 1, 1);
+    CHECK_HIP_ERROR(dA.memcheck());
+    CHECK_HIP_ERROR(dW.memcheck());
+    CHECK_HIP_ERROR(dinfo.memcheck());
+    CHECK_HIP_ERROR(hipMemcpy(dA.data(), hA.data(), sizeof(float) * hA.size(), hipMemcpyHostToDevice));
+
+    CHECK_ROCBLAS_ERROR(rocsolver_syevdj_heevdj(false, handle, rocblas_evect_none, rocblas_fill_upper,
+                                                n, dA.data(), n, rocblas_stride(n) * n, dW.data(),
+                                                rocblas_stride(n), dinfo.data(), 1));
+
+    vector<float> hW(n);
+    rocblas_int info = -1;
+    CHECK_HIP_ERROR(hipMemcpy(hW.data(), dW.data(), sizeof(float) * n, hipMemcpyDeviceToHost));
+    CHECK_HIP_ERROR(hipMemcpy(&info, dinfo.data(), sizeof(rocblas_int), hipMemcpyDeviceToHost));
+
+    EXPECT_EQ(info, 0);
+    EXPECT_NEAR(double(hW[n - 1]), unorm2, unorm2 * 1e-4);
+    for(rocblas_int i = 0; i < n - 1; i++)
+        ASSERT_NEAR(double(hW[i]), 0.0, unorm2 * 1e-4) << "eigenvalue " << i;
 }

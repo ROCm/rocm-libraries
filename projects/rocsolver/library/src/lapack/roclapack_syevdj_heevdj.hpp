@@ -1,5 +1,5 @@
 /************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -220,9 +220,10 @@ rocblas_status rocsolver_syevdj_heevdj_template(rocblas_handle handle,
     {
         // **** do not use D&C approach ****
 
+        // the per-pair criterion needs extra sweeps on rank-deficient input
         rocsolver_syevj_heevj_template<BATCHED, STRIDED, T>(
             handle, rocblas_esort_ascending, evect, uplo, n, A, shiftA, lda, strideA, (S)0, workE,
-            20, workSplits, D, strideD, info, batch_count, workVec, workTau, (S*)work1,
+            100, workSplits, D, strideD, info, batch_count, workVec, workTau, (S*)work1,
             (rocblas_int*)work2, (rocblas_int*)work3, (rocblas_int*)work4);
     }
     else

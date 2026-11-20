@@ -7,8 +7,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Changed
 
-* `abstol` in SYEVJ/HEEVJ, GESVDJ, and SYGVJ/HEGVJ is now a relative tolerance, requiring every off-diagonal element to satisfy `|a_ij| <= abstol * sqrt(|a_ii| * |a_jj|)`. Callers that tuned `abstol` may see a different number of sweeps, and a value that converged before may now run to `max_sweeps` and report `info = 1`.
+* `abstol` in SYEVJ/HEEVJ, GESVDJ, and SYGVJ/HEGVJ is now a relative tolerance, requiring every off-diagonal element to satisfy `|a_ij| <= abstol * sqrt(|a_ii| * |a_jj|)`. Callers that tuned `abstol` may see a different number of sweeps, and a value that converged before may now run to `max_sweeps` and report `info = 1`. Rank-deficient input needs more sweeps than before at the default `abstol` as well; fp32 rank-1 input at n = 2048 takes 27.
 * SYEVJ/HEEVJ can now report non-convergence for small matrices, where `info` was previously always 0. SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ inherit this through their Jacobi sub-solver.
+* SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ now allow up to 100 Jacobi sweeps instead of 20 when they do not use divide and conquer (no eigenvectors, or n < 16), since rank-deficient input needs more sweeps under the relative tolerance.
 * Corrected the SYEVJ/HEEVJ documentation for `A` on non-convergence: when eigenvectors are requested it holds the partially rotated vectors, and never held the unchanged input.
 
 ### Optimized
@@ -21,7 +22,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 * Fixed a race condition in SYEVJ GPU kernel.
 * Fixed SYEVJ/HEEVJ and GESVDJ returning an undiagonalized matrix, with `info = 0`, when one entry dominates the norm of the whole matrix.
 * Fixed SYEVJ/HEEVJ never reporting non-convergence for small matrices.
-* Fixed SYEVJ/HEEVJ declaring convergence for well-scaled matrices near the limits of the floating-point range, or when a large `abstol` overflowed the convergence threshold.
+* Fixed SYEVJ/HEEVJ declaring convergence for well-scaled matrices near the top of the floating-point range, or when a large `abstol` overflowed the convergence threshold.
 
 ### Known issues
 

@@ -50,8 +50,8 @@ ROCSOLVER_BEGIN_NAMESPACE
 
 /** SYEVJ_OFFD_MEASURE accumulates, over the off-diagonal entries owned by this thread, the
     squared Frobenius norm and whether any entry is not yet converged. An entry counts as
-    converged when it is negligible against its own two diagonal entries, or when the rotation
-    step would skip it. **/
+    converged when it is negligible against its own two diagonal entries, or when it is below
+    the rotation's floor. **/
 template <typename T, typename S>
 __device__ void syevj_offd_measure(const rocblas_int n,
                                    const rocblas_int tix,
@@ -78,7 +78,7 @@ __device__ void syevj_offd_measure(const rocblas_int n,
 
             res += 2 * a2;
 
-            // an entry the rotation step will skip cannot be reduced any further
+            // entries below the rotation's floor count as converged
             if(a2 < small_num)
                 continue;
 
@@ -145,8 +145,7 @@ __device__ void run_syevj(const rocblas_int dimx,
 
     if(tiy == 0)
     {
-        // copy A to Acpy, set A to identity (if calculating eigenvectors), and calculate off-diagonal
-        // squared Frobenius norm (first by column/row then sum)
+        // copy A to Acpy and set A to identity (if calculating eigenvectors)
         if(uplo == rocblas_fill_upper)
         {
             for(i = tix; i < n; i += dimx)
