@@ -2357,6 +2357,7 @@ def _measure_plans(
     per_chunk,
     ref_floor: float = 1.0,
     tol,
+    honest=None,
 ):
     """Time every plan of one case. Returns ``(results, rc)``.
 
@@ -2421,6 +2422,11 @@ def _measure_plans(
             print(f"  [skip] {plan.label}: kernarg does not fit ({e})", flush=True)
             return None
 
+        if honest is not None:
+            return _honest_wgrad_run(
+                plan, per_chunk[plan.label], bound, rt, ptrs, sizes, honest
+            )
+
         def run(bound=bound):
             for launch in bound:
                 launch()
@@ -2438,8 +2444,13 @@ def _measure_plans(
             rt.memset(ptrs[name], 0, sizes[name])
         run()
         synchronize_and_release(0)
-        out_cpu = torch.empty_like(Out_t)
-        rt.memcpy_d2h(u8(out_cpu), ptrs[out_name], Out_t.nbytes)
+        if honest is not None:
+            # WIP: the 16-bit dW the honest call writes
+            out_cpu = torch.empty(Out_t.shape, dtype=honest["torch_dt"])
+            rt.memcpy_d2h(u8(out_cpu), ptrs["dw16"], out_cpu.nbytes)
+        else:
+            out_cpu = torch.empty_like(Out_t)
+            rt.memcpy_d2h(u8(out_cpu), ptrs[out_name], Out_t.nbytes)
         ref_f32 = ref_out.float().cpu()
         rel_err = float(
             (out_cpu.float() - ref_f32).abs().max()
@@ -2718,6 +2729,120 @@ def _accumulates_dw(plan) -> bool:
     return len(plan.steps) == 1 and not plan.workspaces and not plan.zeroed
 
 
+def _wgrad_honest(direction, dtype) -> bool:
+    """WIP: time a 16-bit wgrad as the provider runs it (ROCKE_WGRAD_HONEST=1).
+
+    The provider zeroes the fp32 target of an atomic kernel and casts the fp32
+    dW into the 16-bit one on every call; both are part of the timed call.
+    """
+    return (
+        os.environ.get("ROCKE_WGRAD_HONEST") == "1"
+        and direction == "wgrad"
+        and dtype in ("fp16", "bf16")
+    )
+
+
+_HONEST_REDUCES: dict = {}
+
+
+def _honest_reduce(spec, arch):
+    """A launcher of the wgrad reduce ``spec`` (compiled once per run)."""
+    from rocke import compile_kernel
+    from rocke.runtime.launcher import KernelLauncher
+
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        build_conv_wgrad_workspace_reduce,
+        wgrad_reduce_signature,
+    )
+
+    key = (spec.dtype_d, spec.ws_replicas)
+    if key not in _HONEST_REDUCES:
+        art = compile_kernel(build_conv_wgrad_workspace_reduce(spec), arch=arch)
+        _HONEST_REDUCES[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=wgrad_reduce_signature(spec),
+        )
+    return _HONEST_REDUCES[key]
+
+
+def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
+    """WIP: ``plan``'s timed call with the provider's per-call steps.
+
+    - two-stage (fp32 replicas in ``ws_wgrad``): zero the scratch, run, and
+      fold the replicas straight into the 16-bit dW (the reduce casts);
+    - folded (partials in ``ws``, the fold writes the fp32 dW whole): run,
+      then cast the fp32 dW into the 16-bit one;
+    - atomic (adds into the fp32 dW): zero it, run, cast.
+    A one-split tiled kernel stores its dW tiles: run, cast.
+    """
+    import dataclasses
+
+    from rocke.runtime.launcher import LaunchConfig
+
+    from kernels.common.conv_wgrad_workspace_reduce import wgrad_reduce_grid
+    from kernels.conv.direct_variants import direct_wgrad_reduce_spec
+
+    p, dtype, arch = honest["p"], honest["dtype"], honest["arch"]
+    steps = [st for cp in chunk_plans for st in cp.steps]
+    zero, main, post = [], [], []
+    two_stage = "ws_wgrad" in plan.workspaces
+    folded = any(st.buffers[2] == "ws" for st in steps)
+    stores = '"one_split": true' in (plan.identity.knobs or "")
+    if two_stage:
+        zero.append(("ws_wgrad", plan.workspaces["ws_wgrad"]))
+    elif not folded and not stores:
+        zero.append(("dw", sizes["dw"]))
+    for st, launch in zip(steps, bound):
+        if two_stage and st.buffers == ("ws_wgrad", None, "dw"):
+            sc = dict(st.scalars)
+            reps = plan.workspaces["ws_wgrad"] // (
+                4 * sc["wg_M"] * sc["wg_N"] * sc["groups"]
+            )
+            spec = dataclasses.replace(
+                direct_wgrad_reduce_spec(plan.identity.algorithm, p, reps),
+                dtype_d=dtype,
+            )
+            values = dict(
+                ws_ptr=ptrs["ws_wgrad"],
+                dw_ptr=ptrs["dw16"],
+                ws_bytes=plan.workspaces["ws_wgrad"],
+                dw_bytes=sizes["dw16"],
+                **sc,
+            )
+            cfg = LaunchConfig(grid=st.grid, block=st.block, stream=0)
+            main.append(_honest_reduce(spec, arch).bind(values, config=cfg))
+        else:
+            main.append(launch)
+    if not two_stage:
+        spec = dataclasses.replace(
+            direct_wgrad_reduce_spec("direct_wgrad", p, 1), dtype_d=dtype
+        )
+        values = dict(
+            ws_ptr=ptrs["dw"],
+            dw_ptr=ptrs["dw16"],
+            wg_M=spec.wg_M,
+            wg_N=spec.wg_N,
+            ws_bytes=sizes["dw"],
+            dw_bytes=sizes["dw16"],
+            groups=spec.groups,
+        )
+        cfg = LaunchConfig(
+            grid=wgrad_reduce_grid(spec), block=(spec.block_size, 1, 1), stream=0
+        )
+        post.append(_honest_reduce(spec, arch).bind(values, config=cfg))
+
+    def run():
+        for name, nbytes in zero:
+            rt.memset_async(ptrs[name], 0, nbytes, 0)
+        for launch in main:
+            launch()
+        for launch in post:
+            launch()
+
+    return run
+
+
 def _wgrad_chunk_plans(plans, rejected, per_chunk, chunks):
     """``(plans, rejected)`` for a wgrad problem run as ``chunks``: past one
     chunk, only the plans whose every chunk accumulates into dW."""
@@ -2867,6 +2992,11 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 # Zeroed once, as the JIT sweep does: the timed launches keep
                 # accumulating into it, which costs the same as a zeroed target.
                 rt.memset(ptrs[out_name], 0, Out_t.nbytes)
+            honest = None
+            if _wgrad_honest(direction, dtype):
+                ptrs["dw16"] = rt.alloc(2 * Out_t.numel())
+                sizes["dw16"] = 2 * Out_t.numel()
+                honest = dict(p=p, dtype=dtype, arch=arch, torch_dt=torch_dt)
             # Scratch buffers are sized for the largest plan and shared.
             for plan in plans:
                 for chunk_plan in per_chunk[plan.label]:
@@ -2901,6 +3031,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 per_chunk=per_chunk,
                 ref_floor=conv_fill.ref_floor(direction),
                 tol=direct_verify_tol(dtype, arch),
+                honest=honest,
             )
             overall_rc = overall_rc or case_rc
             # Safe only here: _measure_plans has drained the device by the
