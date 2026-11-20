@@ -4104,15 +4104,16 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
     caps = _caps_of(identity)
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     if identity.direction == _FWD_HELPER and identity.algorithm == _RR_WFMT:
-        kw16 = (json.loads(identity.knobs) if identity.knobs else {}).get("kw16", 4)
+        kw16 = knobs.get("kw16", 4)
+        fw, nwk = knobs.get("fw", 3), knobs.get("nwk", 2)
         rebuilt = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
         )
         if replace(rebuilt, llvm_flavor=identity.llvm_flavor) != identity:
             raise LookupError(
                 f"the direct grid cannot build this identity: {identity.label()}"
             )
-        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16))
+        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk))
     if identity.direction == _FWD_HELPER:
         split_c = knobs.get("split_c")
         rebuilt = (
