@@ -1254,10 +1254,11 @@ FWD_FLEX_LAYERS = (
 # WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, KW, PAD,
 # pad_w, stride) (h1, the 1 x S one-row form, is not cached: no A/B win), and
 # its (bk, split_c, bx, wt) knobs, the A/B winners (wt: the dgrad's own
-# filter, else the transposed one; wt with bk 256 at bx 256 spills)
+# filter, else the transposed one)
 DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (2, 2, 0, 0, 2))
 DGRAD_FLEX_KNOBS = (
     (256, 1, 256, False),
+    (256, 1, 256, True),
     (128, 1, 128, True),
     (128, 4, 128, True),
     (128, 1, 256, True),
@@ -1265,8 +1266,6 @@ DGRAD_FLEX_KNOBS = (
     (256, 1, 128, False),
     (128, 1, 256, False),
 )
-# WIP: split_c of the transposed-filter (dgrad via forward) tiles
-FWD_FLEX_WT_SPLITS = (1, 2, 3, 4, 6, 8)
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
 FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
 # WIP: (bk, split_c) of the flattened-reduction (flat) tiles, C % 64 != 0
@@ -3030,14 +3029,20 @@ def _knob_grid_base(
                 # WIP: K192 tiles (X256 x K192), plain and channel tail
                 yield dict(bk=192, split_c=sc)
                 yield dict(bk=192, split_c=sc, c_tail=True)
-            if caps is not None and caps.stride == 1 and bk != 64 and sc in FWD_FLEX_WT_SPLITS:
-                # WIP: dgrad via forward on the dgrad's own filter
-                if bk == 128:  # K256 x X256 (8 k-tiles per wave) spills
-                    yield dict(bk=bk, split_c=sc, wt=True)
-                    if sc in FWD_FLEX_CS4_SPLITS:
-                        # WIP: 4-way split tiles on the dgrad's own filter
-                        yield dict(bk=bk, split_c=sc, bx=128, cs=4, wt=True)
+            if caps is not None and caps.stride == 1 and bk != 64:
+                # WIP: dgrad via forward on the dgrad's own filter: the
+                # plain tiles' set (to be trimmed to the A/B winners)
+                yield dict(bk=bk, split_c=sc, wt=True)
+                yield dict(bk=bk, split_c=sc, xcd=True, wt=True)
+                yield dict(bk=bk, split_c=sc, c_tail=True, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
+                yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
+                if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
+                    # WIP: 4-way split and K192 tiles on the dgrad's own filter
+                    yield dict(bk=bk, split_c=sc, bx=128, cs=4, wt=True)
+                    yield dict(bk=bk, split_c=sc, bx=128, cs=4, xcd=True, wt=True)
+                    yield dict(bk=192, split_c=sc, wt=True)
+                    yield dict(bk=192, split_c=sc, c_tail=True, wt=True)
         for bk, sc in FWD_FLEX_FLAT_KNOBS:
             yield dict(bk=bk, split_c=sc, flat=True)
         if (
