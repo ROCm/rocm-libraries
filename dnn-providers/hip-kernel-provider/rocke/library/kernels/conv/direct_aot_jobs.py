@@ -1125,6 +1125,12 @@ WGRAD_GATHER_WAVES = ((2, 1), (1, 3), (2, 3), (1, 6), (2, 2))
 WGRAD_GATHER_PREFETCH = (1, 2)
 WGRAD_GATHER_RPS = (8, 16)
 WGRAD_GATHER_BLOCKS = (256, 1024, 2048)
+# WIP grouped mode (WgradGatherSpec.grouped, cpg == kpg in 4/8/16, any stride):
+# measured on gfx950 g32 3x3 s2 wgrads (retinanet / ResNeXt-style layers).
+WGRAD_GATHER_GRP_WAVES = ((1, 4), (2, 2))
+WGRAD_GATHER_GRP_PREFETCH = (2, 3)
+WGRAD_GATHER_GRP_RPS = (16, 32)
+WGRAD_GATHER_GRP_BLOCKS = (256, 512, 1024)
 # Depthwise wgrad on the batched 4x4x4 MFMA (DwWgradMfmaSpec): (4-column
 # tiles per block, images packed per tile), input rows per unit, staging
 # buffers, workgroups. Measured on gfx950 bf16 7x7 layers (ConvNeXt):
@@ -2775,6 +2781,20 @@ def _knob_grid(
                 rows_per_seg=rps,
                 target_blocks=tb,
             )
+        for (wk16, wk), pf, rps, tb in itertools.product(
+            WGRAD_GATHER_GRP_WAVES,
+            WGRAD_GATHER_GRP_PREFETCH,
+            WGRAD_GATHER_GRP_RPS,
+            WGRAD_GATHER_GRP_BLOCKS,
+        ):
+            yield dict(
+                wave_k16=wk16,
+                waves_k=wk,
+                prefetch=pf,
+                rows_per_seg=rps,
+                target_blocks=tb,
+                grouped=True,
+            )
     elif variant in (_DGRAD_PATCH, _DGRAD_SMALLC):
         from rocke.core.arch import ArchTarget
 
@@ -3607,6 +3627,21 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
+    if variant == "direct_wgrad_gather" and (knobs or {}).get("grouped"):
+        # Grouped, cpg == kpg baked, groups runtime: 32 groups.
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=32,
+            cpg=caps.cpg,
+            kpg=caps.cpg,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            stride=caps.stride,
+            dtype=dtype,
+        )
     if variant == "direct_wgrad_gather":
         # Dense, C baked, K runtime: a K wider than every block_k.
         return DirectConvProblem(
@@ -3897,6 +3932,7 @@ def _caps_jobs(
         _FWD_ROWSTREAM_MFMA,
         _FWD_FLEX_MFMA,
         "direct_wgrad_tiled",
+        "direct_wgrad_gather",
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):
