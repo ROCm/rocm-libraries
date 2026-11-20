@@ -1895,6 +1895,9 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
 #: WIP (gfx950): every uniform_k_decode dgrad job also gets its
 #: register-prefetch twin (DgradConvSpec.prefetch_global_regs, tagged ``pgr``).
 CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+#: WIP: A (dY) row pads of the gfx950 dgrad twins: 16 = 160-byte rows for
+#: tile_k 64 (24 and 32 measured: as many bank conflicts as the default 8).
+CACHE_DGRAD_A_PADS = (16,)
 #: WIP (gfx950): tile_k 128 dgrad geometries (tile_m, tile_n, tile_k, warp_m,
 #: warp_n, warp_tile, pipeline): half the K-loop barriers on small-M strided /
 #: patch dgrads (the winners of a tile_k 128 twin search on 42 patch / 1x1 s2
@@ -1942,15 +1945,15 @@ def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw)
                 identity=replace(job.identity, prefetch_global_regs=True),
                 spec_kwargs=cfg,
             )
-            if kw_.get("tile_k") == 64 and kw_.get("lds_k_pad") is None:
+            if kw_.get("tile_k") in (64, 128) and kw_.get("lds_k_pad") is None:
                 # WIP: a 160-byte A row (pad 16) instead of 144 bytes (pad 8),
                 # which conflicts on gfx950's LDS banks.
-                for pgr in (False, True):
-                    cfg = {**kw_, "prefetch_global_regs": pgr, "lds_k_pad": 16}
+                for pgr, pad in itertools.product((False, True), CACHE_DGRAD_A_PADS):
+                    cfg = {**kw_, "prefetch_global_regs": pgr, "lds_k_pad": pad}
                     yield replace(
                         job,
                         identity=replace(
-                            job.identity, prefetch_global_regs=pgr, lds_k_pad=16
+                            job.identity, prefetch_global_regs=pgr, lds_k_pad=pad
                         ),
                         spec_kwargs=cfg,
                     )
