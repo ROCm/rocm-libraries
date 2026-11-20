@@ -1227,18 +1227,18 @@ FWD_FLEX_LAYERS = (
     (5, 5, 4, 4, 1, 1, 1),
 )
 # WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, KW, PAD,
-# pad_w, stride) (a 1 x S filter: one-row dX, h1),
-# and its (bk, split_c, bx, wt) knobs (wt: the dgrad's own filter, else the
-# transposed one; wt with bk 256 at bx 256 spills)
-DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (1, 16, 0, 4, 8), (2, 2, 0, 0, 2))
-DGRAD_FLEX_KNOBS = tuple(
-    (bk, sc, bx, wt)
-    for sc in (1, 2, 4)
-    for bk, bx, wt in (
-        (128, 256, True), (128, 128, True), (256, 128, True),
-        (256, 256, False), (128, 256, False), (128, 128, False), (256, 128, False),
-        (192, 256, False),
-    )
+# pad_w, stride) (h1, the 1 x S one-row form, is not cached: no A/B win), and
+# its (bk, split_c, bx, wt) knobs, the A/B winners (wt: the dgrad's own
+# filter, else the transposed one; wt with bk 256 at bx 256 spills)
+DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (2, 2, 0, 0, 2))
+DGRAD_FLEX_KNOBS = (
+    (256, 1, 256, False),
+    (128, 1, 128, True),
+    (128, 4, 128, True),
+    (128, 1, 256, True),
+    (256, 1, 128, True),
+    (256, 1, 128, False),
+    (128, 1, 256, False),
 )
 # WIP: split_c of the transposed-filter (dgrad via forward) tiles
 FWD_FLEX_WT_SPLITS = (1, 2, 3, 4, 6, 8)
