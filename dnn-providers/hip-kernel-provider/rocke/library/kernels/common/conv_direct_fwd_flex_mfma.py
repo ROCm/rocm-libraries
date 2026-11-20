@@ -79,6 +79,43 @@ PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
 ROT = 97  # per-round rotation of the item walk
 
 
+class _Div:
+    """Division by a runtime divisor 1 <= d < 2^24 of numerators in
+    [0, 2^31): q = (mulhi(n, m) + n) >> l with l = bit length of d - 1 and
+    m = floor(2^32 (2^l - d) / d) + 1, formed once per kernel (the generic
+    signed division expands to ~30 instructions per use)."""
+
+    def __init__(self, b: IRBuilder, d: Value):
+        self.b, self.d = b, d
+        c0, c1 = b.const_i32(0), b.const_i32(1)
+        # bit length of d - 1 from the exponent of its (exact) float
+        e = b.lshr(b.bitcast(b.sitofp_f32(b.sub(d, c1)), I32), b.const_i32(23))
+        self.l = b.smax(b.sub(e, b.const_i32(126)), c0)
+        a = b.sub(b.shl(c1, self.l), d)
+        q = b.div(b.shl(b.zext(a, I64), b.const_i64(32)), b.zext(d, I64))
+        self.m = b.add(b.trunc(q, I32), c1)
+
+    def div(self, n: Value) -> Value:
+        b = self.b
+        return b.lshr(b.add(b.umul_hi_i32(n, self.m), n), self.l)
+
+    def mod(self, n: Value) -> Value:
+        b = self.b
+        return b.sub(n, b.mul(self.div(n), self.d))
+
+
+def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) -> None:
+    """16-byte ``buffer_load ... lds`` of every lane into LDS at ``dst``. As
+    inline asm the waitcnt pass does not track it: the kernels' explicit
+    waits are the only ones (the pass's own waits before fragment reads of
+    the other stage cost a DMA round trip per step)."""
+    b.inline_asm(
+        "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "v,s,s,s,~{m0},~{memory}",
+        [voff, rsrc, soff, b.readfirstlane(b.trunc(dst, I32))],
+    )
+
+
 @dataclass(frozen=True)
 class FwdFlexMfmaSpec:
     """One configuration of :func:`build_fwd_flex_mfma`."""
@@ -310,6 +347,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
+    f_hw, f_wo, f_nkt, f_g = _Div(b, hw), _Div(b, p_Wo), _Div(b, nkt), _Div(b, G)
     nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK)) if spec.c_tail else b.div(C, ci(_CK))
     RSC = b.mul(ci(R * S), C)
     RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
@@ -324,22 +362,22 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     rounds = b.add(full, b.select(last_ok, c1, c0))
 
     def tile_of(i: Value) -> Value:
-        return b.add(b.mul(i, G), b.mod(b.add(blk, b.mul(i, ci(ROT))), G))
+        return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(ROT)))))
 
     # ---- item -> (tile, piece, valid tap ranges) -----------------------------
     def item_info(t: Value) -> Dict[str, Value]:
         tl = b.div(t, ci(SP))
         pc = b.mod(t, ci(SP))
-        tx = b.div(tl, nkt)
-        tk = b.mod(tl, nkt)
+        tx = f_nkt.div(tl)
+        tk = b.sub(tl, b.mul(tx, nkt))
         x0 = b.mul(tx, ci(BX))
         x1 = b.sub(b.smin(b.add(x0, ci(BX)), NX), c1)
-        n0, n1 = b.div(x0, hw), b.div(x1, hw)
+        n0, n1 = f_hw.div(x0), f_hw.div(x1)
         same = b.cmp_eq(n0, n1)
         q0 = b.sub(x0, b.mul(n0, hw))
         q1 = b.sub(x1, b.mul(n0, hw))
-        ho0 = b.select(same, b.div(q0, p_Wo), c0)
-        ho1 = b.select(same, b.div(q1, p_Wo), b.sub(p_Ho, c1))
+        ho0 = b.select(same, f_wo.div(q0), c0)
+        ho1 = b.select(same, f_wo.div(q1), b.sub(p_Ho, c1))
         row = b.land(same, b.cmp_eq(ho0, ho1))
         wo0 = b.select(row, b.sub(q0, b.mul(ho0, p_Wo)), c0)
         wo1 = b.select(row, b.sub(q1, b.mul(ho1, p_Wo)), b.sub(p_Wo, c1))
@@ -389,9 +427,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 b.mul(info["tx"], ci(BX)),
                 b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8),
             )
-            n = b.div(x, hw)
+            n = f_hw.div(x)
             rem = b.sub(x, b.mul(n, hw))
-            ho = b.div(rem, p_Wo)
+            ho = f_wo.div(rem)
             wo = b.sub(rem, b.mul(ho, p_Wo))
             hb = b.sub(b.mul(ho, ci(SH)), ci(PH))
             wb = b.sub(b.mul(wo, ci(SH)), ci(PW))
@@ -486,10 +524,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         return branch.results
 
     # ---- LDS --------------------------------------------------------------------
-    # one allocation per stage and operand: with static stage indices the
-    # lowering's per-allocation alias scopes let the waitcnt pass tell a DMA
-    # into one stage from the reads of the other (a runtime stage index made
-    # it wait for every in-flight DMA before the fragment reads)
+    # one allocation per stage and operand; the DMAs are inline asm
+    # (_dma_lds), so the explicit vmcnt waits of the schedule order them
+    # against the fragment reads
     in_s = [b.smem_alloc(io_type, [1, IN_E], name_hint=f"flex_in{i}") for i in range(2)]
     w_s = [b.smem_alloc(io_type, [1, W_E], name_hint=f"flex_w{i}") for i in range(2)]
     in_a = [b.smem_addr_of(v) for v in in_s]
@@ -519,7 +556,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 base[st],
                 b.zext(b.mul(b.add(b.mul(wave, ci(n)), ci(i)), ci(1024)), I64),
             )
-            b.async_buffer_load_lds(rsrc, dst, voff, soff, 4)
+            _dma_lds(b, rsrc, dst, voff, soff)
 
     def dma_prep(cur):
         """(operand, instruction, rsrc, voffset, soffset) of the cursor's DMAs."""
@@ -553,7 +590,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             GPR, RPI = BK // 8, 1024 // (BK * 2)
             wl = opaque_lane()
             lg = b.xor(md(wl, GPR), b.mul(md(dv(wl, GPR), 4), c2))
-            k0 = b.mul(b.mod(b.div(cur["t"], ci(SP)), nkt), ci(BK))
+            k0 = b.mul(f_nkt.mod(b.div(cur["t"], ci(SP))), ci(BK))
             tapf = b.sub(ci(R * S - 1), tap)
             sbase = b.add(b.mul(b.mul(cur["ch"], ci(_CK)), RSK), b.mul(tapf, K))
             for i in range(NWI):
@@ -683,7 +720,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     def epilogue(accs, t: Value):
         tl = b.div(t, ci(SP))
-        tx, tk = b.div(tl, nkt), b.mod(tl, nkt)
+        tx = f_nkt.div(tl)
+        tk = b.sub(tl, b.mul(tx, nkt))
         ln = opaque_lane()
         l16, q = md(ln, 16), dv(ln, 16)
         xbase = b.add(
