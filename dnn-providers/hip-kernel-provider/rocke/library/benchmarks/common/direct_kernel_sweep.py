@@ -1136,6 +1136,10 @@ def dgrad_via_fwd_plans(
     for fp in fplans:
         if "ws_t" in fp.workspaces:
             continue
+        dgp = _rr_dg_plan(cache, fp, tp)
+        if dgp is not None:
+            out.append(dgp)
+            continue
         steps = (tstep,) + tuple(
             replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
             for st in fp.steps
@@ -1143,6 +1147,36 @@ def dgrad_via_fwd_plans(
         ws = dict(fp.workspaces, ws_t=dc.direct_dgrad_workspace_bytes(problem))
         out.append(DirectPlan(fp.identity, steps, ws, fp.zeroed))
     return out, rejected
+
+
+def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
+    """WIP: an rr forward plan of the dgrad-transposed problem ``tp`` with its
+    weight format swapped for the ``dg`` form, which reads the dgrad's own
+    filter: two launches, no filter transpose. None when that is not cached."""
+    if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG:
+        return None
+    fmt, conv = fp.steps
+    kn = json.loads(fp.identity.knobs or "{}")
+    did = rr_wfmt_identity(
+        fp.identity.arch,
+        fp.identity.wave_size,
+        fp.identity.dtype_a,
+        kn.get("kw16", 4),
+        tp.KW,
+        4 if kn.get("k4w") else 2,
+        True,
+    )
+    entry = cache.entry_meta(did)
+    if entry is None:
+        return None
+    fmt = replace(fmt, kernel_name=entry["kernel_name"], hsaco_path=cache.hsaco_path(did))
+    conv = replace(conv, buffers=tuple({"x": "dy", "y": "dx"}.get(n, n) if n else n for n in conv.buffers))
+    return DirectPlan(fp.identity, (fmt, conv), dict(fp.workspaces), fp.zeroed)
+
+
+#: WIP: rr dgrad via forward formats the dgrad's own filter (no transpose)
+#: where that helper is cached (ROCKE_RR_WFMT_DG=0 turns it off).
+RR_WFMT_DG = os.environ.get("ROCKE_RR_WFMT_DG", "1") != "0"
 
 
 def launch_values(

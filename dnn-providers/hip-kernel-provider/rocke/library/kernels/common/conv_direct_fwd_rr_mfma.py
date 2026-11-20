@@ -59,6 +59,7 @@ from rocke.helpers.spec import ceil_div
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
+    _buf_load_half,
     _buf_load_vN,
     _buf_store_vN,
     _io_type,
@@ -325,6 +326,9 @@ class FwdRrWfmtSpec:
     kw16: int = 4  # the conv's FwdRrMfmaSpec.kw16
     fw: int = 3  # filter width (3x3 or 3x1)
     nwk: int = 2  # the conv's waves along K
+    # WIP: read a dgrad's own KRSC filter (dgrad via forward): flip r, s and
+    # swap C/K while formatting, so no separate filter transpose runs
+    dg: bool = False
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -334,6 +338,7 @@ class FwdRrWfmtSpec:
             "" if self.kw16 == 4 else f"k{32 * self.kw16}",
             "" if self.fw == 3 else f"w{self.fw}",
             "" if self.nwk == 2 else f"wk{self.nwk}",
+            "dg" if self.dg else "",
             flags={"bf16": self.problem.dtype == "bf16"},
         )
 
@@ -348,6 +353,10 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     Kernargs follow :func:`conv_direct_transform_signature` with runtime
     channels: ``A`` (KRSC filter), ``D`` (formatted), their byte sizes, then
     ``p_cpg`` (C) and ``p_kpg`` (K).
+
+    With ``dg`` the conv is a dgrad via forward: ``A`` is the dgrad's filter
+    ``[C][3][fw][K]`` (its own K, C are this conv's C, K), read flipped, and
+    each granule gathers its 8 channels one element at a time.
     """
     io_type = _io_type(spec.problem.dtype)
     dtype = spec.problem.dtype
@@ -358,7 +367,7 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     src_bytes = b.param("A_bytes", I32)
     dst_bytes = b.param("D_bytes", I32)
     C = b.param("p_cpg", I32)
-    b.param("p_kpg", I32)
+    kpg = b.param("p_kpg", I32)
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
@@ -393,15 +402,30 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     c = b.add(
         b.add(b.mul(ch, ci(_CK)), b.mul(half, ci(32))), b.mul(b.div(lane, ci(16)), ci(8))
     )
-    src_el = b.add(b.mul(b.add(b.mul(b.add(b.mul(k, ci(3)), r), ci(FW)), s), C), c)
     ok = b.cmp_lt(o, n_gran)
-    c_ok = b.cmp_lt(c, C)  # zero-pad C to a whole chunk
     src_rsrc = b.buffer_rsrc(src, src_bytes)
     dst_rsrc = b.buffer_rsrc(dst, dst_bytes)
     oob = ci(I32_MAX)
-    v = _buf_load_vN(
-        b, dtype, src_rsrc, b.select(b.land(ok, c_ok), b.mul(src_el, ci(2)), oob), ci(0), 4
-    )
+    if spec.dg:
+        K = kpg
+        rf, sf = b.sub(ci(2), r), b.sub(ci(FW - 1), s)
+        vals = []
+        for j in range(8):
+            cj = b.add(c, ci(j))
+            el = b.add(b.mul(b.add(b.mul(b.add(b.mul(cj, ci(3)), rf), ci(FW)), sf), K), k)
+            vals.append(
+                _buf_load_half(
+                    b, dtype, src_rsrc,
+                    b.select(b.land(ok, b.cmp_lt(cj, C)), b.mul(el, ci(2)), oob), ci(0),
+                )
+            )
+        v = b.vec_pack(vals, io_type)
+    else:
+        src_el = b.add(b.mul(b.add(b.mul(b.add(b.mul(k, ci(3)), r), ci(FW)), s), C), c)
+        c_ok = b.cmp_lt(c, C)  # zero-pad C to a whole chunk
+        v = _buf_load_vN(
+            b, dtype, src_rsrc, b.select(b.land(ok, c_ok), b.mul(src_el, ci(2)), oob), ci(0), 4
+        )
     _buf_store_vN(b, dtype, dst_rsrc, b.select(ok, b.mul(o, ci(16)), oob), ci(0), v, 4)
     return b.kernel
 

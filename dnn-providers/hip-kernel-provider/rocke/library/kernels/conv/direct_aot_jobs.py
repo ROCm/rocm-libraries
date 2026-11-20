@@ -3572,12 +3572,14 @@ def _split_reduce_job(
     )
 
 
-def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2) -> dict:
+def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2, dg: bool = False) -> dict:
     kn = {} if kw16 == 4 else {"kw16": kw16}
     if fw != 3:
         kn["fw"] = fw
     if nwk != 2:
         kn["nwk"] = nwk
+    if dg:
+        kn["dg"] = True
     return kn
 
 
@@ -3588,11 +3590,13 @@ def rr_wfmt_identity(
     kw16: int = 4,
     fw: int = 3,
     nwk: int = 2,
+    dg: bool = False,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
-    K block, filter width and K wave count)."""
+    K block, filter width and K wave count; WIP ``dg``: the dgrad-via-forward
+    form that reads the dgrad's own filter)."""
     return _identity(
-        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk), dtype
+        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk, dg), dtype
     )
 
 
@@ -3603,11 +3607,12 @@ def _rr_wfmt_job(
     kw16: int = 4,
     fw: int = 3,
     nwk: int = 2,
+    dg: bool = False,
 ) -> BuildJob:
     return _job(
-        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw, nwk),
+        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw, nwk, dg),
         _NO_CAPS,
-        _rr_wfmt_knobs(kw16, fw, nwk),
+        _rr_wfmt_knobs(kw16, fw, nwk, dg),
     )
 
 
@@ -4156,16 +4161,19 @@ def _caps_jobs(
                     )
                 )
         if variant == _FWD_RR_MFMA:
-            cell.append(
-                _rr_wfmt_job(
-                    arch,
-                    wave_size,
-                    dtype,
-                    knobs.get("kw16", 4),
-                    caps.KW,
-                    4 if knobs.get("k4w") else 2,
+            # WIP: the dg form serves the same conv as a dgrad via forward
+            for dg in (False, True):
+                cell.append(
+                    _rr_wfmt_job(
+                        arch,
+                        wave_size,
+                        dtype,
+                        knobs.get("kw16", 4),
+                        caps.KW,
+                        4 if knobs.get("k4w") else 2,
+                        dg,
+                    )
                 )
-            )
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1
