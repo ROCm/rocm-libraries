@@ -1724,15 +1724,7 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=c, kpg=c)
             for k in DW_WIN_FWD_G8_FILTERS
             for c in DW_WIN_FWD_GROUP_CH
-        )
-        # WIP: ... the grouped stride-1 form ("same" 3x3)
-        + tuple(
-            DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=c, kpg=c)
-            for k in DW_WIN_FWD_G8_FILTERS
-            for c in (16, 32, 64)
-        )
-        # WIP: ... and its depthwise stride-2 dgrad ("same" 3x3 / 5x5)
-        + tuple(DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1) for k in (3, 5)),
+        ),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
     # (13x13 .. 31x31, "same" padding); the row-streaming kernel
@@ -2398,9 +2390,6 @@ def _knob_grid(
         if arch in DW_DGRAD_WMMA_ARCHES:
             block_hs += DW_WIN_WMMA_BLOCK_H
         waves_grid = DW_WIN_MFMA_WAVES
-        if caps is not None and caps.cpg == 1 and caps.stride == 2:
-            # WIP: the depthwise stride-2 dgrad: even row tiles
-            block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
         if caps is not None and caps.cpg > 1:
             # The grouped stride-2 dgrad (WIP): whole groups per block, even
             # row tiles.
@@ -2411,8 +2400,6 @@ def _knob_grid(
                 if w <= 8 and w % per_group == 0
             )
             block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
-            if caps.stride == 1:
-                block_hs += (9, 13, 25)  # WIP: equal tiles of 25-row maps
         for fold, waves, bh in itertools.product(
             DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
@@ -2423,9 +2410,6 @@ def _knob_grid(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
-            if caps is not None and caps.cpg >= 16 and caps.stride == 1 and bh in (13, 14, 16, 25):
-                for pf in (3, 4):  # WIP: deeper row prefetch
-                    yield dict(mfma=True, w_fold=fold, block_waves=waves, block_h=bh, prefetch_rows=pf)
     elif variant == _DW_WIN_FWD:
         # A grouped block holds whole groups: one or two per block, plus the
         # depthwise wave counts that are whole multiples of the group.
@@ -2437,13 +2421,8 @@ def _knob_grid(
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
                 if w <= 8 and w % per_group == 0
             )
-        block_hs = DW_WIN_MFMA_BLOCK_H
-        if caps is not None and caps.cpg >= 16:
-            # WIP: 13 / 25 / 9 rows split 25-row (and 50-row stride-2) maps
-            # into equal tiles
-            block_hs += (9, 13, 25)
         for fold, waves, bh in itertools.product(
-            DW_WIN_MFMA_FOLDS, waves_grid, block_hs
+            DW_WIN_MFMA_FOLDS, waves_grid, DW_WIN_MFMA_BLOCK_H
         ):
             yield dict(
                 w_fold=fold,
@@ -2451,9 +2430,6 @@ def _knob_grid(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
-            if caps is not None and caps.cpg >= 16 and bh in (13, 14, 16, 25):
-                for pf in (3, 4):  # WIP: deeper row prefetch
-                    yield dict(w_fold=fold, block_waves=waves, block_h=bh, prefetch_rows=pf)
     elif variant == _DW_TILED_DGRAD:
         for bw, bh, waves in itertools.product(
             DW_TILED_DGRAD_BLOCK_W, DW_TILED_DGRAD_BLOCK_H, DW_TILED_DGRAD_BLOCK_WAVES
@@ -3163,7 +3139,7 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
 
     if knobs.get("mfma"):
-        if caps.stride == 2 or caps.cpg > 1:
+        if caps.stride == 2 and caps.cpg > 1:
             return None
         if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(caps.KH):
             return "the MFMA form is cached for 'same'-padded 3x3..9x9 only"
