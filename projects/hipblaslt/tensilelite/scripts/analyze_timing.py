@@ -106,8 +106,7 @@ TIMING_HIERARCHY = {
             "pre_problem": {
                 "cpu_data_init": {},
                 "cpu_reference_gemm": {
-                    "solve_cpu_fast": {},
-                    "solve_cpu_slow": {},
+                    "solve_cpu_reference": {},
                 },
             },
             "validate_warmups": {
@@ -168,17 +167,18 @@ TIMING_HIERARCHY = {
                     # recomputes anyway to check the reuse is exact; it is the old behaviour's
                     # redundant work and also what older client builds always did.
                     "cpu_reference_gemm_per_solution_inputs_changed": {
+                        "solve_cpu_reference_per_solution_inputs_changed": {},
                         "solve_cpu_fast_per_solution_inputs_changed": {},
                         "solve_cpu_slow_per_solution_inputs_changed": {},
                     },
                     "cpu_reference_gemm_per_solution_inputs_unchanged": {
+                        "solve_cpu_reference_per_solution_inputs_unchanged": {},
                         "solve_cpu_fast_per_solution_inputs_unchanged": {},
                         "solve_cpu_slow_per_solution_inputs_unchanged": {},
                     },
                     # Older logs (before the changed/unchanged split).
                     "cpu_reference_gemm_per_solution": {
-                        "solve_cpu_fast_per_solution": {},
-                        "solve_cpu_slow_per_solution": {},
+                        "solve_cpu_reference_per_solution": {},
                     },
                 },
                 "pre_solution_listener.DataInitialization": {

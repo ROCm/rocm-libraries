@@ -1,11 +1,13 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Host-side staging of a swizzled operand (SwizzleTensorA/B). Plain host code on top of
-// TensorDataManipulation: it does not depend on mxDataGenerator.
+// Host-side staging of a swizzled operand (SwizzleTensorA/B).
 #pragma once
 
-#include "TensorDataManipulation.hpp"
+#include <roc/hostnumerics/reshape_permutation.hpp>
+#include <array>
+#include <cstddef>
+#include <vector>
 
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/TensorDescriptor.hpp>
@@ -153,7 +155,7 @@ namespace TensileLite
                 size_t                        batchStride    = 0;
                 size_t                        perBatchNative = 0;
                 size_t                        totalNative    = 0; // elements of the staged buffer
-                ::Tensor::Manipulation::Shape paddedShape;
+                std::array<size_t, 2> paddedShape;
             };
 
             inline SwizzleStageGeometry swizzleStageGeometry(const TensorDescriptor& desc,
@@ -213,43 +215,39 @@ namespace TensileLite
             }
 
             // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
-            inline ::Tensor::Manipulation::Tensor
+            inline std::vector<std::byte>
                 stageSwizzledTensor(const TensorDescriptor&   desc,
                                     const void*               src,
                                     const SwizzleStageGeometry& g)
             {
-                using Tensor = ::Tensor::Manipulation::Tensor;
-                const size_t totalEff = g.isSubByte
-                                            ? multiplyElementSize(g.totalNative, desc.elementBytes())
-                                            : g.totalNative;
-                Tensor staged({totalEff}, g.effectiveElem);
-                memset(staged.as<void>(), 0, staged.getNumBytes());
-                const size_t rowBytes = multiplyElementSize(g.unrolledSize, desc.elementBytes());
+                const auto bytes = static_cast<size_t>(g.effectiveElem);
+                const roc::hostnumerics::ReshapePermutation transform{
+                    {g.tiledSize, g.effUnrolled, bytes},
+                    {g.paddedShape[0], g.paddedShape[1], bytes},
+                    {g.paddedShape[0] / g.miM_N, g.miM_N,
+                     g.paddedShape[1] / (g.effMiK * g.effPackK),
+                     g.effMiK / g.effMiKv, g.effMiKv * g.effPackK, bytes},
+                    roc::hostnumerics::Permutation{0, 2, 3, 1, 4, 5}};
+                std::vector<std::byte> staged(multiplyElementSize(g.totalNative, desc.elementBytes()));
+                const size_t rowBytes = g.effUnrolled * bytes;
+                std::vector<std::byte> compact;
+                if(g.srcLd != g.unrolledSize)
+                    compact.resize(transform.naturalElementCount());
                 for(size_t b = 0; b < g.numBatch; ++b)
                 {
-                    auto        tmpTensor = Tensor({g.tiledSize, g.effUnrolled}, g.effectiveElem);
-                    const char* bsrc      = static_cast<const char*>(src)
-                                       + multiplyElementSize(b * g.batchStride, desc.elementBytes());
-                    if(g.srcLd == g.unrolledSize)
-                        memcpy(tmpTensor.as<void>(), bsrc, tmpTensor.getNumBytes());
-                    else
-                        for(size_t r = 0; r < g.tiledSize; ++r)
-                            memcpy(tmpTensor.as<char>() + r * rowBytes,
-                                   bsrc + multiplyElementSize(r * g.srcLd, desc.elementBytes()),
-                                   rowBytes);
-                    uint64_t padVal{};
-                    auto     paddedTensor = ::Tensor::Manipulation::pad(
-                        tmpTensor, g.paddedShape, &padVal, g.effectiveElem);
-                    paddedTensor.reshape({g.paddedShape[0] / g.miM_N,
-                                          g.miM_N,
-                                          g.paddedShape[1] / (g.effMiK * g.effPackK),
-                                          g.effMiK / g.effMiKv,
-                                          g.effMiKv * g.effPackK});
-                    Tensor permuted = permute(paddedTensor, {0, 2, 3, 1, 4});
-                    memcpy(staged.as<char>()
-                               + multiplyElementSize(b * g.batchStride, desc.elementBytes()),
-                           permuted.as<void>(),
-                           permuted.getNumBytes());
+                    const auto offset = multiplyElementSize(b * g.batchStride, desc.elementBytes());
+                    auto* input = static_cast<const std::byte*>(src) + offset;
+                    if(!compact.empty())
+                    {
+                        const auto stride = multiplyElementSize(g.srcLd, desc.elementBytes());
+                        for(size_t row = 0; row < g.tiledSize; ++row)
+                            std::memcpy(compact.data() + row * rowBytes, input + row * stride, rowBytes);
+                        input = compact.data();
+                    }
+                    roc::hostnumerics::copyWithReshapePermutation<std::byte>(
+                        {input, transform.naturalElementCount()},
+                        std::span(staged).subspan(offset, transform.physicalElementCount()),
+                        transform);
                 }
                 return staged;
             }

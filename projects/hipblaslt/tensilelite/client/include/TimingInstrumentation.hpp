@@ -35,31 +35,19 @@ namespace TensileLite
         };
         inline thread_local PerSolutionRefKind g_perSolutionRefKind = PerSolutionRefKind::None;
 
-        inline const char* solveCpuFastCategory()
+        inline const char* solveCpuReferenceCategory()
         {
             switch(g_perSolutionRefKind)
             {
             case PerSolutionRefKind::InputsChanged:
-                return "solve_cpu_fast_per_solution_inputs_changed";
+                return "solve_cpu_reference_per_solution_inputs_changed";
             case PerSolutionRefKind::InputsUnchanged:
-                return "solve_cpu_fast_per_solution_inputs_unchanged";
+                return "solve_cpu_reference_per_solution_inputs_unchanged";
             default:
-                return "solve_cpu_fast";
+                return "solve_cpu_reference";
             }
         }
 
-        inline const char* solveCpuSlowCategory()
-        {
-            switch(g_perSolutionRefKind)
-            {
-            case PerSolutionRefKind::InputsChanged:
-                return "solve_cpu_slow_per_solution_inputs_changed";
-            case PerSolutionRefKind::InputsUnchanged:
-                return "solve_cpu_slow_per_solution_inputs_unchanged";
-            default:
-                return "solve_cpu_slow";
-            }
-        }
 
         // Set by main() around the per-run "gpu_input_reset" call of prepareGPUInputs() so the
         // sub-timers inside it are reported as gpu_input_reset_* instead of gpu_input_prep_*.

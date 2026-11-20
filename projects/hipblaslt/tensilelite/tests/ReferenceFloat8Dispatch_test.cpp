@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 
-#include <Reference.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
 
@@ -90,7 +90,7 @@ namespace
                                    : (std::is_same_v<F8B, BFloat8> || std::is_same_v<F8B, BFloat8_fnuz>);
         const float expected = scaled ? (isB8 ? 2.375f : 2.5625f) : 1.0f;
         ASSERT_NO_THROW(
-            SolveGemmCPU(problem, inputs, /*elementsToValidate=*/-1, /*tryFastPath=*/false));
+            SolveGemmCPU(problem, inputs, ReferenceElements::all()));
         EXPECT_EQ(float(d), expected);
     }
 
