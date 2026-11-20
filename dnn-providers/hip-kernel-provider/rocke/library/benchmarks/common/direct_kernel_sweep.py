@@ -812,8 +812,16 @@ def _batch_split_plan(
     return DirectPlan(identity, tuple(steps)), "ok"
 
 
+def _reads_krsc_dgrad_filter(identity) -> bool:
+    """WIP: a forward kernel that takes a dgrad's own filter (flex ``wt``):
+    only a dgrad via forward may run it."""
+    return identity.algorithm == "direct_fwd_flex_mfma" and '"wt": true' in (
+        identity.knobs or ""
+    )
+
+
 def direct_plans(
-    cache: KernelCache, problem, direction: str, arch: str
+    cache: KernelCache, problem, direction: str, arch: str, dgrad_filter: bool = False
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
     """Launch plans for every cached kernel that can run ``problem``.
 
@@ -836,6 +844,8 @@ def direct_plans(
         # ... and the grouped LDS-halo kernel only for more than one; on a
         # dense problem it is the non-grouped kernel with extra divides.
         if identity.algorithm == "direct_grouped_halo" and problem.groups == 1:
+            continue
+        if _reads_krsc_dgrad_filter(identity) != dgrad_filter:
             continue
         plan, why = plan_for(cache, identity, hsaco_path, meta, problem, arch)
         if plan is None:
@@ -962,6 +972,17 @@ def dgrad_via_fwd_plans(
     fplans, rejected = direct_plans(cache, tp, "fwd", arch)
     ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     out = []
+    # WIP: forward kernels that read the dgrad's own filter need no transpose
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    for fp in wplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        rw = {"x": "dy", "y": "dx"}
+        steps = tuple(
+            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
     for fp in fplans:
         if "ws_t" in fp.workspaces:
             continue

@@ -104,6 +104,11 @@ class FwdFlexMfmaSpec:
     # sums meet in LDS at the tile's end (small layers: twice the MFMAs per
     # step and no fp32 workspace)
     cs: int = 1
+    # WIP: B is a dgrad's own KRSC filter, i.e. W[C][R][S][K] in this pass's
+    # terms (dgrad via forward without the weight transpose pre-pass): a tap
+    # reads the flipped filter position, the weights stage as [64 reduction
+    # rows][bk outputs] and the A fragments come from transposing LDS reads
+    wt: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -133,6 +138,7 @@ class FwdFlexMfmaSpec:
                 "xcd": self.xcd,
                 "ct": self.c_tail,
                 "cs4": self.cs == 4,
+                "wt": self.wt,
             },
         )
 
@@ -186,6 +192,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
             return "cs 4: bx 128 and bk 128 only, no c_tail"
         if p.total_c % _CK or p.total_c < 2 * _CK * spec.split_c:
             return f"cs 4: C must be a multiple of {_CK} and >= {2 * _CK * spec.split_c} (two chunks per piece)"
+    if spec.wt and (spec.bk not in (128, 256) or spec.c_tail or spec.cs != 1):
+        return "wt: bk 128 / 256 only, no c_tail, no cs"
     stage = (spec.bx + spec.bk) * _CK * 2 * (2 if spec.cs == 4 else 1)
     lds = 2 * stage + _tab_bytes(spec)
     if not target.fits_lds(lds):
@@ -304,6 +312,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     G = b.smin(TI, ci(PERSIST))
     nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK)) if spec.c_tail else b.div(C, ci(_CK))
     RSC = b.mul(ci(R * S), C)
+    RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
     blk = b.block_id_x()
     if spec.xcd:
         # 8 XCDs; only when G is a multiple of 8 (else keep the dealt order)
@@ -431,13 +440,19 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 b.mul(dv(wave, 2), ci(16)), b.mul(md(wave, 2), ci(4))
             )
             k = b.add(b.add(b.mul(info["tk"], ci(BK)), wbase), chan)
+        elif spec.wt:
+            k = None
         elif NWI == 3:
             # WIP bk 192: a wave's 3 DMAs straddle the 16-row tiles, so the
             # instruction's channel offset carries the wave too
             k = b.add(b.mul(info["tk"], ci(BK)), chan)
         else:
             k = b.add(b.add(b.mul(info["tk"], ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
-        out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
+        if spec.wt:
+            # lane row of its 1 KiB pieces: the reduction-row offset (lane part)
+            out["wo"] = b.mul(dv(ln, BK // 8), RSK)
+        else:
+            out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
         return out
 
     def cursor_at(i: Value) -> Dict[str, Value]:
@@ -529,8 +544,31 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             if spec.c_tail:
                 voff = b.select(g_ok, voff, oob)
             ops.append(("x", i, xr, voff, soff))
-        woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         wr = b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
+        if spec.wt:
+            # piece q = wave * NWI + i: reduction rows q * RPI + lane // GPR
+            # of the flipped tap, granule g of a row at slot g ^ swz(row);
+            # swz's lane bits (2 * (row % RPI)) and the piece's bits are
+            # disjoint, so the lane part is formed once per step
+            GPR, RPI = BK // 8, 1024 // (BK * 2)
+            wl = opaque_lane()
+            lg = b.xor(md(wl, GPR), b.mul(md(dv(wl, GPR), 4), c2))
+            k0 = b.mul(b.mod(b.div(cur["t"], ci(SP)), nkt), ci(BK))
+            tapf = b.sub(ci(R * S - 1), tap)
+            sbase = b.add(b.mul(b.mul(cur["ch"], ci(_CK)), RSK), b.mul(tapf, K))
+            for i in range(NWI):
+                q = b.add(b.mul(wave, ci(NWI)), ci(i))
+                qr = b.mul(q, ci(RPI))
+                sq = b.add(
+                    b.mul(md(qr, 4), c2), b.mul(md(dv(qr, 8), 2), ci(8))
+                )
+                col = b.add(k0, b.mul(b.xor(lg, sq), ci(8)))
+                voff = b.select(
+                    b.cmp_lt(col, K), b.mul(b.add(cur["wo"], col), c2), oob
+                )
+                ops.append(("w", i, wr, voff, b.mul(b.add(sbase, b.mul(qr, RSK)), c2)))
+            return ops
+        woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         for i in range(NWI):
             wsh = ci(((i & 1) * 4 + (i >> 1) * 16) * 2)
             if NWI == 3:
@@ -564,6 +602,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     for xt in range(_XT)
                 ]
             )
+            if spec.wt:
+                if h == 0:
+                    tl = wt_hoisted or wt_lanes()
+                a.append([wt_frag(st, h, kt, tl) for kt in range(KT)])
+                continue
             a.append(
                 [
                     b.smem_load_vN(
@@ -577,6 +620,36 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 ]
             )
         return a, bb
+
+    def wt_lanes(hoist: bool = False):
+        """Lane parts of the transposing reads, formed once per step (KT 8:
+        no registers to keep them) or once per kernel (KT <= 4): lane (tb, ti, tj) reads
+        row 8 tb + ti (+ 4) of a 32-row half, column block P(tj) = 2 (tj & 1)
+        + (tj >> 1) of a 16-output tile; slot = granule ^ swz."""
+        ln = lane if hoist else opaque_lane()
+        t_tb, t_ti, t_tj = dv(ln, 16), md(dv(ln, 4), 4), md(ln, 4)
+        t_swz = b.mul(b.add(t_ti, b.mul(md(t_tb, 2), ci(4))), c2)
+        t_row = b.add(
+            b.mul(b.add(b.mul(t_tb, ci(8)), t_ti), ci(BK)), b.mul(dv(t_tj, 2), ci(4))
+        )
+        t_gc = b.add(b.mul(wk, ci(KT * 2)), md(t_tj, 2))
+        return t_row, t_gc, t_swz
+
+    wt_hoisted = wt_lanes(True) if spec.wt and KT <= 4 else None
+
+    def wt_frag(st: int, h: int, kt: int, tl) -> Value:
+        """A fragment (16 outputs x 32 reduction rows) from the [64 rows][BK]
+        weight stage: two transposing reads, which hand MFMA row 4 g + j the
+        output (g & 1) * 8 + (g >> 1) * 4 + j (the epilogue's interleave)."""
+        t_row, t_gc, t_swz = tl
+        base = b.add(
+            t_row, b.mul(b.xor(b.add(t_gc, ci(kt * 2)), t_swz), ci(8))
+        )
+        lo = b.ds_read_tr16_b64(w_s[st], c0, b.add(base, ci(h * 32 * BK)), dtype=io_type)
+        hi = b.ds_read_tr16_b64(
+            w_s[st], c0, b.add(base, ci((h * 32 + 4) * BK)), dtype=io_type
+        )
+        return b.vec_concat(lo, hi)
 
     def mfmas(accs, a, bb, inter=()):
         """The step's MFMAs; ``inter`` callables are spread evenly between them
