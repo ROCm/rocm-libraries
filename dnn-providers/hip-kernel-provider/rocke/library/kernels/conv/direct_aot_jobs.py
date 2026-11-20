@@ -1093,10 +1093,20 @@ WGRAD_TILED_SMALL_BLOCKS = (256, 512, 1024)
 WGRAD_TILED_SMALL_UNFOLD = (1, 2, 4)
 # WIP: four segments per block (q_groups 4, one per wave group), ping-ponged in
 # halves with prefetch + 1 row buffers (pp_tight), two-row prefetch, 256
-# blocks: wave tile, rows_per_seg (0: auto with the row tail), unfold_n.
-WGRAD_TILED_Q4_WAVES = ((2, 1, 1, 2), (1, 2, 2, 1), (2, 2, 1, 2))
-WGRAD_TILED_Q4_RPS = (0, 30, 60)
-WGRAD_TILED_Q4_UNFOLD = (1, 2)
+# blocks: wave tile, rows_per_seg (0: auto with the row tail), unfold_n. The
+# points of a 1% greedy cover of the dense / grouped 3x3 rows they won.
+WGRAD_TILED_Q4 = (
+    ((2, 2, 1, 2), 0, 1),
+    ((2, 2, 1, 2), 0, 2),
+    ((2, 2, 1, 2), 30, 1),
+    ((2, 2, 1, 2), 30, 2),
+    ((2, 2, 1, 2), 60, 2),
+    ((2, 1, 1, 2), 0, 1),
+    ((2, 1, 1, 2), 0, 2),
+    ((2, 1, 1, 2), 30, 2),
+    ((2, 1, 1, 2), 60, 2),
+    ((1, 2, 2, 1), 0, 1),
+)
 # WIP: dW-bound small images (few pixels, big C x K): one block per channel
 # tile walks every segment and stores its tile (one_split): no atomics.
 # (wave_k16, wave_c16, waves_k, waves_c, prefetch, unfold_n, q_groups): the
@@ -2701,9 +2711,7 @@ def _knob_grid(
                 if qg == 2:
                     knobs.update(q_groups=2, pingpong=True)
                 yield knobs
-            for (wk16, wc16, wk, wc), rps, un in itertools.product(
-                WGRAD_TILED_Q4_WAVES, WGRAD_TILED_Q4_RPS, WGRAD_TILED_Q4_UNFOLD
-            ):
+            for (wk16, wc16, wk, wc), rps, un in WGRAD_TILED_Q4:
                 knobs = dict(
                     wave_k16=wk16,
                     wave_c16=wc16,
