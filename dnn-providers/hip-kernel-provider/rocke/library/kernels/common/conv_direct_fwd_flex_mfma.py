@@ -319,8 +319,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
             return "cs 4: bx 128 and bk 128 only, no c_tail"
         if p.total_c % _CK or p.total_c < 2 * _CK * spec.split_c:
             return f"cs 4: C must be a multiple of {_CK} and >= {2 * _CK * spec.split_c} (two chunks per piece)"
-    if spec.wt and (spec.bk not in (128, 256) or spec.c_tail or spec.cs != 1):
-        return "wt: bk 128 / 256 only, no c_tail, no cs"
+    if spec.wt and (spec.bk not in (128, 256) or spec.c_tail):
+        return "wt: bk 128 / 256 only, no c_tail"
+    if spec.wt and spec.cs == 4 and not (CS4_UNROLL and CS4_PF2):
+        return "wt with cs 4 needs the unrolled look-ahead kernel"
     stage = (spec.bx + spec.bk) * _CK * 2 * (2 if spec.cs == 4 else 1)
     lds = 2 * stage + _tab_bytes(spec)
     if not target.fits_lds(lds):
@@ -1319,6 +1321,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
 
     RS = R * S
     C2 = b.mul(C, c2)
+    RSK = b.mul(ci(RS), K)  # wt: a reduction row of the KRSC filter
 
     def run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc):
         """Group g's items, taps of a chunk unrolled, DMA look-ahead of two
@@ -1337,7 +1340,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 b.buffer_rsrc(params["B"], b.select(ok, params["B_bytes"], c0)),
             )
 
-        def dma_ops(rs, ent: Value, chb: Value, tap: int, wo: Value, st: int):
+        def dma_ops(rs, ent: Value, chb: Value, tap: int, wo, st: int):
             xr, wr = rs
             ops = []
             for i in range(NXI):
@@ -1349,6 +1352,18 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     ),
                 )
                 ops.append((xr, dst, b.add(b.vec_extract(ent, i), h_gran), chb))
+            if spec.wt:
+                # piece q = wq * 4 + i: reduction rows 4 q + lane // 16 of the
+                # flipped tap (lane parts and K-tile columns in wo, per item)
+                wcol, = wo
+                sb = b.add(b.mul(b.mul(dv(chb, 2), RSK), c2), b.mul(b.mul(ci(RS - 1 - tap), K), c2))
+                for i in range(NWI):
+                    q = b.add(b.mul(wq, ci(NWI)), ci(i))
+                    dst = b.smem_ptr_add(
+                        st_a[st], b.zext(b.add(ci((gb + IN_E) * 2), b.mul(q, ci(1024))), I64)
+                    )
+                    ops.append((wr, dst, wcol[i], b.add(sb, b.mul(b.mul(q, ci(4)), b.mul(RSK, c2)))))
+                return ops
             woff = b.add(b.mul(ci(tap), C2), chb)
             for i in range(NWI):
                 wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
@@ -1367,6 +1382,29 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
 
         def issue(op):
             _dma_lds(b, *op)
+
+        if spec.wt:
+            # transposing A reads of the [64 reduction rows][128 outputs] stage
+            # (as the main kernel's wt_lanes / wt_frag, one 32-row half sl)
+            ln0 = opaque_lane()
+            t_tb, t_ti, t_tj = dv(ln0, 16), md(dv(ln0, 4), 4), md(ln0, 4)
+            t_swz = b.mul(b.add(t_ti, b.mul(md(t_tb, 2), ci(4))), c2)
+            t_row = b.add(
+                b.add(ci(gb + IN_E), b.mul(sl, ci(32 * BK))),
+                b.add(b.mul(b.add(b.mul(t_tb, ci(8)), t_ti), ci(BK)), b.mul(dv(t_tj, 2), ci(4))),
+            )
+            t_gc = md(t_tj, 2)
+            frags_in = frags
+
+            def frags(st: int):
+                _, bb = frags_in(st, a_frags=False)
+                a = []
+                for kt in range(KT):
+                    base = b.add(t_row, b.mul(b.xor(b.add(t_gc, ci(kt * 2)), t_swz), ci(8)))
+                    lo = b.ds_read_tr16_b64(st_s[st], c0, base, dtype=io_type)
+                    hi = b.ds_read_tr16_b64(st_s[st], c0, b.add(base, ci(4 * BK)), dtype=io_type)
+                    a.append(b.vec_concat(lo, hi))
+                return a, bb
 
         def step2(accs, st: int, tgt):
             """Step on stage st; tgt = (rsrcs, chunk bytes, tap, wo) of step j + 2
@@ -1402,7 +1440,20 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             info = item_info(t)
             if not CS4_PROBE & 2:
                 build_tab(info["tx"])
-            wo = wlane(info["tk"])
+            if spec.wt:
+                wl = opaque_lane()
+                lg = b.xor(md(wl, 16), b.mul(md(dv(wl, 16), 4), c2))
+                wrow = b.mul(dv(wl, 16), RSK)
+                k0 = b.mul(info["tk"], ci(BK))
+                wcol = []
+                for i in range(NWI):
+                    q = b.add(b.mul(wq, ci(NWI)), ci(i))
+                    sq = b.mul(md(dv(b.mul(q, ci(4)), 8), 2), ci(8))
+                    col = b.add(k0, b.mul(b.xor(lg, sq), ci(8)))
+                    wcol.append(b.select(b.cmp_lt(col, K), b.mul(b.add(wrow, col), c2), oob))
+                wo = (wcol,)
+            else:
+                wo = wlane(info["tk"])
             ch0, ch1 = info["ch0"], info["ch1"]
             NQ = dv(b.add(b.sub(ch1, ch0), c1), 2)  # chunks per group
             chA = b.add(ch0, ci(g))
@@ -1436,15 +1487,15 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 la = list(lc[:nacc])
                 q0 = b.mul(qp, c2)
                 cA = b.add(chA, b.mul(qp, ci(4)))
-                sl = {}
+                slots = {}
                 for m in range(2, 2 * RS + 2):
                     q = m // RS
-                    if q not in sl:
+                    if q not in slots:
                         ok, chb, _ = slot(q0, cA, m)
-                        sl[q] = (rsrcs(ok), chb)
+                        slots[q] = (rsrcs(ok), chb)
                 for k in range(2 * RS):
                     m = k + 2
-                    rs, chb = sl[m // RS]
+                    rs, chb = slots[m // RS]
                     la = step2(la, k % 2, (rs, chb, m % RS, wo))
                 b.scf_yield(*la)
             accs = list(loop.results)
@@ -1454,15 +1505,15 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     ta = accs
                     qT = b.mul(NP, c2)
                     cT = b.add(chA, b.mul(NP, ci(4)))
-                    sl = {}
+                    slots = {}
                     for m in range(2, RS + 2):
                         q = m // RS
-                        if q not in sl:
+                        if q not in slots:
                             ok, chb, _ = slot(qT, cT, m)
-                            sl[q] = (rsrcs(ok), chb)
+                            slots[q] = (rsrcs(ok), chb)
                     for k in range(RS):
                         m = k + 2
-                        rs, chb = sl[m // RS]
+                        rs, chb = slots[m // RS]
                         ta = step2(ta, k % 2, (rs, chb, m % RS, wo))
                     b.scf_yield(*ta)
                 with else_ctx:
@@ -1683,13 +1734,13 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             ch = b.add(cur["ch"], b.select(wr, c2, c0))
             return dict(cur, s=s, r=r, ch=ch)
 
-        def frags(st: int):
+        def frags(st: int, a_frags: bool = True):
             a = [
                 b.smem_load_vN(
                     st_s[st], c0, b.add(h_kw, ci(kt * 16 * _CK)), dtype=io_type, n=8
                 )
                 for kt in range(KT)
-            ]
+            ] if a_frags else []
             bb = [
                 b.smem_load_vN(
                     st_s[st], c0, b.add(h_xin, ci(xt * 16 * _CK)), dtype=io_type, n=8

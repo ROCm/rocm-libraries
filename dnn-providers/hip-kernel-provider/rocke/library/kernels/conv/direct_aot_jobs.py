@@ -2975,6 +2975,9 @@ def _knob_grid(
                 # WIP: dgrad via forward on the dgrad's own filter
                 if bk == 128:  # K256 x X256 (8 k-tiles per wave) spills
                     yield dict(bk=bk, split_c=sc, wt=True)
+                    if sc in FWD_FLEX_CS4_SPLITS:
+                        # WIP: 4-way split tiles on the dgrad's own filter
+                        yield dict(bk=bk, split_c=sc, bx=128, cs=4, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
