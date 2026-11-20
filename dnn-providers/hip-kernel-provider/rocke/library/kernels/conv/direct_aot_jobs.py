@@ -1087,6 +1087,26 @@ WGRAD_TILED_SMALL_WAVES = ((2, 2, 2, 2), (2, 1, 2, 2), (1, 2, 2, 2), (1, 1, 2, 2
 WGRAD_TILED_SMALL_PIPE = ((2, 0), (3, 0))
 WGRAD_TILED_SMALL_BLOCKS = (256, 512, 1024)
 WGRAD_TILED_SMALL_UNFOLD = (1, 2, 4)
+# WIP: dW-bound small images (few pixels, big C x K): one block per channel
+# tile walks every segment and stores its tile (one_split): no atomics.
+# (wave_k16, wave_c16, waves_k, waves_c, prefetch, unfold_n, q_groups): the
+# points that won a row by > 1% (greedy 1% cover of a wider sweep).
+WGRAD_TILED_OS = (
+    (2, 1, 2, 2, 2, 1, 1),
+    (1, 1, 2, 2, 2, 2, 1),
+    (2, 1, 2, 2, 2, 2, 1),
+    (2, 2, 2, 2, 2, 2, 1),
+    (1, 1, 2, 2, 2, 4, 1),
+    (2, 1, 2, 2, 2, 4, 1),
+    (1, 1, 2, 2, 2, 1, 2),
+    (2, 1, 2, 2, 2, 1, 2),
+    (2, 1, 2, 2, 2, 2, 2),
+)
+# WIP: grouped layers with 16 channels per group: one group per wave
+# (gpack), four groups per block; (prefetch, unfold_n).
+WGRAD_TILED_GP = ((2, 1), (2, 2), (3, 2))
+# WIP: 5x5 on 16x16 wave tiles, 2x2 waves, unfold_n 4: (prefetch, one_split).
+WGRAD_TILED_5X5 = ((2, False), (3, True))
 # Depthwise LDS-ring wgrad (DwWgradLdsSpec): lanes along columns, prefetch,
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
@@ -1827,7 +1847,7 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         "wgrad",
         tuple(
             DirectCaps(KH=k, PAD=pad, stride=1, cpg=0, kpg=0)
-            for k in (3,)
+            for k in (3, 5)  # WIP: 5x5 on the one-split grid only
             for pad in _col_pads(k)
         )
         # WIP: the 1x3 / 3x1 layers, "valid" and "same" (per-axis padding).
@@ -2623,6 +2643,54 @@ def _knob_grid(
                 )
                 if qg == 2:
                     knobs.update(q_groups=2, pingpong=True)
+                yield knobs
+            for wk16, wc16, wk, wc, pf, un, qg in WGRAD_TILED_OS:
+                knobs = dict(
+                    wave_k16=wk16,
+                    wave_c16=wc16,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=pf,
+                    row_unroll=0,
+                    rows_per_seg=0,
+                    target_blocks=256,
+                    unfold_n=un,
+                    row_tail=True,
+                    one_split=True,
+                )
+                if qg == 2:
+                    knobs.update(q_groups=2, pingpong=True)
+                yield knobs
+            for pf, un in WGRAD_TILED_GP:
+                yield dict(
+                    wave_k16=1,
+                    wave_c16=1,
+                    waves_k=4,
+                    waves_c=1,
+                    prefetch=pf,
+                    row_unroll=0,
+                    rows_per_seg=0,
+                    target_blocks=256,
+                    unfold_n=un,
+                    row_tail=True,
+                    gpack=True,
+                )
+        if caps.KH == 5 and caps.kw in (0, 5):
+            for pf, os_ in WGRAD_TILED_5X5:
+                knobs = dict(
+                    wave_k16=1,
+                    wave_c16=1,
+                    waves_k=2,
+                    waves_c=2,
+                    prefetch=pf,
+                    row_unroll=0,
+                    rows_per_seg=0,
+                    target_blocks=256,
+                    unfold_n=4,
+                    row_tail=True,
+                )
+                if os_:
+                    knobs["one_split"] = True
                 yield knobs
         if caps.kw == 1 and caps.KH > 1:
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
@@ -3505,6 +3573,10 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
+    if variant == "direct_wgrad_tiled" and (knobs or {}).get("gpack"):
+        # WIP: one group per wave, the group as wide as the wave tile.
+        w = 16 * knobs["wave_k16"]
+        return replace(probe_problem(caps, dtype, None, None), groups=32, cpg=w, kpg=w)
     if variant == "direct_wgrad_dw_cols":
         # The binary bakes C (knob ``channels``): one group per channel.
         return DirectConvProblem(
@@ -3824,6 +3896,7 @@ def _caps_jobs(
         _FWD_TAP1D_MFMA,
         _FWD_ROWSTREAM_MFMA,
         _FWD_FLEX_MFMA,
+        "direct_wgrad_tiled",
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):

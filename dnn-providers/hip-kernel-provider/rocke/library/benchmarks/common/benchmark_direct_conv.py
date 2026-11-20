@@ -2711,6 +2711,8 @@ def _accumulates_dw(plan) -> bool:
     """A one-step wgrad plan with no scratch: its kernel adds its tiles into
     the zeroed fp32 dW (atomics), so its launches over batch chunks sum. A fold
     or reduce step, or a scratch slab, writes dW instead."""
+    if '"one_split": true' in (plan.identity.knobs or ""):
+        return False  # WIP: the one-split tiled wgrad stores its dW tile
     return len(plan.steps) == 1 and not plan.workspaces and not plan.zeroed
 
 
