@@ -915,14 +915,25 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         tk = b.sub(tl, b.mul(tx, nkt))
         ln = opaque_lane()
         l16, q = md(ln, 16), dv(ln, 16)
-        coal = EPI_COAL and SP == 1
+        coal = EPI_COAL
         if coal:
-            # lane 4 p + j stores pixel p's channels 8 j .. 8 j + 7, which
-            # lane 16 j + p holds: one ds_bpermute per dword pair, and a
-            # store's lanes then cover 16 64-byte rows, 4 lanes per row
-            # (16 lanes per pixel row touched 4x as many cache lines)
+            # lane 4 p + j stores pixel p's j-th 16 bytes of the store's 64
+            # (bf16: channels 8 j.., held by lane 16 j + p; fp32 slab:
+            # channels 4 j.., held by lane 16 q + p, q = 2 (j & 1) + j / 2):
+            # one ds_bpermute per dword pair, and a store's lanes then cover
+            # 16 64-byte rows, 4 lanes per row (16 lanes per row touched 4x
+            # as many cache lines)
             l16, q = dv(ln, 4), md(ln, 4)
-            src = b.mul(b.add(b.mul(q, ci(16)), l16), ci(4))
+            sq = q if SP == 1 else b.add(b.mul(md(q, 2), c2), dv(q, 2))
+            src = b.mul(b.add(b.mul(sq, ci(16)), l16), ci(4))
+
+        def permute(words):
+            out = []
+            for u, v in (words[:2], words[2:]):
+                pr = b.ds_bpermute_b64(src, b.vec_bitcast(b.vec_pack([u, v], I32), I64))
+                pr = b.vec_bitcast(pr, i32x2)
+                out += [b.vec_extract(pr, j) for j in range(2)]
+            return out
         xbase = b.add(
             b.add(b.mul(tx, ci(BX)), b.mul(g, ci(BX // 2))),
             b.add(b.mul(wx, ci(64)), l16),
@@ -971,14 +982,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 for cc in range(KT // 2):
                     words = packed[xt, cc]
                     if coal:
-                        lo0, lo1, hi0, hi1 = words
-                        words = []
-                        for u, v in ((lo0, lo1), (hi0, hi1)):
-                            pr = b.ds_bpermute_b64(
-                                src, b.vec_bitcast(b.vec_pack([u, v], I32), I64)
-                            )
-                            pr = b.vec_bitcast(pr, i32x2)
-                            words += [b.vec_extract(pr, j) for j in range(2)]
+                        words = permute(words)
                     val = b.vec_bitcast(b.vec_pack(words, I32), half8)
                     k = b.add(b.add(kbase, ci(cc * 32)), kq)
                     ok = b.land(xok, b.cmp_lt(k, K))
@@ -991,14 +995,26 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 params["D"], b.mul(b.zext(pc, I64), b.zext(slab, I64))
             )
             s_rsrc = b.buffer_rsrc(base, slab)
-            kq = b.add(b.mul(md(q, 2), ci(8)), b.mul(dv(q, 2), ci(4)))
+            if coal:
+                kq = b.mul(q, ci(4))
+            else:
+                kq = b.add(b.mul(md(q, 2), ci(8)), b.mul(dv(q, 2), ci(4)))
             for xt in range(_XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
                 for kt in range(KT):
                     k = b.add(b.add(kbase, ci(kt * 16)), kq)
                     ok = b.land(xok, b.cmp_lt(k, K))
                     off = b.select(ok, b.mul(b.add(b.mul(xp, K), k), ci(4)), oob)
-                    b.buffer_store_vN_f32(s_rsrc, off, c0, accs[xt * KT + kt], 4)
+                    v = accs[xt * KT + kt]
+                    if coal:
+                        w = b.vec_bitcast(v, VectorType(I32, 4))
+                        v = b.vec_bitcast(
+                            b.vec_pack(permute([b.vec_extract(w, j) for j in range(4)]), I32),
+                            v.type,
+                        )
+                    b.buffer_store_vN_f32(s_rsrc, off, c0, v, 4)
+                    if coal:
+                        b.sched_barrier(0)
 
     # ---- the two groups ------------------------------------------------------
     zero = b.zero_vec_f32(4)
