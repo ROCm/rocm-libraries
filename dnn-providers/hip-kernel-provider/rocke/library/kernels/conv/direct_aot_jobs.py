@@ -1253,6 +1253,11 @@ DGRAD_FLEX_KNOBS = (
 FWD_FLEX_WT_SPLITS = (1, 2, 3, 4, 6, 8)
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
 FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
+# WIP: (bk, split_c) of the flattened-reduction (flat) tiles, C % 64 != 0
+# (the A/B winners of a 23-point grid)
+FWD_FLEX_FLAT_KNOBS = ((256, 1), (192, 1), (128, 4))
+# WIP: (bk, split_c) of the K % 8 != 0 tiles (k_tail), 3x3 pad 1 stride 1 only
+FWD_FLEX_KTAIL_KNOBS = ((64, 1), (64, 2), (64, 4))
 FWD_FLEX_KNOBS = tuple(
     (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: hipconv sizes its split-K pieces to fill the CUs
@@ -2979,6 +2984,15 @@ def _knob_grid(
                         # WIP: 4-way split tiles on the dgrad's own filter
                         yield dict(bk=bk, split_c=sc, bx=128, cs=4, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
+        for bk, sc in FWD_FLEX_FLAT_KNOBS:
+            yield dict(bk=bk, split_c=sc, flat=True)
+        if (
+            caps is not None
+            and (caps.KH, caps.KW, caps.PAD, caps.stride, caps.dil_h, caps.dil_w)
+            == (3, 3, 1, 1, 1, 1)
+        ):
+            for bk, sc in FWD_FLEX_KTAIL_KNOBS:
+                yield dict(bk=bk, split_c=sc, k_tail=True)
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
             return
@@ -3615,13 +3629,19 @@ def probe_problem(
         # WIP: the in-block split needs an even chunk count per split-C piece
         cpg = max(128 * knobs.get("split_c", 1), 256)
         return replace(probe_problem(caps, dtype, None, None), cpg=cpg)
+    if variant == _FWD_FLEX_MFMA and (knobs or {}).get("k_tail"):
+        # WIP: an output channel count that is not a multiple of 8
+        base = probe_problem(caps, dtype, None, None)
+        return replace(base, cpg=max(64 * knobs.get("split_c", 1), 256), kpg=36)
     if variant == _FWD_FLEX_MFMA and (
-        (knobs or {}).get("split_c", 1) * 64 > 256 or (knobs or {}).get("c_tail")
+        (knobs or {}).get("split_c", 1) * 64 > 256
+        or (knobs or {}).get("c_tail")
+        or (knobs or {}).get("flat")
     ):
         # WIP: a split-C beyond 4 needs a chunk per piece; a channel tail a C
         # that is not a multiple of 64.
         sc = knobs.get("split_c", 1)
-        cpg = max(64 * sc, 256) + (8 if knobs.get("c_tail") else 0)
+        cpg = max(64 * sc, 256) + (8 if knobs.get("c_tail") or knobs.get("flat") else 0)
         return replace(probe_problem(caps, dtype, None, None), cpg=cpg)
     if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA):
         # Ungrouped, the small channel count baked; 128 of the runtime one
