@@ -999,6 +999,11 @@ def exchanged_hw_problem(problem):
 DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
 
 
+#: WIP: dgrad via forward runs the tiled filter transpose where it is cached
+#: (ROCKE_TILED_TRANSPOSE=0 turns it off).
+TILED_TRANSPOSE = os.environ.get("ROCKE_TILED_TRANSPOSE", "1") != "0"
+
+
 def transpose_rtc_caps(problem) -> DirectCaps:
     """The caps the runtime-channel weight transpose of ``problem``'s filter
     is cached under (it bakes the filter alone; the flip ignores dilation)."""
@@ -1024,11 +1029,22 @@ def dgrad_via_fwd_plans(
     if tp.PAD < 0 or tp.pad_w < -1:
         return [], []
     dtype = getattr(problem, "dtype", DIRECT_DTYPE)
-    hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), {}, dtype)
+    # WIP: the tiled (LDS, 16-byte) transpose where it is cached and the
+    # channel counts take it, else the per-element one
+    tkn = (
+        {"tiled": True}
+        if TILED_TRANSPOSE and problem.cpg % 8 == 0 and problem.kpg % 8 == 0 and dtype in ("fp16", "bf16")
+        else {}
+    )
+    hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype)
     entry = cache.entry_meta(hid)
+    if entry is None and tkn:
+        tkn = {}
+        hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype)
+        entry = cache.entry_meta(hid)
     if entry is None:
         return [], []
-    tspec = make_spec(_TRANSPOSE_RTC, problem, {})
+    tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
     grid, block = dc.direct_launch_geometry(tspec)
     tstep = DirectStep(
         kernel_name=entry["kernel_name"],

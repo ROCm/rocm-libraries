@@ -1724,7 +1724,15 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=c, kpg=c)
             for k in DW_WIN_FWD_G8_FILTERS
             for c in DW_WIN_FWD_GROUP_CH
-        ),
+        )
+        # WIP: ... the grouped stride-1 form ("same" 3x3)
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=c, kpg=c)
+            for k in DW_WIN_FWD_G8_FILTERS
+            for c in (16, 32, 64)
+        )
+        # WIP: ... and its depthwise stride-2 dgrad ("same" 3x3 / 5x5)
+        + tuple(DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1) for k in (3, 5)),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
     # (13x13 .. 31x31, "same" padding); the row-streaming kernel
@@ -2390,6 +2398,9 @@ def _knob_grid(
         if arch in DW_DGRAD_WMMA_ARCHES:
             block_hs += DW_WIN_WMMA_BLOCK_H
         waves_grid = DW_WIN_MFMA_WAVES
+        if caps is not None and caps.cpg == 1 and caps.stride == 2:
+            # WIP: the depthwise stride-2 dgrad: even row tiles
+            block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
         if caps is not None and caps.cpg > 1:
             # The grouped stride-2 dgrad (WIP): whole groups per block, even
             # row tiles.
@@ -3139,10 +3150,10 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
 
     if knobs.get("mfma"):
-        if caps.stride == 2 and caps.cpg > 1:
+        if caps.stride == 2 or caps.cpg > 1:
             return None
-        if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
-            return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
+        if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(caps.KH):
+            return "the MFMA form is cached for 'same'-padded 3x3..9x9 only"
         return None
     want_dot2 = caps.KW >= 5 and arch in DW_DGRAD_WIN_DOT2_ARCHES
     if knobs["dot2"] != want_dot2:
@@ -4039,16 +4050,18 @@ def _caps_jobs(
             )
         if variant == _FWD_FLEX_MFMA and caps.stride == 1:
             # WIP: the runtime-channel filter transpose of dgrad via forward
-            # (direct_kernel_sweep.dgrad_via_fwd_plans) for this filter
-            cell.append(
-                _job(
-                    _helper_identity(
-                        arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), {}, dtype
-                    ),
-                    dgrad_transpose_rtc_caps(caps),
-                    {},
+            # (direct_kernel_sweep.dgrad_via_fwd_plans) for this filter, per
+            # element and tiled
+            for tkn in ({}, {"tiled": True}):
+                cell.append(
+                    _job(
+                        _helper_identity(
+                            arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), tkn, dtype
+                        ),
+                        dgrad_transpose_rtc_caps(caps),
+                        tkn,
+                    )
                 )
-            )
         if variant in _MFMA_DGRAD:
             for helper, helper_knobs, _, _ in direct_dgrad_weight_transforms(
                 knobs, variant
