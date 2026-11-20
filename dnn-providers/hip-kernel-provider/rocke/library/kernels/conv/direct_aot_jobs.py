@@ -2352,6 +2352,22 @@ def _dw_fwd_cpl_arch(arch: str) -> bool:
 def _knob_grid(
     variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
 ) -> Iterator[dict]:
+    for knobs in _knob_grid_base(variant, arch, dtype, caps):
+        yield knobs
+        if (
+            variant == "direct_wgrad_tiled"
+            and dtype in ("fp16", "bf16")
+            and not knobs.get("one_split")
+            and not knobs.get("ws_replicas")
+        ):
+            # WIP: the same tile adding packed 16-bit pairs into the 16-bit
+            # dW (no fp32 dW, no cast launch)
+            yield dict(knobs, pk16=True)
+
+
+def _knob_grid_base(
+    variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
+) -> Iterator[dict]:
     if variant == "direct_nongrouped":
         from kernels.common.conv_direct_nongrouped import (
             nongrouped_knobs,

@@ -706,8 +706,10 @@ def plan_for(
         # into dW.
         replicas = direct_wgrad_replicas(spec)
         if replicas == 1:
-            # WIP: a dw16 kernel stores the 16-bit dW whole
-            out = "dw16" if getattr(spec, "dw16", False) else "dw"
+            # WIP: a dw16 kernel stores the 16-bit dW whole, a pk16 one adds
+            # packed pairs into it
+            d16 = getattr(spec, "dw16", False) or getattr(spec, "pk16", False)
+            out = "dw16" if d16 else "dw"
             step = _conv_step(
                 identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", out)
             )

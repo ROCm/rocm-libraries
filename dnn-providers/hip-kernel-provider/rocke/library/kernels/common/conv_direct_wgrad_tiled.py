@@ -114,6 +114,10 @@ class DirectWgradTiledSpec:
     # WIP (one_split only): store dW in the activation dtype, so the call is
     # this one launch (no fp32 dW to zero and cast afterwards).
     dw16: bool = False
+    # WIP (atomic tiles): add packed 16-bit pairs (adjacent c, lane pairs
+    # joined by a DPP swap) into the 16-bit dW: the call is a zero-fill and
+    # this launch, with half the atomics and no cast.
+    pk16: bool = False
     # WIP (grouped, small groups): every wave owns a whole group (kpg ==
     # wave_k, cpg == wave_c), so a block covers n_waves consecutive groups,
     # whose dY / X channels are one contiguous run each.
@@ -234,6 +238,8 @@ class DirectWgradTiledSpec:
             flags["os"] = True
         if self.dw16:
             flags["d16"] = True
+        if self.pk16:
+            flags["pk"] = True
         if self.gpack:
             flags["gp"] = True
         return kernel_name_join(
@@ -331,6 +337,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "cpg must be a multiple of 8 and kpg of 4"
     if spec.dw16 and not spec.one_split:
         return False, "dw16 stores dW whole: needs one_split"
+    if spec.pk16 and spec.one_split:
+        return False, "pk16 adds atomically: not with one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
         return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
     if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
@@ -502,7 +510,7 @@ def build_direct_wgrad_tiled(
     # Two waves per SIMD: the register budget the 32x32 tile is sized for.
     b.kernel.attrs["waves_per_eu"] = (2, 8)
     params = emit_direct_params(
-        b, direction="wgrad", io_type=io_type, d16=spec.dw16
+        b, direction="wgrad", io_type=io_type, d16=spec.dw16, d16_atomic=spec.pk16
     )
 
     def ci(v: int) -> Value:
@@ -1018,6 +1026,24 @@ def build_direct_wgrad_tiled(
         else:
             b.global_atomic_add(ptr, off, val)
 
+    def _emit(ptr, off, val, ok):
+        """``_put`` under ``ok``; pk16: even lanes add (own, odd neighbour's)
+        as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``)."""
+        if not spec.pk16:
+            with b.scf_if(ok):
+                _put(ptr, off, val)
+            return
+        from rocke.helpers.io import pack_f32_to
+
+        nb = b.warp_shuffle_xor_dpp(val, 1)
+        even = b.cmp_eq(b.mod(lane, ci(2)), c0)
+        with b.scf_if(b.land(ok, even)):
+            pair = pack_f32_to(b, [val, nb], dtype=io_dtype)
+            if io_dtype == "bf16":
+                b.global_atomic_add_pk_bf16(ptr, off, pair)
+            else:
+                b.global_atomic_add_pk_f16(ptr, off, pair)
+
     rs_stride = c_cpg
     k_stride = b.mul(c_cpg, ci(KH * KW))
     k_lane0 = b.add(b.add(k_blk0, k_wave0), b.mul(lane_hi, ci(4)))
@@ -1093,8 +1119,7 @@ def build_direct_wgrad_tiled(
                             b.mul(ci(tap), rs_stride),
                         )
                         val = b.vec_extract(tot, e)
-                        with b.scf_if(ok):
-                            _put(D_ptr, off, val)
+                        _emit(D_ptr, off, val, ok)
                 if len(red) == 1:
                     # The reads retire before the next tap's stores.
                     b.s_waitcnt(lgkmcnt=0)
@@ -1153,8 +1178,7 @@ def build_direct_wgrad_tiled(
                                     b.add(b.mul(k_glb, k_stride), c_in),
                                     b.mul(ci(tap), rs_stride),
                                 )
-                                with b.scf_if(ok):
-                                    _put(D_ptr, off, b.vec_extract(tot, slot))
+                                _emit(D_ptr, off, b.vec_extract(tot, slot), ok)
         return b.kernel
     for ni in range(WC16):
         c_in = b.add(c_lane0, ci(ni * _ATOM))
@@ -1169,6 +1193,5 @@ def build_direct_wgrad_tiled(
                     for s in range(KW):
                         val = b.vec_extract(accs[acc_index(r, s, mi, ni)], slot)
                         off = b.add(base, b.mul(ci(r * KW + s), rs_stride))
-                        with b.scf_if(ok):
-                            _put(D_ptr, off, val)
+                        _emit(D_ptr, off, val, ok)
     return b.kernel

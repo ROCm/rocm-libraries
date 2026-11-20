@@ -2795,7 +2795,9 @@ def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
     # WIP: a dw16 kernel or a 16-bit fold writes the 16-bit dW whole
     direct16 = any(st.buffers[2] == "dw16" for st in steps)
     if direct16:
-        zero = []
+        if '"pk16": true' in (plan.identity.knobs or ""):
+            # packed 16-bit atomics into the 16-bit dW: zero it per call
+            zero.append(("dw16", sizes["dw16"]))
     elif two_stage:
         zero.append(("ws_wgrad", plan.workspaces["ws_wgrad"]))
     elif not folded and not stores:
