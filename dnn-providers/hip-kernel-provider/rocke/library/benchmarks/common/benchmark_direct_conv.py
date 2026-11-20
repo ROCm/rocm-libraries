@@ -2832,6 +2832,14 @@ def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
         )
         post.append(_honest_reduce(spec, arch).bind(values, config=cfg))
 
+    # WIP probe: ROCKE_WGRAD_HONEST_SKIP=zero,cast drops a part (timing only;
+    # verify fails without the cast)
+    skip = os.environ.get("ROCKE_WGRAD_HONEST_SKIP", "").split(",")
+    if "zero" in skip:
+        zero = []
+    if "cast" in skip:
+        post = []
+
     def run():
         for name, nbytes in zero:
             rt.memset_async(ptrs[name], 0, nbytes, 0)
