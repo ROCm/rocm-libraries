@@ -21,7 +21,7 @@ from typing import Dict, Tuple
 
 from ...Common import roundUpToNearestMultiple
 from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry
-from .SubtileTLUSwizzle import stripStrideBytes, swizzlePadPerStrip
+from .SubtileTLUSwizzle import swizzlePadPerStrip
 
 # A GR load round covers one MMA tile in M and two in K; when four or more waves
 # cooperate on that round it widens to two tiles in M.  LR is always the base
@@ -97,15 +97,11 @@ def initSubtileInfos(writer, kernel: dict):
       initSubtileInfo(writer, kernel, 'MXS%s' % tc)
 
 
-def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
-  """Bytes reserved for one operand's subtile strips, including alignment.
+def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
+  """Bytes one LocalSplitU wave group's slice of an operand occupies.
 
-  Sized from *this* operand's subtileSize: on an asymmetric tile, charging B the
-  A granularity would round B's strips up to A's much larger stack.
-
-  LocalSplitU does not enter here.  The groups share one tile of the loop's
-  whole DepthU -- they divide who reads it, not what is fetched -- so the
-  footprint is the same as an unsplit kernel's at the same DepthU.
+  Under LocalSplitU the operand's tile grids are per-group views (see
+  ``TileInfo.__init__``), so this is the whole region when LSU is 1.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
   payload = (int(numStrips * tileInfo.subtileSize)
@@ -122,61 +118,50 @@ def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   return roundUpToNearestMultiple(payload, max(writeGroupBytes, int(ldsRowBankSize)))
 
 
-def subtileGroupStride(tileInfo) -> int:
-  """Bytes from one LocalSplitU group's K slice of a region to the next.
+def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
+  """Bytes reserved for one operand's subtile strips, including alignment.
 
-  The region holds the whole DepthU as ``globalSubtileGrid[1]`` K windows, one
-  after another, each window being ``globalSubtileGrid[0]`` strips (the LR and
-  GR address a strip as ``sId0 + sId1 * globalSubtileGrid[0]``).  A group owns
-  a whole number of those windows, so its slice starts a fixed number of bytes
-  in and the local read reaches it with one add.
+  Sized from *this* operand's subtileSize: on an asymmetric tile, charging B the
+  A granularity would round B's strips up to A's much larger stack.
 
-  Zero when the kernel does not split K, so the caller adds nothing.
+  Each LocalSplitU wave group gets its own slice, laid end to end, so the region
+  still spans the loop's whole DepthU and the footprint matches an LSU=1 kernel
+  at the same DepthU.  Each group's slice is separately rounded, so the swizzle
+  lands identically in every slice.
   """
-  lsu = int(getattr(tileInfo, "lsu", 1))
-  if lsu <= 1:
-    return 0
-  windows = int(tileInfo.globalSubtileGrid[1])
-  assert windows % lsu == 0, \
-      "LocalSplitU=%d does not divide %s's %d K windows" % (lsu, tileInfo.tc, windows)
-  return ((windows // lsu) * int(tileInfo.globalSubtileGrid[0])
-          * stripStrideBytes(tileInfo))
+  return (subtileGroupStride(tileInfo, macroTile, ldsRowBankSize)
+          * int(getattr(tileInfo, "lsu", 1)))
 
 
-def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:
-  """Bytes reserved for one MX scale operand.
+def _mxScaleGroupStride(tileInfo, kernel: dict) -> int:
+  """Bytes one LocalSplitU group's scales occupy, including alignment.
 
-  Counted from the waves rather than from the tile, because the GR is one DTL
-  load per thread and `lds` is only legal on a few load widths -- notably not
-  the 8 bytes a narrower split would ask for.  So the width stays at b128 and
-  the block is whatever that fills.
+  Counted from the group's threads rather than from its tile, because the GR
+  is one DTL load per thread and `lds` is only legal on a few load widths --
+  notably not the 8 bytes a 2-way split would ask for.  So the width stays at
+  b128 and the block is whatever that fills.
 
-  LocalSplitU does not widen this.  The groups read the same scales their
-  shared A and B tiles need, so they share one region: each group's waves
-  write the same bytes to the same place, and each group then reads out only
-  the K slice it will multiply (``_mxScaleGroupStride``).
+  At LocalSplitU=1 the two agree exactly.  Above it the group's share of the
+  tile is smaller than its threads can carry, and the surplus threads address
+  past it: in LDS they land in the tail of this block, which no local read
+  touches, and in global they fall in the next tile's scales or get clamped by
+  the SRD.  The cost is that tail -- a few percent of the kernel's LDS -- and
+  the loads that fill it.
   """
   numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
   return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
 
 
-def _mxScaleGroupStride(tileInfo, kernel: dict) -> int:
-  """Bytes from one LocalSplitU group's slice of the shared scales to the next.
+def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:
+  """Bytes reserved for one MX scale operand, over all LocalSplitU groups.
 
-  The block holds one iteration's scale column, contiguous in K along the
-  thread index, so a group's slice is that column divided by the group count
-  -- the same quantity the per-iteration scale SRD advance steps over.
-
-  Zero when the kernel does not split K.
+  Each group holds the scales for its own K slice, laid end to end like the
+  data operands' slices.  Because the group blocks are exactly the per-group
+  wave count times the DTL width, the write base needs no LocalSplitU term of
+  its own: it is derived from a wave id that already spans every group, so
+  wave ``g*numWaves + w`` lands in group g's block at wave w.
   """
-  lsu = int(getattr(tileInfo, "lsu", 1))
-  if lsu <= 1:
-    return 0
-  column = int(tileInfo.lrSubtileSize * tileInfo.lrGlobalSubtileGrid[1])
-  assert column % lsu == 0, \
-      "LocalSplitU=%d does not divide %s's %d-byte scale column" \
-      % (lsu, tileInfo.tc, column)
-  return column // lsu
+  return _mxScaleGroupStride(tileInfo, kernel) * int(getattr(tileInfo, "lsu", 1))
 
 
 @dataclass
@@ -215,7 +200,7 @@ def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
 
   sizes = [(tc,
             subtileRegionSize(tileInfoOf(writer, tc), macroTiles[tc], ldsRowBankSize),
-            subtileGroupStride(tileInfoOf(writer, tc)))
+            subtileGroupStride(tileInfoOf(writer, tc), macroTiles[tc], ldsRowBankSize))
            for tc in _AB_OPERANDS]
   # Scale regions are sized as a pair, so scales on one side only get no region
   # here -- initSubtileInfos builds a TileInfo per scaled operand regardless.
