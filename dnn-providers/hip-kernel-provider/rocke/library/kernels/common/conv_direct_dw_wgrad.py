@@ -53,10 +53,15 @@ class DwWgradFoldSpec:
 
     taps: int
     name: str = "dw_wgrad_fold"
+    # WIP: dW dtype; "fp16" / "bf16" fold straight into the 16-bit dW (no
+    # separate cast launch).
+    out: str = "fp32"
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
 
+        if self.out != "fp32":
+            return kernel_name_join(self.name, f"t{self.taps}", self.out)
         return kernel_name_join(self.name, f"t{self.taps}")
 
     def launch_geometry(self, channels: int):
@@ -78,7 +83,7 @@ def dw_wgrad_fold_signature(spec: DwWgradFoldSpec) -> list:
     sb = (
         SignatureBuilder()
         .ptr("A", "fp32")
-        .ptr("D", "fp32")
+        .ptr("D", spec.out)
         .scalar("A_bytes", "i32")
         .scalar("D_bytes", "i32")
     )
@@ -94,12 +99,14 @@ def build_dw_wgrad_fold(spec: DwWgradFoldSpec, arch: str = "gfx950") -> KernelDe
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = _FOLD_SLICES * _WAVE
     ws = b.param("A", PtrType(F32, "global"), noalias=True, readonly=True, align=16)
+    from rocke.helpers.io import io_ir_type
+
     dw = b.param(
         "D",
-        PtrType(F32, "global"),
+        PtrType(F32 if spec.out == "fp32" else io_ir_type(spec.out), "global"),
         noalias=True,
         writeonly=True,
-        align=4,
+        align=4 if spec.out == "fp32" else 2,
     )
     b.param("A_bytes", I32)
     b.param("D_bytes", I32)
@@ -154,7 +161,10 @@ def build_dw_wgrad_fold(spec: DwWgradFoldSpec, arch: str = "gfx950") -> KernelDe
         tap = b.div(o, chans)
         c = b.mod(o, chans)
         off = b.add(b.mul(c, ci(spec.taps)), tap)
-        b.global_store(dw, off, t, align=4)
+        if spec.out == "fp32":
+            b.global_store(dw, off, t, align=4)
+        else:
+            b.global_store(dw, off, b.cast_f32_to(t, io_ir_type(spec.out)), align=2)
     return b.kernel
 
 

@@ -2442,6 +2442,9 @@ def _measure_plans(
         # verified launch, as the target is.
         for name in plan.zeroed:
             rt.memset(ptrs[name], 0, sizes[name])
+        if honest is not None:
+            # a plan that skips part of dW must not pass on the last one's
+            rt.memset(ptrs["dw16"], 0, sizes["dw16"])
         run()
         synchronize_and_release(0)
         if honest is not None:
@@ -2789,7 +2792,11 @@ def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
     two_stage = "ws_wgrad" in plan.workspaces
     folded = any(st.buffers[2] == "ws" for st in steps)
     stores = '"one_split": true' in (plan.identity.knobs or "")
-    if two_stage:
+    # WIP: a dw16 kernel or a 16-bit fold writes the 16-bit dW whole
+    direct16 = any(st.buffers[2] == "dw16" for st in steps)
+    if direct16:
+        zero = []
+    elif two_stage:
         zero.append(("ws_wgrad", plan.workspaces["ws_wgrad"]))
     elif not folded and not stores:
         zero.append(("dw", sizes["dw"]))
@@ -2814,7 +2821,7 @@ def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
             main.append(_honest_reduce(spec, arch).bind(values, config=cfg))
         else:
             main.append(launch)
-    if not two_stage:
+    if not two_stage and not direct16:
         spec = dataclasses.replace(
             direct_wgrad_reduce_spec("direct_wgrad", p, 1), dtype_d=dtype
         )
@@ -2936,6 +2943,17 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
             )
             if direction == "wgrad":
                 plans, rejected = _wgrad_chunk_plans(plans, rejected, per_chunk, chunks)
+            if direction == "wgrad" and not _wgrad_honest(direction, dtype):
+                # WIP: plans that write the 16-bit dW run in the honest mode only
+                plans = [
+                    pl
+                    for pl in plans
+                    if not any(
+                        st.buffers[2] == "dw16"
+                        for cp in per_chunk[pl.label]
+                        for st in cp.steps
+                    )
+                ]
             if kernel_map is not None:
                 keep = conv_fill.kernels_for(kernel_map, case_key(p, dtype, direction))
                 plans = [pl for pl in plans if pl.identity.label() in keep]

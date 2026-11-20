@@ -488,7 +488,9 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
         hsaco_path=hsaco_path,
         # The ABI takes the storage type: a tf32 kernel's tensors are fp32.
         signature=conv_direct_args_signature(
-            direct_storage_dtype(identity.dtype_a), direction=direction
+            direct_storage_dtype(identity.dtype_a),
+            direction=direction,
+            dw16="dw16" in buffers,
         ),
         grid=grid,
         block=block,
@@ -656,6 +658,29 @@ def plan_for(
         entry = cache.entry_meta(fold_id)
         if entry is None:
             return None, "missing cached wgrad fold (rebuild the cache)"
+        out = "dw"
+        if (
+            os.environ.get("ROCKE_WGRAD_HONEST") == "1"
+            and identity.dtype_a in ("fp16", "bf16")
+        ):
+            # WIP: the fold writes the 16-bit dW itself when the cache has it
+            fold16_knobs = dict(fold_knobs, out=identity.dtype_a)
+            fold16_id = _helper_identity(
+                identity.arch,
+                identity.wave_size,
+                _WGRAD_FOLD,
+                caps,
+                fold16_knobs,
+                identity.dtype_a,
+            )
+            entry16 = cache.entry_meta(fold16_id)
+            if entry16 is not None:
+                fold_knobs, fold_id, entry, out = (
+                    fold16_knobs,
+                    fold16_id,
+                    entry16,
+                    "dw16",
+                )
         fold_spec = make_spec(_WGRAD_FOLD, problem, fold_knobs)
         channels = (
             spec.fold_channels() if hasattr(spec, "fold_channels") else problem.groups
@@ -670,7 +695,7 @@ def plan_for(
             signature=dw_wgrad_fold_signature(fold_spec),
             grid=grid,
             block=block,
-            buffers=("ws", None, "dw"),
+            buffers=("ws", None, out),
             scalars=tuple(zip(DW_WGRAD_FOLD_ARGS, (spec.n_partitions(), channels))),
         )
         return DirectPlan(identity, (main, fold), {"ws": spec.workspace_bytes()}), "ok"
@@ -681,8 +706,10 @@ def plan_for(
         # into dW.
         replicas = direct_wgrad_replicas(spec)
         if replicas == 1:
+            # WIP: a dw16 kernel stores the 16-bit dW whole
+            out = "dw16" if getattr(spec, "dw16", False) else "dw"
             step = _conv_step(
-                identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", "dw")
+                identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", out)
             )
             return DirectPlan(identity, (step,)), "ok"
         from kernels.common.conv_wgrad_workspace_reduce import (

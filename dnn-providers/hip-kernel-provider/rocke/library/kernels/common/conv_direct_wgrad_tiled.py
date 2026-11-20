@@ -111,6 +111,9 @@ class DirectWgradTiledSpec:
     # nothing else adds into its dW tile and the epilogue stores instead of
     # adding atomically (dW-bound layers: big C x K, few pixels).
     one_split: bool = False
+    # WIP (one_split only): store dW in the activation dtype, so the call is
+    # this one launch (no fp32 dW to zero and cast afterwards).
+    dw16: bool = False
     # WIP (grouped, small groups): every wave owns a whole group (kpg ==
     # wave_k, cpg == wave_c), so a block covers n_waves consecutive groups,
     # whose dY / X channels are one contiguous run each.
@@ -229,6 +232,8 @@ class DirectWgradTiledSpec:
             flags["rt"] = True
         if self.one_split:
             flags["os"] = True
+        if self.dw16:
+            flags["d16"] = True
         if self.gpack:
             flags["gp"] = True
         return kernel_name_join(
@@ -324,6 +329,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         # that runs past kpg reads the next pixel's channels into dW rows
         # the epilogue does not store.
         return False, "cpg must be a multiple of 8 and kpg of 4"
+    if spec.dw16 and not spec.one_split:
+        return False, "dw16 stores dW whole: needs one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
         return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
     if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
@@ -494,7 +501,9 @@ def build_direct_wgrad_tiled(
     b.kernel.attrs["lds_alias_scopes"] = True
     # Two waves per SIMD: the register budget the 32x32 tile is sized for.
     b.kernel.attrs["waves_per_eu"] = (2, 8)
-    params = emit_direct_params(b, direction="wgrad", io_type=io_type)
+    params = emit_direct_params(
+        b, direction="wgrad", io_type=io_type, d16=spec.dw16
+    )
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
@@ -1002,7 +1011,9 @@ def build_direct_wgrad_tiled(
     D_ptr = params["D"]
 
     def _put(ptr, off, val):
-        if spec.one_split:
+        if spec.dw16:
+            b.global_store(ptr, off, b.cast_f32_to(val, io_type), align=2)
+        elif spec.one_split:
             b.global_store(ptr, off, val, align=4)
         else:
             b.global_atomic_add(ptr, off, val)

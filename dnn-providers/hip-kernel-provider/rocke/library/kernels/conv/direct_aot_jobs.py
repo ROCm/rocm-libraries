@@ -2751,6 +2751,8 @@ def _knob_grid(
                 if qg == 2:
                     knobs.update(q_groups=2, pingpong=True)
                 yield knobs
+                # WIP: the same tile storing the 16-bit dW (one launch per call)
+                yield dict(knobs, dw16=True)
             for pf, un in WGRAD_TILED_GP:
                 yield dict(
                     wave_k16=1,
@@ -2781,6 +2783,7 @@ def _knob_grid(
                 )
                 if os_:
                     knobs["one_split"] = True
+                    yield dict(knobs, dw16=True)
                 yield knobs
         if caps.kw == 1 and caps.KH > 1:
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
@@ -4118,6 +4121,18 @@ def _caps_jobs(
                     fold_knobs,
                 )
             )
+            if dtype in ("fp16", "bf16"):
+                # WIP: the fold that writes the 16-bit dW itself
+                fold16 = dict(fold_knobs, out=dtype)
+                cell.append(
+                    _job(
+                        _helper_identity(
+                            arch, wave_size, _WGRAD_FOLD, caps, fold16, dtype
+                        ),
+                        replace(caps, PAD=0, stride=0, cpg=0, kpg=0),
+                        fold16,
+                    )
+                )
         if variant == _FWD_RR_MFMA:
             cell.append(
                 _rr_wfmt_job(
