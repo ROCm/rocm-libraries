@@ -938,7 +938,40 @@ def direct_plans(
         via, via_rejected = direct_plans(cache, xp, "wgrad", arch)
         plans += via
         rejected += via_rejected
+    fn = folded_n_wgrad_problem(problem) if WGRAD_FOLD_N else None
+    if direction == "wgrad" and fn is not None:
+        via, via_rejected = direct_plans(cache, fn, "wgrad", arch)
+        plans += via
+        rejected += via_rejected
     return plans, rejected
+
+
+#: WIP (python only): also serve a 1xN wgrad (no row padding, stride 1) as one
+#: image of N*H rows (ROCKE_WGRAD_FOLD_N=0 turns it off).
+WGRAD_FOLD_N = os.environ.get("ROCKE_WGRAD_FOLD_N", "1") != "0"
+
+
+def folded_n_wgrad_problem(problem):
+    """``problem`` with the batch folded into the rows, when that is the same
+    bytes and the same dW: a one-row filter with no row padding, stride and
+    dilation 1 never mixes rows, so [N, H, W, C] is [1, N*H, W, C]. None
+    otherwise (or for a single image)."""
+    p = problem
+    # One-row images only: the folded plan keeps the kernel's label, so on a
+    # taller image it would shadow the unfolded plan of the same binary.
+    if (
+        p.N < 2
+        or p.H != 1
+        or p.KH != 1
+        or p.PAD != 0
+        or p.stride != 1
+        or p.dil_h != 1
+        or p.dil_w != 1
+        or getattr(p, "is_3d", False)
+        or p.N * p.H > 2**31 - 64
+    ):
+        return None
+    return replace(p, N=1, H=p.N * p.H)
 
 
 #: WIP (hipconv comparison, python only): run a 1xS stride-1 forward with no

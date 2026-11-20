@@ -254,6 +254,9 @@ DW_WIN_MFMA_BLOCK_H = (4, 7, 8, 12, 14, 16)
 # grid stays at DW_WIN_MFMA_BLOCK_H.
 DW_WIN_WMMA_BLOCK_H = (28, 32)
 DW_WIN_MFMA_PREFETCH = 2
+# WIP: grouped (cpg > 1) stride-1 row tiles that split small odd images
+# (25x25: 13 + 12, or the whole image) instead of 14 + 11 of 14.
+DW_WIN_GRP_EXTRA_BLOCK_H = (5, 9, 13, 25)
 # The forward pass on the same Toeplitz MFMA kernel (rotated filter,
 # direct_depthwise_win): "same"-padded square filters, stride 1.
 DW_WIN_FWD_FILTERS = (3, 5, 7, 9)
@@ -1126,6 +1129,12 @@ WGRAD_GATHER_WAVES = ((2, 1), (1, 3), (2, 3), (1, 6), (2, 2))
 WGRAD_GATHER_PREFETCH = (1, 2)
 WGRAD_GATHER_RPS = (8, 16)
 WGRAD_GATHER_BLOCKS = (256, 1024, 2048)
+# WIP grouped mode (WgradGatherSpec.grouped, cpg == kpg in 4/8/16, any stride):
+# measured on gfx950 g32 3x3 s2 wgrads (retinanet / ResNeXt-style layers).
+WGRAD_GATHER_GRP_WAVES = ((1, 4), (2, 2))
+WGRAD_GATHER_GRP_PREFETCH = (2, 3)
+WGRAD_GATHER_GRP_RPS = (16, 32)
+WGRAD_GATHER_GRP_BLOCKS = (256, 512, 1024)
 # Depthwise wgrad on the batched 4x4x4 MFMA (DwWgradMfmaSpec): (4-column
 # tiles per block, images packed per tile), input rows per unit, staging
 # buffers, workgroups. Measured on gfx950 bf16 7x7 layers (ConvNeXt):
@@ -1721,9 +1730,15 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # WIP (hipconv comparison): the MFMA form's stride-2 grouped dgrad
         # over the zero-upsampled dY ("same" 3x3).
         + tuple(
-            DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=c, kpg=c)
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=c, kpg=c)
             for k in DW_WIN_FWD_G8_FILTERS
             for c in DW_WIN_FWD_GROUP_CH
+            for s in (2, 1)  # WIP: stride 1 too (native filter, no transpose)
+        )
+        # WIP: depthwise stride-2 dgrad on the MFMA form (zero-upsampled dY).
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1)
+            for k in (3, 5, 7)
         ),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
@@ -2399,7 +2414,10 @@ def _knob_grid(
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
                 if w <= 8 and w % per_group == 0
             )
-            block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
+            if caps.stride == 2:
+                block_hs = tuple(h for h in block_hs if h % 2 == 0) + (24, 32)
+            else:
+                block_hs = block_hs + DW_WIN_GRP_EXTRA_BLOCK_H
         for fold, waves, bh in itertools.product(
             DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
@@ -2421,8 +2439,11 @@ def _knob_grid(
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
                 if w <= 8 and w % per_group == 0
             )
+        block_hs = DW_WIN_MFMA_BLOCK_H
+        if caps is not None and caps.cpg > 1:
+            block_hs = block_hs + DW_WIN_GRP_EXTRA_BLOCK_H
         for fold, waves, bh in itertools.product(
-            DW_WIN_MFMA_FOLDS, waves_grid, DW_WIN_MFMA_BLOCK_H
+            DW_WIN_MFMA_FOLDS, waves_grid, block_hs
         ):
             yield dict(
                 w_fold=fold,
@@ -2805,6 +2826,20 @@ def _knob_grid(
                 rows_per_seg=rps,
                 target_blocks=tb,
             )
+        for (wk16, wk), pf, rps, tb in itertools.product(
+            WGRAD_GATHER_GRP_WAVES,
+            WGRAD_GATHER_GRP_PREFETCH,
+            WGRAD_GATHER_GRP_RPS,
+            WGRAD_GATHER_GRP_BLOCKS,
+        ):
+            yield dict(
+                wave_k16=wk16,
+                waves_k=wk,
+                prefetch=pf,
+                rows_per_seg=rps,
+                target_blocks=tb,
+                grouped=True,
+            )
     elif variant in (_DGRAD_PATCH, _DGRAD_SMALLC):
         from rocke.core.arch import ArchTarget
 
@@ -3139,7 +3174,7 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
 
     if knobs.get("mfma"):
-        if caps.stride == 2 and caps.cpg > 1:
+        if caps.cpg > 1 or caps.stride == 2:
             return None
         if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(caps.KH):
             return "the MFMA form is cached for 'same'-padded 3x3..9x9 only"
@@ -3652,6 +3687,21 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
+    if variant == "direct_wgrad_gather" and (knobs or {}).get("grouped"):
+        # Grouped, cpg == kpg baked, groups runtime: 32 groups.
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=32,
+            cpg=caps.cpg,
+            kpg=caps.cpg,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            stride=caps.stride,
+            dtype=dtype,
+        )
     if variant == "direct_wgrad_gather":
         # Dense, C baked, K runtime: a K wider than every block_k.
         return DirectConvProblem(
@@ -3943,6 +3993,7 @@ def _caps_jobs(
         _FWD_FLEX_MFMA,
         _DGRAD_FLEX_MFMA,
         "direct_wgrad_tiled",
+        "direct_wgrad_gather",
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):

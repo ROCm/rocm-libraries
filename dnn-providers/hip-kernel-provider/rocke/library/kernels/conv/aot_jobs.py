@@ -1078,7 +1078,9 @@ def _is_patch_geometry(geometry: tuple) -> bool:
         atom.family == "mma"
         and epilogue == "cshuffle"
         and (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
-        in CACHE_DGRAD_PATCH_GEOMETRIES | CACHE_DGRAD_PATCH_GEOMETRIES_V8
+        in CACHE_DGRAD_PATCH_GEOMETRIES
+        | CACHE_DGRAD_PATCH_GEOMETRIES_V8
+        | CACHE_DGRAD_TK128_GEOMETRIES
     )
 
 
@@ -1890,7 +1892,74 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
     )
 
 
-def _dgrad_jobs(
+#: WIP (gfx950): every uniform_k_decode dgrad job also gets its
+#: register-prefetch twin (DgradConvSpec.prefetch_global_regs, tagged ``pgr``).
+CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+#: WIP: A (dY) row pads of the gfx950 dgrad twins: 16 = 160-byte rows for
+#: tile_k 64 (24 and 32 measured: as many bank conflicts as the default 8).
+CACHE_DGRAD_A_PADS = (16,)
+#: WIP (gfx950): tile_k 128 dgrad geometries (tile_m, tile_n, tile_k, warp_m,
+#: warp_n, warp_tile, pipeline): half the K-loop barriers on small-M strided /
+#: patch dgrads (the winners of a tile_k 128 twin search on 42 patch / 1x1 s2
+#: rows); also patch geometries.
+CACHE_DGRAD_TK128_GEOMETRIES: frozenset = frozenset((
+    (32, 32, 128, 2, 2, 16, "mem"),
+    (32, 64, 128, 2, 2, 16, "mem"),
+    (64, 32, 128, 4, 2, 16, "mem"),
+    (64, 64, 128, 2, 4, 16, "compv4"),
+    (64, 128, 128, 1, 4, 16, "mem"),
+    (64, 128, 128, 2, 4, 32, "compv3"),
+    (64, 128, 128, 2, 4, 32, "compv4"),
+))
+#: WIP: split-K degrees of the patch dgrad (gfx950).
+CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
+
+
+def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw) -> Iterator[BuildJob]:
+    from dataclasses import replace
+
+    if kw.get("geometries") is None and arch in CACHE_DGRAD_PGR_ARCHS:
+        # WIP: the tile_k 128 geometries (small-M strided / patch dgrads).
+        da, db, _ = dtype_triple(dtype)
+        base = list(_geometries(target, mma_family, da, db, "dgrad"))
+        extra = [
+            g[:2] + (128,) + g[3:]
+            for g in base
+            if g[2] == 64
+            and g[7] == "cshuffle"
+            and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
+        ]
+        kw = {**kw, "geometries": base + extra}
+    for job in _dgrad_jobs_base(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw):
+        yield job
+        kw_ = job.spec_kwargs
+        if (
+            arch in CACHE_DGRAD_PGR_ARCHS
+            and kw_.get("uniform_k_decode")
+            and not kw_.get("async_dma")
+            and kw_.get("pipeline") != "wavelet"
+        ):
+            cfg = {**kw_, "prefetch_global_regs": True}
+            yield replace(
+                job,
+                identity=replace(job.identity, prefetch_global_regs=True),
+                spec_kwargs=cfg,
+            )
+            if kw_.get("tile_k") in (64, 128) and kw_.get("lds_k_pad") is None:
+                # WIP: a 160-byte A row (pad 16) instead of 144 bytes (pad 8),
+                # which conflicts on gfx950's LDS banks.
+                for pgr, pad in itertools.product((False, True), CACHE_DGRAD_A_PADS):
+                    cfg = {**kw_, "prefetch_global_regs": pgr, "lds_k_pad": pad}
+                    yield replace(
+                        job,
+                        identity=replace(
+                            job.identity, prefetch_global_regs=pgr, lds_k_pad=pad
+                        ),
+                        spec_kwargs=cfg,
+                    )
+
+
+def _dgrad_jobs_base(
     arch,
     dtype,
     wave_size,
@@ -2152,6 +2221,32 @@ def _dgrad_jobs(
                 spec_kwargs=cfg,
                 caps=caps,
             )
+            # WIP (gfx950): split-K patch GEMMs for small M (atomic cshuffle
+            # store through the patch columns; dX width 2).
+            if arch in CACHE_DGRAD_PGR_ARCHS and epilogue == "cshuffle":
+                for sk in CACHE_DGRAD_PATCH_SPLIT_KS:
+                    skcfg = {
+                        **cfg,
+                        "uniform_k_decode": False,
+                        "split_k": sk,
+                        "vector_size_c": 2,
+                    }
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=False,
+                            **skcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=skcfg,
+                        caps=caps,
+                    )
 
 
 def job_for_identity(identity: KernelIdentity) -> BuildJob:
