@@ -158,6 +158,17 @@ class FwdFlexMfmaSpec:
     # stride is moot, so the phases run along the columns only (a 1-D
     # dgrad with a column stride, e.g. 1 x 16 stride 8)
     h1: bool = False
+    # WIP: an output channel count that is not a multiple of 8 (e.g. 27, 36):
+    # the epilogue stores 16-bit elements, each masked by K (the 16-byte
+    # stores would be misaligned and cross into the next pixel); weight rows
+    # past K read zeros as in any partial K tile
+    k_tail: bool = False
+    # WIP: flattened reduction for C % 64 != 0 (C % 8 == 0): a step is 64
+    # consecutive elements of the (tap, channel) reduction, so a C48 3x3
+    # layer runs ceil(9 * 48 / 64) = 7 steps instead of 9 zero-padded ones.
+    # Each lane's 8-channel granule finds its own tap (granule index / (C / 8));
+    # the weights are the KRSC rows read linearly. No tap skipping.
+    flat: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -190,6 +201,8 @@ class FwdFlexMfmaSpec:
                 "wt": self.wt,
                 "ds": self.ds,
                 "h1": self.h1,
+                "kx": self.k_tail,
+                "fr": self.flat,
             },
         )
 
@@ -341,14 +354,26 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "bk must be 64, 128, 192 or 256"
     if spec.bk == 192 and spec.bx != 256:
         return "bk 192 needs bx 256"
-    if spec.c_tail:
+    if spec.flat:
+        if spec.c_tail or spec.wt or spec.ds or spec.cs != 1:
+            return "flat: no c_tail, wt, ds or cs"
+        if p.total_c % 8 or p.total_c % _CK == 0:
+            return f"flat: C {p.total_c} must be a multiple of 8 and not of {_CK}"
+        if spec.split_c > ceil_div(p.KH * p.KW * p.total_c, _CK):
+            return "flat: split_c exceeds the reduction chunks"
+    elif spec.c_tail:
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"c_tail: C {p.total_c} must be a multiple of 8 and not of {_CK}"
     elif p.total_c % _CK:
         return f"C {p.total_c} must be a multiple of {_CK}"
-    if p.total_k % 8:
+    if spec.k_tail:
+        if p.total_k % 8 == 0:
+            return f"k_tail: K {p.total_k} must not be a multiple of 8"
+        if spec.cs != 1 or spec.wt or spec.ds:
+            return "k_tail: no cs, wt or ds"
+    elif p.total_k % 8:
         return f"K {p.total_k} must be a multiple of 8 (16-byte output writes)"
-    if spec.split_c < 1 or spec.split_c > ceil_div(p.total_c, _CK):
+    if spec.split_c < 1 or (not spec.flat and spec.split_c > ceil_div(p.total_c, _CK)):
         return f"split_c {spec.split_c} must be in [1, C / {_CK}]"
     if p.KH * p.KW > 32:
         return "more than 32 taps (the DMA offset table's LDS)"
@@ -476,7 +501,16 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     # ds forms its pixel indices in ds_pix (no hw)
     f_hw = None if DS else _Div(b, hw)
     f_wo, f_nkt, f_g = _Div(b, p_Wo), _Div(b, nkt), _Div(b, G)
-    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK)) if spec.c_tail else b.div(C, ci(_CK))
+    FLAT = spec.flat
+    if FLAT:
+        CG = b.div(C, ci(8))  # granules per tap
+        RSG = b.mul(ci(R * S), CG)  # granules of a reduction row
+        f_cg = _Div(b, CG)
+        nch = b.div(b.add(RSG, ci(7)), ci(8))
+    elif spec.c_tail:
+        nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
+    else:
+        nch = b.div(C, ci(_CK))
     RSC = b.mul(ci(R * S), C)
     RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
     blk = b.block_id_x()
@@ -547,6 +581,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         for s in range(S):
             s0 = b.add(s0, b.select(b.cmp_lt(b.add(lo_w, ci(s * DW)), c0), c1, c0))
             s1 = b.sub(s1, b.select(b.cmp_ge(b.add(hi_w, ci(s * DW)), p_Wi), c1, c0))
+        if FLAT:  # one cursor tap; the chunks walk the whole reduction
+            r0, r1, s0, s1 = c0, c1, c0, c1
         # a tile reading only padding still runs one (zero) step
         empty = b.lor(b.cmp_ge(r0, r1), b.cmp_ge(s0, s1))
         r0, r1 = b.select(empty, c0, r0), b.select(empty, c1, r1)
@@ -750,14 +786,21 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             g_ok = b.cmp_lt(
                 b.add(b.mul(cur["ch"], ci(_CK)), b.mul(md(tl_c8, 8), ci(8))), C
             )
+        if FLAT:
+            # this lane's granule of the step: tap and channel granule
+            fl_ln = opaque_lane()
+            fl_g = b.add(b.mul(cur["ch"], ci(8)), b.xor(md(fl_ln, 8), dv(fl_ln, 8)))
+            g_ok = b.cmp_lt(fl_g, RSG)
+            tap = b.select(g_ok, f_cg.div(fl_g), c0)
+            fl_gran = b.mul(b.sub(fl_g, b.mul(tap, CG)), ci(16))
         ent = b.smem_load_vN(
             tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
         )
-        soff = b.mul(cur["ch"], ci(_CK * 2))
+        soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
         for i in range(NXI):
             e = ent if NXI == 1 else b.vec_extract(ent, i)
-            voff = b.add(e, h_gran)
-            if spec.c_tail:
+            voff = b.add(e, fl_gran if FLAT else h_gran)
+            if spec.c_tail or FLAT:
                 voff = b.select(g_ok, voff, oob)
             ops.append(("x", i, xr, voff, soff))
         wr = b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
@@ -796,7 +839,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 ci(R * S - 1),
                 b.sub(cur["fb"], b.add(b.mul(cur["r"], ci(SDH * S)), b.mul(cur["s"], ci(SDW)))),
             )
-        woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
+        if FLAT:  # the KRSC row read linearly
+            woff = b.mul(cur["ch"], ci(_CK * 2))
+        else:
+            woff = b.mul(b.add(b.mul(tap, C), b.mul(cur["ch"], ci(_CK))), c2)
         for i in range(NWI):
             wsh = ci(((i & 1) * 4 + (i >> 1) * 16) * 2)
             if NWI == 3:
@@ -809,7 +855,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     "w",
                     i,
                     wr,
-                    b.select(g_ok, cur["wo"], oob) if spec.c_tail else cur["wo"],
+                    b.select(g_ok, cur["wo"], oob) if spec.c_tail or FLAT else cur["wo"],
                     b.add(woff, b.mul(RSC, wsh)),
                 )
             )
@@ -985,6 +1031,15 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         words = permute(words)
                     val = b.vec_bitcast(b.vec_pack(words, I32), half8)
                     k = b.add(b.add(kbase, ci(cc * 32)), kq)
+                    if spec.k_tail:
+                        # 16-bit stores, each masked by K
+                        st1 = b.buffer_store_bf16 if dtype == "bf16" else b.buffer_store_f16
+                        e0 = b.mul(b.add(b.mul(xp, K), k), c2)
+                        for j in range(8):
+                            ok = b.land(xok, b.cmp_lt(b.add(k, ci(j)), K))
+                            off = b.select(ok, b.add(e0, ci(2 * j)), oob)
+                            st1(d_rsrc, off, c0, b.vec_extract(val, j))
+                        continue
                     ok = b.land(xok, b.cmp_lt(k, K))
                     off = b.select(ok, b.mul(b.add(b.mul(xp, K), k), c2), oob)
                     _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
@@ -1012,7 +1067,17 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                             b.vec_pack(permute([b.vec_extract(w, j) for j in range(4)]), I32),
                             v.type,
                         )
-                    b.buffer_store_vN_f32(s_rsrc, off, c0, v, 4)
+                    if spec.k_tail:
+                        # fp32 element stores, each masked by K
+                        e0 = b.mul(b.add(b.mul(xp, K), k), ci(4))
+                        for j in range(4):
+                            okj = b.land(xok, b.cmp_lt(b.add(k, ci(j)), K))
+                            b.buffer_store_f32(
+                                s_rsrc, b.select(okj, b.add(e0, ci(4 * j)), oob), c0,
+                                b.vec_extract(v, j),
+                            )
+                    else:
+                        b.buffer_store_vN_f32(s_rsrc, off, c0, v, 4)
                     if coal:
                         b.sched_barrier(0)
 
