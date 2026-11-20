@@ -32,6 +32,7 @@ __all__ = [
     "DIRECT_FWD_SMALLC_MFMA",
     "DIRECT_FWD_SMALLK_MFMA",
     "DIRECT_FWD_FLEX_MFMA",
+    "DIRECT_DGRAD_FLEX_MFMA",
     "DIRECT_FWD_PP_MFMA",
     "DIRECT_FWD_SMALLK_WMMA",
     "DIRECT_FWD_WMMA",
@@ -156,6 +157,10 @@ DIRECT_SPLIT_REDUCE = "direct_split_reduce"
 # of any filter / stride / dilation / padding (conv_direct_fwd_flex_mfma);
 # split_c > 1 writes the direct_split_reduce workspace.
 DIRECT_FWD_FLEX_MFMA = "direct_fwd_flex_mfma"
+# WIP: the same kernel running a strided dense dgrad in one launch over the
+# stride's output phases, on the dgrad's own filter (FwdFlexMfmaSpec ds + wt);
+# dgrad ABI, split_c > 1 folds through direct_split_reduce.
+DIRECT_DGRAD_FLEX_MFMA = "direct_dgrad_flex_mfma"
 # Wave64 MFMA (gfx950) dense 3x3 stride-1 forward that keeps input rows in
 # registers across the filter rows and reads pre-formatted weights straight
 # into VGPRs (conv_direct_fwd_rr_mfma) ...
@@ -184,6 +189,7 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
     "direct_wgrad_tiled",
     DIRECT_FWD_FLEX_MFMA,
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_FWD_RR_MFMA,
     DIRECT_FWD_TAP1D_MFMA,
     DIRECT_FWD_SMALLK_WMMA,
@@ -519,6 +525,12 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
 
         return FwdFlexMfmaSpec(problem=problem, name="rocke_fwd_flex_mfma", **knobs)
+    if variant == DIRECT_DGRAD_FLEX_MFMA:
+        from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
+
+        return FwdFlexMfmaSpec(
+            problem=problem, name="rocke_dgrad_flex_mfma", ds=True, **knobs
+        )
     if variant == DIRECT_FWD_RR_MFMA:
         from kernels.common.conv_direct_fwd_rr_mfma import FwdRrMfmaSpec
 
@@ -557,7 +569,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return dc.DirectReorganizeWeightsSpec(problem=problem, **knobs)
     if variant == DIRECT_DGRAD_TRANSPOSE_RTC:
         return dc.DirectTransposeWeightsDgradSpec(
-            problem=problem, runtime_channels=True
+            problem=problem, runtime_channels=True, **knobs
         )
     if variant == DIRECT_DGRAD_REORGANIZE_RTC:
         return dc.DirectReorganizeWeightsSpec(
@@ -924,7 +936,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
         if variant == DIRECT_SPLIT_REDUCE:
             spec.validate()
             return True, "ok"
-        if variant == DIRECT_FWD_FLEX_MFMA:
+        if variant in (DIRECT_FWD_FLEX_MFMA, DIRECT_DGRAD_FLEX_MFMA):
             from kernels.common.conv_direct_fwd_flex_mfma import fwd_flex_mfma_reason
 
             why = fwd_flex_mfma_reason(spec, arch)
@@ -1033,6 +1045,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DGRAD_REORGANIZE_RTC: dc.build_direct_reorganize_weights,
         DIRECT_SPLIT_REDUCE: dn.build_direct_conv_split_reduce,
         DIRECT_FWD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
+        DIRECT_DGRAD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
         DIRECT_FWD_RR_MFMA: frr.build_fwd_rr_mfma,
         DIRECT_FWD_RR_WFMT: frr.build_fwd_rr_wfmt,
         DIRECT_FWD_TAP1D_MFMA: ft1d.build_fwd_tap1d_mfma,

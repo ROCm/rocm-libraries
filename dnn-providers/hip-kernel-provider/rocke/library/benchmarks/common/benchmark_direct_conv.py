@@ -332,6 +332,8 @@ def parse_miopen_cmd_direct(cmd: str):
         # too), and the tiled wgrad takes a column padding
         or (miopen_args.forw == 2 and sH == 1 and groups == 1)
         or (miopen_args.forw == 2 and sH == 1 and not dilated)
+        # WIP: a 1-D strided dgrad (direct_dgrad_flex_mfma h1)
+        or (miopen_args.forw == 2 and one_d and groups == 1 and not dilated)
         or (miopen_args.forw == 4 and groups == 1 and sH == 1 and not dilated)
         or (
             miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated

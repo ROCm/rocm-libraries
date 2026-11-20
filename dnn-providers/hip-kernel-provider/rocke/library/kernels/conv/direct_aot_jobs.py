@@ -35,6 +35,7 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_SMALLC_MFMA as _FWD_SMALLC_MFMA,
     DIRECT_FWD_SMALLK_MFMA as _FWD_SMALLK_MFMA,
     DIRECT_FWD_FLEX_MFMA as _FWD_FLEX_MFMA,
+    DIRECT_DGRAD_FLEX_MFMA as _DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_TRANSPOSE_RTC as _TRANSPOSE_RTC,
     DIRECT_FWD_PP_MFMA as _FWD_PP_MFMA,
     DIRECT_FWD_SMALLK_WMMA as _FWD_SMALLK,
@@ -1225,6 +1226,20 @@ FWD_FLEX_LAYERS = (
     (5, 5, 2, 2, 1, 1, 1),
     (5, 5, 4, 4, 1, 1, 1),
 )
+# WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, KW, PAD,
+# pad_w, stride) (h1, the 1 x S one-row form, is not cached: no A/B win), and
+# its (bk, split_c, bx, wt) knobs, the A/B winners (wt: the dgrad's own
+# filter, else the transposed one; wt with bk 256 at bx 256 spills)
+DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (2, 2, 0, 0, 2))
+DGRAD_FLEX_KNOBS = (
+    (256, 1, 256, False),
+    (128, 1, 128, True),
+    (128, 4, 128, True),
+    (128, 1, 256, True),
+    (256, 1, 128, True),
+    (256, 1, 128, False),
+    (128, 1, 256, False),
+)
 # WIP: split_c of the transposed-filter (dgrad via forward) tiles
 FWD_FLEX_WT_SPLITS = (1, 2, 3, 4, 6, 8)
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
@@ -2072,6 +2087,21 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for kh, kw, pad, pw, st, dh, dw in FWD_FLEX_LAYERS
         ),
     ),
+    _DGRAD_FLEX_MFMA: (
+        "dgrad",
+        tuple(
+            DirectCaps(
+                KH=kh,
+                kw=0 if kw == kh else kw,
+                PAD=pad,
+                pad_w=-1 if pw == pad else pw,
+                stride=st,
+                cpg=0,
+                kpg=0,
+            )
+            for kh, kw, pad, pw, st in DGRAD_FLEX_LAYERS
+        ),
+    ),
     # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3, pad 1,
     # stride 1; C and K runtime (multiples of 128). Pulls in its weight-format
     # helper (_rr_wfmt_job).
@@ -2910,6 +2940,18 @@ def _knob_grid(
                 if bk == 128:  # K256 x X256 (8 k-tiles per wave) spills
                     yield dict(bk=bk, split_c=sc, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
+    elif variant == _DGRAD_FLEX_MFMA:
+        if arch != "gfx950":
+            return
+        for bk, sc, bx, wt in DGRAD_FLEX_KNOBS:
+            kn = dict(bk=bk, split_c=sc)
+            if bx != 256:
+                kn["bx"] = bx
+            if wt:
+                kn["wt"] = True
+            if caps is not None and caps.KH == 1:
+                kn["h1"] = True
+            yield kn
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
@@ -3099,8 +3141,8 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     if knobs.get("mfma"):
         if caps.stride == 2 and caps.cpg > 1:
             return None
-        if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
-            return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
+        if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(caps.KH):
+            return "the MFMA form is cached for 'same'-padded 3x3..9x9 only"
         return None
     want_dot2 = caps.KW >= 5 and arch in DW_DGRAD_WIN_DOT2_ARCHES
     if knobs["dot2"] != want_dot2:
@@ -3527,6 +3569,9 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant == _DGRAD_FLEX_MFMA:
+        base = probe_problem(caps, dtype, None, None)
+        return replace(base, H=1) if (knobs or {}).get("h1") else base
     if variant == _FWD_FLEX_MFMA and (knobs or {}).get("cs", 1) == 4:
         # WIP: the in-block split needs an even chunk count per split-C piece
         cpg = max(128 * knobs.get("split_c", 1), 256)
@@ -3896,6 +3941,7 @@ def _caps_jobs(
         _FWD_TAP1D_MFMA,
         _FWD_ROWSTREAM_MFMA,
         _FWD_FLEX_MFMA,
+        _DGRAD_FLEX_MFMA,
         "direct_wgrad_tiled",
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
@@ -3975,22 +4021,36 @@ def _caps_jobs(
                 )
             )
         if (
-            variant in ("direct_nongrouped", _FWD_FLEX_MFMA)
+            variant in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1
         ):
             cell.append(_split_reduce_job(arch, wave_size, knobs["split_c"], dtype))
-        if variant == _FWD_FLEX_MFMA and caps.stride == 1:
-            # WIP: the runtime-channel filter transpose of dgrad via forward
-            # (direct_kernel_sweep.dgrad_via_fwd_plans) for this filter
+        if variant == _DGRAD_FLEX_MFMA and not knobs.get("wt"):
+            # WIP: its filter transpose (the tiled form of dgrad via forward's)
+            tkn = {"tiled": True}
             cell.append(
                 _job(
                     _helper_identity(
-                        arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), {}, dtype
+                        arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), tkn, dtype
                     ),
                     dgrad_transpose_rtc_caps(caps),
-                    {},
+                    tkn,
                 )
             )
+        if variant == _FWD_FLEX_MFMA and caps.stride == 1:
+            # WIP: the runtime-channel filter transpose of dgrad via forward
+            # (direct_kernel_sweep.dgrad_via_fwd_plans) for this filter, per
+            # element and tiled
+            for tkn in ({}, {"tiled": True}):
+                cell.append(
+                    _job(
+                        _helper_identity(
+                            arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), tkn, dtype
+                        ),
+                        dgrad_transpose_rtc_caps(caps),
+                        tkn,
+                    )
+                )
         if variant in _MFMA_DGRAD:
             for helper, helper_knobs, _, _ in direct_dgrad_weight_transforms(
                 knobs, variant
