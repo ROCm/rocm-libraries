@@ -1893,6 +1893,8 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
 #: WIP (gfx950): every uniform_k_decode dgrad job also gets its
 #: register-prefetch twin (DgradConvSpec.prefetch_global_regs, tagged ``pgr``).
 CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+#: WIP: split-K degrees of the patch dgrad (gfx950).
+CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
 
 def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw) -> Iterator[BuildJob]:
@@ -2177,6 +2179,32 @@ def _dgrad_jobs_base(
                 spec_kwargs=cfg,
                 caps=caps,
             )
+            # WIP (gfx950): split-K patch GEMMs for small M (atomic cshuffle
+            # store through the patch columns; dX width 2).
+            if arch in CACHE_DGRAD_PGR_ARCHS and epilogue == "cshuffle":
+                for sk in CACHE_DGRAD_PATCH_SPLIT_KS:
+                    skcfg = {
+                        **cfg,
+                        "uniform_k_decode": False,
+                        "split_k": sk,
+                        "vector_size_c": 2,
+                    }
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=False,
+                            **skcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=skcfg,
+                        caps=caps,
+                    )
 
 
 def job_for_identity(identity: KernelIdentity) -> BuildJob:

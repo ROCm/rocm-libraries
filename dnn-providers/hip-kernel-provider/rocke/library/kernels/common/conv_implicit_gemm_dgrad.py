@@ -1344,8 +1344,10 @@ def _patch_conflict(spec: "DgradConvSpec") -> str:
     """
     if not spec.patch:
         return ""
-    if spec.split_k != 1:
-        return "patch requires split_k == 1 (the atomic epilogue has no patch store)"
+    if spec.split_k != 1 and spec.epilogue != "cshuffle":
+        # WIP: the cshuffle split-K epilogue takes the tilde address function,
+        # patch columns included; the plain atomic epilogue does not.
+        return "patch with split_k > 1 needs the cshuffle epilogue"
     if spec.pipeline == "wavelet":
         return "patch is not supported with pipeline='wavelet'"
     if spec.problem.groups != 1:
