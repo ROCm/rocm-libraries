@@ -1719,6 +1719,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k in DW_WIN_FWD_G8_FILTERS
             for c in DW_WIN_FWD_GROUP_CH
             for s in (2, 1)  # WIP: stride 1 too (native filter, no transpose)
+        )
+        # WIP: depthwise stride-2 dgrad on the MFMA form (zero-upsampled dY).
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1)
+            for k in (3, 5, 7)
         ),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
@@ -3127,7 +3132,7 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
     from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
 
     if knobs.get("mfma"):
-        if caps.cpg > 1:
+        if caps.cpg > 1 or caps.stride == 2:
             return None
         if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
             return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
