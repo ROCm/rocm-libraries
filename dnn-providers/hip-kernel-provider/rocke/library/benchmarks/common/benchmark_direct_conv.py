@@ -2437,7 +2437,10 @@ def _measure_plans(
         """Peak-normalised rel-err of one plan against the case's reference."""
         nonlocal rc
 
-        rt.memset(ptrs[out_name], 0, Out_t.nbytes)
+        # WIP: ROCKE_VERIFY_POISON=<byte> fills the output first (a plan
+        # that skips part of it then fails instead of passing on zeros)
+        poison = int(os.environ.get("ROCKE_VERIFY_POISON", "0"), 0)
+        rt.memset(ptrs[out_name], poison if out_name != "dw" else 0, Out_t.nbytes)
         # Two-stage wgrad scratch accumulates too: zeroed again for the
         # verified launch, as the target is.
         for name in plan.zeroed:
