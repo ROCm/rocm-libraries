@@ -1250,12 +1250,25 @@ FWD_FLEX_LAYERS = (
     (5, 5, 0, 0, 1, 1, 1),
     (5, 5, 2, 2, 1, 1, 1),
     (5, 5, 4, 4, 1, 1, 1),
+    # WIP: the 1-D 1 x 16 stride-8 forward (H = 1: the row stride is moot)
+    (1, 16, 0, 4, 8, 1, 1),
 )
 # WIP: the strided dense dgrads of direct_dgrad_flex_mfma, (KH, KW, PAD,
 # pad_w, stride) (h1, the 1 x S one-row form, is not cached: no A/B win), and
 # its (bk, split_c, bx, wt) knobs, the A/B winners (wt: the dgrad's own
 # filter, else the transposed one)
-DGRAD_FLEX_LAYERS = ((3, 3, 1, 1, 2), (3, 3, 0, 0, 2), (2, 2, 0, 0, 2))
+DGRAD_FLEX_LAYERS = (
+    (3, 3, 1, 1, 2),
+    (3, 3, 0, 0, 2),
+    (2, 2, 0, 0, 2),
+    # WIP: the 1-D 1 x 16 stride-8 dgrad (h1) and the 1 x 1 stride-2 one (zf:
+    # dX's odd rows / columns are zeros the epilogue stores)
+    (1, 16, 0, 4, 8),
+    (1, 1, 0, 0, 2),
+)
+# WIP: (bk, bx) of the zf tiles (on the dgrad's own filter, split_c 1)
+# (X256 x K256 spills on the wt epilogue: not offered)
+DGRAD_FLEX_ZF_KNOBS = ((256, 128), (128, 256), (128, 128), (192, 256))
 DGRAD_FLEX_KNOBS = (
     (256, 1, 256, False),
     (256, 1, 256, True),
@@ -3061,6 +3074,15 @@ def _knob_grid_base(
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
             return
+        if caps is not None and caps.KH == caps.KW == 1:
+            for (bk, bx), ct in itertools.product(DGRAD_FLEX_ZF_KNOBS, (False, True)):
+                kn = dict(bk=bk, split_c=1, wt=True, zf=True)
+                if bx != 256:
+                    kn["bx"] = bx
+                if ct:
+                    kn["c_tail"] = True
+                yield kn
+            return
         for bk, sc, bx, wt in DGRAD_FLEX_KNOBS:
             kn = dict(bk=bk, split_c=sc)
             if bx != 256:
@@ -3694,6 +3716,9 @@ def probe_problem(
 
     if variant == _DGRAD_FLEX_MFMA:
         base = probe_problem(caps, dtype, None, None)
+        if (knobs or {}).get("c_tail"):
+            # WIP: the reduction runs over dY's channels; a tail needs K % 64
+            base = replace(base, kpg=base.kpg + 8)
         return replace(base, H=1) if (knobs or {}).get("h1") else base
     if variant == _FWD_FLEX_MFMA and (knobs or {}).get("cs", 1) == 4:
         # WIP: the in-block split needs an even chunk count per split-C piece
