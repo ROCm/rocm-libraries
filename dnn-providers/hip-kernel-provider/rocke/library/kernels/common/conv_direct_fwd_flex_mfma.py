@@ -195,6 +195,11 @@ class FwdFlexMfmaSpec:
     # stride is moot, so the phases run along the columns only (a 1-D
     # dgrad with a column stride, e.g. 1 x 16 stride 8)
     h1: bool = False
+    # WIP ds where one output phase has every tap and the others none (a
+    # 1 x 1 stride-2 dgrad): the items cover that phase only and the
+    # epilogue also stores the zeros of the tapless phases' pixels next to
+    # each stored one (one launch, no memset of dX)
+    zf: bool = False
     # WIP: an output channel count that is not a multiple of 8 (e.g. 27, 36):
     # the epilogue stores 16-bit elements, each masked by K (the 16-byte
     # stores would be misaligned and cross into the next pixel); weight rows
@@ -239,6 +244,7 @@ class FwdFlexMfmaSpec:
                 "wt": self.wt,
                 "ds": self.ds,
                 "h1": self.h1,
+                "zf": self.zf,
                 "kx": self.k_tail,
                 "fr": self.flat,
             },
@@ -249,7 +255,7 @@ class FwdFlexMfmaSpec:
         if self.ds:
             sh, sw = ds_strides(self)
             nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
-            return sh * sw * ceil_div(nxp, self.bx) * ceil_div(p.total_c, self.bk) * self.split_c
+            return len(ds_order(self)) * ceil_div(nxp, self.bx) * ceil_div(p.total_c, self.bk) * self.split_c
         tiles = ceil_div(p.N * p.Ho * p.Wo, self.bx) * ceil_div(p.total_k, self.bk)
         return tiles * self.split_c
 
@@ -284,6 +290,32 @@ def ds_phases(spec: FwdFlexMfmaSpec):
             ax.append((t, t - 1 - q, r0 + st * (t - 1)))
         out.append(ax)
     return out
+
+
+def ds_order(spec: FwdFlexMfmaSpec):
+    """The output phases (a, b) a ``ds`` dgrad runs items for, in falling tap
+    count (``zf``: the phases with taps only)."""
+    sh, sw = ds_strides(spec)
+    ph, pw = ds_phases(spec)
+    out = sorted(
+        ((a, c) for a in range(sh) for c in range(sw)), key=lambda ac: -ph[ac[0]][0] * pw[ac[1]][0]
+    )
+    if spec.zf:
+        out = [(a, c) for a, c in out if ph[a][0] * pw[c][0] > 0]
+    return out
+
+
+def ds_zero_deltas(spec: FwdFlexMfmaSpec):
+    """``zf``: (row, column) offsets from the pixels of the one phase with
+    taps to those of each tapless phase."""
+    sh, sw = ds_strides(spec)
+    (a0, b0), = ds_order(spec)
+    return [(a - a0, c - b0) for a in range(sh) for c in range(sw) if (a, c) != (a0, b0)]
+
+
+# zf: the dX pixel index of the epilogue's LDS table keeps the low ZF_BITS
+# bits; bit ZF_BITS + d flags that tapless neighbour d lies inside dX
+ZF_BITS = 26
 
 
 def ds_strides(spec: FwdFlexMfmaSpec) -> Tuple[int, int]:
@@ -337,7 +369,16 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
             return "ds: a dense strided dgrad without dilation"
         if spec.h1 and (p.H != 1 or p.KH != 1 or p.PAD != 0):
             return "h1: one dX row, a 1 x S filter and no row padding"
-        if any(t < 1 or pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax):
+        if spec.zf:
+            if spec.split_c != 1 or spec.h1 or not spec.wt or not EPI_IMM:
+                return "zf: split_c 1 and wt only, no h1"
+            if len(ds_order(spec)) != 1 or len(ds_zero_deltas(spec)) + ZF_BITS > 31:
+                return "zf: one output phase with taps, the others none"
+            if p.N * p.H * p.W >= 1 << ZF_BITS:
+                return f"zf: dX pixels exceed 2^{ZF_BITS}"
+            if any(pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax if t > 0):
+                return "ds: an input offset out of range"
+        elif any(t < 1 or pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax):
             return "ds: an output phase without taps"
         if p.Ho < 1 or p.Wo < 1:
             return "empty dY"
@@ -511,10 +552,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         C, K = K, C
         SDH, SDW = ds_strides(spec)
         PHS_H, PHS_W = ds_phases(spec)
-        PORD = sorted(
-            ((a, c) for a in range(SDH) for c in range(SDW)),
-            key=lambda ac: -PHS_H[ac[0]][0] * PHS_W[ac[1]][0],
-        )
+        PORD = ds_order(spec)
 
     tid = b.thread_id_x()
     lane = md(tid, _WAVE)
@@ -537,7 +575,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         hwq = b.mul(Hq, Wq)
         NXP = b.mul(p_N, hwq)
         TPP = b.div(b.add(NXP, ci(BX - 1)), ci(BX))
-        nxt = b.mul(TPP, ci(SDH * SDW))
+        nxt = b.mul(TPP, ci(len(PORD)))
         NX = b.mul(p_N, b.mul(p_Ho, p_Wo))  # dX pixels (split-C slab rows)
     else:
         hw = b.mul(p_Ho, p_Wo)
@@ -712,6 +750,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 ow = b.add(b.mul(qj, ci(SDW)), pb)
                 ook = b.land(xok, b.land(b.cmp_lt(oh, p_Ho), b.cmp_lt(ow, p_Wo)))
                 op = b.add(b.mul(b.add(b.mul(n, p_Ho), oh), p_Wo), ow)
+                if spec.zf:
+                    for d, (da, db) in enumerate(ds_zero_deltas(spec)):
+                        zok = b.land(
+                            b.cmp_lt(b.add(oh, ci(da)), p_Ho), b.cmp_lt(b.add(ow, ci(db)), p_Wo)
+                        )
+                        op = b.add(op, b.select(zok, ci(1 << (ZF_BITS + d)), c0))
                 b.smem_store_vN(
                     opix_s,
                     [c0, b.add(b.mul(md(info["rnd"], 3), ci(BX)), xi)],
@@ -1130,7 +1174,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 n=1,
             )
             e = b.vec_extract(e, 0) if isinstance(e.type, VectorType) else e
+            if spec.zf:
+                zfl[0] = e
+                return b.cmp_ge(e, c0), b.land(e, ci((1 << ZF_BITS) - 1))
             return b.cmp_ge(e, c0), e
+
+        zfl = [None]
 
         if SP == 1:
             kq = b.add(b.mul(dv(q, 2), ci(16)), b.mul(md(q, 2), ci(8)))  # = 8 q
@@ -1161,12 +1210,27 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     b0 = b.select(
                         xok, b.mul(b.add(b.mul(xp, K), b.add(kbase, kq)), c2), oob
                     )
+                zb = []
+                if spec.zf:
+                    # the tapless neighbours' pixels: zeros
+                    for d, (da, db) in enumerate(ds_zero_deltas(spec)):
+                        zok = b.land(
+                            xok, b.cmp_ne(b.land(zfl[0], ci(1 << (ZF_BITS + d))), c0)
+                        )
+                        dp = b.add(b.mul(ci(da), p_Wo), ci(db))
+                        zb.append(b.select(zok, b.add(b0, b.mul(b.mul(dp, K), c2)), oob))
                 for cc in range(KT // 2):
                     words = packed[xt, cc]
                     if coal:
                         words = permute(words)
                     val = b.vec_bitcast(b.vec_pack(words, I32), half8)
                     k = b.add(b.add(kbase, ci(cc * 32)), kq)
+                    if zb:
+                        kok = b.cmp_lt(kq, b.sub(klim, ci(cc * 32)))
+                        zv = b.vec_bitcast(b.vec_pack([c0] * 4, I32), half8)
+                        for z in zb:
+                            off = b.add(b.select(kok, z, oob), ci(cc * 64))
+                            _buf_store_vN(b, dtype, d_rsrc, off, c0, zv, 4)
                     if spec.k_tail:
                         # 16-bit stores, each masked by K
                         st1 = b.buffer_store_bf16 if dtype == "bf16" else b.buffer_store_f16
