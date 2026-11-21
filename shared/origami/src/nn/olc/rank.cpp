@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -18,6 +21,30 @@
 namespace origami::nn::olc {
 
 namespace features = nn::features::gemm_olc;
+
+namespace {
+std::FILE* dump_file() {
+  static std::FILE* f = [] {
+    const char* path = std::getenv("ORIGAMI_OLC_DUMP_FEATURES");
+    return (path && *path) ? std::fopen(path, "a") : nullptr;
+  }();
+  return f;
+}
+std::mutex& dump_mutex() {
+  static std::mutex m;
+  return m;
+}
+}  // namespace
+
+bool feature_dump_enabled() { return dump_file() != nullptr; }
+
+void feature_dump_write(const std::string& text) {
+  std::FILE* f = dump_file();
+  if (!f) return;
+  std::lock_guard<std::mutex> lock(dump_mutex());
+  std::fputs(text.c_str(), f);
+  std::fflush(f);
+}
 
 status_t corrector_t::check_problem(const problem_t&  problem,
                                   const hardware_t& hardware,
@@ -164,6 +191,39 @@ void corrector_t::rank_checked(const problem_t& problem, const hardware_t& hardw
       }
       row[j] = std::isfinite(all[s]) ? all[s] : 0.0;
     }
+  }
+  if (feature_dump_enabled()) {
+    std::string text;
+    static bool header = false;
+    if (!header) {
+      header = true;
+      text += "H\tM\tN\tK\tbatch\ttransA\ttransB\tnum_cus\tcand\tconfig_index\torigami_latency";
+      for (const auto& name : features::slot_names()) text += "\t" + name;
+      text += "\n";
+    }
+    char buf[64];
+    for (std::size_t i = 0; i < n; ++i) {
+      const candidate_t& c = candidates[i];
+      features::extract(problem, hardware, c, all.data(), nullptr, available.data());
+      text += "F\t" + std::to_string(problem.size.m) + "\t" + std::to_string(problem.size.n) + "\t" +
+              std::to_string(problem.size.k) + "\t" + std::to_string(problem.batch) + "\t" +
+              (problem.a_transpose == transpose_t::T ? "T" : "N") + "\t" +
+              (problem.b_transpose == transpose_t::T ? "T" : "N") + "\t" +
+              std::to_string(problem.num_cus) + "\t" + std::to_string(i) + "\t" +
+              std::to_string(c.config->index);
+      std::snprintf(buf, sizeof(buf), "\t%.17g", c.origami_latency);
+      text += buf;
+      for (std::size_t s = 0; s < features::num_columns; ++s) {
+        if (!available[s]) {
+          text += "\tNA";
+          continue;
+        }
+        std::snprintf(buf, sizeof(buf), "\t%.17g", all[s]);
+        text += buf;
+      }
+      text += "\n";
+    }
+    feature_dump_write(text);
   }
   res.yhat.resize(n);
   model_->evaluate_batch(rows.data(), n, res.yhat.data());
