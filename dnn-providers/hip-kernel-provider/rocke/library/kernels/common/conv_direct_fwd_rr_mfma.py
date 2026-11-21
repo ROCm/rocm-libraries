@@ -108,7 +108,8 @@ PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
 # WIP: each step forms its DMAs' row offsets, row checks and LDS addresses
 # from a few per-tile scalars (opaque copies) instead of holding one of each
 # per DMA across the chunk loop (those spilled to VGPR lanes: v_readlane /
-# v_writelane in the memory phase)
+# v_writelane in the memory phase). Not for unfold (few spills; A/B -0.7%) nor
+# odd_c (its two-tile body then spills VGPRs to scratch: 2x slower).
 RR_SLIM = 1
 # WIP: a step's 12 weight tiles from 3 scalar offsets, the rest in the
 # instruction's immediate offset (12 s_add per step -> 3)
@@ -467,6 +468,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     STEP_B = _step_b(KW, NWK)
     CHUNK_B = FSTEPS * STEP_B
     STORES = _stores(KW)
+    SLIM = RR_SLIM and not spec.unfold and not spec.odd_c
+    WIMM = RR_WIMM and not spec.unfold and not spec.odd_c
     ST_AUX = 0 if KW == 3 else _ST_NT
 
     b = IRBuilder(spec.kernel_name())
@@ -673,7 +676,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     lane16 = b.mul(lane, ci(16))
 
     def load_w(soff: Value) -> List[List[Value]]:
-        if RR_WIMM:
+        if WIMM:
             # tile i at soff + (i // 4) * 4 KiB plus (i % 4) KiB in the immediate
             sg = [soff] + [b.add(soff, ci(g * 4096)) for g in range(1, ceil_div(3 * KW, 4))]
             return [
@@ -732,7 +735,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
                 else:
                     wf[hv] = load_w(b.add(wsoff, ci(ws * STEP_B)))
             nd = max(0, min(DPS, DMA_N - j * DPS))
-            sq = dma_scalars(dctx, dch) if RR_SLIM and nd else None
+            sq = dma_scalars(dctx, dch) if SLIM and nd else None
             for d in range(nd):
                 dma_u(j * DPS + d, dctx, dch, 1 - cur, lt, ls, sq)
             for hv in HALVES:
