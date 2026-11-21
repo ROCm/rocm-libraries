@@ -94,6 +94,12 @@ CS4_SBASE = 1
 # on the plain resources, the weight offsets' products formed per step)
 CS4_SLIM = 1
 CS4_PROBE = 0  # timing probes (wrong results): 1 no epilogue, 2 no table build, 4 no item prologue wait
+# WIP cs 4 wt: the transposing reads' lane part from shifts and masks of the
+# lane (per step) instead of signed divisions of an opaque copy
+CS4_WT_BITS = 1
+# WIP cs 2 wt: the transposing reads' lane part formed once per kernel (one
+# VGPR) instead of per step
+CS2_WT_HOIST = 1
 # WIP: the epilogue's store offsets as one select per 16-pixel tile plus the
 # channel step as the store's immediate offset (K range: a compare of the
 # lane's channel with a scalar limit per store)
@@ -206,11 +212,19 @@ class FwdFlexMfmaSpec:
     # Each lane's 8-channel granule finds its own tap (granule index / (C / 8));
     # the weights are the KRSC rows read linearly. No tap skipping.
     flat: bool = False
+    # WIP: a wave owns 128 pixels x bk / 4 channels (8 x-tiles, the group's
+    # four waves side by side along K) instead of 64 x bk / 2: the weight
+    # fragments are the smaller operand, half as many A reads per step (the
+    # reference's dgrad wave shape; with wt every A fragment costs two
+    # transposing reads). bx 256, bk 128 / 256, cs 1.
+    xt8: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
     @property
     def kt(self) -> int:
+        if self.xt8:
+            return self.bk // 64
         return self.bk // (16 * (4 // (self.bx // 128)))
 
     @property
@@ -241,6 +255,7 @@ class FwdFlexMfmaSpec:
                 "h1": self.h1,
                 "kx": self.k_tail,
                 "fr": self.flat,
+                "x8": self.xt8,
             },
         )
 
@@ -371,8 +386,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.cs not in (1, 2, 4):
         return "cs must be 1, 2 or 4"
     if spec.cs == 2:
-        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or spec.wt or spec.ds or spec.flat:
-            return "cs 2: bx 128 and bk 256 only, no c_tail, wt, ds or flat"
+        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or spec.ds or spec.flat:
+            return "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat"
         if (p.KH * p.KW) % 3:
             return "cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)"
         if p.total_c % _CK:
@@ -414,6 +429,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "bk must be 64, 128, 192 or 256"
     if spec.bk == 192 and spec.bx != 256:
         return "bk 192 needs bx 256"
+    if spec.xt8 and (spec.bx != 256 or spec.bk not in (128, 256) or spec.cs != 1):
+        return "xt8: bx 256, bk 128 / 256, cs 1 only"
     if spec.flat:
         if spec.c_tail or spec.wt or spec.ds or spec.cs != 1:
             return "flat: no c_tail, wt, ds or cs"
@@ -468,9 +485,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     io_type = _io_type(dtype)
     BK, KT, SP = spec.bk, spec.kt, spec.split_c
     BX = spec.bx
+    XT = 8 if spec.xt8 else _XT  # 16-pixel MFMA tiles per wave
     WKN = BK // (KT * 16)  # waves of a group along K
     WXN = 4 // WKN  # ... and along X
-    assert WKN * WXN == 4 and WXN * 64 * 2 == BX
+    assert WKN * WXN == 4 and WXN * XT * 16 * 2 == BX
     NXI, NWI = BX // 64, BK // 64  # DMA instructions per wave per step
     R, S = p.KH, p.KW
     SH, PH, PW, DH, DW = p.stride, p.PAD, p.PAD_W, p.dil_h, p.dil_w
@@ -870,7 +888,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     h_xin, h_kw = [], []
     for h in range(2):
         sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
-        xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(64))), h_r16)
+        xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(XT * 16))), h_r16)
         krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
         h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
         h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
@@ -987,7 +1005,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
         for h in range(2):
             bl = []
-            for xt in range(_XT):
+            for xt in range(XT):
                 tick()
                 bl.append(
                     b.smem_load_vN(
@@ -1060,11 +1078,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         """The step's MFMAs; ``inter`` callables are spread evenly between them
         (pinned by scheduling barriers)."""
         accs = list(accs)
-        n = 2 * _XT * KT
+        n = 2 * XT * KT
         every = n // len(inter) if inter else 0
         j = 0
         for h in range(2):
-            for xt in range(_XT):
+            for xt in range(XT):
                 for kt in range(KT):
                     if every and j % every == 0 and j // every < len(inter):
                         b.sched_barrier(0)
@@ -1113,7 +1131,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             return out
         xbase = b.add(
             b.add(b.mul(tx, ci(BX)), b.mul(g, ci(BX // 2))),
-            b.add(b.mul(wx, ci(64)), l16),
+            b.add(b.mul(wx, ci(XT * 16)), l16),
         )
         kbase = b.add(b.mul(tk, ci(BK)), b.mul(wk, ci(KT * 16)))
 
@@ -1135,7 +1153,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         if SP == 1:
             kq = b.add(b.mul(dv(q, 2), ci(16)), b.mul(md(q, 2), ci(8)))  # = 8 q
             packed = {}
-            for xt in range(_XT):
+            for xt in range(XT):
                 for cc in range(KT // 2):
                     da = b.vec_bitcast(
                         _trunc_f32(b, dtype, accs[xt * KT + 2 * cc]), i32x2
@@ -1155,7 +1173,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 # registers from the freed half (interleaved, K256 spills)
                 b.sched_barrier(0)
             klim = b.sub(K, kbase)  # channels left from the wave's first
-            for xt in range(_XT):
+            for xt in range(XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
                 if EPI_IMM and not spec.k_tail:
                     b0 = b.select(
@@ -1199,7 +1217,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 kq = b.mul(q, ci(4))
             else:
                 kq = b.add(b.mul(md(q, 2), ci(8)), b.mul(dv(q, 2), ci(4)))
-            for xt in range(_XT):
+            for xt in range(XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
                 for kt in range(KT):
                     k = b.add(b.add(kbase, ci(kt * 16)), kq)
@@ -1230,7 +1248,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     zero = b.zero_vec_f32(4)
     names = SC + LN
 
-    nacc = _XT * KT
+    nacc = XT * KT
     vec4 = zero.type
 
     def step(accs, cur, st: int, g1: bool):
@@ -1663,6 +1681,28 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             # group kt one XOR
             def t_lane():
                 ln0 = opaque_lane()
+                if CS4_WT_BITS:
+                    # the lane fields are disjoint bit ranges (BK 128): row
+                    # 8 tb + ti at 1024 / 128, swz = ti | 4 (tb & 1) at 16,
+                    # P(tj) at 4 -- shifts and masks of the (opaque, so
+                    # signedness-unknown) lane instead of divisions
+                    assert BK == 128
+
+                    def bits(sh: int, mask: int, to: int) -> Value:
+                        v = b.land(b.lshr(ln0, ci(sh)) if sh else ln0, ci(mask))
+                        return b.shl(v, ci(to)) if to else v
+
+                    # in bytes (each field one bit higher): the fragment's
+                    # XOR stays in the byte domain and the exact halving to
+                    # the element index folds into the read's address
+                    lp = b.lor(
+                        b.lor(
+                            b.lor(bits(4, 3, 11), bits(2, 3, 8)),
+                            b.lor(bits(2, 3, 5), bits(4, 1, 7)),
+                        ),
+                        b.lor(bits(0, 1, 4), bits(1, 1, 3)),
+                    )
+                    return b.lor(lp, b.shl(b.add(ci(gb + IN_E), b.mul(sl, ci(32 * BK))), c1))
                 t_tb, t_ti, t_tj = dv(ln0, 16), md(dv(ln0, 4), 4), md(ln0, 4)
                 t_swz = b.add(t_ti, b.mul(md(t_tb, 2), ci(4)))
                 return b.add(
@@ -1683,7 +1723,10 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 a = []
                 t_l = t_lane()  # per step: a kept register costs spills
                 for kt in range(KT):
-                    base = b.xor(t_l, ci(kt * 16)) if kt else t_l
+                    if CS4_WT_BITS:
+                        base = b.lshr(b.xor(t_l, ci(kt * 32)) if kt else t_l, c1)
+                    else:
+                        base = b.xor(t_l, ci(kt * 16)) if kt else t_l
                     lo = b.ds_read_tr16_b64(st_s[st], c0, base, dtype=io_type)
                     hi = b.ds_read_tr16_b64(st_s[st], c0, b.add(base, ci(4 * BK)), dtype=io_type)
                     a.append(b.vec_concat(lo, hi))
@@ -2388,7 +2431,55 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     h_kw = b.add(ci(IN_E), b.add(b.mul(b.add(b.mul(ki, ci(128)), r16), ci(_CK)), h_sl))
     h_tab = b.mul(b.add(b.mul(wave, ci(8)), dv(lane, 8)), ci(NXI))
 
+    RSK = b.mul(ci(RS), K)  # wt: a reduction row of the KRSC filter
+    GQ = dv(wave, 4)  # the group: its 32-row half of a step's 64
+
+    def wlane_wt(tk: Value):
+        """wt: the weight DMA lane parts (piece q = 4 wave + i, half q // 16
+        = the group, rows 4 (q % 16) + lane // 16; slot l % 16 of a row takes
+        group (l % 16) // 2 ^ (l // 16) ^ 4 ((q >> 1) & 1), i.e. bit 1 of i)
+        and the item's first output (bytes, with the wave's half)."""
+        wl = opaque_lane()
+        w16 = b.land(b.lshr(wl, ci(4)), ci(3))
+        s16 = b.land(wl, ci(15))
+        cb = b.add(
+            b.mul(b.xor(b.lshr(s16, c1), w16), ci(16)), b.mul(b.land(s16, c1), ci(8))
+        )
+        wrow = b.mul(w16, RSK)
+        return (
+            b.mul(b.add(wrow, cb), c2),
+            b.mul(b.add(wrow, b.xor(cb, ci(64))), c2),
+            b.mul(b.add(b.mul(tk, ci(BK)), b.mul(GQ, ci(128))), c2),
+        )
+
+    def t_lane() -> Value:
+        """wt: a transposing read's element offset in the stage (lane part
+        from shifts and masks, formed per step): weight half ki (8192), the
+        group's 32-row half g (4096), row 8 tb + ti of the half (128 each),
+        group slot swz = ti | 4 (tb & 1) (16), output quad P(tj) (4)."""
+        ln0 = opaque_lane()
+
+        def bits(sh: int, mask: int, to: int) -> Value:
+            v = b.land(b.lshr(ln0, ci(sh)) if sh else ln0, ci(mask))
+            return b.shl(v, ci(to)) if to else v
+
+        # in bytes (every field one bit higher): a fragment's XOR stays in
+        # the byte domain, and the element index (byte offset / 2, exact)
+        # folds back into the read's address
+        lp = b.lor(
+            b.lor(
+                b.lor(bits(4, 3, 11), bits(2, 3, 8)),
+                b.lor(bits(2, 3, 5), bits(4, 1, 7)),
+            ),
+            b.lor(bits(0, 1, 4), bits(1, 1, 3)),
+        )
+        return b.lor(lp, b.shl(b.add(ci(IN_E), b.add(b.mul(ki, ci(8192)), b.mul(GQ, ci(4096)))), c1))
+
+    t_l0 = t_lane() if spec.wt and CS2_WT_HOIST else None
+
     def wlane(tk: Value) -> Value:
+        if spec.wt:
+            return wlane_wt(tk)
         ln = opaque_lane()
         l8 = dv(ln, 8)
         c8 = b.xor(md(ln, 8), l8)
@@ -2406,6 +2497,18 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         """The wave's 6 DMAs of (tap, chunk at chb bytes) into stage st."""
         ops = [(xr, sb_in[st], i * 1024, b.add(b.vec_extract(ent, i), h_gran), chb)
                for i in range(NXI)]
+        if spec.wt:
+            # rows chb / 2 + 16 wq + 4 i + lane // 16 of the flipped tap
+            wv0, wv1, k0b = wo
+            rsk, kk = opaque_s(RSK), opaque_s(K)
+            sb = b.add(
+                b.add(b.mul(b.mul(dv(chb, 2), rsk), c2), b.mul(b.mul(ci(RS - 1 - tap), kk), c2)),
+                b.add(k0b, b.mul(b.mul(wq, ci(32)), RSK)),
+            )
+            for i in range(NWI):
+                soff = b.add(sb, b.mul(rsk, ci(8 * i))) if i else sb
+                ops.append((wr, sb_w[st], i * 1024, wv1 if (i >> 1) & 1 else wv0, soff))
+            return ops
         woff = b.add(b.mul(ci(tap), opaque_s(C2)), chb)
         rsc = opaque_s(RSC)
         for i in range(NWI):
@@ -2442,10 +2545,21 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         a, bb = [None] * KT, [None] * _XT
         reads = [("a", kt) for kt in range(KT)] + [("b", xt) for xt in range(_XT)]
         per = ceil_div(len(reads), max(1, len(ops)))
+        tl = None
+        if spec.wt:
+            # the kernel's lane part, laundered per step (else the compiler
+            # keeps the 8 XORed addresses live across the sweep)
+            tl = b.inline_asm("", "=v,0", [t_l0], I32, sideeffect=True) if CS2_WT_HOIST else t_lane()
         for j, (kind, i) in enumerate(reads):
             if j % per == 0 and j // per < len(ops):
                 _dma_lds_at(b, *ops[j // per])
-            if kind == "a":
+            if kind == "a" and spec.wt:
+                # two transposing reads (rows 8 tb + ti and + 4), group i one XOR
+                base = b.lshr(b.xor(tl, ci(i * 32)) if i else tl, c1)
+                lo = b.ds_read_tr16_b64(st_s[st], c0, base, dtype=io_type)
+                hi = b.ds_read_tr16_b64(st_s[st], c0, b.add(base, ci(4 * 128)), dtype=io_type)
+                a[i] = b.vec_concat(lo, hi)
+            elif kind == "a":
                 a[i] = b.smem_load_vN(st_s[st], c0, b.add(h_kw, ci(i * 16 * _CK)), dtype=io_type, n=8)
             else:
                 bb[i] = b.smem_load_vN(st_s[st], c0, b.add(h_xin, ci(i * 16 * _CK)), dtype=io_type, n=8)
