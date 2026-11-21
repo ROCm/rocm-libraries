@@ -16,6 +16,7 @@ target_include_directories(sample-helper
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../common/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/tensilelite/client/include>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/library/src/amd_detail/include>
 )
 
