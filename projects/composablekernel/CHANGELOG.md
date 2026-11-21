@@ -26,6 +26,7 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 * Fixed the gfx1250 FMHA forward qr_tdm_sched kernels with head dimension 128 ending a wave before its asynchronous output stores from LDS completed, when built with newer compilers that do not wait for unmarked asynchronous stores.
 * Fixed the CK and CK Tile build for gfx1250-strict with compilers that reject the FP8/BF8 16x16x128 WMMA builtins on that target (`needs target feature wmma-16x16x128fp8-insts`). On gfx1250-strict the FP8/BF8 16x16x128 WMMA wrappers now use the scaled F8F6F4 16x16x128 WMMA instruction with an explicit scale of 1.0; the f16-output forms accumulate in f32 and round once. gfx1250 and gfx1251 keep the native instructions.
+* Fixed CK `ck::math` `exp`, `log`, `pow`, `expm1` and `cos`, and CK Tile `exp`, `log`, `pow` and `expm1`, on `double` in device code: each called itself instead of HIP's function, so from `-O1` up kernels using them stored no output ([#15813](https://github.com/ROCm/rocm-libraries/issues/15813)).
 
 ### Known issues
 
