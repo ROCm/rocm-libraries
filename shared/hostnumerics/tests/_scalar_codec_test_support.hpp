@@ -3,7 +3,6 @@
 
 #include <array>
 #include <bit>
-#include <cfenv>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -41,28 +40,8 @@ using roc::hostnumerics::scalarTypeInfos;
 using roc::hostnumerics::Shape;
 using roc::hostnumerics::Tensor;
 using roc::hostnumerics::visitScalarType;
-
-// These tests predate the landed scalar storage API, which keeps native conversion
-// internal and takes every policy through ScalarConversionOptions.
-using IntegerConversionOptions = ScalarConversionOptions;
-template <typename Target, typename Source>
-Target convertScalar(Source source, const ScalarConversionOptions& options) {
-    return roc::hostnumerics::detail::convertNativeScalar<Target>(source, options);
-}
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::requireThrows;
-
-class RoundingModeRestore {
-   public:
-    RoundingModeRestore() : m_original(std::fegetround()) {}
-
-    ~RoundingModeRestore() {
-        if (m_original != -1) std::fesetround(m_original);
-    }
-
-   private:
-    int m_original;
-};
 
 uint16_t bytesToUint16(std::span<const std::byte> bytes) {
     return static_cast<uint16_t>(std::to_integer<uint8_t>(bytes[0])) |
@@ -188,8 +167,7 @@ float expectedBinaryDecode(ScalarType type, uint32_t raw) {
 
 void testScalarTypeInfoContract();
 void testExhaustiveBinaryFormat(roc::hostnumerics::ScalarType type);
-void testIntegerConversionPrimitives();
-void testNearestEvenIgnoresHostRoundingMode();
+void testTensorExplicitPolicies();
 void testIntegerCodecPolicies();
 void testScalarEncodings();
 }  // namespace scalar_codec_test

@@ -1,8 +1,9 @@
 ## Error handling
 
 Native single-value rounding and conversion return values without throwing or
-returning a failure result. `convertScalar<T>` is `noexcept`; like a native cast,
-its caller must satisfy the documented conversion preconditions.
+returning a failure result. `convertToInteger<T>` is `noexcept`; like a native
+cast, its caller must satisfy the documented conversion preconditions, which
+`encodeScalar` and `decodeScalar` share for integer destinations.
 
 For non-Boolean integer destinations, conversion is `cast<T>(f_T(g(x)))`.
 The rounding operation `g` is `TowardZero` or `NearestEven` and leaves integral

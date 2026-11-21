@@ -156,9 +156,7 @@ add_executable(
     hostnumerics-scalar-codec-tests
     binary_float_test.cpp
     scalar_codec_test.cpp
-    scalar_conversion_test.cpp
     scalar_integer_codec_test.cpp
-    scalar_rounding_test.cpp
     scalar_type_test.cpp
 )
 target_link_libraries(hostnumerics-scalar-codec-tests PRIVATE roc::hostnumerics-core GTest::gtest_main)

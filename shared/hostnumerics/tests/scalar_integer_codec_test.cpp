@@ -4,6 +4,45 @@
 #include "_scalar_codec_test_support.hpp"
 
 namespace scalar_codec_test {
+void testTensorExplicitPolicies() {
+    static_assert(!std::is_default_constructible_v<ScalarConversionOptions>);
+    const ScalarConversionOptions nearestBFloat16{
+        IntegerRounding::TowardZero,     IntegerOverflow::Identity,
+        FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+        FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+    const ScalarConversionOptions truncateBFloat16{
+        IntegerRounding::TowardZero,     IntegerOverflow::Identity,
+        FloatingRounding::TowardZero,    FloatingSourcePrecision::Float32,
+        FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+
+    constexpr float bfloat16RoundingBoundary = 1.005859375f;
+    Tensor nearestEven(ScalarType::BFloat16, Shape{1});
+    nearestEven.storeFrom({0}, bfloat16RoundingBoundary, nearestBFloat16);
+    require(tensorRaw(nearestEven) == 0x3f81,
+            "Explicit BFloat16 conversion did not round to nearest even.");
+    Tensor truncated(ScalarType::BFloat16, Shape{1});
+    truncated.storeFrom({0}, bfloat16RoundingBoundary, truncateBFloat16);
+    require(tensorRaw(truncated) == 0x3f80,
+            "Explicit BFloat16 truncation did not discard the low bits.");
+
+    const auto int4Storage = [](IntegerOverflow overflow) {
+        return ScalarConversionOptions{
+            IntegerRounding::NearestEven,    overflow,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+    };
+    const Tensor saturatedInt4 =
+        Tensor::scalar(ScalarType::Int4, 9, int4Storage(IntegerOverflow::Saturate));
+    const Tensor wrappedInt4 =
+        Tensor::scalar(ScalarType::Int4, 9, int4Storage(IntegerOverflow::ModuloWrap));
+    require(saturatedInt4.item<int>() == 7 && wrappedInt4.item<int>() == -7,
+            "Explicit-policy rank-zero integer construction mismatch.");
+    const Tensor explicitlyTruncatedBFloat16 =
+        Tensor::scalar(ScalarType::BFloat16, bfloat16RoundingBoundary, truncateBFloat16);
+    require(tensorRaw(explicitlyTruncatedBFloat16) == 0x3f80,
+            "Explicit-policy rank-zero BFloat16 construction did not truncate.");
+}
+
 void testIntegerCodecPolicies() {
     const ScalarConversionOptions identityNearestEven{
         IntegerRounding::NearestEven,    IntegerOverflow::Identity,

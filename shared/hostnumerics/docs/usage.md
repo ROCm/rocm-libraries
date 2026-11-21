@@ -131,9 +131,10 @@ index before writing the destination.
 
 The `generate` and `generateAt` overloads accepting `ScalarConversionOptions`
 select source precision and overflow behavior for encoded floating storage.
-Every field of `ScalarConversionOptions` is required. `convertScalar` takes
-`IntegerConversionOptions`, the integer rounding and overflow pair, because
-native destinations ignore the encoded-storage choices.
+`ScalarConversionOptions` requires the integer rounding and overflow policies;
+the encoded-storage choices default to nearest-even BF16 rounding, an FP32
+intermediate, each format's overflow policy and nearest E8M0 rounding. Native
+destinations ignore the encoded-storage choices.
 `FloatingSourcePrecision::Direct` retains the double significand until FP16,
 BF16 or narrower destination rounding. `Float32` preserves the intermediate
 FP32 conversion. `FloatingOverflow::SaturateFinite` maps infinity to the largest
