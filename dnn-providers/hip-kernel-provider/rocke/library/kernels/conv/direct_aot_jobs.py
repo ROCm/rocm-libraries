@@ -1266,9 +1266,19 @@ DGRAD_FLEX_LAYERS = (
     (1, 16, 0, 4, 8),
     (1, 1, 0, 0, 2),
 )
-# WIP: (bk, bx) of the zf tiles (on the dgrad's own filter, split_c 1)
-# (X256 x K256 spills on the wt epilogue: not offered)
-DGRAD_FLEX_ZF_KNOBS = ((256, 128), (128, 256), (128, 128), (192, 256))
+# WIP: (bk, bx, c_tail) of the zf tiles (on the dgrad's own filter, split_c
+# 1; the A/B winners)
+DGRAD_FLEX_ZF_KNOBS = ((256, 128, False), (256, 128, True), (192, 256, False))
+# WIP: (bk, bx) of the h1 tiles (on the dgrad's own filter, split_c 1; the
+# A/B winners)
+DGRAD_FLEX_H1_KNOBS = ((256, 256), (128, 256), (128, 128))
+# WIP: the knobs of the 1 x 16 stride-8 forward cell (the A/B winners)
+FWD_FLEX_1D_S8_KNOBS = (
+    dict(bk=256, split_c=1),
+    dict(bk=128, split_c=1, xcd=True),
+    dict(bk=128, split_c=1, bx=128, cs=4, xcd=True),
+    dict(bk=128, split_c=2, bx=128, cs=4, xcd=True),
+)
 DGRAD_FLEX_KNOBS = (
     (256, 1, 256, False),
     (256, 1, 256, True),
@@ -3032,6 +3042,9 @@ def _knob_grid_base(
     elif variant == _FWD_FLEX_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        if caps is not None and caps.KH == 1 and caps.stride == 8:
+            yield from (dict(k) for k in FWD_FLEX_1D_S8_KNOBS)
+            return
         for bk, sc in FWD_FLEX_KNOBS:
             yield dict(bk=bk, split_c=sc)
             yield dict(bk=bk, split_c=sc, xcd=True)
@@ -3075,12 +3088,19 @@ def _knob_grid_base(
         if arch != "gfx950":
             return
         if caps is not None and caps.KH == caps.KW == 1:
-            for (bk, bx), ct in itertools.product(DGRAD_FLEX_ZF_KNOBS, (False, True)):
+            for bk, bx, ct in DGRAD_FLEX_ZF_KNOBS:
                 kn = dict(bk=bk, split_c=1, wt=True, zf=True)
                 if bx != 256:
                     kn["bx"] = bx
                 if ct:
                     kn["c_tail"] = True
+                yield kn
+            return
+        if caps is not None and caps.KH == 1:
+            for bk, bx in DGRAD_FLEX_H1_KNOBS:
+                kn = dict(bk=bk, split_c=1, wt=True, h1=True)
+                if bx != 256:
+                    kn["bx"] = bx
                 yield kn
             return
         for bk, sc, bx, wt in DGRAD_FLEX_KNOBS:
@@ -3089,8 +3109,6 @@ def _knob_grid_base(
                 kn["bx"] = bx
             if wt:
                 kn["wt"] = True
-            if caps is not None and caps.KH == 1:
-                kn["h1"] = True
             yield kn
     elif variant == _FWD_TAP1D_MFMA:
         if arch != "gfx950":
