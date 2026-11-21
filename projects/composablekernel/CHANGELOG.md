@@ -26,6 +26,7 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 * Fixed the gfx1250 FMHA forward qr_tdm_sched kernels with head dimension 128 ending a wave before its asynchronous output stores from LDS completed, when built with newer compilers that do not wait for unmarked asynchronous stores.
 * Fixed the CK and CK Tile build for gfx1250-strict with compilers that reject the FP8/BF8 16x16x128 WMMA builtins on that target (`needs target feature wmma-16x16x128fp8-insts`). On gfx1250-strict the FP8/BF8 16x16x128 WMMA wrappers now use the scaled F8F6F4 16x16x128 WMMA instruction with an explicit scale of 1.0; the f16-output forms accumulate in f32 and round once. gfx1250 and gfx1251 keep the native instructions.
+* Fixed silently wrong columns from CK Tile `ImageToColumn` when a vector read of the image crosses a filter-window row (for example `X * C` not a multiple of the vector size). The new `ImageToColumn::IsSupportedArgument` rejects these arguments with the vector-access checks of the CK `DeviceImageToColumnImpl`, and the `04_img2col` example checks it before launching ([#15883](https://github.com/ROCm/rocm-libraries/issues/15883)).
 
 ### Known issues
 
