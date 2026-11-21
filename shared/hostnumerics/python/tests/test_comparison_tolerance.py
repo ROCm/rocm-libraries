@@ -254,10 +254,12 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
                 observed = hv.from_numpy_converted(
                     np.tile(real_values, real_values.size),
                     scalar_type,
+                    CAST,
                 )
                 expected = hv.from_numpy_converted(
                     np.repeat(real_values, real_values.size),
                     scalar_type,
+                    CAST,
                 )
                 observed_values = hv.to_numpy_as(observed, np.float64)
                 expected_values = hv.to_numpy_as(expected, np.float64)
@@ -305,10 +307,12 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
                 observed = hv.from_numpy_converted(
                     np.tile(complex_values, complex_values.size),
                     scalar_type,
+                    CAST,
                 )
                 expected = hv.from_numpy_converted(
                     np.repeat(complex_values, complex_values.size),
                     scalar_type,
+                    CAST,
                 )
                 observed_values = hv.to_numpy_as(observed, np.complex128)
                 expected_values = hv.to_numpy_as(expected, np.complex128)
@@ -339,8 +343,8 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
             observed_values = np.asarray([0, 1, 2, 3], dtype=dtype)
             expected_values = np.asarray([0, 1, 7, 3], dtype=dtype)
             report = hv.compare(
-                hv.from_numpy_converted(observed_values, scalar_type),
-                hv.from_numpy_converted(expected_values, scalar_type),
+                hv.from_numpy_converted(observed_values, scalar_type, CAST),
+                hv.from_numpy_converted(expected_values, scalar_type, CAST),
                 hv.ComparisonOptions(),
             )
             self.assertEqual(

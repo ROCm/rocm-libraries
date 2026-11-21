@@ -17,6 +17,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     template <std::size_t N>
     void copyToHost(HipHostBuffer& buffer, const std::array<int32_t, N>& values)
     {
@@ -166,9 +171,9 @@ TEST(HipBuffer, PackedTensorViewsUseLogicalElementOffsets)
     const std::array<float, 3> firstValues{1.0f, 0.5f, -1.0f};
     const std::array<float, 3> secondValues{2.0f, -0.5f, -2.0f};
     const Tensor               first = Tensor::copyValuesWithConversion(
-        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(firstValues));
+        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(firstValues), truncateAndWrap);
     const Tensor second = Tensor::copyValuesWithConversion(
-        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(secondValues));
+        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(secondValues), truncateAndWrap);
 
     storage.tensor(ScalarType::Float6E2M3, Layout(Shape{3}, {1}, 0)).copyLogicalElementsFrom(first);
     storage.tensor(ScalarType::Float6E2M3, Layout(Shape{3}, {1}, batchStride))
@@ -176,9 +181,10 @@ TEST(HipBuffer, PackedTensorViewsUseLogicalElementOffsets)
 
     for(size_t index = 0; index < firstValues.size(); ++index)
     {
-        EXPECT_EQ(complete.loadAs<float>({index}), firstValues[index]);
-        EXPECT_EQ(complete.loadAs<float>({batchStride + index}), secondValues[index]);
+        EXPECT_EQ(complete.loadAs<float>({index}, truncateAndWrap), firstValues[index]);
+        EXPECT_EQ(complete.loadAs<float>({batchStride + index}, truncateAndWrap),
+                  secondValues[index]);
     }
-    EXPECT_EQ(complete.loadAs<float>({3}), 0.0f);
-    EXPECT_EQ(complete.loadAs<float>({4}), 0.0f);
+    EXPECT_EQ(complete.loadAs<float>({3}, truncateAndWrap), 0.0f);
+    EXPECT_EQ(complete.loadAs<float>({4}, truncateAndWrap), 0.0f);
 }

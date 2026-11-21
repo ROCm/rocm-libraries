@@ -97,8 +97,10 @@ int validate(const Runner<TypeA, TypeB, TypeCD, AlphaType, BetaType>& runner)
                      roc::hostnumerics::MatmulOptions{roc::hostnumerics::ScalarType::Float32},
                      std::nullopt,
                      roc::hostnumerics::GemmBackend::Automatic);
-        const Tensor combined = product * (runner.alpha * scaleA)
-                                + c.copyConvertedTo(ScalarType::Float32) * runner.beta;
+        const Tensor combined
+            = product * (runner.alpha * scaleA)
+              + c.copyConvertedTo(ScalarType::Float32, hipblaslt::hostnumerics::castConversion)
+                    * runner.beta;
         referenceTensor.copyLogicalElementsFrom(combined);
         copyTensorEncodedBackingStorageToBuffer(
             reference.data() + batchStrideD * b, batchStrideD, referenceTensor);

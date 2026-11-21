@@ -17,6 +17,8 @@
 
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::truncateAndWrap;
+
 using namespace roc::hostnumerics;
 
 namespace {
@@ -92,13 +94,13 @@ void checkReference(const MxCase& problem, const MxTensor& result) {
 
     for (size_t column = 0; column < columns; ++column) {
         for (size_t row = 0; row < rows; ++row) {
-            const size_t scaleIndex = scaleIndices.loadAs<uint32_t>({row, column});
+            const size_t scaleIndex = scaleIndices.loadAs<uint32_t>({row, column}, truncateAndWrap);
             require(scaleIndex == expectedScaleIndex(problem, row, column),
                     "MX scale-index mapping mismatch.");
             require(scaleIndex < scaleCount, "MX scale index exceeds scale storage.");
-            const float expected =
-                data.loadAs<float>({row, column}) * flatScales.loadAs<float>({scaleIndex});
-            const float observed = reference.loadAs<float>({row, column});
+            const float expected = data.loadAs<float>({row, column}, truncateAndWrap) *
+                                   flatScales.loadAs<float>({scaleIndex}, truncateAndWrap);
+            const float observed = reference.loadAs<float>({row, column}, truncateAndWrap);
             if (std::isnan(expected))
                 require(std::isnan(observed), "MX NaN reference mismatch.");
             else
@@ -200,7 +202,7 @@ void testPreservedRawGenerationMasksToDataWidth() {
     for (size_t index = 0; index < result.data.elementCount(); ++index) {
         const size_t row = index % problem.shape[0];
         const size_t column = index / problem.shape[0];
-        const float value = result.data.loadAs<float>({row, column});
+        const float value = result.data.loadAs<float>({row, column}, truncateAndWrap);
         require(std::isfinite(value), "Preserved raw MX generation produced a non-finite value.");
     }
 }
@@ -338,8 +340,9 @@ TEST(MxGeneration, Behavior) {
         if (recipeIndex == 13) {
             for (size_t column = 0; column < problem.shape[1]; ++column)
                 for (size_t row = 0; row < problem.shape[0]; ++row)
-                    require(std::isnan(result.reference.loadAs<float>({row, column})),
-                            "MX NaN mode produced a finite reference value.");
+                    require(
+                        std::isnan(result.reference.loadAs<float>({row, column}, truncateAndWrap)),
+                        "MX NaN mode produced a finite reference value.");
         }
     }
 
@@ -356,7 +359,7 @@ TEST(MxGeneration, Behavior) {
     const Tensor explicitlyScaledFlat = explicitlyScaled.scales.reshapeSharingStorage(
         Shape{explicitlyScaled.scales.elementCount()});
     for (size_t scaleIndex = 0; scaleIndex < explicitlyScaledFlat.elementCount(); ++scaleIndex)
-        require(explicitlyScaledFlat.loadAs<float>({scaleIndex}) == 1.0f,
+        require(explicitlyScaledFlat.loadAs<float>({scaleIndex}, truncateAndWrap) == 1.0f,
                 "MX explicit unity-scale generation mismatch.");
     checkReference(explicitScale, explicitlyScaled);
 
@@ -372,7 +375,7 @@ TEST(MxGeneration, Behavior) {
                                 [](std::byte value) { return value == std::byte{0}; }),
             "E8M0Zero minimum scale did not use its zero encoding.");
     for (size_t index = 0; index < zeroScaled.reference.elementCount(); ++index)
-        require(zeroScaled.reference.loadAs<float>({index % 8, index / 8}) == 0.0f,
+        require(zeroScaled.reference.loadAs<float>({index % 8, index / 8}, truncateAndWrap) == 0.0f,
                 "E8M0Zero minimum scale did not produce a zero reference.");
 
     const std::array constantScaleModes{
@@ -477,12 +480,12 @@ TEST(MxGeneration, Behavior) {
     refreshed.data.shape().forEachCoordinateLastDimensionFastest(
         IndexRange::all(refreshed.data.shape().elementCount()),
         [&](size_t, std::span<const size_t> index) {
-            require(refreshed.reference.loadAs<float>(index) ==
-                        2.0f * refreshed.data.loadAs<float>(index),
+            require(refreshed.reference.loadAs<float>(index, truncateAndWrap) ==
+                        2.0f * refreshed.data.loadAs<float>(index, truncateAndWrap),
                     "MX reference refresh used stale scales.");
         });
-    refreshed.scaleIndices.storeFrom({0, 0},
-                                     static_cast<uint32_t>(refreshed.scales.elementCount()));
+    refreshed.scaleIndices.storeFrom({0, 0}, static_cast<uint32_t>(refreshed.scales.elementCount()),
+                                     truncateAndWrap);
     bool invalidScale = false;
     try {
         refreshed.refreshReference();

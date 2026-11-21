@@ -101,7 +101,7 @@ class TensorApiTests(unittest.TestCase):  # noqa: F405
         )
         self.assertEqual(
             hv.from_numpy_converted(
-                np.asarray(1.5, dtype=np.float32), hv.ScalarType.Float4E2M1
+                np.asarray(1.5, dtype=np.float32), hv.ScalarType.Float4E2M1, CAST
             ).item(),
             1.5,
         )
@@ -129,28 +129,29 @@ class TensorApiTests(unittest.TestCase):  # noqa: F405
         values = np.arange(24, dtype=np.float32).reshape(4, 6)[::-1, ::-2]
         view = hv.Tensor.from_numpy(values)
 
-        copied = view.to(hv.ScalarType.Float32)
+        copied = view.to(hv.ScalarType.Float32, CAST)
         self.assertEqual(copied.strides, view.strides)
         self.assertEqual(copied.offset, view.offset)
         np.testing.assert_array_equal(hv.to_numpy(copied), values)
 
-        converted = view.to(hv.ScalarType.Float16)
+        converted = view.to(hv.ScalarType.Float16, CAST)
         self.assertEqual(converted.strides, view.strides)
         self.assertEqual(converted.offset, view.offset)
         np.testing.assert_array_equal(hv.to_numpy(converted), values.astype(np.float16))
 
         bfloat_source = hv.from_numpy(np.asarray([1.1, -2.25], dtype=np.float32))
         np.testing.assert_array_equal(
-            hv.to_numpy(bfloat_source.to(hv.ScalarType.BFloat16)),
+            hv.to_numpy(bfloat_source.to(hv.ScalarType.BFloat16, CAST)),
             quantize_bfloat16(np.asarray([1.1, -2.25], dtype=np.float32)),
         )
 
         packed = hv.from_numpy_converted(
             np.asarray([-6.0, -0.5, 1.5, 6.0], dtype=np.float32),
             hv.ScalarType.Float4E2M1,
+            CAST,
         )
         np.testing.assert_array_equal(
-            hv.to_numpy(packed.to(hv.ScalarType.Float32)),
+            hv.to_numpy(packed.to(hv.ScalarType.Float32, CAST)),
             np.asarray([-6.0, -0.5, 1.5, 6.0], dtype=np.float32),
         )
 
@@ -395,7 +396,7 @@ class TensorApiTests(unittest.TestCase):  # noqa: F405
                     array = np.asarray(value, dtype=dtype).reshape(shape)
                     self.assertEqual(bool(hv.from_numpy(array)), bool(array))
         packed = hv.from_numpy_converted(
-            np.asarray([0.0, 1.5], dtype=np.float32), hv.ScalarType.Float4E2M1
+            np.asarray([0.0, 1.5], dtype=np.float32), hv.ScalarType.Float4E2M1, CAST
         )
         self.assertFalse(bool(packed[0]))
         self.assertTrue(bool(packed[1:]))
@@ -414,7 +415,7 @@ class TensorApiTests(unittest.TestCase):  # noqa: F405
             with self.subTest(scalar_type=scalar_type):
                 values = np.resize(np.asarray(samples, dtype=np.float32), 100)
                 tensor = hv.from_numpy_converted(
-                    values.reshape(2, 5, 2, 5), scalar_type
+                    values.reshape(2, 5, 2, 5), scalar_type, CAST
                 )
                 expected = hv.to_numpy(tensor)
                 original_storage = tensor.storage

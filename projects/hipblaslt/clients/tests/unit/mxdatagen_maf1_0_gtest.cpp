@@ -21,6 +21,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace hn     = roc::hostnumerics;
     namespace client = hipblaslt::hostnumerics;
 
@@ -146,7 +151,7 @@ namespace
                             = nearestCode(trig(l.isMatrixA, idx), decodeE4M3, 0x80, 0x7E);
                         ASSERT_EQ(std::to_integer<uint8_t>(data[i + j * l.rows]), expected)
                             << "i " << i << " j " << j;
-                        ASSERT_EQ(mx.reference.loadAs<float>({i, j}),
+                        ASSERT_EQ(mx.reference.loadAs<float>({i, j}, truncateAndWrap),
                                   float(0.5 * decodeE4M3(expected)))
                             << "i " << i << " j " << j;
                     }
@@ -194,7 +199,7 @@ namespace
                             const uint8_t code
                                 = (std::to_integer<uint8_t>(data[o / 2]) >> (4 * (o % 2))) & 0xF;
                             ASSERT_EQ(code, expected) << "i " << i << " j " << j;
-                            ASSERT_EQ(mx.reference.loadAs<float>({i, j}),
+                            ASSERT_EQ(mx.reference.loadAs<float>({i, j}, truncateAndWrap),
                                       float(0.5 * decodeE2M1(expected)))
                                 << "i " << i << " j " << j;
                         }

@@ -72,8 +72,10 @@ namespace hipblaslt::hostnumerics
                         const size_t offset = (index - first) * components;
                         if(complex)
                         {
-                            const auto want   = expected.loadAs<std::complex<double>>(coordinates);
-                            const auto got    = observed.loadAs<std::complex<double>>(coordinates);
+                            const auto want = expected.loadAs<std::complex<double>>(
+                                coordinates, hipblaslt::hostnumerics::castConversion);
+                            const auto got = observed.loadAs<std::complex<double>>(
+                                coordinates, hipblaslt::hostnumerics::castConversion);
                             reference[offset] = want.real();
                             reference[offset + 1] = want.imag();
                             result[offset]        = got.real();
@@ -81,8 +83,10 @@ namespace hipblaslt::hostnumerics
                         }
                         else
                         {
-                            reference[offset] = expected.loadAs<double>(coordinates);
-                            result[offset]    = observed.loadAs<double>(coordinates);
+                            reference[offset] = expected.loadAs<double>(
+                                coordinates, hipblaslt::hostnumerics::castConversion);
+                            result[offset] = observed.loadAs<double>(
+                                coordinates, hipblaslt::hostnumerics::castConversion);
                         }
                     });
                 options.maxReportedMismatches = reference.size();

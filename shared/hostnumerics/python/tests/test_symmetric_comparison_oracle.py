@@ -7,6 +7,11 @@ import numpy as np
 
 import hostnumerics as hv
 
+# Conversions in these tests truncate and wrap integers, as a C++ cast does.
+CAST = hv.ScalarConversionOptions(
+    hv.IntegerRounding.TowardZero, hv.IntegerOverflow.ModuloWrap
+)
+
 
 class SymmetricComparisonOracleTests(unittest.TestCase):
     """Retain the scalar classifications used by strict componentwise validation."""
@@ -18,8 +23,8 @@ class SymmetricComparisonOracleTests(unittest.TestCase):
             else np.float32
         )
         for name, a, b, passed in cases:
-            observed = hv.from_numpy_converted(np.asarray([a]), scalar_type)
-            expected = hv.from_numpy_converted(np.asarray([b]), scalar_type)
+            observed = hv.from_numpy_converted(np.asarray([a]), scalar_type, CAST)
+            expected = hv.from_numpy_converted(np.asarray([b]), scalar_type, CAST)
             decoded_dtype = (
                 np.complex128
                 if scalar_type

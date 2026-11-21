@@ -522,7 +522,10 @@ namespace TensileLite::Client
 
         Tensor generated(ScalarType::Float64, Shape{1});
         roc::hostnumerics::generate(generated, uniformRealRecipe);
-        return generated.loadAs<double>({0});
+        // Reading Float64 as double is exact, so the integer policies are unused.
+        return generated.loadAs<double>({0},
+                                        {roc::hostnumerics::IntegerRounding::TowardZero,
+                                         roc::hostnumerics::IntegerOverflow::Identity});
     }
 
     void initCPUSparseInput(PruneSparseMode         mode,

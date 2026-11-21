@@ -5067,16 +5067,21 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                                          dataTypes.coefficient);
                 const Tensor scaleC
                     = arg.scaleC ? hipblaslt::hostnumerics::realOnlyScalarValue(scaleCValue, Talpha)
-                                 : Tensor::scalar(accumulatorType, 1);
+                                 : Tensor::scalar(
+                                     accumulatorType, 1, hipblaslt::hostnumerics::castConversion);
                 const Tensor outputScale
                     = arg.scaleD && !preparedProblem.epilogueEnabled
                           ? hipblaslt::hostnumerics::scalarValue(scaleDValue, Talpha)
-                          : Tensor::scalar(accumulatorType, 1);
+                          : Tensor::scalar(
+                              accumulatorType, 1, hipblaslt::hostnumerics::castConversion);
 
-                const std::complex<double> alphaValue = alpha.item<std::complex<double>>();
-                const std::complex<double> betaValue  = beta.item<std::complex<double>>();
+                const std::complex<double> alphaValue
+                    = alpha.item<std::complex<double>>(hipblaslt::hostnumerics::castConversion);
+                const std::complex<double> betaValue
+                    = beta.item<std::complex<double>>(hipblaslt::hostnumerics::castConversion);
                 const std::complex<double> outputScaleValue
-                    = outputScale.item<std::complex<double>>();
+                    = outputScale.item<std::complex<double>>(
+                        hipblaslt::hostnumerics::castConversion);
                 const bool hasProduct
                     = alphaValue != std::complex<double>(0.0, 0.0) && referenceA.shape()[1] != 0;
                 const bool productIsFinal = hasProduct
@@ -5547,7 +5552,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                   .tensor(hipblaslt::hostnumerics::scalarType(type),
                                           roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                                               roc::hostnumerics::Shape{1}))
-                                  .loadAs<double>({0}));
+                                  .loadAs<double>({0}, hipblaslt::hostnumerics::castConversion));
         };
         for(int i = 0; i < problem_count; i++)
         {
@@ -5771,7 +5776,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                         operation.accumulatorType,
                                                         operation.accumulatorType,
                                                         std::nullopt);
-                        if(beta.item<double>() != 0)
+                        if(beta.item<double>(hipblaslt::hostnumerics::castConversion) != 0)
                             epilogue.addend = freivaldsC[i].at(batch);
                         epilogue.outputScale
                             = Tensor(auxiliary ? scalarScale(hScaleE, i, arg.scaleE)

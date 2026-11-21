@@ -28,9 +28,16 @@ class HostNumericsTutorial(unittest.TestCase):
         self.assertEqual(tensor.shape, [2, 2])
         np.testing.assert_array_equal(hn.to_numpy(tensor), values)
 
+        # Converting to another ScalarType takes explicit conversion choices. Integer
+        # destinations truncate and wrap, as a C++ cast does; the defaulted floating
+        # choices round FP4 to nearest even.
+        conversion = hn.ScalarConversionOptions(
+            hn.IntegerRounding.TowardZero, hn.IntegerOverflow.ModuloWrap
+        )
         fp4 = hn.from_numpy_converted(
             np.asarray([0.0, 0.5, 1.0, 6.0], dtype=np.float32),
             hn.ScalarType.Float4E2M1,
+            conversion,
         )
         self.assertEqual(len(fp4.storage), 2)
         np.testing.assert_array_equal(

@@ -54,6 +54,14 @@
 #include <gtest/gtest-spi.h>
 #include <vector>
 
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
+
 TEST(HostNumericsTypeBridge, ConvergesOnScalarType)
 {
     using namespace hipblaslt::hostnumerics;
@@ -271,11 +279,11 @@ TEST(HostNumericsEpilogue, SupportsTensorBackedProductComposition)
     {
         const auto coordinates
             = matrixLayout.shape().coordinates(index, roc::hostnumerics::Permutation{1, 0});
-        EXPECT_EQ(output.loadAs<float>(coordinates), expectedOutput[index]);
-        EXPECT_EQ(rawOutput.loadAs<float>(coordinates), expectedOutput[index]);
-        EXPECT_EQ(auxiliary.loadAs<float>(coordinates), expectedAuxiliary[index]);
+        EXPECT_EQ(output.loadAs<float>(coordinates, truncateAndWrap), expectedOutput[index]);
+        EXPECT_EQ(rawOutput.loadAs<float>(coordinates, truncateAndWrap), expectedOutput[index]);
+        EXPECT_EQ(auxiliary.loadAs<float>(coordinates, truncateAndWrap), expectedAuxiliary[index]);
     }
-    EXPECT_EQ(amax.loadAs<float>({0}), 5);
+    EXPECT_EQ(amax.loadAs<float>({0}, truncateAndWrap), 5);
 }
 
 TEST(HostNumericsEpilogue, RoutesGradientAuxiliaryInput)
@@ -300,10 +308,10 @@ TEST(HostNumericsEpilogue, RoutesGradientAuxiliaryInput)
     {
         const auto coordinates
             = layout.shape().coordinates(index, roc::hostnumerics::Permutation{1, 0});
-        EXPECT_EQ(output.loadAs<float>(coordinates), expected[index]);
+        EXPECT_EQ(output.loadAs<float>(coordinates, truncateAndWrap), expected[index]);
     }
-    EXPECT_EQ(activationTensor.loadAs<float>({0, 0}), -1);
-    EXPECT_EQ(activationTensor.loadAs<float>({1, 1}), -2);
+    EXPECT_EQ(activationTensor.loadAs<float>({0, 0}, truncateAndWrap), -1);
+    EXPECT_EQ(activationTensor.loadAs<float>({1, 1}, truncateAndWrap), -2);
 }
 
 TEST(HostNumericsEpilogue, SaturatesInt8Output)
@@ -323,7 +331,7 @@ TEST(HostNumericsEpilogue, SaturatesInt8Output)
     {
         const auto coordinates
             = layout.shape().coordinates(index, roc::hostnumerics::Permutation{1, 0});
-        EXPECT_EQ(output.loadAs<int8_t>(coordinates), expected[index]);
+        EXPECT_EQ(output.loadAs<int8_t>(coordinates, truncateAndWrap), expected[index]);
     }
 }
 
@@ -345,8 +353,8 @@ TEST(HostNumericsEpilogue, UsesIdentityScaleDefaults)
     {
         const auto coordinates
             = layout.shape().coordinates(index, roc::hostnumerics::Permutation{1, 0});
-        EXPECT_EQ(output.loadAs<float>(coordinates), input[index]);
-        EXPECT_EQ(auxiliary.loadAs<float>(coordinates), input[index]);
+        EXPECT_EQ(output.loadAs<float>(coordinates, truncateAndWrap), input[index]);
+        EXPECT_EQ(auxiliary.loadAs<float>(coordinates, truncateAndWrap), input[index]);
     }
 }
 
@@ -360,8 +368,8 @@ TEST(HostNumericsReduction, SumsStridedTensor)
     Tensor output(ScalarType::Float32, Shape{2});
     referenceSumInto(inputTensor, output, {1}, ScalarType::Float32);
 
-    EXPECT_EQ(output.loadAs<float>({0}), 9);
-    EXPECT_EQ(output.loadAs<float>({1}), 12);
+    EXPECT_EQ(output.loadAs<float>({0}, truncateAndWrap), 9);
+    EXPECT_EQ(output.loadAs<float>({1}, truncateAndWrap), 12);
 }
 
 namespace

@@ -11,6 +11,9 @@
 #include "detail/generation_values.hpp"
 #include "detail/layout_iteration.hpp"
 #include "detail/runtime_tensor_io.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 using namespace roc::hostnumerics;
 
@@ -25,9 +28,10 @@ TEST(PreparedIteration, ScalarCodecsAgreeWithCheckedAccessForEveryType) {
         for (size_t row = 0; row < 2; ++row)
             for (size_t column = 0; column < 3; ++column) {
                 const double number = static_cast<double>(row + column);
-                checked.storeFrom({row, column}, number);
+                checked.storeFrom({row, column}, number, truncateAndWrap);
                 writer.store({row, column}, number);
-                EXPECT_EQ(reader({row, column}), checked.loadAs<double>({row, column}));
+                EXPECT_EQ(reader({row, column}),
+                          checked.loadAs<double>({row, column}, truncateAndWrap));
             }
         EXPECT_TRUE(std::equal(checked.rawEncodedBackingStorage().begin(),
                                checked.rawEncodedBackingStorage().end(),
@@ -37,7 +41,7 @@ TEST(PreparedIteration, ScalarCodecsAgreeWithCheckedAccessForEveryType) {
 
 TEST(PreparedIteration, ZeroStrideHugeCoordinatesDoNotOverflowSignedOffsets) {
     Tensor tensor(ScalarType::Float32, Layout(Shape{SIZE_MAX}, {0}, 0));
-    tensor.storeFrom({0}, 7.0f);
+    tensor.storeFrom({0}, 7.0f, truncateAndWrap);
     const detail::RuntimeTensorReader<float> reader(tensor);
     EXPECT_EQ(reader({SIZE_MAX - 1}), 7.0f);
     EXPECT_EQ(detail::preparedElementOffset(tensor.layout(), std::array<size_t, 1>{SIZE_MAX - 1}),
@@ -122,9 +126,9 @@ TEST(PreparedIteration, IndexOrdersAgreeWithShapeAndLayout) {
 
 TEST(PreparedIteration, PublicAccessChecksAndValueReturningConversion) {
     Tensor tensor(ScalarType::Float32, Shape{2});
-    EXPECT_THROW(tensor.loadAs<float>({2}), std::runtime_error);
-    EXPECT_THROW(tensor.storeFrom({2}, 1.0f), std::runtime_error);
-    tensor.storeFrom({0}, 1.75f);
+    EXPECT_THROW(tensor.loadAs<float>({2}, truncateAndWrap), std::runtime_error);
+    EXPECT_THROW(tensor.storeFrom({2}, 1.0f, truncateAndWrap), std::runtime_error);
+    tensor.storeFrom({0}, 1.75f, truncateAndWrap);
     const detail::RuntimeTensorReader<int64_t> integerReader(tensor);
     EXPECT_EQ(integerReader({0}), 1);
     const auto affine = GenerationRecipe::realOnly(
@@ -134,7 +138,7 @@ TEST(PreparedIteration, PublicAccessChecksAndValueReturningConversion) {
              .positiveDivisor = 7}),
         0, LastDimensionFastest{});
     EXPECT_THROW(generate(tensor, affine), std::runtime_error);
-    EXPECT_EQ(tensor.loadAs<float>({0}), 1.75f);
+    EXPECT_EQ(tensor.loadAs<float>({0}, truncateAndWrap), 1.75f);
 }
 
 TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
@@ -164,7 +168,7 @@ TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {
                                    }),
                                    0, LastDimensionFastest{});
     EXPECT_THROW(generate(tensor, recipe), std::runtime_error);
-    EXPECT_EQ(tensor.loadAs<float>({0, 0}), 7.0f);
+    EXPECT_EQ(tensor.loadAs<float>({0, 0}, truncateAndWrap), 7.0f);
 }
 
 TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmptyOrders) {
@@ -172,7 +176,7 @@ TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmpt
     Tensor input(ScalarType::Float32, shape), output(ScalarType::Float32, shape);
     generate(input, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0,
                                                LastDimensionFastest{}));
-    const Tensor one = Tensor::scalar(ScalarType::Float32, 1.0f);
+    const Tensor one = Tensor::scalar(ScalarType::Float32, 1.0f, truncateAndWrap);
     const Permutation order{1, 0, 2};
     const auto check = [&](const auto& selection) {
         generate(output, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = -7}), 0,
@@ -185,8 +189,8 @@ TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmpt
             const auto coordinates = shape.coordinates(index, order);
             const bool included =
                 std::find(selected.begin(), selected.end(), index) != selected.end();
-            EXPECT_EQ(output.loadAs<float>(coordinates),
-                      included ? input.loadAs<float>(coordinates) + 1.0f : -7.0f);
+            EXPECT_EQ(output.loadAs<float>(coordinates, truncateAndWrap),
+                      included ? input.loadAs<float>(coordinates, truncateAndWrap) + 1.0f : -7.0f);
         }
     };
     check(IndexRange::all(shape.elementCount()));
@@ -218,11 +222,11 @@ TEST(PreparedIteration, RecipesOwnTheirOrders) {
     const std::array<size_t, 3> expected{2, 1, 0};
     EXPECT_TRUE(std::ranges::equal(ordered.indexOrder(3), expected));
     const auto tensor = generate(ScalarType::Float32, Shape{2, 3, 4}, ordered);
-    EXPECT_EQ(tensor.loadAs<float>({1, 0, 2}), 13.0f);
+    EXPECT_EQ(tensor.loadAs<float>({1, 0, 2}, truncateAndWrap), 13.0f);
     const Tensor selected =
         tensor.copySelectedElements(std::array<size_t, 2>{1, 7}, ordered.indexOrder(3));
-    EXPECT_EQ(selected.loadAs<float>({0}), 1.0f);
-    EXPECT_EQ(selected.loadAs<float>({1}), 7.0f);
+    EXPECT_EQ(selected.loadAs<float>({0}, truncateAndWrap), 1.0f);
+    EXPECT_EQ(selected.loadAs<float>({1}, truncateAndWrap), 7.0f);
 }
 
 TEST(PreparedIteration, EncodedExponentIntervalSupportsFullIntRange) {
@@ -251,7 +255,7 @@ TEST(PreparedIteration, EncodedExponentDecodersMatchTensorAccessForEveryFloating
                 std::as_bytes(std::span(&raw, 1)).first((info.storageBits + 7) / 8);
             const auto tensor =
                 Tensor::copyEncodedBackingStorage(type, Layout(Shape{}, {}, 0), storage);
-            const double expected = tensor.loadAs<double>({});
+            const double expected = tensor.loadAs<double>({}, truncateAndWrap);
             const double decoded = plan.decode(raw);
             if (std::isnan(expected))
                 EXPECT_TRUE(std::isnan(decoded));

@@ -18,6 +18,11 @@ namespace rocRoller::hostnumerics
         using roc::hostnumerics::Shape;
         using roc::hostnumerics::Tensor;
 
+        // Float32 outputs convert natively, so only the floating defaults apply.
+        constexpr roc::hostnumerics::ScalarConversionOptions float32Output{
+            roc::hostnumerics::IntegerRounding::TowardZero,
+            roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
         bool isSupportedScaleType(DataType type)
         {
             return type == DataType::E4M3 || type == DataType::E5M3 || type == DataType::E8M0;
@@ -151,9 +156,9 @@ namespace rocRoller::hostnumerics
             Tensor addend = c * beta;
             if(result)
                 return add(*result, addend, ScalarType::Float32, ScalarType::Float32, outputLayout);
-            return addend.copyConvertedTo(ScalarType::Float32, outputLayout);
+            return addend.copyConvertedTo(ScalarType::Float32, outputLayout, float32Output);
         }
-        return result ? result->copyConvertedTo(ScalarType::Float32, outputLayout)
+        return result ? result->copyConvertedTo(ScalarType::Float32, outputLayout, float32Output)
                       : Tensor(ScalarType::Float32, outputLayout);
     }
 

@@ -31,6 +31,13 @@ namespace hipblaslt::hostnumerics
     using ::roc::hostnumerics::storageBytesForLayout;
     using ::roc::hostnumerics::Tensor;
 
+    // Conversion of host scalars (alpha, beta, scales) and of values read back for
+    // validation: integers truncate and wrap as a C++ cast does, and narrow floating
+    // formats round to nearest even.
+    inline constexpr ::roc::hostnumerics::ScalarConversionOptions castConversion{
+        ::roc::hostnumerics::IntegerRounding::TowardZero,
+        ::roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     // ScalarType is the conversion hub for HostNumerics. Each external type
     // system maps to it once; runtime dispatch should not add pairwise
     // hipDataType-to-C++-type mappings.

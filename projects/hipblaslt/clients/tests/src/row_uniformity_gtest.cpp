@@ -72,6 +72,14 @@
 #include <utility>
 #include <vector>
 
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
+
 // Scale bytes of one MXFP8 operand in the pre-swizzled 32-block E8M0 format,
 // padded as clients/common/include/hipblaslt_datatype2string.hpp
 // scaleBufferSize does: K blocks to a multiple of 8, the free extent to a
@@ -388,17 +396,21 @@ namespace
             EXPECT_TRUE(sameStorage(a, aRepeat));
             EXPECT_FALSE(sameStorage(a, b));
 
-            const auto decoded   = a.copyConvertedTo(roc::hostnumerics::ScalarType::Float32);
-            const auto roundTrip = decoded.copyConvertedTo(hostnumericsOperandType(type));
+            const auto decoded
+                = a.copyConvertedTo(roc::hostnumerics::ScalarType::Float32, truncateAndWrap);
+            const auto roundTrip
+                = decoded.copyConvertedTo(hostnumericsOperandType(type), truncateAndWrap);
             EXPECT_TRUE(sameStorage(a, roundTrip));
 
             float forward = 0.0f;
             for(size_t index = 0; index < elementCount; ++index)
-                forward += a.loadAs<float>({index}) * b.loadAs<float>({index});
+                forward += a.loadAs<float>({index}, truncateAndWrap)
+                           * b.loadAs<float>({index}, truncateAndWrap);
 
             float reverse = 0.0f;
             for(size_t index = elementCount; index > 0; --index)
-                reverse += a.loadAs<float>({index - 1}) * b.loadAs<float>({index - 1});
+                reverse += a.loadAs<float>({index - 1}, truncateAndWrap)
+                           * b.loadAs<float>({index - 1}, truncateAndWrap);
 
             EXPECT_NE(std::memcmp(&forward, &reverse, sizeof(float)), 0)
                 << "The generated " << roc::hostnumerics::scalarTypeName(a.type())
@@ -573,8 +585,8 @@ namespace
         bool referenceOrderMatters() const
         {
             auto product = [&](int64_t idx) {
-                return m_aVector.loadAs<float>({static_cast<size_t>(idx)})
-                       * m_hostB.loadAs<float>({static_cast<size_t>(idx)});
+                return m_aVector.loadAs<float>({static_cast<size_t>(idx)}, truncateAndWrap)
+                       * m_hostB.loadAs<float>({static_cast<size_t>(idx)}, truncateAndWrap);
             };
 
             float forward = 0.0f;
@@ -602,7 +614,9 @@ namespace
             roc::hostnumerics::Tensor  held(hostnumericsOperandType(m_problem.dType),
                                            roc::hostnumerics::Shape{sums.size()});
             roc::hostnumerics::generate(
-                held, [&](std::span<const size_t> index) { return sums[index[0]]; });
+                held,
+                [&](std::span<const size_t> index) { return sums[index[0]]; },
+                truncateAndWrap);
             const auto bytes = held.rawEncodedBackingStorage();
             const auto size  = encodedElementBytes(m_problem.dType);
             return std::memcmp(bytes.data(), bytes.data() + size, size) != 0
@@ -915,14 +929,17 @@ namespace
                                                           12,
                                                           12);
                 const auto largeAt   = [&](int64_t index) {
-                    return std::fabs(large.loadAs<float>({static_cast<size_t>(index)}));
+                    return std::fabs(
+                        large.loadAs<float>({static_cast<size_t>(index)}, truncateAndWrap));
                 };
-                m_aVector.storeFrom({0}, largeAt(n));
-                m_aVector.storeFrom({static_cast<size_t>(k / 2)}, largeAt(n));
+                m_aVector.storeFrom({0}, largeAt(n), truncateAndWrap);
+                m_aVector.storeFrom({static_cast<size_t>(k / 2)}, largeAt(n), truncateAndWrap);
                 for(int64_t col = 0; col < n; ++col)
                 {
-                    m_hostB.storeFrom({static_cast<size_t>(col * k)}, largeAt(col));
-                    m_hostB.storeFrom({static_cast<size_t>(col * k + k / 2)}, -largeAt(col));
+                    m_hostB.storeFrom(
+                        {static_cast<size_t>(col * k)}, largeAt(col), truncateAndWrap);
+                    m_hostB.storeFrom(
+                        {static_cast<size_t>(col * k + k / 2)}, -largeAt(col), truncateAndWrap);
                 }
             }
 
@@ -959,9 +976,10 @@ namespace
                                              roc::hostnumerics::Shape{static_cast<size_t>(m)});
             for(int64_t idx = 0; idx < k; ++idx)
             {
-                const float value = m_aVector.loadAs<float>({static_cast<size_t>(idx)});
-                roc::hostnumerics::generate(column,
-                                            [value](std::span<const size_t>) { return value; });
+                const float value
+                    = m_aVector.loadAs<float>({static_cast<size_t>(idx)}, truncateAndWrap);
+                roc::hostnumerics::generate(
+                    column, [value](std::span<const size_t>) { return value; }, truncateAndWrap);
                 const auto columnStorage = column.rawEncodedBackingStorage();
                 if(hipMemcpy(static_cast<uint8_t*>(m_deviceA)
                                  + static_cast<size_t>(idx * m) * abBytes,

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testReferenceEpilogue() {
@@ -49,25 +52,29 @@ void testReferenceEpilogue() {
         {.output = output, .rawOutput = rawOutput, .auxiliaryOutput = auxiliary, .amax = amax},
         options);
 
-    require(output.loadAs<float>({0, 0}) == 0 && output.loadAs<float>({0, 1}) == 4 &&
-                output.loadAs<float>({1, 0}) == 10 && output.loadAs<float>({1, 1}) == 0,
+    require(output.loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                output.loadAs<float>({0, 1}, truncateAndWrap) == 4 &&
+                output.loadAs<float>({1, 0}, truncateAndWrap) == 10 &&
+                output.loadAs<float>({1, 1}, truncateAndWrap) == 0,
             "Reference epilogue output mismatch.");
     require(
         compare(rawOutput,
                 Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{0, 4, 10, 0}), {})
             .passed(),
         "Reference epilogue raw output mismatch.");
-    require(auxiliary.loadAs<float>({0, 0}) == -3 && auxiliary.loadAs<float>({0, 1}) == 6 &&
-                auxiliary.loadAs<float>({1, 0}) == 15 && auxiliary.loadAs<float>({1, 1}) == -6,
+    require(auxiliary.loadAs<float>({0, 0}, truncateAndWrap) == -3 &&
+                auxiliary.loadAs<float>({0, 1}, truncateAndWrap) == 6 &&
+                auxiliary.loadAs<float>({1, 0}, truncateAndWrap) == 15 &&
+                auxiliary.loadAs<float>({1, 1}, truncateAndWrap) == -6,
             "Reference epilogue auxiliary output mismatch.");
-    require(amax.loadAs<float>({0}) == 5, "Reference epilogue AMax mismatch.");
+    require(amax.loadAs<float>({0}, truncateAndWrap) == 5, "Reference epilogue AMax mismatch.");
 
     Tensor affineOutput(ScalarType::Float32, Shape{2, 2});
     EpilogueOptions affineOptions(ScalarType::Float32);
-    affineOptions.inputScale = Tensor::scalar(ScalarType::Float32, 2.0f);
+    affineOptions.inputScale = Tensor::scalar(ScalarType::Float32, 2.0f, truncateAndWrap);
     affineOptions.addend =
         Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{10, 20, 30, 40});
-    affineOptions.addendScale = Tensor::scalar(ScalarType::Float32, 0.5f);
+    affineOptions.addendScale = Tensor::scalar(ScalarType::Float32, 0.5f, truncateAndWrap);
     referenceEpilogueInto(inputTensor, {.output = affineOutput}, affineOptions);
     require(
         compare(affineOutput,
@@ -85,25 +92,27 @@ void testReferenceEpilogue() {
         Tensor::copyNativeValues<float>(Shape{parallelRows, parallelColumns}, parallelInputValues);
     Tensor parallelOutput(ScalarType::Float16, Shape{parallelRows, parallelColumns});
     EpilogueOptions parallelOptions(ScalarType::Float32);
-    parallelOptions.inputScale = Tensor::scalar(ScalarType::Float32, 1.5f);
-    parallelOptions.inputScaleFactors.push_back(Tensor::scalar(ScalarType::Float32, 0.5f));
+    parallelOptions.inputScale = Tensor::scalar(ScalarType::Float32, 1.5f, truncateAndWrap);
+    parallelOptions.inputScaleFactors.push_back(
+        Tensor::scalar(ScalarType::Float32, 0.5f, truncateAndWrap));
     parallelOptions.inputScaleFactors.push_back(
         Tensor::copyNativeValues<float>(Shape{1, parallelColumns}, parallelBiasValues));
     parallelOptions.addend =
         Tensor::copyNativeValues<float>(Shape{parallelRows, parallelColumns}, parallelAddendValues);
-    parallelOptions.addendScale = Tensor::scalar(ScalarType::Float32, 0.75f);
+    parallelOptions.addendScale = Tensor::scalar(ScalarType::Float32, 0.75f, truncateAndWrap);
     parallelOptions.bias =
         Tensor::copyNativeValues<float>(Shape{1, parallelColumns}, parallelBiasValues);
     parallelOptions.activation = ClampActivation{-2.0, 2.0};
-    parallelOptions.outputScale = Tensor::scalar(ScalarType::Float32, 2.0f);
+    parallelOptions.outputScale = Tensor::scalar(ScalarType::Float32, 2.0f, truncateAndWrap);
     referenceEpilogueInto(parallelInput, {.output = parallelOutput}, parallelOptions);
-    require(parallelOutput.loadAs<float>({0, 0}) == 1.046875f &&
-                parallelOutput.loadAs<float>({parallelRows - 1, parallelColumns - 1}) == 1.046875f,
+    require(parallelOutput.loadAs<float>({0, 0}, truncateAndWrap) == 1.046875f &&
+                parallelOutput.loadAs<float>({parallelRows - 1, parallelColumns - 1},
+                                             truncateAndWrap) == 1.046875f,
             "Parallel reference epilogue result mismatch.");
     Tensor parallelAmax(ScalarType::Float32, Shape{1});
     referenceEpilogueInto(parallelInput, {.output = parallelOutput, .amax = parallelAmax},
                           parallelOptions);
-    require(parallelAmax.loadAs<float>({0}) == 0.5234375f,
+    require(parallelAmax.loadAs<float>({0}, truncateAndWrap) == 0.5234375f,
             "Parallel reference epilogue AMax mismatch.");
 
     Tensor aliasedAddend =
@@ -176,7 +185,8 @@ void testReferenceEpilogue() {
                                           highPrecisionValues),
         {.output = highPrecisionOutput}, highPrecisionOptions);
     const double expectedHighPrecision = 1.0 / (1.0 + std::exp(-highPrecisionInput));
-    require(std::abs(highPrecisionOutput.loadAs<double>({0, 0}) - expectedHighPrecision) < 1e-15,
+    require(std::abs(highPrecisionOutput.loadAs<double>({0, 0}, truncateAndWrap) -
+                     expectedHighPrecision) < 1e-15,
             "Float64 reference activation used reduced-precision intermediates.");
 
     for (const bool useTanh : {true, false}) {
@@ -196,7 +206,8 @@ void testReferenceEpilogue() {
         const double expectedGradient =
             useTanh ? 1.0 - hyperbolicTangent * hyperbolicTangent
                     : sigmoid + highPrecisionInput * sigmoid * (1.0 - sigmoid);
-        require(std::abs(gradientResult.loadAs<double>({0, 0}) - expectedGradient) < 1e-15,
+        require(std::abs(gradientResult.loadAs<double>({0, 0}, truncateAndWrap) -
+                         expectedGradient) < 1e-15,
                 "Float64 reference activation gradient used reduced-precision intermediates.");
     }
 
@@ -214,14 +225,15 @@ void testReferenceEpilogue() {
     require(owned.output.layout() == Layout::contiguousLastDimensionFastest(Shape{2, 2}) &&
                 owned.rawOutput && owned.auxiliaryOutput && owned.amax,
             "Owning reference epilogue result contract mismatch.");
-    require(owned.output.loadAs<float>({0, 0}) == 0 && owned.output.loadAs<float>({0, 1}) == 4 &&
-                owned.output.loadAs<float>({1, 0}) == 10 &&
-                owned.output.loadAs<float>({1, 1}) == 0 &&
-                owned.rawOutput->loadAs<float>({0, 0}) == 0 &&
-                owned.rawOutput->loadAs<float>({1, 1}) == 0 &&
-                owned.auxiliaryOutput->loadAs<float>({0, 0}) == 0 &&
-                owned.auxiliaryOutput->loadAs<float>({1, 1}) == 0 &&
-                owned.amax->loadAs<float>({0}) == 5,
+    require(owned.output.loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                owned.output.loadAs<float>({0, 1}, truncateAndWrap) == 4 &&
+                owned.output.loadAs<float>({1, 0}, truncateAndWrap) == 10 &&
+                owned.output.loadAs<float>({1, 1}, truncateAndWrap) == 0 &&
+                owned.rawOutput->loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                owned.rawOutput->loadAs<float>({1, 1}, truncateAndWrap) == 0 &&
+                owned.auxiliaryOutput->loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                owned.auxiliaryOutput->loadAs<float>({1, 1}, truncateAndWrap) == 0 &&
+                owned.amax->loadAs<float>({0}, truncateAndWrap) == 5,
             "Owning reference epilogue did not zero unselected values.");
 
     EpilogueOptions emptyOptions = ownedOptions;
@@ -233,10 +245,11 @@ void testReferenceEpilogue() {
                            .auxiliaryOutput = ScalarType::BFloat16,
                            .amax = ScalarType::Float32},
                           emptyOptions, IndexRange(4, 4, 1), LastDimensionFastest{});
-    require(empty.output.loadAs<float>({0, 0}) == 0 && empty.rawOutput &&
-                empty.rawOutput->loadAs<float>({0, 0}) == 0 && empty.auxiliaryOutput &&
-                empty.auxiliaryOutput->loadAs<float>({0, 0}) == 0 && empty.amax &&
-                empty.amax->loadAs<float>({0}) == 0,
+    require(empty.output.loadAs<float>({0, 0}, truncateAndWrap) == 0 && empty.rawOutput &&
+                empty.rawOutput->loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                empty.auxiliaryOutput &&
+                empty.auxiliaryOutput->loadAs<float>({0, 0}, truncateAndWrap) == 0 && empty.amax &&
+                empty.amax->loadAs<float>({0}, truncateAndWrap) == 0,
             "Owning reference epilogue empty selection was not zero initialized.");
 
     bool rejectedBeforeAllocation = false;
@@ -262,11 +275,11 @@ void testReferenceEpilogue() {
                            .auxiliaryOutput = preservedAuxiliary,
                            .amax = accumulatedAmax},
                           preservedOptions, std::set<size_t>({0, 3}), LastDimensionFastest{});
-    require(preservedOutput.loadAs<float>({0, 1}) == -99 &&
-                preservedOutput.loadAs<float>({1, 0}) == -99 &&
-                preservedRaw.loadAs<float>({0, 1}) == -99 &&
-                preservedAuxiliary.loadAs<float>({1, 0}) == -99 &&
-                accumulatedAmax.loadAs<float>({0}) == 100,
+    require(preservedOutput.loadAs<float>({0, 1}, truncateAndWrap) == -99 &&
+                preservedOutput.loadAs<float>({1, 0}, truncateAndWrap) == -99 &&
+                preservedRaw.loadAs<float>({0, 1}, truncateAndWrap) == -99 &&
+                preservedAuxiliary.loadAs<float>({1, 0}, truncateAndWrap) == -99 &&
+                accumulatedAmax.loadAs<float>({0}, truncateAndWrap) == 100,
             "Explicit reference epilogue did not preserve unselected or accumulated state.");
 }
 

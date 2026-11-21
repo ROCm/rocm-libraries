@@ -31,6 +31,13 @@ namespace rocRoller::hostnumerics
         using roc::hostnumerics::Shape;
         using roc::hostnumerics::Tensor;
 
+        // Generated data converts to FP8/BF8 with round-to-nearest-even and each
+        // format's default overflow, and to Float32 for the reference natively.
+        // The integer policies are unused.
+        constexpr roc::hostnumerics::ScalarConversionOptions floatingConversion{
+            roc::hostnumerics::IntegerRounding::TowardZero,
+            roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
         ptrdiff_t checkedPtrdiff(size_t value, char const* description)
         {
             if(value > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
@@ -314,7 +321,7 @@ namespace rocRoller::hostnumerics
             roc::hostnumerics::generate(
                 source, generationRecipe(descriptor, initialization, type, minimum, maximum, seed));
 
-            return source.copyConvertedTo(type);
+            return source.copyConvertedTo(type, floatingConversion);
         }
 
         GeneratedTensor generateUnscaled(TensorDescriptor const&   descriptor,
@@ -332,7 +339,7 @@ namespace rocRoller::hostnumerics
                     = generateUnscaledF8(descriptor, initialization, type, minimum, maximum, seed);
                 std::optional<Tensor> reference;
                 if(includeReference)
-                    reference = data.copyConvertedTo(ScalarType::Float32);
+                    reference = data.copyConvertedTo(ScalarType::Float32, floatingConversion);
                 return {std::move(data), std::nullopt, std::move(reference)};
             }
 
@@ -341,7 +348,7 @@ namespace rocRoller::hostnumerics
                 data, generationRecipe(descriptor, initialization, type, minimum, maximum, seed));
             std::optional<Tensor> reference;
             if(includeReference)
-                reference = data.copyConvertedTo(ScalarType::Float32);
+                reference = data.copyConvertedTo(ScalarType::Float32, floatingConversion);
             return {std::move(data), std::nullopt, std::move(reference)};
         }
 

@@ -358,7 +358,8 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     const RuntimeQuantizer<Accumulator> quantize(
         QuantizeResult ? std::optional<ScalarType>(problem.computeType) : std::nullopt);
     Accumulator maximum = Accumulator(0);
-    if (problem.amax && problem.accumulateAmax) maximum = problem.amax->loadAs<Accumulator>({0});
+    if (problem.amax && problem.accumulateAmax)
+        maximum = problem.amax->loadAs<Accumulator>({0}, detail::operationLoadOptions());
 
     const size_t rows = problem.output.shape()[0];
     const size_t columns = problem.output.shape()[1];
@@ -467,7 +468,8 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
 
     if (problem.amax) {
         const std::vector<size_t> indices(problem.amax->shape().rank(), 0);
-        problem.amax->storeFrom(std::span<const size_t>(indices), maximum);
+        problem.amax->storeFrom(std::span<const size_t>(indices), maximum,
+                                detail::operationStoreOptions(problem.amax->type()));
     }
 }
 }  // namespace detail

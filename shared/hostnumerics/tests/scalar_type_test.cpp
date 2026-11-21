@@ -5,6 +5,9 @@
 #include <utility>
 
 #include "_scalar_codec_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace scalar_codec_test {
 void testScalarTypeInfoContract() {
@@ -65,7 +68,7 @@ void testScalarTypeInfoContract() {
 
     for (ScalarType invalid : {ScalarType::Count, static_cast<ScalarType>(0xffff)}) {
         requireThrows<std::runtime_error>(
-            [invalid] { (void)Tensor::scalar(invalid, 0); },
+            [invalid] { (void)Tensor::scalar(invalid, 0, truncateAndWrap); },
             "Rank-zero tensor construction accepted an invalid scalar type.");
         requireThrows<std::runtime_error>(
             [invalid] { (void)Tensor(invalid, Shape{0}); },

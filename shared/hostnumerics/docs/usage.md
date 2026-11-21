@@ -54,7 +54,17 @@ share one byte.
 Rank-zero tensors represent runtime-typed numerical values without a parallel
 scalar container. Operations also accept ordinary native C++ numbers where that
 is convenient; they are converted to a rank-zero tensor of the other operand's
-type. `Tensor::item<T>()` returns a rank-zero value as a chosen native C++ type.
+type. `Tensor::item<T>(options)` returns a rank-zero value as a chosen native C++
+type.
+
+Reading or writing an element (`item`, `loadAs`, `storeFrom`), creating a tensor
+from values of another type (`Tensor::scalar`, `copyValuesWithConversion`) and
+`copyConvertedTo` take `ScalarConversionOptions`, as `encodeScalar` and
+`decodeScalar` do. Constructing a tensor from native values of the matching type
+(`Tensor(value)`, `copyNativeValues`, `copyNativeStorage`) is exact and takes no
+options. Operations that round results to an output type, including a native
+number operand and recipe generation without options, truncate and wrap integers
+as a C++ cast does, saturate Int4, and use the floating defaults.
 
 `PeriodicInitialization` repeats an encoded seed tensor across a logical shape
 of the same rank. It owns a compact snapshot: changing the original seed cannot
@@ -240,7 +250,8 @@ comparison tolerances, generation seeds, execution policies, and selection or
 reporting limits. C++ callers pass option objects; Python callers supply the
 corresponding arguments. Optional input tensors can be omitted.
 `from_numpy` stores values in the ScalarType that matches the array dtype
-exactly; `from_numpy_converted` converts them to a named ScalarType.
+exactly; `from_numpy_converted` and `Tensor.to` convert them to a named
+ScalarType with a `ScalarConversionOptions`.
 `to_numpy` decodes into the dtype returned by `default_decoded_dtype`;
 `to_numpy_as` decodes into a named dtype.
 

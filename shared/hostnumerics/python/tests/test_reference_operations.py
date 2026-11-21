@@ -13,7 +13,7 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
             ],
             dtype=np.float32,
         )
-        input_tensor = hv.from_numpy_converted(source, hv.ScalarType.Float16)
+        input_tensor = hv.from_numpy_converted(source, hv.ScalarType.Float16, CAST)
         result = hv.reference_softmax(
             input_tensor,
             axis=1,
@@ -70,9 +70,9 @@ class ReferenceOperationsTests(unittest.TestCase):  # noqa: F405
         )
         gamma_source = np.asarray([1.0, 0.5, -2.0], dtype=np.float32)
         beta_source = np.asarray([0.25, -0.5, 1.0], dtype=np.float32)
-        input_tensor = hv.from_numpy_converted(source, hv.ScalarType.Float16)
-        gamma = hv.from_numpy_converted(gamma_source, hv.ScalarType.Float16)
-        beta = hv.from_numpy_converted(beta_source, hv.ScalarType.BFloat16)
+        input_tensor = hv.from_numpy_converted(source, hv.ScalarType.Float16, CAST)
+        gamma = hv.from_numpy_converted(gamma_source, hv.ScalarType.Float16, CAST)
+        beta = hv.from_numpy_converted(beta_source, hv.ScalarType.BFloat16, CAST)
         epsilon = np.float32(1e-5)
         result = hv.reference_layer_norm(
             input_tensor,

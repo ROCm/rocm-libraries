@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testReferenceOperationAliasing() {
@@ -15,8 +18,8 @@ void testReferenceOperationAliasing() {
                  IndexRange::all(arithmeticInPlace.elementCount()), LastDimensionFastest{});
     addInto(arithmeticInPlace, arithmeticY, arithmeticInPlace, ScalarType::Float32,
             IndexRange::all(arithmeticInPlace.elementCount()), LastDimensionFastest{});
-    require(arithmeticInPlace.loadAs<float>({0}) == 5.0f &&
-                arithmeticInPlace.loadAs<float>({1}) == 8.0f,
+    require(arithmeticInPlace.loadAs<float>({0}, truncateAndWrap) == 5.0f &&
+                arithmeticInPlace.loadAs<float>({1}, truncateAndWrap) == 8.0f,
             "Tensor arithmetic rejected or corrupted an exact in-place mapping.");
 
     Tensor arithmeticOverlap =
@@ -39,7 +42,7 @@ void testReferenceOperationAliasing() {
     const Tensor distinctLinearCombinationInput =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{1.0f, 2.0f});
     Tensor selfCollidingLinearCombinationOutput(ScalarType::Float32, Layout(Shape{2}, {0}, 0));
-    selfCollidingLinearCombinationOutput.storeFrom({0}, 17.0f);
+    selfCollidingLinearCombinationOutput.storeFrom({0}, 17.0f, truncateAndWrap);
     const std::vector<std::byte> selfCollidingLinearCombinationOutputBefore =
         copyRawEncodedBackingStorage(selfCollidingLinearCombinationOutput);
     requireError(
@@ -57,9 +60,10 @@ void testReferenceOperationAliasing() {
     Tensor softmaxInPlace =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{1.0f, 2.0f});
     referenceSoftmaxInto(softmaxInPlace, softmaxInPlace, 0, ScalarType::Float32);
-    require(std::abs(softmaxInPlace.loadAs<float>({0}) + softmaxInPlace.loadAs<float>({1}) - 1.0f) <
-                    1e-6f &&
-                softmaxInPlace.loadAs<float>({0}) < softmaxInPlace.loadAs<float>({1}),
+    require(std::abs(softmaxInPlace.loadAs<float>({0}, truncateAndWrap) +
+                     softmaxInPlace.loadAs<float>({1}, truncateAndWrap) - 1.0f) < 1e-6f &&
+                softmaxInPlace.loadAs<float>({0}, truncateAndWrap) <
+                    softmaxInPlace.loadAs<float>({1}, truncateAndWrap),
             "Reference softmax rejected or corrupted an exact in-place mapping.");
 
     Tensor softmaxOverlap =
@@ -84,10 +88,10 @@ void testReferenceOperationAliasing() {
         .epsilon = 1e-5,
     };
     referenceLayerNormInto(layerNormInPlace, {.output = layerNormInPlace}, layerNormOptions);
-    require(layerNormInPlace.loadAs<float>({0, 0}) < 0.0f &&
-                layerNormInPlace.loadAs<float>({0, 1}) > 0.0f &&
-                std::abs(layerNormInPlace.loadAs<float>({0, 0}) +
-                         layerNormInPlace.loadAs<float>({0, 1})) < 1e-6f,
+    require(layerNormInPlace.loadAs<float>({0, 0}, truncateAndWrap) < 0.0f &&
+                layerNormInPlace.loadAs<float>({0, 1}, truncateAndWrap) > 0.0f &&
+                std::abs(layerNormInPlace.loadAs<float>({0, 0}, truncateAndWrap) +
+                         layerNormInPlace.loadAs<float>({0, 1}, truncateAndWrap)) < 1e-6f,
             "Reference LayerNorm rejected or corrupted an exact in-place mapping.");
 
     Tensor layerNormOverlap =
@@ -109,9 +113,9 @@ void testReferenceOperationAliasing() {
     Tensor reductionInPlace =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{5.0f, 7.0f});
     referenceSumInto(reductionInPlace, reductionInPlace, {}, ScalarType::Float32);
-    require(
-        reductionInPlace.loadAs<float>({0}) == 5.0f && reductionInPlace.loadAs<float>({1}) == 7.0f,
-        "Reference reduction rejected or corrupted an exact element mapping.");
+    require(reductionInPlace.loadAs<float>({0}, truncateAndWrap) == 5.0f &&
+                reductionInPlace.loadAs<float>({1}, truncateAndWrap) == 7.0f,
+            "Reference reduction rejected or corrupted an exact element mapping.");
 
     Tensor reductionOverlap =
         Tensor::copyNativeValues<float>(Shape{2}, std::array<float, 2>{5.0f, 7.0f});
@@ -133,8 +137,8 @@ void testReferenceOperationAliasing() {
     EpilogueOptions epilogueInPlaceOptions(ScalarType::Float32);
     epilogueInPlaceOptions.outputScale = Tensor(2.0);
     referenceEpilogueInto(epilogueInPlace, {.output = epilogueInPlace}, epilogueInPlaceOptions);
-    require(epilogueInPlace.loadAs<float>({0, 0}) == 2.0f &&
-                epilogueInPlace.loadAs<float>({0, 1}) == -4.0f,
+    require(epilogueInPlace.loadAs<float>({0, 0}, truncateAndWrap) == 2.0f &&
+                epilogueInPlace.loadAs<float>({0, 1}, truncateAndWrap) == -4.0f,
             "Reference epilogue rejected or corrupted an exact in-place mapping.");
 
     Tensor epilogueOverlap =

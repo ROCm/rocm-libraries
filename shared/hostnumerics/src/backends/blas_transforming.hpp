@@ -69,8 +69,7 @@ Tensor materializeOperand(const Tensor& operand, const std::optional<ScalarType>
                                                   columnMajorLayout(operand.shape()));
     if (!requiresInputQuantization(operand.type(), computeType, nativeScalarType<Accumulator>) &&
         preQuantizationScales.empty() && !conjugate && mathMode == MathMode::Default) {
-        const TensorConversion conversion(operand, output,
-                                          implicitStorageConversionOptions(output.type()));
+        const TensorConversion conversion(operand, output, operationStoreOptions(output.type()));
         forEachParallelIndex(conversion.blockCount(), conversion.elementCount(),
                              conversion.canParallelize(), 500'000,
                              [&](size_t block) { conversion.copyBlock(block); });
@@ -188,7 +187,7 @@ GemmExecutionInfo runTransforming(const GemmInvocation& problem) {
     }
 
     const TensorConversion outputConversion(stagedOutput, problem.d,
-                                            implicitStorageConversionOptions(problem.d.type()));
+                                            operationStoreOptions(problem.d.type()));
     detail::forEachParallelIndex(outputConversion.blockCount(), outputConversion.elementCount(),
                                  outputConversion.canParallelize(), 500'000,
                                  [&](size_t block) { outputConversion.copyBlock(block); });

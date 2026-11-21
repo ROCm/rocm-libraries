@@ -28,6 +28,12 @@ void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+// Reading or writing an element that may need rounding takes explicit conversion
+// choices. Integer destinations truncate toward zero and wrap on overflow, as a C++
+// cast does; narrow floating formats round to nearest even.
+constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                             IntegerOverflow::ModuloWrap};
+
 // Step 1: create tensors from ordinary values. ScalarType records the encoded
 // storage format, while Shape and Layout describe logical indexing.
 void tensorBasics() {
@@ -36,14 +42,14 @@ void tensorBasics() {
     check(values.type() == ScalarType::Float32 && values.shape() == Shape{2, 2},
           "Float32 tensor metadata mismatch.");
 
-    const Tensor scalar = Tensor::scalar(ScalarType::Float16, 1.5f);
-    check(scalar.shape() == Shape{} && scalar.item<float>() == 1.5f,
+    const Tensor scalar = Tensor::scalar(ScalarType::Float16, 1.5f, conversion);
+    check(scalar.shape() == Shape{} && scalar.item<float>(conversion) == 1.5f,
           "Rank-zero tensor conversion mismatch.");
 
     const std::array<float, 4> fp4Values{0.0f, 0.5f, 1.0f, 6.0f};
-    const Tensor fp4 = Tensor::copyValuesWithConversion(ScalarType::Float4E2M1, Shape{4},
-                                                        std::span<const float>(fp4Values));
-    check(fp4.rawEncodedBackingStorage().size() == 2 && fp4.loadAs<float>({3}) == 6.0f,
+    const Tensor fp4 = Tensor::copyValuesWithConversion(
+        ScalarType::Float4E2M1, Shape{4}, std::span<const float>(fp4Values), conversion);
+    check(fp4.rawEncodedBackingStorage().size() == 2 && fp4.loadAs<float>({3}, conversion) == 6.0f,
           "Packed FP4 tensor mismatch.");
 }
 
@@ -65,7 +71,7 @@ void deterministicGeneration() {
                                    LastDimensionFastest{}));
     bool anyNonzero = false;
     for (size_t index = 0; index < integers.elementCount(); ++index)
-        anyNonzero |= integers.loadAs<int32_t>({index}) != 0;
+        anyNonzero |= integers.loadAs<int32_t>({index}, conversion) != 0;
     check(anyNonzero, "Integer generation unexpectedly produced only zeros.");
 
     const Tensor complex = generate(
@@ -73,7 +79,7 @@ void deterministicGeneration() {
         GenerationRecipe::cartesian(GenerationRecipe::uniformInteger({.lower = 1, .upper = 4}),
                                     GenerationRecipe::uniformInteger({.lower = -4, .upper = -1}),
                                     37, LastDimensionFastest{}));
-    check(complex.loadAs<std::complex<float>>({0}).imag() != 0.0f,
+    check(complex.loadAs<std::complex<float>>({0}, conversion).imag() != 0.0f,
           "Complex generation omitted its imaginary component.");
 }
 
@@ -85,10 +91,10 @@ void tensorArithmetic() {
     const Tensor row =
         Tensor::copyNativeValues<float>(Shape{1, 3}, std::array<float, 3>{10.0f, 20.0f, 30.0f});
     const Tensor result = 2.0f * column - 0.5f * row;
-    check(result.shape() == Shape{2, 3} && result.loadAs<float>({0, 0}) == -3.0f &&
-              result.loadAs<float>({1, 2}) == -11.0f,
+    check(result.shape() == Shape{2, 3} && result.loadAs<float>({0, 0}, conversion) == -3.0f &&
+              result.loadAs<float>({1, 2}, conversion) == -11.0f,
           "Broadcast tensor arithmetic mismatch.");
-    check(relu(clip(result, -20.0, 20.0)).loadAs<float>({1, 2}) == 0.0f,
+    check(relu(clip(result, -20.0, 20.0)).loadAs<float>({1, 2}, conversion) == 0.0f,
           "Named activation mismatch.");
 }
 
@@ -112,7 +118,8 @@ void matrixMultiplication() {
         matmul(Tensor::copyNativeValues<int8_t>(Shape{1, 2}, std::array<int8_t, 2>{2, 3}),
                Tensor::copyNativeValues<int8_t>(Shape{2, 1}, std::array<int8_t, 2>{4, 5}),
                ScalarType::Int32, integerOptions, std::nullopt, GemmBackend::Automatic);
-    check(integerProduct.loadAs<int32_t>({0, 0}) == 23, "Int8-to-Int32 matmul mismatch.");
+    check(integerProduct.loadAs<int32_t>({0, 0}, conversion) == 23,
+          "Int8-to-Int32 matmul mismatch.");
 
     MatmulOptions complexOptions(ScalarType::ComplexFloat32);
     complexOptions.conjugateA = true;
@@ -122,14 +129,16 @@ void matrixMultiplication() {
                Tensor::copyNativeValues<std::complex<float>>(
                    Shape{2, 1}, std::array{std::complex<float>{3, 0}, std::complex<float>{1, 2}}),
                ScalarType::ComplexFloat32, complexOptions, std::nullopt, GemmBackend::Automatic);
-    check(complexProduct.loadAs<std::complex<float>>({0, 0}) == std::complex<float>(3, 2),
-          "Conjugated complex matmul mismatch.");
+    check(
+        complexProduct.loadAs<std::complex<float>>({0, 0}, conversion) == std::complex<float>(3, 2),
+        "Conjugated complex matmul mismatch.");
 
     const Tensor emptyProduct =
         matmul(Tensor(ScalarType::Float32, Shape{2, 0}), Tensor(ScalarType::Float32, Shape{0, 3}),
                ScalarType::Float32, MatmulOptions{ScalarType::Float32}, std::nullopt,
                GemmBackend::Automatic);
-    check(emptyProduct.shape() == Shape{2, 3} && emptyProduct.loadAs<float>({1, 2}) == 0.0f,
+    check(emptyProduct.shape() == Shape{2, 3} &&
+              emptyProduct.loadAs<float>({1, 2}, conversion) == 0.0f,
           "Zero-reduction matmul is not the additive identity.");
 }
 
@@ -159,14 +168,14 @@ void higherLevelOperations() {
     const Tensor input =
         Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{1.0f, 2.0f, 3.0f, 4.0f});
     const Tensor sums = referenceSum(input, {1}, ScalarType::Float32, ScalarType::Float32);
-    check(sums.shape() == Shape{2} && sums.loadAs<float>({0}) == 3.0f &&
-              sums.loadAs<float>({1}) == 7.0f,
+    check(sums.shape() == Shape{2} && sums.loadAs<float>({0}, conversion) == 3.0f &&
+              sums.loadAs<float>({1}, conversion) == 7.0f,
           "Reduction mismatch.");
 
     const Tensor probabilities =
         referenceSoftmax(input, 1, ScalarType::Float32, ScalarType::Float32);
-    check(std::abs(probabilities.loadAs<float>({0, 0}) + probabilities.loadAs<float>({0, 1}) -
-                   1.0f) < 1e-6f,
+    check(std::abs(probabilities.loadAs<float>({0, 0}, conversion) +
+                   probabilities.loadAs<float>({0, 1}, conversion) - 1.0f) < 1e-6f,
           "Softmax row does not sum to one.");
 
     const LayerNormOutputs normalized =
@@ -185,7 +194,7 @@ void higherLevelOperations() {
     const StructuredSparseTensor sparse = applyStructuredSparsity(
         Tensor::copyNativeValues<float>(Shape{1, 4}, std::array<float, 4>{1, 2, 3, 4}), pattern,
         {.retainedIndices = true, .twoOfFourMetadata = true});
-    check(sparse.pruned.loadAs<float>({0, 1}) == 0.0f && sparse.retainedIndices &&
+    check(sparse.pruned.loadAs<float>({0, 1}, conversion) == 0.0f && sparse.retainedIndices &&
               sparse.twoOfFourMetadata,
           "Structured sparsity outputs mismatch.");
 }

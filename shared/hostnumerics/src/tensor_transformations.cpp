@@ -408,19 +408,9 @@ Tensor Tensor::copyWithPermutedDimensions(const Permutation& permutation) const 
     return result;
 }
 
-Tensor Tensor::copyConvertedTo(ScalarType destinationType) const {
-    return copyConvertedTo(destinationType, layout(),
-                           detail::implicitStorageConversionOptions(destinationType));
-}
-
 Tensor Tensor::copyConvertedTo(ScalarType destinationType,
                                const ScalarConversionOptions& options) const {
     return copyConvertedTo(destinationType, layout(), options);
-}
-
-Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLayout) const {
-    return copyConvertedTo(destinationType, std::move(destinationLayout),
-                           detail::implicitStorageConversionOptions(destinationType));
 }
 
 Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLayout,

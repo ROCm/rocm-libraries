@@ -146,7 +146,7 @@ std::optional<Tensor> exactOperand(const Tensor& input, const std::vector<Tensor
         (detail::exactIntegerLimit(*computeType) == 0 || !validateIntegers(value, *computeType)))
         return std::nullopt;
     if (scales.empty()) return value;
-    return value.copyConvertedTo(accumulatorType);
+    return value.copyConvertedTo(accumulatorType, detail::operationStoreOptions(accumulatorType));
 }
 class BroadcastIntegerReader {
    public:
@@ -312,10 +312,12 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     request.fastMagnitudeLimit = detail::exactObservationLimit(outputType);
     if (count == 0) return FreivaldsPlan(std::move(data));
 
-    const double alpha = epilogue.inputScale ? epilogue.inputScale->item<double>() : 1;
-    const double beta =
-        epilogue.addend && epilogue.addendScale ? epilogue.addendScale->item<double>() : 1;
-    const double scaleD = epilogue.outputScale.item<double>();
+    const double alpha =
+        epilogue.inputScale ? epilogue.inputScale->item<double>(detail::operationLoadOptions()) : 1;
+    const double beta = epilogue.addend && epilogue.addendScale
+                            ? epilogue.addendScale->item<double>(detail::operationLoadOptions())
+                            : 1;
+    const double scaleD = epilogue.outputScale.item<double>(detail::operationLoadOptions());
     if (!detail::isExactInteger(alpha) || !detail::isExactInteger(beta) ||
         !detail::isExactInteger(scaleD) ||
         detail::roundExactOutput(alpha, operation.accumulatorType) != alpha ||

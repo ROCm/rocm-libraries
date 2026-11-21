@@ -23,6 +23,14 @@
 #include <variant>
 #include <vector>
 
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
+
 using namespace TensileLite;
 using namespace TensileLite::Client;
 
@@ -1680,11 +1688,13 @@ TEST(ReferenceInvocationAdapter, RebasesOddPackedBatchStrides)
     const auto               packedA = roc::hostnumerics::Tensor::copyValuesWithConversion(
         roc::hostnumerics::ScalarType::Float4E2M1,
         roc::hostnumerics::Shape{aValues.size()},
-        std::span<const float>(aValues));
+        std::span<const float>(aValues),
+        truncateAndWrap);
     const auto packedB = roc::hostnumerics::Tensor::copyValuesWithConversion(
         roc::hostnumerics::ScalarType::Float4E2M1,
         roc::hostnumerics::Shape{bValues.size()},
-        std::span<const float>(bValues));
+        std::span<const float>(bValues),
+        truncateAndWrap);
     std::vector<float> c(M * N * batches, 0.0f);
     std::vector<float> d(M * N * batches, -99.0f);
     ContractionInputs  inputs(packedA.rawEncodedBackingStorage().data(),
@@ -2187,7 +2197,8 @@ TEST(ReferencePackedStorage, Float6MatchesComponentCodec)
             roc::hostnumerics::Layout::contiguousLastDimensionFastest(roc::hostnumerics::Shape{32}),
             std::as_bytes(std::span<const Float6x32>(&packed, 1)));
     for(size_t index = 0; index < 32; ++index)
-        EXPECT_EQ(component.loadAs<float>({index}), packed.getElement(index)) << "index=" << index;
+        EXPECT_EQ(component.loadAs<float>({index}, truncateAndWrap), packed.getElement(index))
+            << "index=" << index;
 }
 
 TEST(ReferenceRuntimeGemm, HandlesPackedFloat6Storage)
@@ -2222,7 +2233,8 @@ TEST(ReferencePackedStorage, BFloat6MatchesComponentCodec)
             roc::hostnumerics::Layout::contiguousLastDimensionFastest(roc::hostnumerics::Shape{32}),
             std::as_bytes(std::span<const BFloat6x32>(&packed, 1)));
     for(size_t index = 0; index < 32; ++index)
-        EXPECT_EQ(component.loadAs<float>({index}), packed.getElement(index)) << "index=" << index;
+        EXPECT_EQ(component.loadAs<float>({index}, truncateAndWrap), packed.getElement(index))
+            << "index=" << index;
 }
 
 TEST(ReferenceRuntimeGemm, HandlesPackedBFloat6Storage)
@@ -2316,11 +2328,13 @@ TEST(ReferenceInvocationAdapter, FreivaldsUsesScaledStridedBatchesAndPreservesOu
                 for(size_t z = 0; z < k; ++z)
                     value += int(a[batch * strideA + i * lda + z])
                              * int(b[batch * strideB + j * ldb + z]);
-                observed.storeFrom({i, j}, -4 * value - int(c[batch * strideC + j * ldc + i]));
+                observed.storeFrom(
+                    {i, j}, -4 * value - int(c[batch * strideC + j * ldc + i]), truncateAndWrap);
             }
         EXPECT_EQ(plans.back().check(observed, std::numeric_limits<size_t>::max(), {}).status,
                   hn::VerificationStatus::Passed);
-        observed.storeFrom({1, 2}, observed.loadAs<float>({1, 2}) + 1);
+        observed.storeFrom(
+            {1, 2}, observed.loadAs<float>({1, 2}, truncateAndWrap) + 1, truncateAndWrap);
         EXPECT_EQ(plans.back().check(observed, std::numeric_limits<size_t>::max(), {}).status,
                   hn::VerificationStatus::Mismatch);
     }

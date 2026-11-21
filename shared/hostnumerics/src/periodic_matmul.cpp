@@ -184,10 +184,16 @@ PeriodicMatmulPreparation preparePeriodicMatmul(Shape outputShape, size_t reduct
         Tensor encodedB(segment.b.type(), Shape{ks, q});
         segment.a.fillInto(encodedA);
         segment.b.fillInto(encodedB);
-        Tensor a =
-            encodedA.copyConvertedTo(ScalarType::Float32).copyConvertedTo(ScalarType::Float64);
-        Tensor b =
-            encodedB.copyConvertedTo(ScalarType::Float32).copyConvertedTo(ScalarType::Float64);
+        Tensor a = encodedA
+                       .copyConvertedTo(ScalarType::Float32,
+                                        detail::operationStoreOptions(ScalarType::Float32))
+                       .copyConvertedTo(ScalarType::Float64,
+                                        detail::operationStoreOptions(ScalarType::Float64));
+        Tensor b = encodedB
+                       .copyConvertedTo(ScalarType::Float32,
+                                        detail::operationStoreOptions(ScalarType::Float32))
+                       .copyConvertedTo(ScalarType::Float64,
+                                        detail::operationStoreOptions(ScalarType::Float64));
         const auto am = magnitudes(a, mode == PeriodicMatmulMode::ExactInteger);
         const auto bm = magnitudes(b, mode == PeriodicMatmulMode::ExactInteger);
         if (!am.valid || !bm.valid)
@@ -275,12 +281,16 @@ PeriodicMatmulCheck PeriodicMatmulPlan::checkRegion(const Tensor& observed,
         !std::holds_alternative<IdentityActivation>(epilogue.activation) ||
         epilogue.activationApplication != ActivationApplication::Forward ||
         epilogue.accumulateAmax || epilogue.outputScale.shape().rank() != 0 ||
-        epilogue.outputScale.item<double>() != 1 || epilogue.auxiliaryScale.shape().rank() != 0 ||
-        epilogue.auxiliaryScale.item<double>() != 1)
+        epilogue.outputScale.item<double>(detail::operationLoadOptions()) != 1 ||
+        epilogue.auxiliaryScale.shape().rank() != 0 ||
+        epilogue.auxiliaryScale.item<double>(detail::operationLoadOptions()) != 1)
         return fail(VerificationStatus::Unsupported,
                     "Periodic comparison requires a linear F32 epilogue and output.");
-    const double alpha = epilogue.inputScale ? epilogue.inputScale->item<double>() : 1;
-    const double beta = epilogue.addendScale ? epilogue.addendScale->item<double>() : 1;
+    const double alpha =
+        epilogue.inputScale ? epilogue.inputScale->item<double>(detail::operationLoadOptions()) : 1;
+    const double beta = epilogue.addendScale
+                            ? epilogue.addendScale->item<double>(detail::operationLoadOptions())
+                            : 1;
     const bool exact = m_data->mode == PeriodicMatmulMode::ExactInteger;
     if (!finiteF32(alpha) || !finiteF32(beta) || (exact && (!integral(alpha) || !integral(beta))))
         return fail(VerificationStatus::Unsupported,

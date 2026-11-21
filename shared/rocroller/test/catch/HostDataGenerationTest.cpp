@@ -22,6 +22,11 @@ using namespace rocRoller;
 
 namespace HostDataGenerationTest
 {
+    // Reading generated values as float is exact, so the integer policies are unused.
+    constexpr roc::hostnumerics::ScalarConversionOptions readAsFloat{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace
     {
         template <typename T>
@@ -90,17 +95,18 @@ namespace HostDataGenerationTest
             {
                 for(size_t column = 0; column < dimension1; ++column)
                 {
-                    auto const value = generated.data.template loadAs<float>({row, column});
-                    CHECK(packedView.template loadAs<float>({row, column}) == value);
+                    auto const value
+                        = generated.data.template loadAs<float>({row, column}, readAsFloat);
+                    CHECK(packedView.template loadAs<float>({row, column}, readAsFloat) == value);
 
                     REQUIRE(generated.reference);
                     auto const reference
-                        = generated.reference->template loadAs<float>({row, column});
+                        = generated.reference->template loadAs<float>({row, column}, readAsFloat);
                     if constexpr(isBlockScaledType<T>)
                     {
                         REQUIRE(generated.scales);
                         auto const scale = generated.scales->template loadAs<float>(
-                            {row, column / static_cast<size_t>(blockScaling)});
+                            {row, column / static_cast<size_t>(blockScaling)}, readAsFloat);
                         CHECK(value * scale == reference);
                     }
                     else

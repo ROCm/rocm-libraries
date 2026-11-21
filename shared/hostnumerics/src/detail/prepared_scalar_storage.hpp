@@ -77,8 +77,7 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
 }
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
-    return preparedDecodeScalarKnown<Tag, Target>(storage, offset,
-                                                  implicitNativeConversionOptions());
+    return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
 }
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
@@ -92,7 +91,6 @@ void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, S
 }
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value) {
-    preparedEncodeScalarKnown<Tag>(storage, offset, value,
-                                   implicitStorageConversionOptions(Tag::type));
+    preparedEncodeScalarKnown<Tag>(storage, offset, value, operationStoreOptions(Tag::type));
 }
 }  // namespace roc::hostnumerics::detail

@@ -47,6 +47,14 @@
 #endif
 #include <hip/hip_runtime.h>
 
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
+
 using TensileLite::ContractionProblemGemm;
 using TensileLite::ContractionSolution;
 using TensileLite::DataTypeInfo;
@@ -2082,14 +2090,16 @@ TEST_P(TensileMxBlockScaleGranularity, BlockSharesOneScale)
     for(size_t m = 0; m < M; ++m)
         for(size_t k = 0; k < K; ++k)
         {
-            const auto index      = generated.scaleIndices.loadAs<uint32_t>({k, m});
-            const auto blockStart = generated.scaleIndices.loadAs<uint32_t>({k - k % mxBlock, m});
+            const auto index = generated.scaleIndices.loadAs<uint32_t>({k, m}, truncateAndWrap);
+            const auto blockStart
+                = generated.scaleIndices.loadAs<uint32_t>({k - k % mxBlock, m}, truncateAndWrap);
             ASSERT_EQ(index, blockStart) << "k=" << k << " m=" << m;
             const std::array<size_t, 1> selected{index};
-            const double                scale
-                = generated.scales.copySelectedElements(selected, order).loadAs<double>({0});
+            const double scale = generated.scales.copySelectedElements(selected, order)
+                                     .loadAs<double>({0}, truncateAndWrap);
             ASSERT_GT(scale, 0.0);
-            const double quotient = std::abs(generated.reference.loadAs<double>({k, m})) / scale;
+            const double quotient
+                = std::abs(generated.reference.loadAs<double>({k, m}, truncateAndWrap)) / scale;
             EXPECT_TRUE(std::ranges::any_of(
                 grid, [&](double value) { return std::abs(quotient - value) <= 1e-6; }))
                 << quotient << " at k=" << k << " m=" << m;
@@ -2796,13 +2806,18 @@ TEST(TensileMxGenerationTranslation, IndependentDataMatchesOrdinaryInitializatio
                 for(size_t row = 0; row < 8; ++row)
                     for(size_t col = 0; col < 12; ++col)
                     {
-                        const float  data     = generated.data.loadAs<float>({row, col});
+                        const float data
+                            = generated.data.loadAs<float>({row, col}, truncateAndWrap);
                         const size_t scaleRow = blockAxis == 0 ? row / 4 : row;
                         const size_t scaleCol = blockAxis == 0 ? col : col / 4;
-                        const float  scale    = ordinaryScale.loadAs<float>({scaleRow, scaleCol});
-                        EXPECT_EQ(data, ordinary.loadAs<float>({row, col}));
-                        EXPECT_EQ(generated.scales.loadAs<float>({scaleCol, scaleRow}), scale);
-                        EXPECT_EQ(generated.reference.loadAs<float>({row, col}), data * scale);
+                        const float  scale
+                            = ordinaryScale.loadAs<float>({scaleRow, scaleCol}, truncateAndWrap);
+                        EXPECT_EQ(data, ordinary.loadAs<float>({row, col}, truncateAndWrap));
+                        EXPECT_EQ(
+                            generated.scales.loadAs<float>({scaleCol, scaleRow}, truncateAndWrap),
+                            scale);
+                        EXPECT_EQ(generated.reference.loadAs<float>({row, col}, truncateAndWrap),
+                                  data * scale);
                     }
             }
 }
@@ -2856,8 +2871,8 @@ TEST(TensileMxGenerationTranslation, NonMxSwitchUsesCoordinatedBytesForBothOpera
                     false);
                 for(size_t row = 0; row < descriptor.sizes()[0]; ++row)
                     for(size_t col = 0; col < descriptor.sizes()[1]; ++col)
-                        EXPECT_EQ(observed.loadAs<float>({row, col, batch}),
-                                  generated.data.loadAs<float>({row, col}));
+                        EXPECT_EQ(observed.loadAs<float>({row, col, batch}, truncateAndWrap),
+                                  generated.data.loadAs<float>({row, col}, truncateAndWrap));
             }
         }
     }
@@ -2987,8 +3002,8 @@ TEST(TensileMxGenerationTranslation, IndependentSwitchPreservesDataScalePatterns
             const size_t blocks = descriptor.sizes()[blockAxis] / 32;
             for(size_t row = 0; row < descriptor.sizes()[0]; ++row)
                 for(size_t col = 0; col < descriptor.sizes()[1]; ++col)
-                    EXPECT_EQ(observed.loadAs<float>({row, col, 0}),
-                              ordinary.loadAs<float>({row, col, 0}));
+                    EXPECT_EQ(observed.loadAs<float>({row, col, 0}, truncateAndWrap),
+                              ordinary.loadAs<float>({row, col, 0}, truncateAndWrap));
             std::vector<std::byte> expectedScales(scaleDescriptor.totalAllocatedBytes());
             initializeHostBufferWithHostNumerics(rocisa::DataType::E8,
                                                  InitMode::SerialDim0,
@@ -3003,8 +3018,10 @@ TEST(TensileMxGenerationTranslation, IndependentSwitchPreservesDataScalePatterns
                     const bool padding
                         = (blockAxis == 0 ? row : col) >= blocks
                           || (blockAxis == 0 ? col : row) >= descriptor.sizes()[1 - blockAxis];
-                    EXPECT_EQ(scales.loadAs<float>({row, col, 0}),
-                              padding ? 0.0f : ordinaryScales.loadAs<float>({row, col, 0}));
+                    EXPECT_EQ(scales.loadAs<float>({row, col, 0}, truncateAndWrap),
+                              padding
+                                  ? 0.0f
+                                  : ordinaryScales.loadAs<float>({row, col, 0}, truncateAndWrap));
                 }
         }
     }
@@ -3026,7 +3043,8 @@ TEST(TensileMafInitialization, LogicalBroadcastAndMxTailScales)
     for(size_t b = 0; b < 2; ++b)
         for(size_t j = 0; j < 4; ++j)
             for(size_t i = 0; i < 3; ++i)
-                EXPECT_EQ(observed.loadAs<double>({i, j, b}), std::sin(double(i + j * 3)));
+                EXPECT_EQ(observed.loadAs<double>({i, j, b}, truncateAndWrap),
+                          std::sin(double(i + j * 3)));
     for(size_t axis : {0u, 1u})
     {
         auto mx = dt::generateMxData(rocisa::DataType::Float4,
@@ -3043,8 +3061,8 @@ TEST(TensileMafInitialization, LogicalBroadcastAndMxTailScales)
                                      0);
         EXPECT_EQ(mx.scales.type(), ScalarType::E8M0);
         EXPECT_EQ(mx.scales.elementCount(), 8);
-        EXPECT_EQ(mx.data.loadAs<double>({1, 0}), 1.0);
-        EXPECT_EQ(mx.reference.loadAs<double>({1, 0}), 0.5);
+        EXPECT_EQ(mx.data.loadAs<double>({1, 0}, truncateAndWrap), 1.0);
+        EXPECT_EQ(mx.reference.loadAs<double>({1, 0}, truncateAndWrap), 0.5);
     }
 }
 
@@ -3090,7 +3108,7 @@ TEST(TensileMafInitialization, NonMxGeneratorSwitchUsesNormalForBothOperands)
             for(size_t b = 0; b < 2; ++b)
                 for(size_t j = 0; j < desc.sizes()[1]; ++j)
                     for(size_t i = 0; i < desc.sizes()[0]; ++i)
-                        squares += std::pow(observed.loadAs<double>({i, j, b}), 2);
+                        squares += std::pow(observed.loadAs<double>({i, j, b}, truncateAndWrap), 2);
             EXPECT_NEAR(squares / observed.elementCount(), 1.0, 0.04);
         }
     }

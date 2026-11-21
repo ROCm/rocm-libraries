@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "_blocked_backend_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
 void testSmallEdgeBlock() {
@@ -29,9 +32,10 @@ void testSmallEdgeBlock() {
     const GemmTestRunInfo selected = referenceGemm(problem, GemmBackend::Blocked);
     require(selected.outputElementsWritten == 1 && selected.outputElementsCovered == 4,
             "Selected blocked GEMM reported the wrong write or coverage count.");
-    require(d.loadAs<float>({0, 0}) == 58 && d.loadAs<float>({0, 1}) == untouchedValue &&
-                d.loadAs<float>({1, 0}) == untouchedValue &&
-                d.loadAs<float>({1, 1}) == untouchedValue,
+    require(d.loadAs<float>({0, 0}, truncateAndWrap) == 58 &&
+                d.loadAs<float>({0, 1}, truncateAndWrap) == untouchedValue &&
+                d.loadAs<float>({1, 0}, truncateAndWrap) == untouchedValue &&
+                d.loadAs<float>({1, 1}, truncateAndWrap) == untouchedValue,
             "Blocked backend partial output selection mismatch.");
 
     fillTensor(d, untouchedValue);

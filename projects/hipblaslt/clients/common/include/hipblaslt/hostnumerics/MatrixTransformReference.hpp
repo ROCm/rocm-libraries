@@ -6,6 +6,7 @@
 // Product-private hipBLASLt adapter.
 
 #include <complex>
+#include <hipblaslt/hostnumerics/Types.hpp>
 #include <optional>
 #include <ostream>
 #include <roc/hostnumerics/comparison.hpp>
@@ -64,16 +65,18 @@ namespace hipblaslt::hostnumerics
         Tensor expected(ScalarType::Float32, observed.shape());
         if(a && b)
         {
-            Tensor scaledA = multiply(*a,
-                                      Tensor::scalar(ScalarType::Float32, alpha),
-                                      ScalarType::Float32,
-                                      ScalarType::Float32,
-                                      std::nullopt);
-            Tensor scaledB = multiply(*b,
-                                      Tensor::scalar(ScalarType::Float32, beta),
-                                      ScalarType::Float32,
-                                      ScalarType::Float32,
-                                      std::nullopt);
+            Tensor scaledA = multiply(
+                *a,
+                Tensor::scalar(ScalarType::Float32, alpha, hipblaslt::hostnumerics::castConversion),
+                ScalarType::Float32,
+                ScalarType::Float32,
+                std::nullopt);
+            Tensor scaledB = multiply(
+                *b,
+                Tensor::scalar(ScalarType::Float32, beta, hipblaslt::hostnumerics::castConversion),
+                ScalarType::Float32,
+                ScalarType::Float32,
+                std::nullopt);
             addInto(scaledA,
                     scaledB,
                     expected,
@@ -82,19 +85,21 @@ namespace hipblaslt::hostnumerics
                     roc::hostnumerics::LastDimensionFastest{});
         }
         else if(a)
-            multiplyInto(*a,
-                         Tensor::scalar(ScalarType::Float32, alpha),
-                         expected,
-                         ScalarType::Float32,
-                         roc::hostnumerics::IndexRange::all(expected.elementCount()),
-                         roc::hostnumerics::LastDimensionFastest{});
+            multiplyInto(
+                *a,
+                Tensor::scalar(ScalarType::Float32, alpha, hipblaslt::hostnumerics::castConversion),
+                expected,
+                ScalarType::Float32,
+                roc::hostnumerics::IndexRange::all(expected.elementCount()),
+                roc::hostnumerics::LastDimensionFastest{});
         else if(b)
-            multiplyInto(*b,
-                         Tensor::scalar(ScalarType::Float32, beta),
-                         expected,
-                         ScalarType::Float32,
-                         roc::hostnumerics::IndexRange::all(expected.elementCount()),
-                         roc::hostnumerics::LastDimensionFastest{});
+            multiplyInto(
+                *b,
+                Tensor::scalar(ScalarType::Float32, beta, hipblaslt::hostnumerics::castConversion),
+                expected,
+                ScalarType::Float32,
+                roc::hostnumerics::IndexRange::all(expected.elementCount()),
+                roc::hostnumerics::LastDimensionFastest{});
         else
             throw std::runtime_error("MatrixTransform reference requires A or B.");
 

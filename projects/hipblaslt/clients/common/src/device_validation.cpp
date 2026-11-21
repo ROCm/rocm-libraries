@@ -66,7 +66,7 @@ namespace
                    hn::Layout(hn::Shape{}, {}, 0),
                    std::span<const std::byte>(static_cast<const std::byte*>(data) + index * bytes,
                                               bytes))
-            .item<double>();
+            .item<double>(hipblaslt::hostnumerics::castConversion);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -529,7 +529,7 @@ ValidationResult verify_freivalds_device(const DeviceMatrix&                outp
                 observed.output);
             report.compare(plan, batch, check, [&](size_t i, size_t j) {
                 if(host)
-                    return host->loadAs<double>({i, j});
+                    return host->loadAs<double>({i, j}, hipblaslt::hostnumerics::castConversion);
                 std::array<std::byte, 8> one{};
                 const auto               bytes = element_size(output.type);
                 const auto               offset
@@ -737,7 +737,8 @@ hipError_t corrupt_element_device(
         return err;
     const auto type        = hipblaslt::hostnumerics::scalarType(m.type);
     auto       replacement = hn::Tensor::allocateUninitialized(type, hn::Shape{});
-    replacement.storeFrom({}, load(&current, m.type, 0) == 0 ? 1 : 0);
+    replacement.storeFrom(
+        {}, load(&current, m.type, 0) == 0 ? 1 : 0, hipblaslt::hostnumerics::castConversion);
     err = hipMemcpyAsync(
         p, replacement.rawEncodedBackingStorage().data(), es, hipMemcpyHostToDevice, stream);
     if(err == hipSuccess)
@@ -788,7 +789,7 @@ ValidationResult verify_activation_device(const DeviceMatrix&           d,
     const auto check = hn::verifyExactActivation(
         *hd, *he, hn::Tensor(scale_e), hn::Tensor(scale_d), activation, kMaxReported);
     if(amax && check.maximumAbsolute)
-        *amax = check.maximumAbsolute->item<double>();
+        *amax = check.maximumAbsolute->item<double>(hipblaslt::hostnumerics::castConversion);
     if(check.status == hn::VerificationStatus::Passed)
         return {};
     if(check.uncertifiedElements)
@@ -819,7 +820,7 @@ double recover_amax_device(const DeviceMatrix& d,
         return std::numeric_limits<double>::quiet_NaN();
     const auto result = hn::recoverExactMaximumAbsolute(*host, hn::Tensor(scale_d));
     if(const auto* maximum = std::get_if<hn::Tensor>(&result))
-        return maximum->item<double>();
+        return maximum->item<double>(hipblaslt::hostnumerics::castConversion);
     return std::numeric_limits<double>::quiet_NaN();
 }
 

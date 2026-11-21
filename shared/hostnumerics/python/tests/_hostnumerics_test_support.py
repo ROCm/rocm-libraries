@@ -15,6 +15,11 @@ from hostnumerics import _hostnumerics as native
 from gemm_test_adapter import reference_gemm, reference_gemm_into
 from _numeric_oracle_support import *  # noqa: F403
 
+# Conversions in these tests truncate and wrap integers, as a C++ cast does.
+CAST = hv.ScalarConversionOptions(
+    hv.IntegerRounding.TowardZero, hv.IntegerOverflow.ModuloWrap
+)
+
 GENERATION_REAL_RANDOM_DOMAIN = 0
 GENERATION_IMAGINARY_RANDOM_DOMAIN = 0x243F6A8885A308D3
 MX_BOUNDED_SCALE_RANDOM_DOMAIN = 0xA24BAED4963EE407

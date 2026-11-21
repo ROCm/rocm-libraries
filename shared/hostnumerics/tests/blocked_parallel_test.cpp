@@ -4,6 +4,9 @@
 #include <roc/hostnumerics/sampling.hpp>
 
 #include "_blocked_backend_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
 void testParallelSparseSelection() {
@@ -37,11 +40,11 @@ void testParallelSparseSelection() {
     for (const size_t linearIndex : selected) {
         const size_t row = linearIndex / columns;
         const size_t column = linearIndex % columns;
-        require(output.loadAs<float>({row, column}) ==
+        require(output.loadAs<float>({row, column}, truncateAndWrap) ==
                     static_cast<float>((row + 1) * reductionElements),
                 "Parallel blocked GEMM produced an incorrect selected output.");
     }
-    require(output.loadAs<float>({0, 1}) == sentinel,
+    require(output.loadAs<float>({0, 1}, truncateAndWrap) == sentinel,
             "Parallel blocked GEMM changed an unselected output.");
 }
 

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testStructuredSparsity() {
@@ -30,7 +33,8 @@ void testStructuredSparsity() {
                                           std::as_writable_bytes(std::span<float>(inputStorage)));
     for (size_t row = 0; row < 2; ++row)
         for (size_t column = 0; column < 8; ++column)
-            input.storeFrom({row, column}, static_cast<float>(1 + row * 8 + column));
+            input.storeFrom({row, column}, static_cast<float>(1 + row * 8 + column),
+                            truncateAndWrap);
 
     std::array<float, 20> prunedStorage;
     prunedStorage.fill(-7);
@@ -59,27 +63,29 @@ void testStructuredSparsity() {
         for (size_t group = 0; group < 2; ++group) {
             const size_t inputBase = group * 4;
             const size_t compressedBase = group * 2;
-            require(pruned.loadAs<float>({row, inputBase}) == 0 &&
-                        pruned.loadAs<float>({row, inputBase + 1}) ==
-                            input.loadAs<float>({row, inputBase + 1}) &&
-                        pruned.loadAs<float>({row, inputBase + 2}) == 0 &&
-                        pruned.loadAs<float>({row, inputBase + 3}) ==
-                            input.loadAs<float>({row, inputBase + 3}),
+            require(pruned.loadAs<float>({row, inputBase}, truncateAndWrap) == 0 &&
+                        pruned.loadAs<float>({row, inputBase + 1}, truncateAndWrap) ==
+                            input.loadAs<float>({row, inputBase + 1}, truncateAndWrap) &&
+                        pruned.loadAs<float>({row, inputBase + 2}, truncateAndWrap) == 0 &&
+                        pruned.loadAs<float>({row, inputBase + 3}, truncateAndWrap) ==
+                            input.loadAs<float>({row, inputBase + 3}, truncateAndWrap),
                     "Structured sparsity pruned output mismatch.");
-            require(compressed.loadAs<float>({row, compressedBase}) ==
-                            input.loadAs<float>({row, inputBase + 1}) &&
-                        compressed.loadAs<float>({row, compressedBase + 1}) ==
-                            input.loadAs<float>({row, inputBase + 3}),
+            require(compressed.loadAs<float>({row, compressedBase}, truncateAndWrap) ==
+                            input.loadAs<float>({row, inputBase + 1}, truncateAndWrap) &&
+                        compressed.loadAs<float>({row, compressedBase + 1}, truncateAndWrap) ==
+                            input.loadAs<float>({row, inputBase + 3}, truncateAndWrap),
                     "Structured sparsity compressed output mismatch.");
-            require(retainedIndices.loadAs<uint8_t>({row, compressedBase}) == 1 &&
-                        retainedIndices.loadAs<uint8_t>({row, compressedBase + 1}) == 3,
+            require(retainedIndices.loadAs<uint8_t>({row, compressedBase}, truncateAndWrap) == 1 &&
+                        retainedIndices.loadAs<uint8_t>({row, compressedBase + 1},
+                                                        truncateAndWrap) == 3,
                     "Structured sparsity retained-index output mismatch.");
         }
     }
 
     Tensor metadata(ScalarType::UInt8, Shape{2, 1});
     encodeTwoOfFourMetadataInto(retainedIndices, metadata, 1);
-    require(metadata.loadAs<uint8_t>({0, 0}) == 0xdd && metadata.loadAs<uint8_t>({1, 0}) == 0xdd,
+    require(metadata.loadAs<uint8_t>({0, 0}, truncateAndWrap) == 0xdd &&
+                metadata.loadAs<uint8_t>({1, 0}, truncateAndWrap) == 0xdd,
             "Two-of-four metadata encoding mismatch.");
 
     Tensor fusedPruned(ScalarType::Float32, Shape{2, 8});
@@ -125,8 +131,10 @@ void testStructuredSparsity() {
         inPlace,
         {.pruned = inPlace, .compressed = inPlaceCompressed, .retainedIndices = inPlaceIndices},
         pattern, {});
-    require(inPlace.loadAs<float>({0}) == 1 && inPlace.loadAs<float>({1}) == 0 &&
-                inPlace.loadAs<float>({2}) == 3 && inPlace.loadAs<float>({3}) == 0,
+    require(inPlace.loadAs<float>({0}, truncateAndWrap) == 1 &&
+                inPlace.loadAs<float>({1}, truncateAndWrap) == 0 &&
+                inPlace.loadAs<float>({2}, truncateAndWrap) == 3 &&
+                inPlace.loadAs<float>({3}, truncateAndWrap) == 0,
             "In-place structured sparsity mismatch.");
 
     const std::array<float, 12> ownedValues{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
@@ -149,8 +157,8 @@ void testStructuredSparsity() {
             owned.twoOfFourMetadata &&
             owned.twoOfFourMetadata->layout() == Layout::contiguousLastDimensionFastest(Shape{2}),
         "Owning structured-sparsity result contract mismatch.");
-    require(owned.twoOfFourMetadata->loadAs<uint8_t>({0}) == 0x88 &&
-                owned.twoOfFourMetadata->loadAs<uint8_t>({1}) == 0x08,
+    require(owned.twoOfFourMetadata->loadAs<uint8_t>({0}, truncateAndWrap) == 0x88 &&
+                owned.twoOfFourMetadata->loadAs<uint8_t>({1}, truncateAndWrap) == 0x08,
             "Owning structured-sparsity metadata retained unexpected bits.");
 
     StructuredSparsityPattern invalidMetadataPattern = ownedPattern;
@@ -167,8 +175,9 @@ void testStructuredSparsity() {
             "Owning structured sparsity accepted an invalid metadata policy.");
 
     const Tensor ownedMetadata = encodeTwoOfFourMetadata(*owned.retainedIndices, 0);
-    require(ownedMetadata.shape() == Shape{2} && ownedMetadata.loadAs<uint8_t>({0}) == 0x88 &&
-                ownedMetadata.loadAs<uint8_t>({1}) == 0x08,
+    require(ownedMetadata.shape() == Shape{2} &&
+                ownedMetadata.loadAs<uint8_t>({0}, truncateAndWrap) == 0x88 &&
+                ownedMetadata.loadAs<uint8_t>({1}, truncateAndWrap) == 0x08,
             "Owning two-of-four metadata result contract mismatch.");
 
     for (const auto& [shape, axis] :

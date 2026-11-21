@@ -191,8 +191,7 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
         copyLogicalElementsFrom(staged);
         return;
     }
-    detail::TensorConversion(source, *this, detail::implicitStorageConversionOptions(m_type))
-        .copyAll();
+    detail::TensorConversion(source, *this, detail::operationStoreOptions(m_type)).copyAll();
 }
 
 Tensor::SharedStorage::SharedStorage(std::shared_ptr<void> lifetimeAnchor,

@@ -32,6 +32,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     uint64_t seedForMatrixRole(uint64_t seed, hipblaslt::hostnumerics::MatrixRole role)
     {
         using hipblaslt::hostnumerics::MatrixRole;
@@ -202,7 +207,7 @@ namespace
             = hipblaslt::hostnumerics::scalarValue(&scaleDValue, coefficientType);
 
         std::optional<Tensor> referenceAccumulator;
-        if(alphaTensor.item<std::complex<double>>() != std::complex<double>(0.0, 0.0)
+        if(alphaTensor.item<std::complex<double>>(truncateAndWrap) != std::complex<double>(0.0, 0.0)
            && inputA.shape()[1] != 0)
         {
             const Tensor product
@@ -210,7 +215,7 @@ namespace
             referenceAccumulator
                 = multiply(product, alphaTensor, accumulatorType, accumulatorType, std::nullopt);
         }
-        if(betaTensor.item<std::complex<double>>() != std::complex<double>(0.0, 0.0))
+        if(betaTensor.item<std::complex<double>>(truncateAndWrap) != std::complex<double>(0.0, 0.0))
         {
             const Tensor cScale = multiply(
                 betaTensor, scaleCTensor, accumulatorType, accumulatorType, std::nullopt);
@@ -251,9 +256,9 @@ TEST(HostNumericsInitialization, UnsignedFloatingPointMatrixBDoesNotAlternateSig
         for(size_t row = 0; row < 4; ++row)
             for(size_t column = 0; column < 8; ++column)
             {
-                const double value = b.loadAs<double>({row, column});
+                const double value = b.loadAs<double>({row, column}, truncateAndWrap);
                 EXPECT_GT(value, 0.0);
-                EXPECT_EQ(value, a.loadAs<double>({row, column}));
+                EXPECT_EQ(value, a.loadAs<double>({row, column}, truncateAndWrap));
             }
     }
 }
@@ -266,15 +271,15 @@ TEST(HostNumericsTensorStorage, HipHostBufferTensorRetainsAndMutatesThePinnedAll
         HipHostBuffer buffer(HIP_R_32F, 2);
         Tensor        wrapped
             = buffer.tensor(ScalarType::Float32, Layout::contiguousLastDimensionFastest(Shape{2}));
-        wrapped.storeFrom({1}, 7.0f);
+        wrapped.storeFrom({1}, 7.0f, truncateAndWrap);
         EXPECT_EQ(buffer.as<float>()[1], 7.0f);
         return wrapped;
     }();
 
-    EXPECT_EQ(tensor.loadAs<float>({1}), 7.0f);
+    EXPECT_EQ(tensor.loadAs<float>({1}, truncateAndWrap), 7.0f);
     Tensor alias = tensor;
-    alias.storeFrom({0}, 3.0f);
-    EXPECT_EQ(tensor.loadAs<float>({0}), 3.0f);
+    alias.storeFrom({0}, 3.0f, truncateAndWrap);
+    EXPECT_EQ(tensor.loadAs<float>({0}, truncateAndWrap), 3.0f);
 }
 
 TEST(HostNumericsTensorStorage, EncodedStorageBridgeCopiesOwnershipAndBackingPadding)
@@ -287,8 +292,8 @@ TEST(HostNumericsTensorStorage, EncodedStorageBridgeCopiesOwnershipAndBackingPad
         = copyTensorFromEncodedStorage(storage.data(), storage.size(), Layout(Shape{2}, {2}, 0));
 
     storage[0] = 9.0f;
-    tensor.storeFrom({1}, 4.0f);
-    EXPECT_EQ(tensor.loadAs<float>({0}), 1.0f);
+    tensor.storeFrom({1}, 4.0f, truncateAndWrap);
+    EXPECT_EQ(tensor.loadAs<float>({0}, truncateAndWrap), 1.0f);
     EXPECT_EQ(storage, (std::array<float, 3>{9.0f, -7.0f, 2.0f}));
 
     copyTensorEncodedBackingStorageToBuffer(storage.data(), storage.size(), tensor);
@@ -370,7 +375,7 @@ TEST(HostNumericsDataInitializationBridge, GeneratesComplexTrigonometricValues)
 
     for(size_t index = 0; index < values.elementCount(); ++index)
     {
-        const auto value = values.loadAs<std::complex<float>>({index});
+        const auto value = values.loadAs<std::complex<float>>({index}, truncateAndWrap);
         EXPECT_FLOAT_EQ(value.real(), std::sin(static_cast<float>(index)));
         EXPECT_FLOAT_EQ(value.imag(), std::cos(static_cast<float>(index)));
     }
@@ -394,7 +399,7 @@ TEST(HostNumericsDataInitializationBridge, ComplexRandomUsesTypedCartesianDomain
     constexpr std::array<float, 8> expectedImaginary{8, 5, 9, 5, 1, 5, 6, 7};
     for(size_t index = 0; index < first.elementCount(); ++index)
     {
-        const auto value = first.loadAs<std::complex<float>>({index});
+        const auto value = first.loadAs<std::complex<float>>({index}, truncateAndWrap);
         EXPECT_EQ(value.real(), expectedReal[index]);
         EXPECT_EQ(value.imag(), expectedImaginary[index]);
     }
@@ -654,13 +659,15 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
 
     for(const size_t index : {size_t{0}, size_t{1}, size_t{3}, size_t{4}})
     {
-        const float value
-            = values.shareStorageWithLayout(Layout(Shape{5}, {1}, 0)).loadAs<float>({index});
+        const float value = values.shareStorageWithLayout(Layout(Shape{5}, {1}, 0))
+                                .loadAs<float>({index}, truncateAndWrap);
         EXPECT_EQ(value, std::trunc(value));
         EXPECT_GE(value, 1);
         EXPECT_LE(value, 10);
     }
-    EXPECT_EQ(values.shareStorageWithLayout(Layout(Shape{5}, {1}, 0)).loadAs<float>({2}), 0);
+    EXPECT_EQ(
+        values.shareStorageWithLayout(Layout(Shape{5}, {1}, 0)).loadAs<float>({2}, truncateAndWrap),
+        0);
 
     const Tensor nanValues
         = generate(ScalarType::Float32,
@@ -670,7 +677,7 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
                                         defaultInitializationSeed,
                                         hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
     for(size_t index = 0; index < nanValues.elementCount(); ++index)
-        EXPECT_TRUE(std::isnan(nanValues.loadAs<float>({index})));
+        EXPECT_TRUE(std::isnan(nanValues.loadAs<float>({index}, truncateAndWrap)));
 
     constexpr std::array integerTypes{
         ScalarType::Boolean,
@@ -695,7 +702,7 @@ TEST(HostNumericsDataInitializationBridge, TranslatesInitializationModesToCompon
                                  hipblaslt::hostnumerics::TrigonometricComponent::Cosine));
         for(size_t index = 0; index < zeroOrOne.elementCount(); ++index)
         {
-            const int64_t value = zeroOrOne.loadAs<int64_t>({index});
+            const int64_t value = zeroOrOne.loadAs<int64_t>({index}, truncateAndWrap);
             EXPECT_TRUE(value == 0 || value == 1) << scalarTypeName(type);
         }
     }
@@ -746,8 +753,9 @@ TEST(HostNumericsDataInitializationBridge, GeneratesProblemLevelMatrixRecipes)
         for(size_t column = 0; column < 3; ++column)
             for(size_t row = 0; row < 2; ++row)
             {
-                const float value = exactMatrix.loadAs<float>({row, column, batch});
-                EXPECT_EQ(value, exactReplay.loadAs<float>({row, column, batch}));
+                const float value
+                    = exactMatrix.loadAs<float>({row, column, batch}, truncateAndWrap);
+                EXPECT_EQ(value, exactReplay.loadAs<float>({row, column, batch}, truncateAndWrap));
                 EXPECT_EQ(value, std::trunc(value));
                 EXPECT_LE(std::abs(value), 2);
                 if(value != 0)
@@ -767,7 +775,7 @@ TEST(HostNumericsDataInitializationBridge, GeneratesProblemLevelMatrixRecipes)
                               size_t{15},
                               size_t{18},
                               size_t{19}})
-        EXPECT_EQ(exactAllocation.loadAs<float>({index}), 0);
+        EXPECT_EQ(exactAllocation.loadAs<float>({index}, truncateAndWrap), 0);
 
     Tensor probeMatrix(ScalarType::Float16, Layout(Shape{4, 2}, {1, 4}, 0));
     initializeMatrix(probeMatrix,
@@ -776,7 +784,8 @@ TEST(HostNumericsDataInitializationBridge, GeneratesProblemLevelMatrixRecipes)
                      seedForMatrixRole(defaultInitializationSeed, MatrixRole::B));
     for(size_t column = 0; column < 2; ++column)
         for(size_t row = 0; row < 4; ++row)
-            EXPECT_EQ(probeMatrix.loadAs<float>({row, column}), row % 2 == 0 ? 2 : -2);
+            EXPECT_EQ(probeMatrix.loadAs<float>({row, column}, truncateAndWrap),
+                      row % 2 == 0 ? 2 : -2);
 }
 
 TEST(HostNumericsDataInitializationBridge,
@@ -817,7 +826,7 @@ TEST(HostNumericsDataInitializationBridge,
                 const size_t storageIndex            = row + 4 * column + 16 * batch;
                 logicalStorageElements[storageIndex] = true;
 
-                const float value = actual.loadAs<float>({row, column, batch});
+                const float value = actual.loadAs<float>({row, column, batch}, truncateAndWrap);
                 if(logicalIndex == expectedSpecialLogicalIndex)
                 {
                     EXPECT_TRUE(std::isinf(value));
@@ -826,7 +835,7 @@ TEST(HostNumericsDataInitializationBridge,
                 }
                 else
                 {
-                    EXPECT_EQ(value, baseline.loadAs<float>({row, column, batch}));
+                    EXPECT_EQ(value, baseline.loadAs<float>({row, column, batch}, truncateAndWrap));
                 }
             }
     EXPECT_EQ(infinityCount, 1);
@@ -834,7 +843,7 @@ TEST(HostNumericsDataInitializationBridge,
     const Tensor allocation = actual.shareStorageWithLayout(Layout(Shape{storageElements}, {1}, 0));
     for(size_t storageIndex = 0; storageIndex < logicalStorageElements.size(); ++storageIndex)
         if(!logicalStorageElements[storageIndex])
-            EXPECT_EQ(allocation.loadAs<float>({storageIndex}), 0.0f);
+            EXPECT_EQ(allocation.loadAs<float>({storageIndex}, truncateAndWrap), 0.0f);
 
     Tensor negative(ScalarType::Float32, expectedLayout);
     initializeMatrix(negative,
@@ -842,7 +851,7 @@ TEST(HostNumericsDataInitializationBridge,
                      hipblaslt_initialization::norm_dist_one_special,
                      seedForMatrixRole(oneSpecialInitializationSeed, MatrixRole::A),
                      {.oneSpecialValue = OneSpecialValue::NegativeInfinity});
-    const float negativeInfinity = negative.loadAs<float>({0, 0, 1});
+    const float negativeInfinity = negative.loadAs<float>({0, 0, 1}, truncateAndWrap);
     EXPECT_TRUE(std::isinf(negativeInfinity));
     EXPECT_TRUE(std::signbit(negativeInfinity));
 
@@ -852,7 +861,7 @@ TEST(HostNumericsDataInitializationBridge,
                      hipblaslt_initialization::norm_dist_one_special,
                      seedForMatrixRole(oneSpecialInitializationSeed, MatrixRole::A),
                      {.oneSpecialValue = OneSpecialValue::NaN});
-    EXPECT_TRUE(std::isnan(nan.loadAs<float>({0, 0, 1})));
+    EXPECT_TRUE(std::isnan(nan.loadAs<float>({0, 0, 1}, truncateAndWrap)));
 
     Tensor fiveElements(ScalarType::Float32, Layout(Shape{5, 1}, {1, 7}, 0));
     initializeMatrix(fiveElements,
@@ -860,7 +869,7 @@ TEST(HostNumericsDataInitializationBridge,
                      hipblaslt_initialization::norm_dist_one_special,
                      seedForMatrixRole(oneSpecialInitializationSeed, MatrixRole::A));
     for(size_t row = 0; row < 5; ++row)
-        EXPECT_EQ(std::isinf(fiveElements.loadAs<float>({row, 0})), row == 4);
+        EXPECT_EQ(std::isinf(fiveElements.loadAs<float>({row, 0}, truncateAndWrap)), row == 4);
 }
 
 TEST(HostNumericsDataInitializationBridge, StochasticMatrixModesUseRoleSpecificSequences)
@@ -942,8 +951,9 @@ TEST(HostNumericsDataInitializationBridge, PositiveOnlyMatrixPolicyIsExplicit)
     for(size_t column = 0; column < 8; ++column)
         for(size_t row = 0; row < 8; ++row)
         {
-            const float signedValue   = signedMatrix.loadAs<float>({row, column});
-            const float positiveValue = positiveMatrix.loadAs<float>({row, column});
+            const float signedValue = signedMatrix.loadAs<float>({row, column}, truncateAndWrap);
+            const float positiveValue
+                = positiveMatrix.loadAs<float>({row, column}, truncateAndWrap);
             EXPECT_FLOAT_EQ(positiveValue, std::abs(signedValue));
         }
 }
@@ -1064,10 +1074,10 @@ TEST(HostNumericsCblasBridge, ComposesAlphaMatmulAndBetaCWithTensorOperations)
               * 2.0f
           + inputC * 3.0f;
 
-    EXPECT_FLOAT_EQ(output.loadAs<float>({0, 0}), 41.0f);
-    EXPECT_FLOAT_EQ(output.loadAs<float>({0, 1}), 47.0f);
-    EXPECT_FLOAT_EQ(output.loadAs<float>({1, 0}), 89.0f);
-    EXPECT_FLOAT_EQ(output.loadAs<float>({1, 1}), 103.0f);
+    EXPECT_FLOAT_EQ(output.loadAs<float>({0, 0}, truncateAndWrap), 41.0f);
+    EXPECT_FLOAT_EQ(output.loadAs<float>({0, 1}, truncateAndWrap), 47.0f);
+    EXPECT_FLOAT_EQ(output.loadAs<float>({1, 0}, truncateAndWrap), 89.0f);
+    EXPECT_FLOAT_EQ(output.loadAs<float>({1, 1}, truncateAndWrap), 103.0f);
 }
 
 TEST(HostNumericsCblasBridge, AppliesScaleCInsideSharedGemm)
@@ -1848,7 +1858,7 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_values_are_exact_w
                 bool sawLargeScale = false, sawUnitScale = false, sawNegative = false;
                 for(size_t idx = 0; idx < rows * cols; ++idx)
                 {
-                    const float v = ref.loadAs<float>({idx % rows, idx / rows});
+                    const float v = ref.loadAs<float>({idx % rows, idx / rows}, truncateAndWrap);
                     const float a = std::fabs(v);
                     ASSERT_TRUE(a == 0 || a == 1 || a == 2 || a == 4 || a == 8)
                         << v << " isMatrixA=" << isMatrixA << " transpose=" << transpose;
@@ -1889,7 +1899,7 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_values_are_exact_w
                     ASSERT_LE(scaleCode, 129);
                     const float expected = decode(std::to_integer<uint8_t>(data[idx]))
                                            * std::ldexp(1.f, int(scaleCode) - 127);
-                    ASSERT_EQ(ref.loadAs<float>({row, k}), expected)
+                    ASSERT_EQ(ref.loadAs<float>({row, k}, truncateAndWrap), expected)
                         << "element " << idx << " isMatrixA=" << isMatrixA
                         << " transpose=" << transpose;
                 }
@@ -1988,7 +1998,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                             const float expected
                                 = value
                                   * std::ldexp(1.f, int(std::to_integer<uint8_t>(scale[si])) - 127);
-                            ASSERT_EQ(ref.loadAs<float>({idx % rows, idx / rows}), expected)
+                            ASSERT_EQ(ref.loadAs<float>({idx % rows, idx / rows}, truncateAndWrap),
+                                      expected)
                                 << "idx=" << idx << " isA=" << isA << " transpose=" << transpose
                                 << " layout=" << int(layout);
                         }
@@ -2019,8 +2030,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_patterns_keep_their_r
                 const size_t width = (K + 15) / 16;
                 const bool   keep  = k % width == (k / width + m) % width || k + 1 == K;
                 kept += keep;
-                const float v
-                    = k_is_row ? values.loadAs<float>({k, m}) : values.loadAs<float>({m, k});
+                const float v = k_is_row ? values.loadAs<float>({k, m}, truncateAndWrap)
+                                         : values.loadAs<float>({m, k}, truncateAndWrap);
                 EXPECT_TRUE(v == 0 || v == 1 || v == 2) << "k=" << k << " m=" << m;
                 if(!keep)
                     EXPECT_EQ(v, 0.f) << "k=" << k << " m=" << m << " k_is_row=" << k_is_row;
@@ -2048,7 +2059,7 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_patterns_keep_their_r
         for(size_t row = 0; row < 64; ++row)
             for(size_t col = 0; col < 64; ++col)
             {
-                const float v = values.loadAs<float>({row, col});
+                const float v = values.loadAs<float>({row, col}, truncateAndWrap);
                 ASSERT_TRUE(v == -1 || v == 0 || v == 1) << v;
                 counts[int(v) + 1]++;
             }

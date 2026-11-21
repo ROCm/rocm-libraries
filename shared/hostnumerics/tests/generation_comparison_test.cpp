@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testGenerationAndComparison() {
@@ -15,7 +18,7 @@ void testGenerationAndComparison() {
     generate(b, binaryGeneration);
     require(compare(b, a, {}).passed(), "Random generation is not repeatable for equal seeds.");
 
-    b.storeFrom({7}, b.loadAs<float>({7}) + 1.0f);
+    b.storeFrom({7}, b.loadAs<float>({7}, truncateAndWrap) + 1.0f, truncateAndWrap);
     ComparisonOptions mismatchOptions;
     mismatchOptions.absoluteTolerance = 0.0;
     mismatchOptions.relativeTolerance = 0.0;
@@ -54,10 +57,13 @@ void testGenerationAndComparison() {
     Tensor generated = Tensor::takeOwnershipOfEncodedBackingStorage(
         ScalarType::Int32, Layout(Shape{2, 2}, std::vector<ptrdiff_t>{1, 3}, 1),
         std::move(generatedBytes));
-    generate(generated,
-             [](std::span<const size_t> indices) { return 10 * indices[1] + indices[0]; });
-    require(generated.loadAs<int>({0, 0}) == 0 && generated.loadAs<int>({1, 0}) == 1 &&
-                generated.loadAs<int>({0, 1}) == 10 && generated.loadAs<int>({1, 1}) == 11,
+    generate(
+        generated, [](std::span<const size_t> indices) { return 10 * indices[1] + indices[0]; },
+        truncateAndWrap);
+    require(generated.loadAs<int>({0, 0}, truncateAndWrap) == 0 &&
+                generated.loadAs<int>({1, 0}, truncateAndWrap) == 1 &&
+                generated.loadAs<int>({0, 1}, truncateAndWrap) == 10 &&
+                generated.loadAs<int>({1, 1}, truncateAndWrap) == 11,
             "Matrix generation produced incorrect logical values.");
     const auto generatedStorageValue = [&generated](size_t index) {
         int value;
@@ -74,7 +80,8 @@ void testGenerationAndComparison() {
         GenerationRecipe::uniformInteger({.lower = -2, .upper = 2}), 7, LastDimensionFastest{});
     generate(runtimeExpected, runtimeGeneration);
     Tensor runtimeObserved = runtimeExpected.deepCopy();
-    runtimeObserved.storeFrom({1, 2}, runtimeExpected.loadAs<float>({1, 2}) + 1.0f);
+    runtimeObserved.storeFrom({1, 2}, runtimeExpected.loadAs<float>({1, 2}, truncateAndWrap) + 1.0f,
+                              truncateAndWrap);
     ComparisonOptions runtimeComparisonOptions;
     runtimeComparisonOptions.absoluteTolerance = 0.0;
     runtimeComparisonOptions.maxReportedMismatches = 2;

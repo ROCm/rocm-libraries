@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <roc/hostnumerics/scalar_storage.hpp>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,11 @@
 #include <utility>
 
 namespace roc::hostnumerics::test {
+// Element conversions in tests truncate and wrap, as a C++ cast does. Most tests
+// read and write exactly representable values, where the policy has no effect.
+inline constexpr ScalarConversionOptions truncateAndWrap{IntegerRounding::TowardZero,
+                                                         IntegerOverflow::ModuloWrap};
+
 inline void require(bool condition, std::string_view message,
                     std::source_location location = std::source_location::current()) {
     if (!condition) {

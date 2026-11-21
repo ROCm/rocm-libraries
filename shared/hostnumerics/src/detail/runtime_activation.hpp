@@ -96,15 +96,20 @@ Accumulator runtimeScalar(const Tensor& value, const char* name) {
         throw std::runtime_error(std::string("Reference ") + name + " must be rank zero.");
     switch (scalarTypeInfo(value.type()).category) {
         case ScalarCategory::Boolean:
-            return checkedRuntimeScalar<Accumulator>(value.item<bool>(), name);
+            return checkedRuntimeScalar<Accumulator>(
+                value.item<bool>(detail::operationLoadOptions()), name);
         case ScalarCategory::SignedInteger:
-            return checkedRuntimeScalar<Accumulator>(value.item<int64_t>(), name);
+            return checkedRuntimeScalar<Accumulator>(
+                value.item<int64_t>(detail::operationLoadOptions()), name);
         case ScalarCategory::UnsignedInteger:
-            return checkedRuntimeScalar<Accumulator>(value.item<uint64_t>(), name);
+            return checkedRuntimeScalar<Accumulator>(
+                value.item<uint64_t>(detail::operationLoadOptions()), name);
         case ScalarCategory::FloatingPoint:
-            return checkedRuntimeScalar<Accumulator>(value.item<double>(), name);
+            return checkedRuntimeScalar<Accumulator>(
+                value.item<double>(detail::operationLoadOptions()), name);
         case ScalarCategory::Complex:
-            return checkedRuntimeScalar<Accumulator>(value.item<std::complex<double>>(), name);
+            return checkedRuntimeScalar<Accumulator>(
+                value.item<std::complex<double>>(detail::operationLoadOptions()), name);
         case ScalarCategory::Count:
             break;
     }

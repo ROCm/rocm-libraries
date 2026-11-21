@@ -212,10 +212,12 @@ class GemmLowPrecisionTests(unittest.TestCase):  # noqa: F405
         a = hv.from_numpy_converted(
             np.asarray([[1.25, 2.5]], dtype=np.float32),
             hv.ScalarType.Float8E4M3,
+            CAST,
         )
         b = hv.from_numpy_converted(
             np.asarray([[2.0], [3.0]], dtype=np.float32),
             hv.ScalarType.Float8E5M2,
+            CAST,
         )
         c = hv.from_numpy(np.asarray([[1.0]], dtype=np.float32))
         observed = reference_gemm(
@@ -244,7 +246,7 @@ class GemmLowPrecisionTests(unittest.TestCase):  # noqa: F405
 
         pre_scaled = reference_gemm(
             hv.from_numpy_converted(
-                np.asarray([[1.1]], dtype=np.float32), hv.ScalarType.Float16
+                np.asarray([[1.1]], dtype=np.float32), hv.ScalarType.Float16, CAST
             ),
             hv.from_numpy(np.asarray([[1.0]], dtype=np.float32)),
             hv.from_numpy(np.asarray([[0.0]], dtype=np.float32)),
@@ -275,6 +277,7 @@ class GemmLowPrecisionTests(unittest.TestCase):  # noqa: F405
             hv.from_numpy_converted(
                 np.asarray([[1.1], [1.1]], dtype=np.float32),
                 hv.ScalarType.Float16,
+                CAST,
             ),
             hv.from_numpy(np.asarray([[1.0]], dtype=np.float32)),
             hv.from_numpy(np.zeros((2, 1), dtype=np.float32)),

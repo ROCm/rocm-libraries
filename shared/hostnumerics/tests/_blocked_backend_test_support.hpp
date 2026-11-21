@@ -19,6 +19,8 @@
 #include "gemm_test_adapter.hpp"
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::truncateAndWrap;
+
 #pragma once
 
 namespace blocked_backend_test {
@@ -67,7 +69,7 @@ roc::hostnumerics::Tensor makeOutput(size_t rows, size_t columns, float value) {
 void fillTensor(const roc::hostnumerics::Tensor& tensor, float value) {
     std::vector<size_t> indices(tensor.shape().rank(), 0);
     for (size_t linearIndex = 0; linearIndex < tensor.elementCount(); ++linearIndex) {
-        tensor.storeFrom(indices, value);
+        tensor.storeFrom(indices, value, truncateAndWrap);
         for (size_t dimension = tensor.shape().rank(); dimension > 0; --dimension) {
             const size_t index = dimension - 1;
             if (++indices[index] < tensor.shape()[index]) break;
@@ -105,26 +107,27 @@ Tensor expectedFloatResult(const GemmTestCase& problem) {
                 blockBase + std::min({reductions - blockBase, remainingA, remainingB});
             float partial = 0.0f;
             for (size_t reduction = blockBase; reduction < blockEnd; ++reduction) {
-                float aValue = problem.a.loadAs<float>({row, reduction});
-                float bValue = problem.b.loadAs<float>({reduction, column});
+                float aValue = problem.a.loadAs<float>({row, reduction}, truncateAndWrap);
+                float bValue = problem.b.loadAs<float>({reduction, column}, truncateAndWrap);
                 for (const Tensor& scale : problem.preQuantizationScalesA)
-                    aValue *= scale.broadcastTo(problem.a.shape()).loadAs<float>({row, reduction});
+                    aValue *= scale.broadcastTo(problem.a.shape())
+                                  .loadAs<float>({row, reduction}, truncateAndWrap);
                 for (const Tensor& scale : problem.preQuantizationScalesB)
-                    bValue *=
-                        scale.broadcastTo(problem.b.shape()).loadAs<float>({reduction, column});
+                    bValue *= scale.broadcastTo(problem.b.shape())
+                                  .loadAs<float>({reduction, column}, truncateAndWrap);
                 partial += aValue * bValue;
             }
             if (problem.blockScaleA)
                 partial *= problem.blockScaleA->scales.loadAs<float>(
-                    {row, blockBase / problem.blockScaleA->blockSize});
+                    {row, blockBase / problem.blockScaleA->blockSize}, truncateAndWrap);
             if (problem.blockScaleB)
                 partial *= problem.blockScaleB->scales.loadAs<float>(
-                    {column, blockBase / problem.blockScaleB->blockSize});
+                    {column, blockBase / problem.blockScaleB->blockSize}, truncateAndWrap);
             accumulation += partial;
             blockBase = blockEnd;
         }
 
-        expected.storeFrom({row, column}, accumulation);
+        expected.storeFrom({row, column}, accumulation, truncateAndWrap);
     }
     return expected;
 }
@@ -143,8 +146,8 @@ GemmTestRunInfo runAndCheck(GemmTestCase& problem, const Tensor& output,
 float roundThrough(roc::hostnumerics::ScalarType type, float value) {
     using namespace roc::hostnumerics;
     Tensor scalar(type, Shape{1});
-    scalar.storeFrom({0}, value);
-    return scalar.loadAs<float>({0});
+    scalar.storeFrom({0}, value, truncateAndWrap);
+    return scalar.loadAs<float>({0}, truncateAndWrap);
 }
 
 }  // namespace
@@ -159,8 +162,8 @@ void requireOnlySelectedOutputsStored(const roc::hostnumerics::Tensor& output,
         indices, [&](size_t index, auto) { selected.insert(index); });
     for (size_t index = 0; index < output.elementCount(); ++index)
         if (!selected.contains(index))
-            require(output.loadAs<float>({index / output.shape()[1], index % output.shape()[1]}) ==
-                        untouchedValue,
+            require(output.loadAs<float>({index / output.shape()[1], index % output.shape()[1]},
+                                         truncateAndWrap) == untouchedValue,
                     "Blocked backend modified an unselected output element.");
 }
 void testSmallEdgeBlock();

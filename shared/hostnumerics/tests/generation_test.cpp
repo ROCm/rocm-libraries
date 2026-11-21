@@ -4,6 +4,9 @@
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testIndexedGeneration() {
@@ -12,15 +15,17 @@ void testIndexedGeneration() {
     Tensor serial(ScalarType::Float32, Shape{2, 3});
     generate(serial, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0,
                                                 LastDimensionFastest{}));
-    require(serial.loadAs<float>({0, 0}) == 0 && serial.loadAs<float>({1, 0}) == 3 &&
-                serial.loadAs<float>({0, 1}) == 1 && serial.loadAs<float>({1, 2}) == 5,
+    require(serial.loadAs<float>({0, 0}, truncateAndWrap) == 0 &&
+                serial.loadAs<float>({1, 0}, truncateAndWrap) == 3 &&
+                serial.loadAs<float>({0, 1}, truncateAndWrap) == 1 &&
+                serial.loadAs<float>({1, 2}, truncateAndWrap) == 5,
             "First-dimension-fast serial generation mismatch.");
 
     Tensor complex(ScalarType::ComplexFloat32, Shape{2, 2});
     generate(complex,
              GenerationRecipe::cartesian(GenerationRecipe::sine(), GenerationRecipe::cosine(), 0,
                                          LastDimensionFastest{}));
-    const std::complex<float> value = complex.loadAs<std::complex<float>>({1, 0});
+    const std::complex<float> value = complex.loadAs<std::complex<float>>({1, 0}, truncateAndWrap);
     require(std::abs(value.real() - std::sin(2.0f)) < 1e-6f &&
                 std::abs(value.imag() - std::cos(2.0f)) < 1e-6f,
             "Complex trigonometric generation mismatch.");
@@ -33,21 +38,23 @@ void testIndexedGeneration() {
              GenerationRecipe::realOnly(GenerationRecipe::choice({.values = candidateValues}),
                                         candidateSeed, LastDimensionFastest{}));
     for (size_t index = 0; index < candidates.elementCount(); ++index) {
-        require(candidates.loadAs<float>({index}) == expectedCandidateValues[index],
-                "Choice generation mismatch.");
+        require(
+            candidates.loadAs<float>({index}, truncateAndWrap) == expectedCandidateValues[index],
+            "Choice generation mismatch.");
     }
 
     Tensor point(ScalarType::Float32, Shape{2, 3, 2});
     generateAt(point, 3,
                GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 9.0}), 0,
                                           LastDimensionFastest{}));
-    require(point.loadAs<float>({0, 1, 1}) == 9.0f && point.loadAs<float>({1, 1, 0}) == 0.0f,
+    require(point.loadAs<float>({0, 1, 1}, truncateAndWrap) == 9.0f &&
+                point.loadAs<float>({1, 1, 0}, truncateAndWrap) == 0.0f,
             "First-dimension-fast point generation mismatch.");
 
     generateAt(point, 3,
                GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 7.0}), 0,
                                           Permutation{2, 1, 0}));
-    require(point.loadAs<float>({1, 1, 0}) == 7.0f,
+    require(point.loadAs<float>({1, 1, 0}, truncateAndWrap) == 7.0f,
             "Last-dimension-fast point generation mismatch.");
 
     for (const std::vector<size_t> order :
@@ -166,7 +173,7 @@ void testIndexedGeneration() {
     generate(packedConstant, GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.0}),
                                                         0, LastDimensionFastest{}));
     for (size_t index = 0; index < packedConstant.elementCount(); ++index)
-        require(packedConstant.loadAs<float>({index}) == 1.0f,
+        require(packedConstant.loadAs<float>({index}, truncateAndWrap) == 1.0f,
                 "Packed constant generation produced an incorrect value.");
     require((std::to_integer<uint8_t>(packedConstant.rawEncodedBackingStorage().back()) & 0xc0U) ==
                 0xc0U,
@@ -194,7 +201,8 @@ void testIndexedGeneration() {
                      {.dimensionCoefficients = {1, -1, 2}, .offset = -2, .positiveDivisor = 5})
                      .withAffineValueMapping({.offset = 1.0}),
                  0, LastDimensionFastest{}));
-    require(affine.loadAs<float>({0, 0, 0}) == -1.0f && affine.loadAs<float>({1, 2, 1}) == 0.0f,
+    require(affine.loadAs<float>({0, 0, 0}, truncateAndWrap) == -1.0f &&
+                affine.loadAs<float>({1, 2, 1}, truncateAndWrap) == 0.0f,
             "Affine-index remainder generation mismatch.");
 
     const int originalDynamic = omp_get_dynamic();
@@ -236,7 +244,7 @@ void testIndexedGeneration() {
     Tensor aliased(ScalarType::Float32, Layout(Shape{8192}, {0}, 0));
     generate(aliased, GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0,
                                                  LastDimensionFastest{}));
-    require(aliased.loadAs<float>({0}) == 8191.0f,
+    require(aliased.loadAs<float>({0}, truncateAndWrap) == 8191.0f,
             "Aliased generation did not preserve deterministic traversal order.");
 
     omp_set_num_threads(originalThreadCount);

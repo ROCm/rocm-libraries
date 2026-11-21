@@ -18,6 +18,8 @@
 
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::truncateAndWrap;
+
 #pragma once
 
 namespace scalar_codec_test {
@@ -73,7 +75,7 @@ uint32_t tensorRaw(const Tensor& tensor) {
 
 uint32_t encodeRaw(ScalarType type, float value) {
     Tensor tensor(type, Shape{1});
-    tensor.storeFrom({0}, value);
+    tensor.storeFrom({0}, value, truncateAndWrap);
     return tensorRaw(tensor);
 }
 

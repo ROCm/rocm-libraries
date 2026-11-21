@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testRuntimeReferenceGemm() {
@@ -58,9 +61,11 @@ void testRuntimeReferenceGemm() {
     Tensor owned(ScalarType::Float32, owningLayout);
     matmulInto(operandA, operandB, owned, MatmulOptions(ScalarType::Float32),
                std::set<size_t>({0, 1}), LastDimensionFastest{}, GemmBackend::Blocked);
-    require(owned.layout() == owningLayout && owned.loadAs<float>({0, 0}) == 58.0f &&
-                owned.loadAs<float>({0, 1}) == 64.0f && owned.loadAs<float>({1, 0}) == 0 &&
-                owned.loadAs<float>({1, 1}) == 0,
+    require(owned.layout() == owningLayout &&
+                owned.loadAs<float>({0, 0}, truncateAndWrap) == 58.0f &&
+                owned.loadAs<float>({0, 1}, truncateAndWrap) == 64.0f &&
+                owned.loadAs<float>({1, 0}, truncateAndWrap) == 0 &&
+                owned.loadAs<float>({1, 1}, truncateAndWrap) == 0,
             "Caller-layout matmul result mismatch.");
     std::array<float, 11> ownedStorage;
     std::memcpy(ownedStorage.data(), owned.rawEncodedBackingStorage().data(), sizeof(ownedStorage));
@@ -140,36 +145,37 @@ void testRuntimeMixedAndBlockScaledGemm() {
     const std::array<float, 2> bValues{2.0f, 3.0f};
     const std::array<float, 1> cValues{1.0f};
     Tensor a = Tensor::copyValuesWithConversion(ScalarType::Float8E4M3, Shape{1, 2},
-                                                std::span<const float>(aValues));
+                                                std::span<const float>(aValues), truncateAndWrap);
     Tensor b = Tensor::copyValuesWithConversion(ScalarType::Float8E5M2, Shape{2, 1},
-                                                std::span<const float>(bValues));
-    const Tensor c = Tensor::copyValuesWithConversion(ScalarType::BFloat16, Shape{1, 1},
-                                                      std::span<const float>(cValues));
+                                                std::span<const float>(bValues), truncateAndWrap);
+    const Tensor c = Tensor::copyValuesWithConversion(
+        ScalarType::BFloat16, Shape{1, 1}, std::span<const float>(cValues), truncateAndWrap);
     MatmulOptions mixedOptions(ScalarType::Float32);
     mixedOptions.computeTypeA = ScalarType::Float4E2M1;
     const Tensor product =
         matmul(a, b, ScalarType::Float32, mixedOptions, std::nullopt, GemmBackend::Automatic);
     const Tensor mixed = add(product, c, ScalarType::Float16, ScalarType::Float32, std::nullopt);
-    require(mixed.loadAs<float>({0, 0}) == 9.0f, "Runtime mixed-type GEMM result mismatch.");
+    require(mixed.loadAs<float>({0, 0}, truncateAndWrap) == 9.0f,
+            "Runtime mixed-type GEMM result mismatch.");
 
     const std::array<float, 4> ones{1, 1, 1, 1};
     const std::array<float, 2> scaleAValues{2, 4};
     const std::array<float, 2> scaleBValues{8, 16};
     Tensor blockA = Tensor::copyValuesWithConversion(ScalarType::Float32, Shape{1, 4},
-                                                     std::span<const float>(ones));
+                                                     std::span<const float>(ones), truncateAndWrap);
     Tensor blockB = Tensor::copyValuesWithConversion(ScalarType::Float32, Shape{4, 1},
-                                                     std::span<const float>(ones));
-    Tensor scalesA = Tensor::copyValuesWithConversion(ScalarType::E8M0, Shape{1, 2},
-                                                      std::span<const float>(scaleAValues));
-    Tensor scalesB = Tensor::copyValuesWithConversion(ScalarType::E8M0, Shape{1, 2},
-                                                      std::span<const float>(scaleBValues));
+                                                     std::span<const float>(ones), truncateAndWrap);
+    Tensor scalesA = Tensor::copyValuesWithConversion(
+        ScalarType::E8M0, Shape{1, 2}, std::span<const float>(scaleAValues), truncateAndWrap);
+    Tensor scalesB = Tensor::copyValuesWithConversion(
+        ScalarType::E8M0, Shape{1, 2}, std::span<const float>(scaleBValues), truncateAndWrap);
 
     MatmulOptions blockOptions(ScalarType::Float32);
     blockOptions.blockScaleA = MatmulBlockScale{scalesA, 2};
     blockOptions.blockScaleB = MatmulBlockScale{scalesB, 2};
     const Tensor blockResult = matmul(blockA, blockB, ScalarType::Float32, blockOptions,
                                       std::nullopt, GemmBackend::Blocked);
-    require(blockResult.loadAs<float>({0, 0}) == 2 * 2 * 8 + 2 * 4 * 16,
+    require(blockResult.loadAs<float>({0, 0}, truncateAndWrap) == 2 * 2 * 8 + 2 * 4 * 16,
             "Runtime block-scaled GEMM result mismatch.");
 
     MatmulOptions zeroBlockOptions(ScalarType::Float32);
@@ -242,7 +248,7 @@ void testExactIntegerGemm() {
         return std::bit_cast<int32_t>(static_cast<uint32_t>(left) + static_cast<uint32_t>(right));
     };
     const int32_t expected = wrapAdd(wrapMultiply(a[0], b[0]), wrapMultiply(int32_t{2}, c[0]));
-    require(d.loadAs<int32_t>({0, 0}) == expected,
+    require(d.loadAs<int32_t>({0, 0}, truncateAndWrap) == expected,
             "Int32 GEMM did not use defined wrapping arithmetic.");
 }
 
@@ -262,7 +268,8 @@ void testRuntimeComplexAndExplicitAxisGemm() {
     const Tensor complexResult =
         matmul(complexOperandA, complexOperandB, ScalarType::ComplexFloat32, complexOptions,
                std::nullopt, GemmBackend::Blocked);
-    require(complexResult.loadAs<std::complex<float>>({0, 0}) == std::complex<float>(11.0f, -2.0f),
+    require(complexResult.loadAs<std::complex<float>>({0, 0}, truncateAndWrap) ==
+                std::complex<float>(11.0f, -2.0f),
             "Runtime complex GEMM result mismatch.");
 
     const std::array<float, 1> realA{1};

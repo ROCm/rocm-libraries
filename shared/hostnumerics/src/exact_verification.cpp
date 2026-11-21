@@ -14,7 +14,7 @@ double realScalar(const Tensor& scalar) {
     if (scalar.shape().rank() != 0 ||
         scalarTypeInfo(scalar.type()).category == ScalarCategory::Complex)
         throw std::runtime_error("Exact verification scales must be real rank-zero tensors.");
-    return scalar.item<double>();
+    return scalar.item<double>(detail::operationLoadOptions());
 }
 
 size_t uncertifiedValues(const Tensor& input, double limit) {
@@ -113,7 +113,8 @@ ExactVerification verifyExactSum(const Tensor& observed, const Tensor& input,
         result.reason = "Exact reduction requires integral inputs inside the compute type's range.";
         return result;
     }
-    const auto wide = input.copyConvertedTo(ScalarType::Float64);
+    const auto wide = input.copyConvertedTo(ScalarType::Float64,
+                                            detail::operationStoreOptions(ScalarType::Float64));
     const auto bounds =
         referenceSum(absolute(wide), axes, ScalarType::Float64, ScalarType::Float64);
     if (observed.shape() != bounds.shape())
@@ -148,7 +149,7 @@ std::variant<Tensor, VerificationFailure> recoverExactMaximumAbsolute(const Tens
                                    "and a nonzero finite scale."};
     const auto top =
         referenceMaximumAbsolute(verifiedOutput, ScalarType::Float64, ScalarType::Float64);
-    const double recovered = top.item<double>() / std::abs(scale);
+    const double recovered = top.item<double>(detail::operationLoadOptions()) / std::abs(scale);
     if (!std::isfinite(recovered))
         return VerificationFailure{VerificationStatus::Unsupported,
                                    "Maximum scale reconstruction overflows Float64."};

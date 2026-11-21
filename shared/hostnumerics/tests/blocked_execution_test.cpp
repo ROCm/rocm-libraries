@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "_blocked_backend_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
 void testFullSelection() {
@@ -38,7 +41,7 @@ void testAutomaticSelectionUsesBlockedBackend() {
     const GemmTestRunInfo full = referenceGemm(problem, GemmBackend::Automatic);
     require(full.backendUsed == GemmBackend::Blocked && !full.fallbackReason,
             "Automatic GEMM did not select Blocked for dense reusable work.");
-    const float firstOutput = output.loadAs<float>({0, 0});
+    const float firstOutput = output.loadAs<float>({0, 0}, truncateAndWrap);
 
     fillTensor(output, untouchedValue);
     roc::hostnumerics::detail::bindIndices(problem, problem.d.shape(), std::set<size_t>({0}),
@@ -50,7 +53,7 @@ void testAutomaticSelectionUsesBlockedBackend() {
             "Automatic GEMM did not use Blocked for sparse work.");
     require(sparse.outputElementsWritten == 1 && sparse.outputElementsCovered == 1,
             "Sparse blocked GEMM reported the wrong write or coverage count.");
-    require(output.loadAs<float>({0, 0}) == firstOutput,
+    require(output.loadAs<float>({0, 0}, truncateAndWrap) == firstOutput,
             "Automatic backend selection changed the selected numerical result.");
     requireOnlySelectedOutputsStored(output, std::set<size_t>{0});
 }

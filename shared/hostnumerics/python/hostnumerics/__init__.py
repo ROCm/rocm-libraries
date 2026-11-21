@@ -89,29 +89,33 @@ def from_numpy(array: np.ndarray):
         raise RuntimeError(
             f"NumPy dtype {values.dtype} has no exact ScalarType; use from_numpy_converted"
         ) from error
-    return from_numpy_converted(values, scalar_type)
+    # Every value is representable in its matching ScalarType, so no value is rounded.
+    exact = ScalarConversionOptions(  # noqa: F405
+        IntegerRounding.TowardZero, IntegerOverflow.Identity  # noqa: F405
+    )
+    return from_numpy_converted(values, scalar_type, exact)
 
 
-def from_numpy_converted(array: np.ndarray, scalar_type):
-    """Create an owning tensor of scalar_type by converting NumPy values."""
+def from_numpy_converted(array: np.ndarray, scalar_type, options):
+    """Create an owning tensor of scalar_type by converting NumPy values with options."""
 
     values = np.asarray(array)
     flat = values.reshape(-1)
     shape = list(values.shape)
     if np.issubdtype(values.dtype, np.complexfloating):
         return Tensor.from_complex_values(  # noqa: F405
-            scalar_type, shape, [complex(value) for value in flat]
+            scalar_type, shape, [complex(value) for value in flat], options
         )
     if np.issubdtype(values.dtype, np.signedinteger):
         return Tensor.from_signed_values(  # noqa: F405
-            scalar_type, shape, [int(value) for value in flat]
+            scalar_type, shape, [int(value) for value in flat], options
         )
     if np.issubdtype(values.dtype, np.unsignedinteger) or values.dtype == np.bool_:
         return Tensor.from_unsigned_values(  # noqa: F405
-            scalar_type, shape, [int(value) for value in flat]
+            scalar_type, shape, [int(value) for value in flat], options
         )
     return Tensor.from_values(  # noqa: F405
-        scalar_type, shape, [float(value) for value in flat]
+        scalar_type, shape, [float(value) for value in flat], options
     )
 
 

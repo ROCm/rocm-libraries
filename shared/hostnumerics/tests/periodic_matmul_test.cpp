@@ -8,6 +8,10 @@
 #include <roc/hostnumerics/generation.hpp>
 #include <roc/hostnumerics/periodic_matmul.hpp>
 
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
+
 namespace {
 using namespace roc::hostnumerics;
 
@@ -49,8 +53,10 @@ TEST(PeriodicMatmul, ExactDenseOracleChunksAndEpilogue) {
             for (size_t j = 0; j < n; ++j) {
                 int64_t sum = 0;
                 for (size_t z = 0; z < k; ++z)
-                    sum += a.loadAs<int64_t>({i, z}) * b.loadAs<int64_t>({z, j});
-                dense.storeFrom({i, j}, 2 * sum - int64_t(i + 2 * j) + int64_t(3 * i));
+                    sum += a.loadAs<int64_t>({i, z}, truncateAndWrap) *
+                           b.loadAs<int64_t>({z, j}, truncateAndWrap);
+                dense.storeFrom({i, j}, 2 * sum - int64_t(i + 2 * j) + int64_t(3 * i),
+                                truncateAndWrap);
             }
         for (size_t start = 0; start < n; start += 4) {
             const size_t width = std::min(size_t(4), n - start);
@@ -59,8 +65,9 @@ TEST(PeriodicMatmul, ExactDenseOracleChunksAndEpilogue) {
             Tensor c(ScalarType::Float32, Shape{m, width});
             Tensor bias(ScalarType::Float32, Shape{m, 1});
             for (size_t i = 0; i < m; ++i) {
-                bias.storeFrom({i, 0}, int(3 * i));
-                for (size_t j = 0; j < width; ++j) c.storeFrom({i, j}, int(i + 2 * (start + j)));
+                bias.storeFrom({i, 0}, int(3 * i), truncateAndWrap);
+                for (size_t j = 0; j < width; ++j)
+                    c.storeFrom({i, j}, int(i + 2 * (start + j)), truncateAndWrap);
             }
             EpilogueOptions e(ScalarType::Float32);
             e.inputScale = Tensor(2.0f);
@@ -78,26 +85,26 @@ TEST(PeriodicMatmul, ExactDenseOracleChunksAndEpilogue) {
 
 TEST(PeriodicMatmul, ReferenceUsesStoredBFloat16) {
     Tensor a(ScalarType::BFloat16, Shape{1, 2});
-    a.storeFrom({0, 0}, 1.001f);
-    a.storeFrom({0, 1}, 1.001f);
+    a.storeFrom({0, 0}, 1.001f, truncateAndWrap);
+    a.storeFrom({0, 1}, 1.001f, truncateAndWrap);
     Tensor b(ScalarType::BFloat16, Shape{2, 1});
-    b.storeFrom({0, 0}, 1.0f);
-    b.storeFrom({1, 0}, 1.0f);
+    b.storeFrom({0, 0}, 1.0f, truncateAndWrap);
+    b.storeFrom({1, 0}, 1.0f, truncateAndWrap);
     const std::array segments{PeriodicMatmulSegment{0, PeriodicInitialization(a, Shape{3, 2}),
                                                     PeriodicInitialization(b, Shape{2, 4})}};
     auto plan = requirePlan(preparePeriodicMatmul(Shape{3, 4}, 2, segments,
                                                   MatmulOptions{ScalarType::Float32},
                                                   PeriodicMatmulMode::FloatingPoint, {}));
-    a.storeFrom({0, 0}, 100.0f);
+    a.storeFrom({0, 0}, 100.0f, truncateAndWrap);
     const auto reference = plan.productRegion(std::array<size_t, 2>{2, 3}, Shape{1, 1});
-    EXPECT_EQ(reference.loadAs<double>({0, 0}), 2);
+    EXPECT_EQ(reference.loadAs<double>({0, 0}, truncateAndWrap), 2);
     Tensor observed(ScalarType::Float32, Shape{1, 1});
-    observed.storeFrom({0, 0}, 2.0f);
+    observed.storeFrom({0, 0}, 2.0f, truncateAndWrap);
     EXPECT_EQ(plan.checkRegion(observed, std::array<size_t, 2>{2, 3},
                                EpilogueOptions{ScalarType::Float32})
                   .status,
               VerificationStatus::Passed);
-    observed.storeFrom({0, 0}, 2.002f);
+    observed.storeFrom({0, 0}, 2.002f, truncateAndWrap);
     const auto bad = plan.checkRegion(observed, std::array<size_t, 2>{2, 3},
                                       EpilogueOptions{ScalarType::Float32});
     EXPECT_EQ(bad.status, VerificationStatus::Mismatch);
@@ -113,8 +120,8 @@ TEST(PeriodicMatmul, FloatingCancellationAndDifferentReductionOrders) {
         Tensor a(ScalarType::BFloat16, Shape{1, 2});
         Tensor b(ScalarType::BFloat16, Shape{2, 1});
         for (size_t z = 0; z < 2; ++z) {
-            a.storeFrom({0, z}, values[2 * s + z]);
-            b.storeFrom({z, 0}, 1.0f);
+            a.storeFrom({0, z}, values[2 * s + z], truncateAndWrap);
+            b.storeFrom({z, 0}, 1.0f, truncateAndWrap);
         }
         segments.push_back({2 * s, PeriodicInitialization(a, Shape{1, 2}),
                             PeriodicInitialization(b, Shape{2, 1})});
@@ -122,7 +129,8 @@ TEST(PeriodicMatmul, FloatingCancellationAndDifferentReductionOrders) {
     auto plan = requirePlan(preparePeriodicMatmul(Shape{1, 1}, 4, segments,
                                                   MatmulOptions{ScalarType::Float32},
                                                   PeriodicMatmulMode::FloatingPoint, {}));
-    EXPECT_EQ(plan.productRegion(std::array<size_t, 2>{0, 0}, Shape{1, 1}).loadAs<double>({0, 0}),
+    EXPECT_EQ(plan.productRegion(std::array<size_t, 2>{0, 0}, Shape{1, 1})
+                  .loadAs<double>({0, 0}, truncateAndWrap),
               1.75);
     float sequential = 0;
     for (float v : values) sequential = std::fma(v, 1.0f, sequential);
@@ -130,12 +138,12 @@ TEST(PeriodicMatmul, FloatingCancellationAndDifferentReductionOrders) {
     EXPECT_NE(sequential, 1.75f);
     for (float result : {sequential, split}) {
         Tensor observed(ScalarType::Float32, Shape{1, 1});
-        observed.storeFrom({0, 0}, result);
+        observed.storeFrom({0, 0}, result, truncateAndWrap);
         const auto report = plan.checkRegion(observed, std::array<size_t, 2>{0, 0},
                                              EpilogueOptions{ScalarType::Float32});
         EXPECT_EQ(report.status, VerificationStatus::Passed) << report.reason;
         EXPECT_GT(report.absoluteTolerance, 0);
-        observed.storeFrom({0, 0}, float(1.75 + 4 * report.absoluteTolerance));
+        observed.storeFrom({0, 0}, float(1.75 + 4 * report.absoluteTolerance), truncateAndWrap);
         EXPECT_EQ(plan.checkRegion(observed, std::array<size_t, 2>{0, 0},
                                    EpilogueOptions{ScalarType::Float32})
                       .status,
@@ -180,10 +188,10 @@ TEST(PeriodicMatmul, UnsupportedIncompleteAndInvalidAreDistinct) {
 TEST(PeriodicMatmul, ExactBoundRejectsCancellationAndFractionalEpilogue) {
     Tensor a(ScalarType::Float32, Shape{1, 2});
     Tensor b(ScalarType::Float32, Shape{2, 1});
-    a.storeFrom({0, 0}, 0x1p24f);
-    a.storeFrom({0, 1}, -0x1p24f);
-    b.storeFrom({0, 0}, 1.0f);
-    b.storeFrom({1, 0}, 1.0f);
+    a.storeFrom({0, 0}, 0x1p24f, truncateAndWrap);
+    a.storeFrom({0, 1}, -0x1p24f, truncateAndWrap);
+    b.storeFrom({0, 0}, 1.0f, truncateAndWrap);
+    b.storeFrom({1, 0}, 1.0f, truncateAndWrap);
     const std::array segments{PeriodicMatmulSegment{0, PeriodicInitialization(a, Shape{1, 2}),
                                                     PeriodicInitialization(b, Shape{2, 1})}};
     EXPECT_TRUE(std::holds_alternative<VerificationFailure>(
@@ -195,7 +203,7 @@ TEST(PeriodicMatmul, ExactBoundRejectsCancellationAndFractionalEpilogue) {
     EpilogueOptions e(ScalarType::Float32);
     e.addend = Tensor(0.5f);
     Tensor observed(ScalarType::Float32, Shape{1, 1});
-    observed.storeFrom({0, 0}, 0.5f);
+    observed.storeFrom({0, 0}, 0.5f, truncateAndWrap);
     EXPECT_EQ(zero.checkRegion(observed, std::array<size_t, 2>{0, 0}, e).status,
               VerificationStatus::Unsupported);
 }
@@ -213,7 +221,7 @@ TEST(PeriodicMatmul, EmptyOutputAndUnderflowRisk) {
     for (float value : {0x1p-100f, std::numeric_limits<float>::denorm_min(),
                         std::numeric_limits<float>::infinity()}) {
         Tensor a(ScalarType::Float32, Shape{1, 1});
-        a.storeFrom({0, 0}, value);
+        a.storeFrom({0, 0}, value, truncateAndWrap);
         const std::array segments{PeriodicMatmulSegment{0, PeriodicInitialization(a, Shape{1, 1}),
                                                         PeriodicInitialization(a, Shape{1, 1})}};
         auto rejected =

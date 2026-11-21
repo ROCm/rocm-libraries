@@ -36,7 +36,9 @@ class CodecTests(unittest.TestCase):
                 self.assert_values_equal(observed, expected)
 
                 encodable = ~np.isnan(expected)
-                encoded = hv.from_numpy_converted(expected[encodable], scalar_type)
+                encoded = hv.from_numpy_converted(
+                    expected[encodable], scalar_type, CAST
+                )
                 round_trip = unpack_bits(encoded.storage, int(encodable.sum()), bits)
                 expected_raw = np.asarray(raw, dtype=np.uint32)
                 if scalar_type == hv.ScalarType.E4M3:
@@ -66,7 +68,7 @@ class CodecTests(unittest.TestCase):
         expected = expected_bits.view("<f4")
         self.assert_values_equal(observed, expected)
 
-        encoded = hv.from_numpy_converted(expected, hv.ScalarType.BFloat16)
+        encoded = hv.from_numpy_converted(expected, hv.ScalarType.BFloat16, CAST)
         encoded_raw = np.frombuffer(encoded.storage, dtype="<u2")
         finite = ~np.isnan(expected)
         np.testing.assert_array_equal(encoded_raw[finite], raw[finite])
@@ -116,5 +118,6 @@ class CodecTests(unittest.TestCase):
         encoded = hv.from_numpy_converted(
             np.asarray([0.0, 1.75, -2.0, np.inf], dtype=np.float32),
             hv.ScalarType.E8M0Zero,
+            CAST,
         )
         self.assertEqual(encoded.storage, bytes([0, 127, 128, 255]))

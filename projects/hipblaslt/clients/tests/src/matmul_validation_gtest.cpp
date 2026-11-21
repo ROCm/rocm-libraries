@@ -16,6 +16,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     std::pair<double, bool> validatePointerArrayNorm(const std::array<float, 2>& observed,
                                                      bool                        assertNorm)
     {
@@ -65,8 +70,8 @@ namespace
                     for(size_t j = 0; j < n; ++j)
                     {
                         const double value = 1.0 + double((i + j * m + b) % 3);
-                        expected.storeFrom({i, j, b}, value);
-                        observed.storeFrom({i, j, b}, value);
+                        expected.storeFrom({i, j, b}, value, truncateAndWrap);
+                        observed.storeFrom({i, j, b}, value, truncateAndWrap);
                     }
         }
 
@@ -75,7 +80,9 @@ namespace
             for(size_t i = 0; i < observed.shape()[0]; ++i)
                 for(size_t j = 0; j < observed.shape()[1]; ++j)
                     observed.storeFrom({i, j, batch},
-                                       observed.loadAs<double>({i, j, batch}) * factor);
+                                       observed.loadAs<double>({i, j, batch}, truncateAndWrap)
+                                           * factor,
+                                       truncateAndWrap);
         }
 
         hipblaslt::hostnumerics::MatmulValidationSummary
@@ -193,7 +200,7 @@ TEST(HostNumericsMatmulValidation, WrongLaterBatchRecordsNormAndAllCloseFailures
     using roc::hostnumerics::ScalarType;
 
     BatchedOutputs outputs(ScalarType::Float32, 8, 4, 3);
-    outputs.observed.storeFrom({5, 0, 2}, 7.0);
+    outputs.observed.storeFrom({5, 0, 2}, 7.0, truncateAndWrap);
     const auto summary = outputs.validate(ScalarType::Float32);
     EXPECT_TRUE(summary.passed);
     EXPECT_GT(summary.relativeFrobeniusError, 0.1);
@@ -329,8 +336,8 @@ TEST(HostNumericsMatmulValidation, BiasGradientNormReadsOnlyTheVector)
         Tensor           observedStorage(ScalarType::Float32, Shape{capacity});
         for(size_t i = 0; i < capacity; ++i)
         {
-            expectedStorage.storeFrom({i}, 1.0);
-            observedStorage.storeFrom({i}, i < length ? 1.0 : 1000.0);
+            expectedStorage.storeFrom({i}, 1.0, truncateAndWrap);
+            observedStorage.storeFrom({i}, i < length ? 1.0 : 1000.0, truncateAndWrap);
         }
         const Layout vector = Layout::contiguousLastDimensionFastest(Shape{length});
         const MatmulValidationCase::TensorPair bias{expectedStorage.shareStorageWithLayout(vector),
@@ -342,7 +349,7 @@ TEST(HostNumericsMatmulValidation, BiasGradientNormReadsOnlyTheVector)
         for(bool corrupt : {false, true})
         {
             SCOPED_TRACE(::testing::Message() << "length=" << length << " corrupt=" << corrupt);
-            observedStorage.storeFrom({length - 1}, corrupt ? 2.0 : 1.0);
+            observedStorage.storeFrom({length - 1}, corrupt ? 2.0 : 1.0, truncateAndWrap);
             const auto summary = validateMatmulOutputs({.compareNorm = true, .assertNorm = true},
                                                        std::span(&testCase, 1));
             EXPECT_EQ(summary.passed, !corrupt);
@@ -369,8 +376,8 @@ TEST(HostNumericsMatmulValidation, AmaxChecksOneValuePerGemm)
     Tensor observedStorage(ScalarType::Float32, Shape{3});
     for(size_t i = 0; i < 3; ++i)
     {
-        expectedStorage.storeFrom({i}, 1.0);
-        observedStorage.storeFrom({i}, 1000.0);
+        expectedStorage.storeFrom({i}, 1.0, truncateAndWrap);
+        observedStorage.storeFrom({i}, 1000.0, truncateAndWrap);
     }
     const Layout scalar = Layout::contiguousLastDimensionFastest(Shape{1});
     const MatmulValidationCase::TensorPair amax{expectedStorage.shareStorageWithLayout(scalar),
@@ -383,7 +390,7 @@ TEST(HostNumericsMatmulValidation, AmaxChecksOneValuePerGemm)
         for(bool corrupt : {false, true})
         {
             SCOPED_TRACE(::testing::Message() << "unit=" << unit << " corrupt=" << corrupt);
-            observedStorage.storeFrom({0}, corrupt ? 2.0 : 1.0);
+            observedStorage.storeFrom({0}, corrupt ? 2.0 : 1.0, truncateAndWrap);
             const auto summary = validateMatmulOutputs(
                 {.compareAllClose = unit, .compareNorm = !unit, .assertNorm = true},
                 std::span(&testCase, 1));
@@ -407,7 +414,7 @@ TEST(HostNumericsMatmulValidation, WrongAuxiliaryIsRecordedApartFromD)
     using Output = MatmulOutputCheckFailure::Output;
 
     BatchedOutputs auxiliary(ScalarType::Float32, 8, 4, 3);
-    auxiliary.observed.storeFrom({5, 0, 2}, 7.0);
+    auxiliary.observed.storeFrom({5, 0, 2}, 7.0, truncateAndWrap);
     MatmulValidationCase testCase;
     testCase.outputs.emplace_back(auxiliary.expected, auxiliary.expected);
     MatmulValidationCase::TensorPair pair{auxiliary.expected, auxiliary.observed};
@@ -433,8 +440,8 @@ TEST(HostNumericsMatmulValidation, NormAssertRejectsOneBadBatch)
     {
         SCOPED_TRACE(auxiliary ? "E" : "D");
         BatchedOutputs outputs(ScalarType::Float32, 1, 1, 8);
-        outputs.expected.storeFrom({0, 0, 7}, 1.0);
-        outputs.observed.storeFrom({0, 0, 7}, 1.00004);
+        outputs.expected.storeFrom({0, 0, 7}, 1.0, truncateAndWrap);
+        outputs.observed.storeFrom({0, 0, 7}, 1.00004, truncateAndWrap);
         MatmulValidationCase             testCase;
         MatmulValidationCase::TensorPair pair{outputs.expected, outputs.observed};
         if(auxiliary)
@@ -465,7 +472,7 @@ TEST(HostNumericsMatmulValidation, AssertedAllCloseFailureFailsEvenWhenNormPasse
     using Kind = MatmulOutputCheckFailure::Kind;
 
     BatchedOutputs outputs(ScalarType::Float16, 64, 64, 1);
-    outputs.observed.storeFrom({36, 1, 0}, 3.0);
+    outputs.observed.storeFrom({36, 1, 0}, 3.0, truncateAndWrap);
     MatmulValidationCase testCase;
     testCase.outputs.emplace_back(outputs.expected, outputs.observed);
     for(bool assertAllClose : {false, true})

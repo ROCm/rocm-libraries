@@ -37,7 +37,7 @@ std::vector<ptrdiff_t> strides(const Layout& layout) {
 template <typename Value, typename Tag>
 Value loadTensorValue(std::span<const std::byte> storage, ptrdiff_t logicalOffset) {
     return decodeScalar<Value>(Tag::type, storage, static_cast<size_t>(logicalOffset),
-                               detail::implicitNativeConversionOptions());
+                               detail::operationLoadOptions());
 }
 
 template <typename Value>
@@ -84,15 +84,15 @@ nb::list tensorValues(Tensor tensor) {
 nb::object tensorItem(const Tensor& tensor) {
     switch (scalarTypeInfo(tensor.type()).category) {
         case ScalarCategory::Boolean:
-            return nb::cast(tensor.item<bool>());
+            return nb::cast(tensor.item<bool>(detail::operationLoadOptions()));
         case ScalarCategory::SignedInteger:
-            return nb::cast(tensor.item<int64_t>());
+            return nb::cast(tensor.item<int64_t>(detail::operationLoadOptions()));
         case ScalarCategory::UnsignedInteger:
-            return nb::cast(tensor.item<uint64_t>());
+            return nb::cast(tensor.item<uint64_t>(detail::operationLoadOptions()));
         case ScalarCategory::Complex:
-            return nb::cast(tensor.item<std::complex<double>>());
+            return nb::cast(tensor.item<std::complex<double>>(detail::operationLoadOptions()));
         case ScalarCategory::FloatingPoint:
-            return nb::cast(tensor.item<double>());
+            return nb::cast(tensor.item<double>(detail::operationLoadOptions()));
         case ScalarCategory::Count:
             break;
     }
@@ -368,18 +368,20 @@ namespace roc::hostnumerics::python_bindings {
 Tensor scalarFromPython(nb::handle value) {
     if (nb::isinstance<Tensor>(value)) {
         Tensor tensor = nb::cast<Tensor>(value);
-        (void)tensor.item<std::complex<double>>();
+        (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
         return tensor.deepCopy();
     }
     nb::object array = nb::module_::import_("numpy").attr("asarray")(value);
     Tensor tensor = tensorFromNumpy(std::move(array));
-    (void)tensor.item<std::complex<double>>();
+    (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
     return tensor;
 }
 
 Tensor tensorOperand(nb::handle value, ScalarType scalarType) {
     if (nb::isinstance<Tensor>(value)) return nb::cast<Tensor>(value);
-    return scalarFromPython(value).copyConvertedTo(scalarType);
+    // A Python number operand converts with the operation policy, as in C++.
+    return scalarFromPython(value).copyConvertedTo(scalarType,
+                                                   detail::operationStoreOptions(scalarType));
 }
 }  // namespace roc::hostnumerics::python_bindings
 
@@ -391,29 +393,38 @@ void registerTensorBindings(nb::module_& module) {
         .def_static("from_numpy", &tensorFromNumpy, "array"_a)
         .def_static(
             "from_values",
-            [](ScalarType type, std::vector<size_t> shape, const std::vector<double>& values) {
+            [](ScalarType type, std::vector<size_t> shape, const std::vector<double>& values,
+               const ScalarConversionOptions& options) {
                 return Tensor::copyValuesWithConversion(type, Shape(std::move(shape)),
-                                                        std::span<const double>(values));
-            })
+                                                        std::span<const double>(values), options);
+            },
+            "type"_a, "shape"_a, "values"_a, "options"_a)
         .def_static(
             "from_signed_values",
-            [](ScalarType type, std::vector<size_t> shape, const std::vector<int64_t>& values) {
+            [](ScalarType type, std::vector<size_t> shape, const std::vector<int64_t>& values,
+               const ScalarConversionOptions& options) {
                 return Tensor::copyValuesWithConversion(type, Shape(std::move(shape)),
-                                                        std::span<const int64_t>(values));
-            })
+                                                        std::span<const int64_t>(values), options);
+            },
+            "type"_a, "shape"_a, "values"_a, "options"_a)
         .def_static(
             "from_unsigned_values",
-            [](ScalarType type, std::vector<size_t> shape, const std::vector<uint64_t>& values) {
+            [](ScalarType type, std::vector<size_t> shape, const std::vector<uint64_t>& values,
+               const ScalarConversionOptions& options) {
                 return Tensor::copyValuesWithConversion(type, Shape(std::move(shape)),
-                                                        std::span<const uint64_t>(values));
-            })
-        .def_static("from_complex_values",
-                    [](ScalarType type, std::vector<size_t> shape,
-                       const std::vector<std::complex<double>>& values) {
-                        return Tensor::copyValuesWithConversion(
-                            type, Shape(std::move(shape)),
-                            std::span<const std::complex<double>>(values));
-                    })
+                                                        std::span<const uint64_t>(values), options);
+            },
+            "type"_a, "shape"_a, "values"_a, "options"_a)
+        .def_static(
+            "from_complex_values",
+            [](ScalarType type, std::vector<size_t> shape,
+               const std::vector<std::complex<double>>& values,
+               const ScalarConversionOptions& options) {
+                return Tensor::copyValuesWithConversion(
+                    type, Shape(std::move(shape)), std::span<const std::complex<double>>(values),
+                    options);
+            },
+            "type"_a, "shape"_a, "values"_a, "options"_a)
         .def_static("from_storage", &tensorFromStorage, "type"_a, "layout"_a, "storage"_a)
         .def_prop_ro("type", &Tensor::type)
         .def_prop_ro("shape", [](const Tensor& tensor) { return dimensions(tensor.shape()); })
@@ -477,8 +488,10 @@ void registerTensorBindings(nb::module_& module) {
             },
             "axis"_a)
         .def("clone", [](const Tensor& tensor) { return tensor.deepCopy(); })
-        .def("to", static_cast<Tensor (Tensor::*)(ScalarType) const>(&Tensor::copyConvertedTo),
-             "type"_a)
+        .def("to",
+             static_cast<Tensor (Tensor::*)(ScalarType, const ScalarConversionOptions&) const>(
+                 &Tensor::copyConvertedTo),
+             "type"_a, "options"_a)
         .def(
             "__add__",
             [](const Tensor& tensor, nb::handle value) {

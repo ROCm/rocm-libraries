@@ -12,6 +12,11 @@ import numpy as np
 
 import hostnumerics as hn
 
+# Conversions in these tests truncate and wrap integers, as a C++ cast does.
+CAST = hn.ScalarConversionOptions(
+    hn.IntegerRounding.TowardZero, hn.IntegerOverflow.ModuloWrap
+)
+
 
 def _broadcast_vector(scale, axis):
     return scale.expand_dims(axis) if len(scale.shape) == 1 else scale
@@ -24,7 +29,7 @@ def _scalar_value(value):
 def _scalar_tensor(value, scalar_type):
     if isinstance(value, hn.Tensor):
         return value
-    return hn.from_numpy(np.asarray(value)).to(scalar_type)
+    return hn.from_numpy(np.asarray(value)).to(scalar_type, CAST)
 
 
 def _product(

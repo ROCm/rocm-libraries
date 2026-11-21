@@ -5,6 +5,9 @@
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 TEST(Comparison, Float32ToleranceUsesWiderDifference) {
     using namespace roc::hostnumerics;
@@ -29,14 +32,14 @@ TEST(Comparison, SymmetricUnitToleranceIsStrictAndComponentwise) {
         options.computeFrobenius = detailed;
         boundary.computeElementwiseStatistics = detailed;
         boundary.computeFrobenius = detailed;
-        EXPECT_TRUE(compare(Tensor::scalar(ScalarType::BFloat16, 1.3125f),
-                            Tensor::scalar(ScalarType::BFloat16, 1.0f), options)
+        EXPECT_TRUE(compare(Tensor::scalar(ScalarType::BFloat16, 1.3125f, truncateAndWrap),
+                            Tensor::scalar(ScalarType::BFloat16, 1.0f, truncateAndWrap), options)
                         .passed());
-        EXPECT_TRUE(compare(Tensor::scalar(ScalarType::BFloat16, 1.0f),
-                            Tensor::scalar(ScalarType::BFloat16, 1.3125f), options)
+        EXPECT_TRUE(compare(Tensor::scalar(ScalarType::BFloat16, 1.0f, truncateAndWrap),
+                            Tensor::scalar(ScalarType::BFloat16, 1.3125f, truncateAndWrap), options)
                         .passed());
-        EXPECT_FALSE(compare(Tensor::scalar(ScalarType::BFloat16, 0.71875f),
-                             Tensor::scalar(ScalarType::BFloat16, 1.0f), options)
+        EXPECT_FALSE(compare(Tensor::scalar(ScalarType::BFloat16, 0.71875f, truncateAndWrap),
+                             Tensor::scalar(ScalarType::BFloat16, 1.0f, truncateAndWrap), options)
                          .passed());
         EXPECT_FALSE(compare(Tensor(0.0f), Tensor(1.0f), boundary).passed());
         EXPECT_TRUE(compare(Tensor(std::complex<float>{0.09f, 0.09f}),

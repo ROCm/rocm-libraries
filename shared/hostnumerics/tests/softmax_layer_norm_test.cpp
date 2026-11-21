@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testReferenceSoftmax() {
@@ -13,9 +16,11 @@ void testReferenceSoftmax() {
     for (size_t batch = 0; batch < 2; ++batch) {
         for (size_t row = 0; row < 2; ++row) {
             for (size_t column = 0; column < 3; ++column) {
-                input.storeFrom({row, column, batch}, static_cast<float>(static_cast<int>(column) +
-                                                                         2 * static_cast<int>(row) -
-                                                                         static_cast<int>(batch)));
+                input.storeFrom(
+                    {row, column, batch},
+                    static_cast<float>(static_cast<int>(column) + 2 * static_cast<int>(row) -
+                                       static_cast<int>(batch)),
+                    truncateAndWrap);
             }
         }
     }
@@ -26,12 +31,14 @@ void testReferenceSoftmax() {
         for (size_t row = 0; row < 2; ++row) {
             float sum = 0;
             for (size_t column = 0; column < 3; ++column)
-                sum += output.loadAs<float>({row, column, batch});
+                sum += output.loadAs<float>({row, column, batch}, truncateAndWrap);
             require(std::abs(sum - 1.0f) < 1e-6f, "Reference softmax slice does not sum to one.");
         }
     }
-    require(output.loadAs<float>({0, 0, 0}) < output.loadAs<float>({0, 1, 0}) &&
-                output.loadAs<float>({0, 1, 0}) < output.loadAs<float>({0, 2, 0}),
+    require(output.loadAs<float>({0, 0, 0}, truncateAndWrap) <
+                    output.loadAs<float>({0, 1, 0}, truncateAndWrap) &&
+                output.loadAs<float>({0, 1, 0}, truncateAndWrap) <
+                    output.loadAs<float>({0, 2, 0}, truncateAndWrap),
             "Reference softmax ordering mismatch.");
 
     const Tensor owned = referenceSoftmax(input, 1, ScalarType::Float32, ScalarType::Float32);
@@ -57,15 +64,16 @@ void testReferenceLayerNorm() {
         for (size_t row = 0; row < 2; ++row) {
             for (size_t column = 0; column < 3; ++column)
                 input.storeFrom({row, column, batch},
-                                static_cast<float>(1 + column + 3 * row + 6 * batch));
+                                static_cast<float>(1 + column + 3 * row + 6 * batch),
+                                truncateAndWrap);
         }
     }
     const std::array<float, 3> gammaValues{1.0f, 2.0f, 0.5f};
     const std::array<float, 3> betaValues{0.25f, -0.5f, 1.0f};
-    const Tensor gamma = Tensor::copyValuesWithConversion(ScalarType::Float16, Shape{3},
-                                                          std::span<const float>(gammaValues));
-    const Tensor beta = Tensor::copyValuesWithConversion(ScalarType::BFloat16, Shape{3},
-                                                         std::span<const float>(betaValues));
+    const Tensor gamma = Tensor::copyValuesWithConversion(
+        ScalarType::Float16, Shape{3}, std::span<const float>(gammaValues), truncateAndWrap);
+    const Tensor beta = Tensor::copyValuesWithConversion(
+        ScalarType::BFloat16, Shape{3}, std::span<const float>(betaValues), truncateAndWrap);
     Tensor output(ScalarType::Float32, Layout(shape, {1, 4, 12}, 0));
     Tensor mean(ScalarType::Float32, Layout(Shape{2, 2}, {3, 1}, 0));
     Tensor inverseVariance(ScalarType::Float32, Layout(Shape{2, 2}, {1, 3}, 0));
@@ -79,11 +87,12 @@ void testReferenceLayerNorm() {
     };
     referenceLayerNormInto(
         input, {.output = output, .mean = mean, .inverseVariance = inverseVariance}, options);
-    require(mean.loadAs<float>({0, 0}) == 2.0f, "Reference LayerNorm mean mismatch.");
-    require(std::abs(inverseVariance.loadAs<float>({0, 0}) -
+    require(mean.loadAs<float>({0, 0}, truncateAndWrap) == 2.0f,
+            "Reference LayerNorm mean mismatch.");
+    require(std::abs(inverseVariance.loadAs<float>({0, 0}, truncateAndWrap) -
                      1.0f / std::sqrt(2.0f / 3.0f + 1e-5f)) < 1e-6f,
             "Reference LayerNorm inverse variance mismatch.");
-    require(output.loadAs<float>({0, 1, 0}) == -0.5f,
+    require(output.loadAs<float>({0, 1, 0}, truncateAndWrap) == -0.5f,
             "Reference LayerNorm affine output mismatch.");
 
     const LayerNormOutputs owned = referenceLayerNorm(input,
@@ -96,7 +105,7 @@ void testReferenceLayerNorm() {
                 owned.inverseVariance &&
                 owned.inverseVariance->layout() ==
                     Layout::contiguousLastDimensionFastest(Shape{2, 2}) &&
-                owned.output.loadAs<float>({0, 1, 0}) == -0.5f,
+                owned.output.loadAs<float>({0, 1, 0}, truncateAndWrap) == -0.5f,
             "Owning reference LayerNorm result contract mismatch.");
 
     LayerNormOptions invalidOptions = options;

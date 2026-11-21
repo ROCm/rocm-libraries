@@ -17,6 +17,8 @@
 
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::truncateAndWrap;
+
 namespace {
 using namespace roc::hostnumerics;
 using roc::hostnumerics::test::require;
@@ -52,9 +54,9 @@ void testValueSemanticsAndExamples() {
         generate(ScalarType::Float64, Shape{6},
                  GenerationRecipe::realOnly(mapped, 0, LastDimensionFastest{}));
     for (size_t index = 0; index < 6; ++index) {
-        require(constantValues.loadAs<double>({index}) == 2.0,
+        require(constantValues.loadAs<double>({index}, truncateAndWrap) == 2.0,
                 "A component modifier changed the source component.");
-        require(mappedValues.loadAs<double>({index}) == 7.0,
+        require(mappedValues.loadAs<double>({index}, truncateAndWrap) == 7.0,
                 "Affine value mapping produced an incorrect value.");
     }
 
@@ -62,7 +64,7 @@ void testValueSemanticsAndExamples() {
         ScalarType::Int32, Shape{6},
         GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0, LastDimensionFastest{}));
     for (size_t index = 0; index < 6; ++index)
-        require(serial.loadAs<int32_t>({index}) == static_cast<int32_t>(index),
+        require(serial.loadAs<int32_t>({index}, truncateAndWrap) == static_cast<int32_t>(index),
                 "Serial-index generation did not produce [0, 1, 2, 3, 4, 5].");
 
     const Tensor affine =
@@ -73,7 +75,7 @@ void testValueSemanticsAndExamples() {
                      0, LastDimensionFastest{}));
     constexpr std::array<int32_t, 6> expected{1, 3, 0, 2, 4, 1};
     for (size_t index = 0; index < expected.size(); ++index)
-        require(affine.loadAs<int32_t>({index}) == expected[index],
+        require(affine.loadAs<int32_t>({index}, truncateAndWrap) == expected[index],
                 "Affine-index remainder generation produced an incorrect six-element sample.");
 
     const Tensor diagonal = generate(
@@ -84,7 +86,8 @@ void testValueSemanticsAndExamples() {
                                    0, LastDimensionFastest{}));
     constexpr std::array<int32_t, 6> expectedDiagonal{1, 0, 0, 0, 2, 0};
     for (size_t index = 0; index < expectedDiagonal.size(); ++index)
-        require(diagonal.loadAs<int32_t>({index / 3, index % 3}) == expectedDiagonal[index],
+        require(diagonal.loadAs<int32_t>({index / 3, index % 3}, truncateAndWrap) ==
+                    expectedDiagonal[index],
                 "Main-diagonal generation modifier produced an incorrect value.");
 
     constexpr uint64_t rawBits = 0xfedcba9876543210ULL;
@@ -93,7 +96,7 @@ void testValueSemanticsAndExamples() {
                  GenerationRecipe::realOnly(GenerationRecipe::rawConstant({.bits = rawBits}), 0,
                                             LastDimensionFastest{}));
     for (size_t index = 0; index < 2; ++index)
-        require(rawTyped.loadAs<uint64_t>({index}) == rawBits,
+        require(rawTyped.loadAs<uint64_t>({index}, truncateAndWrap) == rawBits,
                 "Typed raw-constant generation changed the requested bits.");
 
     const GenerationRecipe finiteEncodedRecipe = GenerationRecipe::realOnly(
@@ -109,7 +112,7 @@ void testValueSemanticsAndExamples() {
     requireEqualStorage(finiteEncoded, finiteEncodedElementwise,
                         "Bulk uniform finite encoded generation changed the encoded sequence.");
     for (size_t index = 0; index < finiteEncoded.elementCount(); ++index)
-        require(std::isfinite(finiteEncoded.loadAs<double>({index})),
+        require(std::isfinite(finiteEncoded.loadAs<double>({index}, truncateAndWrap)),
                 "Uniform finite encoded generation produced a non-finite value.");
 
     const Tensor e8ZeroExponents = generate(
@@ -118,7 +121,7 @@ void testValueSemanticsAndExamples() {
                                        {.lowerUnbiasedExponent = -3, .upperUnbiasedExponent = 3}),
                                    19, LastDimensionFastest{}));
     for (size_t index = 0; index < e8ZeroExponents.elementCount(); ++index) {
-        const float value = e8ZeroExponents.loadAs<float>({index});
+        const float value = e8ZeroExponents.loadAs<float>({index}, truncateAndWrap);
         require(std::isfinite(value) && value >= 0.125f && value <= 8.0f,
                 "E8M0Zero random-exponent generation produced an invalid scale.");
     }
@@ -140,7 +143,7 @@ void testUnsignedFloatingPointRecipes() {
             Tensor elementwise(type, bulk.shape());
             for (size_t index = 0; index < bulk.elementCount(); ++index) {
                 generateAt(elementwise, index, recipe);
-                const double value = bulk.loadAs<double>({index});
+                const double value = bulk.loadAs<double>({index}, truncateAndWrap);
                 require(value >= 1.0 && value <= 4.0,
                         "Unsigned floating-point generation left the requested range.");
             }
@@ -159,7 +162,8 @@ void testUnsignedFloatingPointRecipes() {
     }
     // E8M0Zero preserves its exponent-extraction conversion, which discards the input sign.
     const Tensor exponentOnly = generate(ScalarType::E8M0Zero, Shape{2}, alternating);
-    require(exponentOnly.loadAs<double>({0}) == 2.0 && exponentOnly.loadAs<double>({1}) == 2.0,
+    require(exponentOnly.loadAs<double>({0}, truncateAndWrap) == 2.0 &&
+                exponentOnly.loadAs<double>({1}, truncateAndWrap) == 2.0,
             "E8M0Zero generation changed its exponent-extraction conversion.");
 }
 
@@ -190,11 +194,11 @@ void testSeedAndComplexPolicies() {
     bool cartesianComponentsDiffer = false;
     for (size_t index = 0; index < 16; ++index) {
         const std::complex<double> realOnlyValue =
-            realOnlyValues.loadAs<std::complex<double>>({index});
+            realOnlyValues.loadAs<std::complex<double>>({index}, truncateAndWrap);
         const std::complex<double> replicatedValue =
-            replicatedValues.loadAs<std::complex<double>>({index});
+            replicatedValues.loadAs<std::complex<double>>({index}, truncateAndWrap);
         const std::complex<double> cartesianValue =
-            cartesianValues.loadAs<std::complex<double>>({index});
+            cartesianValues.loadAs<std::complex<double>>({index}, truncateAndWrap);
 
         require(realOnlyValue == std::complex<double>(expectedReal[index], 0.0),
                 "Real-only generation did not zero the imaginary component.");
@@ -217,7 +221,7 @@ void testSeedAndComplexPolicies() {
 
     const Tensor realDestination = generate(ScalarType::Int32, Shape{16}, cartesian);
     for (size_t index = 0; index < 16; ++index) {
-        require(realDestination.loadAs<int32_t>({index}) == expectedReal[index],
+        require(realDestination.loadAs<int32_t>({index}, truncateAndWrap) == expectedReal[index],
                 "Cartesian generation used the imaginary recipe for a real destination.");
     }
 }
@@ -348,11 +352,11 @@ struct BothCallableSignatures {
 
 void testCallableOverload() {
     Tensor destination(ScalarType::Int32, Shape{2, 3});
-    generate(destination, BothCallableSignatures{});
+    generate(destination, BothCallableSignatures{}, truncateAndWrap);
     for (size_t first = 0; first < 2; ++first) {
         for (size_t second = 0; second < 3; ++second) {
             const int expected = static_cast<int>(first * 3 + second);
-            require(destination.loadAs<int32_t>({first, second}) == expected,
+            require(destination.loadAs<int32_t>({first, second}, truncateAndWrap) == expected,
                     "The C++20 callable overload did not select the two-argument signature.");
         }
     }
@@ -387,7 +391,7 @@ TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
             generate(ScalarType::Float64, Shape{1},
                      GenerationRecipe::realOnly(GenerationRecipe::binomialHalf({.trials = trials}),
                                                 19, LastDimensionFastest{}));
-        const double value = boundary.loadAs<double>({0});
+        const double value = boundary.loadAs<double>({0}, truncateAndWrap);
         EXPECT_GE(value, 0.0);
         EXPECT_LE(value, trials);
         if (trials != 0) EXPECT_GT(value, 0.0);
@@ -399,7 +403,8 @@ TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
     const auto whole = generate(ScalarType::Float64, Shape{32}, recipe);
     const auto slice = generate(ScalarType::Float64, Shape{7}, recipe.withIndexOffset(9));
     for (size_t i = 0; i < 7; ++i)
-        EXPECT_EQ(slice.loadAs<double>({i}), whole.loadAs<double>({i + 9}));
+        EXPECT_EQ(slice.loadAs<double>({i}, truncateAndWrap),
+                  whole.loadAs<double>({i + 9}, truncateAndWrap));
     EXPECT_THROW(generate(ScalarType::Float64, Shape{2},
                           recipe.withIndexOffset(std::numeric_limits<size_t>::max())),
                  std::runtime_error);
@@ -407,5 +412,5 @@ TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
         generate(ScalarType::Float64, Shape{3},
                  GenerationRecipe::realOnly(GenerationRecipe::sine(), 0, LastDimensionFastest{})
                      .withIndexOffset(12));
-    EXPECT_EQ(trig.loadAs<double>({1}), std::sin(13.0));
+    EXPECT_EQ(trig.loadAs<double>({1}, truncateAndWrap), std::sin(13.0));
 }

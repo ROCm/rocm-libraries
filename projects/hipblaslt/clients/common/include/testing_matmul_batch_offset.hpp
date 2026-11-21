@@ -329,10 +329,18 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
                                                    MatmulOptions(computeType),
                                                    std::nullopt,
                                                    roc::hostnumerics::GemmBackend::Automatic);
-        Tensor           scaledProduct = multiply(
-            product, Tensor::scalar(computeType, alpha), computeType, computeType, std::nullopt);
-        Tensor scaledC = multiply(
-            c, Tensor::scalar(computeType, beta), computeType, computeType, std::nullopt);
+        Tensor           scaledProduct
+            = multiply(product,
+                       Tensor::scalar(computeType, alpha, hipblaslt::hostnumerics::castConversion),
+                       computeType,
+                       computeType,
+                       std::nullopt);
+        Tensor scaledC
+            = multiply(c,
+                       Tensor::scalar(computeType, beta, hipblaslt::hostnumerics::castConversion),
+                       computeType,
+                       computeType,
+                       std::nullopt);
         addInto(scaledProduct,
                 scaledC,
                 result,

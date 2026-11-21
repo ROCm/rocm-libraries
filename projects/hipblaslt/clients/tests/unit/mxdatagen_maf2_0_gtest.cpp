@@ -20,6 +20,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace hn     = roc::hostnumerics;
     namespace client = hipblaslt::hostnumerics;
 
@@ -72,7 +77,7 @@ namespace
         g.scales = bytesOf(mx.scales);
         for(uint64_t j = 0; j < cols; j++)
             for(uint64_t i = 0; i < rows; i++)
-                g.ref.push_back(mx.reference.loadAs<float>({i, j}));
+                g.ref.push_back(mx.reference.loadAs<float>({i, j}, truncateAndWrap));
         EXPECT_EQ(g.scales.size(), cols * rows / block);
         return g;
     }

@@ -23,6 +23,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace hn = roc::hostnumerics;
     constexpr std::array types{HIP_R_32F,
                                HIP_R_64F,
@@ -73,10 +78,10 @@ namespace
                 hn::Tensor b(hn::ScalarType::Float32, hn::Shape{k, n});
                 for(size_t i = 0; i < m; ++i)
                     for(size_t z = 0; z < k; ++z)
-                        a.storeFrom({i, z}, int(i + z + batch) - 3);
+                        a.storeFrom({i, z}, int(i + z + batch) - 3, truncateAndWrap);
                 for(size_t z = 0; z < k; ++z)
                     for(size_t j = 0; j < n; ++j)
-                        b.storeFrom({z, j}, int((z + j) % 3) - 1);
+                        b.storeFrom({z, j}, int((z + j) % 3) - 1, truncateAndWrap);
                 // Independent scalar oracle; the observer never launches a GEMM.
                 for(size_t i = 0; i < m; ++i)
                     for(size_t j = 0; j < n; ++j)
@@ -131,8 +136,8 @@ namespace
         {
             hn::Tensor a(hn::ScalarType::Float32, hn::Shape{1, 1});
             hn::Tensor b(hn::ScalarType::Float32, hn::Shape{1, 1});
-            a.storeFrom({0, 0}, values[0]);
-            b.storeFrom({0, 0}, 1);
+            a.storeFrom({0, 0}, values[0], truncateAndWrap);
+            b.storeFrom({0, 0}, 1, truncateAndWrap);
             const auto prepared = hn::prepareFreivalds(a,
                                                        b,
                                                        hn::MatmulOptions{hn::ScalarType::Float32},
@@ -146,7 +151,7 @@ namespace
             HipDeviceBuffer  device(HIP_R_16BF, size_t(1));
             for(bool correct : {true, false})
             {
-                stored.storeFrom({0, 0}, values[correct ? 1 : 2]);
+                stored.storeFrom({0, 0}, values[correct ? 1 : 2], truncateAndWrap);
                 const auto bytes = stored.rawEncodedBackingStorage();
                 ASSERT_EQ(hipMemcpyAsync(device.buf(),
                                          bytes.data(),
@@ -174,8 +179,8 @@ namespace
         hn::Tensor                  b(hn::ScalarType::Int8, hn::Shape{2, 1});
         const std::array<int8_t, 8> inputs{100, -100, -1, 2, 100, -100, 0, 3};
         std::memcpy(a.rawEncodedBackingStorage().data(), inputs.data(), inputs.size());
-        b.storeFrom({0, 0}, 1);
-        b.storeFrom({1, 0}, 1);
+        b.storeFrom({0, 0}, 1, truncateAndWrap);
+        b.storeFrom({1, 0}, 1, truncateAndWrap);
         const auto prepared = hn::prepareFreivalds(a,
                                                    b,
                                                    hn::MatmulOptions{hn::ScalarType::Int32},
@@ -219,11 +224,11 @@ namespace
                 SCOPED_TRACE(int(inputType));
                 SCOPED_TRACE(int(apiType));
                 hn::Tensor a(inputType, hn::Shape{1, 4}), b(inputType, hn::Shape{4, 1});
-                a.storeFrom({0, 0}, -2);
-                a.storeFrom({0, 2}, 1);
-                a.storeFrom({0, 3}, 1);
+                a.storeFrom({0, 0}, -2, truncateAndWrap);
+                a.storeFrom({0, 2}, 1, truncateAndWrap);
+                a.storeFrom({0, 3}, 1, truncateAndWrap);
                 for(size_t k = 0; k < 4; ++k)
-                    b.storeFrom({k, 0}, 1);
+                    b.storeFrom({k, 0}, 1, truncateAndWrap);
                 auto prepared = hn::prepareFreivalds(
                     a,
                     b,
@@ -259,7 +264,7 @@ namespace
                           0);
                 hn::Tensor stored(hipblaslt::hostnumerics::scalarType(apiType), hn::Shape{1, 1});
                 // This encoded residual is produced by -2 + 1*1 + 1*1 on gfx11 DOT2.
-                stored.storeFrom({0, 0}, 0x1p-23);
+                stored.storeFrom({0, 0}, 0x1p-23, truncateAndWrap);
                 const auto      bytes = stored.rawEncodedBackingStorage();
                 HipDeviceBuffer device(apiType, 1);
                 ASSERT_EQ(hipMemcpyAsync(device.buf(),
@@ -316,7 +321,7 @@ namespace
             request.rightProbe = hn::Tensor(uint64_t{1}).reshapeSharingStorage(hn::Shape{1});
             request.leftProbe  = hn::Tensor(hn::ScalarType::UInt64, hn::Shape{count});
             for(size_t i = 0; i < count; ++i)
-                request.leftProbe.storeFrom({i}, uint64_t{1});
+                request.leftProbe.storeFrom({i}, uint64_t{1}, truncateAndWrap);
             const auto result = hipblaslt::client::observeFreivalds(
                 request, device.buf(), stored.layout(), stream.value);
             const auto* observed = std::get_if<hn::FreivaldsObservation>(&result.output);
@@ -330,7 +335,7 @@ namespace
                 EXPECT_EQ(element.column, 0u);
                 EXPECT_FALSE(exceptional[element.row]);
                 exceptional[element.row] = true;
-                const double expected    = stored.loadAs<double>({element.row, 0});
+                const double expected    = stored.loadAs<double>({element.row, 0}, truncateAndWrap);
                 if(std::isnan(expected))
                     EXPECT_TRUE(std::isnan(element.storedValue));
                 else
@@ -338,11 +343,11 @@ namespace
             }
             for(size_t i = 0; i < count; ++i)
             {
-                const double value = stored.loadAs<double>({i, 0});
+                const double value = stored.loadAs<double>({i, 0}, truncateAndWrap);
                 const bool   exact
                     = std::fabs(value) < request.fastMagnitudeLimit && std::trunc(value) == value;
                 EXPECT_EQ(exceptional[i], !exact) << "encoded bits " << i;
-                EXPECT_EQ(observed->rowSums.loadAs<uint64_t>({i}),
+                EXPECT_EQ(observed->rowSums.loadAs<uint64_t>({i}, truncateAndWrap),
                           exact ? hn::freivaldsResidue(int64_t(value)) : 0u)
                     << "encoded bits " << i;
             }
@@ -358,7 +363,7 @@ namespace
         hn::Tensor       expected(hn::ScalarType::Float32, shape);
         for(size_t i = 0; i < 7; ++i)
             for(size_t j = 0; j < 11; ++j)
-                expected.storeFrom({i, j}, int((i + j) % 5) - 2);
+                expected.storeFrom({i, j}, int((i + j) % 5) - 2, truncateAndWrap);
         hn::EpilogueOptions epilogue(hn::ScalarType::Float32);
         epilogue.addend = expected;
         for(auto type : {hn::ScalarType::Float32, hn::ScalarType::Float8E4M3})
@@ -377,13 +382,15 @@ namespace
                     {});
                 ASSERT_TRUE(std::holds_alternative<hn::FreivaldsPlan>(prepared));
                 const auto&     plan   = std::get<hn::FreivaldsPlan>(prepared);
-                auto            stored = expected.copyConvertedTo(type, layout);
+                auto            stored = expected.copyConvertedTo(type, layout, truncateAndWrap);
                 const auto      bytes  = stored.rawEncodedBackingStorage();
                 HipDeviceBuffer device(HIP_R_8I, bytes.size());
                 for(bool corrupt : {false, true})
                 {
                     if(corrupt)
-                        stored.storeFrom({3, 7}, expected.loadAs<float>({3, 7}) + 1);
+                        stored.storeFrom({3, 7},
+                                         expected.loadAs<float>({3, 7}, truncateAndWrap) + 1,
+                                         truncateAndWrap);
                     ASSERT_EQ(hipMemcpyAsync(device.buf(),
                                              bytes.data(),
                                              bytes.size(),
@@ -471,7 +478,7 @@ namespace
             const size_t width = device_element_size(apiType);
             hn::Tensor   host(type, hn::Shape{total});
             for(size_t i = 0; i < total; ++i)
-                host.storeFrom({i}, 1);
+                host.storeFrom({i}, 1, truncateAndWrap);
             const auto         bytes = host.rawEncodedBackingStorage();
             HipDeviceBuffer    device(apiType, total);
             const DeviceMatrix matrix{device.buf(), apiType, rows, cols, ld, stride};
@@ -484,7 +491,8 @@ namespace
             ASSERT_EQ(hipMemcpy(bytes.data(), device.buf(), bytes.size(), hipMemcpyDeviceToHost),
                       hipSuccess);
             for(size_t i = 0; i < total; ++i)
-                EXPECT_EQ(host.loadAs<double>({i}), logical(i) ? 1 : kPaddingPoisonValue);
+                EXPECT_EQ(host.loadAs<double>({i}, truncateAndWrap),
+                          logical(i) ? 1 : kPaddingPoisonValue);
 
             ASSERT_EQ(hipMemsetAsync(device.as<char>() + 36 * width, 0, width, stream.value),
                       hipSuccess);
@@ -512,7 +520,8 @@ namespace
                           compact.rawEncodedBackingStorage().data(), matrix, batches, stream.value),
                       hipSuccess);
             for(size_t i = 0; i < batches * rows * cols; ++i)
-                EXPECT_EQ(compact.loadAs<double>({i}), i == 28 ? 0 : kPaddingPoisonValue);
+                EXPECT_EQ(compact.loadAs<double>({i}, truncateAndWrap),
+                          i == 28 ? 0 : kPaddingPoisonValue);
         }
     }
 
@@ -536,7 +545,7 @@ namespace
             for(size_t index = 0; index < total; ++index)
                 if(index / stride < batches && index % stride / ld < cols
                    && index % stride % ld < rows && index != 33)
-                    host.storeFrom({index}, 3);
+                    host.storeFrom({index}, 3, truncateAndWrap);
             ASSERT_EQ(
                 hipMemcpyAsync(
                     device.buf(), bytes.data(), bytes.size(), hipMemcpyHostToDevice, stream.value),
@@ -546,13 +555,13 @@ namespace
             EXPECT_EQ(unwritten.passed, integer);
             if(!integer)
                 EXPECT_NE(unwritten.message.find("element offset 33"), std::string::npos);
-            host.storeFrom({33}, 3);
+            host.storeFrom({33}, 3, truncateAndWrap);
             ASSERT_EQ(
                 hipMemcpyAsync(
                     device.buf(), bytes.data(), bytes.size(), hipMemcpyHostToDevice, stream.value),
                 hipSuccess);
             EXPECT_TRUE(scan_padding_device(matrix, batches, total, false, stream.value).passed);
-            host.storeFrom({66}, 3);
+            host.storeFrom({66}, 3, truncateAndWrap);
             ASSERT_EQ(
                 hipMemcpyAsync(
                     device.buf(), bytes.data(), bytes.size(), hipMemcpyHostToDevice, stream.value),

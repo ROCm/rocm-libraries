@@ -7,6 +7,9 @@
 #include <gtest/gtest.h>
 
 #include "_scalar_codec_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 TEST(ScalarCodecs, ScalarTypeInfoContract) {
     scalar_codec_test::testScalarTypeInfoContract();
@@ -34,7 +37,7 @@ TEST(ScalarCodecs, DirectDoubleAndExplicitFloatIntermediate) {
     const auto encode = [&](ScalarType type, double value) {
         Tensor result(type, Shape{1});
         result.storeFrom({0}, value, options);
-        return result.loadAs<double>({0});
+        return result.loadAs<double>({0}, truncateAndWrap);
     };
     EXPECT_EQ(encode(ScalarType::BFloat16, 1.0 + 0x1p-8 + 0x1p-30), 1.0 + 0x1p-7);
     options.floatingSourcePrecision = FloatingSourcePrecision::Float32;

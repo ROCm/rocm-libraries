@@ -27,13 +27,16 @@ void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType 
 template <typename Number>
     requires NativeScalar<Number>
 Tensor add(const Tensor& tensor, Number value) {
-    return add(tensor, Tensor::scalar(tensor.type(), std::move(value)));
+    return add(tensor, Tensor::scalar(tensor.type(), std::move(value),
+                                      detail::operationStoreOptions(tensor.type())));
 }
 
 template <typename Number>
     requires NativeScalar<Number>
 Tensor add(Number value, const Tensor& tensor) {
-    return add(Tensor::scalar(tensor.type(), std::move(value)), tensor);
+    return add(Tensor::scalar(tensor.type(), std::move(value),
+                              detail::operationStoreOptions(tensor.type())),
+               tensor);
 }
 
 Tensor subtract(const Tensor& left, const Tensor& right);
@@ -47,13 +50,16 @@ void subtractInto(const Tensor& left, const Tensor& right, Tensor output, Scalar
 template <typename Number>
     requires NativeScalar<Number>
 Tensor subtract(const Tensor& tensor, Number value) {
-    return subtract(tensor, Tensor::scalar(tensor.type(), std::move(value)));
+    return subtract(tensor, Tensor::scalar(tensor.type(), std::move(value),
+                                           detail::operationStoreOptions(tensor.type())));
 }
 
 template <typename Number>
     requires NativeScalar<Number>
 Tensor subtract(Number value, const Tensor& tensor) {
-    return subtract(Tensor::scalar(tensor.type(), std::move(value)), tensor);
+    return subtract(Tensor::scalar(tensor.type(), std::move(value),
+                                   detail::operationStoreOptions(tensor.type())),
+                    tensor);
 }
 
 Tensor multiply(const Tensor& left, const Tensor& right);
@@ -67,13 +73,16 @@ void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, Scalar
 template <typename Number>
     requires NativeScalar<Number>
 Tensor multiply(const Tensor& tensor, Number value) {
-    return multiply(tensor, Tensor::scalar(tensor.type(), std::move(value)));
+    return multiply(tensor, Tensor::scalar(tensor.type(), std::move(value),
+                                           detail::operationStoreOptions(tensor.type())));
 }
 
 template <typename Number>
     requires NativeScalar<Number>
 Tensor multiply(Number value, const Tensor& tensor) {
-    return multiply(Tensor::scalar(tensor.type(), std::move(value)), tensor);
+    return multiply(Tensor::scalar(tensor.type(), std::move(value),
+                                   detail::operationStoreOptions(tensor.type())),
+                    tensor);
 }
 
 Tensor activate(const Tensor& input, ActivationFunction function);

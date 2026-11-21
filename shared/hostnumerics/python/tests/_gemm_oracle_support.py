@@ -9,6 +9,11 @@ import hostnumerics as hv
 from gemm_test_adapter import reference_gemm, reference_gemm_into
 from _numeric_oracle_support import quantize_bfloat16, wrap_int32
 
+# Conversions in these tests truncate and wrap integers, as a C++ cast does.
+CAST = hv.ScalarConversionOptions(
+    hv.IntegerRounding.TowardZero, hv.IntegerOverflow.ModuloWrap
+)
+
 
 def exact_int32_gemm(left, right, initial, alpha, beta, output_scale):
     """Use unbounded Python integers and wrap after every defined Int32 operation."""

@@ -26,6 +26,13 @@
 
 namespace TensileLite::Client::hostnumerics
 {
+    // Conversion of host scalars (alpha, beta, scales) to the accumulator type and of
+    // rank-zero values read back as double: integers truncate and wrap as a C++ cast
+    // does, and narrow floating formats round to nearest even.
+    inline constexpr roc::hostnumerics::ScalarConversionOptions castConversion{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     enum class TranslationFailureCode
     {
         UnsupportedContraction,
@@ -77,9 +84,9 @@ namespace TensileLite::Client::hostnumerics
             , c(std::move(cTensor))
             , d(std::move(dTensor))
             , options(accumulatorType)
-            , alpha(roc::hostnumerics::Tensor::scalar(accumulatorType, 1))
-            , beta(roc::hostnumerics::Tensor::scalar(accumulatorType, 0))
-            , scaleC(roc::hostnumerics::Tensor::scalar(accumulatorType, 1))
+            , alpha(roc::hostnumerics::Tensor::scalar(accumulatorType, 1, castConversion))
+            , beta(roc::hostnumerics::Tensor::scalar(accumulatorType, 0, castConversion))
+            , scaleC(roc::hostnumerics::Tensor::scalar(accumulatorType, 1, castConversion))
         {
         }
 

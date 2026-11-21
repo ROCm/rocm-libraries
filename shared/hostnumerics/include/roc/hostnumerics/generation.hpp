@@ -362,22 +362,8 @@ class GenerationRecipe {
 // (std::span<const size_t> indices) or
 // (std::span<const size_t> indices, size_t linearIndex). If both signatures
 // are available, the two-argument signature is used. linearIndex traverses
-// with the last tensor dimension fastest. The return value is passed to
-// Tensor::storeFrom.
-template <typename Generator>
-    requires(std::is_invocable_v<Generator&, std::span<const size_t>, size_t> ||
-             std::is_invocable_v<Generator&, std::span<const size_t>>)
-void generate(Tensor destination, Generator&& generator) {
-    destination.shape().forEachCoordinateLastDimensionFastest(
-        IndexRange::all(destination.shape().elementCount()),
-        [&](size_t linearIndex, std::span<const size_t> indices) {
-            if constexpr (std::is_invocable_v<Generator&, std::span<const size_t>, size_t>)
-                destination.storeFrom(indices, generator(indices, linearIndex));
-            else
-                destination.storeFrom(indices, generator(indices));
-        });
-}
-
+// with the last tensor dimension fastest. The return value is stored with
+// Tensor::storeFrom and options.
 template <typename Generator>
     requires(std::is_invocable_v<Generator&, std::span<const size_t>, size_t> ||
              std::is_invocable_v<Generator&, std::span<const size_t>>)

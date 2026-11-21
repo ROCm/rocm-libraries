@@ -8,6 +8,10 @@
 #include <limits>
 #include <roc/hostnumerics/periodic_initialization.hpp>
 
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
+
 namespace {
 using namespace roc::hostnumerics;
 
@@ -15,11 +19,12 @@ TEST(PeriodicInitialization, MultidimensionalChunksAndSnapshot) {
     Tensor seed(ScalarType::Int32, Layout(Shape{2, 3, 2}, {19, 5, -1}, 1));
     for (size_t i = 0; i < 2; ++i)
         for (size_t j = 0; j < 3; ++j)
-            for (size_t k = 0; k < 2; ++k) seed.storeFrom({i, j, k}, int(100 * i + 10 * j + k));
+            for (size_t k = 0; k < 2; ++k)
+                seed.storeFrom({i, j, k}, int(100 * i + 10 * j + k), truncateAndWrap);
     PeriodicInitialization init(seed, Shape{5, 7, 3});
-    seed.storeFrom({1, 2, 1}, -123);
+    seed.storeFrom({1, 2, 1}, -123, truncateAndWrap);
     Tensor exposedCopy = init.copySeedTile();
-    exposedCopy.storeFrom({1, 2, 1}, -456);
+    exposedCopy.storeFrom({1, 2, 1}, -456, truncateAndWrap);
     PeriodicInitialization copied = init;
     EXPECT_EQ(copied.seedStorageBytes(), 12 * sizeof(int32_t));
 
@@ -37,8 +42,8 @@ TEST(PeriodicInitialization, MultidimensionalChunksAndSnapshot) {
             for (size_t y = 0; y < 7; ++y)
                 for (size_t z = 0; z < 3; ++z) {
                     const int expected = int(100 * ((i + x) % 2) + 10 * (y % 3) + z % 2);
-                    EXPECT_EQ(chunk.loadAs<int>({x, y, z}), expected);
-                    EXPECT_EQ(whole.loadAs<int>({i + x, y, z}), expected);
+                    EXPECT_EQ(chunk.loadAs<int>({x, y, z}, truncateAndWrap), expected);
+                    EXPECT_EQ(whole.loadAs<int>({i + x, y, z}, truncateAndWrap), expected);
                 }
     }
 }
@@ -76,18 +81,18 @@ TEST(PeriodicInitialization, ScalarEmptyAndOversizedPeriods) {
     const PeriodicInitialization scalar(Tensor(3.25), Shape{});
     Tensor scalarResult(ScalarType::Float64, Shape{});
     scalar.fillInto(scalarResult);
-    EXPECT_EQ(scalarResult.item<double>(), 3.25);
+    EXPECT_EQ(scalarResult.item<double>(truncateAndWrap), 3.25);
 
     const PeriodicInitialization empty(Tensor(ScalarType::Int4, Shape{0, 2}), Shape{0, 9});
     Tensor emptyResult(ScalarType::Int4, Shape{0, 3});
     EXPECT_NO_THROW(empty.fillInto(emptyResult, std::array<size_t, 2>{0, 6}));
 
     Tensor seed(ScalarType::Int32, Shape{5});
-    seed.storeFrom({1}, 17);
+    seed.storeFrom({1}, 17, truncateAndWrap);
     PeriodicInitialization largePeriod(seed, Shape{2});
     Tensor result(ScalarType::Int32, Shape{1});
     largePeriod.fillInto(result, std::array<size_t, 1>{1});
-    EXPECT_EQ(result.loadAs<int>({0}), 17);
+    EXPECT_EQ(result.loadAs<int>({0}, truncateAndWrap), 17);
 }
 
 TEST(PeriodicInitialization, RejectsInvalidRegionsBeforeWriting) {

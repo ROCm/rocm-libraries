@@ -19,6 +19,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     using namespace rocRoller;
     using namespace rocRoller::hostnumerics;
     using roc::hostnumerics::GenerationRecipe;
@@ -145,7 +150,7 @@ namespace
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
             {
-                auto const value = boundedView.loadAs<float>({row, column});
+                auto const value = boundedView.loadAs<float>({row, column}, truncateAndWrap);
                 require(value >= -1.0f && value <= 1.0f, "Bounded generation exceeded [-1, 1].");
             }
 
@@ -155,7 +160,7 @@ namespace
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
             {
-                auto const value = alternatingView.loadAs<float>({row, column});
+                auto const value = alternatingView.loadAs<float>({row, column}, truncateAndWrap);
                 auto const index = descriptor.index(row, column);
                 require(index % 2 == 0 ? value >= 0.0f : value <= 0.0f,
                         "Alternating-sign generation did not follow physical storage order.");
@@ -169,7 +174,7 @@ namespace
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
             {
-                auto const value = unboundedView.loadAs<float>({row, column});
+                auto const value = unboundedView.loadAs<float>({row, column}, truncateAndWrap);
                 require(std::isfinite(value), "Unbounded generation produced a non-finite value.");
                 hasMagnitudeAboveOne = hasMagnitudeAboveOne || std::abs(value) > 1.0f;
             }
@@ -180,7 +185,8 @@ namespace
         auto identityView = identity;
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
-                require(identityView.loadAs<float>({row, column}) == (row == column ? 1.0f : 0.0f),
+                require(identityView.loadAs<float>({row, column}, truncateAndWrap)
+                            == (row == column ? 1.0f : 0.0f),
                         "Identity generation mismatch.");
 
         auto ones  = generateC(descriptor, DataInitialization{DataInitializationMode::Ones});
@@ -188,8 +194,10 @@ namespace
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
             {
-                require(ones.loadAs<float>({row, column}) == 1.0f, "Ones generation mismatch.");
-                require(zeros.loadAs<float>({row, column}) == 0.0f, "Zeros generation mismatch.");
+                require(ones.loadAs<float>({row, column}, truncateAndWrap) == 1.0f,
+                        "Ones generation mismatch.");
+                require(zeros.loadAs<float>({row, column}, truncateAndWrap) == 0.0f,
+                        "Zeros generation mismatch.");
             }
 
         auto trigonometric = generateC(
@@ -197,7 +205,7 @@ namespace
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
             {
-                auto const value = trigonometric.loadAs<float>({row, column});
+                auto const value = trigonometric.loadAs<float>({row, column}, truncateAndWrap);
                 require(value >= -1.0f && value <= 1.0f,
                         "Trigonometric generation exceeded [-1, 1].");
             }
@@ -206,7 +214,7 @@ namespace
         auto               normalValues = generateC(descriptor, normal);
         for(size_t column = 0; column < 4; ++column)
             for(size_t row = 0; row < 4; ++row)
-                require(normalValues.loadAs<float>({row, column}) == 2.0f,
+                require(normalValues.loadAs<float>({row, column}, truncateAndWrap) == 2.0f,
                         "Normal generation did not preserve its mean and deviation.");
     }
 

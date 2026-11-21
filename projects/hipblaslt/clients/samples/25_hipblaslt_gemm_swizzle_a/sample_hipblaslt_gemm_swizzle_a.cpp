@@ -233,7 +233,8 @@ int main()
                             source.size(),
                             roc::hostnumerics::Layout::contiguousLastDimensionFastest(
                                 roc::hostnumerics::Shape{source.size()}))
-                            .copyConvertedTo(roc::hostnumerics::ScalarType::Float8E4M3Fnuz);
+                            .copyConvertedTo(roc::hostnumerics::ScalarType::Float8E4M3Fnuz,
+                                             hipblaslt::hostnumerics::castConversion);
                   if(converted.rawEncodedBackingStorage().size() != destination.size())
                       throw std::runtime_error("Converted FP8 storage size mismatch.");
                   std::memcpy(destination.data(),

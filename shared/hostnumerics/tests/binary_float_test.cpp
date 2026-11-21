@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "_scalar_codec_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace scalar_codec_test {
 void testExhaustiveBinaryFormat(ScalarType type) {
     const uint32_t count = 1U << scalarTypeInfo(type).storageBits;
     for (uint32_t raw = 0; raw < count; ++raw) {
         const Tensor tensor = tensorFromRaw(type, raw);
-        const float observed = tensor.loadAs<float>({0});
+        const float observed = tensor.loadAs<float>({0}, truncateAndWrap);
         const float expected = expectedBinaryDecode(type, raw);
         if (std::isnan(expected)) {
             require(std::isnan(observed), "Binary format NaN decode mismatch.");
@@ -61,18 +64,18 @@ void testScalarEncodings() {
     using namespace roc::hostnumerics;
     const int64_t exactInteger = 9'007'199'254'740'993;
     const Tensor integerScalar(exactInteger);
-    require(
-        integerScalar.type() == ScalarType::Int64 && integerScalar.item<int64_t>() == exactInteger,
-        "Rank-zero tensor did not preserve an integer above 2^53.");
+    require(integerScalar.type() == ScalarType::Int64 &&
+                integerScalar.item<int64_t>(truncateAndWrap) == exactInteger,
+            "Rank-zero tensor did not preserve an integer above 2^53.");
 
     const Tensor overflowingScalar(128.0);
-    require(overflowingScalar.item<int8_t>() == -128,
+    require(overflowingScalar.item<int8_t>(truncateAndWrap) == -128,
             "No-options Tensor item conversion did not use modulo overflow semantics.");
 
     const std::complex<float> complexValue{1.25f, -2.5f};
     const Tensor complexScalar(complexValue);
     require(complexScalar.type() == ScalarType::ComplexFloat32 &&
-                complexScalar.item<std::complex<float>>() == complexValue,
+                complexScalar.item<std::complex<float>>(truncateAndWrap) == complexValue,
             "Rank-zero tensor did not preserve a complex native value.");
 
     // Float6 retains the cross-byte packing coverage while a rank-zero tensor
@@ -80,13 +83,16 @@ void testScalarEncodings() {
     const std::array<std::byte, 1> float6Storage{std::byte{0xcc}};
     const Tensor float6Scalar = Tensor::copyEncodedBackingStorage(
         ScalarType::Float6E3M2, Layout::contiguousLastDimensionFastest(Shape{}), float6Storage);
-    require(float6Scalar.item<float>() == 1.0f,
+    require(float6Scalar.item<float>(truncateAndWrap) == 1.0f,
             "Rank-zero tensor did not decode a packed Float6 value.");
     require(std::to_integer<uint8_t>(float6Scalar.rawEncodedBackingStorage()[0]) == 0xcc,
             "Rank-zero tensor did not preserve packed padding bits.");
-    require(Tensor::scalar(ScalarType::Float6E2M3, 0).item<float>() == 0.0f &&
-                Tensor::scalar(ScalarType::Float6E2M3, 1).item<float>() == 1.0f,
-            "Rank-zero tensor zero/one construction failed for a packed type.");
+    require(
+        Tensor::scalar(ScalarType::Float6E2M3, 0, truncateAndWrap).item<float>(truncateAndWrap) ==
+                0.0f &&
+            Tensor::scalar(ScalarType::Float6E2M3, 1, truncateAndWrap)
+                    .item<float>(truncateAndWrap) == 1.0f,
+        "Rank-zero tensor zero/one construction failed for a packed type.");
     require(scalarElementGroupSize(ScalarType::Float32) == 1 &&
                 scalarElementGroupSize(ScalarType::Int4) == 2 &&
                 scalarElementGroupSize(ScalarType::Float6E2M3) == 4,
@@ -112,12 +118,12 @@ void testScalarEncodings() {
         ScalarType::Float4E2M1, Layout::contiguousLastDimensionFastest(Shape{16}),
         std::move(fp4Raw));
     for (size_t index = 0; index < fp4Expected.size(); ++index)
-        require(fp4Decoded.loadAs<float>({index}) == fp4Expected[index],
+        require(fp4Decoded.loadAs<float>({index}, truncateAndWrap) == fp4Expected[index],
                 "FP4 exhaustive decode mismatch.");
 
     Tensor fp4Encoded(ScalarType::Float4E2M1, Shape{16});
     for (size_t index = 0; index < fp4Expected.size(); ++index)
-        fp4Encoded.storeFrom({index}, fp4Expected[index]);
+        fp4Encoded.storeFrom({index}, fp4Expected[index], truncateAndWrap);
     for (uint8_t index = 0; index < 16; ++index) {
         const uint8_t byte =
             std::to_integer<uint8_t>(fp4Encoded.rawEncodedBackingStorage()[index / 2]);
@@ -132,7 +138,8 @@ void testScalarEncodings() {
         ScalarType::Int4, Layout::contiguousLastDimensionFastest(Shape{16}), std::move(int4Raw));
     for (uint8_t index = 0; index < 16; ++index) {
         const int32_t expected = index < 8 ? index : static_cast<int32_t>(index) - 16;
-        require(int4.loadAs<int32_t>({index}) == expected, "Int4 exhaustive decode mismatch.");
+        require(int4.loadAs<int32_t>({index}, truncateAndWrap) == expected,
+                "Int4 exhaustive decode mismatch.");
     }
 
     for (uint32_t raw = 0; raw <= 0xffff; ++raw) {
@@ -143,9 +150,9 @@ void testScalarEncodings() {
         const Tensor value = Tensor::takeOwnershipOfEncodedBackingStorage(
             ScalarType::Float16, Layout::contiguousLastDimensionFastest(Shape{1}),
             std::move(storage));
-        const float decoded = value.loadAs<float>({0});
+        const float decoded = value.loadAs<float>({0}, truncateAndWrap);
         Tensor roundTrip(ScalarType::Float16, Shape{1});
-        roundTrip.storeFrom({0}, decoded);
+        roundTrip.storeFrom({0}, decoded, truncateAndWrap);
         const uint16_t encoded = bytesToUint16(roundTrip.rawEncodedBackingStorage());
         if (std::isnan(decoded)) {
             require((encoded & 0x7c00U) == 0x7c00U && (encoded & 0x03ffU) != 0,
@@ -157,9 +164,9 @@ void testScalarEncodings() {
 
     for (uint32_t raw = 0; raw <= 0xffff; ++raw) {
         const Tensor value = tensorFromRaw(ScalarType::BFloat16, raw);
-        const float decoded = value.loadAs<float>({0});
+        const float decoded = value.loadAs<float>({0}, truncateAndWrap);
         Tensor roundTrip(ScalarType::BFloat16, Shape{1});
-        roundTrip.storeFrom({0}, decoded);
+        roundTrip.storeFrom({0}, decoded, truncateAndWrap);
         const uint16_t encoded = bytesToUint16(roundTrip.rawEncodedBackingStorage());
         if (std::isnan(decoded)) {
             require((encoded & 0x7f80U) == 0x7f80U && (encoded & 0x007fU) != 0,
@@ -234,15 +241,18 @@ void testScalarEncodings() {
                                  std::byte{128}, std::byte{254}, std::byte{255}};
     const Tensor e8 = Tensor::takeOwnershipOfEncodedBackingStorage(
         ScalarType::E8M0, Layout::contiguousLastDimensionFastest(Shape{6}), std::move(e8Raw));
-    require(e8.loadAs<float>({0}) == std::ldexp(1.0f, -127), "E8M0 minimum mismatch.");
-    require(e8.loadAs<float>({1}) == std::ldexp(1.0f, -126), "E8M0 exponent mismatch.");
-    require(e8.loadAs<float>({2}) == 1.0f, "E8M0 unity mismatch.");
-    require(e8.loadAs<float>({3}) == 2.0f, "E8M0 exponent mismatch.");
-    require(e8.loadAs<float>({4}) == std::ldexp(1.0f, 127), "E8M0 maximum mismatch.");
-    require(std::isnan(e8.loadAs<float>({5})), "E8M0 NaN mismatch.");
+    require(e8.loadAs<float>({0}, truncateAndWrap) == std::ldexp(1.0f, -127),
+            "E8M0 minimum mismatch.");
+    require(e8.loadAs<float>({1}, truncateAndWrap) == std::ldexp(1.0f, -126),
+            "E8M0 exponent mismatch.");
+    require(e8.loadAs<float>({2}, truncateAndWrap) == 1.0f, "E8M0 unity mismatch.");
+    require(e8.loadAs<float>({3}, truncateAndWrap) == 2.0f, "E8M0 exponent mismatch.");
+    require(e8.loadAs<float>({4}, truncateAndWrap) == std::ldexp(1.0f, 127),
+            "E8M0 maximum mismatch.");
+    require(std::isnan(e8.loadAs<float>({5}, truncateAndWrap)), "E8M0 NaN mismatch.");
     for (uint32_t raw = 0; raw < 0xffU; ++raw) {
         const Tensor value = tensorFromRaw(ScalarType::E8M0, raw);
-        require(encodeRaw(ScalarType::E8M0, value.loadAs<float>({0})) == raw,
+        require(encodeRaw(ScalarType::E8M0, value.loadAs<float>({0}, truncateAndWrap)) == raw,
                 "E8M0 finite round-trip mismatch.");
     }
     for (uint32_t lowerRaw = 0; lowerRaw < 0xfeU; ++lowerRaw) {
@@ -264,14 +274,14 @@ void testScalarEncodings() {
     const Tensor e8Zero = Tensor::takeOwnershipOfEncodedBackingStorage(
         ScalarType::E8M0Zero, Layout::contiguousLastDimensionFastest(Shape{4}),
         std::move(e8ZeroRaw));
-    require(e8Zero.loadAs<float>({0}) == 0.0f, "E8M0Zero zero mismatch.");
-    require(e8Zero.loadAs<float>({1}) == std::ldexp(1.0f, -126),
+    require(e8Zero.loadAs<float>({0}, truncateAndWrap) == 0.0f, "E8M0Zero zero mismatch.");
+    require(e8Zero.loadAs<float>({1}, truncateAndWrap) == std::ldexp(1.0f, -126),
             "E8M0Zero minimum positive mismatch.");
-    require(e8Zero.loadAs<float>({2}) == 1.0f, "E8M0Zero unity mismatch.");
-    require(std::isnan(e8Zero.loadAs<float>({3})), "E8M0Zero NaN mismatch.");
+    require(e8Zero.loadAs<float>({2}, truncateAndWrap) == 1.0f, "E8M0Zero unity mismatch.");
+    require(std::isnan(e8Zero.loadAs<float>({3}, truncateAndWrap)), "E8M0Zero NaN mismatch.");
     for (uint32_t raw = 1; raw < 0xffU; ++raw) {
         const Tensor value = tensorFromRaw(ScalarType::E8M0Zero, raw);
-        require(encodeRaw(ScalarType::E8M0Zero, value.loadAs<float>({0})) == raw,
+        require(encodeRaw(ScalarType::E8M0Zero, value.loadAs<float>({0}, truncateAndWrap)) == raw,
                 "E8M0Zero finite round-trip mismatch.");
     }
     require(encodeRaw(ScalarType::E8M0Zero, 0.0f) == 0, "E8M0Zero zero encoding mismatch.");

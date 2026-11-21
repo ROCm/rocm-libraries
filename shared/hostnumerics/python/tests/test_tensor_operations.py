@@ -15,7 +15,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
             dtype=np.float32,
         )
         x = hv.from_numpy(x_values)
-        y = hv.from_numpy_converted(y_source, hv.ScalarType.BFloat16)
+        y = hv.from_numpy_converted(y_source, hv.ScalarType.BFloat16, CAST)
         result = hv.add(
             hv.multiply(
                 x,
@@ -109,6 +109,7 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
         packed = hv.from_numpy_converted(
             np.asarray([0.5, 1.0, -1.5, 3.0], dtype=np.float32),
             hv.ScalarType.Float4E2M1,
+            CAST,
         )
         packed_product = hv.multiply(
             packed,

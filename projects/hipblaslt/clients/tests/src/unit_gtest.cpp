@@ -17,6 +17,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     using namespace roc::hostnumerics;
     using namespace hipblaslt::hostnumerics;
 
@@ -117,7 +122,7 @@ namespace
                                       matrixTensor(second, 2, 1, 2, 0, 1));
         EXPECT_TRUE(
             validateMatmulOutputs({.compareAllClose = true}, std::span(&testCase, 1)).passed);
-        testCase.outputs.back().second.storeFrom({1, 0, 0}, 5.0f);
+        testCase.outputs.back().second.storeFrom({1, 0, 0}, 5.0f, truncateAndWrap);
         EXPECT_FALSE(
             validateMatmulOutputs({.compareAllClose = true}, std::span(&testCase, 1)).passed);
     }

@@ -8,6 +8,10 @@
 #include <roc/hostnumerics/freivalds.hpp>
 #include <roc/hostnumerics/generation.hpp>
 
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
+
 namespace {
 using namespace roc::hostnumerics;
 
@@ -56,10 +60,10 @@ TEST(Freivalds, DenseIntegerOracleWithScalesBiasRoundingAndSaturation) {
     Tensor row(ScalarType::Float32, Shape{m, 1}), col(ScalarType::Float32, Shape{n});
     Tensor bias(ScalarType::Float32, Shape{m, 1});
     for (size_t i = 0; i < m; ++i) {
-        row.storeFrom({i, 0}, int(1 + i % 3));
-        bias.storeFrom({i, 0}, int(i % 5) - 2);
+        row.storeFrom({i, 0}, int(1 + i % 3), truncateAndWrap);
+        bias.storeFrom({i, 0}, int(i % 5) - 2, truncateAndWrap);
     }
-    for (size_t j = 0; j < n; ++j) col.storeFrom({j}, int(1 + j % 2));
+    for (size_t j = 0; j < n; ++j) col.storeFrom({j}, int(1 + j % 2), truncateAndWrap);
     EpilogueOptions e(ScalarType::Float32);
     e.inputScale = Tensor(3.0f);
     e.inputScaleFactors = {row, col};
@@ -81,9 +85,11 @@ TEST(Freivalds, DenseIntegerOracleWithScalesBiasRoundingAndSaturation) {
             for (size_t j = 0; j < n; ++j) {
                 int64_t sum = 0;
                 for (size_t z = 0; z < k; ++z)
-                    sum += a.loadAs<int64_t>({i, z}) * b.loadAs<int64_t>({z, j});
-                const int64_t expected = 2 * (3 * int64_t(1 + i % 3) * int64_t(1 + j % 2) * sum -
-                                              2 * c.loadAs<int64_t>({i, j}) + int64_t(i % 5) - 2);
+                    sum += a.loadAs<int64_t>({i, z}, truncateAndWrap) *
+                           b.loadAs<int64_t>({z, j}, truncateAndWrap);
+                const int64_t expected =
+                    2 * (3 * int64_t(1 + i % 3) * int64_t(1 + j % 2) * sum -
+                         2 * c.loadAs<int64_t>({i, j}, truncateAndWrap) + int64_t(i % 5) - 2);
                 EXPECT_EQ(plan.exactValue(i, j), expected);
                 d.storeFrom({i, j}, expected, conversion);
             }
@@ -93,8 +99,8 @@ TEST(Freivalds, DenseIntegerOracleWithScalesBiasRoundingAndSaturation) {
         if (type == ScalarType::BFloat16 || type == ScalarType::Int8)
             EXPECT_GT(report.recomputedElements, 0);
         // Store a representable finite wrong value for every output format.
-        const double correct = d.loadAs<double>({5, 7});
-        d.storeFrom({5, 7}, correct == 1 ? 2 : 1);
+        const double correct = d.loadAs<double>({5, 7}, truncateAndWrap);
+        d.storeFrom({5, 7}, correct == 1 ? 2 : 1, truncateAndWrap);
         report = plan.check(d, std::numeric_limits<size_t>::max(), {});
         EXPECT_EQ(report.status, VerificationStatus::Mismatch);
     }
@@ -104,8 +110,8 @@ TEST(Freivalds, ImmutableInputsAndSingleAndCancellingErrors) {
     Tensor a(ScalarType::Float32, Shape{2, 3}), b(ScalarType::Float32, Shape{3, 2});
     for (size_t i = 0; i < 2; ++i)
         for (size_t k = 0; k < 3; ++k) {
-            a.storeFrom({i, k}, int(i + k + 1));
-            b.storeFrom({k, i}, int(k - i + 1));
+            a.storeFrom({i, k}, int(i + k + 1), truncateAndWrap);
+            b.storeFrom({k, i}, int(k - i + 1), truncateAndWrap);
         }
     auto plan = requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                              EpilogueOptions{ScalarType::Float32},
@@ -115,19 +121,20 @@ TEST(Freivalds, ImmutableInputsAndSingleAndCancellingErrors) {
         for (size_t j = 0; j < 2; ++j) {
             int64_t sum = 0;
             for (size_t k = 0; k < 3; ++k)
-                sum += a.loadAs<int64_t>({i, k}) * b.loadAs<int64_t>({k, j});
-            d.storeFrom({i, j}, sum);
+                sum += a.loadAs<int64_t>({i, k}, truncateAndWrap) *
+                       b.loadAs<int64_t>({k, j}, truncateAndWrap);
+            d.storeFrom({i, j}, sum, truncateAndWrap);
         }
-    a.storeFrom({0, 0}, 99);
-    b.storeFrom({0, 0}, -7);
+    a.storeFrom({0, 0}, 99, truncateAndWrap);
+    b.storeFrom({0, 0}, -7, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    d.storeFrom({1, 0}, d.loadAs<int>({1, 0}) + 1);
+    d.storeFrom({1, 0}, d.loadAs<int>({1, 0}, truncateAndWrap) + 1, truncateAndWrap);
     auto result = plan.check(d, std::numeric_limits<size_t>::max(), {});
     EXPECT_EQ(result.status, VerificationStatus::Mismatch);
     EXPECT_EQ(result.badRows, (std::vector<size_t>{1}));
     EXPECT_EQ(result.badColumns, (std::vector<size_t>{0}));
-    d.storeFrom({1, 1}, d.loadAs<int>({1, 1}) - 1);
+    d.storeFrom({1, 1}, d.loadAs<int>({1, 1}, truncateAndWrap) - 1, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
 }
@@ -135,10 +142,10 @@ TEST(Freivalds, ImmutableInputsAndSingleAndCancellingErrors) {
 TEST(Freivalds, BoundedAccumulationRetainsExactDefaultAndDetectsCorruption) {
     // GFX11 DOT2 can return 2^-23 for -2 + 1*1 + 1*1. See rocm-systems#12056.
     Tensor a(ScalarType::Float32, Shape{1, 4}), b(ScalarType::Float32, Shape{4, 1});
-    a.storeFrom({0, 0}, -2);
-    a.storeFrom({0, 2}, 1);
-    a.storeFrom({0, 3}, 1);
-    for (size_t k = 0; k < 4; ++k) b.storeFrom({k, 0}, 1);
+    a.storeFrom({0, 0}, -2, truncateAndWrap);
+    a.storeFrom({0, 2}, 1, truncateAndWrap);
+    a.storeFrom({0, 3}, 1, truncateAndWrap);
+    for (size_t k = 0; k < 4; ++k) b.storeFrom({k, 0}, 1, truncateAndWrap);
     constexpr size_t budget = 4;
     const FreivaldsCheckOptions options{.maximumAbsoluteComputationError = 0x1p-20};
     for (const auto type : {ScalarType::Float32, ScalarType::Float16, ScalarType::BFloat16}) {
@@ -146,20 +153,20 @@ TEST(Freivalds, BoundedAccumulationRetainsExactDefaultAndDetectsCorruption) {
             requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                          EpilogueOptions{ScalarType::Float32}, type, 0, {}));
         Tensor d(type, Shape{1, 1});
-        d.storeFrom({0, 0}, 0x1p-23);
+        d.storeFrom({0, 0}, 0x1p-23, truncateAndWrap);
         EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
                   VerificationStatus::Mismatch);
         const auto check = plan.check(d, budget, options);
         EXPECT_EQ(check.status, VerificationStatus::Passed);
         EXPECT_EQ(check.recomputedElements, 1);
         EXPECT_EQ(plan.check(d, 0, options).status, VerificationStatus::Incomplete);
-        d.storeFrom({0, 0}, 1);
+        d.storeFrom({0, 0}, 1, truncateAndWrap);
         EXPECT_EQ(plan.check(d, budget, options).status, VerificationStatus::Mismatch);
-        d.storeFrom({0, 0}, 0x1p-8);
+        d.storeFrom({0, 0}, 0x1p-8, truncateAndWrap);
         EXPECT_EQ(plan.check(d, budget, options).status, VerificationStatus::Mismatch);
-        d.storeFrom({0, 0}, std::numeric_limits<double>::quiet_NaN());
+        d.storeFrom({0, 0}, std::numeric_limits<double>::quiet_NaN(), truncateAndWrap);
         EXPECT_EQ(plan.check(d, budget, options).status, VerificationStatus::Mismatch);
-        d.storeFrom({0, 0}, std::numeric_limits<double>::infinity());
+        d.storeFrom({0, 0}, std::numeric_limits<double>::infinity(), truncateAndWrap);
         EXPECT_EQ(plan.check(d, budget, options).status, VerificationStatus::Mismatch);
         for (const double invalid : {-1.0, 0.5, std::numeric_limits<double>::infinity(),
                                      std::numeric_limits<double>::quiet_NaN()})
@@ -169,23 +176,23 @@ TEST(Freivalds, BoundedAccumulationRetainsExactDefaultAndDetectsCorruption) {
 
 TEST(Freivalds, ComputationBoundIncludesOutputRoundingTies) {
     Tensor a(ScalarType::Float32, Shape{2, 1}), b(ScalarType::Float32, Shape{1, 1});
-    b.storeFrom({0, 0}, 1);
+    b.storeFrom({0, 0}, 1, truncateAndWrap);
     // The perturbation survives the F32 conversion preceding F16/BF16 encoding.
     const FreivaldsCheckOptions options{.maximumAbsoluteComputationError = 0x1p-8};
     for (const auto type : {ScalarType::Float16, ScalarType::BFloat16}) {
         const int midpoint = type == ScalarType::Float16 ? 2049 : 257;
-        a.storeFrom({0, 0}, midpoint);
-        a.storeFrom({1, 0}, -midpoint);
+        a.storeFrom({0, 0}, midpoint, truncateAndWrap);
+        a.storeFrom({1, 0}, -midpoint, truncateAndWrap);
         const auto plan =
             requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                          EpilogueOptions{ScalarType::Float32}, type, 0, {}));
         Tensor d(type, Shape{2, 1});
-        d.storeFrom({0, 0}, midpoint + 1);
-        d.storeFrom({1, 0}, -midpoint - 1);
+        d.storeFrom({0, 0}, midpoint + 1, truncateAndWrap);
+        d.storeFrom({1, 0}, -midpoint - 1, truncateAndWrap);
         EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
                   VerificationStatus::Mismatch);
         EXPECT_EQ(plan.check(d, 2, options).status, VerificationStatus::Passed);
-        d.storeFrom({0, 0}, midpoint + 3);
+        d.storeFrom({0, 0}, midpoint + 3, truncateAndWrap);
         EXPECT_EQ(plan.check(d, 2, options).status, VerificationStatus::Mismatch);
     }
 }
@@ -201,31 +208,31 @@ TEST(Freivalds, ComputationBoundCannotCrossConsecutiveIntegerBoundary) {
                              : type == ScalarType::Int8     ? 128
                                                             : 0x1p24;
         Tensor a(ScalarType::Float32, Shape{2, 1}), b(ScalarType::Float32, Shape{1, 1});
-        a.storeFrom({0, 0}, limit - 1);
-        a.storeFrom({1, 0}, -limit + 1);
-        b.storeFrom({0, 0}, 1);
+        a.storeFrom({0, 0}, limit - 1, truncateAndWrap);
+        a.storeFrom({1, 0}, -limit + 1, truncateAndWrap);
+        b.storeFrom({0, 0}, 1, truncateAndWrap);
         const auto plan =
             requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                          EpilogueOptions{ScalarType::Float32}, type, 0, {}));
         Tensor d(type, Shape{2, 1});
-        d.storeFrom({0, 0}, limit - 1);
-        d.storeFrom({1, 0}, -limit + 1);
+        d.storeFrom({0, 0}, limit - 1, truncateAndWrap);
+        d.storeFrom({1, 0}, -limit + 1, truncateAndWrap);
         EXPECT_EQ(plan.check(d, 2, options).status, VerificationStatus::Passed);
-        d.storeFrom({1, 0}, -limit);
+        d.storeFrom({1, 0}, -limit, truncateAndWrap);
         EXPECT_EQ(plan.check(d, 2, options).status, VerificationStatus::Mismatch);
         if (type != ScalarType::Int8) {
-            d.storeFrom({0, 0}, limit);
+            d.storeFrom({0, 0}, limit, truncateAndWrap);
             EXPECT_EQ(plan.check(d, 2, options).status, VerificationStatus::Mismatch);
         }
     }
     Tensor a(ScalarType::Float64, Shape{1, 1}), b(ScalarType::Float64, Shape{1, 1});
-    a.storeFrom({0, 0}, 0x1p50);
-    b.storeFrom({0, 0}, 1);
+    a.storeFrom({0, 0}, 0x1p50, truncateAndWrap);
+    b.storeFrom({0, 0}, 1, truncateAndWrap);
     const auto plan = requirePlan(prepareFreivalds(a, b, MatmulOptions(ScalarType::Float64),
                                                    EpilogueOptions(ScalarType::Float64),
                                                    ScalarType::Float64, 0, {}));
     Tensor d(ScalarType::Float64, Shape{1, 1});
-    d.storeFrom({0, 0}, 0x1p50);
+    d.storeFrom({0, 0}, 0x1p50, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
     EXPECT_EQ(plan.check(d, 1, {0x1p-20}).status, VerificationStatus::Unsupported);
@@ -233,29 +240,29 @@ TEST(Freivalds, ComputationBoundCannotCrossConsecutiveIntegerBoundary) {
 
 TEST(Freivalds, ExportedTensorsCannotMutatePlanState) {
     Tensor a(ScalarType::Float32, Shape{2, 1}), b(ScalarType::Float32, Shape{1, 2});
-    a.storeFrom({0, 0}, 1);
-    a.storeFrom({1, 0}, 2);
-    b.storeFrom({0, 0}, 3);
-    b.storeFrom({0, 1}, 4);
+    a.storeFrom({0, 0}, 1, truncateAndWrap);
+    a.storeFrom({1, 0}, 2, truncateAndWrap);
+    b.storeFrom({0, 0}, 3, truncateAndWrap);
+    b.storeFrom({0, 1}, 4, truncateAndWrap);
     const auto plan = requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                                    EpilogueOptions{ScalarType::Float32},
                                                    ScalarType::Float32, 0, {}));
     const auto request = plan.copyRequest();
     ASSERT_EQ(request.rightProbe.type(), ScalarType::UInt64);
     ASSERT_EQ(request.rightProbe.shape(), (Shape{2}));
-    const auto right = request.rightProbe.loadAs<uint64_t>({0});
-    const auto left = request.leftProbe.loadAs<uint64_t>({0});
-    request.rightProbe.storeFrom({0}, 0);
-    request.leftProbe.storeFrom({0}, 0);
-    plan.copyExpectedRowSums().storeFrom({0}, 0);
-    plan.copyExpectedColumnSums().storeFrom({0}, 0);
-    EXPECT_EQ(plan.copyRequest().rightProbe.loadAs<uint64_t>({0}), right);
-    EXPECT_EQ(plan.copyRequest().leftProbe.loadAs<uint64_t>({0}), left);
+    const auto right = request.rightProbe.loadAs<uint64_t>({0}, truncateAndWrap);
+    const auto left = request.leftProbe.loadAs<uint64_t>({0}, truncateAndWrap);
+    request.rightProbe.storeFrom({0}, 0, truncateAndWrap);
+    request.leftProbe.storeFrom({0}, 0, truncateAndWrap);
+    plan.copyExpectedRowSums().storeFrom({0}, 0, truncateAndWrap);
+    plan.copyExpectedColumnSums().storeFrom({0}, 0, truncateAndWrap);
+    EXPECT_EQ(plan.copyRequest().rightProbe.loadAs<uint64_t>({0}, truncateAndWrap), right);
+    EXPECT_EQ(plan.copyRequest().leftProbe.loadAs<uint64_t>({0}, truncateAndWrap), left);
     auto d = matmul(a, b, ScalarType::Float32, MatmulOptions{ScalarType::Float32}, std::nullopt,
                     GemmBackend::Automatic);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    d.storeFrom({0, 0}, 4);
+    d.storeFrom({0, 0}, 4, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
 }
@@ -274,11 +281,11 @@ TEST(Freivalds, StridedObservationsValidateTypeResiduesAndCompleteBackingStorage
     observation.columnSums = Tensor(ScalarType::UInt64, Layout(Shape{3}, {-1}, 2));
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    observation.columnSums.storeFrom({2}, freivaldsModulus - 1);
+    observation.columnSums.storeFrom({2}, freivaldsModulus - 1, truncateAndWrap);
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
-    EXPECT_EQ(observation.columnSums.loadAs<uint64_t>({2}), freivaldsModulus - 1);
-    observation.columnSums.storeFrom({2}, freivaldsModulus);
+    EXPECT_EQ(observation.columnSums.loadAs<uint64_t>({2}, truncateAndWrap), freivaldsModulus - 1);
+    observation.columnSums.storeFrom({2}, freivaldsModulus, truncateAndWrap);
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Incomplete);
     observation.columnSums = Tensor(ScalarType::Int64, Shape{3});
@@ -297,18 +304,18 @@ TEST(Freivalds, StridedObservationsValidateTypeResiduesAndCompleteBackingStorage
 TEST(Freivalds, ReducesModularPartialsWithArbitraryLayouts) {
     Tensor partials(ScalarType::UInt64, Layout(Shape{16, 2}, {1, 20}, 2));
     for (size_t chunk = 0; chunk < 16; ++chunk) {
-        partials.storeFrom({chunk, 0}, freivaldsModulus - 1);
-        partials.storeFrom({chunk, 1}, chunk % 2 ? freivaldsModulus - 7 : 7);
+        partials.storeFrom({chunk, 0}, freivaldsModulus - 1, truncateAndWrap);
+        partials.storeFrom({chunk, 1}, chunk % 2 ? freivaldsModulus - 7 : 7, truncateAndWrap);
     }
     auto result = reduceFreivaldsProjections(partials);
     EXPECT_EQ(result.shape(), (Shape{2}));
     EXPECT_EQ(result.type(), ScalarType::UInt64);
-    EXPECT_EQ(result.loadAs<uint64_t>({0}), freivaldsModulus - 16);
-    EXPECT_EQ(result.loadAs<uint64_t>({1}), 0);
+    EXPECT_EQ(result.loadAs<uint64_t>({0}, truncateAndWrap), freivaldsModulus - 16);
+    EXPECT_EQ(result.loadAs<uint64_t>({1}, truncateAndWrap), 0);
     result = reduceFreivaldsProjections(Tensor(ScalarType::UInt64, Shape{0, 2}));
-    EXPECT_EQ(result.loadAs<uint64_t>({0}), 0);
-    EXPECT_EQ(result.loadAs<uint64_t>({1}), 0);
-    partials.storeFrom({13, 1}, freivaldsModulus);
+    EXPECT_EQ(result.loadAs<uint64_t>({0}, truncateAndWrap), 0);
+    EXPECT_EQ(result.loadAs<uint64_t>({1}, truncateAndWrap), 0);
+    partials.storeFrom({13, 1}, freivaldsModulus, truncateAndWrap);
     EXPECT_THROW(reduceFreivaldsProjections(partials), std::runtime_error);
     EXPECT_THROW(reduceFreivaldsProjections(Tensor(ScalarType::Float64, Shape{2, 2})),
                  std::runtime_error);
@@ -351,23 +358,23 @@ TEST(Freivalds, ObservationCompletenessAndExceptionBudgets) {
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
     observation.exceptions.clear();
-    observation.rowSums.storeFrom({0}, freivaldsModulus);
+    observation.rowSums.storeFrom({0}, freivaldsModulus, truncateAndWrap);
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Incomplete);
 }
 
 TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
     Tensor a(ScalarType::Float32, Shape{1, 2}), b(ScalarType::Float32, Shape{2, 1});
-    a.storeFrom({0, 0}, 0x1p24f);
-    a.storeFrom({0, 1}, -0x1p24f);
-    b.storeFrom({0, 0}, 1.0f);
-    b.storeFrom({1, 0}, 1.0f);
+    a.storeFrom({0, 0}, 0x1p24f, truncateAndWrap);
+    a.storeFrom({0, 1}, -0x1p24f, truncateAndWrap);
+    b.storeFrom({0, 0}, 1.0f, truncateAndWrap);
+    b.storeFrom({1, 0}, 1.0f, truncateAndWrap);
     auto rejected =
         prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                          EpilogueOptions{ScalarType::Float32}, ScalarType::Float32, 0, {});
     EXPECT_EQ(std::get<FreivaldsPreparationFailure>(rejected).status,
               VerificationStatus::Unsupported);
-    a.storeFrom({0, 0}, 0.5f);
+    a.storeFrom({0, 0}, 0.5f, truncateAndWrap);
     EXPECT_EQ(
         std::get<FreivaldsPreparationFailure>(
             prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
@@ -405,13 +412,13 @@ TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
 TEST(Freivalds, RefusesRepresentableOutputBeyondHalfAccumulatorExactRange) {
     Tensor a(ScalarType::Float16, Shape{1, 2}), b(ScalarType::Float16, Shape{2, 1});
     for (size_t k = 0; k < 2; ++k) {
-        a.storeFrom({0, k}, 100.0f);
-        b.storeFrom({k, 0}, 100.0f);
+        a.storeFrom({0, k}, 100.0f, truncateAndWrap);
+        b.storeFrom({k, 0}, 100.0f, truncateAndWrap);
     }
     // 20000 is representable as half, but its partial sums exceed half's exact integer range.
     Tensor output(ScalarType::Float16, Shape{1, 1});
-    output.storeFrom({0, 0}, 20000.0f);
-    ASSERT_EQ(output.loadAs<float>({0, 0}), 20000.0f);
+    output.storeFrom({0, 0}, 20000.0f, truncateAndWrap);
+    ASSERT_EQ(output.loadAs<float>({0, 0}, truncateAndWrap), 20000.0f);
     const auto prepared =
         prepareFreivalds(a, b, MatmulOptions{ScalarType::Float16},
                          EpilogueOptions{ScalarType::Float16}, ScalarType::Float16, 0, {});
@@ -424,13 +431,13 @@ TEST(Freivalds, UsesMatmulOperandScalesAndCertifiesComputeConversion) {
     Tensor a(ScalarType::Float32, Shape{2, 3}), b(ScalarType::Float32, Shape{3, 2});
     for (size_t i = 0; i < 2; ++i)
         for (size_t k = 0; k < 3; ++k) {
-            a.storeFrom({i, k}, int(i + k) - 1);
-            b.storeFrom({k, i}, int(k) - int(i));
+            a.storeFrom({i, k}, int(i + k) - 1, truncateAndWrap);
+            b.storeFrom({k, i}, int(k) - int(i), truncateAndWrap);
         }
     MatmulOptions operation(ScalarType::Float32);
     operation.computeTypeA = ScalarType::Float16;
     Tensor alongK(ScalarType::Float32, Shape{3});
-    for (size_t k = 0; k < 3; ++k) alongK.storeFrom({k}, int(k + 1));
+    for (size_t k = 0; k < 3; ++k) alongK.storeFrom({k}, int(k + 1), truncateAndWrap);
     operation.preQuantizationScalesA = {Tensor(2.0f), alongK};
     operation.preQuantizationScalesB = {Tensor(-3.0f)};
     const auto plan = requirePlan(prepareFreivalds(
@@ -439,20 +446,21 @@ TEST(Freivalds, UsesMatmulOperandScalesAndCertifiesComputeConversion) {
         matmul(a, b, ScalarType::Float32, operation, std::nullopt, GemmBackend::Automatic);
     EXPECT_EQ(plan.check(observed, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    observed.storeFrom({1, 1}, observed.loadAs<float>({1, 1}) + 1);
+    observed.storeFrom({1, 1}, observed.loadAs<float>({1, 1}, truncateAndWrap) + 1,
+                       truncateAndWrap);
     EXPECT_EQ(plan.check(observed, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
 
     // Integer input alone is insufficient: quantizing 2049 to F16 loses a unit.
     operation.preQuantizationScalesA.clear();
-    a.storeFrom({0, 0}, 2049.0f);
+    a.storeFrom({0, 0}, 2049.0f, truncateAndWrap);
     EXPECT_EQ(std::get<FreivaldsPreparationFailure>(
                   prepareFreivalds(a, b, operation, EpilogueOptions{ScalarType::Float32},
                                    ScalarType::Float32, 0, {}))
                   .status,
               VerificationStatus::Unsupported);
     // A subsequent zero must not hide an inexact scaling prefix.
-    a.storeFrom({0, 0}, 1.0f);
+    a.storeFrom({0, 0}, 1.0f, truncateAndWrap);
     operation.preQuantizationScalesA = {Tensor(0x1p53), Tensor(0.0f)};
     EXPECT_EQ(std::get<FreivaldsPreparationFailure>(
                   prepareFreivalds(a, b, operation, EpilogueOptions{ScalarType::Float32},
@@ -481,7 +489,7 @@ TEST(Freivalds, ObservationStorageIsBoundedBeforeCopiesAndExceptionGrowth) {
     Tensor d(ScalarType::Float32, Shape{2, 3});
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    for (size_t j = 0; j < 3; ++j) d.storeFrom({0, j}, 0x1p24f);
+    for (size_t j = 0; j < 3; ++j) d.storeFrom({0, j}, 0x1p24f, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Incomplete);
 
@@ -534,33 +542,33 @@ TEST(Freivalds, ZeroResultDoesNotHideInexactFactorPrefixes) {
 
 TEST(Freivalds, WideIntegerComputationAndRoundedInfinity) {
     Tensor a(ScalarType::Float64, Shape{1, 3}), b(ScalarType::Float64, Shape{3, 1});
-    a.storeFrom({0, 0}, 0x1p40);
-    a.storeFrom({0, 1}, 3.0);
-    a.storeFrom({0, 2}, -0x1p40);
-    for (size_t k = 0; k < 3; ++k) b.storeFrom({k, 0}, 1.0);
+    a.storeFrom({0, 0}, 0x1p40, truncateAndWrap);
+    a.storeFrom({0, 1}, 3.0, truncateAndWrap);
+    a.storeFrom({0, 2}, -0x1p40, truncateAndWrap);
+    for (size_t k = 0; k < 3; ++k) b.storeFrom({k, 0}, 1.0, truncateAndWrap);
     const MatmulOptions operation(ScalarType::Float64);
     const EpilogueOptions epilogue(ScalarType::Float64);
     auto plan =
         requirePlan(prepareFreivalds(a, b, operation, epilogue, ScalarType::Float64, 0, {}));
     Tensor d(ScalarType::Float64, Shape{1, 1});
-    d.storeFrom({0, 0}, 3.0);
+    d.storeFrom({0, 0}, 3.0, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
-    d.storeFrom({0, 0}, 4.0);
+    d.storeFrom({0, 0}, 4.0, truncateAndWrap);
     EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
 
-    a.storeFrom({0, 2}, 0.0);
+    a.storeFrom({0, 2}, 0.0, truncateAndWrap);
     auto narrow =
         requirePlan(prepareFreivalds(a, b, operation, epilogue, ScalarType::Float16, 0, {}));
     Tensor half(ScalarType::Float16, Shape{1, 1});
-    half.storeFrom({0, 0}, 0x1p40 + 3);
-    ASSERT_TRUE(std::isinf(half.loadAs<double>({0, 0})));
+    half.storeFrom({0, 0}, 0x1p40 + 3, truncateAndWrap);
+    ASSERT_TRUE(std::isinf(half.loadAs<double>({0, 0}, truncateAndWrap)));
     EXPECT_EQ(narrow.check(half, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Passed);
     EXPECT_EQ(narrow.check(half, std::numeric_limits<size_t>::max(), {}).recomputedElements, 1U);
     EXPECT_EQ(narrow.check(half, 0, {}).status, VerificationStatus::Incomplete);
-    half.storeFrom({0, 0}, -std::numeric_limits<double>::infinity());
+    half.storeFrom({0, 0}, -std::numeric_limits<double>::infinity(), truncateAndWrap);
     EXPECT_EQ(narrow.check(half, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Mismatch);
 }
@@ -614,8 +622,8 @@ TEST(Freivalds, RefusesModulusAliasesAndFractionalCoefficients) {
 
 TEST(Freivalds, DetectsShiftedRowsAndDuplicatedColumns) {
     Tensor a(ScalarType::Float32, Shape{3, 1}), b(ScalarType::Float32, Shape{1, 4});
-    for (size_t i = 0; i < 3; ++i) a.storeFrom({i, 0}, int(i + 1));
-    for (size_t j = 0; j < 4; ++j) b.storeFrom({0, j}, int(j + 2));
+    for (size_t i = 0; i < 3; ++i) a.storeFrom({i, 0}, int(i + 1), truncateAndWrap);
+    for (size_t j = 0; j < 4; ++j) b.storeFrom({0, j}, int(j + 2), truncateAndWrap);
     const auto plan = requirePlan(prepareFreivalds(a, b, MatmulOptions{ScalarType::Float32},
                                                    EpilogueOptions{ScalarType::Float32},
                                                    ScalarType::Float32, 0, {}));
@@ -625,7 +633,7 @@ TEST(Freivalds, DetectsShiftedRowsAndDuplicatedColumns) {
             for (size_t j = 0; j < 4; ++j) {
                 const auto row = fault == 1 ? (i + 1) % 3 : i;
                 const auto col = fault == 2 && j == 2 ? 1 : j;
-                d.storeFrom({i, j}, int((row + 1) * (col + 2)));
+                d.storeFrom({i, j}, int((row + 1) * (col + 2)), truncateAndWrap);
             }
         EXPECT_EQ(plan.check(d, std::numeric_limits<size_t>::max(), {}).status,
                   fault ? VerificationStatus::Mismatch : VerificationStatus::Passed);

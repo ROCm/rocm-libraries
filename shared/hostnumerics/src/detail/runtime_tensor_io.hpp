@@ -62,7 +62,7 @@ void runtimeLoadMatrixBlock(std::span<const std::byte> storage, ptrdiff_t offset
             std::memcpy(&encoded,
                         storage.data() + static_cast<size_t>(logicalOffset) * sizeof(encoded),
                         sizeof(encoded));
-            return decodeScalarCode<Tag, Accumulator>(encoded, implicitNativeConversionOptions());
+            return decodeScalarCode<Tag, Accumulator>(encoded, operationLoadOptions());
         } else {
             return preparedDecodeScalarKnown<Tag, Accumulator>(storage, logicalOffset);
         }

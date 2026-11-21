@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "_blocked_backend_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
 void testReducedPrecisionAccumulators() {
@@ -10,30 +13,33 @@ void testReducedPrecisionAccumulators() {
     constexpr size_t reductions = 64;
     const std::vector<float> values(reductions, 0.1f);
     for (const ScalarType type : {ScalarType::Float16, ScalarType::BFloat16}) {
-        Tensor a = Tensor::copyValuesWithConversion(type, Shape{1, reductions},
-                                                    std::span<const float>(values));
-        Tensor b = Tensor::copyValuesWithConversion(type, Shape{reductions, 1},
-                                                    std::span<const float>(values));
+        Tensor a = Tensor::copyValuesWithConversion(
+            type, Shape{1, reductions}, std::span<const float>(values), truncateAndWrap);
+        Tensor b = Tensor::copyValuesWithConversion(
+            type, Shape{reductions, 1}, std::span<const float>(values), truncateAndWrap);
         Tensor d(type, Shape{1, 1});
         GemmTestCase problem(a, b, d, type);
 
         float expected = 0.0f;
         float fullPrecision = 0.0f;
         for (size_t reduction = 0; reduction < reductions; ++reduction) {
-            const float product = roundThrough(
-                type, a.loadAs<float>({0, reduction}) * b.loadAs<float>({reduction, 0}));
+            const float product =
+                roundThrough(type, a.loadAs<float>({0, reduction}, truncateAndWrap) *
+                                       b.loadAs<float>({reduction, 0}, truncateAndWrap));
             expected = roundThrough(type, expected + product);
-            fullPrecision += a.loadAs<float>({0, reduction}) * b.loadAs<float>({reduction, 0});
+            fullPrecision += a.loadAs<float>({0, reduction}, truncateAndWrap) *
+                             b.loadAs<float>({reduction, 0}, truncateAndWrap);
         }
 
         const GemmTestRunInfo run = referenceGemm(problem, GemmBackend::Blocked);
-        require(run.backendUsed == GemmBackend::Blocked && d.loadAs<float>({0, 0}) == expected,
+        require(run.backendUsed == GemmBackend::Blocked &&
+                    d.loadAs<float>({0, 0}, truncateAndWrap) == expected,
                 "Blocked GEMM did not preserve reduced-precision accumulation.");
 
         problem.accumulationRounding = AccumulationRounding::FullPrecision;
         referenceGemm(problem, GemmBackend::Blocked);
-        require(d.loadAs<float>({0, 0}) == roundThrough(type, fullPrecision) &&
-                    d.loadAs<float>({0, 0}) != expected,
+        require(d.loadAs<float>({0, 0}, truncateAndWrap) == roundThrough(type, fullPrecision) &&
+                    d.loadAs<float>({0, 0}, truncateAndWrap) != expected,
                 "Blocked GEMM did not honor full-precision accumulation.");
     }
 }
@@ -63,8 +69,8 @@ void testSelectedBlockAccumulatorFamilies() {
         }
         const GemmTestRunInfo run = referenceGemm(problem, GemmBackend::Blocked);
         require(run.outputElementsWritten == 1 && run.outputElementsCovered == 1 &&
-                    output.loadAs<float>({0, 0}) == expected &&
-                    output.loadAs<float>({0, 1}) == untouchedValue,
+                    output.loadAs<float>({0, 0}, truncateAndWrap) == expected &&
+                    output.loadAs<float>({0, 1}, truncateAndWrap) == untouchedValue,
                 "Selected blocked GEMM mishandled reduced-precision accumulation.");
     }
 
@@ -82,8 +88,8 @@ void testSelectedBlockAccumulatorFamilies() {
         std::bit_cast<int32_t>(static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) * 2U);
     const int32_t wrappedSum = std::bit_cast<int32_t>(static_cast<uint32_t>(wrappedProduct) * 2U);
     require(integerRun.outputElementsCovered == 1 &&
-                integerOutput.loadAs<int32_t>({0, 0}) == wrappedSum &&
-                integerOutput.loadAs<int32_t>({0, 1}) == -99,
+                integerOutput.loadAs<int32_t>({0, 0}, truncateAndWrap) == wrappedSum &&
+                integerOutput.loadAs<int32_t>({0, 1}, truncateAndWrap) == -99,
             "Selected blocked GEMM mishandled Int32 wrapping accumulation.");
 
     using Complex = std::complex<float>;
@@ -98,8 +104,8 @@ void testSelectedBlockAccumulatorFamilies() {
                                            selectionOrder);
     const GemmTestRunInfo complexRun = referenceGemm(complexProblem, GemmBackend::Blocked);
     require(complexRun.outputElementsCovered == 1 &&
-                complexOutput.loadAs<Complex>({0, 0}) == Complex(-10.0f, 20.0f) &&
-                complexOutput.loadAs<Complex>({0, 1}) == Complex(-99.0f, -99.0f),
+                complexOutput.loadAs<Complex>({0, 0}, truncateAndWrap) == Complex(-10.0f, 20.0f) &&
+                complexOutput.loadAs<Complex>({0, 1}, truncateAndWrap) == Complex(-99.0f, -99.0f),
             "Selected blocked GEMM mishandled complex accumulation.");
 }
 

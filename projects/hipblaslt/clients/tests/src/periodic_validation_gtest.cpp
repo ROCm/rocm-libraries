@@ -21,6 +21,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace hn = roc::hostnumerics;
     using Clock  = std::chrono::steady_clock;
 
@@ -195,11 +200,13 @@ namespace
                 for(size_t i = 0; i < m; ++i)
                     c.storeFrom({size_t(batch), i, j},
                                 float(int((7 * i + 11 * j + 13 * batch) % 17) - 8)
-                                    / (floating ? 31.0f : 1.0f));
+                                    / (floating ? 31.0f : 1.0f),
+                                truncateAndWrap);
         }
         hn::Tensor bias(hn::ScalarType::Float32, hn::Shape{large ? 0U : m, 1});
         for(size_t i = 0; i < (large ? 0U : m); ++i)
-            bias.storeFrom({i, 0}, float(int((i * 7) % 13) - 6) / (floating ? 8.0f : 1.0f));
+            bias.storeFrom(
+                {i, 0}, float(int((i * 7) % 13) - 6) / (floating ? 8.0f : 1.0f), truncateAndWrap);
         const double generationSeconds = seconds(begin);
         begin                          = Clock::now();
         std::vector<hn::PeriodicMatmulPlan> plans;
@@ -264,10 +271,11 @@ namespace
                     {
                         double sum = 0;
                         for(size_t z = 0; z < k; ++z)
-                            sum += a.loadAs<double>({batch, i, z})
-                                   * b.loadAs<double>({batch, z, j});
-                        dense[(batch * m + i) * n + j] = 2 * sum - c.loadAs<double>({batch, i, j})
-                                                         + bias.loadAs<double>({i, 0});
+                            sum += a.loadAs<double>({batch, i, z}, truncateAndWrap)
+                                   * b.loadAs<double>({batch, z, j}, truncateAndWrap);
+                        dense[(batch * m + i) * n + j]
+                            = 2 * sum - c.loadAs<double>({batch, i, j}, truncateAndWrap)
+                              + bias.loadAs<double>({i, 0}, truncateAndWrap);
                     }
         }
         DeviceBytes da(size_t(batches) * strideA * sizeof(uint16_t)),
@@ -540,9 +548,9 @@ namespace
                                         const bool injectedHere = corrupted
                                                                   && batch == size_t(batches - 1)
                                                                   && i == m - 2 && col + j == n - 3;
-                                        const double error
-                                            = std::abs(observed.loadAs<double>({i, j})
-                                                       - dense[(batch * m + i) * n + col + j]);
+                                        const double error = std::abs(
+                                            observed.loadAs<double>({i, j}, truncateAndWrap)
+                                            - dense[(batch * m + i) * n + col + j]);
                                         EXPECT_EQ(error <= report.absoluteTolerance, !injectedHere);
                                     }
                             hostCheckSeconds += seconds(hostBegin);

@@ -190,7 +190,7 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
             dtype=np.float32,
         )
         fp4 = hv.apply_structured_sparsity(
-            hv.from_numpy_converted(fp4_values, hv.ScalarType.Float4E2M1),
+            hv.from_numpy_converted(fp4_values, hv.ScalarType.Float4E2M1, CAST),
             pattern,
             emit_two_of_four_metadata=False,
         )

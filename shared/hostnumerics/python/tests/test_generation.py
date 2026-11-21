@@ -488,7 +488,7 @@ class PermutationGenerationTests(unittest.TestCase):
         source = hv.generate_tensor(hv.ScalarType.Float32, layout, recipe)
         expected = np.arange(24, dtype=np.float32).reshape(3, 2, 4).transpose(1, 0, 2)
         np.testing.assert_array_equal(hv.to_numpy(source), expected)
-        converted = source.to(hv.ScalarType.Float64)
+        converted = source.to(hv.ScalarType.Float64, CAST)
         np.testing.assert_array_equal(hv.to_numpy(converted), expected)
         for selection in (
             hv.IndexRange.all(24),

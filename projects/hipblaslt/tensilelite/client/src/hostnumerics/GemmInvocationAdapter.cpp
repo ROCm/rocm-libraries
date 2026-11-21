@@ -213,8 +213,8 @@ namespace TensileLite::Client::hostnumerics
                 Layout::contiguousLastDimensionFastest(Shape{1}),
                 storageSpan(type, pointer, 1));
             if(scalarTypeInfo(type).category == ScalarCategory::Complex)
-                return view.loadAs<std::complex<double>>({0});
-            return {view.loadAs<double>({0}), 0.0};
+                return view.loadAs<std::complex<double>>({0}, castConversion);
+            return {view.loadAs<double>({0}, castConversion), 0.0};
         }
 
         enum class MatrixAxis
@@ -1280,7 +1280,8 @@ namespace TensileLite::Client::hostnumerics
         using roc::hostnumerics::Tensor;
 
         const auto isZero = [](const Tensor& value) {
-            return value.item<std::complex<double>>() == std::complex<double>(0.0, 0.0);
+            return value.item<std::complex<double>>(castConversion)
+                   == std::complex<double>(0.0, 0.0);
         };
         if(!isZero(alpha) && a.shape()[1] != 0)
         {
@@ -1491,9 +1492,9 @@ namespace TensileLite::Client::hostnumerics
                                    mxB.freeBlockSize),
                 mxB.blockSize};
         }
-        translated.alpha  = Tensor::scalar(accumulatorType, m_state->alpha);
-        translated.beta   = Tensor::scalar(accumulatorType, m_state->beta);
-        translated.scaleC = Tensor::scalar(accumulatorType, m_state->scaleC);
+        translated.alpha  = Tensor::scalar(accumulatorType, m_state->alpha, castConversion);
+        translated.beta   = Tensor::scalar(accumulatorType, m_state->beta, castConversion);
+        translated.scaleC = Tensor::scalar(accumulatorType, m_state->scaleC, castConversion);
         if(m_state->scaleAlpha)
             translated.scaleAlpha
                 = detail::broadcastVectorAsMatrix(*m_state->scaleAlpha, m_state->scaleAlphaAxis);
@@ -1561,7 +1562,8 @@ namespace TensileLite::Client::hostnumerics
                     }
                 },
                 epilogue.options.activation);
-            epilogue.options.outputScale = Tensor::scalar(accumulatorType, m_state->outputScale);
+            epilogue.options.outputScale
+                = Tensor::scalar(accumulatorType, m_state->outputScale, castConversion);
             if(m_state->typeD == ScalarType::Int8)
                 epilogue.options.outputConversion = OutputConversion::SaturatingInt8;
 

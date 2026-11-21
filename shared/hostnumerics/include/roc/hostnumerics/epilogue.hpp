@@ -18,10 +18,11 @@ enum class ActivationApplication {
 
 // Numerical policy and optional inputs for the standalone rank-two epilogue.
 struct EpilogueOptions {
+    // One is exact in every compute type, so the conversion policy is irrelevant.
     explicit EpilogueOptions(ScalarType compute)
         : computeType(compute),
-          outputScale(Tensor::scalar(compute, 1)),
-          auxiliaryScale(Tensor::scalar(compute, 1)) {}
+          outputScale(Tensor::scalar(compute, 1, detail::operationStoreOptions(compute))),
+          auxiliaryScale(Tensor::scalar(compute, 1, detail::operationStoreOptions(compute))) {}
 
     ScalarType computeType;
     // Ordered broadcast factors are combined first, then applied to the input.

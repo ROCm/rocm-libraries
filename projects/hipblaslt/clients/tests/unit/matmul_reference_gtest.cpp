@@ -10,6 +10,14 @@
 #include <span>
 #include <vector>
 
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
+
 // The FP64 CPU reference must compute in double: a float accumulator gives about 1e-8 relative
 // error with non-integer data and alpha, which FP64 results checked at double tolerances fail.
 // This follows the reference's composition for alpha != 1: the product in the accumulator type,
@@ -48,13 +56,14 @@ TEST(HostUnitMatmulReference, smoke_Fp64GemmKeepsDoublePrecision)
                    LastDimensionFastest{},
                    backend);
         EpilogueOptions conversion(accumulator);
-        conversion.inputScale = Tensor::scalar(accumulator, alphaValue);
+        conversion.inputScale = Tensor::scalar(accumulator, alphaValue, truncateAndWrap);
         Tensor d(ScalarType::Float64, layout);
         referenceEpilogueInto(product, {.output = d}, conversion);
 
         for(size_t j = 0; j < n; j++)
             for(size_t i = 0; i < m; i++)
-                EXPECT_DOUBLE_EQ(d.loadAs<double>({i, j}), alphaValue * aValues[i] * bValues[j])
+                EXPECT_DOUBLE_EQ(d.loadAs<double>({i, j}, truncateAndWrap),
+                                 alphaValue * aValues[i] * bValues[j])
                     << "i=" << i << " j=" << j;
     }
 }

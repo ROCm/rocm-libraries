@@ -20,6 +20,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     namespace hn     = roc::hostnumerics;
     namespace client = hipblaslt::hostnumerics;
 
@@ -151,7 +156,7 @@ namespace
         const size_t M = 11447;
         auto         h = matrix(hn::ScalarType::BFloat16, M, 1, M, 0, 1);
         fill(h, client::MatrixRole::A, hipblaslt_initialization::maf1_0);
-        EXPECT_EQ(h.loadAs<float>({11446, 0, 0}), -0.92578125f);
+        EXPECT_EQ(h.loadAs<float>({11446, 0, 0}, truncateAndWrap), -0.92578125f);
     }
 
     // maf2_0 rounds each double draw once to BF16. The FP64 fill of the same shape draws the same
@@ -176,9 +181,9 @@ namespace
         for(size_t j = 0; j < N; j++)
             for(size_t i = 0; i < M; i++)
             {
-                const double source = d.loadAs<double>({i, j, 0});
+                const double source = d.loadAs<double>({i, j, 0}, truncateAndWrap);
                 const double once   = bf16(source);
-                if(h.loadAs<double>({i, j, 0}) != once)
+                if(h.loadAs<double>({i, j, 0}, truncateAndWrap) != once)
                     wrong++;
                 if(bf16(static_cast<float>(source)) != once)
                     viaFloatDiffers++;
@@ -240,7 +245,8 @@ namespace
                 hn::GenerationRecipe::realOnly(
                     hn::GenerationRecipe::constant({.value = 0.5}), 0, hn::LastDimensionFastest{}));
             for(size_t i = 0; i < 7; i++)
-                EXPECT_EQ(scales.loadAs<double>({i}), 0.5) << hn::scalarTypeName(type);
+                EXPECT_EQ(scales.loadAs<double>({i}, truncateAndWrap), 0.5)
+                    << hn::scalarTypeName(type);
         }
     }
 } // namespace

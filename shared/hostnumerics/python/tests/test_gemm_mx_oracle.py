@@ -55,8 +55,8 @@ class GemmMxOracleTests(unittest.TestCase):  # noqa: F405
         )
         selected = [0, 4, 5]
 
-        operand_a = hv.from_numpy_converted(left, hv.ScalarType.Float4E2M1)
-        operand_b = hv.from_numpy_converted(right, hv.ScalarType.Float4E2M1)
+        operand_a = hv.from_numpy_converted(left, hv.ScalarType.Float4E2M1, CAST)
+        operand_b = hv.from_numpy_converted(right, hv.ScalarType.Float4E2M1, CAST)
         output = hv.Tensor(hv.ScalarType.Float32, hv.Shape([2, 3]))
         result = reference_gemm_into(
             operand_a,
@@ -101,8 +101,8 @@ class GemmMxOracleTests(unittest.TestCase):  # noqa: F405
         output = hv.Tensor(hv.ScalarType.Float32, hv.Shape([1, 1]))
 
         result = reference_gemm_into(
-            hv.from_numpy_converted(left, hv.ScalarType.Float4E2M1),
-            hv.from_numpy_converted(right, hv.ScalarType.Float4E2M1),
+            hv.from_numpy_converted(left, hv.ScalarType.Float4E2M1, CAST),
+            hv.from_numpy_converted(right, hv.ScalarType.Float4E2M1, CAST),
             hv.Tensor(hv.ScalarType.Float32, hv.Shape([1, 1])),
             output,
             accumulator_type=hv.ScalarType.Float32,

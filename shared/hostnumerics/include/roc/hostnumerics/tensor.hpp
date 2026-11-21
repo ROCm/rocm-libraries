@@ -21,16 +21,19 @@
 
 namespace roc::hostnumerics {
 namespace detail {
-// Conversion policies used by the Tensor members that take no ScalarConversionOptions:
-// truncation and two's-complement wrapping, as a native C++ conversion does, except
-// that a value stored as Int4 saturates. Floating choices use the defaults.
-inline constexpr ScalarConversionOptions implicitNativeConversionOptions() {
+// Conversion policies of operations whose results are rounded to an output type:
+// elementwise arithmetic (including a native scalar operand), matrix operand
+// materialization and recipe generation without explicit options. They truncate and
+// wrap as a native C++ conversion does, except that a value stored as Int4 saturates.
+// Floating choices use the defaults. Element access and explicit conversions take
+// ScalarConversionOptions from the caller instead.
+inline constexpr ScalarConversionOptions operationLoadOptions() {
     return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
             FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
             FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
 }
 
-inline constexpr ScalarConversionOptions implicitStorageConversionOptions(ScalarType destination) {
+inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destination) {
     const IntegerOverflow overflow =
         destination == ScalarType::Int4 ? IntegerOverflow::Saturate : IntegerOverflow::ModuloWrap;
     return {IntegerRounding::TowardZero,     overflow,
@@ -117,7 +120,7 @@ class Tensor {
         requires NativeScalar<Source>
     explicit Tensor(Source value) : Tensor(nativeScalarType<std::remove_cvref_t<Source>>, Shape{}) {
         encodeScalar(m_type, rawEncodedBackingStorage(), 0, value,
-                     detail::implicitStorageConversionOptions(m_type));
+                     detail::operationStoreOptions(m_type));
     }
 
     // Allocates storage with every bit zero. The shape form uses
@@ -131,16 +134,6 @@ class Tensor {
     static Tensor allocateUninitialized(ScalarType type, Layout layout);
 
     static Tensor allocateUninitialized(ScalarType type, Shape shape);
-
-    template <typename Source>
-        requires NativeScalar<Source>
-    static Tensor scalar(ScalarType type, Source value) {
-        Tensor result(type, Shape{});
-        detail::requireEncodableValue(type, value);
-        encodeScalar(type, result.rawEncodedBackingStorage(), 0, value,
-                     detail::implicitStorageConversionOptions(type));
-        return result;
-    }
 
     template <typename Source>
         requires NativeScalar<Source>
@@ -169,20 +162,6 @@ class Tensor {
 
     template <typename Source>
     static Tensor copyValuesWithConversion(ScalarType type, Shape shape,
-                                           std::span<const Source> values) {
-        if (values.size() != shape.elementCount())
-            throw std::runtime_error("Tensor value count does not match shape.");
-        Tensor result(type, shape);
-        for (size_t index = 0; index < values.size(); ++index) {
-            detail::requireEncodableValue(type, values[index]);
-            encodeScalar(type, result.rawEncodedBackingStorage(), index, values[index],
-                         detail::implicitStorageConversionOptions(type));
-        }
-        return result;
-    }
-
-    template <typename Source>
-    static Tensor copyValuesWithConversion(ScalarType type, Shape shape,
                                            std::span<const Source> values,
                                            const ScalarConversionOptions& options) {
         if (values.size() != shape.elementCount())
@@ -197,7 +176,9 @@ class Tensor {
 
     template <typename Source>
     static Tensor copyNativeValues(Shape shape, std::span<const Source> values) {
-        return copyValuesWithConversion(nativeScalarType<Source>, std::move(shape), values);
+        // Every value is representable, so the policy does not affect the result.
+        return copyValuesWithConversion(nativeScalarType<Source>, std::move(shape), values,
+                                        detail::operationStoreOptions(nativeScalarType<Source>));
     }
 
     template <typename Source>
@@ -244,16 +225,8 @@ class Tensor {
         return m_layout.shape().elementCount();
     }
 
-    template <typename Target>
-    Target item() const {
-        if (shape().rank() != 0)
-            throw std::runtime_error("Tensor item requires a rank-zero tensor.");
-        return decodeScalar<Target>(
-            type(), rawEncodedBackingStorage(),
-            static_cast<size_t>(checkedElementOffset(std::span<const size_t>{})),
-            detail::implicitNativeConversionOptions());
-    }
-
+    // Element reads and writes convert with the caller's options, as decodeScalar and
+    // encodeScalar do.
     template <typename Target>
     Target item(const ScalarConversionOptions& options) const {
         if (shape().rank() != 0)
@@ -268,21 +241,9 @@ class Tensor {
     }
 
     template <typename Target>
-    Target loadAs(std::span<const size_t> indices) const {
-        return decodeScalar<Target>(m_type, rawEncodedBackingStorage(),
-                                    static_cast<size_t>(checkedElementOffset(indices)),
-                                    detail::implicitNativeConversionOptions());
-    }
-
-    template <typename Target>
     Target loadAs(std::span<const size_t> indices, const ScalarConversionOptions& options) const {
         return decodeScalar<Target>(m_type, rawEncodedBackingStorage(),
                                     static_cast<size_t>(checkedElementOffset(indices)), options);
-    }
-
-    template <typename Target>
-    Target loadAs(std::initializer_list<size_t> indices) const {
-        return loadAs<Target>(std::span<const size_t>(indices.begin(), indices.size()));
     }
 
     template <typename Target>
@@ -292,24 +253,11 @@ class Tensor {
     }
 
     template <typename Source>
-    void storeFrom(std::span<const size_t> indices, Source value) const {
-        detail::requireEncodableValue(m_type, value);
-        encodeScalar(m_type, rawEncodedBackingStorage(),
-                     static_cast<size_t>(checkedElementOffset(indices)), value,
-                     detail::implicitStorageConversionOptions(m_type));
-    }
-
-    template <typename Source>
     void storeFrom(std::span<const size_t> indices, Source value,
                    const ScalarConversionOptions& options) const {
         detail::requireEncodableValue(m_type, value);
         encodeScalar(m_type, rawEncodedBackingStorage(),
                      static_cast<size_t>(checkedElementOffset(indices)), value, options);
-    }
-
-    template <typename Source>
-    void storeFrom(std::initializer_list<size_t> indices, Source value) const {
-        storeFrom(std::span<const size_t>(indices.begin(), indices.size()), value);
     }
 
     template <typename Source>

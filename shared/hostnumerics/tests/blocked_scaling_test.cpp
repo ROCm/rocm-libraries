@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "_blocked_backend_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
 void testBlockScaleAppliedAfterCompleteScaleSegment() {
@@ -21,7 +24,7 @@ void testBlockScaleAppliedAfterCompleteScaleSegment() {
     runAndCheck(blockedProblem, blockedOutput,
                 "Blocked GEMM applied a one-sided block scale before its complete reduction "
                 "segment.");
-    require(std::isfinite(blockedOutput.loadAs<float>({0, 0})),
+    require(std::isfinite(blockedOutput.loadAs<float>({0, 0}, truncateAndWrap)),
             "Blocked GEMM overflowed scale-segment partial sums.");
 }
 

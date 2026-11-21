@@ -4,6 +4,9 @@
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testShapeVisitation() {
@@ -15,8 +18,10 @@ void testShapeVisitation() {
             Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{-99, -99, -99, -99});
         matmulInto(a, b, d, MatmulOptions(ScalarType::Float32), indices, Permutation{1, 0},
                    GemmBackend::Blocked);
-        require(d.loadAs<float>({1, 0}) == 43 && d.loadAs<float>({0, 1}) == -99 &&
-                    d.loadAs<float>({0, 0}) == -99 && d.loadAs<float>({1, 1}) == -99,
+        require(d.loadAs<float>({1, 0}, truncateAndWrap) == 43 &&
+                    d.loadAs<float>({0, 1}, truncateAndWrap) == -99 &&
+                    d.loadAs<float>({0, 0}, truncateAndWrap) == -99 &&
+                    d.loadAs<float>({1, 1}, truncateAndWrap) == -99,
                 "Selected GEMM modified the wrong coordinates.");
     };
     check(IndexRange(1, 3, 2));

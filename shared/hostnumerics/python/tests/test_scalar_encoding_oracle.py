@@ -13,6 +13,11 @@ import numpy as np
 import hostnumerics as hv
 from _numeric_oracle_support import pack_little_endian
 
+# Conversions in these tests truncate and wrap integers, as a C++ cast does.
+CAST = hv.ScalarConversionOptions(
+    hv.IntegerRounding.TowardZero, hv.IntegerOverflow.ModuloWrap
+)
+
 
 @dataclass(frozen=True)
 class BinaryFormat:
@@ -196,7 +201,7 @@ def unpack_little_endian(storage, count, bits_per_value):
 
 def encode_codes(format_spec, values):
     tensor = hv.from_numpy_converted(
-        np.asarray(values, dtype=np.float32), format_spec.scalar_type
+        np.asarray(values, dtype=np.float32), format_spec.scalar_type, CAST
     )
     storage = tensor.storage
     if format_spec.storage_bits == 16:
@@ -239,6 +244,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
         tensor = hv.from_numpy_converted(
             np.asarray([0.0, -0.0, minimum, next_value], dtype=np.float32),
             hv.ScalarType.E8M0,
+            CAST,
         )
         self.assertEqual(tensor.storage, bytes([0x00, 0x00, 0x00, 0x01]))
 
@@ -294,7 +300,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
                 ]
             )
         encoded = hv.from_numpy_converted(
-            np.asarray(values, dtype=np.float32), hv.ScalarType.E8M0
+            np.asarray(values, dtype=np.float32), hv.ScalarType.E8M0, CAST
         )
         self.assertEqual(encoded.storage, bytes(expected))
 
@@ -370,6 +376,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
                 dtype=np.float32,
             ),
             hv.ScalarType.E8M0,
+            CAST,
         )
         self.assertEqual(e8m0.storage, bytes([0xFE, 0xFE, 0xFE, 0xFF, 0xFF]))
         for invalid in (-1.0, -np.inf):
@@ -378,6 +385,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
                     hv.from_numpy_converted(
                         np.asarray([invalid], dtype=np.float32),
                         hv.ScalarType.E8M0,
+                        CAST,
                     )
 
     def test_subbyte_codes_pack_across_byte_boundaries(self):
@@ -400,7 +408,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
             values = np.asarray(
                 [finite_value(format_spec, raw) for raw in codes], dtype=np.float32
             )
-            observed = hv.from_numpy_converted(values, format_spec.scalar_type)
+            observed = hv.from_numpy_converted(values, format_spec.scalar_type, CAST)
             with self.subTest(format=format_spec.name):
                 self.assertEqual(
                     observed.storage,

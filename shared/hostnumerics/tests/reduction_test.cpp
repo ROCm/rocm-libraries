@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "hostnumerics_test_support.hpp"
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::truncateAndWrap;
 
 namespace hostnumerics_test {
 void testReferenceReduction() {
@@ -14,7 +17,8 @@ void testReferenceReduction() {
     for (size_t batch = 0; batch < 2; ++batch) {
         for (size_t row = 0; row < 3; ++row) {
             for (size_t column = 0; column < 4; ++column)
-                input.storeFrom({batch, row, column}, 100 * batch + 10 * row + column);
+                input.storeFrom({batch, row, column}, 100 * batch + 10 * row + column,
+                                truncateAndWrap);
         }
     }
 
@@ -31,12 +35,12 @@ void testReferenceReduction() {
         referenceSum(Tensor::copyNativeStorage<int32_t>(
                          Layout::contiguousLastDimensionFastest(Shape{2}), wrappingInputValues),
                      {0}, ScalarType::Int32, ScalarType::Int32);
-    require(wrappingSum.loadAs<int32_t>({}) == std::numeric_limits<int32_t>::min(),
+    require(wrappingSum.loadAs<int32_t>({}, truncateAndWrap) == std::numeric_limits<int32_t>::min(),
             "Int32 reference reduction did not use defined wrapping arithmetic.");
 
     Tensor maximumAbsolute(ScalarType::Float32, Shape{});
     referenceMaximumAbsoluteInto(input, maximumAbsolute, ScalarType::Float32);
-    require(maximumAbsolute.loadAs<float>({}) == 123.0f,
+    require(maximumAbsolute.loadAs<float>({}, truncateAndWrap) == 123.0f,
             "Reference maximum-absolute result mismatch.");
 
     const Tensor owned = referenceSum(input, {0, 2}, ScalarType::Float32, ScalarType::Float32);
@@ -61,7 +65,7 @@ void testReferenceReduction() {
         referenceMaximumAbsolute(input, ScalarType::Float32, ScalarType::Float32);
     require(ownedMaximum.shape() == Shape{} &&
                 ownedMaximum.layout() == Layout::contiguousLastDimensionFastest(Shape{}) &&
-                ownedMaximum.loadAs<float>({}) == 123.0f,
+                ownedMaximum.loadAs<float>({}, truncateAndWrap) == 123.0f,
             "Owning reference maximum-absolute result contract mismatch.");
 }
 

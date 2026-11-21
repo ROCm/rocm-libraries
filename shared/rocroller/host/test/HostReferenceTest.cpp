@@ -17,6 +17,11 @@
 
 namespace
 {
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
     using namespace rocRoller;
     using namespace rocRoller::hostnumerics;
     using roc::hostnumerics::Layout;
@@ -245,7 +250,7 @@ namespace
         const Tensor bfloat16Tensor = convertHostReferenceTensor<BFloat16>(input);
         require(bfloat16Tensor.type() == ScalarType::BFloat16
                     && bfloat16Tensor.layout() == Layout(Shape{3, 1}, {1, 3}, 0)
-                    && bfloat16Tensor.loadAs<float>({2, 0}) == 1.0f,
+                    && bfloat16Tensor.loadAs<float>({2, 0}, truncateAndWrap) == 1.0f,
                 "Tensor host-reference output conversion mismatch.");
     }
 

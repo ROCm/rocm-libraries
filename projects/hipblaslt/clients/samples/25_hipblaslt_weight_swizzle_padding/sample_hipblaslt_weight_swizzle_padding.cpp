@@ -31,6 +31,11 @@
 
 namespace
 {
+    // T matches the tensor's ScalarType, so reading is exact and the policy is unused.
+    constexpr roc::hostnumerics::ScalarConversionOptions exactRead{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::Identity};
+
     template <typename T>
     void printTensor(std::ostream& os, const roc::hostnumerics::Tensor& tensor)
     {
@@ -44,7 +49,8 @@ namespace
                 indices[dimension] = index;
                 if(dimension + 1 == tensor.shape().rank())
                 {
-                    os << static_cast<float>(tensor.loadAs<T>(std::span<const size_t>(indices)))
+                    os << static_cast<float>(
+                        tensor.loadAs<T>(std::span<const size_t>(indices), exactRead))
                        << ", ";
                 }
                 else
