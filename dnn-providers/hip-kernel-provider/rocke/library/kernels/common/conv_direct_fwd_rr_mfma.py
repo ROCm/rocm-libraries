@@ -105,6 +105,14 @@ def _stores(kw16: int) -> int:
     """Epilogue stores per wave (per output row: 2, or 1 for a K32 wave)."""
     return _WP * (2 if kw16 > 2 else 1)
 PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
+# WIP: each step forms its DMAs' row offsets, row checks and LDS addresses
+# from a few per-tile scalars (opaque copies) instead of holding one of each
+# per DMA across the chunk loop (those spilled to VGPR lanes: v_readlane /
+# v_writelane in the memory phase)
+RR_SLIM = 1
+# WIP: a step's 12 weight tiles from 3 scalar offsets, the rest in the
+# instruction's immediate offset (12 s_add per step -> 3)
+RR_WIMM = 1
 
 assert _PAD_B + 6 * 256 <= _BUF_B
 
@@ -576,8 +584,53 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         )
         return b.select(ok, lt, oob), b.select(sok, ls, oob)
 
-    def dma_u(u: int, ctx, ch: Value, buf: int, lt: Value, ls: Value):
-        """DMA ``u`` (0..11) of this wave for chunk ``ch`` of tile ``ctx``."""
+    def opaque_s(v: Value) -> Value:
+        # a per-step copy: what is formed from it is formed where used, not
+        # hoisted out of the chunk loop and held (spilled) across it
+        return b.inline_asm("", "=s,0", [v], I32, sideeffect=True)
+
+    def dma_scalars(ctx, ch: Value):
+        """The per-step scalars of :func:`dma_u` (``RR_SLIM``): first halo row
+        (far negative for a tile past the grid: every row check fails), the
+        tile's column byte offset plus the chunk's, the row bytes, the wave's
+        LDS offset of its main DMAs."""
+        sh = b.select(b.cmp_gt(ctx["w0"], c0), ci(PW), c0)
+        h0 = b.select(ctx["valid"], b.sub(ctx["h0"], ci(PH)), ci(-(1 << 20)))
+        col_b = b.add(b.mul(b.mul(b.sub(ctx["w0"], sh), C), c2), b.mul(ch, ci(_PX_B)))
+        return {
+            "h0": opaque_s(h0),
+            "col": opaque_s(col_b),
+            "row": opaque_s(b.mul(b.mul(p_Wi, C), c2)),
+            "lds": opaque_s(b.add(b.mul(grp, ci(TC * _PX_B)), b.mul(b.mod(wave, ci(4)), ci(1024)))),
+        }
+
+    def dma_u(u: int, ctx, ch: Value, buf: int, lt: Value, ls: Value, sq=None):
+        """DMA ``u`` (0..11) of this wave for chunk ``ch`` of tile ``ctx``
+        (``sq``: its step's :func:`dma_scalars`)."""
+        if sq is not None:
+            if u < DMA_MAIN:
+                h = b.add(sq["h0"], b.add(grp, ci(2 * u)))
+                dst = b.add(sq["lds"], ci(2 * u * TC * _PX_B))
+                voff, dw, rok = lt, 4, b.cmp_ult(h, p_Hi)
+            else:
+                r = b.add(wave, ci(8 * (u - DMA_MAIN)))
+                real = b.cmp_lt(r, ci(TR))
+                dst = b.select(
+                    real,
+                    b.add(b.mul(r, ci(TC * _PX_B)), ci(32 * _PX_B)),
+                    b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(256))),
+                )
+                h = b.add(sq["h0"], r)
+                voff, dw, rok = ls, 1, b.land(real, b.cmp_ult(h, p_Hi))
+            # a row outside the image reads through a zero-size descriptor,
+            # whatever its offset
+            so = b.add(b.mul(h, sq["row"]), sq["col"])
+            if spec.c_tail:
+                voff = c_tail_voff(u, ch, voff)
+            rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
+            rsrc = b.buffer_rsrc(a_base(ctx), b.select(rok, rng, c0))
+            b.async_buffer_load_lds(rsrc, lds_at(buf, dst), voff, so, dw)
+            return
         sh = b.select(b.cmp_gt(ctx["w0"], c0), ci(PW), c0)
         if u < DMA_MAIN:
             r = b.add(grp, ci(2 * u))  # < TR: TR is even
@@ -598,24 +651,41 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             rok = b.land(rok, real)
         row = b.mul(b.add(b.mul(h, p_Wi), b.sub(ctx["w0"], sh)), b.mul(C, c2))
         so = b.select(rok, b.add(row, b.mul(ch, ci(_PX_B))), c0)
-        if spec.c_tail:  # lanes past C (the last chunk) read zeros
-            ln = opaque_lane()
-            if u < DMA_MAIN:
-                lch = b.mul(b.xor(b.mod(ln, ci(8)), b.div(ln, ci(8))), ci(8))
-            else:
-                sg = b.xor(b.div(b.mod(ln, ci(32)), ci(4)), b.div(ln, ci(32)))
-                lch = b.add(b.mul(sg, ci(8)), b.mul(b.mod(ln, ci(4)), c2))
-            cok = b.cmp_lt(b.add(lch, b.mul(ch, ci(_CK))), C)
-            voff = b.select(cok, voff, oob)
+        if spec.c_tail:
+            voff = c_tail_voff(u, ch, voff)
         rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
         rsrc = b.buffer_rsrc(a_base(ctx), b.select(rok, rng, c0))
         b.async_buffer_load_lds(rsrc, lds_at(buf, dst), voff, so, dw)
+
+    def c_tail_voff(u: int, ch: Value, voff: Value) -> Value:
+        # lanes past C (the last chunk) read zeros
+        ln = opaque_lane()
+        if u < DMA_MAIN:
+            lch = b.mul(b.xor(b.mod(ln, ci(8)), b.div(ln, ci(8))), ci(8))
+        else:
+            sg = b.xor(b.div(b.mod(ln, ci(32)), ci(4)), b.div(ln, ci(32)))
+            lch = b.add(b.mul(sg, ci(8)), b.mul(b.mod(ln, ci(4)), c2))
+        cok = b.cmp_lt(b.add(lch, b.mul(ch, ci(_CK))), C)
+        return b.select(cok, voff, oob)
 
     # ---- weights ------------------------------------------------------------
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     lane16 = b.mul(lane, ci(16))
 
     def load_w(soff: Value) -> List[List[Value]]:
+        if RR_WIMM:
+            # tile i at soff + (i // 4) * 4 KiB plus (i % 4) KiB in the immediate
+            sg = [soff] + [b.add(soff, ci(g * 4096)) for g in range(1, ceil_div(3 * KW, 4))]
+            return [
+                [
+                    _buf_load_vN(
+                        b, dtype, w_rsrc, b.add(lane16, ci((r * KW + k) % 4 * _TILE_B)),
+                        sg[(r * KW + k) // 4], 4,
+                    )
+                    for k in range(KW)
+                ]
+                for r in range(3)
+            ]
         return [
             [
                 _buf_load_vN(b, dtype, w_rsrc, lane16, b.add(soff, ci((r * KW + k) * _TILE_B)), 4)
@@ -662,8 +732,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
                 else:
                     wf[hv] = load_w(b.add(wsoff, ci(ws * STEP_B)))
             nd = max(0, min(DPS, DMA_N - j * DPS))
+            sq = dma_scalars(dctx, dch) if RR_SLIM and nd else None
             for d in range(nd):
-                dma_u(j * DPS + d, dctx, dch, 1 - cur, lt, ls)
+                dma_u(j * DPS + d, dctx, dch, 1 - cur, lt, ls, sq)
             for hv in HALVES:
                 s, half = (j, hv) if C64 else divmod(j, 2)
                 fr[hv] = read_in(cur, s, half)
