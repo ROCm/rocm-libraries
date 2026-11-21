@@ -3062,6 +3062,10 @@ def _knob_grid_base(
             if bk == 256 and sc in FWD_FLEX_CS2_SPLITS:
                 yield dict(bk=bk, split_c=sc, bx=128, cs=2)
                 yield dict(bk=bk, split_c=sc, bx=128, cs=2, xcd=True)
+                if caps is not None and caps.stride == 1:
+                    # WIP: the 2-way split on the dgrad's own filter
+                    yield dict(bk=bk, split_c=sc, bx=128, cs=2, wt=True)
+                    yield dict(bk=bk, split_c=sc, bx=128, cs=2, xcd=True, wt=True)
             if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
                 yield dict(bk=bk, split_c=sc, bx=128, cs=4)
                 yield dict(bk=bk, split_c=sc, bx=128, cs=4, xcd=True)
