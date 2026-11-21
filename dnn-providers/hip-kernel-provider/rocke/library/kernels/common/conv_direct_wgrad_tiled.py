@@ -122,6 +122,11 @@ class DirectWgradTiledSpec:
     # wave_k, cpg == wave_c), so a block covers n_waves consecutive groups,
     # whose dY / X channels are one contiguous run each.
     gpack: bool = False
+    # WIP (atomic tiles): block ``split`` stores (no atomics) its fp32 tile
+    # into slab ``split`` of a ``[n_splits][dW]`` scratch, which the slab fold
+    # (WgradSlabFoldSpec) sums into the 16-bit dW: the call is this launch and
+    # the fold, with no zero-fill and no cast.
+    slab: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -242,6 +247,8 @@ class DirectWgradTiledSpec:
             flags["pk"] = True
         if self.gpack:
             flags["gp"] = True
+        if self.slab:
+            flags["sl"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -347,6 +354,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "wave tile wider than the group's channels"
     if spec.acc_vgprs() > 192:
         return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
+    if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
+        return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if spec.row_unroll < 0:
@@ -1020,8 +1029,16 @@ def build_direct_wgrad_tiled(
     # ---- epilogue: atomic add into dW[total_k, KH, KW, cpg] -----------------
     D_ptr = params["D"]
 
+    rs_stride = c_cpg
+    k_stride = b.mul(c_cpg, ci(KH * KW))
+    if spec.slab:
+        # Slab ``split`` of the scratch starts dW's element count past slab 0.
+        ws_shift = b.mul(split, b.mul(params["p_total_k"], k_stride))
+
     def _put(ptr, off, val):
-        if spec.dw16:
+        if spec.slab:
+            b.global_store(ptr, b.add(off, ws_shift), val, align=4)
+        elif spec.dw16:
             b.global_store(ptr, off, b.cast_f32_to(val, io_type), align=2)
         elif spec.one_split:
             b.global_store(ptr, off, val, align=4)
@@ -1046,8 +1063,6 @@ def build_direct_wgrad_tiled(
             else:
                 b.global_atomic_add_pk_f16(ptr, off, pair)
 
-    rs_stride = c_cpg
-    k_stride = b.mul(c_cpg, ci(KH * KW))
     k_lane0 = b.add(b.add(k_blk0, k_wave0), b.mul(lane_hi, ci(4)))
     k_in_grp0 = b.sub(k_lane0, b.mul(group, c_kpg))
     if GP:
@@ -1196,4 +1211,163 @@ def build_direct_wgrad_tiled(
                         val = b.vec_extract(accs[acc_index(r, s, mi, ni)], slot)
                         off = b.add(base, b.mul(ci(r * KW + s), rs_stride))
                         _emit(D_ptr, off, val, ok)
+    return b.kernel
+
+
+# ---------------------------------------------------------------------------
+# WIP slab fold: dW[e] = sum_split ws[split][e] (the ``slab`` epilogue's reduce)
+# ---------------------------------------------------------------------------
+
+_FOLD_THREADS = 256
+# Slab loads each thread keeps in flight.
+_FOLD_UNROLL = 4
+
+
+@dataclass(frozen=True)
+class WgradSlabFoldSpec:
+    """Sum ``parts`` fp32 slabs of ``n`` elements into dW (``out`` dtype).
+
+    A block owns ``4 * 256 / slices`` consecutive dW elements: its threads are
+    ``slices`` slices of quads, each slice loads every ``slices``-th slab as
+    16-byte vectors through a buffer descriptor (the slabs past the last read
+    0), and the slices meet in LDS. Shape-generic: ``parts`` and ``n`` are
+    kernargs.
+    """
+
+    out: str = "fp16"
+    slices: int = 8
+    name: str = "direct_wgrad_slab_fold"
+
+    @property
+    def quads(self) -> int:
+        return _FOLD_THREADS // self.slices
+
+    @property
+    def elems_per_block(self) -> int:
+        return 4 * self.quads
+
+    def kernel_name(self) -> str:
+        from rocke.helpers.spec import kernel_name_join
+
+        return kernel_name_join(self.name, f"s{self.slices}", self.out)
+
+    def launch_geometry(self, n_elems: int):
+        return (ceil_div(n_elems, self.elems_per_block), 1, 1), (_FOLD_THREADS, 1, 1)
+
+
+# Kernargs after the A/D pointers and byte sizes, in order.
+WGRAD_SLAB_FOLD_ARGS = ("parts", "n_elems")
+
+
+def wgrad_slab_fold_signature(spec: WgradSlabFoldSpec) -> list:
+    """A = the fp32 slabs, D = dW, as the AOT plans bind helper steps."""
+    from rocke.helpers.spec import SignatureBuilder
+
+    sb = (
+        SignatureBuilder()
+        .ptr("A", "fp32")
+        .ptr("D", spec.out)
+        .scalar("A_bytes", "i32")
+        .scalar("D_bytes", "i32")
+    )
+    for name in WGRAD_SLAB_FOLD_ARGS:
+        sb = sb.scalar(name, "i32")
+    return sb.build()
+
+
+def is_valid_slab_fold_spec(spec: WgradSlabFoldSpec):
+    if spec.out not in ("fp32", "fp16", "bf16"):
+        return False, f"unsupported out dtype {spec.out!r}"
+    if spec.slices < 1 or _FOLD_THREADS % spec.slices or spec.slices > 64:
+        return False, "slices must divide 256 (at most 64)"
+    return True, "ok"
+
+
+def build_wgrad_slab_fold(spec: WgradSlabFoldSpec, arch: str = "gfx950") -> KernelDef:
+    from rocke.core.ir import F32, I32, PtrType
+    from rocke.helpers.io import io_ir_type
+
+    S, Q, E, U = spec.slices, spec.quads, spec.elems_per_block, _FOLD_UNROLL
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = _FOLD_THREADS
+    ws = b.param("A", PtrType(F32, "global"), noalias=True, readonly=True, align=16)
+    out_t = F32 if spec.out == "fp32" else io_ir_type(spec.out)
+    dw = b.param(
+        "D",
+        PtrType(out_t, "global"),
+        noalias=True,
+        writeonly=True,
+        align=4 if spec.out == "fp32" else 2,
+    )
+    ws_bytes = b.param("A_bytes", I32)
+    b.param("D_bytes", I32)
+    parts = b.param("parts", I32)
+    n_el = b.param("n_elems", I32)
+
+    def ci(v):
+        return b.const_i32(v)
+
+    rsrc = b.buffer_rsrc(ws, ws_bytes)
+    tid = b.thread_id_x()
+    q = b.mod(tid, ci(Q))
+    slc = b.div(tid, ci(Q))
+    e0 = b.mul(b.block_id_x(), ci(E))
+    # Byte offset of this thread's quad in slab 0 and the slab stride; a slab
+    # index past the last lands past ws_bytes, so its load reads 0.
+    q_bytes = b.mul(b.add(e0, b.mul(q, ci(4))), ci(4))
+    slab_bytes = b.mul(n_el, ci(4))
+    zero4 = b.vec_pack([b.const_f32(0.0)] * 4, F32)
+    n_it = b.div(b.add(parts, ci(S * U - 1)), ci(S * U))
+    loop = b.scf_for_iter(
+        ci(0),
+        n_it,
+        ci(1),
+        [(f"a{j}", zero4) for j in range(U)],
+        iv_name="it",
+        elide_trailing_barrier=False,
+    )
+    with loop as (it, acc):
+        acc = list(acc)
+        vals = []
+        for j in range(U):
+            pidx = b.add(slc, b.mul(b.add(b.mul(it, ci(U)), ci(j)), ci(S)))
+            voff = b.add(q_bytes, b.mul(pidx, slab_bytes))
+            vals.append(b.buffer_load_vN(rsrc, voff, ci(0), F32, 4))
+        for j in range(U):
+            acc[j] = b.fadd(acc[j], vals[j])
+        b.scf_yield(*acc)
+    tot = loop.results[0]
+    for v in loop.results[1:]:
+        tot = b.fadd(tot, v)
+    if S == 1:
+        e = b.add(e0, b.mul(q, ci(4)))
+        with b.scf_if(b.cmp_lt(e, n_el)):
+            if spec.out == "fp32":
+                b.global_store_vN(dw, e, tot, 4)
+            else:
+                from rocke.helpers.io import pack_f32_to
+
+                vals = [b.vec_extract(tot, i) for i in range(4)]
+                b.global_store_vN(dw, e, pack_f32_to(b, vals, dtype=spec.out), 4)
+        return b.kernel
+    red = b.smem_alloc_f32([1, S * E], name_hint="slabfold")
+    b.smem_store_vN_f32(red, [ci(0), b.add(b.mul(slc, ci(E)), b.mul(q, ci(4)))], tot, 4)
+    b.sync()
+    for i in range(ceil_div(E, _FOLD_THREADS)):
+        le = b.add(tid, ci(i * _FOLD_THREADS))
+        e = b.add(e0, le)
+        ok = b.cmp_lt(e, n_el)
+        if E % _FOLD_THREADS:
+            ok = b.land(ok, b.cmp_lt(le, ci(E)))
+        with b.scf_if(ok):
+            t = None
+            for sl in range(S):
+                v = b.vec_extract(
+                    b.smem_load_vN_f32(red, ci(0), b.add(le, ci(sl * E)), n=1), 0
+                )
+                t = v if t is None else b.fadd(t, v)
+            if spec.out == "fp32":
+                b.global_store(dw, e, t, align=4)
+            else:
+                b.global_store(dw, e, b.cast_f32_to(t, out_t), align=2)
     return b.kernel

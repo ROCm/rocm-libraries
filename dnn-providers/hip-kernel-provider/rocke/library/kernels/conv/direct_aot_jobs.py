@@ -50,6 +50,7 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_ROWSTREAM_MFMA as _FWD_ROWSTREAM_MFMA,
     direct_spec_takes_target_wave,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
+    DIRECT_WGRAD_SLAB_FOLD as _WGRAD_SLAB_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
     PER_AXIS_PAD_VARIANTS,
     direct_wgrad_fold_knobs,
@@ -2360,12 +2361,18 @@ def _knob_grid(
             variant == "direct_wgrad_tiled"
             and dtype == "fp16"
             and not knobs.get("one_split")
-            and not knobs.get("ws_replicas")
         ):
             # WIP: the same tile adding packed fp16 pairs into the fp16 dW
             # (no fp32 dW, no cast launch); bf16 pairs lose too much (verify
             # rel_err 5e-2..8e-2 at 256-way splits)
             yield dict(knobs, pk16=True)
+        if (
+            variant == "direct_wgrad_tiled"
+            and not knobs.get("one_split")
+        ):
+            # WIP: the same tile storing fp32 slabs, folded into the 16-bit
+            # dW by a second launch (no zero-fill, no atomics, no cast)
+            yield dict(knobs, slab=True)
 
 
 def _knob_grid_base(
@@ -3568,6 +3575,25 @@ def wgrad_reduce_identity(
     )
 
 
+# WIP: slice counts of the slab fold (few slabs: 2; many: 8)
+WGRAD_SLAB_FOLD_SLICES = (2, 8)
+
+
+def wgrad_slab_fold_identity(
+    arch: str, wave_size: int, out: str, slices: int, dtype: str = DIRECT_DTYPE
+) -> KernelIdentity:
+    """The cached fold of the tiled wgrad's slab scratch (shape-generic)."""
+    return _identity(
+        arch,
+        wave_size,
+        _WGRAD_SLAB_FOLD,
+        "direct_wgrad_helper",
+        _WGRAD_REDUCE_CAPS,
+        {"out": out, "slices": slices},
+        dtype,
+    )
+
+
 def _split_reduce_job(
     arch: str, wave_size: int, split_c: int, dtype: str = DIRECT_DTYPE
 ) -> BuildJob:
@@ -4224,6 +4250,10 @@ def _caps_jobs(
                         helper_knobs,
                     )
                 )
+        if variant == "direct_wgrad_tiled" and knobs.get("slab"):
+            for sl in WGRAD_SLAB_FOLD_SLICES:
+                fid = wgrad_slab_fold_identity(arch, wave_size, dtype, sl, dtype)
+                cell.append(_job(fid, _WGRAD_REDUCE_CAPS, json.loads(fid.knobs)))
         if variant in _WGRAD_TWO_STAGE and direct_wgrad_replicas(spec) > 1:
             reduce_id = wgrad_reduce_identity(
                 arch, wave_size, direct_wgrad_replicas(spec), dtype

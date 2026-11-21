@@ -113,6 +113,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     tf32_is_emulated,
     tf32_narrow_reason,
     wgrad_reduce_identity,
+    wgrad_slab_fold_identity,
     wgrad_waves,
 )
 from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_spec re-exported)
@@ -471,6 +472,46 @@ class DirectPlan:
         return self.identity.label()
 
 
+def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
+    """WIP: tiled wgrad ``slab``: the kernel stores one fp32 slab per split into
+    the scratch ``ws`` (every element of every slab, so no zeroing) and the
+    slab fold sums them into the 16-bit dW."""
+    from kernels.common.conv_direct_wgrad_tiled import (
+        WGRAD_SLAB_FOLD_ARGS,
+        WgradSlabFoldSpec,
+        wgrad_slab_fold_signature,
+    )
+
+    parts = spec.n_splits()
+    if parts < 2:
+        return None, "one split: no slabs to fold"
+    n_el = problem.groups * problem.kpg * problem.KH * problem.KW * problem.cpg
+    ws_bytes = 4 * parts * n_el
+    if ws_bytes >= 1 << 31:
+        return None, "slab scratch past 2 GiB"
+    dt = identity.dtype_a
+    slices = 8 if parts > 8 else 2
+    fold_id = wgrad_slab_fold_identity(identity.arch, identity.wave_size, dt, slices, dt)
+    entry = cache.entry_meta(fold_id)
+    if entry is None:
+        return None, "missing cached wgrad slab fold (rebuild the cache)"
+    fspec = WgradSlabFoldSpec(out=dt, slices=slices)
+    grid, block = fspec.launch_geometry(n_el)
+    main = _conv_step(
+        identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", "ws")
+    )
+    fold = DirectStep(
+        kernel_name=entry["kernel_name"],
+        hsaco_path=cache.hsaco_path(fold_id),
+        signature=wgrad_slab_fold_signature(fspec),
+        grid=grid,
+        block=block,
+        buffers=("ws", None, "dw16"),
+        scalars=tuple(zip(WGRAD_SLAB_FOLD_ARGS, (parts, n_el))),
+    )
+    return DirectPlan(identity, (main, fold), {"ws": ws_bytes}), "ok"
+
+
 def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -699,6 +740,8 @@ def plan_for(
             scalars=tuple(zip(DW_WGRAD_FOLD_ARGS, (spec.n_partitions(), channels))),
         )
         return DirectPlan(identity, (main, fold), {"ws": spec.workspace_bytes()}), "ok"
+    if identity.direction == "direct_wgrad" and getattr(spec, "slab", False):
+        return _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem)
     if identity.direction == "direct_wgrad":
         # dY rides A, X rides B, and D is the fp32 dW the kernel accumulates
         # into atomically (the caller zeroes it) -- or, for a two-stage
