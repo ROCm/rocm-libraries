@@ -168,7 +168,9 @@ class FwdFlexMfmaSpec:
     # WIP: pixels per block tile, 256 or 128 (128: a 1 x 4 wave grid per group,
     # for small outputs, as hipconv's X(128) tiles)
     bx: int = 256
-    # WIP: 4-way in-block split of the reduction (X128 x K128 tile, bx = bk =
+    # WIP: 2 (X128 x K256, bx = 128, bk = 256: the groups take the two
+    # 32-channel halves of every chunk from three shared stages) or 4-way
+    # in-block split of the reduction (X128 x K128 tile, bx = bk =
     # 128): the two wave groups take alternate channel chunks into their own
     # LDS stages, the two wave pairs of a group the two 32-channel halves of
     # a chunk; every wave owns 64 pixels x 128 channels, and the four partial
@@ -233,6 +235,7 @@ class FwdFlexMfmaSpec:
                 "xcd": self.xcd,
                 "ct": self.c_tail,
                 "cs4": self.cs == 4,
+                "cs2": self.cs == 2,
                 "wt": self.wt,
                 "ds": self.ds,
                 "h1": self.h1,
@@ -365,8 +368,15 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return f"fwd_flex_mfma needs the 16-byte LDS DMA (absent on {arch})"
     if spec.bx not in (128, 256) or (spec.bx == 128 and spec.bk == 64):
         return "bx must be 256, or 128 with bk 128 / 256"
-    if spec.cs not in (1, 4):
-        return "cs must be 1 or 4"
+    if spec.cs not in (1, 2, 4):
+        return "cs must be 1, 2 or 4"
+    if spec.cs == 2:
+        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or spec.wt or spec.ds or spec.flat:
+            return "cs 2: bx 128 and bk 256 only, no c_tail, wt, ds or flat"
+        if (p.KH * p.KW) % 3:
+            return "cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)"
+        if p.total_c % _CK:
+            return f"cs 2: C must be a multiple of {_CK}"
     if spec.cs == 4:
         if spec.bx != 128 or spec.bk != 128 or spec.c_tail:
             return "cs 4: bx 128 and bk 128 only, no c_tail"
@@ -377,7 +387,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.wt and spec.cs == 4 and not (CS4_UNROLL and CS4_PF2):
         return "wt with cs 4 needs the unrolled look-ahead kernel"
     stage = (spec.bx * _CK + _w_elems(spec)) * 2 * (2 if spec.cs == 4 else 1)
-    lds = 2 * stage + _tab_bytes(spec)
+    lds = (3 if spec.cs == 2 else 2) * stage + _tab_bytes(spec)
     if not target.fits_lds(lds):
         return f"LDS {lds} B > {target.lds_capacity_bytes}"
     if p.dtype not in ("fp16", "bf16"):
@@ -451,6 +461,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         raise ValueError(f"invalid FwdFlexMfmaSpec for {arch}: {why}")
     if spec.cs == 4:
         return _build_cs4(spec, arch)
+    if spec.cs == 2:
+        return _build_cs2(spec, arch)
     p = spec.problem
     dtype = p.dtype
     io_type = _io_type(dtype)
@@ -2210,6 +2222,376 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             if g == 0:
                 b.s_barrier_bare()  # wait out group 1's last MFMA phase
             reduce_store(accs, info)
+            b.sched_barrier(0)
+            b.scf_yield(c0)
+
+    with b.scf_if_else(b.cmp_eq(dv(wave, 4), c0)) as (then_ctx, else_ctx):
+        with then_ctx:
+            run(0)
+        with else_ctx:
+            run(1)
+    return b.kernel
+
+
+def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+    """The ``cs == 2`` kernel: X128 x K256 tiles, the reduction split two
+    ways inside the block.
+
+    Both wave groups read every step (one tap and one 64-channel chunk) from
+    one of three shared stages; group g takes the chunk's 32-channel half g,
+    and wave (xi, ki) of a group 64 pixels x 128 channels of the tile: 4 x 8
+    MFMAs per step from 12 fragment reads. Each group stages half of a step
+    (wave w: input rows 16 w.., weight rows 32 w..), group g the half of step
+    j + 1 + g while it reads step j, issued between its fragment reads (the
+    stage of step j + 1 + g was last read at step j - 2 + g, and group 1 runs
+    one barrier phase behind group 0); a step's copies land by the end of its
+    MFMA phase. Every filter tap runs (padding taps load zeros); the taps of
+    a chunk are unrolled, so a tap count that is a multiple of 3 keeps the
+    stage of each tap fixed. A tile is drained at its end: the two groups'
+    partial sums of each pixel half meet in the stage memory (fp32, two
+    rounds of 32 pixels per wave) and one pass sums, converts and stores
+    them (or writes the fp32 slab of a split-C piece)."""
+    p = spec.problem
+    dtype = p.dtype
+    io_type = _io_type(dtype)
+    BX, BK, SP, KT = 128, 256, spec.split_c, 8
+    NXI, NWI = 2, 4  # DMA instructions per wave per step (its group's half)
+    R, S = p.KH, p.KW
+    RS = R * S
+    SH, PH, PW, DH, DW = p.stride, p.PAD, p.PAD_W, p.dil_h, p.dil_w
+    IN_E = BX * _CK  # input elements of a stage
+    GE = (BX + BK) * _CK  # elements of a stage
+    PART = 32 * 128 * 2  # one partial region (32 pixels x 128 fp32) in elements
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
+    b.kernel.attrs["lds_alias_scopes"] = True
+    b.kernel.attrs["waves_per_eu"] = 2
+    params = emit_direct_params(b, io_type=io_type)
+
+    def ci(v: int) -> Value:
+        return b.const_i32(v)
+
+    def dv(a: Value, n: int) -> Value:
+        return b.div(a, ci(n))
+
+    def md(a: Value, n: int) -> Value:
+        return b.mod(a, ci(n))
+
+    c0, c1, c2 = ci(0), ci(1), ci(2)
+    oob = ci(I32_MAX)
+    p_N, p_Hi, p_Wi = params["p_N"], params["p_Hi"], params["p_Wi"]
+    p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
+    C, K = params["p_total_c"], params["p_total_k"]
+
+    tid = b.thread_id_x()
+    lane = md(tid, _WAVE)
+    wave = b.readfirstlane(dv(tid, _WAVE))
+    wq = md(wave, 4)
+    xi = md(wq, 2)
+    ki = dv(wq, 2)
+
+    def opaque_lane() -> Value:
+        return b.inline_asm("", "=v,0", [lane], I32, sideeffect=True)
+
+    def opaque_s(v: Value) -> Value:
+        return b.inline_asm("", "=s,0", [v], I32, sideeffect=True)
+
+    hw = b.mul(p_Ho, p_Wo)
+    NX = b.mul(p_N, hw)
+    nxt = b.div(b.add(NX, ci(BX - 1)), ci(BX))
+    nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
+    TI = b.mul(b.mul(nxt, nkt), ci(SP))
+    G = b.smin(TI, ci(PERSIST))
+    nch = b.div(C, ci(_CK))
+    RSC = b.mul(ci(RS), C)
+    C2 = b.mul(C, c2)
+    blk = b.block_id_x()
+    if spec.xcd:
+        g8 = b.div(G, ci(8))
+        xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
+        blk = b.select(b.cmp_lt(blk, b.mul(g8, ci(8))), xr, blk)
+    full, part = b.div(TI, G), b.mod(TI, G)
+    last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
+    rounds = b.add(full, b.select(last_ok, c1, c0))
+
+    def tile_of(i: Value) -> Value:
+        return b.add(b.mul(i, G), b.mod(b.add(blk, b.mul(i, ci(ROT))), G))
+
+    def item_info(t: Value) -> Dict[str, Value]:
+        tl = b.div(t, ci(SP))
+        pc = b.mod(t, ci(SP))
+        ch0 = b.div(b.mul(pc, nch), ci(SP))
+        ch1 = b.div(b.mul(b.add(pc, c1), nch), ci(SP))
+        return dict(pc=pc, tx=b.div(tl, nkt), tk=b.mod(tl, nkt), ch0=ch0, ch1=ch1)
+
+    # DMA offset table, per wave: [tap][wave][pixel of 8][instr]
+    RSP = _tab_taps(spec)
+    tab_s = b.smem_alloc(I32, [1, RSP * 64 * NXI], name_hint="flex_tab")
+
+    def build_tab(tx: Value) -> None:
+        ln = opaque_lane()
+        l8 = dv(ln, 8)
+        c = md(ln, 8)
+        pix = []
+        for i in range(NXI):
+            x = b.add(
+                b.mul(tx, ci(BX)), b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8)
+            )
+            n = b.div(x, hw)
+            rem = b.sub(x, b.mul(n, hw))
+            ho = b.div(rem, p_Wo)
+            wo = b.sub(rem, b.mul(ho, p_Wo))
+            hb = b.sub(b.mul(ho, ci(SH)), ci(PH))
+            wb = b.sub(b.mul(wo, ci(SH)), ci(PW))
+            base = b.add(b.mul(b.add(b.mul(n, p_Hi), hb), p_Wi), wb)
+            pix.append((b.cmp_lt(x, NX), hb, wb, base))
+        for kk in range(RSP // 8):
+            t = b.add(c, ci(8 * kk))
+            r = b.div(t, ci(S))
+            s_ = b.sub(t, b.mul(r, ci(S)))
+            dh, dw = b.mul(r, ci(DH)), b.mul(s_, ci(DW))
+            tok = b.cmp_lt(t, ci(RS))
+            toff = b.add(b.mul(dh, p_Wi), dw)
+            ents = []
+            for xok, hb, wb, base in pix:
+                ok = b.land(
+                    b.land(tok, xok),
+                    b.land(
+                        b.cmp_ult(b.add(hb, dh), p_Hi), b.cmp_ult(b.add(wb, dw), p_Wi)
+                    ),
+                )
+                ents.append(b.select(ok, b.mul(b.mul(b.add(base, toff), C), c2), oob))
+            idx = b.mul(b.add(b.mul(b.add(b.mul(t, ci(8)), wave), ci(8)), l8), ci(NXI))
+            b.smem_store_vN(tab_s, [c0, idx], b.vec_pack(ents, I32), NXI)
+
+    # one allocation per stage: the DMA into one stage and the fragment reads
+    # of another stay apart for the waitcnt pass
+    st_s = [b.smem_alloc(io_type, [1, GE], name_hint=f"flexc2s{i}") for i in range(3)]
+    st_a = [b.smem_addr_of(v) for v in st_s]
+    # this wave's first input and weight DMA slots of each stage
+    sb_in, sb_w = [
+        [
+            b.readfirstlane(
+                b.trunc(b.smem_ptr_add(st_a[st], b.zext(b.add(ci(o), b.mul(wave, ci(n))), I64)), I32)
+            )
+            for st in range(3)
+        ]
+        for o, n in ((0, NXI * 1024), (IN_E * 2, NWI * 1024))
+    ]
+
+    r16 = md(lane, 16)
+    h_gran = b.mul(b.xor(md(lane, 8), dv(lane, 8)), ci(16))
+    # the group's 32-channel half of the chunk (granules 4 g.. of a row)
+    h_sl = b.mul(b.xor(b.add(b.mul(dv(wave, 4), ci(4)), dv(lane, 16)), md(r16, 8)), ci(8))
+    h_xin = b.add(b.mul(b.add(b.mul(xi, ci(64)), r16), ci(_CK)), h_sl)
+    h_kw = b.add(ci(IN_E), b.add(b.mul(b.add(b.mul(ki, ci(128)), r16), ci(_CK)), h_sl))
+    h_tab = b.mul(b.add(b.mul(wave, ci(8)), dv(lane, 8)), ci(NXI))
+
+    def wlane(tk: Value) -> Value:
+        ln = opaque_lane()
+        l8 = dv(ln, 8)
+        c8 = b.xor(md(ln, 8), l8)
+        chan = b.add(b.mul(dv(l8, 4), ci(8)), md(l8, 4))
+        k = b.add(b.add(b.mul(tk, ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
+        return b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
+
+    def ent_of(tap: int) -> Value:
+        return b.smem_load_vN(tab_s, c0, b.add(h_tab, ci(tap * 64 * NXI)), dtype=I32, n=NXI)
+
+    xr = b.buffer_rsrc(params["A"], params["A_bytes"])
+    wr = b.buffer_rsrc(params["B"], params["B_bytes"])
+
+    def dma_ops(ent: Value, chb: Value, tap: int, wo: Value, st: int):
+        """The wave's 6 DMAs of (tap, chunk at chb bytes) into stage st."""
+        ops = [(xr, sb_in[st], i * 1024, b.add(b.vec_extract(ent, i), h_gran), chb)
+               for i in range(NXI)]
+        woff = b.add(b.mul(ci(tap), opaque_s(C2)), chb)
+        rsc = opaque_s(RSC)
+        for i in range(NWI):
+            wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
+            ops.append((wr, sb_w[st], i * 1024, wo, b.add(woff, b.mul(rsc, ci(wsh))) if wsh else woff))
+        return ops
+
+    def frags(st: int):
+        a = [
+            b.smem_load_vN(st_s[st], c0, b.add(h_kw, ci(kt * 16 * _CK)), dtype=io_type, n=8)
+            for kt in range(KT)
+        ]
+        bb = [
+            b.smem_load_vN(st_s[st], c0, b.add(h_xin, ci(xt * 16 * _CK)), dtype=io_type, n=8)
+            for xt in range(_XT)
+        ]
+        return a, bb
+
+    def bar(prio: int):
+        b.s_setprio(prio)
+        b.s_barrier_bare()
+        b.sched_barrier(0)
+
+    nacc = _XT * KT
+    zero = b.zero_vec_f32(4)
+    vec4 = zero.type
+
+    def step(accs, tap: int, ops, ent_next):
+        """One step on stage tap % 3: the fragment reads with this wave's
+        copies (ops, or none) between them, the table entries of the next
+        step's copies (tap ent_next, or None), then the MFMA phase."""
+        st = tap % 3
+        e2 = ent_of(ent_next) if ent_next is not None else None
+        a, bb = [None] * KT, [None] * _XT
+        reads = [("a", kt) for kt in range(KT)] + [("b", xt) for xt in range(_XT)]
+        per = ceil_div(len(reads), max(1, len(ops)))
+        for j, (kind, i) in enumerate(reads):
+            if j % per == 0 and j // per < len(ops):
+                _dma_lds_at(b, *ops[j // per])
+            if kind == "a":
+                a[i] = b.smem_load_vN(st_s[st], c0, b.add(h_kw, ci(i * 16 * _CK)), dtype=io_type, n=8)
+            else:
+                bb[i] = b.smem_load_vN(st_s[st], c0, b.add(h_xin, ci(i * 16 * _CK)), dtype=io_type, n=8)
+        b.s_waitcnt(lgkmcnt=0)
+        b.sched_barrier(0)
+        bar(1)
+        accs = list(accs)
+        for xt in range(_XT):
+            for kt in range(KT):
+                i = xt * KT + kt
+                accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+        b.sched_barrier(0)
+        # this step's copies land before any wave's next memory phase
+        b.s_waitcnt(vmcnt=0)
+        bar(0)
+        return accs, e2
+
+    i32x2 = VectorType(I32, 2)
+    f32x4 = vec4
+    half8 = VectorType(BF16 if dtype == "bf16" else F16, 8)
+    d_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
+    WREG = 16 * 128 * 2  # one wave's partial region (16 pixels x 128 fp32), elements
+
+    def reduce_store(accs, info, g: int):
+        """Four rounds (16-pixel tile xt): every wave writes its partial sums
+        of xt to region wq of its group's stage, then each (pixel, 8
+        channels) item sums the two groups' regions and is stored."""
+        ln = opaque_lane()
+        q, x16 = dv(ln, 16), md(ln, 16)
+        ubase = b.add(b.mul(md(q, 2), c2), dv(q, 2))
+        wbase = b.mul(wq, ci(WREG))
+        t0 = b.add(b.mul(wave, ci(_WAVE)), opaque_lane())
+        tx, tk = info["tx"], info["tk"]
+        if SP > 1:
+            slab = b.mul(b.mul(NX, K), ci(4))
+            sbase = b.global_ptr_offset(
+                params["D"], b.mul(b.zext(info["pc"], I64), b.zext(slab, I64))
+            )
+            s_rsrc = b.buffer_rsrc(sbase, slab)
+        for xt in range(_XT):
+            for kt in range(KT):
+                u = b.add(ci(kt * 4), ubase)
+                el = b.add(wbase, b.add(b.mul(x16, ci(256)), b.mul(b.xor(u, x16), ci(8))))
+                b.smem_store_vN(st_s[g], [c0, el], b.vec_bitcast(accs[xt * KT + kt], half8), 8)
+            b.s_waitcnt(lgkmcnt=0)
+            b.s_barrier_bare()
+            for j in range(2):
+                it = b.add(t0, ci(512 * j))
+                wp = dv(it, 256)  # the region's wave position (xi, ki)
+                row = md(dv(it, 16), 16)
+                k8 = md(it, 16)
+                sums = []
+                for hh in range(2):
+                    u = b.add(b.mul(k8, c2), ci(hh))
+                    off = b.add(
+                        b.mul(wp, ci(WREG)),
+                        b.add(b.mul(row, ci(256)), b.mul(b.xor(u, row), ci(8))),
+                    )
+                    v0 = b.vec_bitcast(b.smem_load_vN(st_s[0], c0, off, dtype=io_type, n=8), f32x4)
+                    v1 = b.vec_bitcast(b.smem_load_vN(st_s[1], c0, off, dtype=io_type, n=8), f32x4)
+                    sums.append(b.fadd(v0, v1))
+                x = b.add(
+                    b.mul(tx, ci(BX)),
+                    b.add(b.mul(md(wp, 2), ci(64)), b.add(ci(16 * xt), row)),
+                )
+                k = b.add(b.mul(tk, ci(BK)), b.add(b.mul(dv(wp, 2), ci(128)), b.mul(k8, ci(8))))
+                ok = b.land(b.cmp_lt(x, NX), b.cmp_lt(k, K))
+                if SP == 1:
+                    lo = b.vec_bitcast(_trunc_f32(b, dtype, sums[0]), i32x2)
+                    hi = b.vec_bitcast(_trunc_f32(b, dtype, sums[1]), i32x2)
+                    val = b.vec_bitcast(
+                        b.vec_pack(
+                            [
+                                b.vec_extract(lo, 0),
+                                b.vec_extract(lo, 1),
+                                b.vec_extract(hi, 0),
+                                b.vec_extract(hi, 1),
+                            ],
+                            I32,
+                        ),
+                        half8,
+                    )
+                    off = b.select(ok, b.mul(b.add(b.mul(x, K), k), c2), oob)
+                    _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
+                else:
+                    off = b.select(ok, b.mul(b.add(b.mul(x, K), k), ci(4)), oob)
+                    b.buffer_store_vN_f32(s_rsrc, off, c0, sums[0], 4)
+                    off2 = b.select(ok, b.add(off, ci(16)), oob)
+                    b.buffer_store_vN_f32(s_rsrc, off2, c0, sums[1], 4)
+            b.s_waitcnt(lgkmcnt=0)
+            b.s_barrier_bare()
+
+    def run(g: int):
+        """Group g's items: group g stages its half of step j + 1 + g during
+        step j (its own entries read a step ahead)."""
+        outer = b.scf_for_iter(c0, rounds, c1, [("o_d", c0)], iv_name="rnd",
+                               elide_trailing_barrier=False)
+        with outer as (rnd, oc):
+            t = tile_of(rnd)
+            info = item_info(t)
+            wo = wlane(info["tk"])
+            ch0, ch1 = info["ch0"], info["ch1"]
+            # the previous item's reduce ended on a barrier: the stages are
+            # free; a wave's table rows are its own
+            build_tab(info["tx"])
+            cb0 = b.mul(ch0, ci(_CK * 2))
+            pro = [0, 1] if g == 1 else [0]  # group 1 also stages its half of step 1
+            for m in pro:
+                e = ent_of(m)
+                b.s_waitcnt(lgkmcnt=0)
+                for op in dma_ops(e, cb0, m, wo, m):
+                    _dma_lds_at(b, *op)
+            ent = ent_of(1 + g)  # the first step's copies (tap 1 + g of each chunk)
+            b.s_waitcnt(vmcnt=0, lgkmcnt=0)
+            b.s_barrier_bare()
+            if g == 1:
+                b.s_barrier_bare()  # group 1 runs one barrier behind
+            b.sched_barrier(0)
+            accs = [zero] * nacc
+            loop = b.scf_for_iter(
+                c0, b.sub(b.sub(ch1, ch0), c1), c1,
+                [(f"a{i}", v) for i, v in enumerate(accs)],
+                iv_name="chunk", elide_trailing_barrier=False,
+            )
+            with loop as (cc, lc):
+                la = list(lc[:nacc])
+                chb = b.mul(b.add(ch0, cc), ci(_CK * 2))
+                chn = b.add(chb, ci(_CK * 2))
+                e = ent
+                for tp in range(RS):
+                    tt = tp + 1 + g
+                    ops = dma_ops(e, chb if tt < RS else chn, tt % RS, wo, tt % 3)
+                    la, e = step(la, tp, ops, (tp + 2 + g) % RS if tp + 1 < RS else None)
+                b.scf_yield(*la)
+            la = list(loop.results)
+            # the last chunk: no copies past the item's last step
+            chb = b.mul(b.sub(ch1, c1), ci(_CK * 2))
+            e = ent
+            for tp in range(RS):
+                tt = tp + 1 + g
+                ops = dma_ops(e, chb, tt, wo, tt % 3) if tt < RS else []
+                la, e = step(la, tp, ops, tp + 2 + g if tp + 2 + g < RS else None)
+            b.s_setprio(0)
+            if g == 0:
+                b.s_barrier_bare()  # wait out group 1's last MFMA phase
+            reduce_store(la, info, g)
             b.sched_barrier(0)
             b.scf_yield(c0)
 

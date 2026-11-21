@@ -1268,6 +1268,9 @@ DGRAD_FLEX_KNOBS = (
 )
 # WIP: split_c of the 4-way in-block split tiles (cs=4, X128 x K128)
 FWD_FLEX_CS4_SPLITS = (1, 2, 3, 4)
+# WIP: split_c of the 2-way in-block split tiles (cs=2, X128 x K256; tap
+# counts that are a multiple of 3)
+FWD_FLEX_CS2_SPLITS = (1, 2, 3, 4)
 # WIP: (bk, split_c) of the flattened-reduction (flat) tiles, C % 64 != 0
 # (the A/B winners of a 23-point grid)
 FWD_FLEX_FLAT_KNOBS = ((256, 1), (192, 1), (128, 4))
@@ -3023,6 +3026,9 @@ def _knob_grid_base(
             if bk != 64:
                 yield dict(bk=bk, split_c=sc, bx=128)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
+            if bk == 256 and sc in FWD_FLEX_CS2_SPLITS:
+                yield dict(bk=bk, split_c=sc, bx=128, cs=2)
+                yield dict(bk=bk, split_c=sc, bx=128, cs=2, xcd=True)
             if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
                 yield dict(bk=bk, split_c=sc, bx=128, cs=4)
                 yield dict(bk=bk, split_c=sc, bx=128, cs=4, xcd=True)
