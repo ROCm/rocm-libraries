@@ -218,10 +218,32 @@ namespace TensileLite
                          std::string const&           detail,
                          std::vector<size_t> const&   order) override
             {
+                auto const& p = *m_origamiProblem;
+                if(status == origami::nn::olc::status_t::ok
+                   && origami::nn::olc::feature_dump_enabled())
+                {
+                    std::string text;
+                    for(std::size_t i = 0; i < order.size() && i < accepted().size(); ++i)
+                        text += concatenate("C\t",
+                                            p.size.m,
+                                            "\t",
+                                            p.size.n,
+                                            "\t",
+                                            p.size.k,
+                                            "\t",
+                                            p.batch,
+                                            "\t",
+                                            i,
+                                            "\t",
+                                            accepted()[i]->index,
+                                            "\t",
+                                            accepted()[i]->name(),
+                                            "\n");
+                    origami::nn::olc::feature_dump_write(text);
+                }
                 auto const& log = callLogger();
                 if(!log)
                     return;
-                auto const& p = *m_origamiProblem;
                 if(status != origami::nn::olc::status_t::ok)
                 {
                     log(concatenate("Origami OLC fallback (",
