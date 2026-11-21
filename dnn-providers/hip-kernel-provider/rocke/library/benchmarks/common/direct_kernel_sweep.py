@@ -1162,7 +1162,8 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
         fp.identity.wave_size,
         fp.identity.dtype_a,
         kn.get("kw16", 4),
-        tp.KW,
+        # a 1xS ``tp`` runs folded to Sx1 (``folded_1d_problem``): one column
+        tp.KW if tp.KH > 1 else 1,
         4 if kn.get("k4w") else 2,
         True,
     )
