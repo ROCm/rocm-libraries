@@ -366,13 +366,14 @@ struct GenerationRecipeAccess {
         const uint64_t raw = rawGenerationValue(
             bound.component, recipe.seed_, randomDomain(bound), indices, destination.shape(),
             logicalIndex + recipe.indexOffset_, destination.type());
-        const uint64_t offsetBits = bitOffset(destination.type(), elementOffset);
+        const uint64_t offsetBits = preparedBitOffset(destination.type(), elementOffset);
         if (bits <= 32) {
-            writePackedBits(destination.rawEncodedBackingStorage(), offsetBits, bits,
-                            static_cast<uint32_t>(raw));
+            preparedWritePackedBits(destination.rawEncodedBackingStorage(), offsetBits, bits,
+                                    static_cast<uint32_t>(raw));
         } else {
-            writeNative<uint64_t>(destination.rawEncodedBackingStorage(),
-                                  static_cast<size_t>(offsetBits / 8), raw);
+            std::memcpy(
+                destination.rawEncodedBackingStorage().data() + static_cast<size_t>(offsetBits / 8),
+                &raw, sizeof(raw));
         }
     }
 
@@ -740,9 +741,10 @@ struct GenerationRecipeAccess {
                              std::is_same_v<Pattern, Component::SerialIndexPattern>) {
             return encodeGeneratedInteger<Tag>(logicalIndex);
         } else {
-            return encodeScalarValueKnown<Tag>(
+            return encodeCheckedScalarCode<Tag>(
                 baseGenerationValueKnown<false>(pattern, recipe.seed_, randomDomain(bound), {},
-                                                shape, logicalIndex, destinationType, &values));
+                                                shape, logicalIndex, destinationType, &values),
+                implicitStorageConversionOptions(Tag::type));
         }
     }
 
@@ -791,8 +793,8 @@ struct GenerationRecipeAccess {
 
         for (size_t logicalIndex = fullGroupCount * elementsPerGroup; logicalIndex < elementCount;
              ++logicalIndex)
-            writePackedBits(storage, logicalIndex * bits, bits,
-                            static_cast<uint32_t>(encodedValue(logicalIndex)));
+            preparedWritePackedBits(storage, logicalIndex * bits, bits,
+                                    static_cast<uint32_t>(encodedValue(logicalIndex)));
         return true;
     }
 
@@ -915,12 +917,14 @@ struct GenerationRecipeAccess {
         // The random counter still selects one source candidate per logical element. Caching only
         // removes repeated conversion of that finite candidate set, so both the distribution and
         // the seed-to-output mapping remain unchanged.
-        using Encoded = decltype(encodeScalarValueKnown<Tag>(0.0));
+        using Encoded = decltype(encodeCheckedScalarCode<Tag>(
+            0.0, implicitStorageConversionOptions(Tag::type)));
         EncodedDiscreteLookup<Encoded> lookup;
         if constexpr (std::is_same_v<Pattern, Component::ChoicePattern>) {
             if (pattern.parameters.values.size() > maximumDiscreteLookupSize) return lookup;
             for (const double value : pattern.parameters.values)
-                lookup.values[lookup.size++] = encodeScalarValueKnown<Tag>(negate ? -value : value);
+                lookup.values[lookup.size++] = encodeCheckedScalarCode<Tag>(
+                    negate ? -value : value, implicitStorageConversionOptions(Tag::type));
         } else {
             const int64_t lower = pattern.parameters.lower;
             const int64_t upper = pattern.parameters.upper;
@@ -931,8 +935,8 @@ struct GenerationRecipeAccess {
                     std::is_same_v<Pattern, Component::AbsoluteUniformIntegerPattern>
                         ? std::abs(static_cast<double>(value))
                         : static_cast<double>(value);
-                lookup.values[lookup.size++] =
-                    encodeScalarValueKnown<Tag>(negate ? -generated : generated);
+                lookup.values[lookup.size++] = encodeCheckedScalarCode<Tag>(
+                    negate ? -generated : generated, implicitStorageConversionOptions(Tag::type));
             }
         }
         return lookup;
@@ -949,9 +953,11 @@ struct GenerationRecipeAccess {
             const uint64_t lastMantissa =
                 (static_cast<uint64_t>(bucket + 1) << uniformRealLookupShift) - 1U;
             const uint32_t first = static_cast<uint32_t>(
-                encodeScalarValueKnown<Tag>(uniformRealValue(pattern, firstMantissa)));
+                encodeCheckedScalarCode<Tag>(uniformRealValue(pattern, firstMantissa),
+                                             implicitStorageConversionOptions(Tag::type)));
             const uint32_t last = static_cast<uint32_t>(
-                encodeScalarValueKnown<Tag>(uniformRealValue(pattern, lastMantissa)));
+                encodeCheckedScalarCode<Tag>(uniformRealValue(pattern, lastMantissa),
+                                             implicitStorageConversionOptions(Tag::type)));
             values[bucket] =
                 first == last ? static_cast<uint16_t>(first) : ambiguousUniformRealLookupValue;
         }
@@ -1029,8 +1035,9 @@ struct GenerationRecipeAccess {
                         const uint64_t mantissa = counterRandom(seed, domain, logicalIndex) >> 11;
                         const uint16_t encoded = encodedValues[mantissa >> uniformRealLookupShift];
                         return encoded == ambiguousUniformRealLookupValue
-                                   ? encodeScalarValueKnown<Tag>(
-                                         uniformRealValue(pattern, mantissa))
+                                   ? encodeCheckedScalarCode<Tag>(
+                                         uniformRealValue(pattern, mantissa),
+                                         implicitStorageConversionOptions(Tag::type))
                                    : encoded;
                     });
             }

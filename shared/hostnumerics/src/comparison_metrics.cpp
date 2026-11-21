@@ -8,6 +8,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "detail/small_float_dispatch.hpp"
+
 namespace roc::hostnumerics::detail {
 double valueMagnitude(const ComparisonValue& value) {
     return value.complex ? std::hypot(value.real, value.imaginary) : std::abs(value.real);
@@ -45,14 +47,24 @@ double encodedUlpDistance(double exact, double approximation, ScalarType type) {
                 orderedFloatingEncoding(std::bit_cast<uint64_t>(approximation), 64);
             break;
         case ScalarType::Float16:
-            exactEncoding = orderedFloatingEncoding(encodeFloat16(static_cast<float>(exact)), 16);
+            exactEncoding =
+                orderedFloatingEncoding(static_cast<uint16_t>(encodeSmallFloat<ScalarType::Float16>(
+                                            static_cast<float>(exact), false, false)),
+                                        16);
             approximationEncoding =
-                orderedFloatingEncoding(encodeFloat16(static_cast<float>(approximation)), 16);
+                orderedFloatingEncoding(static_cast<uint16_t>(encodeSmallFloat<ScalarType::Float16>(
+                                            static_cast<float>(approximation), false, false)),
+                                        16);
             break;
         case ScalarType::BFloat16:
-            exactEncoding = orderedFloatingEncoding(encodeBFloat16(static_cast<float>(exact)), 16);
-            approximationEncoding =
-                orderedFloatingEncoding(encodeBFloat16(static_cast<float>(approximation)), 16);
+            exactEncoding = orderedFloatingEncoding(
+                static_cast<uint16_t>(encodeSmallFloat<ScalarType::BFloat16>(
+                    static_cast<float>(exact), false, false)),
+                16);
+            approximationEncoding = orderedFloatingEncoding(
+                static_cast<uint16_t>(encodeSmallFloat<ScalarType::BFloat16>(
+                    static_cast<float>(approximation), false, false)),
+                16);
             break;
         case ScalarType::Float8E4M3:
         case ScalarType::Float8E5M2:
@@ -63,15 +75,16 @@ double encodedUlpDistance(double exact, double approximation, ScalarType type) {
         case ScalarType::Float4E2M1:
         case ScalarType::E5M3:
         case ScalarType::E4M3: {
-            const SmallFloatFormat format = smallFloatFormat(type);
-            const uint64_t exactRaw = encodeSmallFloat(type, static_cast<float>(exact));
+            const SmallFloatFormat format = smallFloatFormatOf(type);
+            const uint32_t bits = smallFloatCodeBits(format);
+            const uint64_t exactRaw = encodeSmallFloatCode(type, static_cast<float>(exact));
             const uint64_t approximationRaw =
-                encodeSmallFloat(type, static_cast<float>(approximation));
+                encodeSmallFloatCode(type, static_cast<float>(approximation));
             exactEncoding =
-                format.hasSign ? orderedFloatingEncoding(exactRaw, format.totalBits) : exactRaw;
-            approximationEncoding =
-                format.hasSign ? orderedFloatingEncoding(approximationRaw, format.totalBits)
-                               : approximationRaw;
+                format.signMask != 0 ? orderedFloatingEncoding(exactRaw, bits) : exactRaw;
+            approximationEncoding = format.signMask != 0
+                                        ? orderedFloatingEncoding(approximationRaw, bits)
+                                        : approximationRaw;
             break;
         }
         case ScalarType::Boolean:

@@ -3,12 +3,20 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/tensor.hpp>
+#include <span>
+#include <type_traits>
 
 namespace roc::hostnumerics::detail {
 // Internal codecs for offsets in a Tensor whose constructor has validated the
 // full layout and backing storage, or a fixed scalar scratch buffer. These omit
-// structural checks; numerical conversions follow convertScalar's caller preconditions.
+// structural checks; numerical conversions follow decodeScalar's and
+// encodeScalar's caller preconditions.
 inline void preparedCopyBitRange(std::span<const std::byte> source, uint64_t sourceBitOffset,
                                  std::span<std::byte> destination, uint64_t destinationBitOffset,
                                  uint16_t bitCount) {
@@ -59,21 +67,13 @@ inline void preparedWritePackedBits(std::span<std::byte> storage, uint64_t offse
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset,
                                  const ScalarConversionOptions& options) {
-    constexpr auto type = Tag::type;
-    const uint64_t bits = static_cast<uint64_t>(offset) * scalarTypeInfo(type).storageBits;
-    if constexpr (!std::is_void_v<typename Tag::Storage>) {
-        typename Tag::Storage encoded;
-        std::memcpy(&encoded, storage.data() + static_cast<size_t>(offset) * sizeof(encoded),
-                    sizeof(encoded));
-        return decodeScalarValueKnown<Tag, Target>(encoded, options);
-    } else if constexpr (type == ScalarType::Int4) {
-        return convertScalar<Target>(signExtend(preparedReadPackedBits(storage, bits, 4), 4),
-                                     options.integerConversion());
-    } else {
-        return convertScalar<Target>(decodeSmallFloatKnown<type>(preparedReadPackedBits(
-                                         storage, bits, scalarTypeInfo(type).storageBits)),
-                                     options.integerConversion());
-    }
+    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
+    ScalarCode<Tag> code;
+    if constexpr (std::is_void_v<typename Tag::Storage>)
+        code = readPackedCode(storage, bits, Tag::storageBits);
+    else
+        std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
+    return decodeScalarCode<Tag, Target>(code, options);
 }
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
@@ -83,13 +83,12 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
                                const ScalarConversionOptions& options) {
-    constexpr auto count = scalarTypeInfo(Tag::type).storageBits;
-    const uint64_t bits = static_cast<uint64_t>(offset) * count;
-    const auto encoded = encodeScalarValueKnown<Tag>(value, options);
-    if constexpr (count % 8 == 0)
-        std::memcpy(storage.data() + static_cast<size_t>(bits / 8), &encoded, sizeof(encoded));
+    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
+    const ScalarCode<Tag> code = encodeCheckedScalarCode<Tag>(value, options);
+    if constexpr (std::is_void_v<typename Tag::Storage>)
+        writePackedCode(storage, bits, Tag::storageBits, code);
     else
-        preparedWritePackedBits(storage, bits, count, static_cast<uint32_t>(encoded));
+        std::memcpy(storage.data() + static_cast<size_t>(bits / 8), &code, sizeof(code));
 }
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value) {

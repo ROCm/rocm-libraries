@@ -98,14 +98,15 @@ ComparisonValue loadComparisonValueKnown(std::span<const std::byte> storage,
         };
     else if constexpr (type == ScalarType::Float16)
         return {
-            static_cast<double>(decodeFloat16(readNativeUnchecked.template operator()<uint16_t>())),
+            static_cast<double>(decodeSmallFloat<ScalarType::Float16>(
+                readNativeUnchecked.template operator()<uint16_t>())),
             0.0,
             false
         };
     else if constexpr (type == ScalarType::BFloat16)
         return {
-            static_cast<double>(
-                decodeBFloat16(readNativeUnchecked.template operator()<uint16_t>())),
+            static_cast<double>(decodeSmallFloat<ScalarType::BFloat16>(
+                readNativeUnchecked.template operator()<uint16_t>())),
             0.0,
             false
         };
@@ -128,7 +129,7 @@ ComparisonValue loadComparisonValueKnown(std::span<const std::byte> storage,
                          type == ScalarType::E5M3 || type == ScalarType::E4M3)
         return {
             static_cast<double>(
-                decodeSmallFloatKnown<type>(readNativeUnchecked.template operator()<uint8_t>())),
+                decodeSmallFloat<type>(readNativeUnchecked.template operator()<uint8_t>())),
             0.0,
             false
         };

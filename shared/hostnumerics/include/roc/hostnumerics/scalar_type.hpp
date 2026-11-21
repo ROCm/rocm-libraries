@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
-#include <roc/hostnumerics/scalar_conversion_options.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>

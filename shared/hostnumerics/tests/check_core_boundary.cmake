@@ -7,8 +7,7 @@ endif()
 
 set(core_headers
     "${CORE_INCLUDE_DIR}/layout.hpp"
-    "${CORE_INCLUDE_DIR}/scalar.hpp"
-    "${CORE_INCLUDE_DIR}/scalar_small_float.hpp"
+    "${CORE_INCLUDE_DIR}/detail/small_float.hpp"
     "${CORE_INCLUDE_DIR}/scalar_storage.hpp"
     "${CORE_INCLUDE_DIR}/scalar_type.hpp"
     "${CORE_INCLUDE_DIR}/shape.hpp"
@@ -47,26 +46,16 @@ foreach(
     endif()
 endforeach()
 
-file(READ "${CORE_INCLUDE_DIR}/scalar.hpp" scalar_contents)
-file(READ "${CORE_INCLUDE_DIR}/scalar_type.hpp" scalar_type_contents)
-string(APPEND scalar_contents "\n${scalar_type_contents}")
+file(READ "${CORE_INCLUDE_DIR}/scalar_type.hpp" scalar_contents)
 set(codec_contents)
 foreach(codec_header
-        scalar_small_float.hpp
+        detail/small_float.hpp
         scalar_storage.hpp)
     file(READ "${CORE_INCLUDE_DIR}/${codec_header}" codec_header_contents)
     string(APPEND codec_contents "\n${codec_header_contents}")
 endforeach()
 file(READ "${CORE_INCLUDE_DIR}/tensor.hpp" tensor_contents)
 
-string(FIND
-    "${scalar_contents}"
-    "#include <roc/hostnumerics/scalar_storage.hpp>"
-    scalar_storage_include_position
-)
-if(scalar_storage_include_position EQUAL -1)
-    message(FATAL_ERROR "scalar.hpp does not include its storage template definitions.")
-endif()
 foreach(required_scalar_declaration
         "enum class ScalarCategory"
         "enum class ScalarType"
@@ -76,7 +65,7 @@ foreach(required_scalar_declaration
     string(FIND "${scalar_contents}" "${required_scalar_declaration}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR
-            "scalar.hpp is missing scalar API declaration: ${required_scalar_declaration}")
+            "scalar_type.hpp is missing scalar API declaration: ${required_scalar_declaration}")
     endif()
 endforeach()
 
@@ -89,17 +78,17 @@ foreach(forbidden_scalar_declaration
     string(FIND "${scalar_contents}" "${forbidden_scalar_declaration}" position)
     if(NOT position EQUAL -1)
         message(FATAL_ERROR
-            "scalar.hpp contains tensor API declaration: ${forbidden_scalar_declaration}")
+            "scalar_type.hpp contains tensor API declaration: ${forbidden_scalar_declaration}")
     endif()
 endforeach()
 
 string(FIND
     "${tensor_contents}"
-    "#include <roc/hostnumerics/scalar.hpp>"
+    "#include <roc/hostnumerics/scalar_storage.hpp>"
     tensor_scalar_include_position
 )
 if(tensor_scalar_include_position EQUAL -1)
-    message(FATAL_ERROR "tensor.hpp does not preserve scalar API compatibility through scalar.hpp.")
+    message(FATAL_ERROR "tensor.hpp does not use the scalar storage API.")
 endif()
 foreach(forbidden_tensor_declaration
         "enum class ScalarCategory"

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "detail/generation_primitives.hpp"
+#include "detail/small_float_dispatch.hpp"
 
 namespace roc::hostnumerics::detail {
 ScalarType generationComponentType(ScalarType type) {
@@ -43,9 +44,9 @@ double typeMaximum(ScalarType requestedType) {
         case ScalarType::Int32:
             return std::numeric_limits<int32_t>::max();
         case ScalarType::Float16:
-            return decodeFloat16(0x7bffU);
+            return decodeSmallFloat<ScalarType::Float16>(0x7bffU);
         case ScalarType::BFloat16:
-            return decodeBFloat16(0x7f7fU);
+            return decodeSmallFloat<ScalarType::BFloat16>(0x7f7fU);
         case ScalarType::Float32:
             return std::numeric_limits<float>::max();
         case ScalarType::Float64:
@@ -59,8 +60,8 @@ double typeMaximum(ScalarType requestedType) {
         case ScalarType::Float8E5M2Fnuz:
         case ScalarType::E5M3:
         case ScalarType::E4M3: {
-            const SmallFloatFormat format = smallFloatFormat(type);
-            return decodeSmallFloat(type, format.maximumPositiveFiniteRaw);
+            const SmallFloatFormat format = smallFloatFormatOf(type);
+            return decodeSmallFloatCode(type, format.maximumFiniteMagnitude);
         }
         case ScalarType::Int4:
             return 7.0;
@@ -128,9 +129,9 @@ double typeDenormalMinimum(ScalarType requestedType) {
     const ScalarType type = generationComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
-            return decodeFloat16(0x0001U);
+            return decodeSmallFloat<ScalarType::Float16>(0x0001U);
         case ScalarType::BFloat16:
-            return decodeBFloat16(0x0001U);
+            return decodeSmallFloat<ScalarType::BFloat16>(0x0001U);
         case ScalarType::Float32:
             return std::numeric_limits<float>::denorm_min();
         case ScalarType::Float64:
@@ -144,7 +145,7 @@ double typeDenormalMinimum(ScalarType requestedType) {
         case ScalarType::Float8E5M2Fnuz:
         case ScalarType::E5M3:
         case ScalarType::E4M3:
-            return decodeSmallFloat(type, 1U);
+            return decodeSmallFloatCode(type, 1U);
         default:
             throw std::runtime_error("Requested scalar type has no denormal minimum.");
     }
@@ -154,9 +155,9 @@ double typeDenormalMaximum(ScalarType requestedType) {
     const ScalarType type = generationComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
-            return decodeFloat16(0x03ffU);
+            return decodeSmallFloat<ScalarType::Float16>(0x03ffU);
         case ScalarType::BFloat16:
-            return decodeBFloat16(0x007fU);
+            return decodeSmallFloat<ScalarType::BFloat16>(0x007fU);
         case ScalarType::Float32:
             return std::bit_cast<float>(0x007fffffU);
         case ScalarType::Float64:
@@ -170,8 +171,8 @@ double typeDenormalMaximum(ScalarType requestedType) {
         case ScalarType::Float8E5M2Fnuz:
         case ScalarType::E5M3:
         case ScalarType::E4M3: {
-            const SmallFloatFormat format = smallFloatFormat(type);
-            return decodeSmallFloat(type, (1U << format.mantissaBits) - 1U);
+            const SmallFloatFormat format = smallFloatFormatOf(type);
+            return decodeSmallFloatCode(type, (1U << format.mantissaBits) - 1U);
         }
         default:
             throw std::runtime_error("Requested scalar type has no denormal maximum.");
@@ -201,15 +202,15 @@ double decodeEncodedExponentKnown(uint64_t raw) {
     else if constexpr (Type == ScalarType::Float32)
         return std::bit_cast<float>(static_cast<uint32_t>(raw));
     else if constexpr (Type == ScalarType::Float16)
-        return decodeFloat16(static_cast<uint16_t>(raw));
+        return decodeSmallFloat<ScalarType::Float16>(static_cast<uint16_t>(raw));
     else if constexpr (Type == ScalarType::BFloat16)
-        return decodeBFloat16(static_cast<uint16_t>(raw));
+        return decodeSmallFloat<ScalarType::BFloat16>(static_cast<uint16_t>(raw));
     else if constexpr (Type == ScalarType::E8M0)
         return decodeE8M0(static_cast<uint8_t>(raw));
     else if constexpr (Type == ScalarType::E8M0Zero)
         return decodeE8M0Zero(static_cast<uint8_t>(raw));
-    else if constexpr (IsSmallFloatTypeV<Type>)
-        return decodeSmallFloatKnown<Type>(static_cast<uint32_t>(raw));
+    else if constexpr (isSmallFloat(Type))
+        return decodeSmallFloat<Type>(static_cast<uint32_t>(raw));
     else
         throw std::runtime_error("Random encoded-exponent source type is unsupported.");
 }
@@ -271,7 +272,7 @@ std::span<const uint8_t> finiteEncodedValues(ScalarType type) {
                                          ? decodeE8M0(static_cast<uint8_t>(raw))
                                      : candidateType == ScalarType::E8M0Zero
                                          ? decodeE8M0Zero(static_cast<uint8_t>(raw))
-                                         : decodeSmallFloat(candidateType, raw);
+                                         : decodeSmallFloatCode(candidateType, raw);
                 if (std::isfinite(value))
                     candidates[typeIndex].push_back(static_cast<uint8_t>(raw));
             }

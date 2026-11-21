@@ -5,7 +5,7 @@
 
 #include <array>
 #include <cmath>
-#include <roc/hostnumerics/scalar.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
 
 #include "prepared_scalar_storage.hpp"
 
@@ -74,6 +74,6 @@ class PreparedExactOutput {
 inline double roundExactOutput(double value, ScalarType type) {
     std::array<std::byte, 16> bytes{};
     encodeScalar(type, bytes, 0, value, exactOutputConversion());
-    return decodeScalar<double>(type, bytes, 0);
+    return decodeScalar<double>(type, bytes, 0, exactOutputConversion());
 }
 }  // namespace roc::hostnumerics::detail

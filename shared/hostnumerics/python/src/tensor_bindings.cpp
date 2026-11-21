@@ -36,7 +36,8 @@ std::vector<ptrdiff_t> strides(const Layout& layout) {
 
 template <typename Value, typename Tag>
 Value loadTensorValue(std::span<const std::byte> storage, ptrdiff_t logicalOffset) {
-    return detail::decodeScalarKnown<Tag, Value>(storage, logicalOffset);
+    return decodeScalar<Value>(Tag::type, storage, static_cast<size_t>(logicalOffset),
+                               detail::implicitNativeConversionOptions());
 }
 
 template <typename Value>

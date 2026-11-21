@@ -8,7 +8,7 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/scalar.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <stdexcept>
@@ -23,12 +23,10 @@
 
 namespace scalar_codec_test {
 namespace {
-using roc::hostnumerics::convertScalar;
 using roc::hostnumerics::E8M0Underflow;
 using roc::hostnumerics::FloatingOverflow;
 using roc::hostnumerics::FloatingRounding;
 using roc::hostnumerics::FloatingSourcePrecision;
-using roc::hostnumerics::IntegerConversionOptions;
 using roc::hostnumerics::IntegerOverflow;
 using roc::hostnumerics::IntegerRounding;
 using roc::hostnumerics::isConcreteScalarType;
@@ -43,6 +41,14 @@ using roc::hostnumerics::scalarTypeInfos;
 using roc::hostnumerics::Shape;
 using roc::hostnumerics::Tensor;
 using roc::hostnumerics::visitScalarType;
+
+// These tests predate the landed scalar storage API, which keeps native conversion
+// internal and takes every policy through ScalarConversionOptions.
+using IntegerConversionOptions = ScalarConversionOptions;
+template <typename Target, typename Source>
+Target convertScalar(Source source, const ScalarConversionOptions& options) {
+    return roc::hostnumerics::detail::convertNativeScalar<Target>(source, options);
+}
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::requireThrows;
 

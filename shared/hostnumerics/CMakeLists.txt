@@ -135,10 +135,6 @@ target_sources(hostnumerics-core
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/layout.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/expected.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/integer_conversion.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar_conversion_options.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar_traits.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar_small_float.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar_storage.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/scalar_type.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/index_range.hpp"
@@ -148,6 +144,7 @@ target_sources(hostnumerics-core
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/shape.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/detail/layout_offset.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/detail/prime.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/detail/small_float.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/tensor.hpp"
 )
 set_target_properties(hostnumerics-core

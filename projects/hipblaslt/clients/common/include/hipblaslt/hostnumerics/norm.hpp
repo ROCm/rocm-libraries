@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <hipblaslt/hipblaslt.h>
 #include <optional>
-#include <roc/hostnumerics/scalar.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
 
 // These are product-level acceptance policies, not numerical mechanics.
 // Problem/architecture-specific callers may widen them. Types without a

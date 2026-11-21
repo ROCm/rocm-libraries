@@ -22,6 +22,7 @@
 #include "detail/layout_analysis.hpp"
 #include "detail/mx_packing.hpp"
 #include "detail/runtime_tensor_io.hpp"
+#include "detail/small_float_dispatch.hpp"
 #include "detail/tensor_storage.hpp"
 #include "detail/threading.hpp"
 
@@ -111,28 +112,28 @@ bool isSupportedTypePair(ScalarType dataType, ScalarType scaleType) {
 }
 
 uint8_t dataRawForValue(ScalarType type, double value) {
-    return static_cast<uint8_t>(detail::encodeSmallFloat(type, static_cast<float>(value)));
+    return static_cast<uint8_t>(detail::encodeSmallFloatCode(type, static_cast<float>(value)));
 }
 
 double dataValueForRaw(ScalarType type, uint8_t raw) {
-    return detail::decodeSmallFloat(type, raw);
+    return detail::decodeSmallFloatCode(type, raw);
 }
 
 uint8_t scaleRawForValue(ScalarType type, double value) {
-    if (type == ScalarType::E8M0) return detail::encodeE8M0(static_cast<float>(value));
+    if (type == ScalarType::E8M0) return detail::encodeE8M0(static_cast<float>(value), false);
     if (type == ScalarType::E8M0Zero) return detail::encodeE8M0Zero(static_cast<float>(value));
-    return static_cast<uint8_t>(detail::encodeSmallFloat(type, static_cast<float>(value)));
+    return static_cast<uint8_t>(detail::encodeSmallFloatCode(type, static_cast<float>(value)));
 }
 
 double scaleValueForRaw(ScalarType type, uint8_t raw) {
     if (type == ScalarType::E8M0) return detail::decodeE8M0(raw);
     if (type == ScalarType::E8M0Zero) return detail::decodeE8M0Zero(raw);
-    return detail::decodeSmallFloat(type, raw);
+    return detail::decodeSmallFloatCode(type, raw);
 }
 
 uint8_t maximumScaleRaw(ScalarType type) {
     if (type == ScalarType::E8M0 || type == ScalarType::E8M0Zero) return 0xfeU;
-    return static_cast<uint8_t>(detail::smallFloatFormat(type).maximumPositiveFiniteRaw);
+    return static_cast<uint8_t>(detail::smallFloatFormatOf(type).maximumFiniteMagnitude);
 }
 
 struct ScaleCandidate {
@@ -233,19 +234,19 @@ std::vector<double> decodedDataValues(ScalarType dataType) {
 
 uint8_t constrainDataRawToInterval(ScalarType dataType, uint8_t raw, double scale, double minimum,
                                    double maximum, const std::vector<double>& dataValues) {
-    const detail::SmallFloatFormat format = detail::smallFloatFormat(dataType);
-    const uint8_t signMask = static_cast<uint8_t>(1U << (format.totalBits - 1U));
+    const detail::SmallFloatFormat format = detail::smallFloatFormatOf(dataType);
+    const uint8_t signMask = static_cast<uint8_t>(format.signMask);
     uint8_t sign = raw & signMask;
     uint8_t magnitude = raw & static_cast<uint8_t>(signMask - 1U);
 
-    for (uint32_t attempt = 0; attempt <= format.maximumPositiveFiniteRaw; ++attempt) {
+    for (uint32_t attempt = 0; attempt <= format.maximumFiniteMagnitude; ++attempt) {
         const double represented = dataValues[sign | magnitude] * scale;
         if (represented >= minimum && represented <= maximum) return sign | magnitude;
 
         const bool negative = sign != 0;
         const bool increaseMagnitude = represented < minimum ? !negative : negative;
         if (increaseMagnitude) {
-            if (magnitude == format.maximumPositiveFiniteRaw) break;
+            if (magnitude == format.maximumFiniteMagnitude) break;
             ++magnitude;
         } else {
             if (magnitude == 0) break;

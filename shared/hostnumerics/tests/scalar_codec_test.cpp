@@ -109,21 +109,24 @@ TEST(ScalarStorageTutorial, PackFp4AndFp6) {
         FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
         FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
     std::array<std::byte, 1> fp4{};
-    detail::encodeScalar(ScalarType::Float4E2M1, fp4, 0, 0.5, options);
-    detail::encodeScalar(ScalarType::Float4E2M1, fp4, 1, 3.0, options);
+    roc::hostnumerics::encodeScalar(ScalarType::Float4E2M1, fp4, 0, 0.5, options);
+    roc::hostnumerics::encodeScalar(ScalarType::Float4E2M1, fp4, 1, 3.0, options);
     EXPECT_EQ(fp4[0], std::byte{0x51});
-    EXPECT_EQ(detail::decodeScalar<float>(ScalarType::Float4E2M1, fp4, 1, options), 3.0f);
+    EXPECT_EQ(roc::hostnumerics::decodeScalar<float>(ScalarType::Float4E2M1, fp4, 1, options),
+              3.0f);
 
     // FP6 element 1 occupies bits 6-11, so it changes parts of two bytes.
     std::array<std::byte, 3> fp6{std::byte{0xff}, std::byte{0xff}, std::byte{0xff}};
-    detail::encodeScalar(ScalarType::Float6E3M2, fp6, 1, 1.0, options);
+    roc::hostnumerics::encodeScalar(ScalarType::Float6E3M2, fp6, 1, 1.0, options);
     EXPECT_EQ(fp6[0], std::byte{0x3f});
     EXPECT_EQ(fp6[1], std::byte{0xf3});
     EXPECT_EQ(fp6[2], std::byte{0xff});
-    EXPECT_EQ(detail::decodeScalar<float>(ScalarType::Float6E3M2, fp6, 1, options), 1.0f);
+    EXPECT_EQ(roc::hostnumerics::decodeScalar<float>(ScalarType::Float6E3M2, fp6, 1, options),
+              1.0f);
     // Element 3 ends at the last storage bit and is also valid.
-    detail::encodeScalar(ScalarType::Float6E3M2, fp6, 3, 1.0, options);
-    EXPECT_EQ(detail::decodeScalar<float>(ScalarType::Float6E3M2, fp6, 3, options), 1.0f);
+    roc::hostnumerics::encodeScalar(ScalarType::Float6E3M2, fp6, 3, 1.0, options);
+    EXPECT_EQ(roc::hostnumerics::decodeScalar<float>(ScalarType::Float6E3M2, fp6, 3, options),
+              1.0f);
 }
 
 TEST(ScalarStorageTutorial, EncodeSpecialValues) {
@@ -134,19 +137,21 @@ TEST(ScalarStorageTutorial, EncodeSpecialValues) {
         FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
     std::array<std::byte, 1> storage{};
     const double infinity = std::numeric_limits<double>::infinity();
-    detail::encodeScalar(ScalarType::Float8E5M2, storage, 0, infinity, options);
+    roc::hostnumerics::encodeScalar(ScalarType::Float8E5M2, storage, 0, infinity, options);
     EXPECT_EQ(storage[0], std::byte{0x7c});
-    EXPECT_EQ(detail::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options), infinity);
-    detail::encodeScalar(ScalarType::Float8E5M2, storage, 0,
-                         std::numeric_limits<double>::quiet_NaN(), options);
+    EXPECT_EQ(roc::hostnumerics::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options),
+              infinity);
+    roc::hostnumerics::encodeScalar(ScalarType::Float8E5M2, storage, 0,
+                                    std::numeric_limits<double>::quiet_NaN(), options);
     EXPECT_EQ(storage[0], std::byte{0x7f});
-    EXPECT_TRUE(
-        std::isnan(detail::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options)));
+    EXPECT_TRUE(std::isnan(
+        roc::hostnumerics::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options)));
     // Finite saturation clamps infinity but leaves NaN as NaN.
     options.floatingOverflow = FloatingOverflow::SaturateFinite;
-    detail::encodeScalar(ScalarType::Float8E5M2, storage, 0, infinity, options);
+    roc::hostnumerics::encodeScalar(ScalarType::Float8E5M2, storage, 0, infinity, options);
     EXPECT_EQ(storage[0], std::byte{0x7b});
-    EXPECT_EQ(detail::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options), 57344.0);
+    EXPECT_EQ(roc::hostnumerics::decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options),
+              57344.0);
 }
 
 TEST(ScalarCodecsDeathTest, AssertsStoragePreconditions) {
@@ -157,15 +162,17 @@ TEST(ScalarCodecsDeathTest, AssertsStoragePreconditions) {
         FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
         FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
     std::array<std::byte, 3> storage{};
-    EXPECT_DEATH(detail::encodeScalar(ScalarType::Float16, storage, 1, 1.0, options), "byteOffset");
-    EXPECT_DEATH(detail::encodeScalar(ScalarType::Float6E3M2, storage, 4, 1.0, options),
+    EXPECT_DEATH(roc::hostnumerics::encodeScalar(ScalarType::Float16, storage, 1, 1.0, options),
+                 "byteOffset");
+    EXPECT_DEATH(roc::hostnumerics::encodeScalar(ScalarType::Float6E3M2, storage, 4, 1.0, options),
                  "storage.size");
-    EXPECT_DEATH(detail::decodeScalar<float>(ScalarType::Float6E3M2, storage, -1, options),
-                 "logicalOffset >= 0");
     EXPECT_DEATH(
-        detail::decodeScalar<float>(ScalarType::Float32, std::span<const std::byte>{}, 0, options),
-        "byteOffset");
-    EXPECT_DEATH(detail::encodeScalar(ScalarType::Count, storage, 0, 1.0, options),
+        roc::hostnumerics::decodeScalar<float>(ScalarType::Float6E3M2, storage, -1, options),
+        "logicalOffset >= 0");
+    EXPECT_DEATH(roc::hostnumerics::decodeScalar<float>(ScalarType::Float32,
+                                                        std::span<const std::byte>{}, 0, options),
+                 "byteOffset");
+    EXPECT_DEATH(roc::hostnumerics::encodeScalar(ScalarType::Count, storage, 0, 1.0, options),
                  "isConcreteScalarType");
 #else
     GTEST_SKIP() << "Input requirements are checked only when assertions are enabled.";
@@ -182,9 +189,10 @@ TEST(ScalarCodecs, NativeValuesRoundTrip) {
         SCOPED_TRACE(scalarTypeName(nativeScalarType<T>));
         std::array<std::byte, sizeof(T) * N> storage{};
         for (size_t i = 0; i < N; ++i)
-            detail::encodeScalar(nativeScalarType<T>, storage, i, values[i], options);
+            roc::hostnumerics::encodeScalar(nativeScalarType<T>, storage, i, values[i], options);
         for (size_t i = 0; i < N; ++i) {
-            const T decoded = detail::decodeScalar<T>(nativeScalarType<T>, storage, i, options);
+            const T decoded =
+                roc::hostnumerics::decodeScalar<T>(nativeScalarType<T>, storage, i, options);
             EXPECT_EQ(decoded, values[i]) << "element " << i;
             if constexpr (std::is_floating_point_v<T>)
                 EXPECT_EQ(std::signbit(decoded), std::signbit(values[i]));
@@ -283,9 +291,10 @@ TEST(ScalarCodecs, KnownFloatingEncodings) {
         SCOPED_TRACE(::testing::Message()
                      << scalarTypeName(example.type) << " code " << example.code);
         const auto expected = codeStorage(example.type, example.code);
-        EXPECT_EQ(detail::decodeScalar<float>(example.type, expected, 0, options), example.value);
+        EXPECT_EQ(roc::hostnumerics::decodeScalar<float>(example.type, expected, 0, options),
+                  example.value);
         std::array<std::byte, 2> actual{};
-        detail::encodeScalar(example.type, actual, 0, example.value, options);
+        roc::hostnumerics::encodeScalar(example.type, actual, 0, example.value, options);
         EXPECT_EQ(actual, expected);
     }
 }
@@ -315,11 +324,12 @@ TEST(ScalarCodecs, KnownNanAndNegativeZeroEncodings) {
     for (const auto& [type, codes] : nanCodes) {
         SCOPED_TRACE(scalarTypeName(type));
         for (const uint16_t code : codes)
-            EXPECT_TRUE(
-                std::isnan(detail::decodeScalar<float>(type, codeStorage(type, code), 0, options)))
+            EXPECT_TRUE(std::isnan(
+                roc::hostnumerics::decodeScalar<float>(type, codeStorage(type, code), 0, options)))
                 << "code " << code;
         std::array<std::byte, 2> actual{};
-        detail::encodeScalar(type, actual, 0, std::numeric_limits<float>::quiet_NaN(), options);
+        roc::hostnumerics::encodeScalar(type, actual, 0, std::numeric_limits<float>::quiet_NaN(),
+                                        options);
         EXPECT_EQ(actual, codeStorage(type, codes.front()));
     }
 
@@ -333,7 +343,7 @@ TEST(ScalarCodecs, KnownNanAndNegativeZeroEncodings) {
     for (const auto& [type, code] : negativeZeros) {
         SCOPED_TRACE(scalarTypeName(type));
         std::array<std::byte, 2> actual{};
-        detail::encodeScalar(type, actual, 0, -0.0f, options);
+        roc::hostnumerics::encodeScalar(type, actual, 0, -0.0f, options);
         EXPECT_EQ(actual, codeStorage(type, code));
     }
 }

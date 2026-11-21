@@ -131,6 +131,7 @@ add_executable(
     reshape_permutation_test.cpp
     expected_test.cpp
     integer_conversion_test.cpp
+    scalar_storage_test.cpp
     result_integration_test.cpp
     layout_test.cpp
     core_test.cpp

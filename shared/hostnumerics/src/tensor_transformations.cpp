@@ -29,7 +29,8 @@ const std::array<float, size_t{1} << 16>& float16DecodeTable() {
     static const std::array<float, size_t{1} << 16> values = [] {
         std::array<float, size_t{1} << 16> result{};
         for (size_t value = 0; value < result.size(); ++value)
-            result[value] = detail::decodeFloat16(static_cast<uint16_t>(value));
+            result[value] =
+                detail::decodeSmallFloat<ScalarType::Float16>(static_cast<uint16_t>(value));
         return result;
     }();
     return values;
@@ -98,18 +99,18 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, ptrdiff_t sour
                                                        sizeof(typename SourceTag::Storage),
                             sizeof(encoded));
                 if constexpr (UseFloat16Lookup && SourceTag::type == ScalarType::Float16)
-                    value = convertScalar<Intermediate>(float16Values[encoded],
-                                                        options.integerConversion());
-                else
                     value =
-                        detail::decodeScalarValueKnown<SourceTag, Intermediate>(encoded, options);
+                        detail::convertNativeScalar<Intermediate>(float16Values[encoded], options);
+                else
+                    value = detail::decodeScalarCode<SourceTag, Intermediate>(encoded, options);
             } else {
                 value = detail::preparedDecodeScalarKnown<SourceTag, Intermediate>(
                     sourceStorage, sourceOffset, options);
             }
 
             if constexpr (!std::is_void_v<typename DestinationTag::Storage>) {
-                const auto encoded = detail::encodeScalarValueKnown<DestinationTag>(value, options);
+                const auto encoded =
+                    detail::encodeCheckedScalarCode<DestinationTag>(value, options);
                 std::memcpy(destinationStorage.data() +
                                 static_cast<size_t>(destinationOffset) * sizeof(encoded),
                             &encoded, sizeof(encoded));

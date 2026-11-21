@@ -8,6 +8,7 @@
 #include <roc/hostnumerics/scalar_storage.hpp>
 
 #include "detail/checked_arithmetic.hpp"
+#include "detail/prepared_scalar_storage.hpp"
 
 namespace roc::hostnumerics::detail {
 std::vector<std::byte> packRawValues(std::span<const uint8_t> rawValues, uint16_t bitsPerValue,
@@ -47,8 +48,8 @@ std::vector<std::byte> packRawValues(std::span<const uint8_t> rawValues, uint16_
         }
     } else {
         for (size_t index = 0; index < rawValues.size(); ++index)
-            writePackedBits(storage, index * static_cast<size_t>(bitsPerValue), bitsPerValue,
-                            rawValues[index]);
+            preparedWritePackedBits(storage, index * static_cast<size_t>(bitsPerValue),
+                                    bitsPerValue, rawValues[index]);
     }
     return storage;
 }

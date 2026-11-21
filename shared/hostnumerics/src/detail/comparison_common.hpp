@@ -40,7 +40,10 @@ bool allCloseOnlyComparison(const ComparisonOptions& options);
 template <typename T>
 ComparisonValue typedComparisonValue(const T& value) {
     using Value = std::remove_cvref_t<T>;
-    if constexpr (RuntimeIsComplexV<Value>) {
+    if constexpr (requires {
+                      value.real();
+                      value.imag();
+                  }) {
         return {
             static_cast<double>(value.real()),
             static_cast<double>(value.imag()),
