@@ -100,6 +100,8 @@ CS4_WT_BITS = 1
 # WIP cs 2 wt: the transposing reads' lane part formed once per kernel (one
 # VGPR) instead of per step
 CS2_WT_HOIST = 1
+# WIP cs 4 wt: the same, formed once per kernel (needs CS4_WT_BITS)
+CS4_WT_HOIST = 1
 # WIP: the epilogue's store offsets as one select per 16-pixel tile plus the
 # channel step as the store's immediate offset (K range: a compare of the
 # lane's channel with a scalar limit per store)
@@ -1716,12 +1718,17 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     ),
                 )
 
+            t_l0 = [t_lane()] if CS4_WT_HOIST else None
             frags_in = frags
 
             def frags(st: int):
                 _, bb = frags_in(st, a_frags=False)
                 a = []
-                t_l = t_lane()  # per step: a kept register costs spills
+                if CS4_WT_HOIST:
+                    # the kernel's lane part (one VGPR), laundered per step
+                    t_l = b.inline_asm("", "=v,0", [t_l0[0]], I32, sideeffect=True)
+                else:
+                    t_l = t_lane()  # per step: a kept register costs spills
                 for kt in range(KT):
                     if CS4_WT_BITS:
                         base = b.lshr(b.xor(t_l, ci(kt * 32)) if kt else t_l, c1)
