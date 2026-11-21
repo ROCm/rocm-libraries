@@ -1229,8 +1229,8 @@ class WgradSlabFoldSpec:
 
     A block owns ``4 * 256 / slices`` consecutive dW elements: its threads are
     ``slices`` slices of quads, each slice loads every ``slices``-th slab as
-    16-byte vectors through a buffer descriptor (the slabs past the last read
-    0), and the slices meet in LDS. Shape-generic: ``parts`` and ``n`` are
+    16-byte vectors through a buffer descriptor (an index past the last slab
+    loads out of range, i.e. 0), and the slices meet in LDS. Shape-generic: ``parts`` and ``n`` are
     kernargs.
     """
 
@@ -1312,8 +1312,9 @@ def build_wgrad_slab_fold(spec: WgradSlabFoldSpec, arch: str = "gfx950") -> Kern
     q = b.mod(tid, ci(Q))
     slc = b.div(tid, ci(Q))
     e0 = b.mul(b.block_id_x(), ci(E))
-    # Byte offset of this thread's quad in slab 0 and the slab stride; a slab
-    # index past the last lands past ws_bytes, so its load reads 0.
+    # Byte offset of this thread's quad in slab 0 and the slab stride. A slab
+    # index past the last loads from offset -16 (past any buffer), which
+    # reads 0: the scratch may be bigger than this call's slabs.
     q_bytes = b.mul(b.add(e0, b.mul(q, ci(4))), ci(4))
     slab_bytes = b.mul(n_el, ci(4))
     zero4 = b.vec_pack([b.const_f32(0.0)] * 4, F32)
@@ -1331,7 +1332,11 @@ def build_wgrad_slab_fold(spec: WgradSlabFoldSpec, arch: str = "gfx950") -> Kern
         vals = []
         for j in range(U):
             pidx = b.add(slc, b.mul(b.add(b.mul(it, ci(U)), ci(j)), ci(S)))
-            voff = b.add(q_bytes, b.mul(pidx, slab_bytes))
+            voff = b.select(
+                b.cmp_lt(pidx, parts),
+                b.add(q_bytes, b.mul(pidx, slab_bytes)),
+                ci(-16),
+            )
             vals.append(b.buffer_load_vN(rsrc, voff, ci(0), F32, 4))
         for j in range(U):
             acc[j] = b.fadd(acc[j], vals[j])
