@@ -109,23 +109,88 @@ EPI_IMM = 1
 # WIP: group 0 issues one DMA after every K2_DMIX fragment reads (0: all first)
 K2_DMIX = 3
 K3_PROBE = 0  # WIP timing probes (wrong results): 1 epilogue stores off, 2 no table build at a tile change
+# WIP: the division magic numbers without a 64-bit division (see _Div)
+P1_DIV = 1
+# WIP: the kernel's division magic numbers formed in one VALU sequence, lane
+# i for divisor i (with P1_DIV's method), read back by v_readlane
+P1_VEC = 1
+# WIP: the item walk without a signed division by the grid size: the grid
+# is PERSIST (a power of two) or every item, so the rounds come from a shift
+# and a mask (1), and (b + i ROT) % G is a mask, or b in the only round (2)
+# (either moves the bk 256 kernels into VGPR spills); 4: the rounds from the
+# grid size's _Div magic
+P1_WALK = 4
+# WIP: an item's valid tap rows / columns in closed form (a clamp and, with
+# dilation, a constant division per bound) instead of a compare per tap
+P3_TAPS = 1
+# WIP: the kernel's first weight DMAs before the offset table build (off:
+# VGPR spills on bk 256)
+P2_WFIRST = 0
+# WIP: group 1 issues step 1's DMAs before the first barrier (vmcnt leaves
+# them in flight)
+P2_G1PRE = 1
+# WIP: an item's first step peeled, its MFMAs on C = 0 (no accumulator
+# zeroing at the item's start); off: VGPR spills on bk 256
+P2_ZF = 0
+# WIP: the round loop carries the item's step count (the next item's formed
+# after this item's epilogue, not at the round's start): 1 (and 3) not wt,
+# 4 all; 2 (3: wt) from the cursor when it is still in the round's item.
+# wt bk 256 spills 3 VGPRs with any of them
+P2_STEPS = 1
+# WIP: the lane-derived LDS bases formed per group from an opaque lane (else
+# formed once above the group branch, held across it: SGPR / VGPR spills)
+P2_LB = 1
 
 
 class _Div:
     """Division by a runtime divisor 1 <= d < 2^24 of numerators in
     [0, 2^31): q = (mulhi(n, m) + n) >> l with l = bit length of d - 1 and
     m = floor(2^32 (2^l - d) / d) + 1, formed once per kernel (the generic
-    signed division expands to ~30 instructions per use)."""
+    signed division expands to ~30 instructions per use). With ``P1_DIV``
+    the magic's quotient comes in two 16-bit halves, each an f32 estimate
+    (|error| < 1 / 64) rounded to an integer and corrected once by its
+    remainder, instead of a 64-bit division (~120 instructions)."""
 
-    def __init__(self, b: IRBuilder, d: Value):
+    def __init__(self, b: IRBuilder, d: Value, ml=None):
         self.b, self.d = b, d
+        if ml is not None:  # (magic, shift) formed elsewhere (_divs)
+            self.m, self.l = ml
+            return
         c0, c1 = b.const_i32(0), b.const_i32(1)
         # bit length of d - 1 from the exponent of its (exact) float
         e = b.lshr(b.bitcast(b.sitofp_f32(b.sub(d, c1)), I32), b.const_i32(23))
         self.l = b.smax(b.sub(e, b.const_i32(126)), c0)
         a = b.sub(b.shl(c1, self.l), d)
-        q = b.div(b.shl(b.zext(a, I64), b.const_i64(32)), b.zext(d, I64))
-        self.m = b.add(b.trunc(q, I32), c1)
+        if not P1_DIV:
+            q = b.div(b.shl(b.zext(a, I64), b.const_i64(32)), b.zext(d, I64))
+            self.m = b.add(b.trunc(q, I32), c1)
+            return
+        rd = b.fmul(b.rcp_fast(b.sitofp_f32(d)), b.const_f32(65536.0))
+
+        def half(n: Value):
+            """(floor(n 2^16 / d), remainder) for 0 <= n < d."""
+            est = b.fmul(b.sitofp_f32(n), rd)
+            # round to nearest: the float of 2^23 + est has an ulp of 1
+            q = b.sub(b.bitcast(b.fadd(est, b.const_f32(8388608.0)), I32), b.const_i32(0x4B000000))
+            # the remainder is small (|r| < d): its low 32 bits, from i64
+            # products (an i32 product of these would overflow)
+            r = b.trunc(
+                b.sub(
+                    b.shl(b.zext(n, I64), b.const_i64(16)),
+                    b.mul(b.zext(q, I64), b.zext(d, I64)),
+                ),
+                I32,
+            )
+            # the estimate is never low: only a round-up to correct
+            neg = b.cmp_lt(r, c0)
+            return b.sub(q, b.select(neg, c1, c0)), b.add(r, b.select(neg, d, c0))
+
+        qh, r = half(a)
+        ql, _ = half(r)
+        # the float steps run in VALU: the results made scalar again (else
+        # every use of the magic moves to VALU, and its registers with it)
+        self.l = b.readfirstlane(self.l)
+        self.m = b.readfirstlane(b.add(b.shl(qh, b.const_i32(16)), b.add(ql, c1)))
 
     def div(self, n: Value) -> Value:
         b = self.b
@@ -134,6 +199,43 @@ class _Div:
     def mod(self, n: Value) -> Value:
         b = self.b
         return b.sub(n, b.mul(self.div(n), self.d))
+
+
+def _divs(b: IRBuilder, lane: Value, ds: List[Value]) -> List[_Div]:
+    """:class:`_Div` of each divisor in ``ds`` with the magic numbers formed
+    together, lane i for divisor i (one VALU sequence instead of one per
+    divisor), then read back from the lanes."""
+    if not P1_VEC:
+        return [_Div(b, d) for d in ds]
+    c0, c1 = b.const_i32(0), b.const_i32(1)
+    d = c1
+    for i in reversed(range(len(ds))):
+        d = b.select(b.cmp_eq(lane, b.const_i32(i)), ds[i], d)
+    e = b.lshr(b.bitcast(b.sitofp_f32(b.sub(d, c1)), I32), b.const_i32(23))
+    l = b.smax(b.sub(e, b.const_i32(126)), c0)
+    a = b.sub(b.shl(c1, l), d)
+    rd = b.fmul(b.rcp_fast(b.sitofp_f32(d)), b.const_f32(65536.0))
+
+    def half(n: Value):
+        est = b.fmul(b.sitofp_f32(n), rd)
+        q = b.sub(b.bitcast(b.fadd(est, b.const_f32(8388608.0)), I32), b.const_i32(0x4B000000))
+        r = b.trunc(
+            b.sub(
+                b.shl(b.zext(n, I64), b.const_i64(16)),
+                b.mul(b.zext(q, I64), b.zext(d, I64)),
+            ),
+            I32,
+        )
+        neg = b.cmp_lt(r, c0)
+        return b.sub(q, b.select(neg, c1, c0)), b.add(r, b.select(neg, d, c0))
+
+    qh, r = half(a)
+    ql, _ = half(r)
+    m = b.add(b.shl(qh, b.const_i32(16)), b.add(ql, c1))
+    return [
+        _Div(b, ds[i], (b.readlane(m, b.const_i32(i)), b.readlane(l, b.const_i32(i))))
+        for i in range(len(ds))
+    ]
 
 
 def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) -> None:
@@ -582,6 +684,22 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     wk = md(wq, WKN)
     wx = dv(wq, WKN)
 
+    def lane_bases():
+        """Lane-derived LDS bases, formed once (the fragment reads add
+        constants): input granule, input / weight fragment rows, table row."""
+        h_r16, h_q = md(lane, 16), dv(lane, 16)
+        h_l8 = dv(lane, 8)
+        h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
+        h_xin, h_kw = [], []
+        for h in range(2):
+            sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
+            xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(XT * 16))), h_r16)
+            krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
+            h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
+            h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
+        h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+        return h_gran, h_xin, h_kw, h_tab
+
     def opaque_lane() -> Value:
         # lane-derived addressing is recomputed where it is used instead of
         # being hoisted into long-lived VGPRs
@@ -626,13 +744,19 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
     # ds forms its pixel indices in ds_pix (no hw)
-    f_hw = None if DS else _Div(b, hw)
-    f_wo, f_nkt, f_g = _Div(b, p_Wo), _Div(b, nkt), _Div(b, G)
+    dl = ([] if DS else [hw]) + [p_Wo, nkt] + ([] if P1_WALK & 2 else [G])
+    if spec.flat:
+        dl.append(b.div(C, ci(8)))
+    fd = _divs(b, lane, dl)
+    f_hw = None if DS else fd.pop(0)
+    f_wo, f_nkt = fd.pop(0), fd.pop(0)
+    f_g = None if P1_WALK & 2 else fd.pop(0)
+    f_cg0 = fd.pop(0) if spec.flat else None
     FLAT = spec.flat
     if FLAT:
         CG = b.div(C, ci(8))  # granules per tap
         RSG = b.mul(ci(R * S), CG)  # granules of a reduction row
-        f_cg = _Div(b, CG)
+        f_cg = f_cg0
         nch = b.div(b.add(RSG, ci(7)), ci(8))
     elif spec.c_tail:
         nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
@@ -646,7 +770,18 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         g8 = b.div(G, ci(8))
         xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
         blk = b.select(b.cmp_eq(b.mod(G, ci(8)), c0), xr, blk)
-    full, part = b.div(TI, G), b.mod(TI, G)
+    if P1_WALK & 1:
+        # G = PERSIST (a power of two) when TI >= PERSIST, else TI (one round)
+        assert PERSIST & (PERSIST - 1) == 0
+        big = b.cmp_ge(TI, ci(PERSIST))
+        full = b.select(big, b.lshr(TI, ci(PERSIST.bit_length() - 1)), c1)
+        part = b.select(big, b.land(TI, ci(PERSIST - 1)), c0)
+    elif P1_WALK & 4:
+        # the rounds from the grid size's magic (no signed division)
+        full = f_g.div(TI)
+        part = b.sub(TI, b.mul(full, G))
+    else:
+        full, part = b.div(TI, G), b.mod(TI, G)
     if DS:
         # the items run in falling tap count (phase order PORD); a block takes
         # slot b in even rounds and G - 1 - b in odd ones, so the long tiles of
@@ -655,6 +790,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             return b.select(b.cmp_eq(b.mod(i, c2), c1), b.sub(b.sub(G, c1), blk), blk)
 
         last_ok = b.cmp_lt(slot(full), part)
+    elif P1_WALK & 1:
+        # part = 0 when G < PERSIST: the mask is then moot
+        last_ok = b.cmp_lt(b.land(b.add(blk, b.mul(full, ci(ROT))), ci(PERSIST - 1)), part)
+    elif P1_WALK & 4:
+        last_ok = b.cmp_lt(f_g.mod(b.add(blk, b.mul(full, ci(ROT)))), part)
     else:
         last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
     rounds = b.add(full, b.select(last_ok, c1, c0))
@@ -662,6 +802,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     def tile_of(i: Value) -> Value:
         if DS:
             return b.add(b.mul(i, G), slot(i))
+        if P1_WALK & 2:
+            # G = PERSIST: (b + i ROT) % G; G < PERSIST: one round, so i = 0
+            # gives b and i >= 1 an item past the last (any slot)
+            return b.add(
+                b.mul(i, G), b.land(b.add(blk, b.mul(i, ci(ROT))), ci(PERSIST - 1))
+            )
         return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(ROT)))))
 
     # ---- item -> (tile, piece, valid tap ranges) -----------------------------
@@ -701,13 +847,26 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         hi_h = b.sub(b.mul(ho0, ci(SH)), ci(PH))
         lo_w = b.sub(b.mul(wo1, ci(SH)), ci(PW))
         hi_w = b.sub(b.mul(wo0, ci(SH)), ci(PW))
-        r0, r1, s0, s1 = c0, ci(R), c0, ci(S)
-        for r in range(R):
-            r0 = b.add(r0, b.select(b.cmp_lt(b.add(lo_h, ci(r * DH)), c0), c1, c0))
-            r1 = b.sub(r1, b.select(b.cmp_ge(b.add(hi_h, ci(r * DH)), p_Hi), c1, c0))
-        for s in range(S):
-            s0 = b.add(s0, b.select(b.cmp_lt(b.add(lo_w, ci(s * DW)), c0), c1, c0))
-            s1 = b.sub(s1, b.select(b.cmp_ge(b.add(hi_w, ci(s * DW)), p_Wi), c1, c0))
+        if P3_TAPS:
+            # the counts in closed form: #{r < n: lo + r d < 0} =
+            # min(ceil(max(-lo, 0) / d), n), #{r < n: hi + r d < E} =
+            # min(ceil(max(E - hi, 0) / d), n)
+            def cnt(v: Value, d: int, n: int) -> Value:
+                v = b.smax(v, c0)
+                if d > 1:
+                    v = b.div(b.add(v, ci(d - 1)), ci(d))
+                return b.smin(v, ci(n))
+
+            r0, r1 = cnt(b.sub(c0, lo_h), DH, R), cnt(b.sub(p_Hi, hi_h), DH, R)
+            s0, s1 = cnt(b.sub(c0, lo_w), DW, S), cnt(b.sub(p_Wi, hi_w), DW, S)
+        else:
+            r0, r1, s0, s1 = c0, ci(R), c0, ci(S)
+            for r in range(R):
+                r0 = b.add(r0, b.select(b.cmp_lt(b.add(lo_h, ci(r * DH)), c0), c1, c0))
+                r1 = b.sub(r1, b.select(b.cmp_ge(b.add(hi_h, ci(r * DH)), p_Hi), c1, c0))
+            for s in range(S):
+                s0 = b.add(s0, b.select(b.cmp_lt(b.add(lo_w, ci(s * DW)), c0), c1, c0))
+                s1 = b.sub(s1, b.select(b.cmp_ge(b.add(hi_w, ci(s * DW)), p_Wi), c1, c0))
         if FLAT:  # one cursor tap; the chunks walk the whole reduction
             r0, r1, s0, s1 = c0, c1, c0, c1
         # a tile reading only padding still runs one (zero) step
@@ -810,12 +969,16 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             val = ents[0] if NXI == 1 else b.vec_pack(ents, I32)
             b.smem_store_vN(tab_s, [c0, tab_index(t, l8)], val, NXI)
 
-    def lanes_of(info, first: bool = False) -> Dict[str, Value]:
+    def lanes_of(info, first: bool = False, pre_tab=None) -> Dict[str, Value]:
+        """The cursor's lane parts; with ``pre_tab`` (the kernel's first
+        item) the table is built last, after ``pre_tab(out)``."""
         ln = opaque_lane()
         l8 = dv(ln, 8)
         c8 = b.xor(md(ln, 8), l8)
         out = {}
-        if first or DS:
+        if pre_tab is not None:
+            pass
+        elif first or DS:
             build_tab(info, ln, l8)
         elif not K3_PROBE & 2:
             # no table for the item past the block's last (the cursor enters
@@ -881,9 +1044,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             )
         else:
             out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
+        if pre_tab is not None:
+            pre_tab(out)
+            build_tab(info, ln, l8)
         return out
 
-    def cursor_at(i: Value, first: bool = False) -> Dict[str, Value]:
+    def cursor_at(i: Value, first: bool = False, pre_tab=None) -> Dict[str, Value]:
         t = tile_of(i)
         info = item_info(t)
         info["rnd"] = i
@@ -893,7 +1059,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         cur.update({k: info[k] for k in ("r0", "r1", "s0", "s1")})
         if DS:
             cur["fb"] = info["fb"]
-        cur.update(lanes_of(info, first))
+        hook = None if pre_tab is None else (lambda lan: pre_tab(dict(cur, **lan)))
+        cur.update(lanes_of(info, first, hook))
         return cur
 
     def cur_adv(cur) -> Dict[str, Value]:
@@ -927,18 +1094,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     in_a = [b.smem_addr_of(v) for v in in_s]
     w_a = [b.smem_addr_of(v) for v in w_s]
 
-    # lane-derived LDS bases, formed once (the fragment reads add constants)
-    h_r16, h_q = md(lane, 16), dv(lane, 16)
-    h_l8 = dv(lane, 8)
-    h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
-    h_xin, h_kw = [], []
-    for h in range(2):
-        sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
-        xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(XT * 16))), h_r16)
-        krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
-        h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
-        h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
-    h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+    h_gran, h_xin, h_kw, h_tab = (None,) * 4 if P2_LB else lane_bases()
 
     def dma(cur, st: int):
         """This wave's NXI input + NWI weight DMAs of the cursor's step into stage st."""
@@ -953,8 +1109,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             )
             _dma_lds(b, rsrc, dst, voff, soff)
 
-    def dma_prep(cur):
-        """(operand, instruction, rsrc, voffset, soffset) of the cursor's DMAs."""
+    def dma_prep(cur, parts: str = "xw"):
+        """(operand, instruction, rsrc, voffset, soffset) of the cursor's DMAs
+        (``parts``: "x" input, "w" weights)."""
         ops = []
         live = b.cmp_lt(cur["t"], TI)
         xr = b.buffer_rsrc(params["A"], b.select(live, params["A_bytes"], c0))
@@ -973,16 +1130,19 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             g_ok = b.cmp_lt(fl_g, RSG)
             tap = b.select(g_ok, f_cg.div(fl_g), c0)
             fl_gran = b.mul(b.sub(fl_g, b.mul(tap, CG)), ci(16))
-        ent = b.smem_load_vN(
-            tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
-        )
-        soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
-        for i in range(NXI):
-            e = ent if NXI == 1 else b.vec_extract(ent, i)
-            voff = b.add(e, fl_gran if FLAT else h_gran)
-            if spec.c_tail or FLAT:
-                voff = b.select(g_ok, voff, oob)
-            ops.append(("x", i, xr, voff, soff))
+        if "x" in parts:
+            ent = b.smem_load_vN(
+                tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
+            )
+            soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
+            for i in range(NXI):
+                e = ent if NXI == 1 else b.vec_extract(ent, i)
+                voff = b.add(e, fl_gran if FLAT else h_gran)
+                if spec.c_tail or FLAT:
+                    voff = b.select(g_ok, voff, oob)
+                ops.append(("x", i, xr, voff, soff))
+        if "w" not in parts:
+            return ops
         wr = b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
         if WT:
             # piece q = wave * NWI + i: rows 4 (q % 16) + l // 16 of the
@@ -1135,7 +1295,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         inter[j // every]()
                         b.sched_barrier(0)
                     i = xt * KT + kt
-                    accs[i] = _mfma(b, dtype, "16x16x32", a[h][kt], bb[h][xt], accs[i])
+                    # None: an item's first step (C = 0, no zeroed registers)
+                    c_in = zero if accs[i] is None else accs[i]
+                    accs[i] = _mfma(b, dtype, "16x16x32", a[h][kt], bb[h][xt], c_in)
                     j += 1
         return accs
 
@@ -1382,8 +1544,18 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 bar(0)
         return accs, cur
 
+    # wt bk 256 kernels spill VGPRs with the carried step count
+    STEPS = P2_STEPS in (1, 3) and not WT or P2_STEPS == 4
+    # P2_STEPS 2 (3: wt only): the step count from the cursor's fields when
+    # the cursor is still in the round's item (no carried state)
+    STEPS_CUR = P2_STEPS == 2 or P2_STEPS == 3 and WT
+
     def item_steps(accs, cur, steps: Value, p: int, g1: bool, tag: str):
-        """All steps of an item that starts on stage p: pairs, then an odd tail."""
+        """All steps of an item that starts on stage p: pairs, then an odd tail
+        (P2_ZF: the first step peeled, its MFMAs on C = 0)."""
+        if P2_ZF:
+            accs, cur = step([None] * nacc, cur, p, g1)
+            steps, p = b.sub(steps, c1), 1 - p
         loop = b.scf_for_iter(
             c0,
             b.div(steps, c2),
@@ -1414,21 +1586,52 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         return res[:nacc], dict(zip(names, res[nacc:-1])), res[-1]
 
     def run(g1: bool):
-        cur = cursor_at(c0, True)
-        dma(cur, 0)
+        nonlocal h_gran, h_xin, h_kw, h_tab, lane
+        if P2_LB:
+            # per group, from an opaque lane (not formed above the group
+            # branch and held across it)
+            lane_ = lane
+            lane = opaque_lane()
+            h_gran, h_xin, h_kw, h_tab = lane_bases()
+            lane = lane_
+        if P2_WFIRST:
+            # the first step's weight DMAs before the table build (they need
+            # no table), its input DMAs after it
+            cur = cursor_at(c0, True, lambda c: dma_issue(dma_prep(c, "w"), 0))
+            dma_issue(dma_prep(cur, "x"), 0)
+        else:
+            cur = cursor_at(c0, True)
+            dma(cur, 0)
         cur = dict(zip(names, cur_adv(cur)))
-        b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=0)
-        b.s_barrier_bare()
-        if g1:
-            if not EPI_CONC:
-                b.s_barrier_bare()  # group 1 runs one barrier behind
-            dma(cur, 1)  # group 1 advances at its next memory phase
+        if g1 and P2_G1PRE and EPI_CONC:
+            # group 1's DMAs of step 1 before the first barrier: the wait
+            # leaves them in flight (they are waited at the end of its first
+            # memory phase)
+            dma(cur, 1)
+            b.s_waitcnt(vmcnt=NXI + NWI, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=NXI + NWI)
+            b.s_barrier_bare()
+        else:
+            b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=0)
+            b.s_barrier_bare()
+            if g1:
+                if not EPI_CONC:
+                    b.s_barrier_bare()  # group 1 runs one barrier behind
+                dma(cur, 1)  # group 1 advances at its next memory phase
         b.sched_barrier(0)
+
+        def steps_of(i: Value) -> Value:
+            info = item_info(tile_of(i))
+            return b.mul(
+                b.mul(b.sub(info["r1"], info["r0"]), b.sub(info["s1"], info["s0"])),
+                b.sub(info["ch1"], info["ch0"]),
+            )
+
         outer = b.scf_for_iter(
             c0,
             rounds,
             c1,
-            [(f"o_{k}", cur[k]) for k in names] + [("o_st", c0)],
+            [(f"o_{k}", cur[k]) for k in names] + [("o_st", c0)]
+            + ([("o_steps", steps_of(c0))] if STEPS else []),
             iv_name="rnd",
             elide_trailing_barrier=False,
         )
@@ -1436,11 +1639,26 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             cur = dict(zip(names, oc[: len(names)]))
             st = oc[len(names)]
             t = tile_of(rnd)
-            info = item_info(t)
-            steps = b.mul(
-                b.mul(b.sub(info["r1"], info["r0"]), b.sub(info["s1"], info["s0"])),
-                b.sub(info["ch1"], info["ch0"]),
-            )
+            # P2_STEPS: the item's step count comes with the round (the next
+            # one is formed after this item's epilogue)
+            if STEPS:
+                steps = oc[len(names) + 1]
+            elif STEPS_CUR:
+                here = b.scf_if_else(b.cmp_eq(cur["i"], rnd), [I32])
+                with here as (then_ctx, else_ctx):
+                    with then_ctx:
+                        ch0 = b.div(b.mul(b.mod(cur["t"], ci(SP)), nch), ci(SP))
+                        b.scf_yield(
+                            b.mul(
+                                b.mul(b.sub(cur["r1"], cur["r0"]), b.sub(cur["s1"], cur["s0"])),
+                                b.sub(cur["ch1"], ch0),
+                            )
+                        )
+                    with else_ctx:
+                        b.scf_yield(steps_of(rnd))
+                steps = here.results[0]
+            else:
+                steps = steps_of(rnd)
             accs = [zero] * nacc
             par = b.scf_if_else(
                 b.cmp_eq(st, c0), [vec4] * nacc + [I32] * (len(names) + 1)
@@ -1454,7 +1672,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             accs, cur, st = res[:nacc], dict(zip(names, res[nacc:-1])), res[-1]
             epilogue(accs, t, rnd)
             b.sched_barrier(0)
-            b.scf_yield(*[cur[k] for k in names], st)
+            nxt_steps = [steps_of(b.add(rnd, c1))] if STEPS else []
+            b.scf_yield(*[cur[k] for k in names], st, *nxt_steps)
         b.s_setprio(0)
         if not g1 or EPI_CONC:
             b.s_barrier_bare()  # balance the barrier count
@@ -1564,13 +1783,26 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         hi_h = b.sub(b.mul(ho0, ci(SH)), ci(PH))
         lo_w = b.sub(b.mul(wo1, ci(SH)), ci(PW))
         hi_w = b.sub(b.mul(wo0, ci(SH)), ci(PW))
-        r0, r1, s0, s1 = c0, ci(R), c0, ci(S)
-        for r in range(R):
-            r0 = b.add(r0, b.select(b.cmp_lt(b.add(lo_h, ci(r * DH)), c0), c1, c0))
-            r1 = b.sub(r1, b.select(b.cmp_ge(b.add(hi_h, ci(r * DH)), p_Hi), c1, c0))
-        for s in range(S):
-            s0 = b.add(s0, b.select(b.cmp_lt(b.add(lo_w, ci(s * DW)), c0), c1, c0))
-            s1 = b.sub(s1, b.select(b.cmp_ge(b.add(hi_w, ci(s * DW)), p_Wi), c1, c0))
+        if P3_TAPS:
+            # the counts in closed form: #{r < n: lo + r d < 0} =
+            # min(ceil(max(-lo, 0) / d), n), #{r < n: hi + r d < E} =
+            # min(ceil(max(E - hi, 0) / d), n)
+            def cnt(v: Value, d: int, n: int) -> Value:
+                v = b.smax(v, c0)
+                if d > 1:
+                    v = b.div(b.add(v, ci(d - 1)), ci(d))
+                return b.smin(v, ci(n))
+
+            r0, r1 = cnt(b.sub(c0, lo_h), DH, R), cnt(b.sub(p_Hi, hi_h), DH, R)
+            s0, s1 = cnt(b.sub(c0, lo_w), DW, S), cnt(b.sub(p_Wi, hi_w), DW, S)
+        else:
+            r0, r1, s0, s1 = c0, ci(R), c0, ci(S)
+            for r in range(R):
+                r0 = b.add(r0, b.select(b.cmp_lt(b.add(lo_h, ci(r * DH)), c0), c1, c0))
+                r1 = b.sub(r1, b.select(b.cmp_ge(b.add(hi_h, ci(r * DH)), p_Hi), c1, c0))
+            for s in range(S):
+                s0 = b.add(s0, b.select(b.cmp_lt(b.add(lo_w, ci(s * DW)), c0), c1, c0))
+                s1 = b.sub(s1, b.select(b.cmp_ge(b.add(hi_w, ci(s * DW)), p_Wi), c1, c0))
         empty = b.lor(b.cmp_ge(r0, r1), b.cmp_ge(s0, s1))
         r0, r1 = b.select(empty, c0, r0), b.select(empty, c1, r1)
         s0, s1 = b.select(empty, c0, s0), b.select(empty, c1, s1)
