@@ -87,6 +87,12 @@ CS4_UNROLL = 1
 # MFMA phase (inline asm, counted vmcnt waits)
 CS4_PF2 = 1
 CS4_PRO = 1  # WIP cs 4: an item's first weight DMAs before its table build
+# WIP cs 4: the DMAs' LDS addresses as one SGPR per stage plus an immediate
+# (16 held addresses cost SGPR spills and VGPR scratch)
+CS4_SBASE = 1
+# WIP cs 4: fewer live SGPRs across the unrolled sweep (the pair's first chunk
+# on the plain resources, the weight offsets' products formed per step)
+CS4_SLIM = 1
 CS4_PROBE = 0  # timing probes (wrong results): 1 no epilogue, 2 no table build, 4 no item prologue wait
 # WIP: the epilogue's store offsets as one select per 16-pixel tile plus the
 # channel step as the store's immediate offset (K range: a compare of the
@@ -131,6 +137,16 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
         "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{memory}",
         [voff, rsrc, soff, b.readfirstlane(b.trunc(dst, I32))],
+    )
+
+
+def _dma_lds_at(b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value) -> None:
+    """:func:`_dma_lds` into LDS at the wave-uniform ``base`` (an SGPR) plus
+    the constant ``imm``: one SGPR per stage instead of one per instruction."""
+    b.inline_asm(
+        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "v,s,s,s,~{m0},~{scc},~{memory}",
+        [voff, rsrc, soff, base],
     )
 
 
@@ -1528,9 +1544,11 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         that chunk is one of the group's (index < NQ) and < ch1, else its DMAs
         are dead (zero fill, kept so every step waits the same vmcnt)."""
         NDMA = NXI + NWI
+        # formed in the group's branch (held across it, it went to scratch)
+        g_tab = b.mul(b.add(b.mul(wave, ci(8)), dv(opaque_lane(), 8)), ci(NXI)) if CS4_SLIM else h_tab
 
         def ent_of(tap: int) -> Value:
-            return b.smem_load_vN(tab_s, c0, b.add(h_tab, ci(tap * 64 * NXI)), dtype=I32, n=NXI)
+            return b.smem_load_vN(tab_s, c0, b.add(g_tab, ci(tap * 64 * NXI)), dtype=I32, n=NXI)
 
         def rsrcs(ok: Value):
             return (
@@ -1538,17 +1556,30 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 b.buffer_rsrc(params["B"], b.select(ok, params["B_bytes"], c0)),
             )
 
+        live_rs = (
+            b.buffer_rsrc(params["A"], params["A_bytes"]),
+            b.buffer_rsrc(params["B"], params["B_bytes"]),
+        )
+
+        def opaque_s(v: Value) -> Value:
+            # a per-step copy: products of it are formed where used, not
+            # hoisted and held across the unrolled sweep
+            return b.inline_asm("", "=s,0", [v], I32, sideeffect=True) if CS4_SLIM else v
+
         def dma_ops(rs, ent, chb: Value, tap: int, wo, st: int, parts: str = "xw"):
             xr, wr = rs
             ops = []
             for i in range(NXI if "x" in parts else 0):
-                dst = b.smem_ptr_add(
-                    st_a[st],
-                    b.zext(
-                        b.add(ci(gb * 2), b.mul(b.add(b.mul(wq, ci(NXI)), ci(i)), ci(1024))),
-                        I64,
-                    ),
-                )
+                if CS4_SBASE:
+                    dst = (sbase[st], i * 1024)
+                else:
+                    dst = b.smem_ptr_add(
+                        st_a[st],
+                        b.zext(
+                            b.add(ci(gb * 2), b.mul(b.add(b.mul(wq, ci(NXI)), ci(i)), ci(1024))),
+                            I64,
+                        ),
+                    )
                 ops.append((xr, dst, b.add(b.vec_extract(ent, i), h_gran), chb))
             if "w" not in parts:
                 return ops
@@ -1556,36 +1587,63 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 # piece q = wq * 4 + i: reduction rows 4 q + lane // 16 of the
                 # flipped tap (lane parts in wo, the K tile's first output k0b)
                 wv0, wv1, k0b = wo
+                rsk, kk = opaque_s(RSK), opaque_s(K)
                 sb = b.add(
-                    b.add(b.mul(b.mul(dv(chb, 2), RSK), c2), b.mul(b.mul(ci(RS - 1 - tap), K), c2)),
+                    b.add(b.mul(b.mul(dv(chb, 2), rsk), c2), b.mul(b.mul(ci(RS - 1 - tap), kk), c2)),
                     b.add(k0b, b.mul(b.mul(wq, ci(4 * NWI * 2)), RSK)),
                 )
                 for i in range(NWI):
-                    q = b.add(b.mul(wq, ci(NWI)), ci(i))
-                    dst = b.smem_ptr_add(
-                        st_a[st], b.zext(b.add(ci((gb + IN_E) * 2), b.mul(q, ci(1024))), I64)
-                    )
-                    soff = b.add(sb, b.mul(RSK, ci(8 * i))) if i else sb
+                    if CS4_SBASE:
+                        dst = (sbase[st], IN_E * 2 + i * 1024)
+                    else:
+                        q = b.add(b.mul(wq, ci(NWI)), ci(i))
+                        dst = b.smem_ptr_add(
+                            st_a[st], b.zext(b.add(ci((gb + IN_E) * 2), b.mul(q, ci(1024))), I64)
+                        )
+                    soff = b.add(sb, b.mul(rsk, ci(8 * i))) if i else sb
                     ops.append((wr, dst, wv1 if (i >> 1) & 1 else wv0, soff))
                 return ops
-            woff = b.add(b.mul(ci(tap), C2), chb)
+            woff = b.add(b.mul(ci(tap), opaque_s(C2)), chb)
+            rsc = opaque_s(RSC)
             for i in range(NWI):
                 wsh = ((i & 1) * 4 + (i >> 1) * 16) * 2
-                dst = b.smem_ptr_add(
-                    st_a[st],
-                    b.zext(
-                        b.add(
-                            ci((gb + IN_E) * 2),
-                            b.mul(b.add(b.mul(wq, ci(NWI)), ci(i)), ci(1024)),
+                if CS4_SBASE:
+                    dst = (sbase[st], IN_E * 2 + i * 1024)
+                else:
+                    dst = b.smem_ptr_add(
+                        st_a[st],
+                        b.zext(
+                            b.add(
+                                ci((gb + IN_E) * 2),
+                                b.mul(b.add(b.mul(wq, ci(NWI)), ci(i)), ci(1024)),
+                            ),
+                            I64,
                         ),
-                        I64,
-                    ),
-                )
-                ops.append((wr, dst, wo, b.add(woff, b.mul(RSC, ci(wsh)))))
+                    )
+                ops.append((wr, dst, wo, b.add(woff, b.mul(rsc, ci(wsh))) if wsh else woff))
             return ops
 
+        # this wave's first DMA slot of each stage (input and weight slots
+        # are i KiB past it, the weights' IN_E elements further)
+        assert NXI == NWI
+        sbase = [
+            b.readfirstlane(
+                b.trunc(
+                    b.smem_ptr_add(
+                        st_a[st], b.zext(b.add(ci(gb * 2), b.mul(wq, ci(NXI * 1024))), I64)
+                    ),
+                    I32,
+                )
+            )
+            for st in range(2)
+        ] if CS4_SBASE else None
+
         def issue(op):
-            _dma_lds(b, *op)
+            rs, dst, voff, soff = op
+            if CS4_SBASE:
+                _dma_lds_at(b, rs, dst[0], dst[1], voff, soff)
+            else:
+                _dma_lds(b, rs, dst, voff, soff)
 
         if spec.wt:
             # transposing A reads of the [64 reduction rows][128 outputs] stage
@@ -1716,7 +1774,8 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                     q = m // RS
                     if q not in slots:
                         ok, chb, _ = slot(q0, cA, m)
-                        slots[q] = (rsrcs(ok), chb)
+                        # the pair's first chunk is always live
+                        slots[q] = (rsrcs(ok) if q or not CS4_SLIM else live_rs, chb)
                 for k in range(2 * RS):
                     m = k + 2
                     rs, chb = slots[m // RS]
