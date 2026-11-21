@@ -88,6 +88,13 @@ CS4_UNROLL = 1
 CS4_PF2 = 1
 CS4_PRO = 1  # WIP cs 4: an item's first weight DMAs before its table build
 CS4_PROBE = 0  # timing probes (wrong results): 1 no epilogue, 2 no table build, 4 no item prologue wait
+# WIP: the epilogue's store offsets as one select per 16-pixel tile plus the
+# channel step as the store's immediate offset (K range: a compare of the
+# lane's channel with a scalar limit per store)
+EPI_IMM = 1
+# WIP: group 0 issues one DMA after every K2_DMIX fragment reads (0: all first)
+K2_DMIX = 3
+K3_PROBE = 0  # WIP timing probes (wrong results): 1 epilogue stores off, 2 no table build at a tile change
 
 
 class _Div:
@@ -711,12 +718,18 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             val = ents[0] if NXI == 1 else b.vec_pack(ents, I32)
             b.smem_store_vN(tab_s, [c0, tab_index(t, l8)], val, NXI)
 
-    def lanes_of(info) -> Dict[str, Value]:
+    def lanes_of(info, first: bool = False) -> Dict[str, Value]:
         ln = opaque_lane()
         l8 = dv(ln, 8)
         c8 = b.xor(md(ln, 8), l8)
         out = {}
-        build_tab(info, ln, l8)
+        if first or DS:
+            build_tab(info, ln, l8)
+        elif not K3_PROBE & 2:
+            # no table for the item past the block's last (the cursor enters
+            # it when the last item's steps run out)
+            with b.scf_if(b.cmp_lt(info["rnd"], rounds)):
+                build_tab(info, ln, l8)
         # weight rows: wave w DMAs LDS rows (w * NWI + i) * 8 + l / 8. Row
         # 4g + j of a 16-row tile holds channel (g & 1) * 8 + (g >> 1) * 4 + j,
         # so the permlane32_swap pairs of the epilogue (lane rows 0/2 and 1/3)
@@ -778,7 +791,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
         return out
 
-    def cursor_at(i: Value) -> Dict[str, Value]:
+    def cursor_at(i: Value, first: bool = False) -> Dict[str, Value]:
         t = tile_of(i)
         info = item_info(t)
         info["rnd"] = i
@@ -788,7 +801,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         cur.update({k: info[k] for k in ("r0", "r1", "s0", "s1")})
         if DS:
             cur["fb"] = info["fb"]
-        cur.update(lanes_of(info))
+        cur.update(lanes_of(info, first))
         return cur
 
     def cur_adv(cur) -> Dict[str, Value]:
@@ -933,42 +946,45 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             )
         return ops
 
-    def frags(st: int):
-        a, bb = [], []
+    def frags(st: int, hook=None):
+        """The step's A / B fragments from stage st; ``hook(i)`` is called
+        before the i-th LDS read (when given)."""
+        a, bb = [None, None], [None, None]
+        nrd = [0]
+
+        def tick():
+            if hook is not None:
+                hook(nrd[0])
+            nrd[0] += 1
+
         for h in range(2):
-            bb.append(
-                [
+            bl = []
+            for xt in range(_XT):
+                tick()
+                bl.append(
                     b.smem_load_vN(
-                        in_s[st],
-                        c0,
-                        b.add(h_xin[h], ci(xt * 16 * _CK)),
-                        dtype=io_type,
-                        n=8,
+                        in_s[st], c0, b.add(h_xin[h], ci(xt * 16 * _CK)), dtype=io_type, n=8
                     )
-                    for xt in range(_XT)
-                ]
-            )
+                )
+            bb[h] = bl
             if WT:
                 if h == 0:
                     # KT 8: the XORs stay in the step (the 8 addresses kept
                     # in registers spill)
-                    wl = wt_l
+                    tl = wt_l
                     if KT >= 8:
-                        wl = b.inline_asm("", "=v,0", [wt_l], I32, sideeffect=True)
-                a.append([wt_frag(st, h, kt, wl) for kt in range(KT)])
+                        tl = b.inline_asm("", "=v,0", [wt_l], I32, sideeffect=True)
+                a[h] = [wt_frag(st, h, kt, tl) for kt in range(KT)]
                 continue
-            a.append(
-                [
+            al = []
+            for kt in range(KT):
+                tick()
+                al.append(
                     b.smem_load_vN(
-                        w_s[st],
-                        c0,
-                        b.add(h_kw[h], ci(kt * 16 * _CK)),
-                        dtype=io_type,
-                        n=8,
+                        w_s[st], c0, b.add(h_kw[h], ci(kt * 16 * _CK)), dtype=io_type, n=8
                     )
-                    for kt in range(KT)
-                ]
-            )
+                )
+            a[h] = al
         return a, bb
 
     if WT:
@@ -1110,8 +1126,13 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 # every accumulator narrowed first: the permutes then take
                 # registers from the freed half (interleaved, K256 spills)
                 b.sched_barrier(0)
+            klim = b.sub(K, kbase)  # channels left from the wave's first
             for xt in range(_XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
+                if EPI_IMM and not spec.k_tail:
+                    b0 = b.select(
+                        xok, b.mul(b.add(b.mul(xp, K), b.add(kbase, kq)), c2), oob
+                    )
                 for cc in range(KT // 2):
                     words = packed[xt, cc]
                     if coal:
@@ -1127,7 +1148,16 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                             off = b.select(ok, b.add(e0, ci(2 * j)), oob)
                             st1(d_rsrc, off, c0, b.vec_extract(val, j))
                         continue
+                    if EPI_IMM:
+                        kok = b.cmp_lt(kq, b.sub(klim, ci(cc * 32)))
+                        if K3_PROBE & 1:
+                            kok = b.cmp_lt(kq, c0)
+                        off = b.add(b.select(kok, b0, oob), ci(cc * 64))
+                        _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
+                        continue
                     ok = b.land(xok, b.cmp_lt(k, K))
+                    if K3_PROBE & 1:
+                        ok = b.cmp_lt(k, c0)
                     off = b.select(ok, b.mul(b.add(b.mul(xp, K), k), c2), oob)
                     _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
         else:
@@ -1177,7 +1207,33 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     def step(accs, cur, st: int, g1: bool):
         """One step reading stage st (static); returns (accs, cursor)."""
-        if not g1:
+        if not g1 and K2_DMIX:
+            # the DMAs of step j + 1 between the fragment reads (one every
+            # K2_DMIX reads), the cursor advance after them
+            ops = dma_prep(cur)
+            # the first DMA before the advance (whose table build needs the
+            # registers the fragments take later)
+            dma_issue(ops[:1], 1 - st)
+            cur = dict(zip(names, cur_adv(cur)))
+
+            nxt = [1]
+
+            def hook(i: int):
+                if i % K2_DMIX == 0 and nxt[0] < len(ops):
+                    dma_issue([ops[nxt[0]]], 1 - st)
+                    nxt[0] += 1
+
+            a, bb = frags(st, hook)
+            for op in ops[nxt[0]:]:
+                dma_issue([op], 1 - st)
+            b.s_waitcnt(lgkmcnt=0)
+            b.sched_barrier(0)
+            bar(1)
+            accs = mfmas(accs, a, bb)
+            b.sched_barrier(0)
+            b.s_waitcnt(vmcnt=0)
+            bar(0)
+        elif not g1:
             dma(cur, 1 - st)
             cur = dict(zip(names, cur_adv(cur)))
             a, bb = frags(st)
@@ -1246,7 +1302,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         return res[:nacc], dict(zip(names, res[nacc:-1])), res[-1]
 
     def run(g1: bool):
-        cur = cursor_at(c0)
+        cur = cursor_at(c0, True)
         dma(cur, 0)
         cur = dict(zip(names, cur_adv(cur)))
         b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=0)
