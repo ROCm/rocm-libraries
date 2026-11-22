@@ -2398,8 +2398,8 @@ def _knob_grid(
             yield dict(knobs, slab=True)
 
 
-# WIP: bk 256 wt grid rows with the xt8 wave tile (off: A/B gate missed)
-FWD_FLEX_WT_XT8 = False
+# WIP: bk 256 wt grid rows with the xt8 wave tile
+FWD_FLEX_WT_XT8 = True
 
 
 def _knob_grid_base(
