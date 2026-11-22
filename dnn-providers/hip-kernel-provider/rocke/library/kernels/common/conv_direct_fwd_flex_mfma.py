@@ -135,7 +135,7 @@ P2_ZF = 0
 # WIP: the round loop carries the item's step count (the next item's formed
 # after this item's epilogue, not at the round's start): 1 (and 3) not wt,
 # 4 all; 2 (3: wt) from the cursor when it is still in the round's item.
-# wt bk 256 spills 3 VGPRs with any of them
+# wt bk 256 spills 3 VGPRs with any of them, c_tail bk 256 fp16 with 1
 P2_STEPS = 1
 # WIP: the lane-derived LDS bases formed per group from an opaque lane (else
 # formed once above the group branch, held across it: SGPR / VGPR spills)
@@ -1544,8 +1544,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 bar(0)
         return accs, cur
 
-    # wt bk 256 kernels spill VGPRs with the carried step count
-    STEPS = P2_STEPS in (1, 3) and not WT or P2_STEPS == 4
+    # wt and c_tail bk 256 kernels spill VGPRs with the carried step count
+    STEPS = P2_STEPS in (1, 3) and not WT and not spec.c_tail or P2_STEPS == 4
     # P2_STEPS 2 (3: wt only): the step count from the cursor's fields when
     # the cursor is still in the round's item (no carried state)
     STEPS_CUR = P2_STEPS == 2 or P2_STEPS == 3 and WT
