@@ -153,6 +153,14 @@ T3_ZF = 1
 # WIP (T1_DB): item 1's rows by each group itself (group 0 in its prologue,
 # group 1 at its crossing) instead of all by group 1 at its crossing
 T1_K1 = 1
+# WIP: group 1's DMAs out of its MFMA phase (where they share the memory pipe
+# with group 0's and stall its MFMAs). 5: group 1's input rows (read by its
+# own waves only) of step + 1 into the other stage at the start of its memory
+# phase (two phases of latency), its weight rows over the second half of its
+# MFMA phase; 6: bk 256 plain: group 0 issues all eight waves' weight rows,
+# group 1 only its input rows as 5 (nothing in its MFMA phase); the other
+# kernels except wt as 5
+S1_G1DMA = 0
 
 
 class _Div:
@@ -1158,9 +1166,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     def dma_issue(ops, st: int):
         for kind, i, rsrc, voff, soff in ops:
             base, n = (in_a, NXI) if kind == "x" else (w_a, NWI)
+            wv = b.add(wave, ci(4)) if kind == "w4" else wave
             dst = b.smem_ptr_add(
                 base[st],
-                b.zext(b.mul(b.add(b.mul(wave, ci(n)), ci(i)), ci(1024)), I64),
+                b.zext(b.mul(b.add(b.mul(wv, ci(n)), ci(i)), ci(1024)), I64),
             )
             _dma_lds(b, rsrc, dst, voff, soff)
 
@@ -1336,19 +1345,20 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         )
         return b.vec_concat(lo, hi)
 
-    def mfmas(accs, a, bb, inter=()):
+    def mfmas(accs, a, bb, inter=(), start: int = 0):
         """The step's MFMAs; ``inter`` callables are spread evenly between them
-        (pinned by scheduling barriers)."""
+        from MFMA ``start`` on (pinned by scheduling barriers)."""
         accs = list(accs)
         n = 2 * XT * KT
-        every = n // len(inter) if inter else 0
+        every = (n - start) // len(inter) if inter else 0
         j = 0
         for h in range(2):
             for xt in range(XT):
                 for kt in range(KT):
-                    if every and j % every == 0 and j // every < len(inter):
+                    q = j - start
+                    if every and q >= 0 and q % every == 0 and q // every < len(inter):
                         b.sched_barrier(0)
-                        inter[j // every]()
+                        inter[q // every]()
                         b.sched_barrier(0)
                     i = xt * KT + kt
                     # None: an item's first step (C = 0, no zeroed registers)
@@ -1535,21 +1545,35 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     nacc = XT * KT
     vec4 = zero.type
 
+    # S1_G1DMA 6: bk 256 plain (wave + 4's weight rows = one scalar offset)
+    S6 = S1_G1DMA == 6 and BK == 256 and BX == 256 and not WT and not DS and not FLAT
+    # S1_G1DMA 5 (6: the other kernels): group 1's inputs in its memory phase
+    S5 = (S1_G1DMA == 5 or S1_G1DMA == 6 and not S6) and not WT
+
     def step(accs, cur, st: int, g1: bool):
         """One step reading stage st (static); returns (accs, cursor)."""
         if not g1 and K2_DMIX:
             # the DMAs of step j + 1 between the fragment reads (one every
             # K2_DMIX reads), the cursor advance after them
             ops = dma_prep(cur)
+            if S6:
+                # S1_G1DMA 6: group 1's weight rows too (wave + 4: channel
+                # + 128, one scalar offset)
+                ops += [
+                    ("w4", i, r_, v_, b.add(s_, b.mul(RSC, ci(256))))
+                    for (k_, i, r_, v_, s_) in ops
+                    if k_ == "w"
+                ]
             # the first DMA before the advance (whose table build needs the
             # registers the fragments take later)
             dma_issue(ops[:1], 1 - st)
             cur = dict(zip(names, cur_adv(cur)))
 
             nxt = [1]
+            every = 2 if S6 else K2_DMIX
 
             def hook(i: int):
-                if i % K2_DMIX == 0 and nxt[0] < len(ops):
+                if i % every == 0 and nxt[0] < len(ops):
                     dma_issue([ops[nxt[0]]], 1 - st)
                     nxt[0] += 1
 
@@ -1586,6 +1610,54 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 # memory phase instead: an item's epilogue runs before it,
                 # beside group 0's epilogue, not one phase after it
                 bar(0)
+            if S6:
+                # S1_G1DMA 6: only this group's input rows (step + 1, the
+                # other stage) at the start of the memory phase; group 0
+                # issues all weight rows; no DMAs in the MFMA phase
+                dma_issue(dma_prep(cur, "x"), 1 - st)
+                cur = dict(zip(names, cur_adv(cur)))
+                b.sched_barrier(0)
+                a, bb = frags(st)
+                b.s_waitcnt(lgkmcnt=0)
+                b.sched_barrier(0)
+                bar(1)
+                # the inputs land before the barrier that opens the next
+                # memory phase: waited in the MFMA phase's last quarter (a
+                # wait after the MFMAs makes the allocator spill)
+                n_ = 2 * XT * KT
+                accs = mfmas(
+                    accs, a, bb, inter=[lambda: b.s_waitcnt(vmcnt=0)], start=n_ - n_ // 4
+                )
+                b.sched_barrier(0)
+                if not EPI_CONC:
+                    bar(0)
+                return accs, cur
+            if S5:
+                # the input DMAs of step + 1 (the cursor before its advance)
+                # into the other stage at the start of the memory phase: their
+                # rows (this group's pixel half) are read by this group only,
+                # last in its previous memory phase, next after the barrier
+                # that opens its next one (waited before it); the weight DMAs
+                # of step + 2 stay in the MFMA phase (second half)
+                dma_issue(dma_prep(cur, "x"), 1 - st)
+                cur = dict(zip(names, cur_adv(cur)))
+                b.sched_barrier(0)
+                a, bb = frags(st)
+                wops = dma_prep(cur, "w")
+                b.s_waitcnt(vmcnt=NXI, lgkmcnt=0)
+                b.sched_barrier(0)
+                bar(1)
+                # this phase's inputs land before the barrier that opens the
+                # next memory phase: waited before the weights are issued (a
+                # wait after the MFMAs makes the allocator spill)
+                inter = [lambda: b.s_waitcnt(vmcnt=0)] + [
+                    (lambda op=op: dma_issue([op], st)) for op in wops
+                ]
+                accs = mfmas(accs, a, bb, inter=inter, start=(2 * XT * KT) // 2)
+                b.sched_barrier(0)
+                if not EPI_CONC:
+                    bar(0)
+                return accs, cur
             cur = dict(zip(names, cur_adv(cur)))
             b.sched_barrier(0)
             a, bb = frags(st)
@@ -1669,16 +1741,21 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 ln1 = opaque_lane()
                 build_tab(item_info(tile_of(c1)), ln1, dv(ln1, 8), None, c1)
         cur = dict(zip(names, cur_adv(cur)))
-        if g1 and P2_G1PRE and EPI_CONC:
+        if g1 and P2_G1PRE and EPI_CONC and not S6:
             # group 1's DMAs of step 1 before the first barrier: the wait
             # leaves them in flight (they are waited at the end of its first
             # memory phase)
-            dma(cur, 1)
-            # (ds, T1_DB: LDS writes other waves read after the barrier)
-            if DS or TB2:
-                b.s_waitcnt(vmcnt=NXI + NWI, lgkmcnt=0)
+            if S5:
+                # (step 1's inputs come at the first memory phase)
+                dma_issue(dma_prep(cur, "w"), 1)
             else:
-                b.s_waitcnt(vmcnt=NXI + NWI)
+                dma(cur, 1)
+            # (ds, T1_DB: LDS writes other waves read after the barrier)
+            n1 = NWI if S5 else NXI + NWI
+            if DS or TB2:
+                b.s_waitcnt(vmcnt=n1, lgkmcnt=0)
+            else:
+                b.s_waitcnt(vmcnt=n1)
             b.s_barrier_bare()
         else:
             b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS or TB2 else b.s_waitcnt(vmcnt=0)
@@ -1686,7 +1763,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             if g1:
                 if not EPI_CONC:
                     b.s_barrier_bare()  # group 1 runs one barrier behind
-                dma(cur, 1)  # group 1 advances at its next memory phase
+                if not S6:
+                    dma(cur, 1)  # group 1 advances at its next memory phase
         b.sched_barrier(0)
 
         def steps_of(i: Value) -> Value:
