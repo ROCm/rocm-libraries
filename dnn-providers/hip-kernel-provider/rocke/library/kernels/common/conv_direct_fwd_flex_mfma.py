@@ -87,6 +87,12 @@ CS4_UNROLL = 1
 # MFMA phase (inline asm, counted vmcnt waits)
 CS4_PF2 = 1
 CS4_PRO = 1  # WIP cs 4: an item's first weight DMAs before its table build
+# WIP cs 4 (with CS4_PF2): a step's DMA offsets formed before the phase barrier (not after it)
+CS4_PREOPS = 1
+# WIP cs 4: the fragment-read bases formed in the group's branch from an opaque lane (hoisted above it they go to scratch)
+CS4_HLOC = 0
+# WIP cs 4: the fragment-read bases re-formed from an opaque lane at each item's head (no kernel-long copy to spill)
+CS4_HITEM = 1
 # WIP cs 4: the DMAs' LDS addresses as one SGPR per stage plus an immediate
 # (16 held addresses cost SGPR spills and VGPR scratch)
 CS4_SBASE = 1
@@ -2028,7 +2034,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     C2 = b.mul(C, c2)
     RSK = b.mul(ci(RS), K)  # wt: a reduction row of the KRSC filter
 
-    def run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc):
+    def run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc, head=None):
         """Group g's items, taps of a chunk unrolled, DMA look-ahead of two
         steps. Lookahead slot m of a chunk pair (step m from the pair's start,
         m < 2 RS + 2) is chunk cA + 2 (m // RS), tap m % RS; it is live while
@@ -2205,9 +2211,12 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             ent = ent_of(tap)
             a, bb = frags(st)
             b.s_waitcnt(lgkmcnt=0)
+            if CS4_PREOPS:
+                ops = dma_ops(rs, ent, chb, tap, wo, st)
             b.sched_barrier(0)
             bar(1)
-            ops = dma_ops(rs, ent, chb, tap, wo, st)
+            if not CS4_PREOPS:
+                ops = dma_ops(rs, ent, chb, tap, wo, st)
             every = (_XT * KT) // len(ops)
             accs = list(accs)
             j = 0
@@ -2230,6 +2239,8 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         with outer as (rnd, oc):
             t = tile_of(rnd)
             info = item_info(t)
+            if head is not None:
+                head()
             if spec.wt:
                 # slot l % 16 of row 4 q + l // 16 takes group (l % 16) // 2 ^
                 # (l // 16) ^ 4 ((q >> 1) & 1) (q = 4 wq + i: bit 1 of i); the
@@ -2481,8 +2492,22 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
 
     def run(g: int):
         gb = g * GE  # this group's half of a stage, elements
-        h_xin = b.add(b.add(ci(gb), b.mul(b.add(b.mul(xi, ci(64)), h_r16), ci(_CK))), h_sl)
-        h_kw = b.add(ci(gb + IN_E), b.add(b.mul(h_r16, ci(_CK)), h_sl))
+        if CS4_HLOC:
+            ln_ = opaque_lane()
+            r16_, q_ = md(ln_, 16), dv(ln_, 16)
+            sl_ = b.mul(b.xor(b.add(b.mul(sl, ci(4)), q_), md(r16_, 8)), ci(8))
+        else:
+            r16_, sl_ = h_r16, h_sl
+        h_xin = b.add(b.add(ci(gb), b.mul(b.add(b.mul(xi, ci(64)), r16_), ci(_CK))), sl_)
+        h_kw = b.add(ci(gb + IN_E), b.add(b.mul(r16_, ci(_CK)), sl_))
+        hh = {"xin": h_xin, "kw": h_kw}
+
+        def item_head() -> None:
+            ln2 = opaque_lane()
+            r2, q2 = md(ln2, 16), dv(ln2, 16)
+            sl2 = b.mul(b.xor(b.add(b.mul(sl, ci(4)), q2), md(r2, 8)), ci(8))
+            hh["xin"] = b.add(b.add(ci(gb), b.mul(b.add(b.mul(xi, ci(64)), r2), ci(_CK))), sl2)
+            hh["kw"] = b.add(ci(gb + IN_E), b.add(b.mul(r2, ci(_CK)), sl2))
 
         def wlane(tk: Value) -> Value:
             ln = opaque_lane()
@@ -2541,13 +2566,13 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         def frags(st: int, a_frags: bool = True):
             a = [
                 b.smem_load_vN(
-                    st_s[st], c0, b.add(h_kw, ci(kt * 16 * _CK)), dtype=io_type, n=8
+                    st_s[st], c0, b.add(hh["kw"], ci(kt * 16 * _CK)), dtype=io_type, n=8
                 )
                 for kt in range(KT)
             ] if a_frags else []
             bb = [
                 b.smem_load_vN(
-                    st_s[st], c0, b.add(h_xin, ci(xt * 16 * _CK)), dtype=io_type, n=8
+                    st_s[st], c0, b.add(hh["xin"], ci(xt * 16 * _CK)), dtype=io_type, n=8
                 )
                 for xt in range(_XT)
             ]
@@ -2670,7 +2695,8 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 b.s_barrier_bare()
 
         if CS4_UNROLL and CS4_PF2:
-            run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc)
+            run_pf2(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc,
+                    item_head if CS4_HITEM else None)
             return
         if CS4_UNROLL:
             run_unrolled(g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc)
