@@ -3294,6 +3294,8 @@ def _knob_grid_base(
         from kernels.common.conv_direct_fwd_pp_mfma import BLOCK_K
 
         for bk in BLOCK_K:
+            if caps is not None and caps.PAD == 0 and bk != 64:
+                continue  # valid padding: only the K48 rows win, on block_k 64
             yield dict(block_k=bk)
     elif variant == _FWD_RR_MFMA:
         if arch != "gfx950":
