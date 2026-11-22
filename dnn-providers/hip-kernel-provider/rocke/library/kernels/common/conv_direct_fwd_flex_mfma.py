@@ -160,7 +160,7 @@ T1_K1 = 1
 # MFMA phase; 6: bk 256 plain: group 0 issues all eight waves' weight rows,
 # group 1 only its input rows as 5 (nothing in its MFMA phase); the other
 # kernels except wt as 5
-S1_G1DMA = 0
+S1_G1DMA = 6
 
 
 class _Div:
