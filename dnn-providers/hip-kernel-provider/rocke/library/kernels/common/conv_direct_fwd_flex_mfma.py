@@ -145,11 +145,11 @@ P2_LB = 1
 # ahead (k == 1, or the cursor runs two items ahead), else after its epilogue
 # of item k - 2 (its waves idle there); group 0's crossing builds nothing.
 # Main builder, not ds, when the second buffer fits in LDS.
-T1_DB = 0
+T1_DB = 1
 # WIP: the next item's step count formed before the epilogue
-T5_EARLY = 0
+T5_EARLY = 1
 # WIP: zero-first (P2_ZF's peeled first step, MFMA C = 0) for bk <= 128 only
-T3_ZF = 0
+T3_ZF = 1
 # WIP (T1_DB): item 1's rows by each group itself (group 0 in its prologue,
 # group 1 at its crossing) instead of all by group 1 at its crossing
 T1_K1 = 1
