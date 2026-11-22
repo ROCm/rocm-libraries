@@ -10835,6 +10835,12 @@ DW_DGRAD_MFMA_MAX_PREFETCH_ROWS = 4
 DW_DGRAD_MFMA_LDS_BUDGET = 64 * 1024
 # Widest group (cpg = kpg) the grouped forward form contracts per wave.
 DW_WIN_MAX_GROUP_CH = 64
+# Groups smaller than one 8-channel chunk the grouped forward form packs
+# block-diagonally (cpg 2 / 4: 4 / 2 groups per chunk).
+DW_WIN_FWD_SUB_GROUP_CH = (2, 4)
+# The dense channel form (``dense``): 16 channels per wave, 32-channel K.
+DW_WIN_DENSE_CH = 16
+DW_WIN_DENSE_K = 32
 
 
 def _dw_mfma_passes(KW: int) -> int:
@@ -10925,12 +10931,22 @@ class DirectDepthwiseDgradWindowedSpec:
     # also be grouped with ``cpg = kpg`` a multiple of 8 (at most
     # DW_WIN_MAX_GROUP_CH): a wave's 8 output channels then contract the
     # ``cpg / 8`` 8-channel chunks of their group, with the group's dense
-    # weights as A fragments instead of the one-hot diagonal.
+    # weights as A fragments instead of the one-hot diagonal; with cpg 2 or 4
+    # (DW_WIN_FWD_SUB_GROUP_CH) one 8-channel chunk holds 4 or 2 groups and
+    # the A fragment is block-diagonal.
     fwd: bool = False
     # Forward output stride (``fwd`` only): 2 keeps every second row and
     # column of the stride-1 grid the kernel walks (the problem is then that
     # grid's: see :func:`dw_win_fwd_problem`), skipping the odd rows' MFMAs.
     out_stride: int = 1
+    # WIP (grouped MFMA form, cpg a multiple of 32, wave64): the dense
+    # channel form. A wave owns 16 channels (a pair of waves one 32-channel
+    # group) and one 16x16 tile per in-flight row: tile row m = channel m,
+    # tile column n = column n % SUB of image n // SUB (SUB = 16 / w_fold).
+    # One atom contracts 32 input channels of one tap, so a row takes
+    # KH * KW * cpg / 32 MFMAs per wave and no Toeplitz pass is padded
+    # (tile_w = 16 / w_fold).
+    dense: bool = False
 
     @property
     def threads_per_block(self) -> int:
@@ -10939,12 +10955,16 @@ class DirectDepthwiseDgradWindowedSpec:
     @property
     def block_ch(self) -> int:
         if self.mfma:
-            return self.block_waves * DW_DGRAD_MFMA_CH
+            return self.block_waves * (
+                DW_WIN_DENSE_CH if self.dense else DW_DGRAD_MFMA_CH
+            )
         return self.threads_per_block * self.ch_per_lane
 
     @property
     def tile_w(self) -> int:
         """dX columns per block along W (per image)."""
+        if self.mfma and self.dense:
+            return 16 // self.w_fold
         return _dw_mfma_tile_w(self.w_fold) if self.mfma else self.block_w
 
     @property
@@ -10982,10 +11002,16 @@ class DirectDepthwiseDgradWindowedSpec:
     def unrolled_mfmas(self) -> int:
         """Statically unrolled MFMAs per wave (MFMA form)."""
         p = self.problem
+        if self.dense:
+            return self.block_h * p.KH * p.KW * (p.cpg // DW_WIN_DENSE_K)
         return self.block_h * p.KH * _dw_mfma_passes(p.KW) * self.cin_chunks
 
     def _mfma_in_passes(self) -> int:
         """16-byte dY loads per thread and window row (MFMA form)."""
+        if self.dense:
+            win = self.tile_w + self.problem.KW - 1
+            per_px = self.block_ch // DW_DGRAD_MFMA_CH
+            return ceil_div(self.w_fold * win * per_px, self.threads_per_block)
         return _dw_mfma_in_passes(
             self.tile_w,
             self.problem.KW,
@@ -11001,6 +11027,8 @@ class DirectDepthwiseDgradWindowedSpec:
         each on the wave32 WMMA)."""
         p = self.problem
         kwp = _dw_mfma_passes(p.KW) * self.cin_chunks
+        if self.dense:
+            kwp = p.KW * (p.cpg // DW_WIN_DENSE_K)
         rows = self.prefetch_rows * self._mfma_in_passes()
         frag = _dw_toeplitz_lanes(self.wave_size).frag_vgprs
         return frag * (p.KH * kwp + p.KH + kwp) + 4 * rows
@@ -11036,6 +11064,7 @@ class DirectDepthwiseDgradWindowedSpec:
                     "fwd": self.fwd,
                     f"g{p.cpg}": self.grouped,
                     "s2": self.out_stride == 2 or (not self.fwd and p.stride == 2),
+                    "dn": self.dense,
                 },
             )
         return kernel_name_join(
@@ -11110,6 +11139,15 @@ def _depthwise_dgrad_win_mfma_check(
             return False, (
                 f"fwd at wave_size=32 needs out_stride=1 (got {spec.out_stride})"
             )
+    if spec.dense and not (
+        spec.grouped
+        and spec.wave_size == 64
+        and p.cpg % DW_WIN_DENSE_K == 0
+    ):
+        return False, (
+            f"dense needs the wave64 grouped form with cpg % {DW_WIN_DENSE_K} == 0"
+            f" (got cpg={p.cpg}, wave_size={spec.wave_size})"
+        )
     if spec.w_fold not in DW_DGRAD_MFMA_W_FOLDS:
         return False, f"w_fold must be 1, 2 or 4 (got {spec.w_fold})"
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
@@ -11145,7 +11183,12 @@ def _depthwise_dgrad_win_check(
         spec.mfma
         and (spec.fwd or spec.wave_size == 64)
         and p.cpg == p.kpg
-        and p.cpg % DW_DGRAD_MFMA_CH == 0
+        and (
+            p.cpg % DW_DGRAD_MFMA_CH == 0
+            # The forward form also packs 2 or 4 small groups into one
+            # 8-channel chunk (block-diagonal A rows).
+            or (spec.fwd and p.cpg in DW_WIN_FWD_SUB_GROUP_CH)
+        )
         and p.cpg <= DW_WIN_MAX_GROUP_CH
     )
     if (p.cpg != 1 or p.kpg != 1) and not grouped:
@@ -11206,10 +11249,10 @@ def _depthwise_dgrad_win_check(
         ok, why = _depthwise_dgrad_win_mfma_check(spec)
         if not ok:
             return False, why
-    elif spec.w_fold != 1 or spec.prefetch_rows != 1:
+    elif spec.w_fold != 1 or spec.prefetch_rows != 1 or spec.dense:
         return False, (
-            f"w_fold and prefetch_rows require mfma (got w_fold={spec.w_fold}, "
-            f"prefetch_rows={spec.prefetch_rows})"
+            f"w_fold, prefetch_rows and dense require mfma (got w_fold="
+            f"{spec.w_fold}, prefetch_rows={spec.prefetch_rows}, dense={spec.dense})"
         )
     # A plan-time rule (the IR does not depend on it): every in-range byte
     # offset plus a sentinel must stay a valid unsigned 32-bit offset.
@@ -11713,6 +11756,9 @@ def _build_dw_dgrad_win_toeplitz(
     TW = spec.tile_w
     KWP = _dw_mfma_passes(KW)
     U = TW + 4 * KWP - 2  # window columns per image
+    DN = spec.dense
+    if DN:
+        U = TW + KW - 1
     ROWS = spec.block_h
     THREADS = spec.threads_per_block
     BLOCK_CH = spec.block_ch
@@ -11780,7 +11826,7 @@ def _build_dw_dgrad_win_toeplitz(
     x0 = b.mul(bx, b.const_i32(TW))
     img0 = b.mul(n_tile, b.const_i32(F))
     ch_blk = b.mul(by, b.const_i32(BLOCK_CH))
-    wave_ch = b.mul(wave, b.const_i32(DW_DGRAD_MFMA_CH))
+    wave_ch = b.mul(wave, b.const_i32(DW_WIN_DENSE_CH if DN else DW_DGRAD_MFMA_CH))
     c_wave = b.add(ch_blk, wave_ch)
     ch_ok = b.cmp_lt(c_wave, p_G)
     c16 = b.const_i32(16)
@@ -11817,7 +11863,56 @@ def _build_dw_dgrad_win_toeplitz(
     c_KW = b.const_i32(KW)
     is_k = [] if G8 else [b.cmp_eq(k, b.const_i32(j)) for j in range(DW_DGRAD_MFMA_CH)]
     weights: List[List[Value]] = []
-    for r in range(KH):
+    H32 = CPG // DW_WIN_DENSE_K if DN else 0
+    if DN:
+        # Dense A fragments weights[r][s][h]: lane (m, t) holds output
+        # channel c_wave + m against the 8 input channels 32 h + 8 t .. + 7
+        # of its group at tap (r, s) (s = window column - output column).
+        kk_bytes = KH * KW * tap_bytes
+        c_m = b.add(c_wave, col16)
+        if not FWD:
+            c_cpg_w = b.const_i32(CPG)
+            kb = b.mul(b.div(c_m, c_cpg_w), c_cpg_w)
+            c_loc2 = b.mul(b.mod(c_m, c_cpg_w), b.const_i32(2))
+        for r in range(KH):
+            row = []
+            for s_ in range(KW):
+                hs = []
+                for h in range(H32):
+                    kin = b.add(b.mul(t, c8), b.const_i32(DW_WIN_DENSE_K * h))
+                    if FWD:
+                        tap = (KH - 1 - r) * KW + s_
+                        off = b.add(
+                            b.mul(c_m, b.const_i32(kk_bytes)),
+                            b.add(b.const_i32(tap * tap_bytes), b.mul(kin, b.const_i32(2))),
+                        )
+                        hs.append(
+                            _buf_load_vN(
+                                b, p.dtype, b_rsrc, b.select(ch_ok, off, oob_lane), c0, 4
+                            )
+                        )
+                        continue
+                    tap = r * KW + KW - 1 - s_
+                    base = b.add(
+                        b.mul(b.add(kb, kin), b.const_i32(kk_bytes)),
+                        b.add(b.const_i32(tap * tap_bytes), c_loc2),
+                    )
+                    halves = [
+                        _buf_load_half(
+                            b,
+                            p.dtype,
+                            b_rsrc,
+                            b.select(
+                                ch_ok, b.add(base, b.const_i32(i * kk_bytes)), oob_lane
+                            ),
+                            c0,
+                        )
+                        for i in range(DW_DGRAD_MFMA_CH)
+                    ]
+                    hs.append(b.vec_pack(halves, io_type))
+                row.append(hs)
+            weights.append(row)
+    for r in range(KH if not DN else 0):
         row: List[Value] = []
         for ph in range(KWP):
             comps: list[Value] = []
@@ -11853,6 +11948,31 @@ def _build_dw_dgrad_win_toeplitz(
                         ]
                         comps.append(b.vec_pack(halves, io_type))
                     continue
+                if G8 and CPG < DW_DGRAD_MFMA_CH:
+                    # Block-diagonal chunk: slot i (channel c_wave + i) is in
+                    # channel k's group iff i // cpg == k // cpg; its weight is
+                    # W[k, ., ., i % cpg].
+                    ws = [
+                        _buf_load_half(
+                            b, p.dtype, b_rsrc, b.add(off, b.const_i32(2 * i)), c0
+                        )
+                        for i in range(CPG)
+                    ]
+                    k_grp = b.div(k, b.const_i32(CPG))
+                    comps = [
+                        b.vec_pack(
+                            [
+                                b.select(
+                                    b.cmp_eq(k_grp, b.const_i32(i // CPG)),
+                                    ws[i % CPG],
+                                    zero_half,
+                                )
+                                for i in range(DW_DGRAD_MFMA_CH)
+                            ],
+                            io_type,
+                        )
+                    ]
+                    continue
                 if G8:
                     comps = [
                         _buf_load_vN(
@@ -11869,7 +11989,7 @@ def _build_dw_dgrad_win_toeplitz(
         weights.append(row)
     if G8:
         # The first channel of the wave's group inside the block.
-        c_cpg = b.const_i32(CPG)
+        c_cpg = b.const_i32(max(CPG, DW_DGRAD_MFMA_CH))
         grp_ch = b.mul(b.div(wave_ch, c_cpg), c_cpg)
 
     # Lane parts shared by the B reads and the D staging.
@@ -11891,6 +12011,10 @@ def _build_dw_dgrad_win_toeplitz(
         o_ch = wave_ch
     else:
         o_ch = b.add(wave_ch, b.mul(b.mod(t, b.const_i32(2)), b.const_i32(4)))
+    if DN:
+        # Lane (n, t): channels wave_ch + 4 t .. + 3 of column n % SUB.
+        o_col = b.add(b.mul(f, b.const_i32(TW)), b.mod(col16, c_sub))
+        o_ch = b.add(wave_ch, b.mul(t, b.const_i32(4)))
     n_out = F * (TW // S) * PER_PX
     c_TW = b.const_i32(TW)
     if S > 1:
@@ -11964,6 +12088,12 @@ def _build_dw_dgrad_win_toeplitz(
         [b.add(f_u, b.add(pair2, b.add(u0, b.const_i32(4 * ph + j)))) for j in range(J)]
         for ph in range(KWP)
     ]
+    # Dense form: lane (n, t) reads window column n % SUB + s of image n // SUB.
+    b_px_dn = (
+        [b.add(f_u, b.add(b.mod(col16, c_sub), b.const_i32(s_))) for s_ in range(KW)]
+        if DN
+        else []
+    )
 
     row_ok: Dict[int, Optional[Value]] = {}
 
@@ -12030,6 +12160,21 @@ def _build_dw_dgrad_win_toeplitz(
         return reads[0] if J == 1 else b.vec_concat(*reads)
 
     def multiply(accs: List[Value], buf: Value, rs: List[int]) -> List[Value]:
+        if DN:
+            out = list(accs)
+            for s_ in range(KW):
+                for h in range(H32):
+                    x = b.smem_load_vN(
+                        i_smem,
+                        buf,
+                        b_px_dn[s_],
+                        b.add(grp_ch, b.add(b.mul(t, c8), b.const_i32(DW_WIN_DENSE_K * h))),
+                        dtype=io_type,
+                        n=8,
+                    )
+                    for i, r in enumerate(rs):
+                        out[i] = atom.mma(b, p.dtype, weights[r][s_][h], x, out[i])
+            return out
         if G8:
             # Input chunk h of the wave's group: its 8 channels at grp_ch + 8h.
             xs = [

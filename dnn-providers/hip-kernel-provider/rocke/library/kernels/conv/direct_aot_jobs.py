@@ -302,6 +302,13 @@ DW_WIN_FWD_FILTERS = (3, 5, 7, 9)
 # ... and its grouped form (cpg = kpg, the ResNeXt 3x3 layers).
 DW_WIN_FWD_G8_FILTERS = (3,)
 DW_WIN_FWD_GROUP_CH = (8, 16, 24, 32, 40, 48, 56, 64)
+# ... and with 4 channels per group (2 groups per 8-channel chunk, the
+# block-diagonal A rows); stride 1 only (the corpus' cpg 4 rows).
+DW_WIN_FWD_SUB_GROUP_CH = (4,)
+# WIP: dense channel form (``dense``) twins of the grouped fwd / dgrad cells
+# for these group sizes (16 channels per wave, a wave pair per group).
+DW_WIN_DENSE_CPG = (32,)
+DW_WIN_DENSE_WAVES = (2, 4, 8)
 # Toeplitz WMMA depthwise forward (direct_dw_fwd_wmma, stride 1, wave32):
 # "same"-padded 3x3..7x7 plus "valid" 7x7 (a 9x9's register-resident
 # fragments overflow the budget). Tiles from 1 row (small maps, many blocks)
@@ -1819,6 +1826,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k in DW_WIN_FWD_G8_FILTERS
             for c in DW_WIN_FWD_GROUP_CH
             for s in _STRIDES
+        )
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=c, kpg=c)
+            for k in DW_WIN_FWD_G8_FILTERS
+            for c in DW_WIN_FWD_SUB_GROUP_CH
         ),
     ),
     # Depthwise dgrad, windowed kernel: stride 1, the same filters, every
@@ -2579,12 +2591,24 @@ def _knob_grid_base(
                     block_h=bh,
                     prefetch_rows=DW_WIN_MFMA_PREFETCH,
                 )
+        if caps is not None and caps.cpg in DW_WIN_DENSE_CPG:
+            for fold, waves, bh in itertools.product(
+                DW_WIN_MFMA_FOLDS, DW_WIN_DENSE_WAVES, block_hs
+            ):
+                yield dict(
+                    mfma=True,
+                    w_fold=fold,
+                    block_waves=waves,
+                    block_h=bh,
+                    prefetch_rows=DW_WIN_MFMA_PREFETCH,
+                    dense=True,
+                )
     elif variant == _DW_WIN_FWD:
         # A grouped block holds whole groups: one or two per block, plus the
         # depthwise wave counts that are whole multiples of the group.
         waves_grid = DW_WIN_MFMA_WAVES
         if caps is not None and caps.cpg > 1:
-            per_group = caps.cpg // 8
+            per_group = max(1, caps.cpg // 8)
             waves_grid = tuple(
                 w
                 for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
@@ -2615,6 +2639,17 @@ def _knob_grid_base(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
+        if caps is not None and caps.cpg in DW_WIN_DENSE_CPG:
+            for fold, waves, bh in itertools.product(
+                DW_WIN_MFMA_FOLDS, DW_WIN_DENSE_WAVES, block_hs
+            ):
+                yield dict(
+                    w_fold=fold,
+                    block_waves=waves,
+                    block_h=bh,
+                    prefetch_rows=DW_WIN_MFMA_PREFETCH,
+                    dense=True,
+                )
     elif variant == _DW_TILED_DGRAD:
         for bw, bh, waves in itertools.product(
             DW_TILED_DGRAD_BLOCK_W, DW_TILED_DGRAD_BLOCK_H, DW_TILED_DGRAD_BLOCK_WAVES
