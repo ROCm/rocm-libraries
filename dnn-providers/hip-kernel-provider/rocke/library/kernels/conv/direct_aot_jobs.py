@@ -255,6 +255,44 @@ DW_WIN_MFMA_BLOCK_H = (4, 7, 8, 12, 14, 16)
 # grid stays at DW_WIN_MFMA_BLOCK_H.
 DW_WIN_WMMA_BLOCK_H = (28, 32)
 DW_WIN_MFMA_PREFETCH = 2
+# ... and the "valid" 7x7 (the late-stage 7x7-map layers, a 1x1 dY): (KH, PAD).
+DW_WIN_MFMA_VALID_CAPS = ((7, 0),)
+# WIP (hipconv comparison): depthwise (cpg 1) 3x3 / 5x5 blocks of 2, 6, 12 and
+# 16 waves (channel blocks that divide 48- and 96-channel multiples) and a
+# third prefetched row on the 4- and 8-wave blocks.
+DW_WIN_MFMA_EXTRA_FILTERS = (3, 5)
+DW_WIN_MFMA_EXTRA_WAVES = (2, 6, 12, 16)
+DW_WIN_MFMA_EXTRA_PREFETCH = 3
+# WIP: tall row tiles (whole 24..32-row maps, half a 56/60-row one; 56 rows
+# for 3x3 only, the unroll budget) on the same blocks.
+DW_WIN_MFMA_TALL_BLOCK_H = (24, 28, 30, 32, 56)
+DW_WIN_MFMA_TALL_WAVES = (4, 6, 8, 12, 16)
+
+
+def _dw_win_mfma_extra(caps) -> tuple:
+    """(block_waves, prefetch_rows) pairs the WIP extends the depthwise
+    Toeplitz grid with (none for grouped or other filters)."""
+    if caps is None or caps.cpg > 1 or caps.KH not in DW_WIN_MFMA_EXTRA_FILTERS:
+        return ()
+    if caps.PAD != _same_pad(caps.KH):
+        return ()
+    return tuple((w, DW_WIN_MFMA_PREFETCH) for w in DW_WIN_MFMA_EXTRA_WAVES) + tuple(
+        (w, DW_WIN_MFMA_EXTRA_PREFETCH) for w in DW_WIN_MFMA_WAVES
+    )
+
+
+def _dw_win_mfma_tall(caps) -> tuple:
+    """(block_waves, block_h) pairs of the WIP tall row tiles."""
+    if not _dw_win_mfma_extra(caps):
+        return ()
+    return tuple(
+        (w, h)
+        for w in DW_WIN_MFMA_TALL_WAVES
+        for h in DW_WIN_MFMA_TALL_BLOCK_H
+        if h % caps.stride == 0 and (h < 56 or caps.KH == 3)
+    )
+
+
 # WIP: grouped (cpg > 1) stride-1 row tiles that split small odd images
 # (25x25: 13 + 12, or the whole image) instead of 14 + 11 of 14.
 DW_WIN_GRP_EXTRA_BLOCK_H = (5, 9, 13, 25)
@@ -2520,6 +2558,27 @@ def _knob_grid_base(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
+        if not (caps is not None and caps.stride == 2):
+            for fold, (waves, pf), bh in itertools.product(
+                DW_WIN_MFMA_FOLDS, _dw_win_mfma_extra(caps), block_hs
+            ):
+                yield dict(
+                    mfma=True,
+                    w_fold=fold,
+                    block_waves=waves,
+                    block_h=bh,
+                    prefetch_rows=pf,
+                )
+            for fold, (waves, bh) in itertools.product(
+                DW_WIN_MFMA_FOLDS, _dw_win_mfma_tall(caps)
+            ):
+                yield dict(
+                    mfma=True,
+                    w_fold=fold,
+                    block_waves=waves,
+                    block_h=bh,
+                    prefetch_rows=DW_WIN_MFMA_PREFETCH,
+                )
     elif variant == _DW_WIN_FWD:
         # A grouped block holds whole groups: one or two per block, plus the
         # depthwise wave counts that are whole multiples of the group.
@@ -2536,6 +2595,19 @@ def _knob_grid_base(
             block_hs = block_hs + DW_WIN_GRP_EXTRA_BLOCK_H
         for fold, waves, bh in itertools.product(
             DW_WIN_MFMA_FOLDS, waves_grid, block_hs
+        ):
+            yield dict(
+                w_fold=fold,
+                block_waves=waves,
+                block_h=bh,
+                prefetch_rows=DW_WIN_MFMA_PREFETCH,
+            )
+        for fold, (waves, pf), bh in itertools.product(
+            DW_WIN_MFMA_FOLDS, _dw_win_mfma_extra(caps), block_hs
+        ):
+            yield dict(w_fold=fold, block_waves=waves, block_h=bh, prefetch_rows=pf)
+        for fold, (waves, bh) in itertools.product(
+            DW_WIN_MFMA_FOLDS, _dw_win_mfma_tall(caps)
         ):
             yield dict(
                 w_fold=fold,
@@ -3351,6 +3423,8 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
 
     if knobs.get("mfma"):
         if caps.cpg > 1 or caps.stride == 2:
+            return None
+        if (caps.KH, caps.PAD) in DW_WIN_MFMA_VALID_CAPS:
             return None
         if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(caps.KH):
             return "the MFMA form is cached for 'same'-padded 3x3..9x9 only"

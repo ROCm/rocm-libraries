@@ -10828,7 +10828,7 @@ DW_DGRAD_MFMA_W_FOLDS = (1, 2, 4)
 DW_DGRAD_MFMA_MAX_UNROLL = 512
 # Up to 8 waves (2 per SIMD) so a wave keeps 256 VGPRs, of which the
 # register-resident fragments (mfma_frag_vgprs) may take at most this many.
-DW_DGRAD_MFMA_MAX_WAVES = 8
+DW_DGRAD_MFMA_MAX_WAVES = 16
 DW_DGRAD_MFMA_MAX_FRAG_VGPRS = 224
 DW_DGRAD_MFMA_MAX_PREFETCH_ROWS = 4
 # LDS per workgroup for the staged dY windows and dX rows.
