@@ -1114,6 +1114,7 @@ class DgradConvSpec:
                 # A different K-loop body; only tagged when set.
                 "ukd": self.uniform_k_decode,
                 "patch": self.patch,
+                "chip": self.chiplet_swizzle,
                 "pgr": self.prefetch_global_regs,
                 # The A row pad changes the LDS layout, so a non-default pad
                 # must reach the name or it collides with the default build.
@@ -1761,7 +1762,7 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     for flag, label in (
         (spec.async_dma, "async_dma"),
         (spec.unroll_k, "unroll_k"),
-        (spec.chiplet_swizzle, "chiplet_swizzle"),
+        (spec.chiplet_swizzle and not spec.patch, "chiplet_swizzle"),
     ):
         if flag:
             return False, (
@@ -2341,6 +2342,21 @@ def _build_tilde_dgrad(
     warp_m_idx = grid.warp_m_idx
     warp_n_idx = grid.warp_n_idx
 
+    if spec.chiplet_swizzle:
+        # Patch dgrad (one record, block_start 0): XCD-grouped tile order, the
+        # forward knob's super-tile remap over the record's (m, n) tiles.
+        from rocke.helpers.grid import chiplet_aware_super_tile_dynamic
+
+        swz = chiplet_aware_super_tile_dynamic(
+            b,
+            local_flat,
+            num_pid_m=rec_num_m_tiles,
+            num_pid_n=rec_num_n_tiles,
+            wgm=spec.chiplet_wgm,
+            num_xcds=spec.chiplet_num_xcds,
+            chunk_size=spec.chiplet_chunk_size,
+        )
+        local_m_tile, local_n_tile = swz.row, swz.col
     block_m_off_v = b.mul(local_m_tile, b.const_i32(block_m))
     block_n_off_v = b.mul(local_n_tile, b.const_i32(block_n))
     grid = dc_replace(grid, block_m_off=block_m_off_v, block_n_off=block_n_off_v)

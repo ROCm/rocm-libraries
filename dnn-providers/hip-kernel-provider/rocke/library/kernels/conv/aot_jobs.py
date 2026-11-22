@@ -2004,6 +2004,22 @@ CACHE_DGRAD_TK128_GEOMETRIES: frozenset = frozenset(
         (64, 128, 128, 2, 4, 32, "compv4"),
     )
 )
+#: WIP (gfx950): patch dgrad geometries that also get a chiplet_swizzle twin
+#: (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile, pipeline).
+CACHE_DGRAD_PATCH_CHIP_GEOMETRIES: frozenset = frozenset(
+    (
+        (32, 32, 128, 2, 2, 16, "mem"),
+        (32, 64, 128, 2, 2, 16, "mem"),
+        (64, 32, 128, 4, 2, 16, "mem"),
+        (64, 64, 64, 2, 2, 16, "mem"),
+        (64, 64, 64, 2, 2, 16, "compv4"),
+        (64, 128, 64, 4, 2, 16, "compv4"),
+        (128, 128, 64, 2, 2, 16, "mem"),
+        (128, 128, 64, 2, 2, 16, "compv4"),
+        (128, 256, 64, 1, 4, 16, "compv4"),
+        (128, 256, 64, 2, 4, 16, "compv4"),
+    )
+)
 #: WIP: split-K degrees of the patch dgrad (gfx950).
 CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
@@ -2320,6 +2336,31 @@ def _dgrad_jobs_base(
                 spec_kwargs=cfg,
                 caps=caps,
             )
+            # WIP (gfx950): the XCD-grouped tile order on the patch GEMM.
+            if (
+                arch in CACHE_DGRAD_PGR_ARCHS
+                and epilogue == "cshuffle"
+                and vec_bc == 8
+                and (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
+                in CACHE_DGRAD_PATCH_CHIP_GEOMETRIES
+            ):
+                chipcfg = {**cfg, "chiplet_swizzle": True}
+                yield BuildJob(
+                    identity=KernelIdentity(
+                        arch=arch,
+                        direction="dgrad",
+                        algorithm="implicit_gemm",
+                        llvm_flavor=flavor,
+                        dtype_a=da,
+                        dtype_b=db,
+                        dtype_d=dd,
+                        grouped=False,
+                        **chipcfg,
+                    ),
+                    direction="dgrad",
+                    spec_kwargs=chipcfg,
+                    caps=caps,
+                )
             # WIP (gfx950): split-K patch GEMMs for small M (atomic cshuffle
             # store through the patch columns; dX width 2).
             if arch in CACHE_DGRAD_PGR_ARCHS and epilogue == "cshuffle":
