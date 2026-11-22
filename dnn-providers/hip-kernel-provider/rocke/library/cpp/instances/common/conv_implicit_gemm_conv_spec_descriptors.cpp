@@ -322,6 +322,7 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.acc_epilogue = rocke_conv_acc_epilogue_default();
     s.cshuffle_no_alias = false; /* default: alias cshuffle C onto A/B */
     s.prefetch_global_regs = false; /* default: the plain synchronous K loop */
+    s.patch = false; /* default: the generic (y, x, c) addressing */
 
     s.num_load_waves = 2; /* wavelet pipeline: default 2 load waves */
     return s;
@@ -389,6 +390,7 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
      *     flags={"async": self.async_dma, "noalc": self.cshuffle_no_alias,
      *            "unroll": self.unroll_k,
      *            "pgr": self.prefetch_global_regs,
+     *            "patch": self.patch,
      *            f"gm{group_merge}": group_merge > 1,
      *            "splitk": split_k > 1,
      *            f"skc{split_k_cluster}": split_k_cluster > 0,
@@ -402,8 +404,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char gm_buf[24];
     char skc_buf[24];
     const char* parts[6];
-    const char* flag_names[8];
-    int flag_on[8];
+    const char* flag_names[9];
+    int flag_on[9];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -448,26 +450,29 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     /* prefetch_global_regs: a different K-loop body; only tagged when set. */
     flag_names[3] = "pgr";
     flag_on[3] = s->prefetch_global_regs ? 1 : 0;
+    /* patch: different A/B addressing; only tagged when set. */
+    flag_names[4] = "patch";
+    flag_on[4] = s->patch ? 1 : 0;
     /* Gm changes the emitted body, so it must reach the symbol: without it two
      * degrees collide on one name and the compile cache hands the second the
      * first's binary. Off at group_merge 1, so the default name is unchanged. */
     snprintf(gm_buf, sizeof(gm_buf), "gm%d", s->group_merge);
-    flag_names[4] = gm_buf;
-    flag_on[4] = s->group_merge > 1 ? 1 : 0;
+    flag_names[5] = gm_buf;
+    flag_on[5] = s->group_merge > 1 ? 1 : 0;
     /* The split-K binary has its own ABI and epilogue; the degree is a kernarg,
      * so only the variant reaches the name. The cluster form bakes its degree. */
-    flag_names[5] = "splitk";
-    flag_on[5] = s->split_k > 1 ? 1 : 0;
+    flag_names[6] = "splitk";
+    flag_on[6] = s->split_k > 1 ? 1 : 0;
     snprintf(skc_buf, sizeof(skc_buf), "skc%d", s->split_k_cluster);
-    flag_names[6] = skc_buf;
-    flag_on[6] = s->split_k_cluster > 0 ? 1 : 0;
+    flag_names[7] = skc_buf;
+    flag_on[7] = s->split_k_cluster > 0 ? 1 : 0;
     /* TF32 compute keeps fp32 storage, so nothing else in the name tells it
      * from an fp32 kernel with the same atom shape. Last, and only when set,
      * so every existing name is unchanged. */
-    flag_names[7] = "tf32";
-    flag_on[7] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    flag_names[8] = "tf32";
+    flag_on[8] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 8, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 9, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1039,6 +1044,39 @@ bool rocke_implicit_gemm_conv_spec_effective_lds_layout(const rocke_implicit_gem
  *  operand. Shared by validate and is_valid_spec, as in Python. Returns true
  *  (and fills reason) on a conflict.
  * ===================================================================== */
+/* Python is_fwd_patch_problem: a width-folded patch embedding (2-D,
+ * ungrouped, not pointwise, X == 1, no padding or dilation, sH >= Y). */
+bool rocke_conv_is_fwd_patch_problem(const rocke_conv_problem_t* p)
+{
+    return !p->is_3d && p->groups == 1 && !rocke_conv_problem_is_pointwise(p) && p->X == 1
+           && p->pH == 0 && p->pW == 0 && p->dH == 1 && p->dW == 1 && p->sH >= p->Y;
+}
+
+/* Python _fwd_patch_conflict: true (reason filled) when spec->patch cannot be
+ * honoured. */
+bool rocke_conv_fwd_patch_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                 char* reason,
+                                 size_t reason_cap)
+{
+    const char* why = NULL;
+    if(!s->patch)
+        return false;
+    if(s->group_merge > 1)
+        why = "patch serves ungrouped problems only (group_merge > 1)";
+    else if(s->split_k > 1 || s->split_k_cluster)
+        why = "patch is not built with split-K";
+    else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        why = "patch is not supported with pipeline='wavelet'";
+    else if(!rocke_conv_is_fwd_patch_problem(&s->problem))
+        why = "patch serves width-folded patch embeddings only (2-D, ungrouped, "
+              "X == 1, no padding or dilation, sH >= Y)";
+    if(why == NULL)
+        return false;
+    if(reason && reason_cap)
+        snprintf(reason, reason_cap, "%s", why);
+    return true;
+}
+
 bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                                 char* reason,
                                                 size_t reason_cap)
@@ -1169,6 +1207,11 @@ bool rocke_implicit_gemm_conv_spec_validate(const rocke_implicit_gemm_conv_spec_
     }
     /* _pgr_why = _fwd_prefetch_global_regs_conflict(self) */
     if(rocke_conv_fwd_prefetch_global_regs_reason(s, reason, reason_cap))
+    {
+        return false;
+    }
+    /* _patch_why = _fwd_patch_conflict(self) */
+    if(rocke_conv_fwd_patch_reason(s, reason, reason_cap))
     {
         return false;
     }
@@ -1426,6 +1469,11 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
 
     /* _pgr_why = _fwd_prefetch_global_regs_conflict(spec), ahead of the WMMA gates. */
     if(rocke_conv_fwd_prefetch_global_regs_reason(s, reason, reason_cap))
+    {
+        return false;
+    }
+    /* _patch_why = _fwd_patch_conflict(spec) */
+    if(rocke_conv_fwd_patch_reason(s, reason, reason_cap))
     {
         return false;
     }

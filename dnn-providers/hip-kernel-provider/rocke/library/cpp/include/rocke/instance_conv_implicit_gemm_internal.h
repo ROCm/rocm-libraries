@@ -591,6 +591,11 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* split_ystep; /* dH * A_stride_hi */
     rocke_value_t* split_xstep; /* dW * A_stride_wi */
     rocke_value_t* split_group_base; /* group_idx * cpg (c_gm merged), NULL when ungrouped */
+
+    /* spec.patch: the width-folded patch GEMM's A/B addressing (see
+     * ImplicitGemmConvSpec.patch); patch_kgemm = Y * cpg, B's bound. */
+    bool patch;
+    rocke_value_t* patch_kgemm;
 } rocke_conv_build_ctx_t;
 
 /* Python mul_u24: x * y with both operands masked to 24 bits so the backend
@@ -645,6 +650,11 @@ int rocke_conv_default_load_vec_b(const rocke_implicit_gemm_conv_spec_t* spec);
 /* Python _fwd_prefetch_global_regs_conflict: true (reason filled) when
  * spec->prefetch_global_regs cannot be honoured (async_dma, unroll_k, wavelet,
  * or more than ROCKE_CTL_MAX_VECS_PER_THREAD loads per thread per operand). */
+/* Python is_fwd_patch_problem / _fwd_patch_conflict (ImplicitGemmConvSpec.patch). */
+bool rocke_conv_is_fwd_patch_problem(const rocke_conv_problem_t* p);
+bool rocke_conv_fwd_patch_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                 char* reason,
+                                 size_t reason_cap);
 bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                                 char* reason,
                                                 size_t reason_cap);

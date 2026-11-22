@@ -163,6 +163,45 @@ def _sync_load_vecs(spec: "ImplicitGemmConvSpec") -> Tuple[int, int]:
     return load_vec_a, load_vec_b
 
 
+def is_fwd_patch_problem(p: ConvProblem) -> bool:
+    """Can a ``patch`` forward kernel run ``p`` (the launched, width-folded problem)?
+
+    A patch embedding folded to a one-column filter: 2-D, ungrouped, no
+    padding or dilation, ``X == 1`` and ``sH >= Y``. Every tap of every output
+    pixel is then inside the image and a filter row is ``C`` contiguous input
+    elements. A pointwise problem (1x1, stride 1) has its own flat path.
+    """
+    return (
+        not p.is_3d
+        and p.groups == 1
+        and not p.is_pointwise
+        and p.X == 1
+        and p.pH == 0
+        and p.pW == 0
+        and p.dH == 1
+        and p.dW == 1
+        and p.sH >= p.Y
+    )
+
+
+def _fwd_patch_conflict(spec: "ImplicitGemmConvSpec") -> str:
+    """Why ``spec.patch`` cannot be honoured, or ``""`` if it can."""
+    if not spec.patch:
+        return ""
+    if spec.group_merge > 1:
+        return "patch serves ungrouped problems only (group_merge > 1)"
+    if spec.split_k > 1 or spec.split_k_cluster:
+        return "patch is not built with split-K"
+    if spec.pipeline == "wavelet":
+        return "patch is not supported with pipeline='wavelet'"
+    if not is_fwd_patch_problem(spec.problem):
+        return (
+            "patch serves width-folded patch embeddings only (2-D, ungrouped, "
+            "X == 1, no padding or dilation, sH >= Y)"
+        )
+    return ""
+
+
 def _fwd_prefetch_global_regs_conflict(spec: "ImplicitGemmConvSpec") -> str:
     """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""`` if it can.
 
@@ -419,6 +458,16 @@ class ImplicitGemmConvSpec:
     # Default False: strictly additive, so every existing config emits
     # byte-identical IR and keeps its kernel name.
     prefetch_global_regs: bool = False
+    # Patch embedding (stride >= filter, no padding or dilation, ungrouped),
+    # launched width-folded so the filter is one column (X == 1, see
+    # ``conv_implicit_gemm_dgrad.fold_width``): the GEMM's K is (y, c) with
+    # every filter row a contiguous run of C input elements, and W (KYXC) is a
+    # plain row-major [K, Y*C] matrix. A's k part is then one channel divide and
+    # no bounds test (every tap of a patch is inside the image), and B's
+    # offset is ``k_out * Y*C + k`` with no decode at all. Same kernargs as the
+    # plain kernel; tagged ``patch``. Default False: every existing config
+    # keeps its IR and name.
+    patch: bool = False
 
     @property
     def block_size(self) -> int:
@@ -516,6 +565,7 @@ class ImplicitGemmConvSpec:
                 "unroll": self.unroll_k,
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
+                "patch": self.patch,
                 # Gm changes the emitted body, so it must reach the symbol:
                 # without it two degrees collide on one name and the compile
                 # cache hands the second the first's binary.
@@ -564,6 +614,9 @@ class ImplicitGemmConvSpec:
         _pgr_why = _fwd_prefetch_global_regs_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
+        _patch_why = _fwd_patch_conflict(self)
+        if _patch_why:
+            raise ValueError(_patch_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1110,6 +1163,9 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _pgr_why = _fwd_prefetch_global_regs_conflict(spec)
     if _pgr_why:
         return False, _pgr_why
+    _patch_why = _fwd_patch_conflict(spec)
+    if _patch_why:
+        return False, _patch_why
 
     # WMMA (wave32) coverage: the 16x16x4 / 16x16x16 (gfx11/gfx12) or 16x16x32
     # (gfx1250) atom with the simple ``mem`` pipeline + ``default``/``cshuffle``
@@ -1825,6 +1881,8 @@ def _build_implicit_gemm_conv_impl(
             if m_index_fn is not None
             else b_.add(block_m_off_v, row)
         )
+        if spec.patch:
+            return a_offset_patch(b_, m_val, k_val)
         if split_ab:
             return a_offset_split(b_, m_val, k_val)
         return A_desc.offset(b_, m=m_val, k=k_val, **_a_group_kw)
@@ -1879,6 +1937,11 @@ def _build_implicit_gemm_conv_impl(
             k_ok = b_.cmp_lt(n_val, _c_K_ir)
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
+        if spec.patch:
+            # W is a row-major [K, Y*C] matrix: no decode.
+            return b_.add(b_.mul(k_out, params["p_B_stride_k"]), kg), b_.cmp_lt(
+                kg, patch_kgemm
+            )
         if split_ab:
             return b_offset_split(b_, k_out, kg)
         return B_desc.offset(b_, k_out=k_out, k_gemm=kg)
@@ -2048,6 +2111,44 @@ def _build_implicit_gemm_conv_impl(
         ok = b_.land(ok, b_.cmp_lt(y, p_Y))
         off = b_.add(b_.add(b_.add(base, b_.mul(y, a_ystep)), b_.mul(x, a_xstep)), c)
         return off, ok
+
+    if spec.patch:
+        if not split_ab or grouped:
+            raise ValueError("patch needs the ungrouped 2-D split addressing path")
+        # The reduction depth Y*C (X == 1): B's bound, and A's through y < Y.
+        patch_kgemm = b.mul(p_Y, p_cpg)
+
+    def a_offset_patch(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part as a_offset_split's (no padding: hi0 = ho*sH, wi0 = wo*sW).
+        q_wo, wo = magic_divmod(
+            b_,
+            m_val,
+            params["p_magic_m_Wo_mult"],
+            params["p_magic_m_Wo_shift"],
+            p_Wo,
+        )
+        n, ho = magic_divmod(
+            b_,
+            q_wo,
+            params["p_magic_m_Ho_mult"],
+            params["p_magic_m_Ho_shift"],
+            p_Ho,
+        )
+        base = b_.add(
+            b_.add(b_.mul(n, params["p_A_stride_n"]), b_.mul(b_.mul(ho, p_sH), s_hi)),
+            b_.mul(b_.mul(wo, p_sW), s_wi),
+        )
+        # k part: k = y*C + c, one divide; every tap is inside the image.
+        y, c = magic_divmod(
+            b_,
+            k_val,
+            params["p_magic_k_cpg_mult"],
+            params["p_magic_k_cpg_shift"],
+            p_cpg,
+            u24=True,
+        )
+        off = b_.add(b_.add(base, b_.mul(y, s_hi)), c)
+        return off, b_.cmp_lt(y, p_Y)
 
     def b_offset_split(b_: IRBuilder, k_out: Value, kg: Value):
         base = b_.mul(k_out, params["p_B_stride_k"])

@@ -227,6 +227,12 @@ typedef struct rocke_implicit_gemm_conv_spec
      * shared with wgrad. Appended last so it sits in the struct's old tail
      * padding. */
     bool prefetch_global_regs; /* default false */
+
+    /* patch: the width-folded patch-embedding GEMM (X == 1, no padding or
+     * dilation, sH >= Y, ungrouped): A's k part is one channel divide with no
+     * bounds test, B is a row-major [K, Y*C] matrix. Same kernargs; tagged
+     * "patch". Mirrors ImplicitGemmConvSpec.patch. */
+    bool patch; /* default false */
 } rocke_implicit_gemm_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The caller

@@ -430,17 +430,19 @@ CACHE_DGRAD_PATCH_GEOMETRIES: frozenset = frozenset(
 # WIP: more patch geometries (vector width 8 only), the ones that won a
 # patch-embedding / 1x1 stride-2 dgrad by > 1% in a sweep of every cshuffle
 # MMA geometry (greedy 1% cover).
-CACHE_DGRAD_PATCH_GEOMETRIES_V8: frozenset = frozenset((
-    (64, 64, 64, 2, 2, 32, 'compv3'),
-    (64, 64, 64, 4, 2, 16, 'mem'),
-    (64, 128, 64, 4, 2, 16, 'compv4'),
-    (64, 256, 64, 1, 4, 16, 'mem'),
-    (64, 256, 64, 2, 2, 16, 'compv3'),
-    (128, 64, 64, 2, 2, 32, 'mem'),
-    (128, 128, 64, 4, 1, 16, 'mem'),
-    (128, 128, 64, 4, 2, 16, 'mem'),
-    (128, 256, 64, 1, 4, 16, 'mem'),
-))
+CACHE_DGRAD_PATCH_GEOMETRIES_V8: frozenset = frozenset(
+    (
+        (64, 64, 64, 2, 2, 32, "compv3"),
+        (64, 64, 64, 4, 2, 16, "mem"),
+        (64, 128, 64, 4, 2, 16, "compv4"),
+        (64, 256, 64, 1, 4, 16, "mem"),
+        (64, 256, 64, 2, 2, 16, "compv3"),
+        (128, 64, 64, 2, 2, 32, "mem"),
+        (128, 128, 64, 4, 1, 16, "mem"),
+        (128, 128, 64, 4, 2, 16, "mem"),
+        (128, 256, 64, 1, 4, 16, "mem"),
+    )
+)
 # wgrad group merging (WgradConvSpec.group_merge): Gm depthwise groups share
 # one workgroup. The degree is baked in and the binary serves depthwise
 # problems only (groups divisible by Gm, Y*X*Gm within the tile). Mirrors
@@ -588,6 +590,22 @@ CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
 # the default 8: on a tile_k = 64 row the default stride bank-conflicts on the
 # MFMA fragment reads. Alone, and together with the register-prefetch loop.
 CACHE_FWD_WIDE_LDS_K_PAD = 16
+
+# WIP (gfx950): the forward patch-embedding GEMM (ImplicitGemmConvSpec.patch,
+# tagged ``patch``) with the XCD-grouped tile order (chiplet_swizzle), plain
+# and register-prefetch loops, on these (tile_m, tile_n, tile_k, warp_m,
+# warp_n, warp_tile) geometries, mem / compv4 with the cshuffle epilogue,
+# vector widths 8, ungrouped: the cells that won a k == s forward row.
+CACHE_FWD_PATCH_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (16, 16, 64, 1, 1, 16),
+    (32, 32, 64, 2, 2, 16),
+    (32, 64, 64, 1, 4, 16),
+    (64, 64, 64, 2, 2, 32),
+    (64, 128, 64, 1, 4, 16),
+    (128, 128, 64, 2, 2, 16),
+    (128, 128, 64, 4, 4, 32),
+)
+CACHE_FWD_PATCH_PIPELINES: Tuple[str, ...] = ("mem", "compv4")
 CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (32, 64, 64, 1, 4, 16),
     (64, 64, 64, 2, 2, 16),
@@ -935,7 +953,6 @@ def _wgrad_vec_c(
     return vec_bc
 
 
-
 # Split-K dgrad (atomic dX, the degree baked), per arch: the small-M, deep-K
 # shapes (a few image rows of a wide layer) that leave most CUs idle without a
 # K split.
@@ -1226,6 +1243,15 @@ def _fwd_jobs(
                         spec_kwargs=kc,
                         caps=caps,
                     )
+        yield from _fwd_patch_jobs(
+            arch,
+            da,
+            db,
+            dd,
+            flavor,
+            wave_size,
+            (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom),
+        )
         yield from _fwd_merged_jobs(
             arch,
             da,
@@ -1246,6 +1272,71 @@ def _fwd_jobs(
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom),
                 cluster=_fwd_split_cluster_target(target, flavor),
             )
+
+
+def _fwd_patch_variants(arch: str, dtype: str, geometry: tuple) -> Tuple[dict, ...]:
+    """Spec fields of the forward patch kernels built on ``geometry`` (a
+    :func:`_geometries` entry); empty off :data:`CACHE_FWD_PATCH_GEOMETRIES`."""
+    tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, _ = geometry
+    if (
+        arch not in CACHE_FWD_LOOP_VARIANT_ARCHS
+        or dtype not in CACHE_FWD_LOOP_VARIANT_DTYPES
+        or pipeline not in CACHE_FWD_PATCH_PIPELINES
+        or epilogue != "cshuffle"
+        or (tile_m, tile_n, tile_k, warp_m, warp_n, wt)
+        not in CACHE_FWD_PATCH_GEOMETRIES
+    ):
+        return ()
+    return (
+        dict(chiplet_swizzle=True),
+        dict(chiplet_swizzle=True, prefetch_global_regs=True),
+    )
+
+
+def _fwd_patch_jobs(
+    arch: str, da: str, db: str, dd: str, flavor: str, wave_size: int, geometry: tuple
+) -> Iterator[BuildJob]:
+    """The forward patch-embedding GEMMs (ImplicitGemmConvSpec.patch) of one
+    geometry; see :data:`CACHE_FWD_PATCH_GEOMETRIES`."""
+    tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom = geometry
+    caps = dict(grouped=False, patch=True)
+    for extra in _fwd_patch_variants(arch, da, geometry):
+        kc = dict(
+            tile_m=tile_m,
+            tile_n=tile_n,
+            tile_k=tile_k,
+            warp_m=warp_m,
+            warp_n=warp_n,
+            warp_tile_m=wt,
+            warp_tile_n=wt,
+            warp_tile_k=atom.k,
+            pipeline=pipeline,
+            epilogue=epilogue,
+            wave_size=wave_size,
+            vector_size_a=8,
+            vector_size_b=8,
+            vector_size_c=8,
+            unroll_k=False,
+            patch=True,
+            **{"async_dma": False, **extra},
+        )
+        yield BuildJob(
+            identity=KernelIdentity(
+                arch=arch,
+                direction="fwd",
+                algorithm="implicit_gemm",
+                llvm_flavor=flavor,
+                dtype_a=da,
+                dtype_b=db,
+                dtype_d=dd,
+                grouped=False,
+                **_async_chunks(kc, (da, db, dd), caps, arch),
+                **kc,
+            ),
+            direction="fwd",
+            spec_kwargs=kc,
+            caps=caps,
+        )
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1902,20 +1993,24 @@ CACHE_DGRAD_A_PADS = (16,)
 #: warp_n, warp_tile, pipeline): half the K-loop barriers on small-M strided /
 #: patch dgrads (the winners of a tile_k 128 twin search on 42 patch / 1x1 s2
 #: rows); also patch geometries.
-CACHE_DGRAD_TK128_GEOMETRIES: frozenset = frozenset((
-    (32, 32, 128, 2, 2, 16, "mem"),
-    (32, 64, 128, 2, 2, 16, "mem"),
-    (64, 32, 128, 4, 2, 16, "mem"),
-    (64, 64, 128, 2, 4, 16, "compv4"),
-    (64, 128, 128, 1, 4, 16, "mem"),
-    (64, 128, 128, 2, 4, 32, "compv3"),
-    (64, 128, 128, 2, 4, 32, "compv4"),
-))
+CACHE_DGRAD_TK128_GEOMETRIES: frozenset = frozenset(
+    (
+        (32, 32, 128, 2, 2, 16, "mem"),
+        (32, 64, 128, 2, 2, 16, "mem"),
+        (64, 32, 128, 4, 2, 16, "mem"),
+        (64, 64, 128, 2, 4, 16, "compv4"),
+        (64, 128, 128, 1, 4, 16, "mem"),
+        (64, 128, 128, 2, 4, 32, "compv3"),
+        (64, 128, 128, 2, 4, 32, "compv4"),
+    )
+)
 #: WIP: split-K degrees of the patch dgrad (gfx950).
 CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
 
-def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw) -> Iterator[BuildJob]:
+def _dgrad_jobs(
+    arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
+) -> Iterator[BuildJob]:
     from dataclasses import replace
 
     if kw.get("geometries") is None and arch in CACHE_DGRAD_PGR_ARCHS:
@@ -1930,7 +2025,9 @@ def _dgrad_jobs(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw)
             and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
         ]
         kw = {**kw, "geometries": base + extra}
-    for job in _dgrad_jobs_base(arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw):
+    for job in _dgrad_jobs_base(
+        arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
+    ):
         yield job
         kw_ = job.spec_kwargs
         if (
@@ -2175,7 +2272,9 @@ def _dgrad_jobs_base(
         ):
             continue
         caps = dict(grouped=False, tilde=True, patch=True)
-        for vec_bc in _patch_vecs((tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)):
+        for vec_bc in _patch_vecs(
+            (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
+        ):
             cfg = dict(
                 tile_m=tile_m,
                 tile_n=tile_n,
@@ -2471,6 +2570,7 @@ def count_jobs(
                     total += layouts * len(
                         _fwd_loop_variants(target.gfx, dtype, geo[:6], pipeline, geo[7])
                     )
+                total += len(_fwd_patch_variants(target.gfx, dtype, geo))
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
@@ -2581,6 +2681,9 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
 
     caps = caps or {}
     if caps.get("patch"):
+        if direction == "fwd":
+            # The forward patch GEMM runs the width-folded problem (X == 1).
+            return ConvProblem(N=1, Hi=16, Wi=8, C=128, K=64, Y=2, X=1, sH=2, sW=1)
         # The patch dgrad's record is the patch embedding's own.
         return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)
     groups = 2 if caps.get("grouped") else 1

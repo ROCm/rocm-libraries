@@ -910,6 +910,19 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                   ? rocke_b_mul(b, ctx->group_idx, ctx->merged ? ctx->c_gm : ctx->p_cpg)
                   : NULL;
     }
+    /* Python: if spec.patch: patch_kgemm = Y * cpg (ungrouped split path only). */
+    ctx->patch = spec->patch;
+    ctx->patch_kgemm = NULL;
+    if(ctx->patch)
+    {
+        if(!ctx->split_ab || ctx->group_idx != NULL)
+        {
+            rocke_i_set_err(
+                b, ROCKE_ERR_VALUE, "patch needs the ungrouped 2-D split addressing path");
+            return false;
+        }
+        ctx->patch_kgemm = rocke_b_mul(b, ctx->p_Y, ctx->p_cpg);
+    }
 
     /* ---- schedule policy + prologue ---- (1029-1032) */
     ctx->schedule
