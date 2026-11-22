@@ -75,21 +75,53 @@ class DwWgradMfmaSpec:
     unfold_n: int = 1
 
     @property
+    def phased(self) -> bool:
+        """Stride 2: four stride-1 sub-problems (one per input row/column
+        parity), run side by side on the grid's z axis."""
+        return self.problem.stride == 2
+
+    @property
+    def pad(self) -> int:
+        """Padding of the (sub-)problem the main loop runs."""
+        p = self.problem
+        return (p.PAD + 1) // 2 if self.phased else p.PAD
+
+    def _sub_k(self, k: int) -> int:
+        p = self.problem
+        if not self.phased:
+            return k
+        return (k - 1 - p.PAD) // 2 + self.pad + 1
+
+    @property
+    def kh(self) -> int:
+        return self._sub_k(self.problem.KH)
+
+    @property
+    def kw(self) -> int:
+        return self._sub_k(self.problem.KW)
+
+    @property
+    def hh(self) -> int:
+        """Rows of the (largest) sub-problem image."""
+        h = self.problem.H
+        return (h + 1) // 2 if self.phased else h
+
+    @property
     def block_q(self) -> int:
         return 4 * self.q_tiles
 
     @property
     def rg(self) -> int:
-        return ceil_div(self.problem.KH, _TAPS)
+        return ceil_div(self.kh, _TAPS)
 
     @property
     def sg(self) -> int:
-        return ceil_div(self.problem.KW, _TAPS)
+        return ceil_div(self.kw, _TAPS)
 
     @property
     def preshift(self) -> bool:
         # A lane's tap shift reaches past one v_perm (3 halves) from KW 4 on.
-        return min(_TAPS, self.problem.KW) - 1 > 2
+        return min(_TAPS, self.kw) - 1 > 2
 
     def win_words(self) -> int:
         return 2 * (self.q_tiles - 1) + 2 * (self.sg - 1) + 3
@@ -149,7 +181,7 @@ class DwWgradMfmaSpec:
 
     def n_units(self) -> int:
         p = self.problem
-        return ceil_div(p.N, self.unfold_n) * ceil_div(p.H, self.rows_per_chunk)
+        return ceil_div(p.N, self.unfold_n) * ceil_div(self.hh, self.rows_per_chunk)
 
     def n_z(self) -> int:
         planes = self.n_channel_tiles() * self.n_q()
@@ -163,7 +195,8 @@ class DwWgradMfmaSpec:
         return self.n_partitions() * p.KH * p.KW * p.groups * 4
 
     def launch_geometry(self):
-        return (self.n_channel_tiles(), self.n_q(), self.n_z()), (_NW * _WAVE, 1, 1)
+        z = self.n_z() * (4 if self.phased else 1)
+        return (self.n_channel_tiles(), self.n_q(), z), (_NW * _WAVE, 1, 1)
 
     def lds_bytes(self) -> int:
         stage = self.prefetch * _NW * (self.ix() + self.iy()) * _WAVE * 16
@@ -179,8 +212,10 @@ def is_valid_dw_wgrad_mfma_spec(spec: DwWgradMfmaSpec, arch: str = "gfx950"):
         return False, "depthwise only"
     if p.dtype not in ("fp16", "bf16"):
         return False, "fp16/bf16 only"
-    if p.stride != 1:
-        return False, "stride 1 only"
+    if p.stride not in (1, 2):
+        return False, "stride 1 or 2 only"
+    if p.stride == 2 and spec.unfold_n != 1:
+        return False, "stride 2: no image packing"
     if p.PAD > p.KH - 1 or p.PAD > p.KW - 1:
         return False, "PAD <= K - 1"
     if p.groups % 8:
@@ -212,8 +247,10 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     if not ok:
         raise ValueError(f"invalid DwWgradMfmaSpec: {why}")
     p = spec.problem
-    KH, KW, PAD = p.KH, p.KW, p.PAD
-    TAPS = KH * KW
+    KH, KW, PAD = spec.kh, spec.kw, spec.pad  # the main loop's (sub-)problem
+    KH0, KW0, PAD0 = p.KH, p.KW, p.PAD
+    TAPS = KH0 * KW0
+    PH = spec.phased
     QT, BQ = spec.q_tiles, spec.block_q
     RG, SG = spec.rg, spec.sg
     D = spec.prefetch
@@ -255,7 +292,21 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     tid = b.thread_id_x()
     lane = b.mod(tid, ci(_WAVE))
     wave = b.readfirstlane(b.div(tid, ci(_WAVE)))
-    ctile, qtile, zslot = b.block_id_x(), b.block_id_y(), b.block_id_z()
+    ctile, qtile, zall = b.block_id_x(), b.block_id_y(), b.block_id_z()
+    if PH:
+        # z = 4 * zz + phase: phase (a, bb) = (row, column) parity of the
+        # input pixels 2 * i + a, 2 * j + bb the sub-problem sees as an image.
+        phase = b.readfirstlane(b.mod(zall, ci(4)))
+        zslot = b.readfirstlane(b.div(zall, ci(4)))
+        pa = b.div(phase, c2)
+        pb = b.mod(phase, c2)
+        p_H = b.div(b.add(b.sub(p_H, pa), c1), c2)
+        p_W = b.div(b.add(b.sub(p_W, pb), c1), c2)
+        x_base = b.add(b.mul(pa, sx_h), b.mul(pb, sx_w))
+        sx_h = b.mul(sx_h, c2)
+        sx_w = b.mul(sx_w, c2)
+    else:
+        zslot = zall
     c_blk0 = b.mul(ctile, ci(_BC))
     q0 = b.mul(qtile, ci(BQ))
     n_q = b.div(b.add(p_Wo, ci(BQ - 1)), ci(BQ))
@@ -263,11 +314,18 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     n_chunks = b.div(b.add(p_H, ci(spec.rows_per_chunk - 1)), ci(spec.rows_per_chunk))
     n_ngrp = b.div(b.add(p_N, ci(UN - 1)), ci(UN))
     n_units = b.mul(n_ngrp, n_chunks)
-    # Same formula as DwWgradMfmaSpec.n_z, which sizes the grid.
+    # Same formula as DwWgradMfmaSpec.n_z, which sizes the grid (rows of the
+    # larger parity image when stride 2).
+    n_units_z = n_units
+    if PH:
+        h_big = b.div(b.add(params["p_Hi"], c1), c2)
+        n_units_z = b.mul(
+            n_ngrp, b.div(b.add(h_big, ci(spec.rows_per_chunk - 1)), ci(spec.rows_per_chunk))
+        )
     n_ct = b.div(b.add(p_C, ci(_BC - 1)), ci(_BC))
     planes = b.mul(n_ct, n_q)
     n_z = b.smin(
-        n_units,
+        n_units_z,
         b.smax(b.div(b.add(ci(spec.target_blocks), b.sub(planes, c1)), planes), c1),
     )
 
@@ -515,6 +573,8 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
                 y = b.add(b.sub(y0, ci(PRE)), t)
                 x_ok = b.land(b.cmp_ge(t, ci(PRE)), b.cmp_lt(t, n_steps))
                 x_row = b.add(x_img, b.mul(y, sx_h))
+                if PH:
+                    x_row = b.add(x_row, x_base)
                 for i, (off, okl, j) in enumerate(x_offs):
                     ok = b.land(okl, x_ok)
                     if UN > 1:
@@ -574,24 +634,44 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
         accs = list(unit_loop.results)
 
         # ---- epilogue: ws[part][tap][c], part = zslot * n_q + qtile -------------
+        # (stride 2: the four phases of one part own disjoint taps)
         part = b.add(b.mul(zslot, n_q), qtile)
         c_glb = b.add(c_blk0, ch_w)
         c_ok = b.cmp_lt(c_glb, p_C)
+
+        def tap_of(k, par, k0):
+            """Sub-problem tap index -> filter tap (runtime when phased)."""
+            if not PH:
+                return k
+            return b.add(b.mul(b.sub(k, ci(PAD)), c2), b.add(par, ci(PAD0)))
+
         for rgi in range(RG):
-            r = b.add(lane4, ci(rgi * _TAPS))
+            kk = b.add(lane4, ci(rgi * _TAPS))
+            r = tap_of(kk, pa if PH else None, KH0)
+            ok_r = b.land(b.cmp_lt(kk, ci(KH)), b.land(b.cmp_ge(r, c0), b.cmp_lt(r, ci(KH0))))
             row0 = b.add(
-                b.mul(b.add(b.mul(part, ci(TAPS)), b.mul(r, ci(KW))), p_C), c_glb
+                b.mul(b.add(b.mul(part, ci(TAPS)), b.mul(r, ci(KW0))), p_C), c_glb
             )
-            with b.scf_if(b.land(c_ok, b.cmp_lt(r, ci(KH)))):
+            with b.scf_if(b.land(c_ok, ok_r)):
                 for sgi in range(SG):
                     acc = accs[rgi * SG + sgi]
                     for i in range(_TAPS):
                         s = sgi * _TAPS + i
                         if s < KW:
-                            off = b.add(row0, b.mul(ci(s), p_C))
-                            b.global_store(
-                                params["D"], off, b.vec_extract(acc, i), align=4
-                            )
+                            if PH:
+                                sc = tap_of(ci(s), pb, KW0)
+                                with b.scf_if(
+                                    b.land(b.cmp_ge(sc, c0), b.cmp_lt(sc, ci(KW0)))
+                                ):
+                                    off = b.add(row0, b.mul(sc, p_C))
+                                    b.global_store(
+                                        params["D"], off, b.vec_extract(acc, i), align=4
+                                    )
+                            else:
+                                off = b.add(row0, b.mul(ci(s), p_C))
+                                b.global_store(
+                                    params["D"], off, b.vec_extract(acc, i), align=4
+                                )
 
     if PAD == KH - 1:
         emit_body(PAD)

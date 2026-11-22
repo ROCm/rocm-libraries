@@ -1206,6 +1206,11 @@ WGRAD_DW_MFMA_TILES = ((4, 1), (8, 1), (5, 2), (8, 3))
 WGRAD_DW_MFMA_RPC = (7, 8, 14, 16, 28, 32, 56)
 WGRAD_DW_MFMA_PREFETCH = (1, 2)
 WGRAD_DW_MFMA_BLOCKS = (512, 1024, 2048, 4096)
+# Stride 2: filters, (q_tiles, unfold_n), rows per unit, workgroups per phase.
+WGRAD_DW_MFMA_S2_FILTERS = (3, 5)
+WGRAD_DW_MFMA_S2_TILES = ((4, 1), (8, 1))
+WGRAD_DW_MFMA_S2_RPC = (8, 16, 32)
+WGRAD_DW_MFMA_S2_BLOCKS = (256, 512, 1024)
 # Grouped wgrad, 4 or 8 channels per group, on the batched 4x4x4 MFMA
 # (GroupedWgradMfmaSpec): (waves_q, wave_q4), rows per unit, staging
 # buffers, workgroups.
@@ -2030,6 +2035,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=pad, stride=1, cpg=1, kpg=1)
             for k in _DEPTHWISE_FILTERS
             for pad in _col_pads(k)
+        )
+        # Stride 2 (four stride-1 phase sub-problems): "same" padding.
+        + tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1)
+            for k in WGRAD_DW_MFMA_S2_FILTERS
         ),
     ),
     # Grouped wgrad with 4 or 8 channels per group (cpg = kpg baked, groups
@@ -3006,11 +3016,12 @@ def _knob_grid_base(
         ):
             yield dict(channels=c, strip=st, threads=th, target_blocks=tb)
     elif variant == "direct_wgrad_dw_mfma":
+        s2 = caps.stride == 2
         for (qt, un), rpc, pf, tb in itertools.product(
-            WGRAD_DW_MFMA_TILES,
-            WGRAD_DW_MFMA_RPC,
+            WGRAD_DW_MFMA_S2_TILES if s2 else WGRAD_DW_MFMA_TILES,
+            WGRAD_DW_MFMA_S2_RPC if s2 else WGRAD_DW_MFMA_RPC,
             WGRAD_DW_MFMA_PREFETCH,
-            WGRAD_DW_MFMA_BLOCKS,
+            WGRAD_DW_MFMA_S2_BLOCKS if s2 else WGRAD_DW_MFMA_BLOCKS,
         ):
             yield dict(
                 q_tiles=qt,
