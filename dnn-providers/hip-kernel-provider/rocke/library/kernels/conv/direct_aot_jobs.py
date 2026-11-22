@@ -1349,7 +1349,7 @@ FWD_FLEX_KTAIL_KNOBS = ((64, 1), (64, 2), (64, 4))
 # dense 3x3 "same" layer, fp16: (bk, bx, c_tail, wt) of the cpg / kpg the
 # grouped layers have (56 = channel tail, 64, 128, 256, 512)
 # (off: the opt10 G-a gate missed, +1 flip of +6; on = 16 grouped rows faster, 4 of them out of < 0.9)
-FWD_FLEX_GRP = False
+FWD_FLEX_GRP = True
 FWD_FLEX_GRP_KNOBS = (
     (64, 256, False, False),
     (64, 256, True, False),
