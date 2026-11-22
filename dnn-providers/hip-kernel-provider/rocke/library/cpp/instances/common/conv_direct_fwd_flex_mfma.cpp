@@ -119,8 +119,10 @@ extern "C" long long rocke_fwd_flex_mfma_items(const rocke_fwd_flex_mfma_spec_t*
     }
     const long long nx
         = (long long)p->N * rocke_direct_conv_problem_Ho(p) * rocke_direct_conv_problem_Wo(p);
+    /* the K tiles of every group follow each other (the grouped WIP of the
+     * Python builder; one group: ceil(K / bk)) */
     const long long tiles
-        = rocke_ceil_div(nx, kBX) * rocke_ceil_div(rocke_direct_conv_problem_total_k(p), s->bk);
+        = rocke_ceil_div(nx, kBX) * (long long)p->groups * rocke_ceil_div(p->kpg, s->bk);
     return tiles * s->split_c;
 }
 

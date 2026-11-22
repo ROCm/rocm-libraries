@@ -1300,6 +1300,22 @@ FWD_FLEX_CS2_SPLITS = (1, 2, 3, 4)
 FWD_FLEX_FLAT_KNOBS = ((256, 1), (192, 1), (128, 4))
 # WIP: (bk, split_c) of the K % 8 != 0 tiles (k_tail), 3x3 pad 1 stride 1 only
 FWD_FLEX_KTAIL_KNOBS = ((64, 1), (64, 2), (64, 4))
+# WIP: grouped forwards (and stride-1 grouped dgrads via forward) on the
+# dense 3x3 "same" layer, fp16: (bk, bx, c_tail, wt) of the cpg / kpg the
+# grouped layers have (56 = channel tail, 64, 128, 256, 512)
+FWD_FLEX_GRP_KNOBS = (
+    (64, 256, False, False),
+    (64, 256, True, False),
+    (128, 256, False, False),
+    (128, 256, True, False),
+    (128, 128, False, False),
+    (256, 256, False, False),
+    (256, 128, False, False),
+    (128, 256, False, True),
+    (128, 256, True, True),
+    (128, 128, False, True),
+    (256, 128, False, True),
+)  # (bk 256 bx 256 wt: VGPR spills, scratch)
 FWD_FLEX_KNOBS = tuple(
     (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: hipconv sizes its split-K pieces to fill the CUs
@@ -3109,6 +3125,16 @@ def _knob_grid_base(
         ):
             for bk, sc in FWD_FLEX_KTAIL_KNOBS:
                 yield dict(bk=bk, split_c=sc, k_tail=True)
+            if dtype == "fp16":
+                for bk, bx, ct, wt in FWD_FLEX_GRP_KNOBS:
+                    kn = dict(bk=bk, split_c=1, grp=True)
+                    if bx != 256:
+                        kn["bx"] = bx
+                    if ct:
+                        kn["c_tail"] = True
+                    if wt:
+                        kn["wt"] = True
+                    yield kn
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
             return
@@ -3790,6 +3816,10 @@ def probe_problem(
         # WIP: an output channel count that is not a multiple of 8
         base = probe_problem(caps, dtype, None, None)
         return replace(base, cpg=max(64 * knobs.get("split_c", 1), 256), kpg=36)
+    if variant == _FWD_FLEX_MFMA and (knobs or {}).get("grp"):
+        # WIP: a grouped problem (two groups; 56 channels for a tail)
+        base = probe_problem(caps, dtype, None, None)
+        return replace(base, groups=2, cpg=56 if knobs.get("c_tail") else 64, kpg=64)
     if variant == _FWD_FLEX_MFMA and (
         (knobs or {}).get("split_c", 1) * 64 > 256
         or (knobs or {}).get("c_tail")

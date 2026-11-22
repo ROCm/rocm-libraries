@@ -354,6 +354,12 @@ class FwdFlexMfmaSpec:
     # reference's dgrad wave shape; with wt every A fragment costs two
     # transposing reads). bx 256, bk 128 / 256, cs 1.
     xt8: bool = False
+    # WIP: a grouped conv (groups > 1): the group count is the kernarg
+    # p_groups, the per-group C / K are p_total_c / p_total_k over it; the K
+    # tiles of every group follow each other (item tile K = group * K tiles
+    # per group + tile), the input / output pixel strides stay the totals and
+    # the channel bases move by group * C / K. cs 1, split_c 1 only.
+    grp: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -393,6 +399,7 @@ class FwdFlexMfmaSpec:
                 "kx": self.k_tail,
                 "fr": self.flat,
                 "x8": self.xt8,
+                "gr": self.grp,
             },
         )
 
@@ -402,7 +409,7 @@ class FwdFlexMfmaSpec:
             sh, sw = ds_strides(self)
             nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
             return len(ds_order(self)) * ceil_div(nxp, self.bx) * ceil_div(p.total_c, self.bk) * self.split_c
-        tiles = ceil_div(p.N * p.Ho * p.Wo, self.bx) * ceil_div(p.total_k, self.bk)
+        tiles = ceil_div(p.N * p.Ho * p.Wo, self.bx) * p.groups * ceil_div(p.kpg, self.bk)
         return tiles * self.split_c
 
     def grid(self) -> Tuple[int, int, int]:
@@ -596,8 +603,15 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = problem_dims_reason(p)
     if why is not None:
         return why
-    if p.groups != 1:
+    if spec.grp:
+        if p.groups < 2:
+            return "grp: grouped problems only"
+        if spec.ds or spec.flat or spec.k_tail or spec.xt8 or spec.cs != 1 or spec.split_c != 1:
+            return "grp: cs 1 and split_c 1, no ds, flat, k_tail or xt8"
+    elif p.groups != 1:
         return "groups must be 1"
+    # the reduction / output channels of one group (all of them when dense)
+    CC, KK = (p.cpg, p.kpg) if spec.grp else (p.total_c, p.total_k)
     if p.stride < 1 or p.dil_h < 1 or p.dil_w < 1:
         return (
             f"stride and dilation must be >= 1 "
@@ -620,18 +634,18 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         if spec.split_c > ceil_div(p.KH * p.KW * p.total_c, _CK):
             return "flat: split_c exceeds the reduction chunks"
     elif spec.c_tail:
-        if p.total_c % 8 or p.total_c % _CK == 0:
-            return f"c_tail: C {p.total_c} must be a multiple of 8 and not of {_CK}"
-    elif p.total_c % _CK:
-        return f"C {p.total_c} must be a multiple of {_CK}"
+        if CC % 8 or CC % _CK == 0:
+            return f"c_tail: C {CC} must be a multiple of 8 and not of {_CK}"
+    elif CC % _CK:
+        return f"C {CC} must be a multiple of {_CK}"
     if spec.k_tail:
-        if p.total_k % 8 == 0:
-            return f"k_tail: K {p.total_k} must not be a multiple of 8"
+        if KK % 8 == 0:
+            return f"k_tail: K {KK} must not be a multiple of 8"
         if spec.cs != 1 or spec.wt or spec.ds:
             return "k_tail: no cs, wt or ds"
-    elif p.total_k % 8:
-        return f"K {p.total_k} must be a multiple of 8 (16-byte output writes)"
-    if spec.split_c < 1 or (not spec.flat and spec.split_c > ceil_div(p.total_c, _CK)):
+    elif KK % 8:
+        return f"K {KK} must be a multiple of 8 (16-byte output writes)"
+    if spec.split_c < 1 or (not spec.flat and spec.split_c > ceil_div(CC, _CK)):
         return f"split_c {spec.split_c} must be in [1, C / {_CK}]"
     if p.KH * p.KW > 32:
         return "more than 32 taps (the DMA offset table's LDS)"
@@ -711,6 +725,13 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         SDH, SDW = ds_strides(spec)
         PHS_H, PHS_W = ds_phases(spec)
         PORD = ds_order(spec)
+    # input / output pixel strides (the totals); grp: C, K become one group's
+    XS, YS = C, K
+    GRP = spec.grp
+    if GRP:
+        assert not DS and SP == 1 and spec.cs == 1 and not spec.flat and not spec.k_tail
+        NG = params["p_groups"]
+        C, K = b.div(C, NG), b.div(K, NG)
 
     tid = b.thread_id_x()
     lane = md(tid, _WAVE)
@@ -777,17 +798,29 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         """Phase row a and column b of the ph-th phase in PORD."""
         return phase_sel(ph, [a for a, _ in PORD]), phase_sel(ph, [c for _, c in PORD])
     nkt = b.div(b.add(K, ci(BK - 1)), ci(BK))
+    if GRP:
+        # grp: K tile = group * (K tiles per group) + tile
+        nktg = nkt
+        nkt = b.mul(nktg, NG)
     TI = b.mul(b.mul(nxt, nkt), ci(SP))
     G = b.smin(TI, ci(PERSIST))
     # ds forms its pixel indices in ds_pix (no hw)
     dl = ([] if DS else [hw]) + [p_Wo, nkt] + ([] if P1_WALK & 2 else [G])
     if spec.flat:
         dl.append(b.div(C, ci(8)))
+    if GRP:
+        dl.append(nktg)
     fd = _divs(b, lane, dl)
     f_hw = None if DS else fd.pop(0)
     f_wo, f_nkt = fd.pop(0), fd.pop(0)
     f_g = None if P1_WALK & 2 else fd.pop(0)
     f_cg0 = fd.pop(0) if spec.flat else None
+    f_nktg = fd.pop(0) if GRP else None
+
+    def grp_tk(tk: Value):
+        """grp: (group, its K tile) of the item's K tile."""
+        gi = f_nktg.div(tk)
+        return gi, b.sub(tk, b.mul(gi, nktg))
     FLAT = spec.flat
     if FLAT:
         CG = b.div(C, ci(8))  # granules per tap
@@ -911,7 +944,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         s0, s1 = b.select(empty, c0, s0), b.select(empty, c1, s1)
         ch0 = b.div(b.mul(pc, nch), ci(SP))
         ch1 = b.div(b.mul(b.add(pc, c1), nch), ci(SP))
-        return dict(pc=pc, tx=tx, tk=tk, r0=r0, r1=r1, s0=s0, s1=s1, ch0=ch0, ch1=ch1)
+        out = dict(pc=pc, tx=tx, tk=tk, r0=r0, r1=r1, s0=s0, s1=s1, ch0=ch0, ch1=ch1)
+        if GRP:
+            out["gi"], out["tk"] = grp_tk(tk)
+        return out
 
     # ---- DMA cursor ------------------------------------------------------------
     SC = (
@@ -993,6 +1029,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             wb = b.sub(b.mul(wo, ci(SH)), ci(PW))
             base = b.add(b.mul(b.add(b.mul(n, p_Hi), hb), p_Wi), wb)
             pix.append((b.cmp_lt(x, NX), hb, wb, base))
+        gc = b.mul(info["gi"], C) if GRP else None
         for kk in range(RSP // 8):
             t = b.add(c, ci(8 * kk))
             r = b.div(t, ci(TS))
@@ -1008,7 +1045,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         b.cmp_ult(b.add(hb, dh), p_Hi), b.cmp_ult(b.add(wb, dw), p_Wi)
                     ),
                 )
-                ents.append(b.select(ok, b.mul(b.mul(b.add(base, toff), C), c2), oob))
+                fo = b.mul(b.add(base, toff), XS)
+                if GRP:
+                    fo = b.add(fo, gc)
+                ents.append(b.select(ok, b.mul(fo, c2), oob))
             val = ents[0] if NXI == 1 else b.vec_pack(ents, I32)
             b.smem_store_vN(tab_s, [c0, tab_index(t, l8, wv, buf)], val, NXI)
 
@@ -1080,6 +1120,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             k = b.add(b.mul(info["tk"], ci(BK)), chan)
         else:
             k = b.add(b.add(b.mul(info["tk"], ci(BK)), b.mul(wave, ci(NWI * 8))), chan)
+        if GRP and k is not None:
+            # the group's filter rows (tail rows read the next group's: never stored)
+            k = b.add(k, b.mul(info["gi"], K))
         if WT:
             # LDS slot l % 16 of row 4 q + l // 16 (piece q) takes the global
             # granule of its group: slot group (l % 16) // 2 ^ swz(row), swz =
@@ -1102,15 +1145,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             # the scalar part of the tile: its first output, the wave's half
             # and rows (formed in VALU from the item's divisions: made scalar)
             q0 = b.mul(wave, ci(NWI))
-            out["wk0"] = b.readfirstlane(
-                b.mul(
-                    b.add(
-                        b.add(b.mul(info["tk"], ci(BK)), b.mul(dv(q0, 16), ci(HK))),
-                        b.mul(b.mul(md(q0, 16), ci(4)), RSK),
-                    ),
-                    c2,
-                )
+            wk = b.add(
+                b.add(b.mul(info["tk"], ci(BK)), b.mul(dv(q0, 16), ci(HK))),
+                b.mul(b.mul(md(q0, 16), ci(4)), RSK),
             )
+            if GRP:
+                # the group's reduction rows of the KRSC filter
+                wk = b.add(wk, b.mul(b.mul(info["gi"], C), RSK))
+            out["wk0"] = b.readfirstlane(b.mul(wk, c2))
         else:
             out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
         if pre_tab is not None:
@@ -1388,6 +1430,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         tl = b.div(t, ci(SP))
         tx = f_nkt.div(tl)
         tk = b.sub(tl, b.mul(tx, nkt))
+        if GRP:
+            gi, tk = grp_tk(tk)
+            gk = b.mul(gi, K)  # the group's first output channel
         ln = opaque_lane()
         l16, q = md(ln, 16), dv(ln, 16)
         coal = EPI_COAL
@@ -1461,9 +1506,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             for xt in range(XT):
                 xok, xp = opix(b.add(xbase, ci(xt * 16)))
                 if EPI_IMM and not spec.k_tail:
-                    b0 = b.select(
-                        xok, b.mul(b.add(b.mul(xp, K), b.add(kbase, kq)), c2), oob
-                    )
+                    po = b.mul(xp, YS)
+                    if GRP:
+                        po = b.add(po, gk)
+                    b0 = b.select(xok, b.mul(b.add(po, b.add(kbase, kq)), c2), oob)
                 zb = []
                 if spec.zf:
                     # the tapless neighbours' pixels: zeros
@@ -1504,7 +1550,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     ok = b.land(xok, b.cmp_lt(k, K))
                     if K3_PROBE & 1:
                         ok = b.cmp_lt(k, c0)
-                    off = b.select(ok, b.mul(b.add(b.mul(xp, K), k), c2), oob)
+                    po = b.mul(xp, YS)
+                    if GRP:
+                        po = b.add(po, gk)
+                    off = b.select(ok, b.mul(b.add(po, k), c2), oob)
                     _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
         else:
             pc = b.mod(t, ci(SP))
