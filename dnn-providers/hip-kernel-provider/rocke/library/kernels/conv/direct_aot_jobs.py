@@ -3087,7 +3087,11 @@ def _knob_grid_base(
                     # transposing weight reads per step)
                     yield dict(bk=bk, split_c=sc, wt=True, xt8=True)
                     yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True)
-                    yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
+                    if caps is None or (
+                        max(caps.dil_h, caps.dil_w) == 1 and (caps.KH, caps.KW) != (1, 7)
+                    ):
+                        # (channel tail on dilated / 1x7 cells: scratch)
+                        yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
                 if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
