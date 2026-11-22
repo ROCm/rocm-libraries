@@ -2188,8 +2188,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     _FWD_PP_MFMA: (
         "fwd",
         tuple(
-            DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=0, kpg=0)
+            DirectCaps(KH=k, PAD=pad, stride=1, cpg=0, kpg=0)
             for k in FWD_PP_MFMA_FILTERS
+            for pad in (_same_pad(k), 0)  # "same" and valid padding
         ),
     ),
     # Row-streaming forward on wave64 MFMA (gfx950): dense 3x3, pad 1, stride
