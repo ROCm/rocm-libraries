@@ -478,7 +478,8 @@ def _tab_bytes(spec: FwdFlexMfmaSpec) -> int:
 
 def _tab_db(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> bool:
     """T1_DB: two offset-table buffers (see T1_DB)."""
-    if not T1_DB or spec.cs != 1 or spec.ds:
+    if not T1_DB or spec.cs != 1 or spec.ds or (spec.wt and spec.c_tail):
+        # (wt with c_tail: VGPR spills on bk 256)
         return False
     stage = (spec.bx * _CK + _w_elems(spec)) * 2
     return ArchTarget.from_gfx(arch).fits_lds(2 * stage + 2 * _tab_bytes(spec))
