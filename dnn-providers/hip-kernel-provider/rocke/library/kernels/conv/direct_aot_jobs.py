@@ -1177,8 +1177,8 @@ WGRAD_TILED_5X5 = ((2, False), (3, True))
 # output rows per segment, workgroups.
 WGRAD_DW_LANES_W = (8, 16, 32)
 WGRAD_DW_PREFETCH = (1, 2)
-WGRAD_DW_RPS = (16, 32, 64)
-WGRAD_DW_BLOCKS = (1024, 2048)
+WGRAD_DW_RPS = (8, 16, 32, 64, 128)
+WGRAD_DW_BLOCKS = (512, 1024, 2048, 4096)
 # Small-C depthwise (DwWgradColsSpec): channel counts it bakes, strip widths,
 # threads, workgroups.
 WGRAD_DW_COLS_CHANNELS = (1, 2, 3, 4, 8)
@@ -1203,9 +1203,9 @@ WGRAD_GATHER_GRP_BLOCKS = (256, 512, 1024)
 # 16-wide tiles lead below 32 columns, 32-wide on 56x56; 7x7 images pack 2 to
 # a 20-wide or 3 to a 32-wide tile.
 WGRAD_DW_MFMA_TILES = ((4, 1), (8, 1), (5, 2), (8, 3))
-WGRAD_DW_MFMA_RPC = (7, 14, 28)
+WGRAD_DW_MFMA_RPC = (7, 8, 14, 16, 28, 32, 56)
 WGRAD_DW_MFMA_PREFETCH = (1, 2)
-WGRAD_DW_MFMA_BLOCKS = (1024, 2048)
+WGRAD_DW_MFMA_BLOCKS = (512, 1024, 2048, 4096)
 # Grouped wgrad, 4 or 8 channels per group, on the batched 4x4x4 MFMA
 # (GroupedWgradMfmaSpec): (waves_q, wave_q4), rows per unit, staging
 # buffers, workgroups.
