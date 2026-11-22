@@ -2398,6 +2398,10 @@ def _knob_grid(
             yield dict(knobs, slab=True)
 
 
+# WIP: bk 256 wt grid rows with the xt8 wave tile (off: A/B gate missed)
+FWD_FLEX_WT_XT8 = False
+
+
 def _knob_grid_base(
     variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
 ) -> Iterator[dict]:
@@ -3078,6 +3082,12 @@ def _knob_grid_base(
                 yield dict(bk=bk, split_c=sc, wt=True)
                 yield dict(bk=bk, split_c=sc, xcd=True, wt=True)
                 yield dict(bk=bk, split_c=sc, c_tail=True, wt=True)
+                if bk == 256 and FWD_FLEX_WT_XT8:
+                    # WIP: the wave tile 128 pixels x bk / 4 (half the
+                    # transposing weight reads per step)
+                    yield dict(bk=bk, split_c=sc, wt=True, xt8=True)
+                    yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True)
+                    yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
                 if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
