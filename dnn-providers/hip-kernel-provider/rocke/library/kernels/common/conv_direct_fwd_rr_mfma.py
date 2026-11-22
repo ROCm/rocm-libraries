@@ -157,6 +157,10 @@ class FwdRrMfmaSpec:
     # WIP: C not a multiple of 64 (a multiple of 8): the last chunk's DMA lanes
     # past C read zeros (the weight format zero-pads C to 64)
     c_tail: bool = False
+    # WIP: C <= 64 (one 64-channel chunk per tile): each tile is a single
+    # chunk that DMAs the next tile's chunk, so tiles alternate the LDS buffer
+    # (the odd_c two-tile loop)
+    one_c: bool = False
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -189,6 +193,7 @@ class FwdRrMfmaSpec:
                 "unf": self.unfold,
                 "k4w": self.k4w,
                 "ctail": self.c_tail,
+                "onec": self.one_c,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -241,7 +246,13 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return f"output width {p.Wo} wastes most of the 32-column tile (unfold runs width 1)"
     if spec.unfold and 32 * 2 * p.H * p.total_c > I32_MAX:
         return "unfold: 32 images exceed the i32 buffer range"
-    if spec.c_tail:
+    if spec.one_c:
+        if p.total_c > _CK or p.total_c % 8:
+            return f"one_c needs C <= {_CK}, a multiple of 8"
+        if (p.total_c < _CK) != spec.c_tail or spec.odd_c:
+            return "one_c: c_tail exactly when C < 64, no odd_c"
+        nchk = 1
+    elif spec.c_tail:
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"c_tail needs C a multiple of 8 but not of {_CK}"
         nchk = ceil_div(p.total_c, _CK)
@@ -249,7 +260,9 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return f"C {p.total_c} must be a multiple of {_CK} (c_tail takes the rest)"
     else:
         nchk = p.total_c // _CK
-    if spec.odd_c:
+    if spec.one_c:
+        pass
+    elif spec.odd_c:
         if nchk % 2 == 0 or nchk < 3:
             return f"odd_c needs an odd number (>= 3) of {_CK}-channel chunks"
     elif nchk % 2:
@@ -893,6 +906,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         w_flat += [w0b[r][k] for r in range(3) for k in range(KW)]
     NW = len(w_flat)
     ODD = spec.odd_c
+    ONE = spec.one_c
 
     def tile_body(t: Value, carried, p: int):
         """One tile starting on LDS buffer ``p``; returns the next tile's
@@ -908,6 +922,16 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         cn = decode(b.add(t, ci(PERSIST)))
         wsoff = w_tile_off(ctx)
         accs = [zero] * (_WP * KW)
+        if ONE:  # the tile's only chunk DMAs the next tile's into buffer 1 - p
+            lt_n, ls_n = dma_lanes(cn)
+            chunk(accs, wpre, p, cn, c0, lt_n, ls_n, wsoff, True, epi=lambda: epilogue(ctx))
+            wn = load_w(w_tile_off(cn))
+            nxt = [wn[r][k] for r in range(3) for k in range(KW)]
+            if C64:
+                wn = load_w(b.add(w_tile_off(cn), ci(STEP_B)))
+                nxt += [wn[r][k] for r in range(3) for k in range(KW)]
+            b.sched_barrier(0)
+            return nxt + [lt_n, ls_n]
         accs = chunk(accs, wpre, p, ctx, c1, lt, ls, wsoff, True)
         mids = b.div(b.sub(nch, ci(3) if ODD else c2), c2)
         mid = b.scf_for_iter(
@@ -943,7 +967,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         return nxt + [lt_n, ls_n]
 
     init = [(f"wp{i}", v) for i, v in enumerate(w_flat)] + [("lt", lt0), ("ls", ls0)]
-    if not ODD:
+    if not (ODD or ONE):
         tiles = b.scf_for_iter(c0, rounds, c1, init, iv_name="round", elide_trailing_barrier=False)
         with tiles as (rnd, carried):
             t = b.add(blk, b.mul(rnd, ci(PERSIST)))

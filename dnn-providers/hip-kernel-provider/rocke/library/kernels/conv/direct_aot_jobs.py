@@ -3324,6 +3324,9 @@ def _knob_grid_base(
                         yield kn
                         if kw16 == 4:
                             yield dict(kn, k4w=True)  # K256
+            if caps.PAD == 1:
+                # WIP: C64 K64 (one chunk per tile): the folded 1x3 rows
+                yield dict(kw16=2, unfold=True, one_c=True)
             return
         # WIP: the K256 block (4 waves along K, 8-row tile)
         yield dict(k4w=True)
@@ -3342,6 +3345,10 @@ def _knob_grid_base(
         # block (K96 / K128 would not fit the register file)
         yield dict(kw16=2, c64=True)
         yield dict(kw16=2, c64=True, odd_c=True)
+        if caps is None or caps.PAD == 1:
+            # WIP: C64 K64 (one chunk per tile)
+            yield dict(kw16=2, one_c=True)
+            yield dict(kw16=2, c64=True, one_c=True)
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -4105,6 +4112,8 @@ def probe_problem(
         # 384 output channels are a whole number of every K block (128, 96,
         # 64); 448 input channels are the odd_c rows' odd chunk count.
         channels = 448 if (knobs or {}).get("odd_c") else 384
+        if (knobs or {}).get("one_c"):
+            channels = 64
         if (knobs or {}).get("c_tail"):  # 7 / 8 chunks, the last one partial
             channels -= 56
         unf = (knobs or {}).get("unfold", False)
