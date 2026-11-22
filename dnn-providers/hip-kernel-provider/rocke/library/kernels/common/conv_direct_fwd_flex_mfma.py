@@ -140,6 +140,19 @@ P2_STEPS = 1
 # WIP: the lane-derived LDS bases formed per group from an opaque lane (else
 # formed once above the group branch, held across it: SGPR / VGPR spills)
 P2_LB = 1
+# WIP: two offset-table buffers by item parity, group 1 builds the rows of
+# all eight waves: at its cursor's crossing into item k only when not built
+# ahead (k == 1, or the cursor runs two items ahead), else after its epilogue
+# of item k - 2 (its waves idle there); group 0's crossing builds nothing.
+# Main builder, not ds, when the second buffer fits in LDS.
+T1_DB = 0
+# WIP: the next item's step count formed before the epilogue
+T5_EARLY = 0
+# WIP: zero-first (P2_ZF's peeled first step, MFMA C = 0) for bk <= 128 only
+T3_ZF = 0
+# WIP (T1_DB): item 1's rows by each group itself (group 0 in its prologue,
+# group 1 at its crossing) instead of all by group 1 at its crossing
+T1_K1 = 1
 
 
 class _Div:
@@ -461,6 +474,14 @@ def _tab_taps(spec: FwdFlexMfmaSpec) -> int:
 def _tab_bytes(spec: FwdFlexMfmaSpec) -> int:
     """The offset table: [tap][wave][pixel of 8][instruction] i32."""
     return _tab_taps(spec) * 8 * 8 * _nxi(spec) * 4
+
+
+def _tab_db(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> bool:
+    """T1_DB: two offset-table buffers (see T1_DB)."""
+    if not T1_DB or spec.cs != 1 or spec.ds:
+        return False
+    stage = (spec.bx * _CK + _w_elems(spec)) * 2
+    return ArchTarget.from_gfx(arch).fits_lds(2 * stage + 2 * _tab_bytes(spec))
 
 
 def _wt_half(spec: FwdFlexMfmaSpec) -> int:
@@ -897,26 +918,33 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         if WT
         else None
     )
-    tab_s = b.smem_alloc(I32, [1, RSP * 64 * NXI], name_hint="flex_tab")
+    TB2 = _tab_db(spec, arch)
+    TABN = RSP * 64 * NXI  # elements of one table buffer
+    tab_s = b.smem_alloc(I32, [1, (2 if TB2 else 1) * TABN], name_hint="flex_tab")
+    # T1_DB: the group of the code being built and its round (set by run)
+    tctx = {"g1": False, "rnd": None}
     if DS:
         # ds: the dX pixel (or -1) of each tile pixel, formed with the offset
         # table and read by the epilogue; 3 buffers by item (a buffer is
         # rewritten 3 items later, past every wave's epilogue of its item)
         opix_s = b.smem_alloc(I32, [1, 3 * BX], name_hint="flex_opix")
 
-    def tab_index(tap: Value, l8: Value) -> Value:
-        return b.mul(b.add(b.mul(b.add(b.mul(tap, ci(8)), wave), ci(8)), l8), ci(NXI))
+    def tab_index(tap: Value, l8: Value, wv: Value, buf) -> Value:
+        e = b.mul(b.add(b.mul(b.add(b.mul(tap, ci(8)), wv), ci(8)), l8), ci(NXI))
+        return e if buf is None else b.add(e, b.mul(buf, ci(TABN)))
 
-    def build_tab(info, ln: Value, l8: Value) -> None:
-        """This wave's table rows for the tile: lane (l8, c) writes taps
-        c, c + 8, ... of its NXI pixels (byte offset of the tap's input
-        fibre, or the zero-fill offset)."""
+    def build_tab(info, ln: Value, l8: Value, wv=None, buf=None) -> None:
+        """Wave wv's (default: this wave's) table rows for the tile, into
+        buffer buf (T1_DB): lane (l8, c) writes taps c, c + 8, ... of its NXI
+        pixels (byte offset of the tap's input fibre, or the zero-fill
+        offset)."""
+        wv = wave if wv is None else wv
         c = md(ln, 8)
         pix = []
         for i in range(NXI):
             x = b.add(
                 b.mul(info["tx"], ci(BX)),
-                b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8),
+                b.add(b.mul(b.add(b.mul(wv, ci(NXI)), ci(i)), ci(8)), l8),
             )
             if DS:
                 xi = b.add(b.mul(b.add(b.mul(wave, ci(NXI)), ci(i)), ci(8)), l8)
@@ -967,7 +995,17 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                 )
                 ents.append(b.select(ok, b.mul(b.mul(b.add(base, toff), C), c2), oob))
             val = ents[0] if NXI == 1 else b.vec_pack(ents, I32)
-            b.smem_store_vN(tab_s, [c0, tab_index(t, l8)], val, NXI)
+            b.smem_store_vN(tab_s, [c0, tab_index(t, l8, wv, buf)], val, NXI)
+
+    def build_tab_all(info, k: Value) -> None:
+        """T1_DB, group 1: the rows of this wave and of its group-0 partner
+        (wave - 4) for item k, into buffer k & 1."""
+        ln = opaque_lane()
+        l8 = dv(ln, 8)
+        buf = b.land(k, c1)
+        build_tab(info, ln, l8, wave, buf)
+        ln = opaque_lane()
+        build_tab(info, ln, dv(ln, 8), b.sub(wave, ci(4)), buf)
 
     def lanes_of(info, first: bool = False, pre_tab=None) -> Dict[str, Value]:
         """The cursor's lane parts; with ``pre_tab`` (the kernel's first
@@ -979,7 +1017,23 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         if pre_tab is not None:
             pass
         elif first or DS:
-            build_tab(info, ln, l8)
+            build_tab(info, ln, l8, None, c0 if TB2 else None)
+        elif TB2:
+            if tctx["g1"]:
+                # built here unless built after the epilogue of item k - 2
+                k, rnd_ = info["rnd"], tctx["rnd"]
+                if T1_K1:
+                    # item 1: group 0 built its rows in its prologue
+                    with b.scf_if(b.land(b.cmp_eq(k, c1), b.cmp_lt(k, rounds))):
+                        build_tab(info, ln, l8, None, c1)
+                    need = b.land(b.cmp_lt(k, rounds), b.cmp_ge(k, b.add(rnd_, c2)))
+                else:
+                    need = b.land(
+                        b.cmp_lt(k, rounds),
+                        b.lor(b.cmp_eq(k, c1), b.cmp_ge(k, b.add(rnd_, c2))),
+                    )
+                with b.scf_if(need):
+                    build_tab_all(info, k)
         elif not K3_PROBE & 2:
             # no table for the item past the block's last (the cursor enters
             # it when the last item's steps run out)
@@ -1046,7 +1100,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             out["wo"] = b.mul(b.add(b.mul(k, RSC), b.mul(c8, ci(8))), c2)
         if pre_tab is not None:
             pre_tab(out)
-            build_tab(info, ln, l8)
+            build_tab(info, ln, l8, None, c0 if TB2 else None)
         return out
 
     def cursor_at(i: Value, first: bool = False, pre_tab=None) -> Dict[str, Value]:
@@ -1131,9 +1185,10 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             tap = b.select(g_ok, f_cg.div(fl_g), c0)
             fl_gran = b.mul(b.sub(fl_g, b.mul(tap, CG)), ci(16))
         if "x" in parts:
-            ent = b.smem_load_vN(
-                tab_s, c0, b.add(b.mul(tap, ci(64 * NXI)), h_tab), dtype=I32, n=NXI
-            )
+            ta = b.add(b.mul(tap, ci(64 * NXI)), h_tab)
+            if TB2:
+                ta = b.add(ta, b.mul(b.land(cur["i"], c1), ci(TABN)))
+            ent = b.smem_load_vN(tab_s, c0, ta, dtype=I32, n=NXI)
             soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
             for i in range(NXI):
                 e = ent if NXI == 1 else b.vec_extract(ent, i)
@@ -1550,10 +1605,13 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     # the cursor is still in the round's item (no carried state)
     STEPS_CUR = P2_STEPS == 2 or P2_STEPS == 3 and WT
 
+    # zero-first (P2_ZF all; T3_ZF bk <= 128: the wider tiles spill)
+    ZF = P2_ZF or T3_ZF and BK <= 128
+
     def item_steps(accs, cur, steps: Value, p: int, g1: bool, tag: str):
         """All steps of an item that starts on stage p: pairs, then an odd tail
         (P2_ZF: the first step peeled, its MFMAs on C = 0)."""
-        if P2_ZF:
+        if ZF:
             accs, cur = step([None] * nacc, cur, p, g1)
             steps, p = b.sub(steps, c1), 1 - p
         loop = b.scf_for_iter(
@@ -1587,6 +1645,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     def run(g1: bool):
         nonlocal h_gran, h_xin, h_kw, h_tab, lane
+        tctx["g1"], tctx["rnd"] = g1, c0
         if P2_LB:
             # per group, from an opaque lane (not formed above the group
             # branch and held across it)
@@ -1602,16 +1661,26 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         else:
             cur = cursor_at(c0, True)
             dma(cur, 0)
+        if TB2 and T1_K1 and not g1:
+            # group 0's rows of item 1 while it waits for group 1 at the
+            # first barrier (group 1 builds its own at its crossing)
+            with b.scf_if(b.cmp_lt(c1, rounds)):
+                ln1 = opaque_lane()
+                build_tab(item_info(tile_of(c1)), ln1, dv(ln1, 8), None, c1)
         cur = dict(zip(names, cur_adv(cur)))
         if g1 and P2_G1PRE and EPI_CONC:
             # group 1's DMAs of step 1 before the first barrier: the wait
             # leaves them in flight (they are waited at the end of its first
             # memory phase)
             dma(cur, 1)
-            b.s_waitcnt(vmcnt=NXI + NWI, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=NXI + NWI)
+            # (ds, T1_DB: LDS writes other waves read after the barrier)
+            if DS or TB2:
+                b.s_waitcnt(vmcnt=NXI + NWI, lgkmcnt=0)
+            else:
+                b.s_waitcnt(vmcnt=NXI + NWI)
             b.s_barrier_bare()
         else:
-            b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS else b.s_waitcnt(vmcnt=0)
+            b.s_waitcnt(vmcnt=0, lgkmcnt=0) if DS or TB2 else b.s_waitcnt(vmcnt=0)
             b.s_barrier_bare()
             if g1:
                 if not EPI_CONC:
@@ -1660,6 +1729,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             else:
                 steps = steps_of(rnd)
             accs = [zero] * nacc
+            tctx["rnd"] = rnd
             par = b.scf_if_else(
                 b.cmp_eq(st, c0), [vec4] * nacc + [I32] * (len(names) + 1)
             )
@@ -1670,9 +1740,23 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         b.scf_yield(*pa, *[pcur[k] for k in names], pst)
             res = list(par.results)
             accs, cur, st = res[:nacc], dict(zip(names, res[nacc:-1])), res[-1]
+            # T5_EARLY: the next item's step count before the epilogue (its
+            # scalar work fills the epilogue's VALU / LDS waits)
+            nxt_steps = [steps_of(b.add(rnd, c1))] if STEPS and T5_EARLY else []
             epilogue(accs, t, rnd)
             b.sched_barrier(0)
-            nxt_steps = [steps_of(b.add(rnd, c1))] if STEPS else []
+            if TB2 and g1:
+                # item rnd + 2's rows while this group idles, unless the
+                # cursor already crossed into it (it built them then)
+                k2 = b.add(rnd, c2)
+                with b.scf_if(
+                    b.land(b.cmp_eq(cur["i"], b.add(rnd, c1)), b.cmp_lt(k2, rounds))
+                ):
+                    build_tab_all(item_info(tile_of(k2)), k2)
+                    b.s_waitcnt(lgkmcnt=0)
+                b.sched_barrier(0)
+            if STEPS and not T5_EARLY:
+                nxt_steps = [steps_of(b.add(rnd, c1))]
             b.scf_yield(*[cur[k] for k in names], st, *nxt_steps)
         b.s_setprio(0)
         if not g1 or EPI_CONC:
