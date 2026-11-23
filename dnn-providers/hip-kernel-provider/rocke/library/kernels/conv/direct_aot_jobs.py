@@ -3977,15 +3977,16 @@ def _knob_grid_base(
             yield dict(bk=bk, split_c=sc)
             yield dict(bk=bk, split_c=sc, xcd=True)
             yield dict(bk=bk, split_c=sc, c_tail=True)
-            if bk != 64:
-                # WIP: positions-inner sweep (taps unrolled per chunk)
-                yield dict(bk=bk, split_c=sc, sw=True)
-                yield dict(bk=bk, split_c=sc, xcd=True, sw=True)
-                if sc == 1:
-                    yield dict(bk=bk, split_c=sc, c_tail=True, sw=True)
+            # WIP: positions-inner sweep (taps unrolled per chunk)
+            yield dict(bk=bk, split_c=sc, sw=True)
+            yield dict(bk=bk, split_c=sc, xcd=True, sw=True)
+            if sc == 1:
+                yield dict(bk=bk, split_c=sc, c_tail=True, sw=True)
             if bk != 64:
                 yield dict(bk=bk, split_c=sc, bx=128)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
+                yield dict(bk=bk, split_c=sc, bx=128, sw=True)
+                yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, sw=True)
             if bk == 256 and sc in FWD_FLEX_CS2_SPLITS:
                 yield dict(bk=bk, split_c=sc, bx=128, cs=2)
                 yield dict(bk=bk, split_c=sc, bx=128, cs=2, xcd=True)
@@ -4005,25 +4006,29 @@ def _knob_grid_base(
                 yield dict(bk=bk, split_c=sc, wt=True)
                 yield dict(bk=bk, split_c=sc, xcd=True, wt=True)
                 yield dict(bk=bk, split_c=sc, c_tail=True, wt=True)
+                # WIP: positions-inner sweep
+                yield dict(bk=bk, split_c=sc, wt=True, sw=True)
+                yield dict(bk=bk, split_c=sc, xcd=True, wt=True, sw=True)
+                yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, sw=True)
                 if bk == 256 and FWD_FLEX_WT_XT8:
                     # WIP: the wave tile 128 pixels x bk / 4 (half the
                     # transposing weight reads per step)
                     yield dict(bk=bk, split_c=sc, wt=True, xt8=True)
                     yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True)
-                    if sc == 1:
-                        # WIP: positions-inner sweep
-                        yield dict(bk=bk, split_c=sc, wt=True, xt8=True, sw=True)
-                        yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True, sw=True)
+                    # WIP: positions-inner sweep
+                    yield dict(bk=bk, split_c=sc, wt=True, xt8=True, sw=True)
+                    yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True, sw=True)
                     if caps is None or (
                         max(caps.dil_h, caps.dil_w) == 1 and (caps.KH, caps.KW) != (1, 7)
                     ):
                         # (channel tail on dilated / 1x7 cells: scratch)
                         yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
-                        if sc == 1:
-                            # WIP: positions-inner sweep
-                            yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True, sw=True)
+                        # WIP: positions-inner sweep
+                        yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True, sw=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
+                yield dict(bk=bk, split_c=sc, bx=128, wt=True, sw=True)
+                yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True, sw=True)
                 if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
                     # WIP: 4-way split and K192 tiles on the dgrad's own filter
                     yield dict(bk=bk, split_c=sc, bx=128, cs=4, wt=True)
@@ -4049,6 +4054,7 @@ def _knob_grid_base(
                     if wt:
                         kn["wt"] = True
                     yield kn
+                    yield dict(kn, sw=True)  # WIP: positions-inner sweep
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
             return
