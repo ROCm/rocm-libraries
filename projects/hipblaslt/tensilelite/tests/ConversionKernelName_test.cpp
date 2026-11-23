@@ -1,5 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <Tensile/Activation.hpp>
@@ -47,11 +48,11 @@ TEST(ConversionKernelName, BetaOffMatchesDeviceHelper)
 }
 
 // Feature: a UseBeta:false solution without BespokeNarrowing launches the
-// develop helper (same symbol as beta-on). Adding Beta0 for keyless solutions
-// breaks this test.
+// develop helper (same symbol as beta-on, develop activation spelling). Adding
+// Beta0 or the bespoke activation token for keyless solutions breaks this test.
 TEST(ConversionKernelName, KeylessBetaOffKeepsDevelopHelperName)
 {
-    EXPECT_EQ("Cijk_SS_BiasS_GELUS_ScaleCD_ScaleAlphaVec_PostGSU16_VW1",
+    EXPECT_EQ("Cijk_SS_BiasSGELUS_ScaleCD_ScaleAlphaVec_PostGSU16_VW1",
               conversionKernelName(false, false));
 }
 
@@ -59,7 +60,7 @@ TEST(ConversionKernelName, KeylessBetaOffKeepsDevelopHelperName)
 // Beta0 token unconditionally makes this control fail.
 TEST(ConversionKernelName, BetaOnKeepsStockHelperName)
 {
-    EXPECT_EQ("Cijk_SS_BiasS_GELUS_ScaleCD_ScaleAlphaVec_PostGSU16_VW1",
+    EXPECT_EQ("Cijk_SS_BiasSGELUS_ScaleCD_ScaleAlphaVec_PostGSU16_VW1",
               conversionKernelName(true, false));
 }
 
@@ -83,13 +84,15 @@ TEST(ConversionKernelName, BespokeAndStockResolveSeparateConversionHelpers)
                 SCOPED_TRACE(::testing::Message() << "grouped=" << grouped
                                                  << " gsu=" << gsu << " vw=" << vw);
                 std::string prefix = grouped ? "Cijk_SS_GG" : "Cijk_SS";
-                prefix += "_BiasS_GELUS_ScaleCD_ScaleAlphaVec";
+                // Develop spelling for stock, the generated "_<TYPE>" token for bespoke.
+                auto stock   = prefix + "_BiasSGELUS_ScaleCD_ScaleAlphaVec";
+                auto bespoke = prefix + "_BiasS_GELUS_ScaleCD_ScaleAlphaVec";
                 auto suffix = "_PostGSU" + std::to_string(gsu) + "_VW" + std::to_string(vw);
-                EXPECT_EQ(prefix + suffix, conversionKernelName(true, false, grouped, vw, gsu));
-                EXPECT_EQ(prefix + suffix, conversionKernelName(false, false, grouped, vw, gsu));
-                EXPECT_EQ(prefix + "_Beta0" + suffix,
+                EXPECT_EQ(stock + suffix, conversionKernelName(true, false, grouped, vw, gsu));
+                EXPECT_EQ(stock + suffix, conversionKernelName(false, false, grouped, vw, gsu));
+                EXPECT_EQ(bespoke + "_Beta0" + suffix,
                           conversionKernelName(false, true, grouped, vw, gsu));
-                EXPECT_EQ(prefix + "_Bespoke" + suffix,
+                EXPECT_EQ(bespoke + "_Bespoke" + suffix,
                           conversionKernelName(true, true, grouped, vw, gsu));
             }
 }
@@ -143,7 +146,8 @@ namespace
 }
 
 // Contract: for every helper family, role, marker and epilogue the host requests
-// exactly the name the code generator emits (pinned literally on the device side).
+// exactly the name the code generator emits (pinned literally on the device side),
+// and an unmarked single-activation solution the develop name.
 // Dropping or adding the bespoke token for any one family (for example only
 // activation none) fails this test.
 TEST(ConversionKernelName, HelperFamiliesMatchEmittedNames)
@@ -162,6 +166,15 @@ TEST(ConversionKernelName, HelperFamiliesMatchEmittedNames)
                                   + (split == std::string::npos ? "" : name.substr(split));
                             if(bespoke)
                                 expected += useBeta ? "_Bespoke" : "_Beta0";
+                            else if(isSingleActivationType(family.activation))
+                            {
+                                // TensileLite generates single-activation helpers only for
+                                // bespoke solutions; an unmarked one keeps the develop host
+                                // spelling, without "_" before the activation token.
+                                std::string token = "_" + ToString(family.activation);
+                                std::transform(token.begin(), token.end(), token.begin(), ::toupper);
+                                expected.erase(expected.find(token), 1);
+                            }
                             expected += "_PostGSU" + std::to_string(gsu) + "_VW" + std::to_string(vw);
                             EXPECT_EQ(expected,
                                       familyHelperName(family, useBeta, bespoke, grouped, vw, gsu))
