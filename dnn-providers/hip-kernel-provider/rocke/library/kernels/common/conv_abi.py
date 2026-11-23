@@ -523,18 +523,19 @@ def conv_direct_output_dtype(dtype: str, direction: str = "fwd") -> str:
 
 
 def conv_direct_args_signature(
-    dtype: str = "fp16", *, direction: str = "fwd"
+    dtype: str = "fp16", *, direction: str = "fwd", dw16: bool = False
 ) -> List[Dict[str, Any]]:
     """Direct grouped-conv AOT launch signature.
 
     ``dtype`` is the activation/filter element type (``fp16`` or ``bf16``);
-    ``D`` carries :func:`conv_direct_output_dtype`.
+    ``D`` carries :func:`conv_direct_output_dtype` (WIP: ``dw16``, a wgrad
+    kernel that stores the 16-bit dW whole, writes ``dtype``).
     """
     return _conv_signature(
         conv_direct_arg_names(direction=direction),
         dtype,
         dtype,
-        conv_direct_output_dtype(dtype, direction),
+        dtype if dw16 else conv_direct_output_dtype(dtype, direction),
     )
 
 
