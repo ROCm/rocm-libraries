@@ -137,6 +137,83 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* 3-D (NDHWC) tilde kernel on gfx950. Keep in lockstep with _3d_spec() in
+ * conv_implicit_gemm_dgrad_emit.py (which lists what each index covers). */
+static int make_cfg_3d(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const struct
+    {
+        int f;
+        int s;
+        int pad;
+        int groups;
+    } cfgs[] = {
+        {3, 1, 1, 1}, /* 71 */
+        {3, 2, 1, 1}, /* 72 */
+        {2, 2, 0, 1}, /* 73 */
+        {3, 1, 1, 2}, /* 74 */
+        {1, 1, 0, 1}, /* 75 */
+        {3, 2, 1, 1}, /* 76 */
+    };
+    const int i = idx - 71;
+    const int f = cfgs[i].f;
+    const int s = cfgs[i].s;
+    const int pad = cfgs[i].pad;
+    const int groups = cfgs[i].groups;
+    spec->problem = rocke_conv_problem_make_3d(
+        1, 8, 8, 8, 32 * groups, 64 * groups, f, f, f, s, s, s, pad, pad, pad, 1, 1, 1);
+    spec->problem.groups = groups;
+    const bool fp32 = idx != 74;
+    if(fp32)
+    {
+        spec->dtype_a = "fp32";
+        spec->dtype_b = "fp32";
+        spec->dtype_d = "fp32";
+    }
+    spec->tile_m = 64;
+    spec->tile_n = 32;
+    spec->tile_k = 32;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = fp32 ? 4 : 16;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 4;
+    spec->uniform_k_decode = (idx == 71 || idx == 73 || idx == 74);
+    switch(idx)
+    {
+    case 72:
+        spec->epilogue = "default";
+        spec->pipeline = "compv3";
+        spec->vector_size_c = 1;
+        break;
+    case 74:
+        spec->lds_k_outer = true;
+        spec->vector_size_a = 8;
+        spec->vector_size_b = 8;
+        spec->vector_size_c = 8;
+        break;
+    case 75:
+        spec->epilogue = "default";
+        spec->vector_size_c = 1;
+        break;
+    case 76:
+        spec->split_k = 2;
+        break;
+    default:
+        break;
+    }
+    *arch = "gfx950";
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -155,6 +232,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 76)
+        return make_cfg_3d(idx, spec, arch);
 
     switch(idx)
     {

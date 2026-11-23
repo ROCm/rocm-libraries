@@ -1244,6 +1244,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
+    if 71 <= idx <= 76:
+        return _3d_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1390,6 +1392,75 @@ def _split_k_cshuffle_spec(idx: int):
         split_k=2,
     )
     base.update(kw)
+    return DgradConvSpec(**base), "gfx950"
+
+
+# 3-D (NDHWC) tilde kernel on gfx950: the record carries the depth axis
+# (30 fields, 12-field magic entry), k decodes (zdot, ydot, xdot, k_out) and m
+# (n, dtl, htl, wtl). N=1, 8^3 input. Keep in lockstep with make_cfg_3d() in
+# conv_implicit_gemm_dgrad_emit.c.
+#   71: fp32, 3x3x3 stride 1 pad 1, cshuffle, uniform_k_decode
+#   72: fp32, 3x3x3 stride 2 pad 1, default epilogue, compv3, plain K loop
+#   73: fp32, 2x2x2 stride 2 pad 0, cshuffle, uniform_k_decode
+#   74: fp16, 3x3x3 stride 1 pad 1, groups=2, K-outer LDS, cshuffle,
+#       uniform_k_decode
+#   75: fp32, 1x1x1 (the pointwise fast path), default epilogue
+#   76: fp32, split_k=2: rejected by both engines (3-D has no split-K store)
+def _3d_spec(idx: int):
+    f, s, pad, groups = {
+        71: (3, 1, 1, 1),
+        72: (3, 2, 1, 1),
+        73: (2, 2, 0, 1),
+        74: (3, 1, 1, 2),
+        75: (1, 1, 0, 1),
+        76: (3, 2, 1, 1),
+    }[idx]
+    p = ConvProblem(
+        N=1,
+        Hi=8,
+        Wi=8,
+        C=32 * groups,
+        K=64 * groups,
+        Y=f,
+        X=f,
+        sH=s,
+        sW=s,
+        pH=pad,
+        pW=pad,
+        groups=groups,
+        Di=8,
+        Z=f,
+        sD=s,
+        pD=pad,
+        dD=1,
+    )
+    fp32 = idx != 74
+    base = dict(
+        problem=p,
+        data=ConvDataSpec("fp32", "fp32", "fp32") if fp32 else ConvDataSpec(),
+        tile_m=64,
+        tile_n=32,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=4 if fp32 else 16,
+        pipeline="mem",
+        epilogue="cshuffle",
+        vector_size_a=4,
+        vector_size_b=4,
+        vector_size_c=4,
+        uniform_k_decode=idx in (71, 73, 74),
+    )
+    if idx == 72:
+        base.update(epilogue="default", pipeline="compv3", vector_size_c=1)
+    if idx == 74:
+        base.update(lds_k_outer=True, vector_size_a=8, vector_size_b=8, vector_size_c=8)
+    if idx == 75:
+        base.update(epilogue="default", vector_size_c=1)
+    if idx == 76:
+        base.update(split_k=2)
     return DgradConvSpec(**base), "gfx950"
 
 

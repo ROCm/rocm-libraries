@@ -282,27 +282,36 @@ def test_fwd_launch_values_reject_a_reduction_past_the_mul24_bound():
     ).to_launch_values(1, 2, 3, 4, 5, 6)
 
 
-def test_dgrad_3d_abi_exists_but_the_spec_refuses_to_build_it():
-    """The 3-D dgrad ABI is declared; only the spec validator says no.
+def test_dgrad_3d_abi():
+    """The 3-D dgrad kernel, the host values and the signature agree.
 
-    Keeping the refusal in exactly one place matters: if the argument builder
-    also refused, a future 3-D dgrad kernel would land and silently have no
-    way to be launched, and the second refusal would be found by debugging
-    rather than by reading the validator.
+    The 3-D block was declared before the kernel existed; the kernel now takes
+    it, and the argument builder fills it without a 3-D special case.
     """
-    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+    from kernels.common.conv_implicit_gemm_dgrad import (
+        DgradConvSpec,
+        build_implicit_gemm_conv_dgrad,
+    )
 
-    # The host can fill the 3-D block, and it matches the declared ABI.
     values = ConvArgs.from_problem(
         _P3D, direction="dgrad", tile_m=64, tile_n=64
     ).to_launch_values(1, 2, 3, 4, 5, 6, sub_gemm_buf=7, num_sub_gemms=1)
     assert sorted(values) == sorted(
         n for n, _ in conv_arg_names(direction="dgrad", is_3d=True)
     )
+    kernel = build_implicit_gemm_conv_dgrad(
+        DgradConvSpec(problem=_P3D, data=_DATA, **_TILE), arch=_ARCH
+    )
+    _assert_abi(
+        kernel,
+        conv_arg_names(direction="dgrad", is_3d=True),
+        conv_args_signature("fp16", direction="dgrad", is_3d=True),
+        "dgrad-3d",
+    )
 
-    # Building a kernel for it is what fails, and it says why.
+    # The 2-D-only loops refuse a 3-D problem, and say why.
     with pytest.raises(ValueError, match="3-D"):
-        DgradConvSpec(problem=_P3D, data=_DATA, **_TILE).validate()
+        DgradConvSpec(problem=_P3D, data=_DATA, split_k=2, **_TILE).validate()
 
 
 # ---------------------------------------------------------------------

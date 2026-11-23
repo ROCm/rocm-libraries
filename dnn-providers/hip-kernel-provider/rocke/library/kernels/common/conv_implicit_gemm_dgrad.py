@@ -25,6 +25,10 @@ decomposition into ``y_tilde × x_tilde`` sub-GEMMs.  For stride=1 this
 degenerates to one sub-GEMM and the epilogue uses a direct buffer_store.
 For stride > 1 or split_k > 1 the epilogue uses global_atomic_fadd.
 
+A 3-D problem (NDHWK dY, KZYXC W, NDHWC dX; M = N*Di*Hi*Wi, K_dg = Z*Y*X*K)
+adds ``z_tilde`` to the decomposition and always runs the record path (see
+``_3d_conflict`` for what it supports).
+
 GEMM dimension mapping
 ----------------------
 Forward::
@@ -108,7 +112,6 @@ from kernels.common._conv_implicit_gemm_common import (
     emit_wavelet_kloop_dynamic,
 )
 
-
 # ---------------------------------------------------------------------
 # Dgrad-specific GEMM dimension helpers
 # ---------------------------------------------------------------------
@@ -116,7 +119,7 @@ from kernels.common._conv_implicit_gemm_common import (
 
 def _dg_M(p: ConvProblem) -> int:
     """Dgrad GEMM-M: input spatial positions."""
-    return p.N * p.Hi * p.Wi
+    return p.N * p.Hi * p.Wi * (p.Di if p.is_3d else 1)
 
 
 def _dg_N(p: ConvProblem) -> int:
@@ -126,7 +129,7 @@ def _dg_N(p: ConvProblem) -> int:
 
 def _dg_K(p: ConvProblem) -> int:
     """Dgrad GEMM-K (reduction): filter spatial × output channels (per group)."""
-    return p.Y * p.X * p.kpg
+    return p.Y * p.X * p.kpg * (p.Z if p.is_3d else 1)
 
 
 def dgrad_split_k_available(
@@ -180,10 +183,28 @@ class TildeDecomposition:
     x_dot: int
     h_tilde: int
     w_tilde: int
+    # The depth axis of a 3-D problem; the identity (one tilde, one tap) in 2-D.
+    gcd_d: int = 1
+    z_tilde: int = 1
+    z_dot: int = 1
+    d_tilde: int = 1
 
 
 def compute_tilde(p: ConvProblem) -> TildeDecomposition:
-    """Compute the tilde decomposition from a ConvProblem."""
+    """Compute the tilde decomposition from a ConvProblem.
+
+    A 3-D problem decomposes its depth axis the same way as H and W.
+    """
+    depth = {}
+    if p.is_3d:
+        gcd_d = _gcd(p.sD, p.dD)
+        z_tilde = p.sD // gcd_d
+        depth = dict(
+            gcd_d=gcd_d,
+            z_tilde=z_tilde,
+            z_dot=ceil_div(p.Z, z_tilde),
+            d_tilde=p.Do + ceil_div(p.dD * (p.Z - 1), p.sD) if p.Z > 1 else p.Do,
+        )
     gcd_h = _gcd(p.sH, p.dH)
     gcd_w = _gcd(p.sW, p.dW)
     y_tilde = p.sH // gcd_h
@@ -201,6 +222,7 @@ def compute_tilde(p: ConvProblem) -> TildeDecomposition:
         x_dot=x_dot,
         h_tilde=h_tilde,
         w_tilde=w_tilde,
+        **depth,
     )
 
 
@@ -278,8 +300,37 @@ class SubGemmParams:
 
     RECORD_NUM_FIELDS: int = 22
 
+    # 3-D only: the depth axis, packed after the 22 2-D fields
+    # (RECORD_NUM_FIELDS_3D in all). A 2-D record leaves them at the identity.
+    is_3d: bool = False
+    i_ztilde: int = 0
+    z_dot_slice: int = 1
+    d_tilde_slice_begin: int = 0
+    d_tilde_slice: int = 1
+    a_embed_d_coeff: int = 0
+    b_z_stride: int = 1
+    b_z_offset: int = 0
+    d_d_stride: int = 1
+    d_d_offset: int = 0
+
+    RECORD_NUM_FIELDS_3D: int = 30
+
     def pack_i32(self) -> List[int]:
-        """Pack this record as a list of 22 signed i32 values."""
+        """Pack this record as a list of 22 (3-D: 30) signed i32 values."""
+        depth = (
+            [
+                self.d_tilde_slice,
+                self.d_tilde_slice_begin,
+                self.z_dot_slice,
+                self.a_embed_d_coeff,
+                self.b_z_stride,
+                self.b_z_offset,
+                self.d_d_stride,
+                self.d_d_offset,
+            ]
+            if self.is_3d
+            else []
+        )
         return [
             self.block_start,
             0,  # placeholder: num_m_tiles, overwritten by pack_sub_gemm_buffer
@@ -303,7 +354,43 @@ class SubGemmParams:
             self.d_w_stride,
             self.d_w_offset,
             self.gemm_k_padded,
-        ]
+        ] + depth
+
+
+def _depth_sub_gemms(p: ConvProblem, tilde: TildeDecomposition) -> List[dict]:
+    """The depth part of each 3-D sub-GEMM record, by ``i_ztilde``.
+
+    One entry per non-empty depth tilde (``z_dot_slice`` and the depth slice
+    both positive), the ``d_*`` / ``z_*`` fields of :class:`SubGemmParams`;
+    a single identity entry for a 2-D problem. The same rules as the H axis
+    in :func:`enumerate_sub_gemms`.
+    """
+    if not p.is_3d:
+        return [{}]
+    out = []
+    for i_zt in range(tilde.z_tilde):
+        z_dot_slice = ceil_div(p.Z - i_zt, tilde.z_tilde)
+        if z_dot_slice <= 0:
+            continue
+        d_begin = _floor_div(max(0, p.pD - p.dD * (tilde.z_tilde - 1)), p.sD)
+        d_end = min(tilde.d_tilde, ceil_div(p.pD + p.Di - 1, p.sD) + 1)
+        if d_end - d_begin <= 0:
+            continue
+        out.append(
+            dict(
+                is_3d=True,
+                i_ztilde=i_zt,
+                z_dot_slice=z_dot_slice,
+                d_tilde_slice_begin=d_begin,
+                d_tilde_slice=d_end - d_begin,
+                a_embed_d_coeff=-(p.dD // tilde.gcd_d),
+                b_z_stride=tilde.z_tilde,
+                b_z_offset=i_zt,
+                d_d_stride=p.sD,
+                d_d_offset=p.dD * i_zt + p.sD * d_begin - p.pD,
+            )
+        )
+    return out
 
 
 def enumerate_sub_gemms(
@@ -316,79 +403,86 @@ def enumerate_sub_gemms(
 ) -> List[SubGemmParams]:
     """Enumerate all non-empty sub-GEMMs for the tilde decomposition.
 
-    Returns a list of :class:`SubGemmParams` sorted by ``(i_ytilde, i_xtilde)``,
-    with cumulative ``block_start`` / ``block_end`` ranges suitable for a
-    binary search dispatch inside the kernel.
+    Returns a list of :class:`SubGemmParams` sorted by ``(i_ztilde, i_ytilde,
+    i_xtilde)``, with cumulative ``block_start`` / ``block_end`` ranges
+    suitable for a binary search dispatch inside the kernel. A 3-D problem
+    multiplies each record's GEMM-M by its depth slice and GEMM-K by its
+    ``z_dot_slice``.
     """
     sub_gemms: List[SubGemmParams] = []
     cumulative_tiles = 0
 
-    for i_yt in range(tilde.y_tilde):
-        for i_xt in range(tilde.x_tilde):
-            y_dot_slice = ceil_div(p.Y - i_yt, tilde.y_tilde)
-            x_dot_slice = ceil_div(p.X - i_xt, tilde.x_tilde)
-            if y_dot_slice <= 0 or x_dot_slice <= 0:
-                continue
+    for depth in _depth_sub_gemms(p, tilde):
+        d_slice = depth.get("d_tilde_slice", 1)
+        z_dot_slice = depth.get("z_dot_slice", 1)
+        for i_yt in range(tilde.y_tilde):
+            for i_xt in range(tilde.x_tilde):
+                y_dot_slice = ceil_div(p.Y - i_yt, tilde.y_tilde)
+                x_dot_slice = ceil_div(p.X - i_xt, tilde.x_tilde)
+                if y_dot_slice <= 0 or x_dot_slice <= 0:
+                    continue
 
-            h_tilde_slice_begin = _floor_div(
-                max(0, p.pH - p.dH * (tilde.y_tilde - 1)), p.sH
-            )
-            h_tilde_slice_end = min(
-                tilde.h_tilde,
-                ceil_div(p.pH + p.Hi - 1, p.sH) + 1,
-            )
-            w_tilde_slice_begin = _floor_div(
-                max(0, p.pW - p.dW * (tilde.x_tilde - 1)), p.sW
-            )
-            w_tilde_slice_end = min(
-                tilde.w_tilde,
-                ceil_div(p.pW + p.Wi - 1, p.sW) + 1,
-            )
+                h_tilde_slice_begin = _floor_div(
+                    max(0, p.pH - p.dH * (tilde.y_tilde - 1)), p.sH
+                )
+                h_tilde_slice_end = min(
+                    tilde.h_tilde,
+                    ceil_div(p.pH + p.Hi - 1, p.sH) + 1,
+                )
+                w_tilde_slice_begin = _floor_div(
+                    max(0, p.pW - p.dW * (tilde.x_tilde - 1)), p.sW
+                )
+                w_tilde_slice_end = min(
+                    tilde.w_tilde,
+                    ceil_div(p.pW + p.Wi - 1, p.sW) + 1,
+                )
 
-            h_tilde_slice = h_tilde_slice_end - h_tilde_slice_begin
-            w_tilde_slice = w_tilde_slice_end - w_tilde_slice_begin
-            if h_tilde_slice <= 0 or w_tilde_slice <= 0:
-                continue
+                h_tilde_slice = h_tilde_slice_end - h_tilde_slice_begin
+                w_tilde_slice = w_tilde_slice_end - w_tilde_slice_begin
+                if h_tilde_slice <= 0 or w_tilde_slice <= 0:
+                    continue
 
-            gemm_m = p.N * h_tilde_slice * w_tilde_slice
-            gemm_n = p.cpg
-            gemm_k = y_dot_slice * x_dot_slice * p.kpg
+                gemm_m = p.N * d_slice * h_tilde_slice * w_tilde_slice
+                gemm_n = p.cpg
+                gemm_k = z_dot_slice * y_dot_slice * x_dot_slice * p.kpg
 
-            num_m_tiles = ceil_div(gemm_m, tile_m)
-            num_n_tiles = ceil_div(gemm_n, tile_n)
-            num_tiles = num_m_tiles * num_n_tiles
+                num_m_tiles = ceil_div(gemm_m, tile_m)
+                num_n_tiles = ceil_div(gemm_n, tile_n)
+                num_tiles = num_m_tiles * num_n_tiles
 
-            block_start = cumulative_tiles
-            block_end = cumulative_tiles + num_tiles
-            cumulative_tiles = block_end
+                block_start = cumulative_tiles
+                block_end = cumulative_tiles + num_tiles
+                cumulative_tiles = block_end
 
-            sg = SubGemmParams(
-                i_ytilde=i_yt,
-                i_xtilde=i_xt,
-                y_dot_slice=y_dot_slice,
-                x_dot_slice=x_dot_slice,
-                h_tilde_slice_begin=h_tilde_slice_begin,
-                h_tilde_slice=h_tilde_slice,
-                w_tilde_slice_begin=w_tilde_slice_begin,
-                w_tilde_slice=w_tilde_slice,
-                gemm_m=gemm_m,
-                gemm_n=gemm_n,
-                gemm_k=gemm_k,
-                block_start=block_start,
-                block_end=block_end,
-                a_embed_h_coeff=-(p.dH // tilde.gcd_h),
-                a_embed_w_coeff=-(p.dW // tilde.gcd_w),
-                b_y_stride=tilde.y_tilde,
-                b_y_offset=i_yt,
-                b_x_stride=tilde.x_tilde,
-                b_x_offset=i_xt,
-                d_h_stride=p.sH,
-                d_h_offset=p.dH * i_yt + p.sH * h_tilde_slice_begin - p.pH,
-                d_w_stride=p.sW,
-                d_w_offset=p.dW * i_xt + p.sW * w_tilde_slice_begin - p.pW,
-                gemm_k_padded=ceil_div(gemm_k, tile_k * split_k) * (tile_k * split_k),
-            )
-            sub_gemms.append(sg)
+                sg = SubGemmParams(
+                    i_ytilde=i_yt,
+                    i_xtilde=i_xt,
+                    y_dot_slice=y_dot_slice,
+                    x_dot_slice=x_dot_slice,
+                    h_tilde_slice_begin=h_tilde_slice_begin,
+                    h_tilde_slice=h_tilde_slice,
+                    w_tilde_slice_begin=w_tilde_slice_begin,
+                    w_tilde_slice=w_tilde_slice,
+                    gemm_m=gemm_m,
+                    gemm_n=gemm_n,
+                    gemm_k=gemm_k,
+                    block_start=block_start,
+                    block_end=block_end,
+                    a_embed_h_coeff=-(p.dH // tilde.gcd_h),
+                    a_embed_w_coeff=-(p.dW // tilde.gcd_w),
+                    b_y_stride=tilde.y_tilde,
+                    b_y_offset=i_yt,
+                    b_x_stride=tilde.x_tilde,
+                    b_x_offset=i_xt,
+                    d_h_stride=p.sH,
+                    d_h_offset=p.dH * i_yt + p.sH * h_tilde_slice_begin - p.pH,
+                    d_w_stride=p.sW,
+                    d_w_offset=p.dW * i_xt + p.sW * w_tilde_slice_begin - p.pW,
+                    gemm_k_padded=ceil_div(gemm_k, tile_k * split_k)
+                    * (tile_k * split_k),
+                    **depth,
+                )
+                sub_gemms.append(sg)
 
     return sub_gemms
 
@@ -452,16 +546,26 @@ def sub_gemm_magic_pairs(sg: SubGemmParams) -> List[int]:
     ``m -> (n, htl, wtl)`` by the record's own extents; a runtime ``udiv``
     there costs a long VALU sequence on every K step. One ``(mult, shift)``
     pair per divisor, in :data:`_MAGIC_FIELDS` order: kpg, x_dot_slice,
-    h_tilde_slice*w_tilde_slice, w_tilde_slice.
+    h_tilde_slice*w_tilde_slice, w_tilde_slice; a 3-D record adds
+    y_dot_slice and d_tilde_slice*h_tilde_slice*w_tilde_slice
+    (:data:`_MAGIC_FIELDS_3D`).
     """
-    kpg = sg.gemm_k // (sg.y_dot_slice * sg.x_dot_slice)
-    out: List[int] = []
-    for d in (
+    kpg = sg.gemm_k // (sg.z_dot_slice * sg.y_dot_slice * sg.x_dot_slice)
+    divisors = [
         kpg,
         sg.x_dot_slice,
         sg.h_tilde_slice * sg.w_tilde_slice,
         sg.w_tilde_slice,
-    ):
+    ]
+    if sg.is_3d:
+        # 3-D: k -> (zdot, ydot) splits by y_dot_slice, m -> (n, dtl) by the
+        # depth*height*width slice (_MAGIC_FIELDS_3D).
+        divisors += [
+            sg.y_dot_slice,
+            sg.d_tilde_slice * sg.h_tilde_slice * sg.w_tilde_slice,
+        ]
+    out: List[int] = []
+    for d in divisors:
         out += _magic_i32_pair(d)
     return out
 
@@ -1061,7 +1165,8 @@ class DgradConvSpec:
     def is_strided(self) -> bool:
         """True when stride > 1 or dilation > 1 (tilde decomposition needed)."""
         p = self.problem
-        return p.sH != 1 or p.sW != 1 or p.dH != 1 or p.dW != 1
+        # 3-D runs the tilde path at every stride (see _3d_conflict).
+        return p.is_3d or p.sH != 1 or p.sW != 1 or p.dH != 1 or p.dW != 1
 
     @property
     def folds_sub_gemm_record(self) -> bool:
@@ -1084,7 +1189,7 @@ class DgradConvSpec:
         buffer is still passed (its magic-division table is read).
         """
         p = self.problem
-        return p.sH == 1 and p.sW == 1
+        return p.sH == 1 and p.sW == 1 and not p.is_3d
 
     def kernel_name(self) -> str:
         p = self.problem
@@ -1167,11 +1272,9 @@ class DgradConvSpec:
                     f"got cpg={self.problem.cpg}"
                 )
         p = self.problem
-        if p.is_3d:
-            raise ValueError(
-                "DgradConvSpec: 3-D convolution is not yet supported for the dgrad "
-                "direction (Phase 1 is 2-D only)"
-            )
+        _3d_why = _3d_conflict(self)
+        if _3d_why:
+            raise ValueError(_3d_why)
         if self.lds_k_outer:
             # ds_read_tr16_b64 is a 16-bit transpose read, so only the B side
             # constrains the dtype -- A keeps the ordinary _emit_smem_load.
@@ -1322,6 +1425,33 @@ def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
             "uniform_k_decode is not supported with pipeline='wavelet': the "
             "wavelet load/math split has its own K loop"
         )
+    return ""
+
+
+def _3d_conflict(spec: "DgradConvSpec") -> str:
+    """Why a 3-D ``spec`` cannot be built, or ``""`` if it can (or is 2-D).
+
+    A 3-D (NDHWC) problem runs the tilde kernel: the sub-GEMM record carries
+    the depth axis and is always read (``folds_sub_gemm_record`` is 2-D
+    only), with the plain or ``uniform_k_decode`` K loop and the tilde
+    direct or cshuffle store, on the MFMA path. The loops and stores built
+    on a 2-D decomposition (patch, tap-outer, dY halo, split-K's atomic
+    store, the wavelet pipeline, WMMA) have no depth axis. Shared by
+    ``validate`` and ``is_valid_dgrad_spec``.
+    """
+    if not spec.problem.is_3d:
+        return ""
+    for flag, label in (
+        (spec.patch, "patch"),
+        (spec.tap_outer_k, "tap_outer_k"),
+        (spec.dy_halo, "dy_halo"),
+        (spec.split_k != 1, "split_k != 1"),
+        (spec.pipeline == "wavelet", "pipeline='wavelet'"),
+        (spec.wave_size != 64, "wave32 (WMMA)"),
+        (spec.async_dma, "async_dma"),
+    ):
+        if flag:
+            return f"3-D dgrad does not support {label}"
     return ""
 
 
@@ -1630,8 +1760,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         return False, str(e)
 
     p = spec.problem
-    if p.is_3d:
-        return False, "dgrad only supports 2-D convolution currently"
+    _3d_why = _3d_conflict(spec)
+    if _3d_why:
+        return False, _3d_why
     _dtype_why = _mma_dtype_conflict(spec, arch)
     if _dtype_why:
         return False, _dtype_why
@@ -1978,6 +2109,10 @@ def build_implicit_gemm_conv_dgrad(
 
 _RECORD_FIELDS = 22  # number of i32 fields per SubGemmRecord
 _MAGIC_FIELDS = 8  # i32 fields per magic-division table entry
+# 3-D: the depth fields follow the 2-D ones (SubGemmParams.pack_i32), and the
+# magic table adds y_dot_slice and the depth*height*width slice.
+_RECORD_FIELDS_3D = 30
+_MAGIC_FIELDS_3D = 12
 
 
 def _emit_binary_search(
@@ -1986,6 +2121,7 @@ def _emit_binary_search(
     sub_gemm_buf: Value,
     num_sub_gemms_val: Value,
     max_sub_gemms: int,
+    record_fields: int = _RECORD_FIELDS,
 ) -> Value:
     """Emit a binary search over the record buffer's block_starts.
 
@@ -2005,7 +2141,7 @@ def _emit_binary_search(
 
     c0 = b.const_i32(0)
     c1 = b.const_i32(1)
-    c_record_stride = b.const_i32(_RECORD_FIELDS)
+    c_record_stride = b.const_i32(record_fields)
 
     # ceil(log2(n)) = the number of powers of two 2**t (t >= 0) below n.
     n_iters = c0
@@ -2039,6 +2175,20 @@ class _MagicDiv:
     shift: Value
 
 
+@dataclass(frozen=True)
+class _TildeDepth:
+    """The depth axis of a 3-D tilde record, as the dX epilogues read it.
+
+    ``dhw_div`` splits the GEMM row into ``(n, d*h*w)``; the depth position
+    is then ``di = dtl * d_d_stride + d_d_offset``, inside ``[0, c_Di)``.
+    """
+
+    dhw_div: _MagicDiv
+    d_d_stride: Value
+    d_d_offset: Value
+    c_Di: Value
+
+
 def _magic_divmod(b: IRBuilder, n: Value, d: _MagicDiv) -> Tuple[Value, Value]:
     """``(n // d, n % d)`` through ``d``'s magic pair.
 
@@ -2049,11 +2199,15 @@ def _magic_divmod(b: IRBuilder, n: Value, d: _MagicDiv) -> Tuple[Value, Value]:
 
 
 def _emit_load_record_field(
-    b: IRBuilder, sub_gemm_buf: Value, sg_idx: Value, field_idx: int
+    b: IRBuilder,
+    sub_gemm_buf: Value,
+    sg_idx: Value,
+    field_idx: int,
+    record_fields: int = _RECORD_FIELDS,
 ) -> Value:
     """Load one i32 field from the sub-GEMM parameter buffer."""
     offset = b.add(
-        b.mul(sg_idx, b.const_i32(_RECORD_FIELDS)),
+        b.mul(sg_idx, b.const_i32(record_fields)),
         b.const_i32(field_idx),
     )
     return b.global_load_i32(sub_gemm_buf, offset)
@@ -2097,9 +2251,12 @@ def _build_tilde_dgrad(
     # are packed positionally (see rocke.runtime.packing), so a divergence
     # would silently shift every later argument.
     # library/tests/test_conv_abi.py pins the two together.
+    is_3d = p.is_3d
+    record_fields = _RECORD_FIELDS_3D if is_3d else _RECORD_FIELDS
+    magic_fields = _MAGIC_FIELDS_3D if is_3d else _MAGIC_FIELDS
     params = emit_param_block(
         b,
-        conv_arg_names(direction="dgrad"),
+        conv_arg_names(direction="dgrad", is_3d=is_3d),
         declare_ptr=lambda name, kind: (
             b.param(
                 name,
@@ -2246,12 +2403,19 @@ def _build_tilde_dgrad(
         # Binary search to find which sub-GEMM this CTA belongs to. The bound
         # is the runtime kernarg; only the unroll depth is fixed at build time.
         sg_idx = _emit_binary_search(
-            b, flat_block_id, sub_gemm_buf, num_sub_gemms_param, spec.max_sub_gemms
+            b,
+            flat_block_id,
+            sub_gemm_buf,
+            num_sub_gemms_param,
+            spec.max_sub_gemms,
+            record_fields,
         )
 
         # Load all record fields for this sub-GEMM.
         def _ld(field_idx: int) -> Value:
-            return _emit_load_record_field(b, sub_gemm_buf, sg_idx, field_idx)
+            return _emit_load_record_field(
+                b, sub_gemm_buf, sg_idx, field_idx, record_fields
+            )
 
     rec_block_start = _ld(0)
     rec_num_m_tiles = _ld(1)
@@ -2274,6 +2438,17 @@ def _build_tilde_dgrad(
     rec_d_h_offset = _ld(18)
     rec_d_w_stride = _ld(19)
     rec_d_w_offset = _ld(20)
+    if is_3d:
+        # The depth fields (SubGemmParams.pack_i32). Never folded: a 3-D
+        # kernel always reads its record. z_dot_slice (24) is the host's: the
+        # K loop's bound is gemm_k and its zdot decode divides by y_dot_slice.
+        rec_d_tilde_slice = _ld(22)
+        rec_d_tilde_slice_begin = _ld(23)
+        rec_a_embed_d_coeff = _ld(25)
+        rec_b_z_stride = _ld(26)
+        rec_b_z_offset = _ld(27)
+        rec_d_d_stride = _ld(28)
+        rec_d_d_offset = _ld(29)
 
     # Magic-division pairs of this record's divisors (see
     # sub_gemm_magic_pairs); the table starts after the last record. With
@@ -2286,8 +2461,8 @@ def _build_tilde_dgrad(
 
     else:
         _magic_base = b.add(
-            b.mul(num_sub_gemms_param, b.const_i32(_RECORD_FIELDS)),
-            b.mul(sg_idx, b.const_i32(_MAGIC_FIELDS)),
+            b.mul(num_sub_gemms_param, b.const_i32(record_fields)),
+            b.mul(sg_idx, b.const_i32(magic_fields)),
         )
 
         def _ld_magic(j: int) -> Value:
@@ -2297,6 +2472,9 @@ def _build_tilde_dgrad(
     rec_xdot_magic = (_ld_magic(2), _ld_magic(3))
     rec_hw_magic = (_ld_magic(4), _ld_magic(5))
     rec_w_magic = (_ld_magic(6), _ld_magic(7))
+    if is_3d:
+        rec_ydot_magic = (_ld_magic(8), _ld_magic(9))
+        rec_dhw_magic = (_ld_magic(10), _ld_magic(11))
 
     # Compute local tile indices within this sub-GEMM. The folded record's
     # block_start is 0, so the subtraction is skipped.
@@ -2359,8 +2537,13 @@ def _build_tilde_dgrad(
         c_patch_xc = b.mul(p_X, p_C)
         c_dg_N = b.mul(p_Y, c_patch_xc)
         patch_cols = (c_patch_xc, b.mul(p_Wi, p_C))
-    # dY row count N*Ho*Wo, used by the pointwise fast path's bounds check.
+    # dY row count N*[Do*]Ho*Wo, used by the pointwise fast path's bounds check.
     c_dY_rows = b.mul(b.mul(p_N, p_Ho), p_Wo)
+    if is_3d:
+        c_Di = params["p_Di"]
+        c_Do = params["p_Do"]
+        c_Z = params["p_Z"]
+        c_dY_rows = b.mul(c_dY_rows, c_Do)
 
     grouped = p.groups > 1
     if grouped:
@@ -2384,6 +2567,18 @@ def _build_tilde_dgrad(
     xdot_div = _MagicDiv(rec_x_dot_slice, *rec_xdot_magic)
     hw_div = _MagicDiv(hw_tilde, *rec_hw_magic)
     w_div = _MagicDiv(rec_w_tilde_slice, *rec_w_magic)
+    # 3-D: k_sub = ((zdot * YDotSlice + ydot) * XDotSlice + xdot) * K + k_out
+    # and m_sub = ((n * DTilde + dtl) * HTilde + htl) * WTilde + wtl.
+    depth: Optional[_TildeDepth] = None
+    if is_3d:
+        ydot_div = _MagicDiv(rec_y_dot_slice, *rec_ydot_magic)
+        dhw_div = _MagicDiv(b.mul(rec_d_tilde_slice, hw_tilde), *rec_dhw_magic)
+        depth = _TildeDepth(
+            dhw_div=dhw_div,
+            d_d_stride=rec_d_d_stride,
+            d_d_offset=rec_d_d_offset,
+            c_Di=c_Di,
+        )
 
     # LDS allocation.
     lds_layout = spec.effective_lds_layout()
@@ -2543,10 +2738,16 @@ def _build_tilde_dgrad(
         _kdiv = kpg_div.value
         yx_rem, k_out = _magic_divmod(b_, k_sub, kpg_div)
         ydot, xdot = _magic_divmod(b_, yx_rem, xdot_div)
+        if is_3d:
+            zdot, ydot = _magic_divmod(b_, ydot, ydot_div)
         k_out_abs = b_.add(k_out, k_out_group_base) if grouped else k_out
 
-        # Decompose m_sub → (n, htilde_local, wtilde_local)
-        n, m_rem = _magic_divmod(b_, m_sub, hw_div)
+        # Decompose m_sub → (n, [dtilde_local,] htilde_local, wtilde_local)
+        if is_3d:
+            n, m_rem = _magic_divmod(b_, m_sub, dhw_div)
+            dtl, m_rem = _magic_divmod(b_, m_rem, hw_div)
+        else:
+            n, m_rem = _magic_divmod(b_, m_sub, hw_div)
         htl, wtl = _magic_divmod(b_, m_rem, w_div)
 
         # ho = htl + h_tilde_slice_begin + ydot * a_embed_h_coeff
@@ -2562,6 +2763,16 @@ def _build_tilde_dgrad(
         wo_ok = b_.land(b_.cmp_ge(wo, c0), b_.cmp_lt(wo, c_Wo))
         k_ok = b_.cmp_lt(k_out, _kdiv)
         valid = b_.land(b_.land(ho_ok, wo_ok), k_ok)
+        if is_3d:
+            # do = dtl + d_tilde_slice_begin + zdot * a_embed_d_coeff; the
+            # image index becomes n * Do + do.
+            do = b_.add(
+                b_.add(dtl, rec_d_tilde_slice_begin),
+                b_.mul(zdot, rec_a_embed_d_coeff),
+            )
+            do_ok = b_.land(b_.cmp_ge(do, c0), b_.cmp_lt(do, c_Do))
+            valid = b_.land(valid, do_ok)
+            n = b_.add(b_.mul(n, c_Do), do)
 
         # NHWK linear offset: (n * Ho + ho) * Wo * K + wo * K + k_out_abs
         # (the K stride stays total-K; only the channel index carries g*kpg).
@@ -2592,6 +2803,8 @@ def _build_tilde_dgrad(
         _kdiv = kpg_div.value
         yx_rem, k_out = _magic_divmod(b_, k_sub, kpg_div)
         ydot, xdot = _magic_divmod(b_, yx_rem, xdot_div)
+        if is_3d:
+            zdot, ydot = _magic_divmod(b_, ydot, ydot_div)
         k_out_abs = b_.add(k_out, k_out_group_base) if grouped else k_out
 
         # y = ydot * b_y_stride + b_y_offset
@@ -2611,6 +2824,12 @@ def _build_tilde_dgrad(
         # cpg == C and k_out_abs == k_out, so this is byte-identical.
         #   offset = ((k_out_abs * Y + y) * X + x) * cpg + c_local
         _cstride = c_dg_N if grouped else c_C
+        if is_3d:
+            # KZYXC: z = zdot * b_z_stride + b_z_offset; the filter row index
+            # becomes k * Z + z.
+            z = b_.add(b_.mul(zdot, rec_b_z_stride), rec_b_z_offset)
+            valid = b_.land(valid, b_.cmp_lt(z, c_Z))
+            k_out_abs = b_.add(b_.mul(k_out_abs, c_Z), z)
         offset = b_.add(
             b_.mul(b_.add(b_.mul(b_.add(b_.mul(k_out_abs, c_Y), y), c_X), x), _cstride),
             c_val,
@@ -2884,6 +3103,8 @@ def _build_tilde_dgrad(
         )
         if patch_cols is not None:
             _tilde_kwargs["patch_cols"] = patch_cols
+        if depth is not None:
+            _tilde_kwargs["depth"] = depth
         use_cshuffle = spec.epilogue == "cshuffle"
         is_wmma = op.family == "wmma"
 
@@ -3037,11 +3258,20 @@ def _build_tilde_dgrad(
         c_cs = c_dg_N if grouped else c_C
         b_step_y = b.mul(c_X, c_cs)
         b_step_k = b.mul(c_Y, b_step_y)
+        if is_3d:
+            # The depth tap: (zdot, ydot) split by y_dot_slice; do moves by
+            # zdot*a_embed_d_coeff planes of Ho*Wo*K, z by Y*X*Cs (KZYXC).
+            uk_z0, uk_y0 = _magic_divmod(b, uk_y0, ydot_div)
+            a_step_z = b.mul(rec_a_embed_d_coeff, b.mul(c_Ho, wo_k))
+            b_step_z = b_step_k
+            b_step_k = b.mul(c_Z, b_step_z)
         uk_hi = b.select(uk_ok, k_hi, k_lo)
 
         uk_cap: List[Optional[Tuple[Value, ...]]] = [None]
 
-        def tile_uniforms(ko: Value, xd: Value, yd: Value) -> Tuple[Value, ...]:
+        def tile_uniforms(
+            ko: Value, xd: Value, yd: Value, zd: Optional[Value] = None
+        ) -> Tuple[Value, ...]:
             a_h = b.mul(yd, rec_a_embed_h_coeff)
             a_w = b.mul(xd, rec_a_embed_w_coeff)
             ho_lo = b.sub(c0, a_h)
@@ -3058,12 +3288,25 @@ def _build_tilde_dgrad(
                 b.mul(k_abs, b_step_k), b.add(b.mul(y, b_step_y), b.mul(x, c_cs))
             )
             b_ok = b.land(b.cmp_lt(y, c_Y), b.cmp_lt(x, c_X))
-            return (ho_lo, ho_hi, wo_lo, wo_hi, a_off, b_off, b_ok)
+            if zd is None:
+                return (ho_lo, ho_hi, wo_lo, wo_hi, a_off, b_off, b_ok)
+            a_d = b.mul(zd, rec_a_embed_d_coeff)
+            do_lo = b.sub(c0, a_d)
+            do_hi = b.sub(c_Do, a_d)
+            a_off = b.add(a_off, b.mul(zd, a_step_z))
+            z = b.add(b.mul(zd, rec_b_z_stride), rec_b_z_offset)
+            b_off = b.add(b_off, b.mul(z, b_step_z))
+            b_ok = b.land(b_ok, b.cmp_lt(z, c_Z))
+            return (ho_lo, ho_hi, wo_lo, wo_hi, a_off, b_off, b_ok, do_lo, do_hi)
 
         def dy_uk(b_: IRBuilder, row: Value, col: Value):
             ho_lo, ho_hi, wo_lo, wo_hi, a_off = uk_cap[0][:5]
             m_sub = b_.add(block_m_off_v, row)
-            n, m_rem = _magic_divmod(b_, m_sub, hw_div)
+            if is_3d:
+                n, m_rem = _magic_divmod(b_, m_sub, dhw_div)
+                dtl, m_rem = _magic_divmod(b_, m_rem, hw_div)
+            else:
+                n, m_rem = _magic_divmod(b_, m_sub, hw_div)
             htl, wtl = _magic_divmod(b_, m_rem, w_div)
             ho_b = b_.add(htl, rec_h_tilde_slice_begin)
             wo_b = b_.add(wtl, rec_w_tilde_slice_begin)
@@ -3071,6 +3314,13 @@ def _build_tilde_dgrad(
                 b_.land(b_.cmp_ge(ho_b, ho_lo), b_.cmp_lt(ho_b, ho_hi)),
                 b_.land(b_.cmp_ge(wo_b, wo_lo), b_.cmp_lt(wo_b, wo_hi)),
             )
+            if is_3d:
+                do_lo, do_hi = uk_cap[0][7:]
+                do_b = b_.add(dtl, rec_d_tilde_slice_begin)
+                valid = b_.land(
+                    valid, b_.land(b_.cmp_ge(do_b, do_lo), b_.cmp_lt(do_b, do_hi))
+                )
+                n = b_.add(b_.mul(n, c_Do), do_b)
             row_off = b_.add(
                 b_.mul(b_.add(b_.mul(n, c_Ho), ho_b), wo_k), b_.mul(wo_b, c_K)
             )
@@ -3078,7 +3328,7 @@ def _build_tilde_dgrad(
             return b_.select(valid, offset, c0), valid
 
         def w_uk(b_: IRBuilder, row: Value, col: Value):
-            b_off, b_ok = uk_cap[0][5:]
+            b_off, b_ok = uk_cap[0][5:7]
             c_val = b_.add(block_n_off_v, row)
             offset = b_.add(b_.add(b_.mul(col, b_step_k), c_val), b_off)
             return b_.select(b_ok, offset, c0), b_ok
@@ -3093,10 +3343,13 @@ def _build_tilde_dgrad(
 
         n_acc = len(accs)
         uk_iter = list(accs) + [("uk_k", uk_k0), ("uk_x", uk_x0), ("uk_y", uk_y0)]
+        if is_3d:
+            uk_iter.append(("uk_z", uk_z0))
         for_uk = b.scf_for_iter(k_lo, uk_hi, c_block_k, uk_iter, iv_name="k0")
         with for_uk as (_k0, iter_vars):
-            ko, xd, yd = iter_vars[n_acc:]
-            uk_cap[0] = tile_uniforms(ko, xd, yd)
+            ko, xd, yd = iter_vars[n_acc : n_acc + 3]
+            zd = iter_vars[n_acc + 3] if is_3d else None
+            uk_cap[0] = tile_uniforms(ko, xd, yd, zd)
             # Every global read of the tile before the first LDS write. With
             # the address math this short there is nothing left to interleave
             # with, and a read-then-write per chunk lets the register allocator
@@ -3121,7 +3374,13 @@ def _build_tilde_dgrad(
             wrap_x = b.cmp_ge(nx, c_xs)
             nx = b.select(wrap_x, c0, nx)
             ny = b.add(yd, b.select(wrap_x, c1, c0))
-            b.scf_yield(*new_accs, nk, nx, ny)
+            if is_3d:
+                wrap_y = b.cmp_ge(ny, rec_y_dot_slice)
+                ny = b.select(wrap_y, c0, ny)
+                nz = b.add(zd, b.select(wrap_y, c1, c0))
+                b.scf_yield(*new_accs, nk, nx, ny, nz)
+            else:
+                b.scf_yield(*new_accs, nk, nx, ny)
         uk_accs = list(for_uk.results)[:n_acc]
 
         fb_lo = b.select(uk_ok, k_hi, k_lo)
@@ -3901,6 +4160,7 @@ def _tilde_dx_addr_fn(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    depth: Optional[_TildeDepth] = None,
 ):
     """Compute NHWC element offset + hi/wi validity for the tilde epilogues.
 
@@ -3917,12 +4177,20 @@ def _tilde_dx_addr_fn(
     a filter element ``(y, x*C + c)`` of the patch at (hi, wi), and lands
     ``y*Wi*C + x*C + c`` past it: still contiguous over a run of X*C.
 
+    With ``depth`` (a 3-D record, NDHWC) m_global first splits off the depth
+    slice, ``(n_val, dtl, htl, wtl)``, and the image index becomes
+    ``n_val * Di + di`` with ``di = dtl * d_d_stride + d_d_offset``.
+
     Returns (offset, hw_valid) — bounds_m / bounds_n (m < gemm_m, n < C) are
     handled by the epilogue caller via its `bounds` argument.
     """
     c0 = b.const_i32(0)
 
-    n_val, m_rem = _magic_divmod(b, m_global, hw_tilde)
+    if depth is not None:
+        n_val, m_rem = _magic_divmod(b, m_global, depth.dhw_div)
+        dtl, m_rem = _magic_divmod(b, m_rem, hw_tilde)
+    else:
+        n_val, m_rem = _magic_divmod(b, m_global, hw_tilde)
     htl, wtl = _magic_divmod(b, m_rem, w_tilde_slice)
 
     hi = b.add(b.mul(htl, d_h_stride), d_h_offset)
@@ -3931,6 +4199,11 @@ def _tilde_dx_addr_fn(
     hi_ok = b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, c_Hi))
     wi_ok = b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, c_Wi))
     hw_ok = b.land(hi_ok, wi_ok)
+    if depth is not None:
+        di = b.add(b.mul(dtl, depth.d_d_stride), depth.d_d_offset)
+        di_ok = b.land(b.cmp_ge(di, c0), b.cmp_lt(di, depth.c_Di))
+        hw_ok = b.land(hw_ok, di_ok)
+        n_val = b.add(b.mul(n_val, depth.c_Di), di)
 
     _o0 = b.mul(n_val, c_Hi)
     _o1 = b.add(_o0, hi)
@@ -3973,6 +4246,7 @@ def _emit_dgrad_tilde_direct_epilogue(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    depth: Optional[_TildeDepth] = None,
 ) -> None:
     """Scalar (per-element) direct store for the tilde non-atomic path.
 
@@ -3995,6 +4269,7 @@ def _emit_dgrad_tilde_direct_epilogue(
             c_C,
             c_group_base,
             patch_cols,
+            depth,
         )
         return offset, hw_ok
 
@@ -4029,6 +4304,7 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    depth: Optional[_TildeDepth] = None,
     atomic_dx_ptr: Optional[Value] = None,
 ) -> None:
     """LDS-staged wide store for the tilde path.
@@ -4060,6 +4336,7 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
             c_C,
             c_group_base,
             patch_cols,
+            depth,
         )
         return offset, hw_ok
 

@@ -890,8 +890,10 @@ class TestConvDgradGfx1250Emit(unittest.TestCase):
 # M-outer default for the identical problem and tiling.
 
 
-def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
-    """Launch one dgrad kernel and return dX as a torch tensor (NHWC).
+def _dgrad_run_inprocess(
+    spec, dtype, seed=0, poison=False, problem=None, return_inputs=False
+):
+    """Launch one dgrad kernel and return dX as a torch tensor (N[D]HWC).
 
     The kernel is built from ``spec`` (its problem is the build probe) and
     launched on ``problem`` (default: the spec's own), as an AOT binary is:
@@ -924,9 +926,11 @@ def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
     td = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[dtype]
     p = spec.problem if problem is None else problem
     torch.manual_seed(seed)
-    dY = torch.empty(p.N, p.Ho, p.Wo, p.K).uniform_(-1.0, 1.0).to(td)
-    W = torch.empty(p.K, p.Y, p.X, p.cpg).uniform_(-1.0, 1.0).to(td)
-    dX = torch.zeros(p.N, p.Hi, p.Wi, p.C, dtype=td)
+    # 3-D: NDHWK dY, KZYXC W, NDHWC dX.
+    do, z, di = ((p.Do,), (p.Z,), (p.Di,)) if p.is_3d else ((), (), ())
+    dY = torch.empty(p.N, *do, p.Ho, p.Wo, p.K).uniform_(-1.0, 1.0).to(td)
+    W = torch.empty(p.K, *z, p.Y, p.X, p.cpg).uniform_(-1.0, 1.0).to(td)
+    dX = torch.zeros(p.N, *di, p.Hi, p.Wi, p.C, dtype=td)
 
     rt = Runtime()
     dY_d, W_d, dX_d = rt.alloc(dY.nbytes), rt.alloc(W.nbytes), rt.alloc(dX.nbytes)
@@ -942,7 +946,7 @@ def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
     rt.memcpy_h2d(sg_d, raw, ctypes.sizeof(raw))
 
     # The tilde record buffer is part of the dgrad ABI, not an extension.
-    sig = conv_args_signature(dtype, direction="dgrad")
+    sig = conv_args_signature(dtype, direction="dgrad", is_3d=p.is_3d)
     launcher = KernelLauncher(
         hsaco=artifact.hsaco, kernel_name=artifact.kernel_name, signature=sig
     )
@@ -969,6 +973,8 @@ def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
     rt.memcpy_d2h(_u8(out), dX_d, dX.nbytes)
     for d in (dY_d, W_d, dX_d, sg_d):
         rt.free(d)
+    if return_inputs:
+        return out, dY, W
     return out
 
 
@@ -2247,6 +2253,102 @@ class TestConvDgradSplitKCshuffle(unittest.TestCase):
     def test_fp16_width8_split16(self):
         # Four packed pairs per lane; tiles past the channel run are masked.
         self._check("fp16", split_k=16, vec_c=8, C=72, tile_m=64, tile_n=64)
+
+
+@unittest.skipUnless(_HAS_TORCH and ARCH == "gfx950", "needs a gfx950 GPU + torch")
+class TestConvDgrad3d(unittest.TestCase):
+    """The 3-D (NDHWC) tilde kernel against ``torch.nn.grad.conv3d_input``.
+
+    One binary per configuration is built from the AOT cache's 3-D probe
+    (3x3x3, stride 2: the tilde path with the depth record) and launched on
+    each problem, as the cache runs it: the stride, filter, padding and
+    extents travel as kernargs and the depth tildes as records. The problems
+    cover stride 1 and 2 (one and eight sub-GEMMs), the 2x2x2 stride-2
+    transposed-conv shape, a 1x1x1 filter, a depth unequal to the height,
+    and groups; both K loops and both stores.
+    """
+
+    _PROBLEMS = (
+        # (N, Di, Hi, Wi, C, K, F, stride, pad, groups)
+        (2, 6, 7, 5, 32, 48, 3, 1, 1, 1),
+        (1, 9, 8, 7, 32, 64, 3, 2, 1, 1),
+        (2, 8, 6, 6, 64, 32, 2, 2, 0, 1),
+        (1, 5, 6, 7, 32, 64, 1, 1, 0, 1),
+        (1, 6, 6, 6, 64, 64, 3, 1, 1, 2),
+    )
+
+    def _check(self, *, ukd, epilogue, dtype="fp32"):
+        from builders.common.conv_reference import dgrad_reference
+        from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            is_valid_dgrad_spec,
+        )
+
+        def problem(N, Di, Hi, Wi, C, K, F, s, pad, groups):
+            return ConvProblem(
+                N=N,
+                Hi=Hi,
+                Wi=Wi,
+                C=C,
+                K=K,
+                Y=F,
+                X=F,
+                sH=s,
+                sW=s,
+                pH=pad,
+                pW=pad,
+                groups=groups,
+                Di=Di,
+                Z=F,
+                sD=s,
+                pD=pad,
+                dD=1,
+            )
+
+        for groups in (1, 2):
+            probe = problem(1, 16, 16, 16, 64 * groups, 64 * groups, 3, 2, 1, groups)
+            spec = DgradConvSpec(
+                problem=probe,
+                name="rocke_test_dgrad_3d",
+                data=ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype),
+                tile_m=64,
+                tile_n=32,
+                tile_k=32,
+                warp_m=2,
+                warp_n=2,
+                warp_tile_m=16,
+                warp_tile_n=16,
+                warp_tile_k=4,
+                pipeline="mem",
+                epilogue=epilogue,
+                vector_size_a=4,
+                vector_size_b=4,
+                vector_size_c=4 if epilogue == "cshuffle" else 1,
+                uniform_k_decode=ukd,
+            )
+            ok, reason = is_valid_dgrad_spec(spec, ARCH)
+            self.assertTrue(ok, reason)
+            spec.validate()
+            for shape in self._PROBLEMS:
+                if (shape[-1] > 1) != (groups > 1):
+                    continue
+                p = problem(*shape)
+                got, dY, W = _dgrad_run_inprocess(
+                    spec, dtype, problem=p, return_inputs=True
+                )
+                ref = dgrad_reference(dY, W, p).cpu()
+                err = (got.float() - ref).abs().max().item()
+                scale = max(ref.abs().max().item(), 1.0)
+                self.assertLess(
+                    err / scale, 1e-5, f"{p.short()} s{p.sH}: max|err| = {err}"
+                )
+
+    def test_plain_k_loop_direct_store(self):
+        self._check(ukd=False, epilogue="default")
+
+    def test_uniform_k_decode_cshuffle(self):
+        self._check(ukd=True, epilogue="cshuffle")
 
 
 if __name__ == "__main__":

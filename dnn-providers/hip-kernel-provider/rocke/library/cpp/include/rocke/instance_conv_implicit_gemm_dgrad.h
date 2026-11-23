@@ -276,6 +276,11 @@ typedef struct rocke_tilde_decomposition
     int x_dot;
     int h_tilde;
     int w_tilde;
+    /* The depth axis of a 3-D problem; the identity (1, 1, 1, 1) in 2-D. */
+    int gcd_d;
+    int z_tilde;
+    int z_dot;
+    int d_tilde;
 } rocke_tilde_decomposition_t;
 
 /* Number of i32 fields packed per sub-GEMM record in the parameter buffer. */
@@ -283,6 +288,11 @@ typedef struct rocke_tilde_decomposition
 /* i32 fields per magic-division table entry; the table follows the records,
  * one entry per record (Python _MAGIC_FIELDS / sub_gemm_magic_pairs). */
 #define ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS 8
+/* 3-D: the depth fields follow the 2-D ones in each record, and the magic
+ * table adds y_dot_slice and the depth*height*width slice (Python
+ * _RECORD_FIELDS_3D / _MAGIC_FIELDS_3D). */
+#define ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_3D 30
+#define ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS_3D 12
 
 typedef struct rocke_sub_gemm_params
 {
@@ -312,6 +322,19 @@ typedef struct rocke_sub_gemm_params
     int d_w_stride;
     int d_w_offset;
     int gemm_k_padded;
+
+    /* 3-D only (is_3d): the depth axis, packed after the 22 2-D fields. A 2-D
+     * record leaves them at the identity. */
+    bool is_3d;
+    int i_ztilde;
+    int z_dot_slice;
+    int d_tilde_slice_begin;
+    int d_tilde_slice;
+    int a_embed_d_coeff;
+    int b_z_stride;
+    int b_z_offset;
+    int d_d_stride;
+    int d_d_offset;
 } rocke_sub_gemm_params_t;
 
 /* Compute tilde decomposition parameters from a ConvProblem. */
@@ -332,7 +355,8 @@ int rocke_enumerate_sub_gemms(const rocke_conv_problem_t* p,
 /* Pack sub-GEMM records into a flat i32 buffer for the kernel: the records,
  * then one magic-division table entry per record. Writes
  * (ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS) *
- * count i32s into out_buf. Returns the total number of i32s written. */
+ * count i32s into out_buf (the _3D widths for 3-D records). Returns the total
+ * number of i32s written. */
 int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
                                int count,
                                int tile_m,

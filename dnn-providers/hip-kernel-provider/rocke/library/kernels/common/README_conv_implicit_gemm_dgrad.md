@@ -1,7 +1,12 @@
 # Conv Backward Data (dgrad) — Implicit-GEMM Instance
 
-Computes the input gradient of a 2-D convolution. 3-D dgrad is not supported
-for any dtype: `validate()` and `is_valid_dgrad_spec` reject a 3-D problem.
+Computes the input gradient of a 2-D or 3-D convolution. A 3-D (NDHWC dY / dX,
+KZYXC W) problem runs the tilde kernel at every stride: the sub-GEMM record
+adds the depth axis (30 fields, 12-field magic entry), the reduction index
+decodes `(zdot, ydot, xdot, k)` and the GEMM row `(n, dtl, htl, wtl)`. It takes
+the plain or `uniform_k_decode` K loop and the tilde direct or cshuffle store on
+the MFMA path; split-K, patch, tap-outer, dY halo, the wavelet pipeline and
+WMMA are 2-D only (`_3d_conflict`).
 
 ```
 dX[n, hi, wi, c] = sum_{y, x, k} dY[n, ho, wo, k] * W[k, y, x, c]
