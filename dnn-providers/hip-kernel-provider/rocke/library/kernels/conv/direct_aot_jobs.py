@@ -1579,6 +1579,11 @@ DGRAD_FLEX_LAYERS = (
 # WIP: (bk, bx, c_tail) of the zf tiles (on the dgrad's own filter, split_c
 # 1; the A/B winners)
 DGRAD_FLEX_ZF_KNOBS = ((256, 128, False), (256, 128, True), (192, 256, False))
+# WIP: (bk, bx, c_tail) of the zf tiles that also get the zl=8 twin, per dtype
+DGRAD_FLEX_ZL_KNOBS = {
+    "bf16": ((192, 256, False), (256, 128, False)),
+    "fp16": ((128, 128, False), (256, 128, False), (256, 128, True)),
+}
 # WIP: (bk, bx) of the h1 tiles (on the dgrad's own filter, split_c 1; the
 # A/B winners)
 DGRAD_FLEX_H1_KNOBS = ((256, 256), (128, 256), (128, 128))
@@ -5151,6 +5156,15 @@ def _knob_grid_base(
         if caps is not None and caps.KH == caps.KW == 1:
             for bk, bx, ct in DGRAD_FLEX_ZF_KNOBS:
                 kn = dict(bk=bk, split_c=1, wt=True, zf=True)
+                if bx != 256:
+                    kn["bx"] = bx
+                if ct:
+                    kn["c_tail"] = True
+                yield kn
+            # WIP: light zero units (zl) twins, only the (dtype, tile) cells the
+            # A/B winners use
+            for bk, bx, ct in DGRAD_FLEX_ZL_KNOBS.get(dtype, ()):
+                kn = dict(bk=bk, split_c=1, wt=True, zf=True, zl=8)
                 if bx != 256:
                     kn["bx"] = bx
                 if ct:
