@@ -352,6 +352,43 @@ def _prefill_spec(req: AttentionRequest) -> WmmaFmhaFwdV2Spec:
     )
 
 
+def _gfx1201_causal_d64(req: AttentionRequest) -> bool:
+    # ``layout=auto`` has no explicit dense contract. A D64 bucket is also
+    # not proof of two D64 operands (it can serve narrower runtime widths).
+    return (
+        req.arch == "gfx1201"
+        and _auto_selected(req)
+        and normalize_selector(req.tuning_id) == "auto"
+        and not req.tuning_knobs
+        and req.target_ctas == 0
+        and req.layout.strip().lower() == "dense"
+        and req.dtype.strip().lower() in ("fp16", "bf16")
+        and req.hdim_q == req.hdim_v == 64
+        and min(req.seqlen_q, req.seqlen_k) > 64
+        and req.mask_type
+        in (
+            AttentionMaskType.TOP_LEFT_CAUSAL,
+            AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        )
+        and req.right_bound == -1
+        and req.window_right is None
+        and req.diagonal_alignment is None
+        and req.features() <= {"layout_dense", "causal", "causal_bottom_right", "lse"}
+    )
+
+
+def _auto_prefill_spec(req: AttentionRequest) -> WmmaFmhaFwdV2Spec:
+    spec = _prefill_spec(req)
+    if _gfx1201_causal_d64(req):
+        baseline_q_tiles = -(-req.seqlen_q // 128)
+        baseline_ctas = req.batch * baseline_q_tiles * req.nhead_q
+        # Underfill alone does not favor staging the wider K/V tile when
+        # either sequence is short, including asymmetric causal prefills.
+        wide = min(req.seqlen_q, req.seqlen_k) > 128 and baseline_ctas <= 32
+        return dataclasses.replace(spec, block_m=64, block_n=64 if wide else 32)
+    return spec
+
+
 def _decode_spec(req: AttentionRequest) -> WmmaFmhaDecodeSpec:
     """The auto route's decode object for ``req``, resolved for its arch."""
     bucket = wmma_fmha_decode_bucket(
@@ -613,6 +650,17 @@ def _bind_prefill(request, spec, tensors, **kwargs):
     return bind_rdna_prefill_torch(request, spec, tensors, **kwargs)
 
 
+def _bind_auto_prefill(request, spec, tensors, **kwargs):
+    from .bindings import rdna_packed_bshd
+
+    # A shape-only request has no strides. Resolve the physical contract
+    # before building/loading the module or computing its launch grid. The
+    # tuned binding never substitutes an object for an explicit knob point.
+    if _gfx1201_causal_d64(request) and not rdna_packed_bshd(request, tensors):
+        spec = _prefill_spec(request)
+    return _bind_prefill(request, spec, tensors, **kwargs)
+
+
 def _bind_decode(request, spec, tensors, **kwargs):
     from .bindings import bind_rdna_decode_torch
 
@@ -631,7 +679,7 @@ def _make_auto_candidate(kind: str) -> KernelCandidate:
     """
     decode = kind == "decode"
     name = f"attention_rdna_wmma_{kind}"
-    make_spec = _decode_spec if decode else _prefill_spec
+    make_spec = _decode_spec if decode else _auto_prefill_spec
     refusal = _decode_refusal if decode else _prefill_refusal
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -708,7 +756,7 @@ def _make_auto_candidate(kind: str) -> KernelCandidate:
         block=block,
         signature=signature,
         sweep_space=sweep,
-        bind_torch=_bind_decode if decode else _bind_prefill,
+        bind_torch=_bind_decode if decode else _bind_auto_prefill,
     )
     return candidate
 

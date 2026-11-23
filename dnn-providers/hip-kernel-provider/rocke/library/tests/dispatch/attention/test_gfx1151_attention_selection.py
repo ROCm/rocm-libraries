@@ -335,6 +335,102 @@ class TestRdnaAttentionSelection(unittest.TestCase):
                         (32, 2, None),
                     )
 
+    def test_gfx1201_causal_d64_auto_tile(self):
+        req = _request(
+            arch="gfx1201",
+            layout="dense",
+            hdim_q=64,
+            hdim_v=64,
+            mask_type=AttentionMaskType.TOP_LEFT_CAUSAL,
+            nhead_q=16,
+            nhead_k=4,
+            batch=1,
+            seqlen_q=256,
+            seqlen_k=320,
+        )
+        for dtype in ("fp16", "bf16"):
+            for mask in (
+                AttentionMaskType.TOP_LEFT_CAUSAL,
+                AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+            ):
+                # The boundary is in *old* CTAs; an extra partial Q tile or
+                # a second batch moves this GQA problem across it.
+                for batch, sq, bn in (
+                    (1, 128, 32),
+                    (1, 129, 64),
+                    (1, 256, 64),
+                    (1, 257, 32),
+                    (2, 256, 32),
+                ):
+                    r = dataclasses.replace(
+                        req, batch=batch, seqlen_q=sq, mask_type=mask, dtype=dtype
+                    )
+                    with self.subTest(request=r):
+                        result = dispatch_attention(r)
+                        self.assertEqual(result.candidate.name, PREFILL)
+                        self.assertEqual(
+                            (result.spec.block_m, result.spec.block_n), (64, bn)
+                        )
+                        self.assertEqual(
+                            result.grid, (batch * ((sq + 63) // 64) * 16, 1, 1)
+                        )
+                        self.assertEqual(result.block, (128, 1, 1))
+                        lse = dispatch_attention(dataclasses.replace(r, emit_lse=True))
+                        self.assertEqual(lse.spec, result.spec)
+
+        for sk, bn in ((128, 32), (129, 64)):
+            result = dispatch_attention(dataclasses.replace(req, seqlen_k=sk))
+            self.assertEqual(result.spec.block_n, bn)
+
+        # A route that picks decode, even for Sq > 64, never visits the tile rule.
+        small = dataclasses.replace(req, seqlen_q=128, nhead_q=8, nhead_k=2)
+        self.assertEqual(dispatch_attention(small).candidate.name, DECODE)
+
+    def test_gfx1201_prefill_tile_exclusions_and_tuning(self):
+        req = _request(
+            arch="gfx1201",
+            layout="dense",
+            hdim_q=64,
+            hdim_v=64,
+            mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        )
+        for change in (
+            {"arch": "gfx12-generic"},
+            {"arch": "gfx1200"},
+            {"arch": "gfx1151"},
+            {"layout": "auto"},
+            {"layout": "ragged"},
+            {"layout": "paged"},
+            {"tensor_layout": "bhsd"},
+            {"hdim_q": 56},
+            {"hdim_v": 56},
+            {"runtime_head_dims": True},
+            {"mask_type": AttentionMaskType.NO_MASK},
+            {"window_left": 127},
+            {"sliding_window": 128},
+            {"window_right": 0},
+            {"use_sinks": True},
+            {"use_fp8": True},
+            {"use_softcap": True},
+            {"use_alibi": True},
+            {"use_attn_bias": True},
+            {"use_qq_bias": True},
+            {"seqlen_k": 64},
+            {"seqlen_q": 64},
+            {"algorithm": "wmma_fmha_fwd_v2"},
+        ):
+            with self.subTest(change=change):
+                stock = dispatch_attention(dataclasses.replace(req, **change))
+                self.assertEqual(stock.candidate.name, PREFILL)
+                self.assertEqual((stock.spec.block_m, stock.spec.block_n), (128, 32))
+
+        # A partial tuning pin must not inherit the automatic BM64 choice.
+        spec_id = tuned_wmma_selectors(req.arch, "prefill")[1]
+        pinned = attention_tuning_spec(req, spec_id, knobs={"block_n": 16})
+        self.assertEqual(
+            (pinned.kernel_spec.block_m, pinned.kernel_spec.block_n), (128, 16)
+        )
+
     def test_decode_buckets(self):
         for (dq, dv), bucket in {
             (64, 64): 64,

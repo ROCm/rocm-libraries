@@ -108,6 +108,7 @@ struct GraphSpec
     // Elements of padding after each Q row: a row stride that is not a multiple of 8
     // elements leaves rows off the kernels' 16-byte vector alignment.
     int64_t qRowPad = 0;
+    std::map<int64_t, std::vector<int64_t>> strideOverrides;
     // Cumulative sequence length tensor UIDs; the matcher declines on presence alone.
     std::optional<int64_t> cuSeqLenQUid;
     std::optional<int64_t> cuSeqLenKvUid;
@@ -176,6 +177,9 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
                                data_objects::DataType dtype,
                                const std::vector<int64_t>& strides,
                                const std::vector<int64_t>& dims) {
+        const auto overrideIt = spec.strideOverrides.find(uid);
+        const auto& actualStrides
+            = overrideIt == spec.strideOverrides.end() ? strides : overrideIt->second;
         const ::flatbuffers::Optional<int64_t> ragged
             = spec.raggedOperand == uid ? ::flatbuffers::Optional<int64_t>(RAGGED_OFFSET_UID)
                                         : ::flatbuffers::nullopt;
@@ -184,7 +188,7 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
                                                           uid,
                                                           nullptr,
                                                           dtype,
-                                                          &strides,
+                                                          &actualStrides,
                                                           &dims,
                                                           false,
                                                           data_objects::TensorValue::NONE,
@@ -1073,6 +1077,102 @@ TEST(TestGfx1151WmmaAttentionMatchers, PrefillObjectServesWidthsUpToItsBuckets)
     q192v128.vHeadSize = 136;
     EXPECT_FALSE(matchesKernel(q192v128, prefillKernel(192, 128)));
     EXPECT_TRUE(matchesKernel(q192v128, prefillKernel(256, 256)));
+}
+
+// The engine exposes bucket knobs, not tile knobs. Exactly one D64 tile must
+// match (the plan builder deduplicates a bucket tuple), and wider pins still work.
+void expectD64Tile(const GraphSpec& graph,
+                   int64_t blockM,
+                   int64_t blockN,
+                   const Device& device = {})
+{
+    const Fixture fixture(graph, device);
+    const auto bound = fixture.bound();
+    ASSERT_TRUE(bound.has_value());
+    auto spec = prefillKernel(64, 64);
+    spec.dtype = graph.dtype == data_objects::DataType::HALF ? "FP16" : "BF16";
+    spec.bias = graph.bias.has_value() ? "f32" : "none";
+    for(const auto& [m, n] : {std::pair{128, 32}, std::pair{64, 32}, std::pair{64, 64}})
+    {
+        spec.blockM = m;
+        spec.blockSize = 2 * m;
+        auto kernel = makeKernel(spec);
+        kernel.metadata["block_n"] = static_cast<int64_t>(n);
+        EXPECT_EQ(matchesKernel(PREFILL_SYMBOLS, fixture.context(), kernel, *bound),
+                  m == blockM && n == blockN)
+            << "M" << m << "N" << n;
+    }
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, SelectsCausalD64TileFromStockGrid)
+{
+    GraphSpec graph;
+    graph.headSize = 64;
+    graph.leftBound = -1;
+    graph.rightBound = 0;
+    graph.kvLength = 129;
+    graph.queryLength = 128;
+    expectD64Tile(graph, 64, 32);
+    graph.queryLength = 129;
+    graph.kvLength = 128;
+    expectD64Tile(graph, 64, 32);
+    graph.kvLength = 129;
+    expectD64Tile(graph, 64, 64);
+    graph.queryLength = 256; // 2 batches * 2 stock query tiles * 8 heads = 32.
+    expectD64Tile(graph, 64, 64, Device{"gfx1201:xnack-", 32});
+    EXPECT_TRUE(matchesKernel(graph, prefillKernel(96, 96)));
+    graph.returnLse = false;
+    graph.dtype = data_objects::DataType::BFLOAT16;
+    ++graph.queryLength;
+    expectD64Tile(graph, 64, 32);
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, RetainsStockD64OutsideCausalDenseContract)
+{
+    GraphSpec graph;
+    graph.headSize = 64;
+    graph.queryLength = 128;
+    graph.leftBound = -1;
+    graph.rightBound = 0;
+    for(const auto* arch : {"gfx1151", "gfx1200", "gfx12-generic", "gfx12010"})
+    {
+        expectD64Tile(graph, 128, 32, Device{arch, 32});
+    }
+    auto changed = graph;
+    changed.rightBound = -1;
+    expectD64Tile(changed, 128, 32); // causal-class object, unmasked request
+    changed.leftBound = 3;
+    expectD64Tile(changed, 128, 32); // window
+    changed = graph;
+    changed.kvLength = 64;
+    expectD64Tile(changed, 128, 32);
+    changed = graph;
+    changed.queryLength = 64;
+    expectD64Tile(changed, 128, 32);
+    changed = graph;
+    changed.vHeads = 1;
+    expectD64Tile(changed, 128, 32);
+    changed = graph;
+    changed.vHeadSize = 56;
+    expectD64Tile(changed, 128, 32); // actual width, not the bucket
+    changed = graph;
+    changed.bias = packedBias({1, 1, 1, graph.kvLength});
+    expectD64Tile(changed, 128, 32);
+    for(const auto uid : {Q_UID, K_UID, V_UID, O_UID, LSE_UID})
+    {
+        changed = graph;
+        const bool kv = uid == K_UID || uid == V_UID;
+        changed.strideOverrides[uid] = denseStrides(false,
+                                                    kv ? graph.kvHeads : graph.queryHeads,
+                                                    kv ? graph.kvLength : graph.queryLength,
+                                                    uid == LSE_UID ? 1 : graph.headSize,
+                                                    8);
+        expectD64Tile(changed, 128, 32);
+    }
+    changed = graph;
+    changed.batch = 1;
+    expectD64Tile(changed, 0, 0); // underfilled: decode wins before D64 tile selection
+    EXPECT_TRUE(matchesKernel(changed, decodeKernel(64)));
 }
 
 TEST(TestGfx1151WmmaAttentionMatchers, CausalClassServesEveryMask)

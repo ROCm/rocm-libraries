@@ -2189,7 +2189,7 @@ constexpr std::array<const char*, 228> ARCH8_KERNEL_NAMES = {
 constexpr std::array<const char*, 1> ARCH9_PACK_NAMES = {
     "hipkernel:gfx1151_wmma_attention",
 };
-constexpr std::array<const char*, 228> ARCH9_KERNEL_NAMES = {
+constexpr std::array<const char*, 232> ARCH9_KERNEL_NAMES = {
     "wmma_prefill.bf16_d128v128_m128_bias_f32",
     "wmma_prefill.bf16_d128v128_m128_bias_q",
     "wmma_prefill.bf16_d128v128_m128_nobias",
@@ -2205,6 +2205,8 @@ constexpr std::array<const char*, 228> ARCH9_KERNEL_NAMES = {
     "wmma_prefill.bf16_d64v64_m128_bias_f32",
     "wmma_prefill.bf16_d64v64_m128_bias_q",
     "wmma_prefill.bf16_d64v64_m128_nobias",
+    "wmma_prefill.bf16_d64v64_m64_n32_nobias",
+    "wmma_prefill.bf16_d64v64_m64_n64_nobias",
     "wmma_prefill.bf16_d96v96_m128_bias_f32",
     "wmma_prefill.bf16_d96v96_m128_bias_q",
     "wmma_prefill.bf16_d96v96_m128_nobias",
@@ -2223,6 +2225,8 @@ constexpr std::array<const char*, 228> ARCH9_KERNEL_NAMES = {
     "wmma_prefill.fp16_d64v64_m128_bias_f32",
     "wmma_prefill.fp16_d64v64_m128_bias_q",
     "wmma_prefill.fp16_d64v64_m128_nobias",
+    "wmma_prefill.fp16_d64v64_m64_n32_nobias",
+    "wmma_prefill.fp16_d64v64_m64_n64_nobias",
     "wmma_prefill.fp16_d96v96_m128_bias_f32",
     "wmma_prefill.fp16_d96v96_m128_bias_q",
     "wmma_prefill.fp16_d96v96_m128_nobias",

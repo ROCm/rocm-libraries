@@ -1074,6 +1074,35 @@ def _check_storage(tensor, name: str, itemsize: int) -> None:
         raise ValueError(f"{name} strides overlap for shape {shape}: {strides}")
 
 
+def rdna_packed_bshd(request, tensors: Mapping[str, Any]) -> bool:
+    """Is this the packed storage contract, not merely a logical BSHD view?"""
+    b, sq, sk = request.batch, request.seqlen_q, request.seqlen_k
+    hq, hk = request.nhead_q, request.nhead_k
+
+    def packed(name, shape):
+        tensor = tensors.get(name)
+        if tensor is None or _shape(tensor, name) != shape:
+            return False
+        stride = 1
+        for axis in reversed(range(len(shape))):
+            if tensor.stride(axis) != stride:
+                return False
+            stride *= shape[axis]
+        return True
+
+    return (
+        packed("q", (b, sq, hq, request.hdim_q))
+        and packed("k", (b, sk, hk, request.hdim_q))
+        and packed("v", (b, sk, hk, request.hdim_v))
+        and packed("out", (b, sq, hq, request.hdim_v))
+        and (
+            not request.emit_lse
+            or packed("lse", (b, hq, sq))
+            or packed("lse", (b, sq, hq, 1))
+        )
+    )
+
+
 def _dense_axis_order(request, q) -> tuple[int, int, str]:
     batch = int(request.batch)
     seqlen = int(request.seqlen_q)

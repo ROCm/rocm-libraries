@@ -25,6 +25,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
@@ -183,6 +184,7 @@ constexpr std::string_view MASK_TOKEN = "gfx1151_wmma_attention.mask";
 constexpr std::string_view BOTTOM_RIGHT_TOKEN = "gfx1151_wmma_attention.bottom_right";
 constexpr std::string_view WINDOW_LEFT_TOKEN = "gfx1151_wmma_attention.window_left";
 constexpr std::string_view WINDOW_RIGHT_TOKEN = "gfx1151_wmma_attention.window_right";
+constexpr std::string_view D64_BLOCK_N_TOKEN = "gfx1151_wmma_attention.d64_block_n";
 constexpr std::string_view SCALE_BITS_TOKEN = "gfx1151_wmma_attention.scale_bits";
 // Present only for a runtime pass-by-value scale tensor read at launch.
 constexpr std::string_view SCALE_UID_TOKEN = "gfx1151_wmma_attention.scale.uid";
@@ -421,6 +423,28 @@ bool hasRowRoomForTailStores(const data_objects::TensorAttributes& tensor)
 {
     return tensor.dims()->Get(SEQ_AXIS) > 1
            || tensor.strides()->Get(SEQ_AXIS) >= tensor.dims()->Get(HEAD_SIZE_AXIS);
+}
+
+// hipDNN always describes the logical axes as BHSD, independent of physical order.
+bool isPackedBshd(const data_objects::TensorAttributes& tensor)
+{
+    const auto heads = tensor.dims()->Get(HEAD_AXIS);
+    const auto rows = tensor.dims()->Get(SEQ_AXIS);
+    const auto width = tensor.dims()->Get(HEAD_SIZE_AXIS);
+    const auto& stride = *tensor.strides();
+    return stride.Get(HEAD_SIZE_AXIS) == 1 && stride.Get(HEAD_AXIS) == width
+           && stride.Get(SEQ_AXIS) == heads * width
+           && stride.Get(BATCH_AXIS) == rows * heads * width;
+}
+
+bool isPackedStats(const data_objects::TensorAttributes& stats)
+{
+    const auto rows = stats.dims()->Get(SEQ_AXIS);
+    const auto heads = stats.dims()->Get(HEAD_AXIS);
+    const auto& stride = *stats.strides();
+    return isPackedBshd(stats)
+           || (stride.Get(BATCH_AXIS) == heads * rows && stride.Get(HEAD_AXIS) == rows
+               && stride.Get(SEQ_AXIS) == 1 && stride.Get(HEAD_SIZE_AXIS) == 1);
 }
 
 bool addressFitsI32(const data_objects::TensorAttributes& tensor, int64_t elementBytes)
@@ -1609,6 +1633,19 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     }
     bound[std::string(LAYOUT_TOKEN)] = static_cast<int64_t>(GraphLayout::DENSE);
     bindBias(*bias, bound);
+    // Keep the shipped D64 bucket and its knobs; only the tile within that bucket
+    // changes. The mask class on the object is not the request's runtime mask.
+    if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) == "gfx1201"
+       && p.headDimQ == 64 && p.headDimV == 64 && p.seqLenQ > 64 && p.seqLenK > 64
+       && p.kvHeads == p.vHeads && bias->kind == BiasKind::NONE
+       && tryGetBoundInt(bound, MASK_TOKEN) == static_cast<int64_t>(MaskKind::CAUSAL)
+       && isPackedBshd(*q) && isPackedBshd(*k) && isPackedBshd(*v) && isPackedBshd(*o)
+       && (!lse->first || isPackedStats(*findTensor(context, lse->second))))
+    {
+        const int64_t stockGrid = p.batch * ((p.seqLenQ + 127) / 128) * p.queryHeads;
+        bound[std::string(D64_BLOCK_N_TOKEN)]
+            = std::min(p.seqLenQ, p.seqLenK) > 128 && stockGrid <= 32 ? 64 : 32;
+    }
     return bound;
 }
 
@@ -2056,6 +2093,20 @@ bool kernelMatchesFor(bool decodeEngine,
        && catalogDecodePlan(*problem, mask, context.deviceProperties).has_value())
     {
         return false;
+    }
+    if(layout == GraphLayout::DENSE && traits->headSize == 64 && traits->headSizeV == 64)
+    {
+        // Exactly one descriptor per knob tuple can match. Other (pinnable) buckets
+        // and the decode route above keep their original policy.
+        const auto blockN = tryGetBoundInt(bound, D64_BLOCK_N_TOKEN);
+        const bool tileMatches
+            = blockN.has_value()
+                  ? traits->blockM == 64 && integerMetadata(kernel, "block_n") == blockN
+                  : traits->blockM != 64;
+        if(!tileMatches)
+        {
+            return false;
+        }
     }
     // A prefill object serves any widths up to its buckets.
     const int64_t grid = prefillGrid(*problem, *traits);
