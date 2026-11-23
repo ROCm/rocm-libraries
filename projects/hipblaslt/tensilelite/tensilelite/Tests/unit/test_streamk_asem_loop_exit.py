@@ -1,6 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Unroll-loop exits of Stream-K kernels with AssertSummationElementMultiple % (2*DepthU) == 0.
+"""Unroll-loop exits of BespokeNarrowing Stream-K kernels with AssertSummationElementMultiple % (2*DepthU) == 0.
+
+Stock kernels keep develop's loop code; emit() marks these recipes BespokeNarrowing.
 
 ASEM % (2*DepthU) == 0 lets the generator assume an even unroll-loop count that
 is never 1: it drops the single-iteration escape (PGR>=2, toPGR1) and closes

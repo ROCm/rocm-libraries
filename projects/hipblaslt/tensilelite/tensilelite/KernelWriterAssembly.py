@@ -2000,9 +2000,10 @@ class KernelWriterAssembly(KernelWriter):
 
     # SkPartialIdx reuses the beta kernarg slot. With UseBeta=false that slot is
     # still reserved in the kernarg layout but is defined as "Betapad"
-    # (KernelWriter.defineSgpr), so alias whichever name was actually defined.
-    # The beta-off kernel never reads Betapad as a value.
-    betaSlotSgpr = "sgprBeta" if kernel["ProblemType"].get("UseBeta", True) else "sgprBetapad"
+    # (KernelWriter.defineSgpr), so a BespokeNarrowing kernel aliases whichever
+    # name was actually defined. The beta-off kernel never reads Betapad as a value.
+    betaSlotSgpr = "sgprBetapad" if bespokeNarrowing(kernel) and \
+                   not kernel["ProblemType"].get("UseBeta", True) else "sgprBeta"
     if self.states.tileProcessing.emitsParallelReductionSgprAliases:
       module.addSpaceLine()
       module.addComment0("StreamK Parallel Reduction Assignments")
@@ -8591,7 +8592,8 @@ class KernelWriterAssembly(KernelWriter):
     else: # not tailloop:
 
       if loopIdx == self.states.unrollIdx:
-        # 1 loop check is necessary unless every workgroup provably runs an even
+        # 1 loop check is necessary only when AssertSummationElementMultiple % (DepthU * 2) != 0;
+        # a BespokeNarrowing kernel needs it unless every workgroup provably runs an even
         # trip count (evenUnrollTripProof)
         # toPGR1 is defined inside the NLL, so SuppressNoLoadLoop leaves the escape
         # without a target. Under RAP, which suppresses, it is not wanted either:
@@ -8599,7 +8601,9 @@ class KernelWriterAssembly(KernelWriter):
         # computes its own k-tile and then leaves through its early exit. The
         # pre-loop prefetch still skips its second stage at a counter of 1 on its
         # own, so falling through into the loop fetches nothing past K.
-        if kernel["PrefetchGlobalRead"] >= 2 and not evenUnrollTripProof(kernel) \
+        evenTrip = evenUnrollTripProof(kernel) if bespokeNarrowing(kernel) else \
+                   kernel["AssertSummationElementMultiple"] % (kernel["DepthU"] * 2) == 0
+        if kernel["PrefetchGlobalRead"] >= 2 and not evenTrip \
            and not kernel["SuppressNoLoadLoop"]:
           module.add(SCmpEQU32(
               src0=loopCounter, \
@@ -8826,25 +8830,40 @@ class KernelWriterAssembly(KernelWriter):
         # only once every k-tile has run. Under RAP that is every resident one.
         endCounter = 0
 
-      # The "exit once per 2 iterations" shortcut needs an even per-workgroup
-      # trip count (evenUnrollTripProof) and exactly two alternating copies of
-      # the main loop (even/odd: ExpandPointerSwap or a forced second loop), one
-      # carrying the exit check and the other none. A single copy or HalfPLR's 3
-      # copies must check every iteration; a custom main loop schedule builds
-      # its own loop whose validator expects the plain dec+cmp.
-      halfExitLoop = evenUnrollTripProof(kernel) and \
-                     self.states.unrollLoopCopies == 2 and \
-                     not kernel["UseCustomMainLoopSchedule"]
+      bespoke = bespokeNarrowing(kernel)
+      if bespoke:
+        # The "exit once per 2 iterations" shortcut needs an even per-workgroup
+        # trip count (evenUnrollTripProof) and exactly two alternating copies of
+        # the main loop (even/odd: ExpandPointerSwap or a forced second loop), one
+        # carrying the exit check and the other none. A single copy or HalfPLR's 3
+        # copies must check every iteration; a custom main loop schedule builds
+        # its own loop whose validator expects the plain dec+cmp.
+        halfExitLoop = evenUnrollTripProof(kernel) and \
+                       self.states.unrollLoopCopies == 2 and \
+                       not kernel["UseCustomMainLoopSchedule"]
+      else:
+        halfExitLoop = kernel["AssertSummationElementMultiple"] % (kernel["DepthU"] * 2) == 0
       if halfExitLoop and endCounter > 0 and kernel["PrefetchGlobalRead"] <= 2:
-        # if the trip count is even, loop exit is necessary only once in 2 Loop iterations
+        # if AssertSummationElementMultiple is multiple of DepthU*2, loop exit is necessary only once in 2 Loop iterations
         #  In endCounter % 2 == 1 case, exit at lc % 2 == 0 (= oddLabel). It means no exit if not oddLabel
         #  In endCounter % 2 == 0 case, exit at lc % 2 == 1 (= not oddLabel). It means no exit if oddLabel
-        # No exit case: decrement only (no compare/branch) except for final Loop
+        # No exit case, no code is necessary except for final Loop
 
-        # Always decrement by exactly 1 per DepthU (StaggerU's wrap logic needs the exact count)
-        decCode = SSubU32(dst=loopCounter, src0=loopCounter, \
-            src1=1, \
-            comment="dec counter%s"%(loopChar) )
+        # decrement by 2 if PGR=2 and StaggerU is 0, else 1
+        if kernel["PrefetchGlobalRead"]==2 and not bespoke:
+          with self.allocTmpSgpr(2, tag="closeLoop_tmpSgprInfo") as tmpSgprInfo:
+            tmpSgpr = tmpSgprInfo.idx
+            module.add(SCmpEQU32(src0=sgpr("StaggerU"), src1=0))
+            module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=hex(2), src1=hex(1)))
+            decCode = SSubU32(dst=loopCounter, src0=loopCounter, \
+                src1=sgpr(tmpSgpr), \
+                comment="dec counter%s"%(loopChar) )
+        else:
+          # A BespokeNarrowing kernel always decrements by exactly 1 per DepthU (StaggerU's
+          # wrap logic needs the exact count), and in the no-exit copy too.
+          decCode = SSubU32(dst=loopCounter, src0=loopCounter, \
+              src1=1, \
+              comment="dec counter%s"%(loopChar) )
         condCode = SCmpEQI32(src0=loopCounter, \
             src1=hex(endCounter), \
             comment="counter%s==%d"%(loopChar,endCounter) )
@@ -8859,6 +8878,9 @@ class KernelWriterAssembly(KernelWriter):
             noExit = True
 
         if noExit:
+          # No exit. No dec code if decValue is 2
+          if not bespoke and decValue == 2:
+            decCode = ""
           condCode = ""
           if finalLoop:
             # No exit and finalLoop case, use s_branch (no condition)
@@ -19767,34 +19789,58 @@ class KernelWriterAssembly(KernelWriter):
       loopLabelSkipBegin.append(Label(self.rapLabel("LoopSkipBegin%s_%u%s%s"%(loopChar, l, strNta, strNtb)), "" ))
     loopLabelEnd = Label(self.rapLabel("LoopEnd%s%s%s"%(loopChar, strNta, strNtb)), "" )
 
-    # The temporaries go through allocTmpSgpr, which may grow the SGPR pool up
-    # to MaxSgpr. A plain checkOut uses the pool's preventOverflow default and
-    # fails when the kernel happens to define few SGPRs (e.g. StreamK with
-    # StreamKForceDPOnly drops the workspace/fixup SGPRs, leaving fewer holes
-    # before the main loop). When the old checkOut succeeded, allocTmpSgpr
-    # returns the same registers, so the emitted code is unchanged.
-    with self.allocTmpSgpr(1, tag="simdSpecDispatch_tmpSgpr") as tmpSgprInfo:
-      tmpSgpr = tmpSgprInfo.idx
+    if bespokeNarrowing(kernel):
+      # The temporaries go through allocTmpSgpr, which may grow the SGPR pool up
+      # to MaxSgpr. A plain checkOut uses the pool's preventOverflow default and
+      # fails when the kernel happens to define few SGPRs (e.g. StreamK with
+      # StreamKForceDPOnly drops the workspace/fixup SGPRs, leaving fewer holes
+      # before the main loop). When the checkOut below succeeds, allocTmpSgpr
+      # returns the same registers, so the emitted code is the same.
+      with self.allocTmpSgpr(1, tag="simdSpecDispatch_tmpSgpr") as tmpSgprInfo:
+        tmpSgpr = tmpSgprInfo.idx
+        numbits = 1 if numCodePath == 2 else 2
+        module.add(SGetRegB32(dst=sgpr(tmpSgpr), src="hwreg(HW_REG_HW_ID, 4, %u)"%numbits))
+
+        with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1") as sgprPC:
+          for l in range(numCodePath):
+            module.addComment0("Branch to code-path %u logic"%l)
+            module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
+            #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
+            module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
+                                        loopLabelSkipBegin[l].getLabelName(), \
+                                        loopLabelBegin[l].getLabelName()))
+    else:
+      tmpSgpr = self.sgprPool.checkOut(1, tag="simdSpecDispatch_tmpSgpr")
       numbits = 1 if numCodePath == 2 else 2
       module.add(SGetRegB32(dst=sgpr(tmpSgpr), src="hwreg(HW_REG_HW_ID, 4, %u)"%numbits))
 
-      with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1") as sgprPC:
-        for l in range(numCodePath):
-          module.addComment0("Branch to code-path %u logic"%l)
-          module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
-          #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
-          module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
-                                      loopLabelSkipBegin[l].getLabelName(), \
-                                      loopLabelBegin[l].getLabelName()))
+      tmpSgpr1 = self.sgprPool.checkOutAligned(3, 2, tag="simdSpecDispatch_tmpSgpr1")
+      sgprPC = ContinuousRegister(tmpSgpr1, 3)
+      for l in range(numCodePath):
+        module.addComment0("Branch to code-path %u logic"%l)
+        module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
+        #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
+        module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
+                                    loopLabelSkipBegin[l].getLabelName(), \
+                                    loopLabelBegin[l].getLabelName()))
+      self.sgprPool.checkIn(tmpSgpr1)
+      self.sgprPool.checkIn(tmpSgpr)
 
     for l in range(numCodePath):
       module.addComment0("SIMD %u code-path"%l)
       module.add(loopLabelBegin[l])
       module.add(MacroInstruction(name="MAINLOOP%s%s"%(strNta, strNtb), args=[l]))
       module.add(SCBranchSCC0(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
-      with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1_2") as sgprPC:
+      if bespokeNarrowing(kernel):
+        with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1_2") as sgprPC:
+          #module.add(SBranch(labelName=loopLabelEnd.getLabelName(), comment="" ))
+          module.add(SLongBranchPositive(loopLabelEnd, sgprPC))
+      else:
+        tmpSgpr1 = self.sgprPool.checkOutAligned(3, 2, tag="simdSpecDispatch_tmpSgpr1_2")
+        sgprPC = ContinuousRegister(tmpSgpr1, 3)
         #module.add(SBranch(labelName=loopLabelEnd.getLabelName(), comment="" ))
         module.add(SLongBranchPositive(loopLabelEnd, sgprPC))
+        self.sgprPool.checkIn(tmpSgpr1)
 
     # close unrolled loop
     endStr = ""

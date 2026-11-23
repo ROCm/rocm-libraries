@@ -5,16 +5,15 @@
 Feature: bespoke (BespokeNarrowing) beta-off SK3/4/5 assembles when the
 partial-index alias uses its live beta-padding register; reverting that alias
 breaks assembly again.
-Feature: beta-off Stream-K without BespokeNarrowing (which did not assemble before the
-beta-padding alias, and which the host does not guard) is refused at generation;
-accepting it breaks this test.
-Preservation: beta-on SK3/4/5, keyless beta-off without Stream-K and stock
-grouped requests remain accepted; aliasing beta-on to an undefined padding
-register / refusing keyless beta-off for every strategy / refusing stock
-grouped requests breaks these controls (scratch mutations recorded in the
-report).
+Feature: a bespoke beta-off grouped request is refused at generation (the host
+cannot guard beta == 0 for grouped launches).
+Preservation: keyless beta-off Stream-K keeps develop's derivation and alias
+(the partial index aliases the beta register, no generation refusal); beta-on
+SK3/4/5, keyless beta-off without Stream-K and stock grouped requests remain
+accepted.
 """
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -72,11 +71,16 @@ def test_usebeta_false_streamk_emits_and_assembles(tmp_path, stream_k, user_args
 
 @pytest.mark.parametrize("user_args", [False, True], ids=["noUserArgs", "UserArgs"])
 @pytest.mark.parametrize("stream_k", [3, 4, 5], ids=["SK3", "SK4", "SK5"])
-def test_generation_refuses_keyless_usebeta_false_streamk(tmp_path, stream_k, user_args):
+def test_keyless_usebeta_false_streamk_keeps_develop_alias(tmp_path, stream_k, user_args):
     path = logic_variant(tmp_path, "BSS_MT32x64_beta_streamk.yaml",
                          use_beta=False, user_args=user_args, stream_k=stream_k)
-    with pytest.raises(RuntimeError):
-        H.solutions_from_logic(path)
+    (solution,) = H.solutions_from_logic(path)
+    assert solution["Valid"]
+    assert solution["ProblemType"]["UseBeta"] is False
+    (_, source, err), = H.emit_kernels_from_logic(path, canonical=False)
+    assert err == 0
+    assert re.search(r"\.set sgprSkPartialIdx, sgprBeta\b", source)
+    assert not re.search(r"\.set sgprSkPartialIdx, sgprBetapad\b", source)
 
 
 @pytest.mark.parametrize("user_args", [False, True], ids=["noUserArgs", "UserArgs"])
@@ -102,9 +106,9 @@ def test_usebeta_true_streamk_still_assembles(tmp_path, stream_k, user_args):
 
 
 @pytest.mark.parametrize("user_args", [False, True], ids=["grouped", "groupedDeviceArgs"])
-def test_generation_refuses_beta_off_grouped(tmp_path, user_args):
+def test_generation_refuses_bespoke_beta_off_grouped(tmp_path, user_args):
     path = logic_variant(tmp_path, "HHS_grouped_beta.yaml",
-                         use_beta=False, user_args=user_args)
+                         use_beta=False, user_args=user_args, bespoke=True)
     # A parser exception OR a derived invalid solution is an explicit refusal.
     # No assertion depends on rejection wording.
     try:

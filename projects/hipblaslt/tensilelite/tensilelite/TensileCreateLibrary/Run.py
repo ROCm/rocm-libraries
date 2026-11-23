@@ -75,6 +75,7 @@ from ..KernelWriterBase import (
 from ..resources import copy_static_headers
 from ..SolutionLibrary import MasterSolutionLibrary, PlaceholderLibrary
 from ..SolutionStructs import Solution
+from ..SolutionStructs.Problem import bespokeNarrowing
 from ..SolutionStructs.Solution import (
     raiseIfTypeMismatches,
     mergeTypeMismatchCollector,
@@ -1517,17 +1518,20 @@ def run():
 
 
     kernels = generateKernelObjectsFromSolutions(solutions)
-    # Helpers follow each library solution's ProblemType, not the kernel it
-    # shares: a handwritten CustomKernel is named by CustomKernel.name alone, so
-    # solutions that need different helpers (UseBeta:false selects the _Beta0
-    # conversion helpers) collapse onto one entry of `solutions` and `kernels`.
+    # In a library with a BespokeNarrowing solution, helpers follow each library
+    # solution's ProblemType, not the kernel it shares: a handwritten CustomKernel
+    # is named by CustomKernel.name alone, so solutions that need different
+    # helpers (UseBeta:false selects the _Beta0 conversion helpers) collapse onto
+    # one entry of `solutions` and `kernels`. Other libraries derive them from the
+    # kernels.
     librarySolutions = [
         sol.originalSolution
         for masterLibrary in masterLibraries.values()
         for lib in (masterLibrary, *masterLibrary.lazyLibraries.values())
         for sol in lib.solutions.values()
     ]
-    kernelHelperObjs = generateKernelHelperObjects(librarySolutions, str(asmToolchain.assembler.path), isaInfoMap)
+    helperSources = librarySolutions if any(bespokeNarrowing(sol) for sol in librarySolutions) else kernels
+    kernelHelperObjs = generateKernelHelperObjects(helperSources, str(asmToolchain.assembler.path), isaInfoMap)
     kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, DebugConfig())
 
     # Resolved before the writer runs: archs is narrowed to the supported subset

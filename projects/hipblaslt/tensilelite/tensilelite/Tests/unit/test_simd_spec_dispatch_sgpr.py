@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """simdSpecDispatch SGPR budget.
 
-The simdSpecDispatch temporaries must go through allocTmpSgpr (which can grow
-the SGPR pool up to MaxSgpr). They used to be checked out of the pool with its
-non-growing default and overflowed on kernels that define few SGPRs, e.g.
+For a BespokeNarrowing kernel the simdSpecDispatch temporaries go through
+allocTmpSgpr (which can grow the SGPR pool up to MaxSgpr). Other kernels keep
+develop's checkout from the pool with its non-growing default, which overflows
+on kernels that define few SGPRs, e.g.
 StreamK=3 + StreamKForceDPOnly (TileProcessingStrategy=DataParallel, no
 workspace/fixup SGPRs) with CMS.
 
@@ -93,11 +94,21 @@ def _tightPool():
 
 
 @pytest.mark.parametrize("numCodePath", [2, 4])
-def test_dispatch_temporaries_grow_a_tight_pool(numCodePath):
-    """Regression: the long-branch temporaries used a plain checkOutAligned and
-    raised "overflow prevented by preventOverflow flag" on this layout."""
+def test_stock_dispatch_temporaries_keep_develop_checkout(numCodePath):
+    """Preservation: without BespokeNarrowing the plain checkOutAligned still
+    raises "overflow prevented by preventOverflow flag" on this layout."""
     writer = _Writer(_tightPool())
     kernel = {"AdaptiveGemmNTAB": 0, "ProblemType": {"IndicesSummation": [2]}}
+    with pytest.raises(RuntimeError, match="overflow prevented"):
+        KernelWriterAssembly.simdSpecDispatch(writer, kernel, numCodePath)
+
+
+@pytest.mark.parametrize("numCodePath", [2, 4])
+def test_bespoke_dispatch_temporaries_grow_a_tight_pool(numCodePath):
+    """Feature: a BespokeNarrowing kernel's long-branch temporaries grow the pool."""
+    writer = _Writer(_tightPool())
+    kernel = {"AdaptiveGemmNTAB": 0, "ProblemType": {"IndicesSummation": [2]},
+              "BespokeNarrowing": True}
 
     module = KernelWriterAssembly.simdSpecDispatch(writer, kernel, numCodePath)
 

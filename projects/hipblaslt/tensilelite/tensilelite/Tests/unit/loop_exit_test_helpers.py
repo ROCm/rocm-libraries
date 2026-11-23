@@ -1,6 +1,11 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Shared test-side oracles for the retained loop-exit tests."""
+"""Shared test-side oracles for the retained loop-exit tests.
+
+The per-workgroup loop-exit rules apply only to BespokeNarrowing kernels, so
+emit() marks the solution BespokeNarrowing unless the overrides say otherwise.
+Stock kernels keep develop's loop code (characterization/_codegen/test_stock_codegen_char.py).
+"""
 import copy
 import re
 import shutil
@@ -29,7 +34,7 @@ def emit(tmp_path, name, logic, overrides):
     from codegen_harness import emit_kernels_from_logic, solutions_from_logic
 
     document = copy.deepcopy(yaml.safe_load(logic.read_text()))
-    document["Solutions"][0].update(overrides)
+    document["Solutions"][0].update({"BespokeNarrowing": True, **overrides})
     path = tmp_path / (name + ".yaml")
     path.write_text(yaml.safe_dump(document, sort_keys=False))
     solutions = solutions_from_logic(path)

@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Loop closing must use per-workgroup trip proofs, not global K alone.
+"""BespokeNarrowing loop closing must use per-workgroup trip proofs, not global K alone.
 
 Each test fails again if its listed loop shape re-enters the ASEM-only gate.
 The retained recipes use registry-valid ASEM values and GSU=1 for plain GEMM.
