@@ -4768,8 +4768,9 @@ namespace TensileLite
             {
                 std::string actName = ToString(problemType.activationType);
                 std::transform(actName.begin(), actName.end(), actName.begin(), ::toupper);
-                // Same "_<TYPE>" token as the generated name (KernelWriterConversion.py).
-                name += "_" + actName;
+                // A bespoke solution launches the generated "_<TYPE>" helper
+                // (KernelWriterConversion.py); stock keeps the develop spelling.
+                name += bespokeNarrowing ? "_" + actName : actName;
             }
 
             name += rocisa::TypeAbbrev(problemType.activationComputeDataType);
@@ -5108,7 +5109,11 @@ namespace TensileLite
             if(auto q = std::dynamic_pointer_cast<PC::Free1SizeMultiple>(p))
                 return q->value > 1;
             if(auto q = std::dynamic_pointer_cast<PC::ActivationCheck>(p))
+            {
+                // Only a bespoke solution's single activation has the single-activation rule.
+                q->bespokeSingleActivation = isSingleActivationType(q->value);
                 return q->value != ActivationType::All && q->value != ActivationType::Hipblaslt_all;
+            }
             if(auto q = std::dynamic_pointer_cast<PC::UseBiasCheck>(p))
                 return q->value == 0;
             if(auto q = std::dynamic_pointer_cast<PC::UseScaleAlphaVecCheck>(p))

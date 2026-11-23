@@ -2150,6 +2150,10 @@ namespace TensileLite
                     HasValue = true
                 };
                 ActivationType value;
+                // Set at load by ContractionSolution::collectNarrowedFactPredicate() for a
+                // bespokeNarrowing solution only; never serialized. Unmarked solutions keep
+                // the develop rule for every value.
+                bool bespokeSingleActivation = false;
 
                 ActivationCheck() = default;
                 ActivationCheck(ActivationType value)
@@ -2166,10 +2170,11 @@ namespace TensileLite
                 {
                     if(value == ActivationType::All)
                         return true;
-                    // A single-activation kernel has no "no activation" path and no other
-                    // activation: it runs only calls asking for exactly this one, directly or
-                    // through All / Hipblaslt_all plus the activation enum (what hipBLASLt sends).
-                    if(isSingleActivationType(value))
+                    // A bespoke single-activation kernel has no "no activation" path and no
+                    // other activation: it runs only calls asking for exactly this one, directly
+                    // or through All / Hipblaslt_all plus the activation enum (what hipBLASLt
+                    // sends).
+                    if(bespokeSingleActivation)
                         return problem.activationType() == value
                                || ((problem.activationType() == ActivationType::All
                                     || problem.activationType() == ActivationType::Hipblaslt_all)
@@ -2192,7 +2197,7 @@ namespace TensileLite
                 virtual bool debugEval(ContractionProblemGemm const& problem,
                                        std::ostream&                 stream) const override
                 {
-                    if(isSingleActivationType(value))
+                    if(bespokeSingleActivation)
                     {
                         // The enum decides the match for All / Hipblaslt_all calls.
                         bool               rv = (*this)(problem);
