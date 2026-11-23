@@ -3879,6 +3879,43 @@ GFX950_EXTRA_CELLS = (
         0,
         dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=48, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
     ),
+    # opt15: fwd flex c_tail+xcd twins (fct)
+    (
+        "direct_fwd_flex_mfma",
+        "fp16",
+        1,
+        1,
+        0,
+        0,
+        2,
+        0,
+        0,
+        dict(bk=256, c_tail=True, split_c=1, xcd=True),
+    ),
+    (
+        "direct_fwd_flex_mfma",
+        "fp16",
+        3,
+        3,
+        0,
+        0,
+        2,
+        0,
+        0,
+        dict(bk=128, c_tail=True, split_c=1, sw=True, xcd=True),
+    ),
+    (
+        "direct_fwd_flex_mfma",
+        "fp16",
+        3,
+        3,
+        0,
+        0,
+        2,
+        0,
+        0,
+        dict(bk=192, c_tail=True, split_c=1, sw=True, xcd=True),
+    ),
 )
 
 
