@@ -131,6 +131,12 @@ class DirectWgradTiledSpec:
     # (64-bit) to its first image, so one launch covers a batch whose
     # operands pass the 2^31-byte buffer range (A_bytes / B_bytes unused).
     l64: bool = False
+    # WIP (ping-pong): schedule fences keep the next row's DMA setup (row
+    # masks, addresses) off the MFMA phase's tail and inside the memory
+    # phase, which issues its fragment reads before the DMAs; a row's DMA
+    # addresses are all formed before its first DMA, so no address register
+    # is rewritten while an earlier DMA still reads it.
+    pp_sched: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -255,6 +261,8 @@ class DirectWgradTiledSpec:
             flags["sl"] = True
         if self.l64:
             flags["l64"] = True
+        if self.pp_sched:
+            flags["pps"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -337,6 +345,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "unfold_n above 4 needs KW == 1"
     if spec.q_groups not in (1, 2, 4):
         return False, "q_groups must be 1, 2 or 4"
+    if spec.pp_sched and not spec.pingpong:
+        return False, "pp_sched needs the ping-pong"
     if spec.pp_tight and not spec.pingpong_halves:
         return False, "pp_tight needs the ping-pong in halves"
     if spec.pingpong_halves and spec.n_waves % 2:
@@ -628,6 +638,7 @@ def build_direct_wgrad_tiled(
         wave_c_id = b.div(wave, ci(spec.waves_k))
 
     L64 = spec.l64
+    PPS = spec.pp_sched
     if not L64:
         a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
         b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
@@ -735,20 +746,26 @@ def build_direct_wgrad_tiled(
         )
         dy_row = b.mul(ho, sdy_h)
         x_row = b.mul(hi, sx_h)
+        loads = []
         for i, (off, ok) in enumerate(dy_offs):
             voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
             lds = b.smem_ptr_add(
                 dy_addr[buf] if QG == 1 else b.smem_ptr_add(dy_addr[buf], qg_dy_bytes),
                 b.zext(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE * 16)), I64),
             )
-            b.async_buffer_load_lds(a_rsrc, lds, voff, c0, 4)
+            loads.append((a_rsrc, lds, voff))
         for i, (off, ok) in enumerate(x_offs):
             voff = b.select(b.land(ok, x_ok), b.mul(b.add(off, x_row), c_two), oob)
             lds = b.smem_ptr_add(
                 x_addr[buf] if QG == 1 else b.smem_ptr_add(x_addr[buf], qg_x_bytes),
                 b.zext(b.mul(b.add(b.mul(wave, ci(IC)), ci(i)), ci(_WAVE * 16)), I64),
             )
-            b.async_buffer_load_lds(b_rsrc, lds, voff, c0, 4)
+            loads.append((b_rsrc, lds, voff))
+        if PPS:
+            # Every address in its own register before the first DMA.
+            b.sched_barrier(0)
+        for rsrc, lds, voff in loads:
+            b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
     # ---- fragment read addresses (element index into a buffer) -------------
     # See _frag_row: a lane's 8 reduction elements are 8 columns of one image.
@@ -846,17 +863,20 @@ def build_direct_wgrad_tiled(
         """The ping-pong barrier between a group's reads and its MFMAs."""
         wait_rows(False)
         b.s_barrier_bare()
-        if spec.pingpong_halves:
+        if spec.pingpong_halves or PPS:
             b.sched_barrier(0)
 
     def step(buf: int, t: Value, ring, accs, compute: bool, issue):
         """One row: wait, barrier, DMA row t + D, read, MFMA."""
         wait_rows(True)
         b.s_barrier_bare()
+        if PPS:
+            # The row's setup stays after the barrier (not in the MFMA tail).
+            b.sched_barrier(0)
         # Ping-pong pins this phase with scheduling fences; there the DMA goes
         # after the reads, or the waitcnt pass (which cannot tell the X buffer
         # reads from the new DMA's target) drains the DMAs before every read.
-        late = spec.pingpong_halves
+        late = spec.pingpong_halves or PPS
         if not late:
             issue((buf + D) % NB, b.add(t, ci(D)))
         newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
@@ -873,7 +893,7 @@ def build_direct_wgrad_tiled(
             b.sched_barrier(0)
             issue((buf + D) % NB, b.add(t, ci(D)))
         if not compute:
-            if late:
+            if spec.pingpong_halves:
                 # Keep two barriers per row: the groups share the buffers, so
                 # the lagging group must stay half a row (not a row) behind.
                 mid_barrier()
@@ -894,7 +914,7 @@ def build_direct_wgrad_tiled(
                             b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
                         )
         if spec.pingpong:
-            if spec.pingpong_halves:
+            if spec.pingpong_halves or PPS:
                 b.sched_barrier(0)
             b.s_setprio(0)
         elif AUTO:
