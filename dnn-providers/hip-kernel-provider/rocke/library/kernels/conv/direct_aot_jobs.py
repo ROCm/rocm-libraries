@@ -4110,6 +4110,12 @@ def _knob_grid_base(
     elif variant == _FWD_RR_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        if caps is not None:
+            # XCD-local tile walk (rr.xcd): only the rows where it beat the
+            # plain walk
+            for kw, pad, xkn in _RR_XCD_CELLS:
+                if caps.KW == kw and caps.PAD == pad:
+                    yield dict(xkn, xcd=True)
         if caps is not None and caps.KW == 1:
             # WIP: 3x1 tiles, plain and unfolded (32 images per tile)
             for unf in (False, True):
@@ -4624,6 +4630,24 @@ def _split_reduce_job(
         _NO_CAPS,
         {"split_c": split_c},
     )
+
+
+# (filter width, pad, knobs) of the rows-in-registers forward cells that also
+# get the XCD-local tile walk (xcd=True)
+_RR_XCD_CELLS = (
+    (3, 1, {"kw16": 3}),
+    (3, 1, {}),
+    (3, 1, {"k4w": True}),
+    (3, 1, {"c64": True, "kw16": 2}),
+    (3, 1, {"grp": True, "kw16": 2}),
+    (3, 1, {"k4w": True, "one_c": True}),
+    (3, 2, {"c64": True, "kw16": 2}),
+    (3, 0, {"one_c": True}),
+    (1, 1, {"unfold": True}),
+    (1, 1, {"k4w": True, "unfold": True}),
+    (1, 1, {"kw16": 2, "one_c": True, "unfold": True}),
+    (1, 2, {"k4w": True, "unfold": True}),
+)
 
 
 def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2, dg: bool = False) -> dict:
