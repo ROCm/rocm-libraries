@@ -298,6 +298,8 @@ class FwdFlexMfmaSpec:
     # walks a contiguous run of the tile order, as hipconv's direct_flex does:
     # neighbouring X tiles (shared input rows) and the K tiles of one X tile
     # then share an L2.
+    # WIP xcd 2 (sw): each XCD walks one contiguous run of the tiles (an even
+    # share of the last round); xcd 3 (sw, probe): xcd without the rotation
     xcd: bool = False
     # WIP: with xcd, the tile list is K-major (tile = tk * nxt + tx), so the
     # contiguous run one XCD walks covers a K-tile share and all X tiles:
@@ -406,6 +408,8 @@ class FwdFlexMfmaSpec:
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
+                "xc2": self.xcd == 2,
+                "xr0": self.xcd == 3,
                 "km": self.kmaj,
                 "ct": self.c_tail,
                 "cs4": self.cs == 4,
@@ -632,6 +636,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = problem_dims_reason(p)
     if why is not None:
         return why
+    if spec.xcd not in (False, True, 2, 3):
+        return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)"
+    if spec.xcd in (2, 3) and (not spec.sw or spec.ds or spec.zl or spec.cs != 1):
+        return "xcd 2 / 3: sw, cs 1, no ds / zl"
     if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
         return "kmaj: needs xcd, no ds, no grp"
     if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
@@ -870,7 +878,25 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     RSC = b.mul(ci(R * S), C)
     RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
     blk = b.block_id_x()
-    if spec.xcd:
+    XR = spec.xcd == 2
+    # xcd 3: the xcd walk without the per-round rotation (WIP probe)
+    rot = 0 if spec.xcd == 3 else ROT
+    if XR:
+        # xcd 2: XCD x (block % 8) owns the contiguous run of tiles
+        # [x q + min(x, r), + q + (x < r)) of TI = 8 q + r and its block w
+        # (block / 8) takes run[w + i G / 8] in round i, so a round's tiles
+        # of one XCD neighbour its previous round's and every XCD gets the
+        # same share of the last round (G % 8 != 0: one round, dealt order)
+        is8 = b.cmp_eq(b.mod(G, ci(8)), c0)
+        x8 = b.select(is8, b.mod(blk, ci(8)), c0)
+        w8 = b.select(is8, b.div(blk, ci(8)), blk)
+        wpx = b.select(is8, b.div(G, ci(8)), G)
+        q8 = b.select(is8, b.div(TI, ci(8)), TI)
+        r8 = b.sub(TI, b.mul(q8, b.select(is8, ci(8), c1)))
+        run0 = b.add(b.add(b.mul(x8, q8), b.smin(x8, r8)), w8)
+        rlen = b.add(q8, b.select(b.cmp_lt(x8, r8), c1, c0))
+        rounds = b.div(b.add(b.sub(rlen, w8), b.sub(wpx, c1)), wpx)
+    elif spec.xcd:
         # 8 XCDs; only when G is a multiple of 8 (else keep the dealt order)
         g8 = b.div(G, ci(8))
         xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
@@ -895,25 +921,30 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             return b.select(b.cmp_eq(b.mod(i, c2), c1), b.sub(b.sub(G, c1), blk), blk)
 
         last_ok = b.cmp_lt(slot(full), part)
+    elif XR:
+        pass
     elif P1_WALK & 1:
         # part = 0 when G < PERSIST: the mask is then moot
-        last_ok = b.cmp_lt(b.land(b.add(blk, b.mul(full, ci(ROT))), ci(PERSIST - 1)), part)
+        last_ok = b.cmp_lt(b.land(b.add(blk, b.mul(full, ci(rot))), ci(PERSIST - 1)), part)
     elif P1_WALK & 4:
-        last_ok = b.cmp_lt(f_g.mod(b.add(blk, b.mul(full, ci(ROT)))), part)
+        last_ok = b.cmp_lt(f_g.mod(b.add(blk, b.mul(full, ci(rot)))), part)
     else:
-        last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
-    rounds = b.add(full, b.select(last_ok, c1, c0))
+        last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(rot))), G), part)
+    if not XR:
+        rounds = b.add(full, b.select(last_ok, c1, c0))
 
     def tile_of(i: Value) -> Value:
         if DS:
             return b.add(b.mul(i, G), slot(i))
+        if XR:
+            return b.add(run0, b.mul(i, wpx))
         if P1_WALK & 2:
             # G = PERSIST: (b + i ROT) % G; G < PERSIST: one round, so i = 0
             # gives b and i >= 1 an item past the last (any slot)
             return b.add(
-                b.mul(i, G), b.land(b.add(blk, b.mul(i, ci(ROT))), ci(PERSIST - 1))
+                b.mul(i, G), b.land(b.add(blk, b.mul(i, ci(rot))), ci(PERSIST - 1))
             )
-        return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(ROT)))))
+        return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(rot)))))
 
     # ---- item -> (tile, piece, valid tap ranges) -----------------------------
     def item_info(t: Value) -> Dict[str, Value]:
