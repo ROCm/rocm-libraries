@@ -154,6 +154,38 @@ def _bias(b):
     return None if b is None or b.numel() == 0 else b
 
 
+def _dense_mask_and_bias(causal, direction, q, k, bias):
+    """Express a dense window as a band, or an exact broadcast additive mask.
+
+    The band API cannot describe a window that excludes its own diagonal.
+    Use a same-dtype bias for backward, which preserves 0 and -inf exactly.
+    The metadata audit calls this on meta tensors.
+    """
+    bias = _bias(bias)
+    try:
+        return _mask(causal, direction), bias
+    except _sdpa().EngineDeclined:
+        if not isinstance(causal, tuple) or bias is not None:
+            raise
+    left, right = causal[:2]
+    sq, sk = q.shape[2], k.shape[2]
+    delta = sk - sq
+    shift = delta if len(causal) == 3 and causal[2] else 0
+    left = sq if left in _SENTINEL_ALIGNMENT else left - shift
+    if right in _SENTINEL_ALIGNMENT:
+        right = delta if _SENTINEL_ALIGNMENT[right] == "br" else 0
+    else:
+        right += shift
+    # Give the backward bias the same padded K pitch as a matrix bias from
+    # the conformance fixtures. Extra columns are outside its logical shape.
+    pitch = (sk + 7) // 8 * 8
+    relative = torch.arange(pitch, device=q.device) - torch.arange(sq, device=q.device)[:, None]
+    visible = (relative >= -left) & (relative <= right)
+    dtype = torch.float32 if direction == "fwd" else q.dtype
+    bias = torch.zeros_like(visible, dtype=dtype).masked_fill(~visible, float("-inf"))
+    return None, bias[None, None, :, :sk]
+
+
 def _dropout(dropout_p, philox_seed, philox_offset1, philox_offset2):
     if not dropout_p > 0.0:
         return None
@@ -234,6 +266,30 @@ def _varlen(
             _slot_max(seqinfo_k1),
         )
     raise AssertionError(f"unknown varlen_type {varlen_type!r}")
+
+
+def _packed_operand(tensor, positions):
+    """Adapt the vendored fixture to RFC-0014 without changing logical values."""
+    if positions is None:
+        return tensor
+    _, heads, _, width = tensor.shape
+    _, sh, st, sd = tensor.stride()
+    if st > 0 and 1 + (heads - 1) * sh + (width - 1) * sd <= st:
+        return tensor
+    return tensor.transpose(1, 2).contiguous().transpose(1, 2)
+
+
+def _packed_qkv(q, k, v, varlen):
+    return (
+        _packed_operand(q, varlen.pos_q),
+        _packed_operand(k, varlen.pos_kv),
+        _packed_operand(v, varlen.pos_kv),
+    )
+
+
+def _copy_staged_output(original, staged):
+    if original is not staged:
+        original.copy_(staged)
 
 
 # --------------------------------------------------------------------------- reference
@@ -411,15 +467,16 @@ def attn_fwd(
     atomic,
     extargs=None,
 ):
+    mask, bias = _dense_mask_and_bias(causal, "fwd", q, k, b)
     return _forward(
         q,
         k,
         v,
-        bias=_bias(b),
+        bias=bias,
         scale=float(sm_scale),
         o=o,
         stats=_dense_stats(M, q),
-        mask=_mask(causal, "fwd"),
+        mask=mask,
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=None,
         seed_out=philox_seed_output,
@@ -466,14 +523,18 @@ def attn_fwd_varlen(
         q,
         k,
     )
-    return _forward(
+    stats = _varlen_stats(M, q, varlen_type == "padded", lse_layout)
+    staged_o = _packed_operand(o, varlen.pos_q)
+    staged_stats = _packed_operand(stats, varlen.pos_q)
+    q, k, v = _packed_qkv(q, k, v, varlen)
+    result = _forward(
         q,
         k,
         v,
         bias=_bias(b),
         scale=float(sm_scale),
-        o=o,
-        stats=_varlen_stats(M, q, varlen_type == "padded", lse_layout),
+        o=staged_o,
+        stats=staged_stats,
         mask=_mask(causal, "fwd"),
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=varlen,
@@ -481,6 +542,9 @@ def attn_fwd_varlen(
         offset_out=philox_offset_output,
         encoded_softmax=encoded_softmax,
     )
+    _copy_staged_output(o, staged_o)
+    _copy_staged_output(stats, staged_stats)
+    return result
 
 
 # --------------------------------------------------------------------------- backward
@@ -535,6 +599,7 @@ def attn_bwd(
     causal,
     extargs=None,
 ):
+    mask, bias = _dense_mask_and_bias(causal, "bwd", q, k, b)
     return _backward(
         q,
         k,
@@ -546,9 +611,9 @@ def attn_bwd(
         dk=dk,
         dv=dv,
         scale=float(sm_scale),
-        b=b,
+        b=bias,
         db=db,
-        mask=_mask(causal, "bwd"),
+        mask=mask,
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=None,
     )
@@ -595,16 +660,21 @@ def attn_bwd_varlen(
         q,
         k,
     )
-    return _backward(
+    stats = _varlen_stats(L, q, varlen_type == "padded", lse_layout)
+    q, k, v = _packed_qkv(q, k, v, varlen)
+    staged_dq = _packed_operand(dq, varlen.pos_q)
+    staged_dk = _packed_operand(dk, varlen.pos_kv)
+    staged_dv = _packed_operand(dv, varlen.pos_kv)
+    result = _backward(
         q,
         k,
         v,
-        o,
-        dout,
-        _varlen_stats(L, q, varlen_type == "padded", lse_layout),
-        dq=dq,
-        dk=dk,
-        dv=dv,
+        _packed_operand(o, varlen.pos_q),
+        _packed_operand(dout, varlen.pos_q),
+        _packed_operand(stats, varlen.pos_q),
+        dq=staged_dq,
+        dk=staged_dk,
+        dv=staged_dv,
         scale=float(sm_scale),
         b=b,
         db=db,
@@ -612,6 +682,10 @@ def attn_bwd_varlen(
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=varlen,
     )
+    _copy_staged_output(dq, staged_dq)
+    _copy_staged_output(dk, staged_dk)
+    _copy_staged_output(dv, staged_dv)
+    return result
 
 
 # --------------------------------------------------------------------------- misc

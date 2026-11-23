@@ -17,6 +17,16 @@ const std::vector<IngestorPack>& ingestorPacks()
     static const std::vector<IngestorPack> s_packs = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
+#ifdef HIPDNN_ENGINE_AOTRITON
+        {"hipkernel:aotriton_sdpa_gfx1250",
+         &registerAotritonSdpaGfx1250Symbols,
+         &resetAotritonSdpaGfx1250ModuleCache},
+#endif
+#ifdef HIPDNN_ENGINE_AOTRITON_BWD
+        {"hipkernel:aotriton_sdpa_bwd_gfx1250",
+         &registerAotritonSdpaBwdGfx1250Symbols,
+         &resetAotritonSdpaBwdGfx1250ModuleCache},
+#endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
@@ -31,6 +41,12 @@ const std::vector<IngestorPack>& ingestorPacks()
          &registerFlydslSdpaRdnaDecodeSymbols,
          &resetFlydslSdpaRdnaDecodeModuleCache},
         {"hipkernel:FlydslSdpaAiw", &registerFlydslSdpaAiwSymbols, &resetFlydslSdpaAiwModuleCache},
+        {"hipkernel:flydsl_sdpa_gfx1250",
+         &registerFlydslSdpaGfx1250Symbols,
+         &resetFlydslSdpaGfx1250ModuleCache},
+        {"hipkernel:flydsl_sdpa_gfx1250_prefill",
+         &registerFlydslSdpaGfx1250PrefillSymbols,
+         &resetFlydslSdpaGfx1250PrefillModuleCache},
         {"hipkernel:FlydslSdpaCdna",
          &registerFlydslSdpaCdnaSymbols,
          &resetFlydslSdpaCdnaModuleCache},

@@ -587,3 +587,93 @@ tool warns with the actual `HEAD` and continues, since comparing against a
 *different* commit is sometimes exactly what you want — it shows what upstream
 has done since — but then the hunks mix local modifications with upstream's own
 movement and cannot be read as drift.
+
+## 6. gfx1250 forward and its helpers
+
+The four concrete gfx1250 ops have a separate environment in
+`generators/_gfx1250_env.py`: FlyDSL **0.5.0**, AITER source
+`88f8a553860199ee1194e6d92a5fb547417ab861`, and an observed ROCm SDK version.
+Keep the existing 0.3.4 environment and other-target backward objects unchanged.
+
+Generation was exercised with Python 3.14, FlyDSL 0.5.0 and a ROCm SDK whose
+`.info/version` is `10.3.0`. FlyDSL's compiler imports PyTorch even when the
+kernel takes raw pointers; install a PyTorch build compatible with the Python
+interpreter. No GPU is needed for the offline generators. The installed
+provider needs none of Python, PyTorch or FlyDSL at runtime.
+
+```bash
+python3.14 -m venv /path/to/gfx1250-venv
+/path/to/gfx1250-venv/bin/python -m pip install 'flydsl==0.5.0' torch msgpack
+PY=/path/to/gfx1250-venv/bin/python
+```
+
+The released 0.5.0 Linux compiler needs a toolkit root containing
+`amdgcn/bitcode` and `llvm/bin/ld.lld`. For a TheRock SDK laid out under
+`lib/llvm`, create a separate canonical view rather than modifying the SDK:
+
+```bash
+SDK=/path/to/rocm-sdk
+TOOLKIT=/path/to/gfx1250-toolkit
+mkdir -p "$TOOLKIT"
+ln -s "$SDK/lib/llvm" "$TOOLKIT/llvm"
+ln -s "$SDK/lib/llvm/amdgcn" "$TOOLKIT/amdgcn"
+ln -s "$SDK/.info" "$TOOLKIT/.info"
+export ROCM_PATH="$TOOLKIT"
+unset ROCM_VERSION
+```
+
+The version comes from that marker, not the directory name. An explicit
+`ROCM_VERSION` that disagrees with the marker is rejected. The generator
+also checks that the installed compiler is the pinned distribution, is not
+shadowed by a source checkout, and matches its wheel RECORD; it records
+compiler input and metadata hashes.
+
+From this directory, with `CONTENT` as in §1:
+
+```bash
+export FLYDSL_GEN_JOBS=8
+$PY -m generators.gen_sdpa_gfx1250 --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_prefill --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_head_pad --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_dropout_mask --arch gfx1250 --out-dir "$CONTENT"
+$PY gen_descriptors.py --arch gfx1250
+$PY gen_descriptors.py --arch gfx1250 --check
+```
+
+The main objects retain the canonical RDNA47 (328-byte) and fast50
+(352-byte) argument layouts. The performance kernel derives reverse-grid
+geometry and head bounds from explicit arguments, avoiding trailing implicit
+launch arguments. All objects are checked for concrete gfx1250 ELF identity,
+wave32, block geometry and LDS limits before being written.
+
+After regeneration, update the four `gfx1250.dvc` pointers as in §3, retaining
+`remote: ingestor`. The code objects, manifests and KDPs belong in DVC; the
+per-op descriptors and generated `gfx1250.SOURCE.md` files remain in git.
+Publishing to the shared remote is a separate approved action, not part of
+compiling or recording a local artifact set.
+
+Build the provider with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
+`HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`, `HIPDNN_ENABLE_SDPA=ON` and
+`GPU_TARGETS=gfx1250`. The shared packer stages the objects; the ordinary
+build does not invoke this compiler. Run the gfx1250 native dispatch and
+production-catalog suites and the engine-pinned external SDPA lanes.
+The census binary needs the production gfx1250 shard as its explicit
+`HIPDNN_DESCRIPTOR_DIR`, as its registered CTest entries provide.
+
+### Concrete gfx1250 split backward
+
+Generate all three slots and their companions together with the same
+isolated 0.5.0 environment. `--out-root` must name a new directory:
+
+```bash
+$PY -m generators.gen_sdpa_gfx1250_bwd --arch gfx1250 --out-root "$GFX1250_BWD_FLYDSL"
+```
+
+The generator validates the complete slot set, concrete ELF and launch
+geometry, and split kernarg ABI; it also checks any existing shared
+descriptors for byte equality. Overlay the generated `FlyDSL` tree onto a
+local production descriptor root containing the forward packs and other
+content, then build with `HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` pointing
+to that root. Run `flydsl_shard_check` and select
+`hipkernel:flydsl_sdpa_bwd_split` in conformance to exercise this cohort.
+Generating and testing the overlay does not change DVC pointers.

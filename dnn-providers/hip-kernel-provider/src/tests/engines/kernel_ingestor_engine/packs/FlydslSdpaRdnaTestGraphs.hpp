@@ -59,6 +59,27 @@ inline constexpr PackSymbols FLYDSL_SDPA_AIW{"hipkernel:flydsl_sdpa_aiw",
                                              "flydsl_sdpa_rdna.q.uid",
                                              "flydsl_sdpa_rdna.k.uid",
                                              "flydsl_sdpa_rdna.o.uid"};
+
+inline constexpr PackSymbols FLYDSL_SDPA_GFX1250{"hipkernel:flydsl_sdpa_gfx1250",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.graph_match",
+                                                 "",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.kernel_match",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.score",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.dispatch",
+                                                 "flydsl_sdpa_rdna.q.uid",
+                                                 "flydsl_sdpa_rdna.k.uid",
+                                                 "flydsl_sdpa_rdna.o.uid"};
+
+inline constexpr PackSymbols FLYDSL_SDPA_GFX1250_PREFILL{
+    "hipkernel:flydsl_sdpa_gfx1250_prefill",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.graph_match",
+    "",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.kernel_match",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.score",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch",
+    "flydsl_sdpa_rdna.q.uid",
+    "flydsl_sdpa_rdna.k.uid",
+    "flydsl_sdpa_rdna.o.uid"};
 constexpr const char* FLYDSL_SDPA_AIW_BIAS_F32_FIELD = "bias_f32";
 constexpr const char* FLYDSL_SDPA_AIW_BIAS_KSTRIDED_FIELD = "bias_kstrided";
 constexpr const char* FLYDSL_SDPA_AIW_BLOCK_THREADS_FIELD = "block_threads";
@@ -223,6 +244,10 @@ struct SdpaGraphSpec
     std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> outputDataType;
     /// Q's head-dim stride, when it should not be 1.
     std::optional<int64_t> queryHeadDimStride;
+    /// Independent batch pitches for Q/K/V strided views.
+    std::optional<int64_t> queryBatchStride;
+    std::optional<int64_t> keyBatchStride;
+    std::optional<int64_t> valueBatchStride;
     /// Q's and K's sequence strides, when they should not be the layout's (a padded row pitch).
     std::optional<int64_t> querySequenceStride;
     std::optional<int64_t> keySequenceStride;
@@ -425,6 +450,8 @@ struct SdpaGraphSpec
     /// and column (device values; both device harnesses). NaN or infinity there must not reach
     /// O: the references never read such a key (SEM-027), and neither may a kernel.
     std::optional<float> unseenValue;
+    /// NaN in one V key for every batch/head/column, including when other rows see that key.
+    std::optional<int64_t> valueNanPosition;
     /// NaN in every element of Q, K and V a row pitch leaves past the head dim, and O's gaps
     /// checked still unwritten (the RDNA device harness; give pitches past the head dims).
     bool nanGaps = false;
@@ -1174,12 +1201,20 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     {
         qStrides[2] = *spec.querySequenceStride;
     }
+    if(spec.queryBatchStride.has_value())
+    {
+        qStrides[0] = *spec.queryBatchStride;
+    }
     auto kStrides = spec.packedQkv
                         ? sdpaPackedQkvStrides(spec)
                         : sdpaStrides(spec.layout, spec.kvHeads, spec.seqLenKv, spec.headDim);
     if(spec.keySequenceStride.has_value())
     {
         kStrides[2] = *spec.keySequenceStride;
+    }
+    if(spec.keyBatchStride.has_value())
+    {
+        kStrides[0] = *spec.keyBatchStride;
     }
     auto vStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
                                    : sdpaStrides(spec.valueLayout.value_or(spec.layout),
@@ -1189,6 +1224,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     if(spec.valueSequenceStride.has_value())
     {
         vStrides[2] = *spec.valueSequenceStride;
+    }
+    if(spec.valueBatchStride.has_value())
+    {
+        vStrides[0] = *spec.valueBatchStride;
     }
     auto oStrides = sdpaStrides(spec.layout, spec.heads, spec.seqLenQ, valueHeadDim);
     if(spec.outputBatchStride.has_value())

@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "d4cbce0d-2cb0-5731-8c8b-669edceb801a",
+  "name": "flydsl sdpa_gfx1250_dropout_mask: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_dropout_mask.kernel_match"
+}

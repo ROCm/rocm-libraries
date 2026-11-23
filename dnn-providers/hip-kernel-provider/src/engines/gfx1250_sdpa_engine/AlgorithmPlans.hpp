@@ -1,0 +1,25 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstddef>
+#include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
+#include <memory>
+#include <optional>
+
+#include "core/Handle.hpp"
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+
+using Plan = hipdnn_plugin_sdk::IPlan<Handle>;
+using MatchContext = hipdnn_plugin_sdk::ingestor::MatchContext;
+
+std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap);
+std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap);
+std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap);
+std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap);
+
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine

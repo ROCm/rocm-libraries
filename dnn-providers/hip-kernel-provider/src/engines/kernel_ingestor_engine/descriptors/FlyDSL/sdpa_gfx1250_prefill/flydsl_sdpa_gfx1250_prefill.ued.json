@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "id": "1f1712c2-d564-5f34-b580-30c3f9a1918f",
+  "name": "hipkernel:flydsl_sdpa_gfx1250_prefill",
+  "sdk_version": "1.6.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_gfx1250_prefill.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "55f52283-e3ec-50ba-a4e3-c771eb3fa9b4"
+  },
+  "metadata": "1550799b-489c-5130-a914-176deeffae86",
+  "knobs": [
+    "query_tiles",
+    "block_m",
+    "block_n",
+    "block_threads"
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

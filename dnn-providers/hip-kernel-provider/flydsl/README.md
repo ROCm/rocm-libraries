@@ -205,6 +205,32 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
+**FlyDSL SDPA forward on gfx1250**: two separate algorithms compiled using the
+isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
+[AOTriton forward engine](../README.md#aotriton-gfx1250-forward-attention):
+
+- `hipkernel:flydsl_sdpa_gfx1250`: 230 objects, using gfx1250's
+  16x16x32 BF16/FP16 WMMA and a FLOAT VALU path. Runtime head-width buckets
+  cover independent Q/K and V widths through 512 (FLOAT bias and dropout
+  through 256); the absorbed-MLA tier covers aligned Q/K widths from 520
+  through 1024 at V=512.
+  The engine supports independent K/V head counts,
+  strided operands and LSE, two-sided masks at either diagonal, additive bias,
+  sinks, padded and packed sequences, and Philox dropout through width 256.
+- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 54 objects derived from AITER's
+  gfx1250 m32x8 TDM/WMMA kernel. Its exact head pairs are 64/64, 128/128,
+  192/128 and 256/256, with GQA ratios 1, 4 and 8. It serves dense and compact
+  packed sequences, masks and the catalogued FLOAT-sink variants. Bias,
+  dropout, padded/used-length sequences and independent V head groups remain
+  the general engine's cases.
+
+The head-padding and RNG-dump helpers have their own gfx1250 objects. These
+are not `gfx12-generic` objects, and neither this target nor
+`gfx1250-strict` is added to that family. The other backward targets retain
+their original 0.3.4 toolchain. See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
+for the feature boundaries and [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
+for regeneration.
+
 **SDPA backward** (**gfx950**: split and merged, 2,707 object files; **gfx942**, **gfx90a** and
 **gfx11-generic**: split only, 509 object files each): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
@@ -220,6 +246,39 @@ zeroes the rows past `seq_len` of every dense gradient output, which the backwar
 It is a companion of the dQ rows, shared with the merged rows (REGEN.md, *Companions*). bf16, f16 and f32 data;
 what a graph must be, and the declines, are in [COVERAGE.md §9](COVERAGE.md). The split engine also serves an f32 bias, an unaligned
 16-bit bias pitch and `Hk != Hv` (the merged engine declines them; §9.2); split outranks merged by default.
+
+The locally generated gfx1250 split cohort uses the same three-slot engine.
+It covers F16, BF16 and FLOAT through 256 with same-dtype bias and dropout,
+and adds a 512 bucket without bias or dropout. The concrete kernels resolve
+bottom-right windows per sequence for padding and packed graphs.
+Shared legacy descriptor and ABI files are unchanged.
+The BF16 round-to-nearest dK/dV kernel uses the upper half of the native
+K32 WMMA for a second BF16 term representing the rounding residual of
+`dS` or `P`. This reduces contraction error on cancellation-heavy gradients
+without changing callers' tensor types, the workspace, or the kernarg ABI.
+
+Local gfx1250 tuning overlays may add `gfx1250_local_schedule_shape` to
+selected forward and split-backward rows. Tagged rows match only the
+qualified shape, dtype, layout, and mask profile. Explicit-scale profiles
+also require the measured baked scale. Distinct profiles distinguish
+same-tile objects with different code generation, such as the wide FP32
+Q-reduction group, while retaining the same applicability checks.
+The short FP32 backward profile changes only the dK/dV slot for
+Q=KV=128 and head widths 192, 224, or 256, with four query heads, two
+KV heads, and the measured `1/sqrt(D)` scale. It covers plain and
+top-left causal attention with batch-one BSHD tensors and BSH1 Stats.
+The tagged rows do not replace incumbent descriptors, and this metadata
+is not part of the shipped catalog.
+
+`HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA=ON` enables the local
+rocBLAS-backed FP32 forward profile when its helper is installed in an
+overlay. The option is OFF by default and adds no objects to the shipped
+catalog. The profile is limited to the qualified single-batch BSHD shapes
+and uses caller workspace for scores, pointer tables when needed, and
+rocBLAS scratch. Set `global.workspace_size_limit` to cap this workspace.
+For the qualified Q257/KV1025 and Q513/KV513 causal shapes, split-query
+profiles reuse score scratch when the full materialized plan exceeds the
+limit. A zero limit retains the zero-workspace FlyDSL candidate.
 
 ## How it reaches hipDNN
 

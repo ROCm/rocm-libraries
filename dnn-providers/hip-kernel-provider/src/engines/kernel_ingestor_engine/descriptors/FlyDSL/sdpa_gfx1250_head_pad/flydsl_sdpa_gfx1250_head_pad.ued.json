@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "id": "ebd8081c-75ba-5f75-aded-058e435560c6",
+  "name": "hipkernel:flydsl_sdpa_gfx1250_head_pad",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_head_pad.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "f9f180e9-4d4f-5cb9-b4b3-00c7435129d2"
+  },
+  "metadata": "d438acb9-b178-577a-afa5-2660ed1462cc",
+  "knobs": [
+    "block_threads"
+  ]
+}

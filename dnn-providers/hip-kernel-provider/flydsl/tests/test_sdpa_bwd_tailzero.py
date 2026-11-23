@@ -617,7 +617,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         manifest = {
             "arch": "gfx950",
             "op": op,
-            "toolchain": {"inputs_sha256": "digest"},
+            "toolchain": {"inputs_sha256": "digest", "flydsl_version": "0.3.4"},
             "instances": rows,
         }
         if companions:

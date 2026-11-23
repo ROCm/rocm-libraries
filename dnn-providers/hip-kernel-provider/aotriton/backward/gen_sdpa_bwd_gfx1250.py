@@ -1,0 +1,500 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Compile or audit the dense, three-stage AOTriton gfx1250 backward pack offline."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from hashlib import sha256
+from itertools import product
+import json
+import multiprocessing
+from pathlib import Path
+import re
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+HERE = Path(__file__).resolve().parent
+AOTRITON = HERE.parent
+sys.path.insert(0, str(AOTRITON))
+import gen_sdpa_gfx1250 as common
+
+ARCH = common.ARCH
+OP = "sdpa_bwd_gfx1250"
+ENGINE_KEY = "hipkernel:aotriton_sdpa_bwd_gfx1250"
+OPTIONS = {"num_warps": 4, "num_stages": 1, "waves_per_eu": 2}
+THREADS = common.WAVE_SIZE * OPTIONS["num_warps"]
+SYMBOLS = {"prep": "bwd_preprocess", "dkdv": "bwd_kernel_dk_dv", "dq": "bwd_kernel_dq"}
+SCRATCH = ("global_scratch_size", "profile_scratch_size")
+GenerationError = common.GenerationError
+
+
+def _id(role: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"{ENGINE_KEY}:{role}"))
+
+
+@dataclass(frozen=True)
+class Variant:
+    dtype: str
+    head_dim_max: int
+    causal_type: int
+
+    @property
+    def block(self) -> int:
+        wide = self.head_dim_max == 256 or (
+            self.dtype == "fp32" and self.head_dim_max >= 128
+        )
+        return 16 if wide else 32
+
+    @property
+    def name(self) -> str:
+        return f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
+
+    def filename(self, stage: str) -> str:
+        # Preprocessing is identical for all three causal modes.
+        stem = (
+            f"attn_bwd_{self.dtype}_d{self.head_dim_max}"
+            if stage == "prep"
+            else self.name
+        )
+        return f"{stem}_{stage}.hsaco"
+
+
+def variants() -> list[Variant]:
+    return [
+        Variant(*args)
+        for args in product(("bf16", "fp16", "fp32"), (32, 64, 128, 256), range(3))
+    ]
+
+
+def _params(row: Variant, stage: str) -> dict[str, str]:
+    ptr = "*" + row.dtype
+    if stage == "prep":
+        return (
+            {"O": ptr, "DO": ptr, "Stats": "*fp32", "L": "*fp32", "Delta": "*fp32"}
+            | {
+                f"stride_{tensor}{axis}": "i64"
+                for tensor in ("o", "do", "stats")
+                for axis in "zhm"
+            }
+            | dict.fromkeys(("Sq", "Dv"), "i32")
+        )
+    outputs = ("DK", "DV") if stage == "dkdv" else ("DQ",)
+    return (
+        {"Q": ptr, "K": ptr, "V": ptr, "sm_scale": "fp32", "DO": ptr}
+        | dict.fromkeys(outputs, ptr)
+        | {"L": "*fp32", "Delta": "*fp32"}
+        | {
+            f"stride_{tensor.lower()}{axis}": "i64"
+            for tensor in ("Q", "K", "V", "DO", *outputs)
+            for axis in "zhm"
+        }
+        | dict.fromkeys(("Hq", "Hkv", "Sq", "Sk", "Dq", "Dv"), "i32")
+    )
+
+
+def _inspect(row: Variant, stage: str, blob: bytes, shared: int, scratch: dict) -> dict:
+    file = row.filename(stage)
+    symbol = SYMBOLS[stage]
+    elf = common.elf_metadata.amdgcn_object(blob, file)
+    machine = struct.unpack_from("<H", elf, 18)[0]
+    flags = struct.unpack_from("<I", elf, 48)[0]
+    if machine != 224 or flags & 0xFF != common.ELF_MACH_GFX1250 or flags >> 24:
+        raise GenerationError(
+            f"{file}: expected concrete gfx1250 ELF, got {machine}/{flags:#x}"
+        )
+    note = common.elf_metadata._metadata_document(elf, file)
+    target = note.get("amdhsa.target")
+    if target is not None and not re.search(r"-gfx1250(?::[^ ]+)?$", str(target)):
+        raise GenerationError(f"{file}: unexpected ELF note target {target!r}")
+    kernels = note.get("amdhsa.kernels") or []
+    if len(kernels) != 1 or kernels[0].get(".name") != symbol:
+        raise GenerationError(f"{file}: expected exactly one {symbol} kernel")
+    kernel = kernels[0]
+    wave = kernel.get(".wavefront_size")
+    threads = kernel.get(".max_flat_workgroup_size")
+    required = kernel.get(".reqd_workgroup_size")
+    if (wave, threads) != (common.WAVE_SIZE, THREADS) or required not in (
+        None,
+        [THREADS, 1, 1],
+    ):
+        raise GenerationError(
+            f"{file}: unexpected wave/workgroup {wave}/{threads}/{required}"
+        )
+    fixed_lds = kernel.get(".group_segment_fixed_size")
+    private = kernel.get(".private_segment_fixed_size")
+    if fixed_lds != 0 or type(shared) is not int or not 0 <= shared <= common.MAX_LDS:
+        raise GenerationError(
+            f"{file}: invalid static/dynamic LDS {fixed_lds}/{shared}"
+        )
+    # HIP allocates ELF private-segment spill storage; unlike the two Triton
+    # scratch buffers it is not passed as an explicit argument.
+    if type(private) is not int or private < 0 or scratch != dict.fromkeys(SCRATCH, 0):
+        raise GenerationError(
+            f"{file}: invalid private or nonzero Triton scratch: {private}/{scratch}"
+        )
+
+    expected = common._layout(
+        _params(row, stage) | dict.fromkeys(common.SCRATCH_PARAMS, "*i8")
+    )
+    actual = common.elf_metadata.kernel_signature(elf, symbol, file)
+    keys = ("kind", "size", "offset")
+    if [tuple(a[k] for k in keys) for a in actual] != [
+        tuple(a[k] for k in keys) for a in expected
+    ]:
+        raise GenerationError(
+            f"{file}: explicit ABI mismatch\nexpected {expected}\nELF {actual}"
+        )
+    explicit_size = expected[-1]["offset"] + expected[-1]["size"]
+    segment_size = kernel.get(".kernarg_segment_size")
+    if type(segment_size) is not int or segment_size < explicit_size:
+        raise GenerationError(f"{file}: invalid kernarg segment size {segment_size}")
+    hidden = sorted(
+        (
+            {"kind": arg[".value_kind"], "offset": arg[".offset"], "size": arg[".size"]}
+            for arg in kernel.get(".args", ())
+            if arg[".value_kind"].startswith("hidden_")
+        ),
+        key=lambda arg: arg["offset"],
+    )
+    end = explicit_size
+    for arg in hidden:
+        if (
+            type(arg["offset"]) is not int
+            or type(arg["size"]) is not int
+            or arg["offset"] < end
+            or arg["size"] <= 0
+        ):
+            raise GenerationError(
+                f"{file}: invalid or overlapping hidden argument {arg}"
+            )
+        end = arg["offset"] + arg["size"]
+        if end > segment_size:
+            raise GenerationError(
+                f"{file}: hidden argument exceeds kernarg segment: {arg}"
+            )
+    return {
+        "file": file,
+        "symbol": symbol,
+        "bytes": len(blob),
+        "sha256": sha256(blob).hexdigest(),
+        "wavefront_size": wave,
+        "max_flat_workgroup_size": threads,
+        "reqd_workgroup_size": required,
+        "group_segment_fixed_size": fixed_lds,
+        "shared_bytes": shared,
+        "private_segment_fixed_size": private,
+        **scratch,
+        "kernarg_size": explicit_size,
+        "kernarg_segment_size": segment_size,
+        "args": expected,
+        "hidden_args": hidden,
+    }
+
+
+def _input_digest() -> str:
+    digest = sha256()
+    paths = (
+        AOTRITON / "requirements.txt",
+        AOTRITON / "LICENSE",
+        Path(common.__file__),
+        AOTRITON / "_schedule.py",
+        *HERE.glob("*.py"),
+        *(AOTRITON / "kernels").glob("*.py"),
+    )
+    for path in sorted(paths):
+        digest.update(path.relative_to(AOTRITON).as_posix().encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _source_provenance() -> dict:
+    return {
+        "aotriton_commit": common.AOTRITON_COMMIT,
+        "triton_version": common.TRITON_VERSION,
+        "compile_target": ARCH,
+        "compile_options": OPTIONS,
+        "disable_line_info": True,
+        "inputs_sha256": _input_digest(),
+    }
+
+
+def _provenance() -> dict:
+    info = common._provenance()
+    return _source_provenance() | {
+        key: info[key]
+        for key in ("amd_codegen_revision", "triton_distribution_record_sha256")
+    }
+
+
+def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
+    row, stage = job
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    sys.path.insert(0, str(AOTRITON / "kernels"))
+    try:
+        import bwd_kernel
+    finally:
+        sys.path.pop(0)
+    entry = getattr(bwd_kernel, SYMBOLS[stage])
+    params = _params(row, stage)
+    constants = {"HEAD_DIM_MAX": row.head_dim_max}
+    if stage != "prep":
+        constants["CAUSAL_TYPE"] = row.causal_type
+        constants["BLOCK"] = row.block
+    signature = {name: params.get(name, "constexpr") for name in entry.arg_names}
+    if (
+        tuple(n for n in signature if n in params) != tuple(params)
+        or set(signature) != params.keys() | constants.keys()
+    ):
+        raise GenerationError(
+            f"{row.filename(stage)}: Python entrypoint does not agree with the native ABI"
+        )
+    try:
+        compiled = triton.compile(
+            ASTSource(fn=entry, constexprs=constants, signature=signature),
+            target=GPUTarget("hip", ARCH, common.WAVE_SIZE),
+            options=OPTIONS,
+        )
+    except Exception as exc:
+        raise GenerationError(
+            f"{row.filename(stage)}: Triton compilation failed: {exc}"
+        ) from exc
+    info = compiled.metadata
+    if info.num_ctas != 1 or info.launch_cooperative_grid:
+        raise GenerationError(
+            f"{row.filename(stage)}: unsupported Triton launch options: {info}"
+        )
+    blob = compiled.kernel
+    return blob, _inspect(
+        row, stage, blob, info.shared, {k: getattr(info, k) for k in SCRATCH}
+    )
+
+
+def _jobs(rows: list[Variant]) -> list[tuple[Variant, str]]:
+    return [
+        (row, stage)
+        for row in rows
+        for stage in SYMBOLS
+        if stage != "prep" or row.causal_type == 0
+    ]
+
+
+def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
+    descriptors = []
+    pack_id = _id("pack")
+    for row in rows:
+        records = {stage: objects[row.filename(stage)] for stage in SYMBOLS}
+        descriptors.append(
+            {
+                "version": "1.1",
+                "id": str(uuid5(UUID(pack_id), row.name)),
+                "name": row.name,
+                "arch": [ARCH],
+                "sources": {
+                    stage: {
+                        "kind": "hsaco",
+                        "file": rec["file"],
+                        "symbol": rec["symbol"],
+                    }
+                    for stage, rec in records.items()
+                },
+                "metadata": {
+                    "dtype": row.dtype,
+                    "head_dim_max": row.head_dim_max,
+                    "causal_type": row.causal_type,
+                    "block_m": row.block,
+                    "block_n": row.block,
+                    "block_size": THREADS,
+                    **{
+                        f"{stage}_shared_bytes": rec["shared_bytes"]
+                        for stage, rec in records.items()
+                    },
+                },
+                "priority": 512 - row.head_dim_max,
+            }
+        )
+    return {
+        "version": "1.1",
+        "id": pack_id,
+        "name": f"aotriton {OP} kernels ({ARCH})",
+        "arch": [ARCH],
+        "matchers": [_id("matcher")],
+        "engine": _id("engine"),
+        "dispatch": _id("dispatch"),
+        "provenance": {
+            "specialization_contract": {
+                "schema_version": 1,
+                "consumers": [
+                    {
+                        "engine_id": _id("engine"),
+                        "kmd_id": _id("kmd"),
+                        "metadata_fields": [],
+                        "matcher_only_fields": list(descriptors[0]["metadata"]),
+                        "bindings": {},
+                        "vocabulary": {},
+                    }
+                ],
+            }
+        },
+        "kernelDescriptors": descriptors,
+    }
+
+
+def generate(root: Path, jobs: int) -> None:
+    toolchain = _provenance()
+    rows = variants()
+    output = root / OP / ARCH
+    if output.exists():
+        raise GenerationError(
+            f"{output} already exists; use a clean --out-dir or --check"
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{ARCH}-", dir=output.parent) as staging:
+        stage = Path(staging) / ARCH
+        stage.mkdir()
+        objects = {}
+        with ProcessPoolExecutor(
+            max_workers=jobs, mp_context=multiprocessing.get_context("spawn")
+        ) as workers:
+            builds = (
+                map(_compile, _jobs(rows))
+                if jobs == 1
+                else workers.map(_compile, _jobs(rows))
+            )
+            for blob, record in builds:
+                file = record["file"]
+                (stage / file).write_bytes(blob)
+                objects[file] = record
+                print(f"verified {file}", flush=True)
+        manifest = {
+            "manifest_version": 1,
+            "arch": ARCH,
+            "op": OP,
+            "toolchain": toolchain,
+            "objects": list(objects.values()),
+        }
+        (stage / "manifest.json").write_text(common._dump(manifest), encoding="utf-8")
+        (stage / common.KDP).write_text(
+            common._dump(_documents(rows, objects)), encoding="utf-8"
+        )
+        stage.rename(output)
+    print(f"wrote {len(objects)} verified code objects and {common.KDP} to {output}")
+
+
+def check(root: Path) -> None:
+    output = root / OP / ARCH
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    if (manifest.get("manifest_version"), manifest.get("arch"), manifest.get("op")) != (
+        1,
+        ARCH,
+        OP,
+    ):
+        raise GenerationError(f"{output}: incorrect manifest identity")
+    toolchain = manifest["toolchain"]
+    if any(toolchain.get(k) != v for k, v in _source_provenance().items()):
+        raise GenerationError(
+            f"{output}: stale or inconsistent source/compiler provenance"
+        )
+    if not toolchain.get("amd_codegen_revision") or not re.fullmatch(
+        r"[0-9a-f]{64}", toolchain.get("triton_distribution_record_sha256", "")
+    ):
+        raise GenerationError(f"{output}: missing wheel/codegen provenance")
+    rows = variants()
+    jobs = _jobs(rows)
+    records = manifest["objects"]
+    if [row.filename(stage) for row, stage in jobs] != [
+        rec.get("file") for rec in records
+    ]:
+        raise GenerationError(
+            f"{output}: missing, unexpected, or out-of-order code objects"
+        )
+    objects = {}
+    for (row, stage), record in zip(jobs, records):
+        path = output / row.filename(stage)
+        # Triton global/profile allocation sizes and dynamic LDS are compiler
+        # metadata, not recoverable from the ELF note. Check their manifest
+        # constraints and independently re-inspect the actual code object.
+        actual = _inspect(
+            row,
+            stage,
+            path.read_bytes(),
+            record["shared_bytes"],
+            {k: record[k] for k in SCRATCH},
+        )
+        if actual != record:
+            raise GenerationError(
+                f"{path}: manifest record does not match object and pinned ABI"
+            )
+        objects[path.name] = actual
+    if {p.name for p in output.iterdir()} != {common.KDP, "manifest.json", *objects}:
+        raise GenerationError(f"{output}: unexpected or missing payload files")
+    if (output / common.KDP).read_text(encoding="utf-8") != common._dump(
+        _documents(rows, objects)
+    ):
+        raise GenerationError(f"{output / common.KDP}: stale inline descriptor pack")
+    print(f"verified {len(objects)} code objects and {common.KDP} in {output}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", required=True, choices=(ARCH,))
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=common.CONTENT,
+        help="producer root, not op or architecture directory",
+    )
+    parser.add_argument("--jobs", type=int, default=1)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--list", action="store_true", help="list variant names without Triton"
+    )
+    mode.add_argument(
+        "--check", action="store_true", help="audit the pack without Triton"
+    )
+    mode.add_argument(
+        "--probe",
+        metavar="NAME",
+        help="compile all stages for one variant without writing a pack",
+    )
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    try:
+        if args.list:
+            print("\n".join(row.name for row in variants()))
+        elif args.check:
+            check(args.out_dir)
+        elif args.probe:
+            row = next((r for r in variants() if r.name == args.probe), None)
+            if row is None:
+                parser.error(f"unknown variant {args.probe!r}; use --list")
+            _provenance()
+            print(
+                common._dump({stage: _compile((row, stage))[1] for stage in SYMBOLS}),
+                end="",
+            )
+        else:
+            generate(args.out_dir, args.jobs)
+    except (
+        GenerationError,
+        common.HkpPackError,
+        OSError,
+        ValueError,
+        KeyError,
+        ImportError,
+    ) as exc:
+        parser.exit(1, f"error: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

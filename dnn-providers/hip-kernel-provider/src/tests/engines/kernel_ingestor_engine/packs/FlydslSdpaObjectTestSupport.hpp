@@ -350,6 +350,8 @@ enum class RdnaObjectEngine
     PREFILL,
     DECODE,
     AIW,
+    GFX1250,
+    GFX1250_PREFILL,
 };
 
 /// Runs @p kernel, an object of @p engine, on the graph @p spec describes and checks it
@@ -357,7 +359,8 @@ enum class RdnaObjectEngine
 /// Defined in TestFlydslSdpaRdnaEngine.cpp.
 void expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
                                       RdnaObjectEngine engine,
-                                      const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+                                      const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                      bool captureReplay = false);
 
 /// Runs @p kernel, an object of any of the three CDNA engines, on the graph @p spec
 /// describes and checks it against the CDNA harness's reference. Defined in

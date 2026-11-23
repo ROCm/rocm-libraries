@@ -1,0 +1,462 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Compute source: ROCm/aiter @ 88f8a553860199ee1194e6d92a5fb547417ab861
+# Local implementation: raw-pointer fast50 AOT entry and launcher for hipDNN.
+
+"""gfx1250 TDM/WMMA prefill builder, isolated from the framework launch wrappers.
+
+``build_prefill`` returns an explicit ``@flyc.jit`` launcher: its first 50
+arguments are the AIW native ABI (Pointers, i32, i64, f32), followed by a
+caller-supplied ``fx.Stream``. The matching device entry has only those 50
+arguments, not tensor descriptors. Compile with FlyDSL 0.5.0 and gfx1250;
+``flyc.compile(launch, *typed_args, fx.Stream(None))`` needs no GPU tensors.
+
+The grid is (ceil(max_seqlen_q*gqa_ratio/block_m), num_head_k, batch), with
+block_m=128*num_q_tiles_per_wave, block=(256,1,1), and reverse Q-tile order.
+``num_seqlens`` is the batch count for dense as well as variable-length calls.
+
+Varlen side bytes: 0 dense; 0x0b cumulative stacked compact (q0/k0 are
+B+1 cumulative offsets); 0x04 padded lengths (q0/k0 are B lengths). Bit17
+selects bottom-right alignment; otherwise bounds are top-left. Only these
+length/position modes are supported. Compact Q implies compact LSE token
+positions (batch stride ignored). Padding rows are untouched, so a consumer
+wanting zero-filled padding must supply its existing fill implementation.
+
+``masked`` compiles both bounds. Each runtime bound is -1 (unbounded) or
+nonnegative inclusive distance; unlike AIW there are no causal sentinels.
+The scale is applied to Float32 WMMA scores, never narrowed with Q. Running
+maxima stay in natural units; exp2 uses LOG2E after subtraction. LSE has independent
+B/H/S strides; a null LSE pointer safely drops every store. A sink is a
+Float32 per-head logit with arbitrary low32 element stride (0 broadcasts).
+No bias, dropout, sink dtype flags, paging, or independently grouped V heads.
+
+QKVO's D axis must be contiguous. Pointers and used strides must be aligned
+to16 bytes (strides in elements divisible8). All core strides and per-sequence
+byte spans must fit signed32, including all head/sequence terms; rebasing
+batch/compact offsets uses signed64. LSE strides need only element alignment.
+Head pairs and GQA packing are checked by the builder, not silently padded.
+Catalog matching is required before launch: runtime dimensions, dtype,
+head ratio, masks and sink presence must equal the compiled knobs.
+"""
+
+import functools
+
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+from flydsl.expr import gpu
+
+from . import fmha_fwd_prefill_a16w16_m32x8 as core
+from .fmha_utils import DTYPE_MAP, supported_num_q_tiles
+
+ALIGN_BOTTOM_RIGHT = 1 << 17
+
+
+def _typed_pointer(
+    pointer, elem_type, element_offset=0, *, alignment=16, nullable=False
+):
+    """Rebase a raw ABI pointer, retaining null for an optional LSE output."""
+    address = fx.Int64(fx.ptrtoint(pointer))
+    rebased = address + fx.Int64(element_offset) * fx.Int64(elem_type.width // 8)
+    if nullable:
+        rebased = (address != fx.Int64(0)).select(rebased, fx.Int64(0))
+    pointer_type = fx.PointerType.get(
+        elem_ty=elem_type.ir_type,
+        address_space=fx.AddressSpace.Global,
+        alignment=alignment,
+    )
+    return fx.inttoptr(pointer_type, rebased)
+
+
+@functools.cache
+def build_prefill(
+    *,
+    dtype: str,
+    qk_hdim: int,
+    v_hdim: int,
+    gqa_ratio: int,
+    num_q_tiles_per_wave: int,
+    masked: bool = False,
+    has_sink: bool = False,
+    return_lse: bool = True,
+    n_block: int | None = None,
+):
+    """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
+    if dtype not in core.SUPPORTED_DTYPES:
+        raise ValueError(f"unsupported prefill dtype {dtype!r}")
+    if qk_hdim not in core.SUPPORTED_QK_HDIM or v_hdim not in core.SUPPORTED_V_HDIM:
+        raise ValueError(f"unsupported exact prefill head pair {qk_hdim}/{v_hdim}")
+    if gqa_ratio < 1 or num_q_tiles_per_wave not in supported_num_q_tiles(
+        gqa_ratio, v_hdim
+    ):
+        raise ValueError(
+            f"GQA {gqa_ratio} cannot pack {num_q_tiles_per_wave} Q tiles at V={v_hdim}"
+        )
+    elem_type = DTYPE_MAP[dtype]
+    if n_block is None:
+        n_block = core.pick_n_block(qk_hdim, v_hdim, elem_type)
+    if (
+        n_block not in core.N_BLOCK_CHOICES
+        or max(core.kv_split_bytes(qk_hdim, v_hdim, n_block, elem_type))
+        > core.LDS_CHUNK_BYTES
+    ):
+        raise ValueError(f"KV block {n_block} exceeds the prefill LDS chunk")
+    block_m = 128 * num_q_tiles_per_wave
+
+    @flyc.kernel(known_block_size=[256, 1, 1])
+    def kn_sdpa_gfx1250_prefill(
+        Q: fx.Pointer,
+        K: fx.Pointer,
+        V: fx.Pointer,
+        B: fx.Pointer,
+        O: fx.Pointer,
+        LSE: fx.Pointer,
+        seqinfo_q0: fx.Pointer,
+        seqinfo_q1: fx.Pointer,
+        seqinfo_k0: fx.Pointer,
+        seqinfo_k1: fx.Pointer,
+        varlen_bits: fx.Int32,
+        num_seqlens: fx.Int32,
+        max_seqlen_q: fx.Int32,
+        max_seqlen_k: fx.Int32,
+        window_left: fx.Int32,
+        window_right: fx.Int32,
+        philox_seed_ptr: fx.Pointer,
+        philox_offset1: fx.Pointer,
+        philox_offset2: fx.Int64,
+        philox_seed_output: fx.Pointer,
+        philox_offset_output: fx.Pointer,
+        idropout_p: fx.Int32,
+        dropout_scale: fx.Float32,
+        num_head_q: fx.Int32,
+        num_head_k: fx.Int32,
+        hdim_qk: fx.Int32,
+        hdim_vo: fx.Int32,
+        sm_scale: fx.Float32,
+        stride_q_batch: fx.Int64,
+        stride_q_head: fx.Int64,
+        stride_q_seq: fx.Int64,
+        stride_k_batch: fx.Int64,
+        stride_k_head: fx.Int64,
+        stride_k_seq: fx.Int64,
+        stride_v_batch: fx.Int64,
+        stride_v_head: fx.Int64,
+        stride_v_seq: fx.Int64,
+        stride_o_batch: fx.Int64,
+        stride_o_head: fx.Int64,
+        stride_o_seq: fx.Int64,
+        stride_b_batch: fx.Int64,
+        stride_b_head: fx.Int64,
+        stride_b_seq_q: fx.Int64,
+        SINK: fx.Pointer,
+        sink_stride: fx.Int64,
+        stride_b_seq_k: fx.Int64,
+        num_head_v: fx.Int32,
+        lse_stride_b: fx.Int64,
+        lse_stride_h: fx.Int64,
+        lse_stride_s: fx.Int64,
+    ):
+        batch = fx.Int32(gpu.block_id("z"))
+        q_side = varlen_bits & fx.Int32(0xFF)
+        k_side = (varlen_bits >> fx.Int32(8)) & fx.Int32(0xFF)
+        q_start = fx.Int32(0)
+        kv_start = fx.Int32(0)
+        q_len = max_seqlen_q
+        kv_len = max_seqlen_k
+        if q_side == fx.Int32(0x0B):
+            q_start, q_end = core._load_seqlen_pair(
+                _typed_pointer(seqinfo_q0, fx.Int32, alignment=4), batch
+            )
+            q_len = q_end - q_start
+        elif q_side == fx.Int32(0x04):
+            q_len = fx.Int32(
+                fx.ptr_load(
+                    _typed_pointer(seqinfo_q0, fx.Int32, alignment=4) + fx.Int64(batch)
+                )
+            )
+        if k_side == fx.Int32(0x0B):
+            kv_start, kv_end = core._load_seqlen_pair(
+                _typed_pointer(seqinfo_k0, fx.Int32, alignment=4), batch
+            )
+            kv_len = kv_end - kv_start
+        elif k_side == fx.Int32(0x04):
+            kv_len = fx.Int32(
+                fx.ptr_load(
+                    _typed_pointer(seqinfo_k0, fx.Int32, alignment=4) + fx.Int64(batch)
+                )
+            )
+
+        q_packed = q_side == fx.Int32(0x0B)
+        k_packed = k_side == fx.Int32(0x0B)
+        q_batch = q_packed.select(fx.Int64(0), fx.Int64(batch))
+        k_batch = k_packed.select(fx.Int64(0), fx.Int64(batch))
+        ptr_q = _typed_pointer(
+            Q, elem_type, q_batch * stride_q_batch + fx.Int64(q_start) * stride_q_seq
+        )
+        ptr_k = _typed_pointer(
+            K, elem_type, k_batch * stride_k_batch + fx.Int64(kv_start) * stride_k_seq
+        )
+        ptr_v = _typed_pointer(
+            V, elem_type, k_batch * stride_v_batch + fx.Int64(kv_start) * stride_v_seq
+        )
+        ptr_o = _typed_pointer(
+            O, elem_type, q_batch * stride_o_batch + fx.Int64(q_start) * stride_o_seq
+        )
+        ptr_lse = _typed_pointer(
+            LSE,
+            fx.Float32,
+            q_batch * lse_stride_b + fx.Int64(q_start) * lse_stride_s,
+            alignment=4,
+            nullable=True,
+        )
+        ptr_sink = _typed_pointer(SINK, fx.Float32, alignment=4)
+        # Descriptor offsets are sequence-local after 64-bit pointer rebasing.
+        lse_bound = (
+            fx.Int64(fx.max(q_len - fx.Int32(1), fx.Int32(0))) * lse_stride_s
+            + fx.Int64(num_head_q - fx.Int32(1)) * lse_stride_h
+            + fx.Int64(1)
+        ) * fx.Int64(4)
+        offset = kv_len - q_len
+        aligned_offset = (
+            (varlen_bits & fx.Int32(ALIGN_BOTTOM_RIGHT)) != fx.Int32(0)
+        ).select(offset, fx.Int32(0))
+        # The source core uses bottom-right-relative bounds. Shift top-left
+        # distances per sequence; do not reuse host maxima for ragged lengths.
+        # Replace unbounded distances before shifting, so both compiled masks
+        # are truly absent there even with unequal Q/K sequence lengths.
+        broad_bound = q_len + kv_len
+        wl = (window_left < fx.Int32(0)).select(
+            broad_bound, fx.min(window_left, broad_bound)
+        )
+        wr = (window_right < fx.Int32(0)).select(
+            broad_bound, fx.min(window_right, broad_bound)
+        )
+        wl = wl + offset - aligned_offset
+        wr = wr - offset + aligned_offset
+
+        num_m_tiles = fx.ceildiv(max_seqlen_q * fx.Int32(gqa_ratio), fx.Int32(block_m))
+        m_tile_idx = core._m_tile_idx(num_m_tiles)
+        first_row = m_tile_idx * fx.Int32(block_m)
+        tile_has_rows = first_row < q_len * fx.Int32(gqa_ratio)
+        if (q_len > fx.Int32(0)) & tile_has_rows:
+            if kv_len > fx.Int32(0):
+                state_kwargs = {
+                    "qk_hdim": qk_hdim,
+                    "v_hdim": v_hdim,
+                    "n_block": n_block,
+                    "mask_left": masked,
+                    "mask_right": masked,
+                    "return_lse": return_lse,
+                    "has_sink": has_sink,
+                    "gqa_ratio": gqa_ratio,
+                    "num_q_tiles_per_wave": num_q_tiles_per_wave,
+                    "m_tile_idx": m_tile_idx,
+                    "ptr_Q": ptr_q,
+                    "ptr_K": ptr_k,
+                    "ptr_V": ptr_v,
+                    "ptr_O": ptr_o,
+                    "ptr_LSE": ptr_lse,
+                    "ptr_sink": ptr_sink,
+                    "sink_stride": sink_stride & fx.Int64(0xFFFFFFFF),
+                    "softmax_scale": sm_scale,
+                    "stride_q_seq": fx.Int32(stride_q_seq),
+                    "stride_q_head": fx.Int32(stride_q_head),
+                    "stride_k_seq": fx.Int32(stride_k_seq),
+                    "stride_k_head": fx.Int32(stride_k_head),
+                    "stride_v_seq": fx.Int32(stride_v_seq),
+                    "stride_v_head": fx.Int32(stride_v_head),
+                    "stride_o_seq": fx.Int32(stride_o_seq),
+                    "stride_o_head": fx.Int32(stride_o_head),
+                    "stride_lse_seq": fx.Int32(lse_stride_s),
+                    "stride_lse_head": fx.Int32(lse_stride_h),
+                    "lse_base_elems": fx.Int32(0),
+                    "lse_num_records_bytes": lse_bound,
+                    "q_start": fx.Int32(0),
+                    "q_len": q_len,
+                    "kv_start": fx.Int32(0),
+                    "kv_len": kv_len,
+                    "window_left": wl,
+                    "window_right": wr,
+                    "elem_dtype": elem_type,
+                }
+                lds_base = core._alloc_lds()
+                warp_idx = core._warp_id()
+                prologue = core._attention_prologue(
+                    warp_idx=warp_idx,
+                    lds_base=lds_base,
+                    **{key: state_kwargs[key] for key in core._PROLOGUE_KEYS},
+                )
+                epi_state = core._epi_state_zeros(
+                    num_q_tiles_per_wave=num_q_tiles_per_wave, v_hdim=v_hdim
+                )
+                if warp_idx // fx.Int32(4) == fx.Int32(0):
+                    epi_state = core._attention_core_multi_kv_tiles(
+                        warp_idx=warp_idx,
+                        warp_type=core.WarpType.LO,
+                        lds_base=lds_base,
+                        prologue=prologue,
+                        **state_kwargs,
+                    )
+                else:
+                    epi_state = core._attention_core_multi_kv_tiles(
+                        warp_idx=warp_idx,
+                        warp_type=core.WarpType.HI,
+                        lds_base=lds_base,
+                        prologue=prologue,
+                        **state_kwargs,
+                    )
+                core._attention_epilogue(
+                    epi_state=epi_state,
+                    rendezvous=True,
+                    warp_idx=warp_idx,
+                    **{key: state_kwargs[key] for key in core._EPILOGUE_KEYS},
+                )
+            else:
+                core._zero_fill_attention(
+                    v_hdim=v_hdim,
+                    gqa_ratio=gqa_ratio,
+                    num_q_tiles_per_wave=num_q_tiles_per_wave,
+                    m_tile_idx=m_tile_idx,
+                    num_heads_q=num_head_q,
+                    return_lse=return_lse,
+                    has_sink=has_sink,
+                    ptr_sink=ptr_sink,
+                    sink_stride=sink_stride & fx.Int64(0xFFFFFFFF),
+                    ptr_O=ptr_o,
+                    ptr_LSE=ptr_lse,
+                    stride_o_seq=fx.Int32(stride_o_seq),
+                    stride_o_head=fx.Int32(stride_o_head),
+                    stride_lse_seq=fx.Int32(lse_stride_s),
+                    stride_lse_head=fx.Int32(lse_stride_h),
+                    lse_num_records_bytes=lse_bound,
+                    q_start=fx.Int32(0),
+                    q_len=q_len,
+                    elem_dtype=elem_type,
+                )
+
+    @flyc.jit
+    def launch(
+        Q: fx.Pointer,
+        K: fx.Pointer,
+        V: fx.Pointer,
+        B: fx.Pointer,
+        O: fx.Pointer,
+        LSE: fx.Pointer,
+        seqinfo_q0: fx.Pointer,
+        seqinfo_q1: fx.Pointer,
+        seqinfo_k0: fx.Pointer,
+        seqinfo_k1: fx.Pointer,
+        varlen_bits: fx.Int32,
+        num_seqlens: fx.Int32,
+        max_seqlen_q: fx.Int32,
+        max_seqlen_k: fx.Int32,
+        window_left: fx.Int32,
+        window_right: fx.Int32,
+        philox_seed_ptr: fx.Pointer,
+        philox_offset1: fx.Pointer,
+        philox_offset2: fx.Int64,
+        philox_seed_output: fx.Pointer,
+        philox_offset_output: fx.Pointer,
+        idropout_p: fx.Int32,
+        dropout_scale: fx.Float32,
+        num_head_q: fx.Int32,
+        num_head_k: fx.Int32,
+        hdim_qk: fx.Int32,
+        hdim_vo: fx.Int32,
+        sm_scale: fx.Float32,
+        stride_q_batch: fx.Int64,
+        stride_q_head: fx.Int64,
+        stride_q_seq: fx.Int64,
+        stride_k_batch: fx.Int64,
+        stride_k_head: fx.Int64,
+        stride_k_seq: fx.Int64,
+        stride_v_batch: fx.Int64,
+        stride_v_head: fx.Int64,
+        stride_v_seq: fx.Int64,
+        stride_o_batch: fx.Int64,
+        stride_o_head: fx.Int64,
+        stride_o_seq: fx.Int64,
+        stride_b_batch: fx.Int64,
+        stride_b_head: fx.Int64,
+        stride_b_seq_q: fx.Int64,
+        SINK: fx.Pointer,
+        sink_stride: fx.Int64,
+        stride_b_seq_k: fx.Int64,
+        num_head_v: fx.Int32,
+        lse_stride_b: fx.Int64,
+        lse_stride_h: fx.Int64,
+        lse_stride_s: fx.Int64,
+        stream: fx.Stream,
+    ):
+        entry = kn_sdpa_gfx1250_prefill(
+            Q,
+            K,
+            V,
+            B,
+            O,
+            LSE,
+            seqinfo_q0,
+            seqinfo_q1,
+            seqinfo_k0,
+            seqinfo_k1,
+            varlen_bits,
+            num_seqlens,
+            max_seqlen_q,
+            max_seqlen_k,
+            window_left,
+            window_right,
+            philox_seed_ptr,
+            philox_offset1,
+            philox_offset2,
+            philox_seed_output,
+            philox_offset_output,
+            idropout_p,
+            dropout_scale,
+            num_head_q,
+            num_head_k,
+            hdim_qk,
+            hdim_vo,
+            sm_scale,
+            stride_q_batch,
+            stride_q_head,
+            stride_q_seq,
+            stride_k_batch,
+            stride_k_head,
+            stride_k_seq,
+            stride_v_batch,
+            stride_v_head,
+            stride_v_seq,
+            stride_o_batch,
+            stride_o_head,
+            stride_o_seq,
+            stride_b_batch,
+            stride_b_head,
+            stride_b_seq_q,
+            SINK,
+            sink_stride,
+            stride_b_seq_k,
+            num_head_v,
+            lse_stride_b,
+            lse_stride_h,
+            lse_stride_s,
+        )
+        grid_x = fx.Index(
+            fx.ceildiv(
+                fx.Uint32(max_seqlen_q * fx.Int32(gqa_ratio)), fx.Uint32(block_m)
+            )
+        )
+        entry.launch(
+            grid=(grid_x, fx.Index(num_head_k), fx.Index(num_seqlens)),
+            block=(256, 1, 1),
+            stream=stream,
+        )
+
+    launch.block_size = 256
+    launch.block_m = block_m
+    launch.num_q_tiles = num_q_tiles_per_wave
+    launch.num_q_tiles_per_wave = num_q_tiles_per_wave
+    launch.n_block = n_block
+    launch.compile_hints["llvm_options"] = {
+        "amdgpu-expert-scheduling-mode": core.ENABLE_SCHED_MODE2,
+    }
+    launch.compile_hints["waves_per_eu"] = 2
+    return launch

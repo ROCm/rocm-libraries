@@ -93,6 +93,7 @@ from generators._codeobject import (  # noqa: E402
 )
 from generators._flydsl_env import CONTENT_DIR  # noqa: E402
 from generators._manifest import inputs_digest  # noqa: E402
+from generators._gfx1250_codeobject import verify_launch, verify_target  # noqa: E402
 from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
 
 # Descriptor schema version, as the loader spells it: UKD_VERSION_MAJOR = 1,
@@ -118,6 +119,8 @@ SDPA_OPS = (
     "sdpa_cdna_dualwave",
     "sdpa_cdna_decode",
     "sdpa_aiw",
+    "sdpa_gfx1250",
+    "sdpa_gfx1250_prefill",
 )
 PASS_BY_VALUE_SDK_VERSION = "1.2.0"
 SDPA_SDK_VERSION = "1.6.0"
@@ -155,6 +158,8 @@ GRAPH_CAPTURE_OPS: tuple[str, ...] = (
     "sdpa_rdna",
     "sdpa_rdna_decode",
     "sdpa_aiw",
+    "sdpa_gfx1250",
+    "sdpa_gfx1250_prefill",
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
 )
@@ -305,6 +310,9 @@ GRAPH_DETERMINED_FIELDS = {
     "bias_stage_resolved",
     "u2_role",
     "grid",
+    "gqa_ratio",
+    "head_pad_op",
+    "dropout_mask_op",
 }
 
 # Fields that say when an object is preferred rather than how it was built: the
@@ -339,6 +347,8 @@ TUNING_FIELDS = {
     "tight_registers",
     "num_stream_buffers",
     "vec_tail",
+    "q_resident",
+    "query_tiles",
 }
 
 # Graph-determined fields that are also knobs of one op, because kernels of that op with
@@ -489,6 +499,161 @@ class KernelEntry(NamedTuple):
     companions: dict[str, dict[str, Any]] | None = None
 
 
+GFX1250_HELPER_NATIVE_OP = {
+    "sdpa_gfx1250_head_pad": "sdpa_head_pad",
+    "sdpa_gfx1250_dropout_mask": "sdpa_dropout_mask",
+}
+GFX1250_OPS = frozenset(
+    {
+        "sdpa_gfx1250",
+        "sdpa_gfx1250_prefill",
+        *GFX1250_HELPER_NATIVE_OP,
+    }
+)
+GFX1250_BWD_OPS = frozenset(SPLIT_SLOT_OPS)
+
+
+def is_gfx1250_bwd(op: str, arch: str) -> bool:
+    return arch == "gfx1250" and op in GFX1250_BWD_OPS
+
+
+def validate_gfx1250_bwd_slots(ops: set[str], where: str) -> None:
+    present = ops & GFX1250_BWD_OPS
+    if present and present != GFX1250_BWD_OPS:
+        missing = sorted(GFX1250_BWD_OPS - present)
+        raise ValueError(f"{where}: incomplete gfx1250 split slots: missing {missing}")
+
+
+def validate_toolchain(op: str, arch: str, toolchain: dict, where: str) -> None:
+    """A manifest cannot borrow another compiler cohort's provenance."""
+    from generators import _flydsl_env, _gfx1250_env
+
+    backward = is_gfx1250_bwd(op, arch)
+    concrete = backward or op in GFX1250_OPS
+    expected = _gfx1250_env if concrete else _flydsl_env
+    if toolchain.get("flydsl_version") != expected.FLYDSL_VERSION:
+        raise ValueError(
+            f"{where}: {op} requires FlyDSL {expected.FLYDSL_VERSION}, "
+            f"manifest records {toolchain.get('flydsl_version')!r}"
+        )
+    if not concrete:
+        return
+    if arch != _gfx1250_env.TARGET or toolchain.get("compile_target") != arch:
+        raise ValueError(
+            f"{where}: the gfx1250 compiler cohort requires concrete gfx1250"
+        )
+    forward_source_pins = () if backward else (
+        ("aiter_kernels_commit", _gfx1250_env.AITER_KERNELS_COMMIT),
+        ("rdna_source_commit", _gfx1250_env.RDNA_SOURCE_COMMIT),
+    )
+    for key, value in forward_source_pins:
+        if toolchain.get(key) != value:
+            raise ValueError(
+                f"{where}: {key} does not identify the pinned vendored sources"
+            )
+    version = toolchain.get("rocm_version")
+    if (
+        not isinstance(version, str)
+        or not version.strip()
+        or version.strip().lower() == "unknown"
+    ):
+        raise ValueError(f"{where}: gfx1250 requires recorded ROCm SDK provenance")
+    metadata_digest = toolchain.get("flydsl_distribution_metadata_sha256", "")
+    if (
+        not isinstance(metadata_digest, str)
+        or re.fullmatch(r"[0-9a-f]{64}", metadata_digest) is None
+    ):
+        raise ValueError(
+            f"{where}: gfx1250 requires the installed compiler metadata SHA256"
+        )
+    inputs_hash = toolchain.get("flydsl_distribution_inputs_sha256", "")
+    if (
+        not isinstance(inputs_hash, str)
+        or re.fullmatch(r"[0-9a-f]{64}", inputs_hash) is None
+    ):
+        raise ValueError(
+            f"{where}: gfx1250 requires wheel-verified compiler input SHA256"
+        )
+
+
+def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
+    """An input digest is not proof that every promised row was materialized."""
+    from generators._instances import instances_for
+
+    op = manifest["op"]
+    backward = is_gfx1250_bwd(op, manifest["arch"])
+    if op not in GFX1250_OPS and not backward:
+        return
+    expected = [row.to_record() for row in instances_for(op, manifest["arch"])]
+    actual = [
+        {
+            key: record.get(key)
+            for key in ("name", "op", "dtype", "priority", "tier", "knobs")
+        }
+        for record in manifest.get("instances", [])
+    ]
+    if actual != expected:
+        raise ValueError(
+            f"{where}: gfx1250 manifest rows do not match the complete ordered instance catalog"
+        )
+    if backward:
+        from generators import gen_sdpa_gfx1250_bwd as bwd
+
+        specs = [r.get("donor_spec") for r in manifest["instances"]]
+        if specs != [spec.key() for _, spec in bwd._rows(op)]:
+            raise ValueError(f"{where}: gfx1250 backward donor compile pins disagree with the catalog")
+        companions = tuple(r.get("spec") for r in manifest.get("companions", []))
+        if companions != bwd.companion_specs(op):
+            raise ValueError(f"{where}: expected exactly the catalog's gfx1250 backward companions")
+
+
+def validate_gfx1250_record(op: str, record: dict, described: dict, where: str) -> None:
+    """Check ordered semantic ABI and native launch metadata against the real ELF."""
+    from generators import (
+        gen_sdpa_gfx1250,
+        gen_sdpa_gfx1250_prefill,
+        gen_sdpa_gfx1250_head_pad,
+        gen_sdpa_gfx1250_dropout_mask,
+    )
+    from generators._codeobject import arg_records
+
+    module = {
+        "sdpa_gfx1250": gen_sdpa_gfx1250,
+        "sdpa_gfx1250_prefill": gen_sdpa_gfx1250_prefill,
+        "sdpa_gfx1250_head_pad": gen_sdpa_gfx1250_head_pad,
+        "sdpa_gfx1250_dropout_mask": gen_sdpa_gfx1250_dropout_mask,
+    }[op]
+    signature = module._EXPECTED_SIGNATURE
+    segment = module._KERNARG_SEGMENT_SIZE
+    names = module._SEMANTIC_ARG_NAMES
+    if (
+        described["signature"] != signature
+        or described["kernarg_segment_size"] != segment
+    ):
+        raise ValueError(
+            f"{where}: gfx1250 ELF kernarg layout disagrees with the native ABI"
+        )
+    if (
+        record.get("args") != arg_records(names, signature)
+        or record.get("kernarg_segment_size") != segment
+    ):
+        raise ValueError(
+            f"{where}: gfx1250 manifest argument names/order/layout disagree with the native ABI"
+        )
+    threads = (
+        gen_sdpa_gfx1250._prefill_block_threads(record["knobs"])
+        if op == "sdpa_gfx1250"
+        else record["knobs"]["block_threads"]
+    )
+    if (
+        record.get("block") != [threads, 1, 1]
+        or record.get("grid_rule") != module._GRID_RULE
+    ):
+        raise ValueError(
+            f"{where}: gfx1250 launch geometry disagrees with the native dispatcher"
+        )
+
+
 def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
     """Every object the manifests under ``<content>/*/<arch>/`` name.
 
@@ -503,6 +668,8 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             "for this arch first (see flydsl/REGEN.md)"
         )
 
+    if arch == "gfx1250":
+        validate_gfx1250_bwd_slots({path.parent.parent.name for path in manifests}, str(content_dir))
     entries: list[KernelEntry] = []
     for manifest_path in manifests:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -520,11 +687,19 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 f"{manifest_path}: manifest records op '{op}' but sits in "
                 f"'{manifest_path.parent.parent.name}/'"
             )
+        validate_toolchain(op, arch, manifest.get("toolchain", {}), str(manifest_path))
+        validate_gfx1250_catalog(manifest, str(manifest_path))
         # The objects must be built from the sources in this tree. A kernel or
         # generator edit without a regeneration would otherwise ship objects that
         # no longer match what a reviewer reads.
         recorded = manifest.get("toolchain", {}).get("inputs_sha256")
-        current = inputs_digest(op, arch)
+        backward = is_gfx1250_bwd(op, arch)
+        if backward:
+            from generators import gen_sdpa_gfx1250_bwd as bwd
+
+            current = bwd.cohort_digest(op)
+        else:
+            current = inputs_digest(op, arch)
         if recorded != current:
             raise ValueError(
                 f"{manifest_path}: the objects were generated from kernel and "
@@ -561,7 +736,10 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                     "editing the manifest."
                 )
             where = str(path)
-            verify_arch(describe(data, where, companion["symbol"]), arch, where)
+            described = describe(data, where, companion["symbol"])
+            verify_arch(described, arch, where)
+            if backward:
+                bwd.verify_record(companion_identity(companion)[0], companion, data, described, where)
             verify_generic(data, arch, where)
             key = companion_identity(companion)
             if key in by_key:
@@ -586,7 +764,20 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             # The directory is the claim the descriptors turn into `arch`; the
             # object's own target is the fact. The packer compares neither.
             where = str(path)
-            verify_arch(describe(data, where, record["symbol"]), arch, where)
+            described = describe(data, where, record["symbol"])
+            verify_arch(described, arch, where)
+            if op in GFX1250_OPS:
+                validate_gfx1250_record(op, record, described, where)
+                verify_target(data, described, where)
+                launch = verify_launch(
+                    data, described["symbol"], record["block"][0], where
+                )
+                if any(record.get(key) != value for key, value in launch.items()):
+                    raise ValueError(
+                        f"{where}: manifest wave/workgroup facts disagree with ELF"
+                    )
+            if backward:
+                bwd.verify_record(op.removeprefix("sdpa_bwd_"), record, data, described, where)
             verify_generic(data, arch, where)
             knobs = record["knobs"]
             # A value-head split object defines the kernel of its own (the dV-only object that of the dK-only one).
@@ -766,7 +957,8 @@ def rne_pin_problem(spec: Spec) -> str | None:
 def _spec_keys(entry: KernelEntry) -> list[str]:
     """The Spec keys of the objects of @p entry: its own and, for a dK-only row, its dV-only partner's."""
     dvonly = (entry.companions or {}).get(DVONLY_ROLE)
-    return [entry.record["spec"], *([dvonly["spec"]] if dvonly else [])]
+    key = entry.record["donor_spec"] if is_gfx1250_bwd(entry.op, entry.path.parent.name) else entry.record["spec"]
+    return [key, *([dvonly["spec"]] if dvonly else [])]
 
 
 def require_rne_pins(entries: list[KernelEntry]) -> None:
@@ -807,7 +999,8 @@ class OpDescriptors:
         self.stem = f"flydsl_{op}"
         self.fields = fields
         if self.slot is None:
-            self.symbols = f"hipkernel.{self.stem}"
+            native_op = GFX1250_HELPER_NATIVE_OP.get(op, op)
+            self.symbols = f"hipkernel.flydsl_{native_op}"
             engine = op
         else:
             engine = SPLIT_ENGINE
@@ -872,14 +1065,16 @@ class OpDescriptors:
             **ued,
             "graph_match": {"native": f"{self.symbols}.graph_match"},
         }
-        # Role -> arch key -> [(metric, UHD id)]: the UHD that orders the engine's kernel
-        # catalog on every arch, and the engine estimate's slot.
+        # New gfx1250 engines bind only implemented roles; installed trained
+        # models can add prediction roles without an unregistered native slot.
+        has_default_estimate = self.op not in GFX1250_OPS
         roles: dict[str, dict[str, list[tuple[str | None, str]]]] = {
             "sort_kernel_catalog": {"default": [(None, self.uhd_id)]},
-            "predict_engine": {
-                "default": [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
-            },
         }
+        if has_default_estimate:
+            roles["predict_engine"] = {
+                "default": [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
+            }
         for role, by_arch in self.installed.items():
             for arch, models in by_arch.items():
                 slot = roles.setdefault(role, {}).setdefault(arch, [])
@@ -893,10 +1088,11 @@ class OpDescriptors:
         # just as it does under `default`. The ranker map is left alone: it is an input of
         # the selector revision every trained estimate is checked against, and this role
         # is not.
-        for arch in roles["sort_kernel_catalog"]:
-            roles["predict_engine"].setdefault(
-                arch, [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
-            )
+        if has_default_estimate:
+            for arch in roles["sort_kernel_catalog"]:
+                roles["predict_engine"].setdefault(
+                    arch, [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
+                )
         # Each value as `uhd_gen promote` writes it, so promoting into this UED and
         # regenerating bind the same values (promote appends a new arch key; this sorts): a
         # key a trained model is bound under is a list (one UHD per metric), as promote's
@@ -922,8 +1118,9 @@ class OpDescriptors:
                     by_arch.items(), key=lambda item: (item[0] != "default", item[0])
                 )
             }
-        estimate = {
-            f"{self.stem}_engine_estimate.uhd.json": {
+        estimate = {}
+        if has_default_estimate:
+            estimate[f"{self.stem}_engine_estimate.uhd.json"] = {
                 "version": DESCRIPTOR_VERSION,
                 "id": self.estimate_uhd_id,
                 "name": f"flydsl {self.op} engine estimate",
@@ -938,7 +1135,6 @@ class OpDescriptors:
                 "score": {"metric": ENGINE_ESTIMATE_METRIC},
                 "native": {"symbol": f"{self.symbols}.engine_estimate"},
             }
-        }
         engine["metadata"] = self.kmd_id
         engine["knobs"] = knob_fields(self.op, self.fields)
         if self.op in GRAPH_CAPTURE_OPS:
@@ -1049,9 +1245,14 @@ def kmd_knobs(entry: KernelEntry, lds_limits: dict[str, int]) -> dict[str, Any]:
       staged row serves the graphs of the row too, ``direct_only`` where none does: every row that is not 16-bit, every FLOAT-bias
       row, and every row whose head-dim tile is above the largest tile of its dtype that stages (@p lds_limits).
 
-    A field the manifest does not carry is not added (the schema is whatever the op's rows carry).
+    New gfx1250 attention rows additionally bind their isolated helper cohort by op;
+    existing rows keep their absent-key legacy lookup and unchanged descriptors.
     """
     knobs = dict(entry.record["knobs"])
+    if entry.op in ("sdpa_gfx1250", "sdpa_gfx1250_prefill"):
+        knobs["head_pad_op"] = "sdpa_gfx1250_head_pad"
+    if entry.op == "sdpa_gfx1250":
+        knobs["dropout_mask_op"] = "sdpa_gfx1250_dropout_mask"
     if "bias_f32" in knobs:
         knobs["bias_f32"] = int(knobs["bias_f32"] == 1)
     if "u2" in knobs:

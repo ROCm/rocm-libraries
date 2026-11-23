@@ -50,6 +50,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250LocalSchedule.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 
 /**
@@ -202,6 +203,9 @@ constexpr std::string_view DTYPE_TOKEN = "flydsl_sdpa_bwd_split.dtype";
 constexpr std::string_view HEAD_DIM_QK_TOKEN = "flydsl_sdpa_bwd_split.head_dim_qk";
 constexpr std::string_view HEAD_DIM_V_TOKEN = "flydsl_sdpa_bwd_split.head_dim_v";
 constexpr std::string_view DROPOUT_TOKEN = "flydsl_sdpa_bwd_split.dropout";
+constexpr std::string_view VARIABLE_WINDOW_TOKEN = "flydsl_sdpa_bwd_split.variable_window";
+// Bit 2 is the donor's AOTriton Philox control.
+constexpr int32_t RT_FLAG_VARIABLE_WINDOW = 8;
 constexpr std::string_view DBIAS_TOKEN = "flydsl_sdpa_bwd_split.dbias";
 /// 1 for a 16-bit bias graph outside the LDS staging contract (the kernel's bias chunk
 /// contract): a dq row whose `bias_stage_resolved` is `lds` does not serve it, one that is
@@ -450,6 +454,42 @@ void logParityCoverage(const MatchContext& context,
                            << " them and is declined by the ingestor unless a row serves it");
 }
 
+bool perSequenceWindow(const bwd::SdpaBwdProblem& problem)
+{
+    return problem.paddingMask && problem.alignBottomRight
+           && (problem.windowLeft != bwd::NO_WINDOW || problem.windowRight > 0);
+}
+
+bwd::MatchOptions splitMatchOptions(const MatchContext& context)
+{
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    auto options = bwd::SPLIT_MATCH_OPTIONS;
+    options.acceptPerSequenceBottomRightWindow = arch.substr(0, arch.find(':')) == "gfx1250";
+    return options;
+}
+
+bool supportsVariableWindow(const KernelDefinition& kernel, Slot slot)
+{
+    if(slot == Slot::PREP)
+    {
+        return true;
+    }
+    const auto primary
+        = kernel.sources.find(std::string(slot == Slot::DKDV ? DKDV_LAUNCH : DQ_LAUNCH));
+    const auto& source = primary == kernel.sources.end() ? kernel.source : primary->second;
+    if(source.kind != KernelSourceKind::KPACK)
+    {
+        return false;
+    }
+    const auto& symbol = source.symbol;
+    if(slot == Slot::DKDV)
+    {
+        return symbol == "fmha_bwd_dkdv_gfx1250_kernel_0"
+               || symbol == "fmha_bwd_dkdv_f32_gfx1250_kernel_0";
+    }
+    return symbol == "fmha_bwd_dq_gfx1250_kernel_0" || symbol == "fmha_bwd_dq_f32_gfx1250_kernel_0";
+}
+
 /**
  * @brief Graph-scoped applicability: the shared backward matcher's contract with every
  *        option the split engine takes (FLOAT, an f32 bias, V heads of their own), with the
@@ -464,7 +504,7 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     {
         return std::nullopt;
     }
-    const auto matched = bwd::matchSdpaBackward(context, bwd::SPLIT_MATCH_OPTIONS);
+    const auto matched = bwd::matchSdpaBackward(context, splitMatchOptions(context));
     if(const auto* decline = std::get_if<bwd::Decline>(&matched))
     {
         native::logDecline(ENGINE_NAME, decline->cause, decline->detail);
@@ -533,6 +573,7 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     bound[std::string(HEAD_DIM_QK_TOKEN)] = problem.headDimQk;
     bound[std::string(HEAD_DIM_V_TOKEN)] = problem.headDimV;
     bound[std::string(DROPOUT_TOKEN)] = int64_t{problem.dropoutP > 0.0F ? 1 : 0};
+    bound[std::string(VARIABLE_WINDOW_TOKEN)] = int64_t{perSequenceWindow(problem) ? 1 : 0};
     bound[std::string(DBIAS_TOKEN)] = int64_t{problem.dbiasUid != bwd::NO_UID ? 1 : 0};
     bound[std::string(BIAS_UNSTAGED_TOKEN)] = int64_t{biasUnstaged ? 1 : 0};
     bound[std::string(BIAS_F32_TOKEN)] = int64_t{biasF32 ? 1 : 0};
@@ -909,6 +950,92 @@ std::optional<Grid>
                 static_cast<unsigned int>(facts.batch)};
 }
 
+bool matchesLocalSchedule(const MatchContext& context,
+                          const MetadataValue& shape,
+                          const GraphFacts& facts)
+{
+    namespace local = flydsl_sdpa_local_schedule;
+    const bool causal = facts.graphClass == CLASS_CAUSAL;
+    const bool legacy
+        = local::matchesShape(shape, facts.seqLenQ, facts.seqLenKv, facts.headDimQk, causal);
+    const bool fp16 = facts.seqLenQ == facts.seqLenKv
+                      && (facts.headDimQk == 64 || facts.headDimQk == 128)
+                      && local::matchesShape(shape,
+                                             facts.seqLenQ,
+                                             facts.seqLenKv,
+                                             facts.headDimQk,
+                                             causal,
+                                             local::Profile::BWD_FP16_BSHD);
+    const bool bf16Rect = facts.seqLenQ == 768 && facts.seqLenKv == 143 && facts.headDimQk == 64
+                          && facts.graphClass == CLASS_PLAIN
+                          && local::matchesShape(shape,
+                                                 facts.seqLenQ,
+                                                 facts.seqLenKv,
+                                                 facts.headDimQk,
+                                                 false,
+                                                 local::Profile::BWD_BF16_RECT_BSHD);
+    const bool fp32Short = facts.seqLenQ == 128 && facts.seqLenKv == 128
+                           && (facts.headDimQk == 192 || facts.headDimQk == 224 || facts.headDimQk == 256)
+                           && local::matchesShape(shape,
+                                                  facts.seqLenQ,
+                                                  facts.seqLenKv,
+                                                  facts.headDimQk,
+                                                  causal,
+                                                  local::Profile::BWD_FP32_SHORT_BSHD);
+    if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.headDimQk != facts.headDimV || facts.dropout || facts.dbias
+       || (facts.graphClass != CLASS_PLAIN && facts.graphClass != CLASS_CAUSAL)
+       || (!legacy && !fp16 && !bf16Rect && !fp32Short)
+       || context.graph.nodeCount() != 1)
+    {
+        return false;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return false;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.scale_tensor_uid().has_value() || a.causal_mask_bottom_right()
+       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(bwd::NO_WINDOW) > 0)
+    {
+        return false;
+    }
+    if(fp16 || bf16Rect || fp32Short)
+    {
+        // Keep the local schedule on the scale used in the qualification graph.
+        const float measuredScale = fp32Short
+                                        ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(facts.headDimQk)))
+                                        : facts.headDimQk == 64 ? 0.125F : 0.08838834764831845F;
+        if(a.attn_scale_value().value_or(1.0F) != measuredScale)
+        {
+            return false;
+        }
+    }
+    const auto dtype = fp32Short ? data_objects::DataType::FLOAT
+                       : fp16 ? data_objects::DataType::HALF : data_objects::DataType::BFLOAT16;
+    const int64_t heads = fp32Short ? 4 : 16;
+    const int64_t kvHeads = fp32Short ? 2 : 4;
+    for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
+    {
+        if(!local::matchesOperand(context, uid, heads, facts.seqLenQ, facts.headDimQk, dtype))
+        {
+            return false;
+        }
+    }
+    for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!local::matchesOperand(context, uid, kvHeads, facts.seqLenKv, facts.headDimQk, dtype))
+        {
+            return false;
+        }
+    }
+    return local::matchesOperand(
+        context, a.stats_tensor_uid(), heads, facts.seqLenQ, 1, data_objects::DataType::FLOAT);
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -940,13 +1067,23 @@ bool servesBiasStage(const std::string& stage, bool unstaged, bool biasF32)
  *        its limits.
  */
 template <Slot SLOT>
-bool flydslSdpaBwdSplitKernelMatches(const MatchContext& /*context*/,
+bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const KernelDefinition& kernel)
 {
     const auto facts = readFacts(bound);
     const auto row = readRow(kernel, SLOT);
     if(!facts || !row || row->dtype != facts->dtype)
+    {
+        return false;
+    }
+    if(const auto* shape = flydsl_sdpa_local_schedule::shapeOf(kernel);
+       shape != nullptr && (SLOT == Slot::PREP || !matchesLocalSchedule(context, *shape, *facts)))
+    {
+        return false;
+    }
+    if(tryGetBoundInt(bound, VARIABLE_WINDOW_TOKEN).value_or(0) != 0
+       && !supportsVariableWindow(kernel, SLOT))
     {
         return false;
     }
@@ -1043,7 +1180,7 @@ struct SplitPlan : native::BwdPlanCommon
 
 bwd::SdpaBwdProblem problemOf(const MatchContext& context)
 {
-    return native::matchedProblemOf(context, bwd::SPLIT_MATCH_OPTIONS, ERROR_SCOPE);
+    return native::matchedProblemOf(context, splitMatchOptions(context), ERROR_SCOPE);
 }
 
 /// Checks the tokens graph_match bound against the layout recomputed from the graph: a
@@ -1115,6 +1252,23 @@ SplitPlan planFor(Slot slot,
     }
 
     native::bindGraphOperands(plan, context, row->tile);
+    if(slot != Slot::PREP && perSequenceWindow(problem))
+    {
+        if(!supportsVariableWindow(kernel, slot))
+        {
+            native::failBadParam(ERROR_SCOPE, "kernel cannot resolve a per-sequence window");
+        }
+        // A larger bound is already unbounded relative to any live diagonal.
+        // Clamp before the device adds or subtracts the actual length difference.
+        const auto limit = std::max(problem.seqLenQ, problem.seqLenKv);
+        const auto side = [limit](int64_t bound, int64_t shift) {
+            return bound == bwd::NO_WINDOW
+                       ? native::WINDOW_TOPLEFT
+                       : toInt32(std::min(limit, bound - shift), "per-sequence window");
+        };
+        plan.window = {side(problem.windowLeft, 1), side(problem.windowRight, 0)};
+        plan.runtimeFlags |= RT_FLAG_VARIABLE_WINDOW;
+    }
 
     plan.workspace = native::workspaceLayout(problem, requestFor(problem));
     requireTokens(bound, plan.workspace);

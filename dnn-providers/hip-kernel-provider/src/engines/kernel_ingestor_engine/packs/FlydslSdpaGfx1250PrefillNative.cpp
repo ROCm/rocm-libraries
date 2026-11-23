@@ -1,0 +1,404 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
+
+#include "compilation/IKernelCompiler.hpp"
+#include "compilation/KernelCompileOptions.hpp"
+#include "compilation/KpackKernelLoader.hpp"
+#include "compilation/KpackModuleCache.hpp"
+#include "core/Handle.hpp"
+#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
+
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+using namespace hipdnn_plugin_sdk::ingestor;
+
+namespace
+{
+using namespace flydsl_sdpa_rdna;
+
+constexpr std::string_view GRAPH_MATCHER_SYMBOL
+    = "hipkernel.flydsl_sdpa_gfx1250_prefill.graph_match";
+constexpr std::string_view KERNEL_MATCHER_SYMBOL
+    = "hipkernel.flydsl_sdpa_gfx1250_prefill.kernel_match";
+constexpr std::string_view SCORE_SYMBOL = "hipkernel.flydsl_sdpa_gfx1250_prefill.score";
+constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch";
+constexpr int64_t GRID_YZ_LIMIT = 65535;
+constexpr int64_t BLOCK_THREADS = 256;
+constexpr int32_t COMPACT_VARLEN_BITS = 0x0B0B;
+constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
+
+// The m32x8 performance family serves dense and compact ragged sequences.
+// Padding/used lengths need a tail fill absent from this algorithm; the broad
+// gfx1250 engine serves those graphs, as well as bias/dropout/independent V heads.
+std::optional<BoundTokens> graphMatches(const MatchContext& context)
+{
+    auto bound = flydsl_sdpa_gfx1250::graphMatches(context, false);
+    if(!bound.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP)
+    {
+        return std::nullopt;
+    }
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    if(k.dims()->Get(HEAD_AXIS) != v.dims()->Get(HEAD_AXIS))
+    {
+        return std::nullopt;
+    }
+    return bound;
+}
+
+std::optional<int64_t> gridX(const SdpaProblem& problem, int64_t blockM)
+{
+    if(blockM <= 0 || problem.numKvHeads <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto packedRows
+        = checkedProduct({problem.seqLenQ, problem.numHeads / problem.numKvHeads});
+    if(!packedRows.has_value() || *packedRows > INT32_LIMIT)
+    {
+        return std::nullopt;
+    }
+    const auto blocks = (*packedRows - 1) / blockM + 1;
+    return blocks > INT32_LIMIT ? std::nullopt : std::optional<int64_t>(blocks);
+}
+
+bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
+                      bool packed,
+                      int64_t elementBytes)
+{
+    for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
+    {
+        if((axis != BATCH_AXIS || !packed) && tensor.dims()->Get(axis) > 1
+           && tensor.strides()->Get(axis) > INT32_LIMIT)
+        {
+            return false;
+        }
+    }
+    const auto rows
+        = checkedProduct({tensor.dims()->Get(SEQ_AXIS) - 1,
+                          tensor.dims()->Get(SEQ_AXIS) > 1 ? tensor.strides()->Get(SEQ_AXIS) : 0});
+    const auto heads = checkedProduct(
+        {tensor.dims()->Get(HEAD_AXIS) - 1,
+         tensor.dims()->Get(HEAD_AXIS) > 1 ? tensor.strides()->Get(HEAD_AXIS) : 0});
+    return rows.has_value() && heads.has_value()
+           && *rows <= INT32_LIMIT / elementBytes - *heads - tensor.dims()->Get(HEAD_DIM_AXIS);
+}
+
+bool kernelMatches(const MatchContext& context,
+                   const BoundTokens& bound,
+                   const KernelDefinition& kernel)
+{
+    if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
+    {
+        return false;
+    }
+    const auto binding = flydslSdpaRdnaBinding(bound);
+    if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP)
+    {
+        return false;
+    }
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    const auto& o = requireTensor(context, binding.o);
+    auto problem = problemFor(q, k);
+    problem.numVHeads = v.dims()->Get(HEAD_AXIS);
+    problem.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
+    if(problem.numVHeads != problem.numKvHeads || problem.batch > GRID_YZ_LIMIT
+       || problem.numKvHeads > GRID_YZ_LIMIT)
+    {
+        return false;
+    }
+    // TDM rows are 16-byte aligned. Physical BHSD/BSHD, packed QKV and
+    // independent noncompact row pitches are otherwise retained.
+    for(const auto* tensor : {&q, &k, &v, &o})
+    {
+        for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
+        {
+            if((axis != BATCH_AXIS || !binding.packed()) && tensor->dims()->Get(axis) > 1
+               && tensor->strides()->Get(axis) % 8 != 0)
+            {
+                return false;
+            }
+        }
+        if(!sequenceSpanFits(*tensor, binding.packed(), 2))
+        {
+            return false;
+        }
+    }
+    if(binding.stats != NO_STATS
+       && !sequenceSpanFits(requireTensor(context, binding.stats), binding.packed(), sizeof(float)))
+    {
+        return false;
+    }
+    const auto dtype = kernelDataTypeName(problem.dataType);
+    const auto tiles = integerMetadata(kernel, "query_tiles");
+    const auto blockM = integerMetadata(kernel, BLOCK_M_FIELD);
+    const auto ratio = problem.numHeads / problem.numKvHeads;
+    if(!dtype.has_value() || stringMetadata(kernel, DTYPE_FIELD) != *dtype
+       || integerMetadata(kernel, HEAD_DIM_FIELD) != problem.headDim
+       || integerMetadata(kernel, HEAD_DIM_V_FIELD) != problem.headDimV
+       || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != problem.headDim
+       || integerMetadata(kernel, "gqa_ratio") != ratio || (ratio != 1 && ratio != 4 && ratio != 8)
+       || integerMetadata(kernel, "block_threads") != BLOCK_THREADS || !tiles.has_value()
+       || (*tiles != 1 && *tiles != 2) || !blockM.has_value() || *blockM != 128 * *tiles
+       || integerMetadata(kernel, HAS_BIAS_FIELD) != 0
+       || integerMetadata(kernel, HAS_DROPOUT_FIELD) != 0
+       || integerMetadata(kernel, HAS_SINK_FIELD) != (binding.sink == NO_SINK ? 0 : 1)
+       || integerMetadata(kernel, CAUSAL_FIELD)
+              != (binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED ? 1 : 0))
+    {
+        return false;
+    }
+    return gridX(problem, *blockM).has_value();
+}
+
+double score(const MatchContext& /*context*/,
+             const BoundTokens& /*bound*/,
+             const KernelDefinition& kernel)
+{
+    return static_cast<double>(kernel.priority);
+}
+
+// The exact AIW-compatible 50-slot ABI; the gfx1250 algorithm has its own
+// grid/mask/varlen semantics, not AIW's sentinel or query-head grid.
+const std::vector<KernelArgument>& signature()
+{
+    static const auto s_signature = [] {
+        const KernelArgument pointer{"global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, ""};
+        const KernelArgument i32{"by_value", static_cast<uint32_t>(sizeof(int32_t)), 0, ""};
+        const KernelArgument f32{"by_value", static_cast<uint32_t>(sizeof(float)), 0, ""};
+        const KernelArgument i64{"by_value", static_cast<uint32_t>(sizeof(int64_t)), 0, ""};
+        std::vector<KernelArgument> arguments(10, pointer);
+        arguments.insert(arguments.end(), 6, i32);
+        arguments.insert(arguments.end(), {pointer, pointer, i64, pointer, pointer, i32, f32});
+        arguments.insert(arguments.end(), 4, i32);
+        arguments.push_back(f32);
+        arguments.insert(arguments.end(), 15, i64);
+        arguments.insert(arguments.end(), {pointer, i64, i64, i32, i64, i64, i64});
+        return arguments;
+    }();
+    return s_signature;
+}
+
+class PreparedPrefill : public PreparedDispatch
+{
+public:
+    PreparedPrefill(IngestorKernelCode code,
+                    FlydslSdpaRdnaBinding binding,
+                    SdpaProblem problem,
+                    std::optional<hipdnn_plugin_sdk::ScalarOperand> scale,
+                    std::array<OperandStrides, 5> strides)
+        : code(std::move(code))
+        , binding(binding)
+        , problem(problem)
+        , scale(scale)
+        , strides(strides)
+    {
+    }
+
+    IngestorKernelCode code;
+    FlydslSdpaRdnaBinding binding;
+    SdpaProblem problem;
+    std::optional<hipdnn_plugin_sdk::ScalarOperand> scale;
+    std::array<OperandStrides, 5> strides;
+};
+
+class PrefillDispatchHandler : public IKernelDispatchHandler<Handle>
+{
+public:
+    PrefillDispatchHandler(const compilation::IKernelCompiler& compiler,
+                           const compilation::KpackKernelLoader& loader)
+        : _compiler(compiler)
+        , _loader(loader)
+    {
+    }
+
+    size_t workspaceBytes(const MatchContext& /*context*/,
+                          const BoundTokens& /*bound*/,
+                          const KernelDefinition& /*kernel*/) const override
+    {
+        return 0;
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens& bound,
+                                              const KernelDefinition& kernel) const override
+    {
+        if(!kernelMatches(context, bound, kernel))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "flydsl_sdpa_gfx1250_prefill: incompatible candidate");
+        }
+        const auto binding = flydslSdpaRdnaBinding(bound);
+        const auto& q = requireTensor(context, binding.q);
+        const auto& k = requireTensor(context, binding.k);
+        const auto& v = requireTensor(context, binding.v);
+        const auto& o = requireTensor(context, binding.o);
+        auto problem = problemFor(q, k);
+        problem.numVHeads = v.dims()->Get(HEAD_AXIS);
+        problem.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
+        const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
+        auto code
+            = buildIngestorKernelCode(_compiler, _loader, context, kernel, options, signature());
+        code.setBlockSize(static_cast<unsigned int>(BLOCK_THREADS), 1, 1);
+        code.setGridSize(
+            static_cast<unsigned int>(*gridX(problem, *integerMetadata(kernel, BLOCK_M_FIELD))),
+            static_cast<unsigned int>(problem.numKvHeads),
+            static_cast<unsigned int>(problem.batch));
+        std::optional<hipdnn_plugin_sdk::ScalarOperand> scale;
+        if(binding.scaleSource == ScaleSource::TENSOR)
+        {
+            scale = hipdnn_plugin_sdk::makeScalarOperand(
+                context.graph.getTensorMap(), binding.scale, "scale");
+        }
+        const std::array<OperandStrides, 5> strides{
+            stridesOf(q),
+            stridesOf(k),
+            stridesOf(v),
+            stridesOf(o),
+            binding.stats == NO_STATS ? OperandStrides{}
+                                      : stridesOf(requireTensor(context, binding.stats))};
+        return std::make_unique<PreparedPrefill>(std::move(code), binding, problem, scale, strides);
+    }
+
+    void launch(const Handle& handle,
+                const PreparedDispatch& dispatch,
+                const hipdnnPluginDeviceBuffer_t* buffers,
+                uint32_t count,
+                void* /*workspace*/) const override
+    {
+        const auto& prepared = dynamic_cast<const PreparedPrefill&>(dispatch);
+        const auto& binding = prepared.binding;
+        const auto& p = prepared.problem;
+        flydsl_sdpa_gfx1250::validateBuffers(binding, buffers, count);
+        const float scale = launchScale(binding, prepared.scale, buffers, count, false);
+        void* q = hipdnn_plugin_sdk::findDeviceBuffer(binding.q, buffers, count).ptr;
+        void* k = hipdnn_plugin_sdk::findDeviceBuffer(binding.k, buffers, count).ptr;
+        void* v = hipdnn_plugin_sdk::findDeviceBuffer(binding.v, buffers, count).ptr;
+        void* o = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, buffers, count).ptr;
+        void* lse = optionalBuffer(binding.stats, buffers, count);
+        void* sink = optionalBuffer(binding.sink, buffers, count);
+        void* offsetsQ = optionalBuffer(binding.raggedOffsetQ, buffers, count);
+        void* offsetsK = optionalBuffer(binding.raggedOffsetKv, buffers, count);
+        const int32_t bits = (binding.packed() ? COMPACT_VARLEN_BITS : 0)
+                             | (binding.alignBottomRight != 0 ? BOTTOM_RIGHT_BIT : 0);
+        const auto& s = prepared.strides;
+        void* absent = nullptr;
+        constexpr int64_t ZERO_STRIDE = 0;
+        prepared.code.kernelForStream(handle.getStream())
+            .launch(handle.getStream(),
+                    q,
+                    k,
+                    v,
+                    absent,
+                    o,
+                    lse,
+                    offsetsQ,
+                    absent,
+                    offsetsK,
+                    absent,
+                    bits,
+                    static_cast<int32_t>(binding.packed() ? p.batch : 0),
+                    static_cast<int32_t>(p.seqLenQ),
+                    static_cast<int32_t>(p.seqLenKv),
+                    static_cast<int32_t>(binding.leftBound),
+                    static_cast<int32_t>(binding.rightBound),
+                    absent,
+                    absent,
+                    int64_t{0},
+                    absent,
+                    absent,
+                    int32_t{0},
+                    1.0F,
+                    static_cast<int32_t>(p.numHeads),
+                    static_cast<int32_t>(p.numKvHeads),
+                    static_cast<int32_t>(p.headDim),
+                    static_cast<int32_t>(p.headDimV),
+                    scale,
+                    s[0].batch,
+                    s[0].head,
+                    s[0].sequence,
+                    s[1].batch,
+                    s[1].head,
+                    s[1].sequence,
+                    s[2].batch,
+                    s[2].head,
+                    s[2].sequence,
+                    s[3].batch,
+                    s[3].head,
+                    s[3].sequence,
+                    ZERO_STRIDE,
+                    ZERO_STRIDE,
+                    ZERO_STRIDE,
+                    sink,
+                    binding.sinkStride,
+                    ZERO_STRIDE,
+                    static_cast<int32_t>(p.numVHeads),
+                    s[4].batch,
+                    s[4].head,
+                    s[4].sequence);
+    }
+
+private:
+    const compilation::IKernelCompiler& _compiler;
+    const compilation::KpackKernelLoader& _loader;
+};
+
+compilation::KpackModuleCache& moduleCache()
+{
+    static compilation::KpackModuleCache s_cache;
+    return s_cache;
+}
+
+const flydsl_sdpa::HeadPadDispatchHandler& dispatchHandler()
+{
+    static const HipMlopsKernelCompiler s_compiler;
+    static const compilation::KpackKernelLoader s_loader(moduleCache());
+    static const PrefillDispatchHandler s_inner(s_compiler, s_loader);
+    static const flydsl_sdpa::HeadPadDispatchHandler s_handler(s_inner, s_loader);
+    return s_handler;
+}
+
+using Matchers = flydsl_sdpa::HeadPadMatchers<&graphMatches, &kernelMatches, &score>;
+} // namespace
+
+void registerFlydslSdpaGfx1250PrefillSymbols(SymbolScope<Handle>& scope)
+{
+    scope.add(std::string(GRAPH_MATCHER_SYMBOL), &Matchers::graphMatches);
+    scope.add(std::string(KERNEL_MATCHER_SYMBOL), &Matchers::kernelMatches);
+    scope.add(std::string(SCORE_SYMBOL), &Matchers::score);
+    scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
+}
+
+void resetFlydslSdpaGfx1250PrefillModuleCache()
+{
+    moduleCache().clear();
+}
+} // namespace hip_kernel_provider::kernel_ingestor_engine
+
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

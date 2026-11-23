@@ -3,10 +3,9 @@
 
 """Builds the hipDNN SDPA graph for a :class:`~._problem.Problem`.
 
-Needs the ``hipdnn_frontend`` bindings but no handle and no device: every tensor is
-declared with ``Graph.tensor_like`` from the caller's torch tensor, then re-declared
-with the slot's dims and strides (they differ only for packed varlen). The graph can
-be serialized with ``Graph.to_json()`` straight after :func:`build`.
+Needs the ``hipdnn_frontend`` bindings but no handle and no device. Runtime
+tensors use ``Graph.tensor_like``; metadata-only applicability uses
+``Graph.tensor`` with the same slot dimensions, strides and dtype.
 
 Bindings used (``projects/hipdnn/python/frontend_bindings/src``):
 
@@ -46,12 +45,23 @@ def frontend():
 def _declare(hipdnn, prob: Problem, role: str, uid: int, declared: dict):
     """The graph tensor for ``role``: torch metadata, slot dims/strides, uid, ragged offset."""
     slot = prob.slots[role]
-    t = hipdnn.Graph.tensor_like(prob.tensors[role].detach(), role)
-    # A CPU producer would otherwise become a runtime pass-by-value tensor.
-    t.set_is_pass_by_value(False)
-    t.set_dim(list(slot.dims)).set_stride(list(slot.strides)).set_uid(uid)
+    source = prob.tensors[role]
+    if source.device.type == "meta":
+        t = hipdnn.Graph.tensor(
+            dim=list(slot.dims),
+            stride=list(slot.strides),
+            data_type=slot.dtype,
+            name=role,
+            uid=uid,
+        )
+    else:
+        t = hipdnn.Graph.tensor_like(source.detach(), role)
+        # A CPU producer would otherwise become a runtime pass-by-value tensor.
+        t.set_is_pass_by_value(False)
+        t.set_dim(list(slot.dims)).set_stride(list(slot.strides)).set_uid(uid)
     if slot.ragged is not None:
         t.set_ragged_offset(declared[slot.ragged])
+        t.set_ragged_offset_multiplier(slot.strides[2])
     declared[role] = t
     return t
 
@@ -65,6 +75,7 @@ def _configure_output(out, meta, ragged) -> None:
     out.set_output(True)
     if ragged is not None:
         out.set_ragged_offset(ragged)
+        out.set_ragged_offset_multiplier(meta.get_ragged_offset_multiplier())
 
 
 def _apply_common(hipdnn, attrs, prob: Problem, t) -> None:
@@ -167,6 +178,8 @@ _REQUIRED = {
         "set_stride",
         "set_uid",
         "set_ragged_offset",
+        "set_ragged_offset_multiplier",
+        "get_ragged_offset_multiplier",
         "set_name",
         "set_data_type",
         "set_output",

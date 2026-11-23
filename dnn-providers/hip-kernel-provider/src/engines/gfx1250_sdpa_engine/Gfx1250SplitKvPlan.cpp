@@ -1,0 +1,285 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include "AlgorithmPlans.hpp"
+#include "SplitKvLaunch.hpp"
+#include "device/ScopedDevice.hpp"
+#include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
+
+#include <array>
+#include <hipdnn_plugin_sdk/DeviceQuery.hpp>
+#include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <string>
+#include <string_view>
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+namespace
+{
+namespace graph = kernel_ingestor_engine::sdpa_graph;
+using namespace hipdnn_flatbuffers_sdk::data_objects;
+using Dims = std::array<int64_t, 4>;
+constexpr auto D = splitkv::HEAD_DIM;
+constexpr size_t WORKSPACE_ALIGNMENT = 32; // FP32x8 partial stores
+
+struct Schedule
+{
+    int b, h, hk, sq, sk;
+    bool bshd;
+    int bfSplits, f16Splits;
+};
+
+// Short-query winners from algorithm-gap/split-kv-gpu3.json (four waves).
+constexpr Schedule SCHEDULES[] = {
+    {1, 32, 8, 1, 2048, true, 16, 16},
+    {4, 32, 8, 1, 4096, false, 8, 16},
+    {1, 16, 1, 16, 4096, true, 8, 8},
+    {2, 32, 8, 32, 1024, true, 2, 2},
+};
+
+struct Match
+{
+    splitkv::Forward args{};
+    std::array<int64_t, 5> uids{};
+    std::array<size_t, 5> bytes{};
+    size_t workspace = 0;
+    bool bf16 = false;
+};
+
+bool plain(const SdpaAttributes& a)
+{
+    return a.implementation() == AttentionImplementation::AUTO
+           && a.stats_tensor_uid().has_value() && a.generate_stats().value_or(true)
+           && !a.scale_tensor_uid().has_value() && !a.attn_mask_tensor_uid().has_value()
+           && !a.sink_token_tensor_uid().has_value() && !a.alibi_mask() && !a.padding_mask()
+           && !a.causal_mask() && !a.causal_mask_bottom_right() && a.left_bound().value_or(-1) == -1
+           && a.right_bound().value_or(-1) == -1 && !a.seq_len_q_tensor_uid().has_value()
+           && !a.seq_len_kv_tensor_uid().has_value() && !a.cu_seq_len_q_tensor_uid().has_value()
+           && !a.cu_seq_len_kv_tensor_uid().has_value() && !a.max_seq_len_kv().has_value()
+           && !a.page_table_k_tensor_uid().has_value() && !a.page_table_v_tensor_uid().has_value()
+           && !a.block_mask_tensor_uid().has_value() && a.dropout_probability().value_or(0) == 0
+           && !a.seed_tensor_uid().has_value() && !a.offset_tensor_uid().has_value()
+           && !a.dropout_mask_tensor_uid().has_value() && !a.dropout_scale_tensor_uid().has_value()
+           && !a.rng_dump_tensor_uid().has_value() && !a.max_tensor_uid().has_value()
+           && !a.sum_exp_tensor_uid().has_value() && !a.descale_q_tensor_uid().has_value()
+           && !a.descale_k_tensor_uid().has_value() && !a.descale_v_tensor_uid().has_value()
+           && !a.descale_s_tensor_uid().has_value() && !a.scale_s_tensor_uid().has_value()
+           && !a.scale_o_tensor_uid().has_value() && !a.amax_s_tensor_uid().has_value()
+           && !a.amax_o_tensor_uid().has_value();
+}
+
+bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
+{
+    const auto h = dims[1], s = dims[2], d = dims[3];
+    const Dims expected{h * s * d, bshd ? d : s * d, bshd ? h * d : d, 1};
+    for(uint32_t i = 0; i < dims.size(); ++i)
+    {
+        const auto stride = t.strides()->Get(i);
+        if(t.dims()->Get(i) != dims[i] || stride < 0
+           || (dims[i] != 1 && stride != expected[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<Match> match(const MatchContext& context, size_t cap)
+{
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    const auto wave = context.deviceProperties.warpSize;
+    const auto* a = graph::sdpaNode(context);
+    if(arch.substr(0, arch.find(':')) != "gfx1250" || (wave != 0 && wave != 32)
+       || a == nullptr || context.graph.getGraph().is_override_shape_enabled()
+       || !graph::computesInFloat(context) || !plain(*a))
+    {
+        return std::nullopt;
+    }
+
+    Match m;
+    m.uids = {a->q_tensor_uid(), a->k_tensor_uid(), a->v_tensor_uid(), a->o_tensor_uid(),
+              *a->stats_tensor_uid()};
+    std::array<const TensorAttributes*, 5> tensors{};
+    for(size_t i = 0; i < tensors.size(); ++i)
+    {
+        const auto* t = graph::findTensor(context, m.uids[i]);
+        if(t == nullptr || !graph::isWellFormedOperand(*t) || t->ragged_offset_tensor_uid().has_value()
+           || t->ragged_offset_multiplier() != 1 || !graph::declaresAlignment(*t, i == 4 ? 4 : 16))
+        {
+            return std::nullopt;
+        }
+        for(size_t j = 0; i >= 3 && j < i; ++j)
+        {
+            if(m.uids[i] == m.uids[j])
+            {
+                return std::nullopt;
+            }
+        }
+        tensors[i] = t;
+    }
+
+    const auto p = graph::problemFor(*tensors[0], *tensors[1]);
+    const auto dtype = p.dataType;
+    const auto scale = a->attn_scale_value().value_or(1.0f);
+    if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF) || p.headSize != D
+       || (a->mma_core_mode() != DataType::UNSET && a->mma_core_mode() != dtype)
+       || !(static_cast<double>(scale) >= -graph::MAX_SOFTMAX_SCALE
+            && static_cast<double>(scale) <= graph::MAX_SOFTMAX_SCALE))
+    {
+        return std::nullopt;
+    }
+    m.bf16 = dtype == DataType::BFLOAT16;
+    for(const auto& s : SCHEDULES)
+    {
+        if(p.batch != s.b || p.numQueryHeads != s.h || p.numKvHeads != s.hk
+           || p.seqLenQ != s.sq || p.seqLenKv != s.sk)
+        {
+            continue;
+        }
+        const Dims q{s.b, s.h, s.sq, D}, kv{s.b, s.hk, s.sk, D}, stats{s.b, s.h, s.sq, 1};
+        const std::array<Dims, 5> dimensions{q, kv, kv, q, stats};
+        const std::array<splitkv::Stride*, 5> strides{
+            &m.args.q, &m.args.k, &m.args.v, &m.args.o, &m.args.stats};
+        for(size_t i = 0; i < tensors.size(); ++i)
+        {
+            const auto& t = *tensors[i];
+            const auto& dims = dimensions[i];
+            if(t.data_type() != (i == 4 ? DataType::FLOAT : dtype)
+               || (!packed(t, dims, s.bshd) && !(i == 4 && packed(t, dims, !s.bshd))))
+            {
+                return std::nullopt;
+            }
+            // Ignore strides of singleton axes rather than carrying arbitrary values to device.
+            const auto stride = [&](uint32_t axis) {
+                return dims[axis] == 1 ? int64_t{0} : t.strides()->Get(axis);
+            };
+            *strides[i] = {stride(0), stride(1), stride(2)};
+            m.bytes[i] = static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3])
+                         * (i == 4 ? sizeof(float) : sizeof(uint16_t));
+        }
+        m.args.batch = s.b;
+        m.args.heads = s.h;
+        m.args.kv_heads = s.hk;
+        m.args.sq = s.sq;
+        m.args.sk = s.sk;
+        m.args.scale = scale;
+        m.args.splits = m.bf16 ? s.bfSplits : s.f16Splits;
+        if(m.args.splits > 1)
+        {
+            m.workspace = static_cast<size_t>(s.b * s.h * s.sq * m.args.splits * (D + 2))
+                          * sizeof(float);
+            if(m.workspace > cap)
+            {
+                m.workspace = 0;
+                m.args.splits = 1;
+            }
+        }
+        return m;
+    }
+    return std::nullopt;
+}
+
+[[noreturn]] void badBuffer(const char* detail)
+{
+    throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, detail);
+}
+
+bool overlaps(const void* a, size_t aBytes, const void* b, size_t bBytes)
+{
+    const auto x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
+    return x <= y ? y - x < aBytes : x - y < bBytes;
+}
+
+class SplitKvPlan final : public Plan
+{
+public:
+    SplitKvPlan(Match matched, int device) : _matched(matched), _device(device) {}
+
+    size_t getWorkspaceSize(const Handle&) const override { return _matched.workspace; }
+
+    void execute(const Handle& handle,
+                 const hipdnnPluginDeviceBuffer_t* buffers,
+                 uint32_t count,
+                 void* workspace) const override
+    {
+        if(buffers == nullptr)
+        {
+            badBuffer("gfx1250 split-KV: missing device buffer list");
+        }
+        std::array<void*, 5> ptrs{};
+        for(size_t i = 0; i < ptrs.size(); ++i)
+        {
+            auto* ptr = hipdnn_plugin_sdk::findDeviceBuffer(_matched.uids[i], buffers, count).ptr;
+            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % (i == 4 ? 4 : 16) != 0)
+            {
+                badBuffer("gfx1250 split-KV: null or misaligned operand");
+            }
+            for(size_t j = 0; i >= 3 && j < i; ++j)
+            {
+                if(overlaps(ptr, _matched.bytes[i], ptrs[j], _matched.bytes[j]))
+                {
+                    badBuffer("gfx1250 split-KV: overlapping output and operand");
+                }
+            }
+            ptrs[i] = ptr;
+        }
+        if(_matched.workspace != 0)
+        {
+            if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % WORKSPACE_ALIGNMENT != 0)
+            {
+                badBuffer("gfx1250 split-KV: missing or misaligned workspace");
+            }
+            for(size_t i = 0; i < ptrs.size(); ++i)
+            {
+                if(overlaps(workspace, _matched.workspace, ptrs[i], _matched.bytes[i]))
+                {
+                    badBuffer("gfx1250 split-KV: workspace overlaps an operand");
+                }
+            }
+        }
+        const splitkv::Buffers args{static_cast<const uint16_t*>(ptrs[0]),
+                                   static_cast<const uint16_t*>(ptrs[1]),
+                                   static_cast<const uint16_t*>(ptrs[2]),
+                                   static_cast<uint16_t*>(ptrs[3]),
+                                   static_cast<float*>(ptrs[4]),
+                                   static_cast<float*>(workspace)};
+        const auto stream = handle.getStream();
+        int streamDevice = -1;
+        if(hipdnn_plugin_sdk::getDeviceFromStream(stream, &streamDevice) != hipSuccess
+           || streamDevice != _device)
+        {
+            badBuffer("gfx1250 split-KV: invalid execution stream device");
+        }
+        const device::ScopedDevice bind(_device);
+        if(!bind.bound())
+        {
+            badBuffer("gfx1250 split-KV: cannot bind execution device");
+        }
+        const auto status = splitkv::launchForward(_matched.bf16, _matched.args, args, stream);
+        if(status != hipSuccess)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                std::string("gfx1250 split-KV launch failed: ") + hipGetErrorString(status));
+        }
+    }
+
+private:
+    const Match _matched;
+    const int _device;
+};
+} // namespace
+
+std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap)
+{
+    const auto matched = match(context, cap);
+    return matched ? std::optional<size_t>{matched->workspace} : std::nullopt;
+}
+
+std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap)
+{
+    const auto matched = match(context, cap);
+    return matched ? std::make_unique<SplitKvPlan>(*matched, context.deviceId) : nullptr;
+}
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine

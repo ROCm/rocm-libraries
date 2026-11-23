@@ -26,6 +26,7 @@ import pytest
 FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
 from generators import _manifest  # noqa: E402
+from generators import gen_sdpa_gfx1250_bwd  # noqa: E402
 from generators._ops import OP_KERNEL_DIRS  # noqa: E402
 
 GENERATORS = FLYDSL / "generators"
@@ -39,7 +40,14 @@ SHARED_KERNEL_PACKAGES = {"common"}
 def _arch_for(op: str) -> str:
     from generators._instances import instances_for  # noqa: PLC0415
 
-    for arch in ("gfx11-generic", "gfx12-generic", "gfx950", "gfx942", "gfx90a"):
+    for arch in (
+        "gfx11-generic",
+        "gfx12-generic",
+        "gfx950",
+        "gfx942",
+        "gfx90a",
+        "gfx1250",
+    ):
         try:
             if instances_for(op, arch):
                 return arch
@@ -64,6 +72,9 @@ def test_every_generator_has_a_registry_row_and_every_row_a_generator() -> None:
     generators = {
         path.stem.removeprefix("gen_") for path in GENERATORS.glob("gen_*.py")
     }
+    # The concrete backward entry point generates the three existing slots as a unit.
+    generators.remove("sdpa_gfx1250_bwd")
+    assert set(gen_sdpa_gfx1250_bwd.OPS) <= generators
     assert generators == set(OP_KERNEL_DIRS)
 
 
@@ -189,7 +200,15 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         # verify_layout lives here; the helper-op generators call it too.
         (
             "generators/_sdpa_rdna_build.py",
-            {"sdpa_rdna", "sdpa_rdna_decode", "sdpa_dropout_mask", "sdpa_head_pad"},
+            {
+                "sdpa_rdna",
+                "sdpa_rdna_decode",
+                "sdpa_dropout_mask",
+                "sdpa_head_pad",
+                "sdpa_gfx1250",
+                "sdpa_gfx1250_dropout_mask",
+                "sdpa_gfx1250_head_pad",
+            },
         ),
         ("generators/gen_rmsnorm.py", {"rmsnorm"}),
         ("generators/_codeobject.py", set(OP_KERNEL_DIRS)),
@@ -207,6 +226,8 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_cdna_dualwave",
                 "sdpa_cdna_decode",
                 "sdpa_dropout_mask",
+                "sdpa_gfx1250",
+                "sdpa_gfx1250_dropout_mask",
                 "sdpa_bwd_prep",
                 "sdpa_bwd_dkdv",
                 "sdpa_bwd_dq",
@@ -233,12 +254,12 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         # The mask writer's own directory restamps it alone.
         (
             "kernels_src/kernels/dropout_mask/sdpa_dropout_mask.py",
-            {"sdpa_dropout_mask"},
+            {"sdpa_dropout_mask", "sdpa_gfx1250_dropout_mask"},
         ),
         # The head-dim padding copy's directory restamps it alone.
         (
             "kernels_src/kernels/head_pad/sdpa_head_pad.py",
-            {"sdpa_head_pad"},
+            {"sdpa_head_pad", "sdpa_gfx1250_head_pad"},
         ),
         (
             "kernels_src/kernels/attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py",

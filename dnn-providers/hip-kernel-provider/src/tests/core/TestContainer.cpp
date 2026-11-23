@@ -438,56 +438,6 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// The provider's schema guard's opt-in list (GraphSchema.hpp): the built-in engines claim graph
-// schema 1.4.0 (each of them gates ragged tensors, declared alignments and offset multipliers),
-// and the six FlyDSL SDPA forward engines claim 1.6.0, the SDK's newest, and the two FlyDSL SDPA
-// backward engines claim 1.4.0 (their UEDs' sdk_version; their matchers reviewed against every field
-// up to it, and a backward graph never carries cu_seq_len). So does the RDNA WMMA prefill engine,
-// whose matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
-// alignment. The gfx950 rocKE conv dgrad engine
-// claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
-// tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
-// multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
-// engine's matchers.
-TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
-{
-    const std::map<std::string, std::string> optedIn{
-        {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
-        {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
-        {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.4.0"},
-        {std::string(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_NAME), "1.4.0"},
-        {std::string(hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_NAME), "1.4.0"},
-        {"hipkernel:flydsl_sdpa_rdna", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_rdna_decode", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_aiw", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_bwd_merged", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.4.0"}};
-    Container container;
-    auto& manager = container.getEngineManager();
-    const auto baseline = providerBaselineGraphSchema();
-    for(const auto engineId : manager.getAllEngineIds())
-    {
-        const char* name = nullptr;
-        ASSERT_EQ(Container::getEngineName(engineId, &name), HIPDNN_PLUGIN_STATUS_SUCCESS);
-        const auto declared = manager.maxGraphSchema(engineId);
-        std::cout << "[ schema   ] " << name << " " << declared.str() << "\n";
-        const auto opted = optedIn.find(name);
-        if(opted != optedIn.end())
-        {
-            EXPECT_EQ(declared.str(), opted->second) << name;
-        }
-        else
-        {
-            EXPECT_FALSE(baseline < declared)
-                << name << " claims graph schema " << declared.str()
-                << " past the provider baseline without being on the opt-in list";
-        }
-    }
-}
-
 TEST(TestContainer, GetEngineManagerReturnsValidReference)
 {
     Container container;

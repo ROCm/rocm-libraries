@@ -1,0 +1,223 @@
+# Copyright (c) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+"""Dense split FlashAttention backward, adapted from AOTriton modules/flash/kernel."""
+
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _load(X, b, h, rows, cols, sz, sh, sm, length, width):
+    ptr = X + b.to(tl.int64) * sz + h.to(tl.int64) * sh
+    return tl.load(
+        ptr + rows[:, None] * sm + cols[None, :],
+        (rows[:, None] < length) & (cols[None, :] < width),
+        other=0,
+    )
+
+
+@triton.jit
+def _store(X, x, b, h, rows, cols, sz, sh, sm, length, width):
+    ptr = X + b.to(tl.int64) * sz + h.to(tl.int64) * sh
+    tl.store(
+        ptr + rows[:, None] * sm + cols[None, :],
+        x,
+        (rows[:, None] < length) & (cols[None, :] < width),
+    )
+
+
+@triton.jit
+def _stats_offset(b, h, Hq, Sq, rows):
+    return (b.to(tl.int64) * Hq + h) * Sq + rows
+
+
+@triton.jit
+def _probability_and_ds(
+    q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE: tl.constexpr
+):
+    offset = _stats_offset(b, h, Hq, Sq, m)
+    l = tl.load(L + offset, m < Sq, other=float("inf"))
+    delta = tl.load(Delta + offset, m < Sq, other=0)
+    valid = (m[:, None] < Sq) & (n[None, :] < Sk)
+    if CAUSAL_TYPE == 1:
+        valid = valid & (n[None, :] <= m[:, None])
+    elif CAUSAL_TYPE == 2:
+        valid = valid & (n[None, :] <= m[:, None] + (Sk - Sq))
+    logits = tl.dot(q, tl.trans(k), input_precision="ieee") * qk_scale
+    active = valid & (l[:, None] != float("inf"))
+    p = tl.where(active, tl.exp2(logits - l[:, None]), 0)
+    dp = tl.dot(do, tl.trans(v), input_precision="ieee")
+    ds = tl.where(active, p * (dp - delta[:, None]), 0)
+    return p, ds
+
+
+@triton.jit
+def _gradient_dot(weights, x, acc):
+    rounded = weights.to(x.dtype)
+    acc = tl.dot(rounded, x, acc, input_precision="ieee")
+    if x.dtype == tl.bfloat16:
+        # Recover FP32 weight precision before the gradient reduction.
+        residual = (weights - rounded.to(tl.float32)).to(tl.bfloat16)
+        acc = tl.dot(residual, x, acc, input_precision="ieee")
+    return acc
+
+
+@triton.jit
+def bwd_preprocess(
+    O,
+    DO,
+    Stats,
+    L,
+    Delta,
+    stride_oz,
+    stride_oh,
+    stride_om,
+    stride_doz,
+    stride_doh,
+    stride_dom,
+    stride_statsz,
+    stride_statsh,
+    stride_statsm,
+    Sq,
+    Dv,
+    HEAD_DIM_MAX: tl.constexpr,
+):
+    m = tl.program_id(0) * 32 + tl.arange(0, 32)
+    h = tl.program_id(1)
+    b = tl.program_id(2)
+    d = tl.arange(0, HEAD_DIM_MAX)
+    o = _load(O, b, h, m, d, stride_oz, stride_oh, stride_om, Sq, Dv)
+    do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
+    delta = tl.sum(o.to(tl.float32) * do.to(tl.float32), axis=1)
+    stats = tl.load(
+        Stats
+        + b.to(tl.int64) * stride_statsz
+        + h.to(tl.int64) * stride_statsh
+        + m * stride_statsm,
+        m < Sq,
+        other=-float("inf"),
+    )
+    l = tl.where(stats == -float("inf"), float("inf"), stats * 1.4426950408889634)
+    offset = _stats_offset(b, h, tl.num_programs(1), Sq, m)
+    tl.store(L + offset, l, m < Sq)
+    tl.store(Delta + offset, delta, m < Sq)
+
+
+@triton.jit
+def bwd_kernel_dk_dv(
+    Q,
+    K,
+    V,
+    sm_scale,
+    DO,
+    DK,
+    DV,
+    L,
+    Delta,
+    stride_qz,
+    stride_qh,
+    stride_qm,
+    stride_kz,
+    stride_kh,
+    stride_km,
+    stride_vz,
+    stride_vh,
+    stride_vm,
+    stride_doz,
+    stride_doh,
+    stride_dom,
+    stride_dkz,
+    stride_dkh,
+    stride_dkm,
+    stride_dvz,
+    stride_dvh,
+    stride_dvm,
+    Hq,
+    Hkv,
+    Sq,
+    Sk,
+    Dq,
+    Dv,
+    HEAD_DIM_MAX: tl.constexpr,
+    CAUSAL_TYPE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    n = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    hk = tl.program_id(1)
+    b = tl.program_id(2)
+    d = tl.arange(0, HEAD_DIM_MAX)
+    k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
+    v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
+    dk = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
+    dv = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
+    group = Hq // Hkv
+    qk_scale = sm_scale * 1.4426950408889634
+    # One owner per KV tile: reduce all query tiles and grouped heads locally.
+    for h in range(hk * group, (hk + 1) * group):
+        for start in range(0, Sq, BLOCK):
+            m = start + tl.arange(0, BLOCK)
+            q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
+            do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
+            p, ds = _probability_and_ds(
+                q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
+            )
+            dv = _gradient_dot(tl.trans(p), do, dv)
+            dk = _gradient_dot(tl.trans(ds), q, dk)
+    _store(DK, dk * sm_scale, b, hk, n, d, stride_dkz, stride_dkh, stride_dkm, Sk, Dq)
+    _store(DV, dv, b, hk, n, d, stride_dvz, stride_dvh, stride_dvm, Sk, Dv)
+
+
+@triton.jit
+def bwd_kernel_dq(
+    Q,
+    K,
+    V,
+    sm_scale,
+    DO,
+    DQ,
+    L,
+    Delta,
+    stride_qz,
+    stride_qh,
+    stride_qm,
+    stride_kz,
+    stride_kh,
+    stride_km,
+    stride_vz,
+    stride_vh,
+    stride_vm,
+    stride_doz,
+    stride_doh,
+    stride_dom,
+    stride_dqz,
+    stride_dqh,
+    stride_dqm,
+    Hq,
+    Hkv,
+    Sq,
+    Sk,
+    Dq,
+    Dv,
+    HEAD_DIM_MAX: tl.constexpr,
+    CAUSAL_TYPE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    m = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    h = tl.program_id(1)
+    b = tl.program_id(2)
+    hk = h // (Hq // Hkv)
+    d = tl.arange(0, HEAD_DIM_MAX)
+    q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
+    do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
+    dq = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
+    qk_scale = sm_scale * 1.4426950408889634
+    for start in range(0, Sk, BLOCK):
+        n = start + tl.arange(0, BLOCK)
+        k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
+        v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
+        _, ds = _probability_and_ds(
+            q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
+        )
+        dq = _gradient_dot(ds, k, dq)
+    _store(DQ, dq * sm_scale, b, h, m, d, stride_dqz, stride_dqh, stride_dqm, Sq, Dq)

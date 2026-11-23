@@ -85,6 +85,51 @@ Packaging probes pack descriptors with the real packer for one explicit architec
 
 With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, the shipped rocKE descriptor bundles keep their large files (the KDPs, kernel objects, and heuristic model files) in DVC, not git. Each trained model is its own output: `heuristics/<ued-id>/<role>/<arch>/<metric>/model.bin` with a `model.bin.dvc` pointer beside its `heuristic.uhd.json`. FlyDSL's prebuilt kernels (one folder per op and target, under `descriptors/FlyDSL/`) do the same when `HIPKERNELPROVIDER_ENABLE_FLYDSL` is ON with the kernel ingestor, and are checked the same way. Run `dvc pull -r ingestor <pointer>.dvc`, or let TheRock's `fetch_sources` do it, to get them. Without the pull, configure warns and the shipped bundle is not packed; builds and tests still run. A model that was not pulled is left out of an otherwise complete bundle: the pack warns, does not ship that model's UHD, and the engine runs with that role off. Release builds should set `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` to make a missing file, a missing model included, an error. To skip the shipped bundles, set `-DHIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` to another tree, such as `descriptor-packaging/examples/descriptors`. See [Large rocKE files live in DVC](src/engines/kernel_ingestor_engine/descriptors/README.md#large-rocke-files-live-in-dvc).
 
+### Source-built gfx1250 SDPA algorithms
+
+`HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS=ON` adds two experimental
+hipDNN engines on Linux. It requires the kernel ingestor (for its graph
+matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
+off and does not require DVC artifacts for these two engines.
+
+- `hipkernel:gfx1250_sdpa_split_kv` accepts the tuned dense BF16/FP16 D128
+  short-query shapes with FP32 LSE. The workspace cap selects either the tuned
+  split and merge or a single-pass, zero-workspace plan.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` accepts the tuned dense FP32 D64
+  batch-one BSHD shapes with saved O/LSE. It uses default-math rocBLAS and
+  declines when the workspace cap is too low; select an existing backward
+  engine instead.
+
+Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
+Select the engines by name for qualification. The option does not change the
+static heuristic ranking or extend the existing engines' feature coverage.
+
+### AOTriton gfx1250 attention
+
+`HIPKERNELPROVIDER_ENABLE_AOTRITON=ON` with the kernel ingestor enables
+`hipkernel:aotriton_sdpa_gfx1250`. It hosts offline-compiled Triton objects
+from AOTriton's gfx1250 forward source; the provider does not link to or load
+Triton or the AOTriton runtime. The flag defaults off and is independent of
+FlyDSL. The AOTriton engine covers dense FP16, BF16 and FP32 with equal or
+unequal Q/K versus V widths up to 256, ordinary or grouped heads, optional
+strided LSE, and either causal diagonal. Enable the FlyDSL companion for
+other supported layouts and features such as bias, dropout, sinks, ragged
+inputs and wider heads.
+
+The same flag enables `hipkernel:aotriton_sdpa_bwd_gfx1250` when its separate
+backward catalog is generated. The dense split backward uses three launches:
+pack Stats and compute Delta, compute dK/dV, then compute dQ. It consumes
+natural-log FP32 Stats and covers dense FP16, BF16 and FP32 with independent
+Q/K and V widths up to 256, shared K/V head mapping, and either causal diagonal.
+It declines bias, dropout, varlen and sliding windows.
+
+The generation commands, compiler and source pins are recorded for
+[forward](src/engines/kernel_ingestor_engine/descriptors/AOTriton/sdpa_gfx1250/gfx1250.SOURCE.md)
+and the [backward generator](aotriton/backward/gen_sdpa_bwd_gfx1250.py).
+Both catalogs can be generated locally before their target directories are
+published to the `ingestor` DVC remote.
+See [gfx1250 coverage and comparison](flydsl/COVERAGE.md#10-sdpa-forward-on-gfx1250).
+
 ### Testing
 
 After building, run the test suites:

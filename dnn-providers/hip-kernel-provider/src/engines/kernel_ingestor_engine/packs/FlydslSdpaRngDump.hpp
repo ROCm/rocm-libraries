@@ -219,6 +219,28 @@ inline std::filesystem::path helperPackPath(const KernelDefinition& attention,
     {
         origin = origin.parent_path();
     }
+    // A compiler-isolated attention family may name another helper op with the
+    // same ABI. Absent metadata retains the existing artifact paths exactly.
+    const std::string_view field = op == "sdpa_head_pad"   ? "head_pad_op"
+                                   : op == DROPOUT_MASK_OP ? "dropout_mask_op"
+                                                           : "";
+    const auto override = attention.metadata.find(std::string(field));
+    std::string overriddenPack;
+    if(!field.empty() && override != attention.metadata.end())
+    {
+        const auto* name = std::get_if<std::string>(&override->second);
+        if(name == nullptr || name->empty()
+           || !std::all_of(name->begin(), name->end(), [](unsigned char c) {
+                  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                         || c == '_';
+              }))
+        {
+            return {};
+        }
+        op = *name;
+        overriddenPack = "flydsl_" + *name + ".kdp.json";
+        packFile = overriddenPack;
+    }
     return origin.parent_path().parent_path() / op / origin.filename() / packFile;
 }
 

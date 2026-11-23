@@ -85,7 +85,7 @@ def _write_manifest(content: Path, op: str, knobs: dict, symbol: str) -> None:
     manifest = {
         "op": op,
         "arch": ARCH,
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": "0.3.4"},
         "instances": [record],
     }
     if op in gd.MAIN_LAUNCH:
@@ -240,7 +240,7 @@ def _dq_manifest(content: Path, rows: list[dict], companions: list[dict]) -> Non
     manifest = {
         "op": "sdpa_bwd_dq",
         "arch": ARCH,
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": "0.3.4"},
         "instances": instances,
         "companions": entries,
     }

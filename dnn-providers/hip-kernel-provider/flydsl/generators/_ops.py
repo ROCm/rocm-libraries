@@ -50,6 +50,10 @@ OP_KERNEL_DIRS = {
     "sdpa_dropout_mask": ("dropout_mask", "attention_rdna4/philox.py"),
     # The head-dim padding copy around an SDPA launch at a head dim off 8 (FlydslSdpaHeadPad.hpp).
     "sdpa_head_pad": ("head_pad",),
+    "sdpa_gfx1250": ("attention_gfx1250", "attention_rdna4/philox.py"),
+    "sdpa_gfx1250_prefill": ("attention_gfx1250_prefill",),
+    "sdpa_gfx1250_head_pad": ("head_pad",),
+    "sdpa_gfx1250_dropout_mask": ("dropout_mask", "attention_rdna4/philox.py"),
     "sdpa_bwd_prep": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dkdv": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dq": _SDPA_BWD_SPLIT_DIRS,

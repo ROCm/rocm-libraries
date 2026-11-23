@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "77d62daf-f3fe-5d91-b34e-64e59cfc336f",
+  "name": "AOTriton gfx1250 SDPA backward selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250.score"
+  }
+}

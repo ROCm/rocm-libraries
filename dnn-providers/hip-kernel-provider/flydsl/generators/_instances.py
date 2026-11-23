@@ -2698,6 +2698,7 @@ SDPA_BWD_GFX11_TARGET = "gfx11-generic"
 SDPA_BWD_CDNA9_TARGETS = ("gfx942", "gfx90a")
 SDPA_BWD_GFX11_KINDS = ("prep", "dkdv", "dq", "dbias_reduce")
 SDPA_BWD_GFX11_SPLIT_KINDS = ("prep", "dkdv", "dq")
+SDPA_BWD_GFX1250_TARGET = "gfx1250"
 # The head-dim rungs of the generic targets (``_sdpa_bwd_spec.GENERIC_LADDER``, held equal by ``tests/test_sdpa_bwd_spec.py``: this module imports no generator module).
 SDPA_BWD_GFX11_LADDER = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
 # The standalone dBias reduce kernel of a dB-storing `bias` dQ row, by dtype.
@@ -7332,6 +7333,81 @@ def _sdpa_bwd_tables(arch: str) -> dict | None:
     }.get(arch)
 
 
+def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
+    """Concrete FP16/BF16/FP32 padded rows from the RDNA donor ladder.
+
+    Independent V heads, distinct V widths and FP32 bias beside 16-bit
+    queries are separate feature families, not part of this cohort.
+    The generator checks the resolved schedule against the donor launcher.
+    """
+    if kind not in SDPA_BWD_GFX11_SPLIT_KINDS:
+        return []
+    grid = {
+        "prep": "qblocks_by_heads_by_seqs",
+        "dkdv": "kvblocks_by_kheads_by_seqs",
+        "dq": "qheads_by_qblocks_by_seqs",
+    }[kind]
+    instances = []
+    for row in SDPA_BWD_GFX11_TABLES[kind]:
+        if row[0] not in (*DTYPES, "fp32") or row[5] != 1 or row[7] not in (None, 0, -1):
+            continue
+        instance = _sdpa_bwd_rdna_row(kind, SDPA_BWD_GFX1250_TARGET, row)
+        knobs = instance.knobs
+        if knobs.get("u2", "auto") != "auto" or knobs.get("bias_f32") == 1:
+            continue
+        tile = knobs["head_dim"]
+        geometry = {}
+        if instance.dtype == "fp32" and kind == "dkdv":
+            waves = 8 if tile >= 192 else 4
+            geometry = dict(
+                num_waves=waves,
+                block_q=16 if 96 <= tile <= 160 else 32,
+                block_threads=32 * waves,
+                block_kv=16,
+            )
+        elif instance.dtype == "fp32" and kind == "dq":
+            waves = 8 if tile >= 224 else 4
+            geometry = dict(
+                num_waves=waves,
+                block_m=32 if tile <= 96 else 16,
+                block_n=16,
+                block_threads=32 * waves,
+                bias_stage_resolved="direct" if knobs["has_bias"] else "na",
+            )
+        elif kind == "dkdv":
+            waves = 4 if tile <= 64 else 8 if tile <= 128 else 16
+            geometry = dict(
+                num_waves=waves,
+                block_q=32 if tile <= 32 or tile == 80 else 16,
+                block_threads=32 * waves,
+                block_kv=128 if tile == 80 else 64,
+            )
+        elif kind == "dq":
+            waves = 16 if tile == 16 or tile >= 192 else 8
+            geometry = dict(
+                num_waves=waves,
+                block_m=256 if tile == 16 else 64 if tile in (128, 160, 256) else 128,
+                block_n=32 if tile <= 96 else 16,
+                waves_per_eu=2,
+                block_threads=32 * waves,
+                bias_stage_resolved="direct" if knobs["has_bias"] else "na",
+            )
+        instances.append(replace(instance, knobs={**knobs, **geometry, "grid": grid}))
+    # The corpus has plain/causal widths above 384. Use the 256 schedule
+    # at a 512 capacity; the generator checks actual LDS and launch geometry.
+    instances.extend(
+        replace(
+            instance,
+            knobs={**instance.knobs, "head_dim": 512, "head_dim_v": 512, "floor": "384"},
+        )
+        for instance in tuple(instances)
+        if instance.knobs["head_dim"] == 256
+        and not instance.knobs["has_bias"]
+        and not instance.knobs["has_dropout"]
+    )
+    return instances
+
+
 def _sdpa_bwd_instances(kind: str, arch: str) -> list[Instance]:
     """The ``sdpa_bwd_<kind>`` table of @p arch: each row spelled by its builder family (``_sdpa_bwd_spec.family``), none for an arch without content.
 
@@ -7347,6 +7423,8 @@ def _sdpa_bwd_instances(kind: str, arch: str) -> list[Instance]:
 
     The standalone dBias reduce rows (``dbias_reduce``) of an RDNA-family arch are the dQ op's companions, no instance.
     """
+    if arch == SDPA_BWD_GFX1250_TARGET:
+        return _sdpa_bwd_gfx1250_instances(kind)
     tables = _sdpa_bwd_tables(arch)
     if tables is None or kind not in tables:
         return []
@@ -7427,6 +7505,210 @@ def sdpa_bwd_tailzero_instances(arch: str) -> list[Instance]:
     ]
 
 
+def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
+    """Broad runtime tiers; independent QK/V widths use the masked pair path."""
+    if arch != "gfx1250":
+        return []
+    instances = []
+    for dtype in DTYPES:
+        for width in (64, 128, 256, 512):
+            for causal in SDPA_CAUSAL:
+                # A bias may be FLOAT or the query dtype; sinks may accompany bias,
+                # but the existing sink/dropout intersection remains unsupported.
+                for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                    for has_sink in (0, 1):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                20 - width // 64,
+                                {
+                                    "head_dim": None,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": max(1, width // 128),
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": int(width > 64),
+                                    "bias_q": bias_q,
+                                    "head_dim_v": None,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "v_mask": 1,
+                                    "q_resident": int(width == 64),
+                                },
+                            )
+                        )
+                # Existing dropout supports equal and independent paired widths through 256.
+                if width <= 256:
+                    for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                20 - width // 64,
+                                {
+                                    "head_dim": None,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": max(1, width // 128),
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": int(width > 64),
+                                    "bias_q": bias_q,
+                                    "head_dim_v": None,
+                                    "has_sink": 0,
+                                    "has_dropout": 1,
+                                    "v_mask": 1,
+                                    "q_resident": 0,
+                                },
+                            )
+                        )
+        # Keep the exact MLA objects preferred. The generic 1024 tier masks only Q/K;
+        # V and O must be 512 wide, including for the runtime tier.
+        for width, baked in ((576, 576), (1024, 1024), (1024, None)):
+            for causal in SDPA_CAUSAL:
+                for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                    for has_sink in (0, 1):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                PRIORITY_SPECIALIZED if baked is not None else PRIORITY_GENERIC,
+                                {
+                                    "head_dim": baked,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": 4,
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": 1,
+                                    "bias_q": bias_q,
+                                    "head_dim_v": 512,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "v_mask": 0,
+                                    "q_resident": 0,
+                                },
+                            )
+                        )
+    for width in SDPA_RDNA_F32_TIERS:
+        for causal in SDPA_CAUSAL:
+            for has_bias in SDPA_HAS_BIAS:
+                for has_dropout in (0, 1):
+                    instances.append(
+                        Instance(
+                            "sdpa_gfx1250",
+                            "f32",
+                            20 - width // 64,
+                            {
+                                "head_dim": None,
+                                "causal": causal,
+                                "block_m": 32,
+                                "block_n": 32,
+                                "dv_split": max(1, width // 64),
+                                "has_bias": has_bias,
+                                "head_dim_max": width,
+                                "hd_pair": 0,
+                                "bias_q": 0,
+                                "head_dim_v": None,
+                                "has_sink": 0,
+                                "has_dropout": has_dropout,
+                                "v_mask": 1,
+                                "q_resident": 0,
+                            },
+                        )
+                    )
+    # Dense, unbiased FP32 only. Stream K to LDS and stage one 64-column V tile.
+    for causal in SDPA_CAUSAL:
+        instances.append(
+            Instance(
+                "sdpa_gfx1250",
+                "f32",
+                12,
+                {
+                    "head_dim": None,
+                    "causal": causal,
+                    "block_m": 32,
+                    "block_n": 32,
+                    "dv_split": 8,
+                    "has_bias": 0,
+                    "head_dim_max": 512,
+                    "hd_pair": 0,
+                    "bias_q": 0,
+                    "head_dim_v": None,
+                    "has_sink": 0,
+                    "has_dropout": 0,
+                    "v_mask": 1,
+                    "q_resident": 0,
+                },
+            )
+        )
+    _assert_unique(instances)
+    return instances
+
+
+def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
+    """A small exact AITER cohort; the broad engine supplies runtime coverage."""
+    if arch != "gfx1250":
+        return []
+    instances = []
+    for dtype in DTYPES:
+        for qk_width, v_width in ((64, 64), (128, 128), (192, 128), (256, 256)):
+            query_tiles = 1 if v_width == 256 else 2
+            block_n = 128 if qk_width <= 128 and v_width <= 128 else 64
+            for gqa_ratio in (1, 4, 8):
+                for masked in (0, 1):
+                    for has_sink in (
+                        (0, 1) if masked and (qk_width, v_width) == (128, 128) else (0,)
+                    ):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250_prefill",
+                                dtype,
+                                PRIORITY_SPECIALIZED,
+                                {
+                                    "head_dim": qk_width,
+                                    "head_dim_v": v_width,
+                                    "head_dim_max": qk_width,
+                                    "gqa_ratio": gqa_ratio,
+                                    "query_tiles": query_tiles,
+                                    "causal": masked,
+                                    "has_bias": 0,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "block_m": 128 * query_tiles,
+                                    "block_n": block_n,
+                                    "block_threads": 256,
+                                },
+                            )
+                        )
+    _assert_unique(instances)
+    return instances
+
+
+def sdpa_gfx1250_head_pad_instances(arch: str) -> list[Instance]:
+    return (
+        [replace(row, op="sdpa_gfx1250_head_pad") for row in sdpa_head_pad_instances()]
+        if arch == "gfx1250"
+        else []
+    )
+
+
+def sdpa_gfx1250_dropout_mask_instances(arch: str) -> list[Instance]:
+    return (
+        [
+            replace(row, op="sdpa_gfx1250_dropout_mask")
+            for row in sdpa_dropout_mask_instances()
+        ]
+        if arch == "gfx1250"
+        else []
+    )
+
+
 OPS = {
     "rmsnorm": rmsnorm_instances,
     "rmsnorm_bwd": rmsnorm_bwd_instances,
@@ -7438,6 +7720,10 @@ OPS = {
     "sdpa_aiw": sdpa_aiw_instances,
     "sdpa_dropout_mask": sdpa_dropout_mask_instances,
     "sdpa_head_pad": sdpa_head_pad_instances,
+    "sdpa_gfx1250": sdpa_gfx1250_instances,
+    "sdpa_gfx1250_prefill": sdpa_gfx1250_prefill_instances,
+    "sdpa_gfx1250_head_pad": sdpa_gfx1250_head_pad_instances,
+    "sdpa_gfx1250_dropout_mask": sdpa_gfx1250_dropout_mask_instances,
     "sdpa_bwd_prep": sdpa_bwd_prep_instances,
     "sdpa_bwd_dkdv": sdpa_bwd_dkdv_instances,
     "sdpa_bwd_dq": sdpa_bwd_dq_instances,
@@ -7454,6 +7740,10 @@ _PER_TARGET_OPS = (
         "sdpa_cdna_decode",
         "sdpa_aiw",
         "sdpa_rdna",
+        "sdpa_gfx1250",
+        "sdpa_gfx1250_prefill",
+        "sdpa_gfx1250_head_pad",
+        "sdpa_gfx1250_dropout_mask",
     }
     | {f"sdpa_bwd_{kind}" for kind in SDPA_BWD_KINDS}
     | {"sdpa_bwd_tailzero"}

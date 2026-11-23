@@ -1,0 +1,59 @@
+{
+  "version": "1.0",
+  "id": "533b1a66-e6a7-53d3-b124-97d855fc6b0a",
+  "name": "AOTriton gfx1250 SDPA forward variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "head_dim_max",
+      "type": "int"
+    },
+    {
+      "name": "padded_head",
+      "type": "int"
+    },
+    {
+      "name": "causal_type",
+      "type": "int"
+    },
+    {
+      "name": "persistent_type",
+      "type": "int"
+    },
+    {
+      "name": "grid_cu_multip",
+      "type": "int"
+    },
+    {
+      "name": "block_m",
+      "type": "int"
+    },
+    {
+      "name": "block_n",
+      "type": "int"
+    },
+    {
+      "name": "block_size",
+      "type": "int"
+    },
+    {
+      "name": "shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "kernarg_size",
+      "type": "int"
+    },
+    {
+      "name": "seq_bins",
+      "type": "int"
+    },
+    {
+      "name": "vector_aligned",
+      "type": "int"
+    }
+  ]
+}

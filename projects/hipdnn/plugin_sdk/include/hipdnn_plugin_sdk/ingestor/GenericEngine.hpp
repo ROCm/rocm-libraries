@@ -217,6 +217,18 @@ public:
         // the class-level static_assert already requires THandle to supply a stream.
         knobOffsets.push_back(KnobFactory::createIntKnob(
             builder, BENCHMARKING_KNOB_NAME, "Enable benchmarking", 0, 0, 1, 1, {}));
+        if(_engine.advertiseWorkspaceLimit)
+        {
+            constexpr int64_t maxBytes = INT64_MAX;
+            knobOffsets.push_back(KnobFactory::createIntKnob(builder,
+                                                            WORKSPACE_SIZE_LIMIT_KNOB_NAME,
+                                                            "Workspace size limit in bytes",
+                                                            maxBytes,
+                                                            0,
+                                                            maxBytes,
+                                                            1,
+                                                            {}));
+        }
         for(const auto& knob : _planBuilder.getCustomKnobs(handle, opGraph))
         {
             knobOffsets.push_back(hipdnn_flatbuffers_sdk::data_objects::Knob::Pack(builder, &knob));

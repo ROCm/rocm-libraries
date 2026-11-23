@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "8ff24a5a-1c38-541a-aab1-fc5ffb55ccc0",
+  "name": "AOTriton gfx1250 SDPA forward selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.aotriton_sdpa_gfx1250.score"
+  }
+}

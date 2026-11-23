@@ -308,6 +308,17 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
         = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
     auto engine = set.engine;
+#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
+    if(engine.name == "hipkernel:flydsl_sdpa_gfx1250")
+    {
+        engine.advertiseWorkspaceLimit = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
+            return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
+                const auto* source = hipdnn_plugin_sdk::ingestor::singleLaunchSource(kernel);
+                return source != nullptr && source->symbol == "hkp_fp32_sdpa_workspace";
+            });
+        });
+    }
+#endif
     auto& notes = engine.behaviorNotes;
     if(supportsExecutionPlanSerialization(set)
        && std::find(notes.begin(), notes.end(), SERIALIZATION_NOTE) == notes.end())

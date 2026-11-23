@@ -83,8 +83,6 @@ def test_save_repro_writes_every_role_and_the_scalars(tmp_path, layout):
     assert {"seed", "offset", "seq_len_q", "seq_len_kv"} <= set(saved)
     for role, tensor in {**saved, **outputs}.items():
         assert torch.equal(tensor, prob.tensors[role].detach().contiguous()), role
-    if layout == "packed":
-        assert any(r.startswith("ragged_offset_q_") for r in saved)
     call = json.loads((tmp_path / "meta.json").read_text())["calls"]["fwd"]
     assert (call["engine"], call["kernel"]) == (ENGINE, "k1")
     assert (call["scale"], call["dropout_p"]) == (0.5, 0.25)

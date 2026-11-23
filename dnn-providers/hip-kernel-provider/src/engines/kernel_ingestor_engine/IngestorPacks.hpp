@@ -55,6 +55,14 @@ void resetPointwiseModuleCache();
 void registerConvFwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetConvFwdModuleCache();
 
+/// @see packs/AotritonSdpaGfx1250Native.cpp
+void registerAotritonSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAotritonSdpaGfx1250ModuleCache();
+
+/// @see packs/AotritonSdpaBwdGfx1250Native.cpp
+void registerAotritonSdpaBwdGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAotritonSdpaBwdGfx1250ModuleCache();
+
 /// The engine name gfx950_attention_dense.ued.json declares. The pack table, the pack's
 /// own log lines and the descriptor census (which looks the loaded set up by this name)
 /// all read it here, so a rename that misses the descriptor fails the census.
@@ -80,6 +88,15 @@ void resetFlydslSdpaRdnaDecodeModuleCache();
 /// @see packs/FlydslSdpaAiwNative.cpp
 void registerFlydslSdpaAiwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaAiwModuleCache();
+
+/// @see packs/FlydslSdpaGfx1250Native.cpp
+void registerFlydslSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250ModuleCache();
+
+/// @see packs/FlydslSdpaGfx1250PrefillNative.cpp
+void registerFlydslSdpaGfx1250PrefillSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250PrefillModuleCache();
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

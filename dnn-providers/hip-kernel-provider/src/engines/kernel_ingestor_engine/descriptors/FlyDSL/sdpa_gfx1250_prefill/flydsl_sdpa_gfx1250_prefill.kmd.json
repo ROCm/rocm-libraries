@@ -1,0 +1,64 @@
+{
+  "version": "1.0",
+  "id": "1550799b-489c-5130-a914-176deeffae86",
+  "name": "flydsl sdpa_gfx1250_prefill variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "head_dim",
+      "type": "int"
+    },
+    {
+      "name": "head_dim_v",
+      "type": "int"
+    },
+    {
+      "name": "head_dim_max",
+      "type": "int"
+    },
+    {
+      "name": "gqa_ratio",
+      "type": "int"
+    },
+    {
+      "name": "query_tiles",
+      "type": "int"
+    },
+    {
+      "name": "causal",
+      "type": "int"
+    },
+    {
+      "name": "has_bias",
+      "type": "int"
+    },
+    {
+      "name": "has_sink",
+      "type": "int"
+    },
+    {
+      "name": "has_dropout",
+      "type": "int"
+    },
+    {
+      "name": "block_m",
+      "type": "int"
+    },
+    {
+      "name": "block_n",
+      "type": "int"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    },
+    {
+      "name": "head_pad_op",
+      "type": "string"
+    }
+  ]
+}

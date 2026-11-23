@@ -1,0 +1,43 @@
+{
+  "version": "1.0",
+  "id": "cacee937-070e-5e0d-86d4-d1a9a53edfcd",
+  "name": "AOTriton gfx1250 SDPA backward variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "head_dim_max",
+      "type": "int"
+    },
+    {
+      "name": "causal_type",
+      "type": "int"
+    },
+    {
+      "name": "block_m",
+      "type": "int"
+    },
+    {
+      "name": "block_n",
+      "type": "int"
+    },
+    {
+      "name": "block_size",
+      "type": "int"
+    },
+    {
+      "name": "prep_shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "dkdv_shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "dq_shared_bytes",
+      "type": "int"
+    }
+  ]
+}

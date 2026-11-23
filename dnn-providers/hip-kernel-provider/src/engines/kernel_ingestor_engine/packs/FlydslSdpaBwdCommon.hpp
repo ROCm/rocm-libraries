@@ -132,6 +132,8 @@ struct MatchOptions
     /// and the graph has no bias, is not FLOAT and is not ragged. Off, a V whose heads differ
     /// from K's declines [shape] (SH-1).
     bool acceptValueHeads = false;
+    /// The device resolves finite bottom-right windows from the actual lengths.
+    bool acceptPerSequenceBottomRightWindow = false;
 };
 
 /// What the split engine opts into: every option.
@@ -1131,8 +1133,8 @@ private:
     /// alignments are served. MW-5, MW-6, MW-7, MW-8: windows are accepted in cuDNN's
     /// convention. MW-9: every left_bound of 0 declines, whatever the right bound.
     /// MW-11: dropout with a bottom-right causal mask is accepted. MW-12: ALiBi declines.
-    /// MW-13: a window with bottom-right alignment under padding_mask declines. MW-10 (a mask
-    /// with bias) is checkBias's.
+    /// MW-13: a finite bottom-right window under padding_mask requires device resolution.
+    /// MW-10 (a mask with bias) is checkBias's.
     Verdict checkMask()
     {
         const auto& a = _attributes;
@@ -1177,7 +1179,8 @@ private:
                            "left_bound 0 is not a valid window; a left bound is at least 1"};
         }
         const bool windowed = bounds.left != NO_WINDOW || bounds.right > 0;
-        if(a.padding_mask() && bounds.alignBottomRight && windowed)
+        if(a.padding_mask() && bounds.alignBottomRight && windowed
+           && !_options.acceptPerSequenceBottomRightWindow)
         {
             return Decline{"mask",
                            "window (left_bound " + std::to_string(bounds.left) + ", right bound "

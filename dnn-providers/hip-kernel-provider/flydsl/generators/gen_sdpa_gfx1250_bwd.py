@@ -1,0 +1,451 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Build the complete concrete gfx1250 split SDPA BWD cohort offline.
+
+The donor table supplies the functional rows and compiler pins, not objects.
+Generate all three slots into a fresh FlyDSL content root; publish it only after
+checking the objects and running the normal descriptor/packer authoring gates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import subprocess
+import sys
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+from . import _gfx1250_env as env
+from . import _sdpa_bwd_cdna_build as abi
+from . import _sdpa_bwd_rdna_build as donor
+from ._codeobject import GeneratorError, arg_records, describe
+from ._extract_hsaco import hsaco_from_dump
+from ._gfx1250_codeobject import verify_launch, verify_target
+from ._gfx1250_parallel import compile_all
+from ._instances import DTYPES, SDPA_BWD_GFX11_TARGET, Instance, instances_for
+from ._manifest import (
+    FLYDSL_DIR,
+    MANIFEST_NAME,
+    MANIFEST_VERSION,
+    _dumps,
+    generator_modules,
+    inputs_digest,
+    sha256,
+)
+from .gen_sdpa_bwd_tailzero import PARAMS as TAILZERO_PARAMS
+
+OPS = tuple(f"sdpa_bwd_{kind}" for kind in abi.SPLIT_KERNELS)
+LDS_LIMIT = 320 * 1024
+_SYMBOLS = {
+    "prep": "fmha_bwd_prep_gfx11_kernel_0",
+    "dkdv": "fmha_bwd_dkdv_gfx1250_kernel_0",
+    "dq": "fmha_bwd_dq_gfx1250_kernel_0",
+    "dbias_reduce": "fmha_bwd_dbias_reduce_gfx11_kernel_0",
+    "tailzero": "fmha_bwd_tailzero_gfx11_kernel_0",
+}
+_FP32_SYMBOLS = {
+    "prep": "fmha_bwd_prep_f32_gfx11_kernel_0",
+    "dkdv": "fmha_bwd_dkdv_f32_gfx1250_kernel_0",
+    "dq": "fmha_bwd_dq_f32_gfx1250_kernel_0",
+    "dbias_reduce": "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
+}
+
+
+def _functional_key(instance: Instance, donor_tile: int | None = None) -> tuple:
+    k = instance.knobs
+    return (
+        instance.dtype,
+        donor_tile or k["head_dim"],
+        k["causal"],
+        k["has_bias"],
+        k["has_dropout"],
+        k["padded"],
+        k.get("store_db", -1),
+    )
+
+
+def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
+    kind = op.removeprefix("sdpa_bwd_")
+    pins = {
+        _functional_key(instance): spec
+        for instance, spec in zip(
+            instances_for(op, SDPA_BWD_GFX11_TARGET),
+            donor.specs_for(kind, SDPA_BWD_GFX11_TARGET),
+            strict=True,
+        )
+        if instance.knobs.get("bias_f32", -1) != 1
+        and instance.knobs.get("u2", "auto") == "auto"
+        and spec.hdv in (None, 0, -1)
+    }
+    return [
+        (
+            instance,
+            pins[_functional_key(instance, min(instance.knobs["head_dim"], 256))],
+        )
+        for instance in instances_for(op, env.TARGET)
+    ]
+
+
+def cohort_digest(op: str) -> str:
+    """Extend the unchanged legacy digest for this target only.
+
+    The reused prep/companion and donor dependencies are covered by the base;
+    concrete source files, compiler generator and compile pins are additional.
+    """
+    digest = hashlib.sha256(bytes.fromhex(inputs_digest(op, env.TARGET)))
+    root = env.KERNELS_SRC_DIR / "kernels" / "attention_bwd_gfx1250"
+    if not root.is_dir():
+        raise GeneratorError(f"missing concrete backward kernels: {root}")
+    paths = set(generator_modules(FLYDSL_DIR, "sdpa_gfx1250_bwd"))
+    paths.update(
+        p for p in root.rglob("*") if p.suffix in (".py", ".json") and p.is_file()
+    )
+    for path in sorted(paths):
+        if path.parent.name == "generators" and path.name in (
+            "_instances.py",
+            "_ops.py",
+        ):
+            continue
+        digest.update(path.relative_to(FLYDSL_DIR).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    for _, spec in _rows(op):
+        digest.update(spec.key().encode() + b"\0")
+    return digest.hexdigest()
+
+
+def companion_specs(op: str) -> tuple[str, ...]:
+    if op != "sdpa_bwd_dq":
+        return ()
+    return tuple(
+        f"{role},{dtype};arch={env.TARGET}"
+        for role in ("dbias_reduce", "tailzero")
+        for dtype in (*DTYPES, "fp32")
+    )
+
+
+def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
+    params = TAILZERO_PARAMS if kind == "tailzero" else abi._PARAMS[kind]
+    signature, names = abi._signature(params)
+    size = signature[-1][1] + signature[-1][2]
+    return signature, size, arg_records(names, signature)
+
+
+def _threads(kind: str, knobs: dict) -> int:
+    if kind in ("dkdv", "dq"):
+        threads = knobs.get("block_threads")
+        if type(threads) is not int or threads not in (128, 256, 512):
+            raise GeneratorError(
+                f"{kind}: invalid concrete split block size {threads!r}"
+            )
+        return threads
+    return 256
+
+
+def verify_record(
+    kind: str, record: dict, blob: bytes, described: dict, where: str
+) -> None:
+    """Check every slot or companion against the native dispatch wire contract."""
+    verify_target(blob, described, where)
+    signature, size, args = _expected_arguments(kind)
+    if described["signature"] != signature or described["kernarg_segment_size"] != size:
+        raise GeneratorError(
+            f"{where}: {kind} ELF kernarg layout disagrees with the split ABI"
+        )
+    if record.get("args") != args or record.get("kernarg_segment_size") != size:
+        raise GeneratorError(
+            f"{where}: {kind} manifest argument layout disagrees with the split ABI"
+        )
+    dtype = record.get("dtype")
+    if dtype is None:
+        dtype = record.get("spec", "").split(";")[0].split(",")[-1]
+    expected_symbol = (
+        _FP32_SYMBOLS.get(kind, _SYMBOLS[kind]) if dtype == "fp32" else _SYMBOLS[kind]
+    )
+    if (
+        record.get("symbol") != expected_symbol
+        or described["symbol"] != expected_symbol
+    ):
+        raise GeneratorError(f"{where}: expected the {kind} symbol {expected_symbol!r}")
+    threads = _threads(kind, record.get("knobs", {}))
+    if record.get("block") != [threads, 1, 1]:
+        raise GeneratorError(
+            f"{where}: manifest declares a different launch block than {threads}"
+        )
+    if kind in abi.SPLIT_KERNELS and record.get("grid_rule") != donor._GRID_RULE[kind]:
+        raise GeneratorError(
+            f"{where}: manifest grid disagrees with the split dispatch"
+        )
+    launch = verify_launch(blob, described["symbol"], threads, where)
+    if any(record.get(field) != value for field, value in launch.items()):
+        raise GeneratorError(
+            f"{where}: manifest wave/workgroup facts disagree with ELF"
+        )
+    if described["group_segment_fixed_size"] > LDS_LIMIT:
+        raise GeneratorError(f"{where}: LDS usage exceeds the gfx1250 limit")
+
+
+def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=None):
+    if kind == "tailzero":
+        from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
+
+        return (
+            mod.build_fmha_bwd_tailzero_gfx11_module_primary(dtype),
+            mod._COMPILE_HINTS,
+            None,
+        )
+    if kind == "dbias_reduce":
+        mod, builder = donor._family(
+            abi.dbias_reduce_spec(dtype, SDPA_BWD_GFX11_TARGET), kind
+        )
+        return builder(dtype), mod._COMPILE_HINTS, None
+    tile = spec.tile if tile is None else tile
+    if kind == "prep":
+        if tile != spec.tile:
+            mod, builder = donor._family(spec, kind)
+            return (
+                builder(dtype, tile, bool(spec.padded)),
+                abi._hints_of(mod, spec),
+                None,
+            )
+        built = donor.build(spec)
+        return built.jf, built.hints, None
+
+    if dtype == "fp32":
+        from kernels.attention_bwd_gfx1250 import (
+            fmha_bwd_dkdv_f32_gfx11,
+            fmha_bwd_dq_f32_gfx11,
+        )
+
+        built = donor.build(spec)
+        if kind == "dkdv":
+            mod = fmha_bwd_dkdv_f32_gfx11
+            builder = mod.build_fmha_bwd_dkdv_f32_gfx11_module_primary
+        else:
+            mod = fmha_bwd_dq_f32_gfx11
+            builder = mod.build_fmha_bwd_dq_f32_gfx11_module_primary
+        knobs = replace(built.knobs, arch=env.TARGET)
+        meta = replace(built.meta, tile=tile, hdim_qk=tile, hdim_vo=tile)
+        if kind == "dkdv":
+            knobs = replace(knobs, block_dmodel=tile, block_dmodel_v=tile)
+        else:
+            knobs = replace(knobs, tile=tile)
+        return builder(meta, knobs), built.hints, knobs
+
+    from kernels.attention_bwd_gfx1250 import (
+        fmha_bwd_dkdv_gfx11,
+        fmha_bwd_dq_gfx11,
+        tuning,
+    )
+
+    meta = donor.Meta(
+        dtype, spec.tile, spec.cls, spec.dropout, spec.padded, spec.tile, spec.tile
+    )
+    if kind == "dkdv":
+        mod, resolve = fmha_bwd_dkdv_gfx11, tuning.bwd_dkdv_knobs
+        builder = mod.build_fmha_bwd_dkdv_gfx11_module_primary
+    else:
+        mod, resolve = fmha_bwd_dq_gfx11, tuning.bwd_dq_knobs
+        builder = mod.build_fmha_bwd_dq_gfx11_module_primary
+    knobs = resolve(
+        env.TARGET,
+        meta.dtype,
+        meta.tile,
+        meta.cls,
+        meta.dropout,
+        meta.padded,
+        meta.hdim_qk,
+        meta.hdim_vo,
+        **spec.knobs,
+    )
+    if not knobs.legal or knobs.arch != env.TARGET:
+        raise GeneratorError(f"illegal concrete tuning for {spec.key()}: {knobs}")
+    if tile != spec.tile:
+        from kernels.attention_bwd_rdna import (
+            fmha_tuning_bwd_dkdv_gfx11 as dkdv_tuning,
+            fmha_tuning_bwd_dq_gfx11 as dq_tuning,
+        )
+
+        meta = replace(meta, tile=tile, hdim_qk=tile, hdim_vo=tile)
+        if kind == "dkdv":
+            knobs = replace(
+                knobs,
+                block_dmodel=tile,
+                block_dmodel_v=tile,
+                lds_bytes=dkdv_tuning.lds_bytes(
+                    knobs.block_q,
+                    tile,
+                    tile,
+                    knobs.num_waves,
+                    knobs.split_head_dim,
+                    knobs.transposed_source,
+                ),
+            )
+        else:
+            knobs = replace(
+                knobs,
+                tile=tile,
+                slice=tile // knobs.contraction_shards,
+                lds_bytes=dq_tuning.lds_bytes(
+                    tile,
+                    knobs.num_waves,
+                    knobs.contraction_shards,
+                    knobs.block_n,
+                    knobs.kt_lds_layout,
+                ),
+            )
+        if knobs.lds_bytes > LDS_LIMIT:
+            raise GeneratorError(f"{kind}: widened tile exceeds the concrete LDS limit")
+    launch = builder(meta, knobs, runtime_axes=())
+    return launch, abi._hints_of(mod, spec), knobs
+
+
+def _compile(task: tuple) -> tuple[bytes, dict]:
+    import flydsl.compiler as flyc
+    from flydsl.compiler.jit_function import JitFunction
+    from flydsl.compiler.kernel_function import CompilationContext
+
+    kind, dtype, instance, spec = task
+    label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
+    try:
+        tile = instance.knobs["head_dim"] if instance is not None else None
+        launch, hints, tuning = _launcher(kind, dtype, spec, tile=tile)
+        jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
+        if tuning is not None:
+            resolved = donor.geometry_of(
+                abi.Built(spec, jit, None, None, tuning, hints)
+            )
+            if any(
+                instance.knobs.get(name) != value for name, value in resolved.items()
+            ):
+                raise GeneratorError(
+                    f"concrete launch geometry {resolved} disagrees with the catalog"
+                )
+        with tempfile.TemporaryDirectory(prefix=f"flydsl-bwd-{kind}-") as scratch:
+            dump = Path(scratch)
+            env.set_dump_dir(dump)
+            with CompilationContext.compile_hints(hints):
+                flyc.compile(jit, *abi.synth_compile_args(jit))
+            blob, _ = hsaco_from_dump(dump)
+        described = describe(blob, label)
+        threads = _threads(kind, instance.knobs if instance is not None else {})
+        _, size, args = _expected_arguments(kind)
+        record = instance.to_record() if instance else {"spec": label}
+        if instance:
+            record.update(
+                grid_rule=instance.knobs["grid"],
+                build_status="ok",
+                donor_spec=spec.key(),
+            )
+        record.update(
+            file=f"{instance.name if instance else sha256(label.encode())[:12]}.hsaco",
+            symbol=described["symbol"],
+            args=args,
+            kernarg_segment_size=size,
+            block=[threads, 1, 1],
+            sha256=sha256(blob),
+            bytes=len(blob),
+            lds_bytes=described["group_segment_fixed_size"],
+            vgprs=described["vgpr_count"],
+            vgpr_spills=described.get("vgpr_spill_count", 0),
+            **verify_launch(blob, described["symbol"], threads, label),
+        )
+        verify_record(kind, record, blob, described, label)
+        return blob, record
+    except Exception as exc:
+        raise GeneratorError(f"{label}: {exc}") from exc
+
+
+def generate(out_root: Path) -> None:
+    if out_root.exists() or out_root.is_symlink():
+        raise GeneratorError(
+            f"{out_root} already exists; select a fresh FlyDSL content root"
+        )
+    env.prepare(env.TARGET)
+    provenance = env.provenance(env.TARGET)
+    # These upstream pins identify the forward port, not Brian's backward code.
+    provenance.pop("aiter_kernels_commit")
+    provenance.pop("rdna_source_commit")
+    digests = {op: cohort_digest(op) for op in OPS}
+    out_root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".flydsl-gfx1250-bwd-", dir=out_root.parent
+    ) as scratch:
+        stage = Path(scratch) / "FlyDSL"
+        for op in OPS:
+            kind = op.removeprefix("sdpa_bwd_")
+            tasks = [(kind, row.dtype, row, spec) for row, spec in _rows(op)]
+            row_count = len(tasks)
+            for spec_key in companion_specs(op):
+                role, dtype = spec_key.split(";")[0].split(",")
+                tasks.append((role, dtype, None, None))
+            built = compile_all(
+                _compile,
+                tasks,
+                env.TARGET,
+                lambda t: t[2].name if t[2] else f"{t[0]},{t[1]}",
+            )
+            directory = stage / op / env.TARGET
+            directory.mkdir(parents=True)
+            for blob, record in built:
+                (directory / record["file"]).write_bytes(blob)
+            manifest = {
+                "manifest_version": MANIFEST_VERSION,
+                "arch": env.TARGET,
+                "op": op,
+                "toolchain": {**provenance, "inputs_sha256": digests[op]},
+                "instances": [record for _, record in built[:row_count]],
+            }
+            if len(built) > row_count:
+                manifest["companions"] = [record for _, record in built[row_count:]]
+            (directory / MANIFEST_NAME).write_text(
+                _dumps(manifest) + "\n", encoding="utf-8"
+            )
+        if any(cohort_digest(op) != digests[op] for op in OPS):
+            raise GeneratorError("backward sources changed during generation; rerun")
+        command = [
+            sys.executable,
+            str(FLYDSL_DIR / "gen_descriptors.py"),
+            "--arch",
+            env.TARGET,
+            "--content-dir",
+            str(stage),
+        ]
+        subprocess.run(command, check=True)
+        subprocess.run([*command, "--check"], check=True)
+        # Verify the shared KMD/UED/UDD/UMD are unchanged before handing these
+        # slot packs to a caller who may overlay them on a legacy product.
+        for shared in stage.glob("*/*.json"):
+            incumbent = env.CONTENT_DIR / shared.relative_to(stage)
+            if incumbent.is_file() and shared.read_bytes() != incumbent.read_bytes():
+                raise GeneratorError(
+                    f"{shared.name}: concrete cohort changes a shared descriptor"
+                )
+        stage.rename(out_root)
+    print(f"Wrote verified split backward content to {out_root}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=[env.TARGET], default=env.TARGET)
+    parser.add_argument(
+        "--out-root", type=Path, required=True, help="fresh FlyDSL content root"
+    )
+    args = parser.parse_args()
+    try:
+        generate(args.out_root.resolve())
+    except (
+        GeneratorError,
+        env.FlydslEnvError,
+        subprocess.CalledProcessError,
+        OSError,
+    ) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

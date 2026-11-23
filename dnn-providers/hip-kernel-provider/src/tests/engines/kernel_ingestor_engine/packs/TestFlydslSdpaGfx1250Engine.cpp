@@ -1,0 +1,709 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+
+#include <array>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+
+#include "engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
+
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+namespace
+{
+using namespace hipdnn_plugin_sdk::ingestor;
+using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
+using hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+KernelDefinition generalCandidate(const SdpaGraphSpec& spec)
+{
+    const bool f32 = spec.dataType == DataType::FLOAT;
+    const bool drops = spec.dropoutProbability.value_or(0.0F) > 0;
+    const bool wide = !f32 && !drops && spec.headDim > 512;
+    const int64_t width = wide ? 1024 : (f32 || drops ? 256 : 512);
+    KernelDefinition kernel;
+    kernel.metadata = {
+        {"dtype",
+         std::string(f32                               ? "f32"
+                     : spec.dataType == DataType::HALF ? "f16"
+                                                       : "bf16")},
+        {"head_dim", int64_t{0}},
+        {"head_dim_v", wide ? int64_t{512} : int64_t{0}},
+        {"head_dim_max", width},
+        {"v_mask", wide ? int64_t{0} : int64_t{1}},
+        {"causal",
+         spec.rightBound.value_or(spec.mask == SdpaMask::NONE ? -1 : 0) >= 0 ? int64_t{1}
+                                                                             : int64_t{0}},
+        {"block_m", int64_t{32}},
+        {"block_n", int64_t{32}},
+        {"dv_split", wide ? int64_t{4} : width / (f32 ? 64 : 128)},
+        {"hd_pair", f32 ? int64_t{0} : int64_t{1}},
+        {"has_bias", spec.withBias ? int64_t{1} : int64_t{0}},
+        {"bias_q", spec.withBias && spec.biasDataType != DataType::FLOAT ? int64_t{1} : int64_t{0}},
+        {"has_sink", spec.withSink ? int64_t{1} : int64_t{0}},
+        {"has_dropout", drops ? int64_t{1} : int64_t{0}}};
+    return kernel;
+}
+
+KernelDefinition fastCandidate(const SdpaGraphSpec& spec)
+{
+    auto kernel = generalCandidate(spec);
+    const auto v = spec.valueHeadDim.value_or(spec.headDim);
+    const auto tiles = v == 256 ? int64_t{1} : int64_t{2};
+    kernel.metadata["head_dim"] = spec.headDim;
+    kernel.metadata["head_dim_v"] = v;
+    kernel.metadata["head_dim_max"] = spec.headDim;
+    kernel.metadata["gqa_ratio"] = spec.heads / spec.kvHeads;
+    kernel.metadata["query_tiles"] = tiles;
+    kernel.metadata["block_m"] = 128 * tiles;
+    kernel.metadata["block_n"] = spec.headDim <= 128 && v <= 128 ? int64_t{128} : int64_t{64};
+    kernel.metadata["block_threads"] = int64_t{256};
+    kernel.metadata["causal"]
+        = spec.mask != SdpaMask::NONE || spec.leftBound.has_value() || spec.rightBound.has_value()
+              ? int64_t{1}
+              : int64_t{0};
+    return kernel;
+}
+
+bool supports(const PackSymbols& engine, const SdpaGraphSpec& spec, const KernelDefinition& kernel)
+{
+    const GraphFixture graph(buildFlydslSdpaRdnaGraph(spec), devicePropertiesFor("gfx1250"));
+    const auto bound = matchesGraph(engine, graph.context());
+    return bound.has_value() && matchesKernel(engine, graph.context(), kernel, *bound);
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, TargetsOnlyConcreteGfx1250)
+{
+    for(const auto* engine : {&FLYDSL_SDPA_GFX1250, &FLYDSL_SDPA_GFX1250_PREFILL})
+    {
+        for(const auto* arch : {"gfx1201", "gfx12-generic", "gfx1151", "gfx950"})
+        {
+            const GraphFixture graph(buildFlydslSdpaRdnaGraph(), devicePropertiesFor(arch));
+            EXPECT_FALSE(matchesGraph(*engine, graph.context()).has_value()) << arch;
+        }
+        const GraphFixture graph(buildFlydslSdpaRdnaGraph(), devicePropertiesFor("gfx1250:xnack-"));
+        EXPECT_TRUE(matchesGraph(*engine, graph.context()).has_value());
+    }
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, IndependentHeadsAndAllRuntimeHeadPairsRemainSupported)
+{
+    SdpaGraphSpec spec;
+    spec.heads = 60;
+    spec.kvHeads = 12;
+    spec.valueHeads = 20;
+    for(const auto type : {DataType::HALF, DataType::BFLOAT16})
+    {
+        spec.dataType = type;
+        for(int64_t qk = 8; qk <= 512; qk += 8)
+        {
+            spec.headDim = qk;
+            for(const int64_t v : {8, 64, 248, 512})
+            {
+                spec.valueHeadDim = v;
+                EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)))
+                    << "qk=" << qk << " v=" << v;
+            }
+        }
+    }
+    spec.valueHeads = 7;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, ExpandedBiasAllowsZeroButNotNegativeOrOversizedStrides)
+{
+    SdpaGraphSpec spec;
+    spec.heads = spec.kvHeads = 32;
+    spec.seqLenQ = spec.seqLenKv = 256;
+    spec.withBias = true;
+    spec.biasDims = {2, 32, 256, 256};
+    spec.biasStrides = {256, 0, 0, 1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.biasStrides[2] = -1;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    spec.biasStrides[2] = 0;
+    spec.biasDims[1] = 16; // A non-unit axis must have the full extent even at stride zero.
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+
+    spec.seqLenQ = spec.seqLenKv = 2;
+    spec.biasDims = {2, 32, 2, 2};
+    const int64_t lastSafeRowStride
+        = std::numeric_limits<int32_t>::max() / static_cast<int64_t>(sizeof(float)) - 2;
+    spec.biasStrides = {0, 0, lastSafeRowStride, 1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    ++spec.biasStrides[2];
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, RuntimeMlaRowDoesNotEncroachOnTheNarrowerTier)
+{
+    SdpaGraphSpec spec;
+    spec.headDim = 520;
+    spec.valueHeadDim = 512;
+    const auto wide = generalCandidate(spec);
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, wide));
+    spec.headDim = 512;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, wide));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, FiniteScaleUsesPlainCandidateIncludingDynamicHostScalar)
+{
+    SdpaGraphSpec spec;
+    for(const auto scale : {0.0F, -0.5F, std::numeric_limits<float>::denorm_min(), 1.0F})
+    {
+        spec.scale = scale;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    }
+    spec.scaleKind = SdpaScale::RUNTIME_TENSOR;
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.scaleKind = SdpaScale::ABSENT;
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.scaleKind = SdpaScale::VALUE;
+    spec.scale = std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, PerformanceRefusalsNeverRemoveGeneralCoverage)
+{
+    std::vector<SdpaGraphSpec> cases;
+    SdpaGraphSpec independent;
+    independent.heads = 12;
+    independent.kvHeads = 4;
+    independent.valueHeads = 6;
+    cases.push_back(independent);
+    SdpaGraphSpec oddGqa;
+    oddGqa.heads = 12;
+    oddGqa.kvHeads = 4;
+    cases.push_back(oddGqa);
+    SdpaGraphSpec padded;
+    setPadding(padded, {0, 17}, {0, 31});
+    cases.push_back(padded);
+    SdpaGraphSpec used;
+    setPacked(used, {19, 31}, {37, 13});
+    used.seqLenQ = 31;
+    used.seqLenKv = 37;
+    setPadding(used, {12, 20}, {17, 0});
+    cases.push_back(used);
+    SdpaGraphSpec bias;
+    bias.withBias = true;
+    bias.biasDims = {1, 1, 1, 128};
+    cases.push_back(bias);
+    SdpaGraphSpec dropout;
+    dropout.dropoutProbability = 0.2F;
+    dropout.withDropoutSeed = true;
+    dropout.withDropoutOffset = true;
+    dropout.valueHeadDim = 128;
+    cases.push_back(dropout);
+    SdpaGraphSpec fp32;
+    fp32.dataType = DataType::FLOAT;
+    cases.push_back(fp32);
+    for(size_t i = 0; i < cases.size(); ++i)
+    {
+        const auto& spec = cases[i];
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec))) << i;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec))) << i;
+    }
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, PerformanceHonorsIndependentStridesAndMasksWithinTdmBounds)
+{
+    SdpaGraphSpec spec;
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.headDim = 128;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.leftBound = 17;
+    spec.rightBound = 3;
+    spec.seqLenQ = 71;
+    spec.seqLenKv = 35;
+    spec.querySequenceStride = 1104;
+    spec.keySequenceStride = 304;
+    spec.valueSequenceStride = 320;
+    spec.outputSequenceStride = 1120;
+    spec.queryBatchStride = 1104 * spec.seqLenQ;
+    spec.keyBatchStride = 320 * spec.seqLenKv;
+    spec.valueBatchStride = 320 * spec.seqLenKv;
+    spec.outputBatchStride = 1120 * spec.seqLenQ;
+    spec.stats = SdpaStats::LSE;
+    spec.statsSequenceMajor = true;
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.keySequenceStride = 305;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    spec.keySequenceStride = (int64_t{1} << 30);
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.keySequenceStride.reset();
+    spec.outputBatchStride = std::numeric_limits<int64_t>::max();
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, CompactBottomRightBandsMatchButSchemaOnlyFeaturesDecline)
+{
+    SdpaGraphSpec spec;
+    spec.stats = SdpaStats::LSE;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.leftBound = 9;
+    spec.rightBound = 2;
+    setPacked(spec, {0, 19}, {0, 37});
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    for(const auto* engine : {&FLYDSL_SDPA_GFX1250, &FLYDSL_SDPA_GFX1250_PREFILL})
+    {
+        auto unsupported = spec;
+        unsupported.alibiMask = true;
+        const GraphFixture alibi(buildFlydslSdpaRdnaGraph(unsupported),
+                                 devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(*engine, alibi.context()).has_value());
+        unsupported = spec;
+        unsupported.extraAttributes = [](auto& attributes) {
+            attributes.add_cu_seq_len_q_tensor_uid(FLYDSL_SDPA_RDNA_AUX_UID);
+        };
+        const GraphFixture cumulative(buildFlydslSdpaRdnaGraph(unsupported),
+                                      devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(*engine, cumulative.context()).has_value());
+    }
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, HelperSelectionCannotEscapeItsSiblingDirectory)
+{
+    KernelDefinition attention;
+    attention.originDirectory = "/descriptors/FlyDSL/sdpa_gfx1250/gfx1250";
+    attention.metadata["head_pad_op"] = std::string("../../other");
+    EXPECT_TRUE(
+        flydsl_sdpa::helperPackPath(attention, "sdpa_head_pad", "flydsl_sdpa_head_pad.kdp.json")
+            .empty());
+    attention.metadata["dropout_mask_op"] = int64_t{7};
+    EXPECT_FALSE(flydsl_sdpa::hasDropoutMaskWriter(attention));
+}
+
+TEST(TestFlydslSdpaGfx1250Buffers, DevicePhiloxCannotAliasAnyOutput)
+{
+    using namespace flydsl_sdpa_rdna;
+    alignas(16) std::array<std::array<uint64_t, 2>, 8> storage{};
+    FlydslSdpaRdnaBinding binding;
+    binding.q = 1;
+    binding.k = 2;
+    binding.v = 3;
+    binding.o = 4;
+    binding.stats = 5;
+    binding.rngDump = 6;
+    binding.dropoutSeed = 7;
+    binding.dropoutOffset = 8;
+    binding.dropoutProbability = 0.2F;
+    std::array<hipdnnPluginDeviceBuffer_t, 8> buffers{};
+    for(size_t i = 0; i < buffers.size(); ++i)
+    {
+        buffers[i].uid = static_cast<int64_t>(i + 1);
+        buffers[i].ptr = storage[i].data();
+    }
+    EXPECT_NO_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+        binding, buffers.data(), static_cast<uint32_t>(buffers.size())));
+    for(const size_t input : {size_t{6}, size_t{7}})
+    {
+        for(const size_t output : {size_t{3}, size_t{4}, size_t{5}})
+        {
+            SCOPED_TRACE(::testing::Message() << "input uid=" << buffers[input].uid
+                                              << " output uid=" << buffers[output].uid);
+            buffers[input].ptr = buffers[output].ptr;
+            EXPECT_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+                             binding, buffers.data(), static_cast<uint32_t>(buffers.size())),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
+            buffers[input].ptr = storage[input].data();
+        }
+    }
+}
+
+TEST(TestFlydslSdpaGfx1250Buffers, PhiloxValidationUsesOnlyActiveDeviceSources)
+{
+    using namespace flydsl_sdpa_rdna;
+    alignas(16) std::array<std::array<uint64_t, 2>, 6> storage{};
+    FlydslSdpaRdnaBinding binding;
+    binding.q = 1;
+    binding.k = 2;
+    binding.v = 3;
+    binding.o = 4;
+    binding.dropoutSeed = 5;
+    binding.dropoutOffset = 6;
+    binding.dropoutProbability = 0.2F;
+    std::array<hipdnnPluginDeviceBuffer_t, 6> buffers{};
+    for(size_t i = 0; i < buffers.size(); ++i)
+    {
+        buffers[i].uid = static_cast<int64_t>(i + 1);
+        buffers[i].ptr = storage[i].data();
+    }
+    for(const size_t input : {size_t{4}, size_t{5}})
+    {
+        for(void* invalid :
+            std::array<void*, 2>{nullptr, reinterpret_cast<char*>(storage[input].data()) + 4})
+        {
+            buffers[input].ptr = invalid;
+            EXPECT_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+                             binding, buffers.data(), static_cast<uint32_t>(buffers.size())),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+        buffers[input].ptr = storage[input].data();
+    }
+    PhiloxSources sources;
+    sources.seedValue = hipdnn_plugin_sdk::ScalarOperand{5, DataType::INT32, true, 0.0};
+    sources.offsetValue = hipdnn_plugin_sdk::ScalarOperand{6, DataType::INT32, true, 0.0};
+    // Host scalar storage is not a device input, even at an output address.
+    buffers[4].ptr = buffers[3].ptr;
+    buffers[5].ptr = buffers[3].ptr;
+    EXPECT_NO_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+        binding, buffers.data(), static_cast<uint32_t>(buffers.size()), sources));
+    sources.seedValue.reset();
+    EXPECT_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+                     binding, buffers.data(), static_cast<uint32_t>(buffers.size()), sources),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    sources.seedValue = hipdnn_plugin_sdk::ScalarOperand{5, DataType::INT32, true, 0.0};
+    sources.offsetValue.reset();
+    EXPECT_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+                     binding, buffers.data(), static_cast<uint32_t>(buffers.size()), sources),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    sources.offsetValue = hipdnn_plugin_sdk::ScalarOperand{6, DataType::INT32, true, 0.0};
+    buffers[4].ptr = reinterpret_cast<char*>(storage[4].data()) + 4;
+    buffers[5].ptr = reinterpret_cast<char*>(storage[5].data()) + 4;
+    EXPECT_NO_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+        binding, buffers.data(), static_cast<uint32_t>(buffers.size()), sources));
+    binding.dropoutProbability = 0.0F;
+    buffers[4].ptr = nullptr;
+    buffers[5].ptr = nullptr;
+    EXPECT_NO_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+        binding, buffers.data(), static_cast<uint32_t>(buffers.size())));
+}
+
+void expectStagedMatchesReference(const SdpaGraphSpec& spec, bool fast, bool captureReplay = false)
+{
+    const auto& engine = fast ? FLYDSL_SDPA_GFX1250_PREFILL : FLYDSL_SDPA_GFX1250;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), packedArchDeviceProperties());
+    const auto bound = matchesGraph(engine, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    std::optional<KernelDefinition> best;
+    for(const auto& kernel : stagedKernels(engine.engineName))
+    {
+        if(matchesKernel(engine, fixture.context(), kernel, *bound)
+           && (!best.has_value() || kernel.priority > best->priority))
+        {
+            best = kernel;
+        }
+    }
+    ASSERT_TRUE(best.has_value()) << engine.engineName
+                                  << " has no staged candidate for a promised graph";
+    expectRdnaObjectMatchesReference(spec,
+                                     fast ? RdnaObjectEngine::GFX1250_PREFILL
+                                          : RdnaObjectEngine::GFX1250,
+                                     *best,
+                                     captureReplay);
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, BothAbisExecuteDenseMasksGqaAndNullStats)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    for(const bool fast : {false, true})
+    {
+        for(const auto type : {DataType::HALF, DataType::BFLOAT16})
+        {
+            SdpaGraphSpec spec;
+            spec.dataType = type;
+            spec.heads = 8;
+            spec.kvHeads = 2;
+            spec.headDim = 128;
+            spec.seqLenQ = 37;
+            spec.seqLenKv = 71;
+            spec.scaleKind = SdpaScale::RUNTIME_TENSOR;
+            spec.scale = -0.125F;
+            spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+            spec.leftBound = 9;
+            spec.rightBound = 2;
+            spec.stats = SdpaStats::LSE;
+            spec.statsSequenceMajor = true;
+            spec.crossCheckWithCpuReference = true;
+            expectStagedMatchesReference(spec, fast);
+            spec.stats = SdpaStats::NONE;
+            spec.mask = SdpaMask::NONE;
+            spec.leftBound.reset();
+            spec.rightBound.reset();
+            spec.scale = 0;
+            expectStagedMatchesReference(spec, fast);
+            spec.scale = std::numeric_limits<float>::denorm_min();
+            spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+            spec.stats = SdpaStats::LSE;
+            expectStagedMatchesReference(spec, fast);
+            spec.scaleKind = SdpaScale::ABSENT;
+            expectStagedMatchesReference(spec, fast);
+        }
+    }
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, CapturedGeneralDropoutReplaysHeadPadAndPhiloxStaging)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    SdpaGraphSpec spec;
+    spec.headDim = 55;
+    spec.valueHeadDim = 73;
+    spec.seqLenQ = 17;
+    spec.seqLenKv = 31;
+    spec.dropoutProbability = 0.2F;
+    spec.withDropoutSeed = true;
+    spec.withDropoutOffset = true;
+    spec.dropoutSeed = 0xFEDCBA9876543210ULL;
+    spec.dropoutOffset = 77;
+    spec.passByValueTensors.insert(FLYDSL_SDPA_RDNA_DROPOUT_SEED_UID);
+    spec.passByValueTensors.insert(FLYDSL_SDPA_RDNA_DROPOUT_OFFSET_UID);
+    spec.withRngDump = true;
+    spec.stats = SdpaStats::LSE;
+    expectStagedMatchesReference(spec, false, true);
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch,
+     BroadParityIncludesPaddingRaggedIndependentWidthsDropoutAndFloat)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    SdpaGraphSpec spec;
+    spec.heads = 12;
+    spec.kvHeads = 4;
+    spec.valueHeads = 6;
+    spec.headDim = 55;
+    spec.valueHeadDim = 73;
+    spec.seqLenQ = 39;
+    spec.seqLenKv = 23;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.crossCheckWithCpuReference = true;
+    setPadding(spec, {0, 31}, {0, 17});
+    expectStagedMatchesReference(spec, false);
+    spec.headDim = 248;
+    spec.valueHeadDim = 512;
+    spec.leftBound = 7;
+    setPacked(spec, {39, 19}, {23, 11});
+    setPadding(spec, {31, 15}, {17, 0});
+    expectStagedMatchesReference(spec, false);
+    spec = SdpaGraphSpec{};
+    spec.headDim = 80;
+    spec.valueHeadDim = 128;
+    spec.seqLenQ = 17;
+    spec.seqLenKv = 31;
+    spec.dropoutProbability = 0.2F;
+    spec.withDropoutSeed = true;
+    spec.withDropoutOffset = true;
+    spec.dropoutSeed = 0xFEDCBA9876543210ULL;
+    spec.dropoutOffset = 77;
+    spec.passByValueTensors.insert(FLYDSL_SDPA_RDNA_DROPOUT_SEED_UID);
+    spec.passByValueTensors.insert(FLYDSL_SDPA_RDNA_DROPOUT_OFFSET_UID);
+    spec.withRngDump = true;
+    spec.stats = SdpaStats::LSE;
+    expectStagedMatchesReference(spec, false);
+    spec = SdpaGraphSpec{};
+    spec.dataType = DataType::FLOAT;
+    spec.headDim = 72;
+    spec.seqLenQ = 19;
+    spec.seqLenKv = 35;
+    spec.withBias = true;
+    spec.biasDims = {1, 1, 1, 35};
+    spec.stats = SdpaStats::LSE;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.crossCheckWithCpuReference = true;
+    expectStagedMatchesReference(spec, false);
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, RuntimeMlaMasksQkTailsWithBakedV512)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    for(const auto type : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const int64_t qk : {512, 520, 576, 640, 1016, 1024})
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << "QK=" << qk << " dtype=" << static_cast<int>(type));
+            SdpaGraphSpec spec;
+            spec.dataType = type;
+            spec.batch = 1;
+            spec.heads = 2;
+            spec.kvHeads = 1;
+            spec.seqLenQ = 3;
+            spec.seqLenKv = 37; // Two tiles, including a KV tail.
+            spec.headDim = qk;
+            spec.valueHeadDim = 512;
+            spec.stats = SdpaStats::LSE;
+            spec.crossCheckWithCpuReference = true;
+            // Poison gaps on both sides of QK. Eight-column boundaries 520
+            // and 1016 split the 32-wide contraction as well as vector loads.
+            spec.nanGaps = true;
+            spec.querySequenceStride = spec.heads * qk + 16;
+            spec.keySequenceStride = qk + 16;
+            spec.valueSequenceStride = 512 + 16;
+            spec.outputSequenceStride = spec.heads * 512 + 16;
+            spec.mask = qk == 640 ? SdpaMask::BOTTOM_RIGHT_CAUSAL : SdpaMask::NONE;
+            expectStagedMatchesReference(spec, false);
+        }
+    }
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, ExpandedBiasUsesPhysicalStridesOnAllFourAxes)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    SdpaGraphSpec spec;
+    spec.headDim = 64;
+    spec.seqLenQ = 17;
+    spec.seqLenKv = 37;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.withBias = true;
+    spec.crossCheckWithCpuReference = true;
+    spec.biasDims = {spec.batch, spec.heads, spec.seqLenQ, spec.seqLenKv};
+    for(const auto biasType : {DataType::BFLOAT16, DataType::FLOAT})
+    {
+        SCOPED_TRACE(static_cast<int>(biasType));
+        spec.biasDataType = biasType;
+        // CDNA's expanded layout: a different key vector per batch.
+        spec.biasStrides = {spec.seqLenKv, 0, 0, 1};
+        expectStagedMatchesReference(spec, false);
+        // Broadcast batch and key instead. The per-query scalar changes LSE,
+        // even though it cancels out of the normalized attention weights.
+        spec.biasStrides = {0, spec.seqLenQ, 1, 0};
+        expectStagedMatchesReference(spec, false);
+    }
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, FloatAsymmetricWidthsUseFullMantissasWithMasksBiasAndDropout)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    constexpr std::array widths{std::pair{64, 32},
+                                std::pair{128, 64},
+                                std::pair{64, 128},
+                                std::pair{248, 256},
+                                std::pair{256, 248}};
+    for(const auto& [qk, v] : widths)
+    {
+        SCOPED_TRACE(::testing::Message() << "QK=" << qk << " V=" << v);
+        SdpaGraphSpec spec;
+        spec.dataType = DataType::FLOAT;
+        spec.batch = 1;
+        spec.heads = 2;
+        spec.kvHeads = 1;
+        spec.headDim = qk;
+        spec.valueHeadDim = v;
+        spec.seqLenQ = 39;
+        spec.seqLenKv = 35;
+        spec.stats = SdpaStats::LSE;
+        spec.crossCheckWithCpuReference = true;
+        // The f32 harness supplies full-mantissa Q/K/V and checks O at 1e-5.
+        // Check Q/K and V tails independently and that O's gaps are untouched.
+        spec.nanGaps = true;
+        spec.querySequenceStride = spec.heads * qk + 8;
+        spec.keySequenceStride = qk + 8;
+        spec.valueSequenceStride = v + 8;
+        spec.outputSequenceStride = spec.heads * v + 8;
+        expectStagedMatchesReference(spec, false);
+
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        spec.leftBound = 9;
+        spec.rightBound = 2; // Includes keyless rows and a two-sided band across tiles.
+        spec.withBias = true;
+        spec.biasDims = {spec.batch, spec.heads, spec.seqLenQ, spec.seqLenKv};
+        if(qk == 256)
+        {
+            // Also exercise width-masked stores when writing padded O rows.
+            setPadding(spec, {37}, {34});
+        }
+        expectStagedMatchesReference(spec, false);
+        setDropoutWithRngDump(spec, 0.2F, 0xFEDCBA9876543210ULL, 77U);
+        expectStagedMatchesReference(spec, false);
+    }
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, FloatAsymmetricPvDoesNotUseAnotherRowsVisibleKey)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    SdpaGraphSpec spec;
+    spec.dataType = DataType::FLOAT;
+    spec.batch = 1;
+    spec.heads = spec.kvHeads = 1;
+    spec.headDim = 64;
+    spec.valueHeadDim = 128;
+    spec.seqLenQ = 19;
+    spec.seqLenKv = 35;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    // Key 9 belongs to the peer half of the first score fragment. It is
+    // visible for some rows of the same wave, not just the same block.
+    spec.valueNanPosition = 9;
+    expectStagedMatchesReference(spec, false);
+    // Use the row-wise Philox oracle here. The generic explicit-dropout CPU
+    // oracle multiplies by zero rather than skipping dropped NaN values.
+    setDropout(spec, 0.25F, 1234, 77);
+    expectStagedMatchesReference(spec, false);
+}
+
+TEST(TestGpuFlydslSdpaGfx1250Dispatch, BothAbisExecuteCompactBottomRightBandAndSink)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName != "gfx1250")
+    {
+        GTEST_SKIP() << "the gfx1250 objects require gfx1250";
+    }
+    SdpaGraphSpec spec;
+    spec.headDim = 128;
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.seqLenQ = 39;
+    spec.seqLenKv = 23;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.leftBound = 9;
+    spec.rightBound = 3;
+    spec.withSink = true;
+    spec.stats = SdpaStats::LSE;
+    setPacked(spec, {39, 19}, {23, 11});
+    spec.crossCheckWithCpuReference = true;
+    expectStagedMatchesReference(spec, false);
+    expectStagedMatchesReference(spec, true);
+}
+} // namespace
+} // namespace hip_kernel_provider::kernel_ingestor_engine
+
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

@@ -150,6 +150,54 @@ if(KPACK_NEEDED)
         target_link_libraries(hip_kernel_provider PRIVATE dl)
     endif()
 endif()
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA)
+    if(NOT HIPDNN_ENABLE_KERNEL_INGESTOR OR NOT HIPKERNELPROVIDER_ENABLE_FLYDSL)
+        message(FATAL_ERROR "Materialized gfx1250 SDPA requires the FlyDSL kernel ingestor")
+    endif()
+    if(NOT TARGET roc::rocblas)
+        find_package(rocblas CONFIG REQUIRED)
+    endif()
+    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_GFX1250_MATERIALIZED_SDPA)
+    target_link_libraries(hip_kernel_provider_impl PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider_private PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider PRIVATE roc::rocblas)
+endif()
+
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
+    if(WIN32 OR NOT HIPDNN_ENABLE_KERNEL_INGESTOR)
+        message(FATAL_ERROR "Native gfx1250 SDPA algorithm engines require Linux and the kernel ingestor matchers")
+    endif()
+    if(NOT TARGET roc::rocblas)
+        find_package(rocblas CONFIG REQUIRED)
+    endif()
+    find_program(_hkp_gfx1250_hipcc NAMES hipcc HINTS "${ROCM_PATH}/bin" REQUIRED)
+    set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
+    set(_hkp_sdpa_objects "")
+    foreach(_hkp_kernel IN ITEMS Gfx1250SplitKv Gfx1250GroupedBackward)
+        set(_hkp_source "${_hkp_sdpa_dir}/${_hkp_kernel}.hip")
+        set(_hkp_object "${CMAKE_CURRENT_BINARY_DIR}/${_hkp_kernel}.o")
+        add_custom_command(
+            OUTPUT "${_hkp_object}"
+            COMMAND "${_hkp_gfx1250_hipcc}" --offload-arch=gfx1250 -O3 -std=c++17
+                    -fPIC -fno-strict-aliasing -MMD -MF "${_hkp_object}.d" -MT "${_hkp_object}"
+                    -c "${_hkp_source}" -o "${_hkp_object}"
+            DEPENDS "${_hkp_source}"
+            DEPFILE "${_hkp_object}.d"
+            VERBATIM)
+        set_source_files_properties("${_hkp_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+        list(APPEND _hkp_sdpa_objects "${_hkp_object}")
+    endforeach()
+    add_library(hkp_gfx1250_sdpa_kernels STATIC ${_hkp_sdpa_objects})
+    set_target_properties(hkp_gfx1250_sdpa_kernels PROPERTIES LINKER_LANGUAGE CXX)
+    target_sources(hip_kernel_provider_impl PRIVATE
+        "${_hkp_sdpa_dir}/AlgorithmEngine.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250SplitKvPlan.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250GroupedBackwardPlan.cpp")
+    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_GFX1250_SDPA_ALGORITHMS)
+    target_link_libraries(hip_kernel_provider_impl PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider_private PRIVATE hkp_gfx1250_sdpa_kernels roc::rocblas)
+    target_link_libraries(hip_kernel_provider PRIVATE hkp_gfx1250_sdpa_kernels roc::rocblas)
+endif()
 
 if(NOT WIN32)
     target_link_libraries(hip_kernel_provider PRIVATE "-Xlinker --exclude-libs=ALL")
@@ -621,6 +669,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND TARGET hipdnn_integration_tests)
         set(_flydsl_engine_ops
             rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_aiw
+            sdpa_gfx1250 sdpa_gfx1250_prefill
             sdpa_cdna sdpa_cdna_decode sdpa_cdna_dualwave)
         set(_flydsl_all_archs "")
         foreach(_op IN LISTS _flydsl_engine_ops)

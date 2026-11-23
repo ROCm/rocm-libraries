@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d063bd0d-d64d-5650-9733-4af6a47227b7",
+  "name": "AOTriton gfx1250 SDPA backward dispatch",
+  "dispatch_symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250.dispatch"
+}

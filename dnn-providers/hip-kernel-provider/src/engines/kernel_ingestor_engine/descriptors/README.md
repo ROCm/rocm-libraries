@@ -2,8 +2,8 @@
 
 This root holds the descriptors the provider **ships**. Its sibling `test_descriptors/`
 stages into the build tree for the unit and integration binaries and is installed only
-under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
-`FlyDSL/<op>/` bundles.
+under `HIPKERNELPROVIDER_ENABLE_TESTS`. The production root is organized by the
+producer that builds the kernels, not by operation or GPU architecture.
 
 | Bundle | Engine | Native pack |
 |---|---|---|
@@ -47,6 +47,12 @@ list every member arch, so the same objects pack into each member's shard. A bun
 packs for a build whose GPU targets include one of its arches and that has FlyDSL
 enabled (`HIPKERNELPROVIDER_ENABLE_FLYDSL`, OFF by default; TheRock turns it on). The objects and descriptors are
 generated, not hand-written: see `flydsl/REGEN.md` in the provider tree.
+
+`AOTriton/sdpa_gfx1250/` and `AOTriton/sdpa_bwd_gfx1250/` hold the
+offline Triton-generated forward and backward bundles. The `gfx1250/` content
+directories have concrete target objects and can be generated locally. These
+bundles do not use the AOTriton runtime or the AOTriton tests vendored by
+hipDNN's conformance tool.
 
 For any other build the root has nothing to pack and production packaging is dormant,
 unless the cache variable below is pointed elsewhere.

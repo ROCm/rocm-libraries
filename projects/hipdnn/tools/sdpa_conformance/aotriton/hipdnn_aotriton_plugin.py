@@ -1001,6 +1001,63 @@ def pytest_runtest_setup(item):
         _RECORDS[item.nodeid] = []
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem):
+    # The vendored helper skips because ATen's math API refuses `is_causal`
+    # with an explicit mask. The hipDNN graph supports both. Merge the causal
+    # predicate into the bias *only* on the reference side.
+    if (
+        pyfuncitem.path != layout.FLASH_TESTS / contract.FORWARD_TESTS
+        or pyfuncitem.originalname != "test_irregulars"
+    ):
+        return None
+    p = pyfuncitem.callspec.params
+    if p["causal"] is not True or p["bias_type"] != "matrix":
+        return None
+    import torch
+    from _common_test import SdpaContext, SdpaParams
+
+    torch.manual_seed(20)
+    ctx = SdpaContext(
+        p["BATCH"],
+        p["N_HEADS"],
+        p["D_HEAD"],
+        p["seqlen_q"],
+        p["seqlen_k"],
+        p["dtype"],
+        bias_type=p["bias_type"],
+        storage_flip=(1, 2) if p["storage_flip"] else None,
+        device="cuda",
+    )
+    ctx.create_ref_inputs()
+    for *_, bias in (ctx.ref_tensors, ctx.lp_ref_tensors):
+        query = torch.arange(p["seqlen_q"], device=bias.device)[:, None]
+        key = torch.arange(p["seqlen_k"], device=bias.device)
+        bias.masked_fill_(key > query, float("-inf"))
+    q, k, v, bias = ctx.dev_tensors
+    module = pyfuncitem.module
+    extra = module.AttentionExtraArgs(
+        return_encoded_softmax=p["dropout_p"] > 0.0,
+        autotune=False,
+        return_autotune=False,
+    )
+    out, encoded_softmax, _ = module.attention(
+        q, k, v, bias, True, p["sm_scale"], p["dropout_p"], extra
+    )
+    dropout_mask = encoded_softmax >= 0 if p["dropout_p"] > 0.0 else None
+    ctx.compute_ref_forward(
+        SdpaParams(
+            causal=False,
+            sm_scale=p["sm_scale"],
+            dropout_p=p["dropout_p"],
+            dropout_mask=dropout_mask,
+        )
+    )
+    passed, adiff, _, _ = ctx.validate_with_reference(out, None, no_backward=True)
+    assert passed, f"Causal + matrix bias failed numerical comparison: {adiff=}"
+    return True
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield

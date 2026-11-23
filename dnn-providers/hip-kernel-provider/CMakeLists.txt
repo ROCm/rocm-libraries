@@ -71,6 +71,13 @@ option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" OFF)
 # HIPDNN_ENABLE_KERNEL_INGESTOR OFF it builds nothing.
 option(HIPKERNELPROVIDER_ENABLE_FLYDSL
        "Pack the prebuilt FlyDSL kernels for the kernel ingestor" OFF)
+option(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA
+       "Enable the local rocBLAS-backed gfx1250 FP32 SDPA overlay" OFF)
+option(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS
+       "Build the workspace-bounded native gfx1250 SDPA algorithm engines from HIP source" OFF)
+# AOTriton objects are generated offline and packaged without a Triton runtime.
+option(HIPKERNELPROVIDER_ENABLE_AOTRITON
+       "Pack the prebuilt AOTriton kernels for the kernel ingestor" OFF)
 option(ENABLE_ASM_SDPA_ENGINE "Build the ASM SDPA engine" ON)
 option(ENABLE_HIP_MLOPS_ENGINE "Build the HIP kernel engine" ON)
 
@@ -372,16 +379,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT
         "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/kernel_ingestor_engine/descriptors")
 
-    # Large rocKE bundle files (KDPs, kernel objects, heuristic models) and FlyDSL's
-    # per-target content directories (objects, manifest, KDP) are DVC outputs, each a file
-    # with a <file>.dvc pointer or a folder with a <folder>.dvc pointer. For each enabled
-    # producer, warn when one is missing or differs from its pointer (file size, or folder
-    # file count) so the shipped bundle is not silently left out; tests still configure
+    # Large rocKE bundle files and the per-target content directories of the
+    # offline producers are DVC outputs, each with a <file>.dvc or <folder>.dvc pointer.
+    # For each enabled producer, warn when one is missing or differs from its pointer
+    # (file size or folder file count), so the bundle is not silently left out; tests still configure
     # and run. REQUIRE_DVC_DESCRIPTORS turns the warning into an error for release builds.
     # The root this build packs from is checked, and the integration test root, whose
     # rocKE seed catalog (gfx950_conv_fwd_aot_seed) keeps its KDPs in DVC too.
     #
-    # A rocKE bundle with any such output is left out of its root's pack whole
+    # A rocKE or AOTriton bundle with any such missing output is left out of its root's pack
     # (HKP_PRODUCT_EXCLUDED_BUNDLES, HKP_INTEGRATION_EXCLUDED_BUNDLES): its git-tracked
     # descriptors may name one that lives in the missing output (a UED naming a trained UHD
     # under heuristics/), and the packer refuses a dangling reference. The tests of an
@@ -401,7 +407,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
         list(APPEND _dvc_producers FlyDSL)
     endif()
-    # <root label>|<producer> pairs: the test root holds no FlyDSL content.
+    if(HIPKERNELPROVIDER_ENABLE_AOTRITON)
+        list(APPEND _dvc_producers AOTriton)
+    endif()
+    # <root label>|<producer> pairs: the integration test root has only rocKE outputs.
     set(_dvc_checks "")
     foreach(_producer IN LISTS _dvc_producers)
         list(APPEND _dvc_checks "PRODUCT|${_producer}")
@@ -444,7 +453,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                     set(_level WARNING)
                 endif()
                 set(_skipped "What it holds will NOT be packed.")
-                if(_producer STREQUAL "rocKE")
+                if(_producer STREQUAL "rocKE" OR _producer STREQUAL "AOTriton")
                     # <producer>/<bundle>: a bundle sits one level under its producer.
                     file(RELATIVE_PATH _rel "${_dvc_root}" "${_output}")
                     string(REGEX MATCH "^[^/]+/[^/]+" _bundle "${_rel}")
@@ -459,6 +468,42 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             endif()
         endforeach()
     endforeach()
+
+    # Keep the native symbols in every host shard when the catalog is present,
+    # independent of GPU_TARGETS. Do not pack a partial catalog even when a
+    # locally generated (not yet DVC-added) directory is being used.
+    set(HIPKERNELPROVIDER_AOTRITON_ACTIVE FALSE)
+    set(HIPKERNELPROVIDER_AOTRITON_BWD_ACTIVE FALSE)
+    if(HIPKERNELPROVIDER_ENABLE_AOTRITON)
+        foreach(_direction IN ITEMS fwd bwd)
+            if(_direction STREQUAL "fwd")
+                set(_aotriton_bundle "AOTriton/sdpa_gfx1250")
+                set(_aotriton_active HIPKERNELPROVIDER_AOTRITON_ACTIVE)
+            else()
+                set(_aotriton_bundle "AOTriton/sdpa_bwd_gfx1250")
+                set(_aotriton_active HIPKERNELPROVIDER_AOTRITON_BWD_ACTIVE)
+            endif()
+            if(_aotriton_bundle IN_LIST HKP_PRODUCT_EXCLUDED_BUNDLES)
+                continue()
+            endif()
+            set(_aotriton_arch "${_dvc_product_root}/${_aotriton_bundle}/gfx1250")
+            if(EXISTS "${_aotriton_arch}/manifest.json"
+               AND EXISTS "${_aotriton_arch}/inline.kdp.json")
+                set(${_aotriton_active} TRUE)
+            else()
+                list(APPEND HKP_PRODUCT_EXCLUDED_BUNDLES "${_aotriton_bundle}")
+                if(IS_DIRECTORY "${_dvc_product_root}/${_aotriton_bundle}")
+                    set(_level WARNING)
+                    if(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS)
+                        set(_level FATAL_ERROR)
+                    endif()
+                    message(${_level}
+                        "hip-kernel-provider: ${_aotriton_bundle} gfx1250 manifest or KDP is missing. "
+                        "The bundle will NOT be packed. Run: dvc pull -r ingestor ${_aotriton_arch}.dvc")
+                endif()
+            endif()
+        endforeach()
+    endif()
     list(REMOVE_DUPLICATES HKP_PRODUCT_EXCLUDED_BUNDLES)
     list(REMOVE_DUPLICATES HKP_INTEGRATION_EXCLUDED_BUNDLES)
 
@@ -684,10 +729,19 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
         add_subdirectory(flydsl)
     endif()
-elseif(HIPKERNELPROVIDER_ENABLE_FLYDSL)
-    message(STATUS
-        "flydsl: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF, and only the "
-        "ingestor engine loads the FlyDSL shard")
+    if(HIPKERNELPROVIDER_AOTRITON_ACTIVE OR HIPKERNELPROVIDER_AOTRITON_BWD_ACTIVE)
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/aotriton/LICENSE"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/hip-kernel-provider/aotriton")
+    endif()
+else()
+    if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
+        message(STATUS
+            "flydsl: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF, and only the "
+            "ingestor engine loads the FlyDSL shard")
+    endif()
+    if(HIPKERNELPROVIDER_ENABLE_AOTRITON)
+        message(STATUS "aotriton: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF")
+    endif()
 endif()
 
 add_subdirectory(src)

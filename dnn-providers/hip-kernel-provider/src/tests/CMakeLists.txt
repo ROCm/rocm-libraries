@@ -420,6 +420,30 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheFiftySlotSignature
         )
     endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250}
+            SUITES TestFlydslSdpaGfx1250Packs
+            EXPECTED_CASES
+                InstalledCatalogCoversIndependentPairsAndArbitraryGqa
+                InstalledCatalogPreservesScaleDropoutBiasPaddingAndHeadPadCoverage
+                InstalledCatalogServesExpandedBiasInBothBiasPrecisions
+                InstalledFloatCatalogBoundsEachWidthIndependently
+                InstalledMlaCatalogCoversRuntimeWidthsAndRejectsOutOfTierPairs
+        )
+    endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill}
+            SUITES TestFlydslSdpaGfx1250PrefillPacks
+            EXPECTED_CASES
+                InstalledPerformanceCohortsHonorExactPairsRatiosAndMasks
+        )
+    endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests

@@ -77,8 +77,8 @@ inline constexpr std::string_view BIAS_Q_FIELD = "bias_q";
 /// The largest head_dim the object serves. Equal to head_dim for a specialized object; for
 /// a generic one (head_dim 0, read at runtime) it bounds the heads it takes.
 inline constexpr std::string_view HEAD_DIM_MAX_FIELD = "head_dim_max";
-/// V's (and O's) head dim. Equal to head_dim except on the MLA objects, whose V is
-/// narrower than Q and K; 0 on a generic object, whose V is its runtime head_dim too.
+/// Baked V/O width, including for an MLA object with runtime Q/K. Zero means V/O
+/// have a runtime width as well (equal to Q/K unless v_mask is set).
 inline constexpr std::string_view HEAD_DIM_V_FIELD = "head_dim_v";
 
 /// 0 or 1: whether the prefill object's waves work in head-dim pairs, two to each 16 query
@@ -327,18 +327,28 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
 
+enum class BiasAccess
+{
+    LEGACY_TILE_LOAD,
+    PREDICATED_SCALAR,
+    QUERY_TILE_SCALAR
+};
+
 /// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
-/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
-/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
-/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
-/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
-/// kernel's 32-bit offsets, or not a plain device tensor.
+/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides.
+/// The predicated scalar path also allows expanded broadcast axes (full extent, stride 0)
+/// and never addresses keys past the live length. Legacy tile loads retain their positive
+/// strides on non-unit axes and the speculative-key offset limit.
+/// QUERY_TILE_SCALAR checks the largest live tile (a single row at graph match time,
+/// when the candidate's tile height is not yet known).
 inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
                                                       int64_t batch,
                                                       int64_t heads,
                                                       int64_t seqLenQ,
                                                       int64_t seqLenKv,
-                                                      data_objects::DataType queryType)
+                                                      data_objects::DataType queryType,
+                                                      BiasAccess access = BiasAccess::LEGACY_TILE_LOAD,
+                                                      int64_t queryTileRows = 1)
 {
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
@@ -357,6 +367,7 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
     const std::array<int64_t, SDPA_RANK> target{batch, heads, seqLenQ, seqLenKv};
     BiasStrides result{0, 0, 0, 0};
     const auto rank = static_cast<size_t>(dims->size());
+    const bool legacy = access == BiasAccess::LEGACY_TILE_LOAD;
     for(size_t axis = 0; axis < rank; ++axis)
     {
         const auto targetAxis = SDPA_RANK - rank + axis;
@@ -366,19 +377,21 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
         {
             continue;
         }
-        if(dim != target[targetAxis] || stride <= 0)
+        if(dim != target[targetAxis] || stride < (legacy ? 1 : 0))
         {
             return std::nullopt;
         }
         result[targetAxis] = stride;
     }
 
-    // The kernel reads whole KV tiles, up to one tile past the last key (those reads come
-    // back as zero), so the offsets it forms reach that far.
-    const auto lastQuery = checkedProduct({seqLenQ - 1, result[2]});
-    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, result[3]});
-    if(!lastQuery.has_value() || !lastKey.has_value()
-       || *lastQuery > BIAS_SLICE_ELEMENT_LIMIT - *lastKey)
+    const auto biasRows
+        = access == BiasAccess::QUERY_TILE_SCALAR ? std::min(seqLenQ, queryTileRows) : seqLenQ;
+    const auto lastQuery = checkedProduct({biasRows - 1, result[2]});
+    const auto lastKey = checkedProduct({seqLenKv - 1 + (legacy ? KV_TILE_OVERREAD : 0), result[3]});
+    // For the scalar path, include the final element in the byte extent of the buffer.
+    const int64_t elementBytes = bias.data_type() == data_objects::DataType::FLOAT ? 4 : 2;
+    const auto limit = legacy ? BIAS_SLICE_ELEMENT_LIMIT : INT32_LIMIT / elementBytes - 1;
+    if(!lastQuery.has_value() || !lastKey.has_value() || *lastQuery > limit - *lastKey)
     {
         return std::nullopt;
     }
@@ -468,7 +481,9 @@ inline std::optional<std::string> rdnaKernelDataTypeName(data_objects::DataType 
  */
 
 inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchContext& context,
-                                                                bool servesF32)
+                                                                bool servesF32,
+                                                                BiasAccess biasAccess
+                                                                = BiasAccess::LEGACY_TILE_LOAD)
 {
     // --- 1. One SDPA-forward node; each kernel serves one complete graph.
     const auto* attributesPtr = sdpaNode(context);
@@ -592,7 +607,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                                    problem.numHeads,
                                    problem.seqLenQ,
                                    problem.seqLenKv,
-                                   problem.dataType)
+                                   problem.dataType,
+                                   biasAccess)
                    .has_value())
         {
             return std::nullopt;
@@ -912,7 +928,8 @@ inline int32_t rdnaHeadDimArgument(const SdpaProblem& problem, const KernelDefin
 inline bool familyMatches(const MatchContext& context,
                           const BoundTokens& bound,
                           const KernelDefinition& kernel,
-                          SdpaProblem& problem)
+                          SdpaProblem& problem,
+                          bool pairServesEqualWidths = false)
 {
     const auto* attributesPtr = sdpaNode(context);
     if(attributesPtr == nullptr)
@@ -968,8 +985,8 @@ inline bool familyMatches(const MatchContext& context,
     if(vMask == 1)
     {
         if(*bakedHeadDim != GENERIC_HEAD_DIM || *bakedHeadDimV != GENERIC_HEAD_DIM
-           || problem.headDimV == problem.headDim || problem.headDimV > *headDimMax
-           || problem.headDimV % GENERIC_HEAD_DIM_ALIGN != 0)
+           || (!pairServesEqualWidths && problem.headDimV == problem.headDim)
+           || problem.headDimV > *headDimMax || problem.headDimV % GENERIC_HEAD_DIM_ALIGN != 0)
         {
             return false;
         }

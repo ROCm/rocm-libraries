@@ -20,6 +20,9 @@ from FlyDSL's own CDNA kernels, and on gfx950 **SDPA backward** (§9, 2,707 obje
 computed by one of its objects; everything else is **declined**, so another
 engine gets the plan.
 
+Concrete **gfx1250 forward attention** is covered separately in [§10](#10-sdpa-forward-on-gfx1250):
+the general engine, the AITER-derived prefill engine and their two helpers.
+
 That last point is the design rule this whole file exists to document. The
 kernels are pre-built HSACO — [`FlydslRmsNormNative.cpp`](../src/engines/kernel_ingestor_engine/packs/FlydslRmsNormNative.cpp)
 cannot change what they compute, only decide whether they are the right thing to
@@ -2454,3 +2457,239 @@ ship their pins. Residual resource cells, none with a correctness effect:
   config and carries no claim there. Scaling P into the normal range for the dV GEMM would remove it.
 - **Support claims on CDNA.** The split engine carries gfx942 and gfx90a claims over the SdpaBackward bundle graphs; the merged engine
   has no CDNA content and no CDNA claims.
+
+## 10. SDPA forward on gfx1250
+
+The AOTriton-derived dense engine uses Triton 3.9.0 to generate prebuilt
+objects. The two FlyDSL engines use FlyDSL 0.5.0 without changing the existing
+0.3.4 artifacts. These are concrete gfx1250 targets, not `gfx12-generic`.
+`gfx1250-strict` is not covered.
+
+| Engine | Objects | Algorithm |
+|---|---:|---|
+| `hipkernel:aotriton_sdpa_gfx1250` | 241 | Vendored AOTriton gfx1250 Triton forward, retaining the upstream tile LUT and causal persistence |
+| `hipkernel:flydsl_sdpa_gfx1250` | 230 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU products |
+| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 54 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
+| Head-padding helper | 1 | 16-bit-unit copies, also preserving FLOAT bit patterns |
+| RNG-dump helper | 1 | Philox4x32-10 keep-mask writer |
+
+### 10.1 General engine
+
+- BF16 and FP16 have runtime Q/K and V head-width buckets at 64, 128, 256
+  and 512. Each pair of positive multiples of eight through 512 is served,
+  including equal widths and V wider than Q/K. The shared head-pad wrapper
+  serves original widths off eight. An absorbed-MLA tier supports runtime
+  Q/K widths from 520 through 1024 (multiples of eight), with V/O fixed at
+  512. Exact 576/512 and 1024/512 variants remain.
+- FLOAT has independent runtime Q/K and V/O widths through 512. The 512
+  bucket serves unmasked and banded attention without additive bias or
+  dropout; bias and dropout remain limited to 256. FLOAT sinks are not covered.
+- Query heads must divide into each of K's and V's head groups independently.
+  GQA ratios need not tile a power of two; the AITER packing restrictions do
+  not apply to this engine.
+- Dense operands have logical `[B,H,S,D]` shape with independent physical
+  batch/head/sequence strides and unit D stride. Padded sequences use the
+  existing per-batch length contract; packed sequences use the shared ragged
+  offset and used-length contract. Packed LSE follows the query offsets.
+- Unmasked, top-left and bottom-right causal, and two-sided bands use the
+  existing SDPA bound semantics. Additive bias is in FLOAT or the query dtype,
+  with broadcasting, including expanded zero-stride axes, and independent
+  key stride. Sink logits use the existing dtype and head-stride contract.
+- The scale defaults to 1 and may be a baked value or host pass-by-value
+  scalar, including zero, negative and subnormal values in the shared accepted
+  range. Scores are scaled before the online maximum.
+- LSE is natural-log FLOAT with its declared strides. Fully masked and padded
+  rows produce O=0 and LSE=-inf. Dropout leaves LSE undropped and uses the
+  existing Philox counter/word/threshold convention; the optional RNG dump
+  contains the same keep bits.
+
+Dropout objects cover widths through 256 without sinks. Packed+bias,
+dropout+sinks and the other combinations the shared FlyDSL graph matcher
+declines are not widened merely because individual features exist.
+Schema-only caller paging, cumulative SDPA attributes, FP8, ALiBi, block
+sparsity, custom dropout masks/scales, Max/Sum_exp and non-AUTO implementation
+remain declined.
+
+Buffer-relative K/V and FLOAT-Q offsets must fit signed 32-bit byte spans.
+The gfx1250 query-tile bias objects advance the bias base in 64-bit
+arithmetic and require only the tile-relative span to fit signed 32-bit
+bytes. Older whole-plane bias objects retain their per-head span guard.
+Descriptor span, alias and alignment checks do not validate the caller's
+actual allocation size: the device-buffer API carries a pointer and UID,
+not an allocation extent.
+
+Device-backed Philox seed and offset pointers participate in alignment and
+exact-base output-alias checks. Host pass-by-value storage is not treated as
+device memory.
+
+### 10.2 AITER-derived performance engine
+
+The source is pinned to AITER
+`88f8a553860199ee1194e6d92a5fb547417ab861`. The cohort has BF16/FP16
+head pairs 64/64, 128/128, 192/128 and 256/256, GQA ratios 1/4/8, and plain
+or masked variants. FLOAT-sink variants are catalogued at masked 128/128.
+The Q tile is 256 packed rows, or 128 for V=256; every workgroup has 256
+threads and reserves 320 KiB LDS.
+
+It serves dense and compact packed sequences, unequal sequence lengths,
+either diagonal and two-sided bounds. Q/K/V/O rows must preserve 16-byte
+alignment; their core strides and sequence-local byte spans fit signed32.
+LSE uses element-aligned declared strides, and a null LSE pointer suppresses
+stores. Reverse Q-tile ordering is derived from explicit maximum length and
+GQA arguments, not hidden GPU launch arguments.
+
+V fragments outside the keys visible to this workgroup's valid queries are
+zeroed before PV for both transports: P=0 alone cannot suppress NaN or
+infinity. Geometrically keyless rows select O=0 explicitly, including
+sink-denominator rows beside another query's visible non-finite values.
+
+Bias, dropout, padded/used-length sequences, independent K/V head groups and
+non-FLOAT sinks are declined by this engine. The general engine serves the
+corresponding existing forward contract. The two algorithms are separate
+engines, so selection and benchmarking compare real implementations rather
+than a hidden algorithm switch.
+
+The gfx1250 FlyDSL bundles are forward-only. The separate
+[AOTriton-derived dense backward engine](../README.md#aotriton-gfx1250-attention)
+consumes the forward output and natural-log LSE for its applicable graphs.
+
+### 10.3 Reproduction and publication
+
+The manifests record the concrete target, compiler distribution hashes,
+source pins and observed ROCm SDK version; [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
+contains the FlyDSL commands. Descriptor checks validate 284 FlyDSL objects
+and their ordered argument layouts. The separate AOTriton catalog's source
+note records its generation and `--check` commands. Both use the `ingestor`
+remote. Until these artifact sets are published there, regenerate them or
+use the local DVC cache; a remote pull cannot obtain unpublished objects.
+
+### 10.4 Exercised verification
+
+The concrete gfx1250 tree was built and installed. Native checks use the
+staged build tree; production-catalog and engine-pinned bundle checks also
+exercise the installed prefix:
+
+- The 15 focused native cases cover graph/variant boundaries, both actual
+  argument lists, padding/ragged/head-pad behavior, FLOAT and dropout,
+  rejected device-state aliases, removed non-finite V values and keyless
+  rows. Captured dropout replays exercise pass-by-value seed/offset staging,
+  head-padding and the RNG-dump helper.
+- The production-catalog census passes three cases over the installed
+  objects. All 260 objects pass descriptor, ordered ABI, ELF target and
+  packed-shard checks.
+- The engine-pinned quick bundle run verifies 38 general-engine tests and
+  28 prefill tests against the GPU reference, replaying each through a HIP
+  graph with zero mismatches. The respective 22 and 32 skips are schema-only
+  features or the performance engine's documented subset, not verified
+  device executions.
+- The generator suite passes 1,521 tests, with seven skipped; the two new
+  production translation units pass scoped clang-tidy 20 checks. Existing
+  gfx950 manifests validate 3,139 descriptors without regenerating those
+  artifacts; no gfx950 GPU run is implied.
+- The functional provider unit run passes 3,357 cases, with 562 skipped for
+  unavailable devices or unshipped operations. The four gfx1250 standard and
+  graph-capture CTest lanes pass. The provider-wide standard selection is
+  not green in this single-arch build: other-architecture engine lanes fail
+  startup because their engines are absent. Those failures are not disabled
+  or counted as gfx1250 coverage.
+
+The removed-value GPU reproduction failed before its repair (an invisible
+NaN key produced 256 non-finite output elements) and returns the expected
+finite output afterward. The device-state alias regression likewise fails
+before the launch-input check and passes afterward.
+
+Existing bundle support sidecars are intentionally not widened for this
+local-only artifact set. The native/census cases assert the new contract,
+and the engine-pinned bundle runner reports verified but unclaimed support.
+Publication and claim promotion remain separate from local implementation.
+
+### 10.5 Initial performance characterization
+
+One installed FP16 BSHD causal case, B=1, Hq=Hkv=8, Sq=Skv=8192 and
+D=128, was timed with 30 warmups and 20 device-only samples, without tuning:
+
+| Engine | Robust time |
+|---|---:|
+| General gfx1250 | 0.3204 ms |
+| AITER-derived prefill | 0.7605 ms |
+
+The general engine is faster on this case. This is not a multi-shape tuning
+result and does not justify globally preferring either algorithm. Keep the
+engines separate and measure the relevant workload when selecting one.
+
+### 10.6 Hosted AOTriton comparison
+
+The hosted engine takes the dense, no-bias, no-dropout functional from
+AOTriton revision `a363e56bfbb1`, independently of the FlyDSL variants. It
+accepts dense strided operands with contiguous D, independent Q/K and V
+widths through 256, and natural-log FP32 LSE with independent strides.
+K and V share a head mapping. Noncausal, top-left causal and bottom-right
+causal are supported; wider band/bias, padding/ragged forms and dropout
+remain the FlyDSL companion's cases. The baseline causal schedule clears its
+persistent tile counter on the caller's stream; the static schedule has no
+counter. Both scratch pointers have zero allocation requirements and bind
+null. The native launch supplies each Triton object's dynamic LDS allocation.
+
+Before the four-wave tuning, the aligned BF16/FP16 objects were compared with the
+published [AOTriton 0.15b](https://github.com/ROCm/aotriton/releases/tag/0.15b)
+gfx1250 images. The reference was forced to its Triton backend. Sixteen
+shape/dtype cases covered short and long self-attention, rectangular
+top-left causal attention, grouped heads (including ratio three), and
+single-query MQA. Inputs and scale matched, outputs and LSE were compared
+with an FP32 oracle, and both sides used preallocated outputs. Same-stream
+HIP graph replay times were interleaved over seven samples of 100 executions,
+with a duplicate reference control.
+
+The hosted/reference time ratio ranged from 0.940 to 1.003, geometric mean
+0.973. The duplicate reference control varied by as much as 1.06% across the
+cases. For example, FP16 BSHD causal `[B=1,H=8,S=8192,D=128]` measured
+907.7 µs hosted versus 924.1 µs reference. This establishes device performance
+parity or better for this measured aligned cohort, not arbitrary shapes,
+FP32, unaligned layouts, host overhead or whole-model performance.
+
+The companion's additional device cases cover runtime absorbed MLA at
+Q/K 520/640/1016 with V 512, expanded zero-stride bias in both precisions,
+and unequal FLOAT widths with masks, bias and dropout. The hosted frontend
+cases exercise both causal diagonals with unequal lengths, strided LSE,
+head-width asymmetry and keys outside the visible window.
+
+With the four-wave variants installed, 25 focused native tests and seven
+engine-pinned frontend cases passed. The hosted AOTriton quick bundle lane
+verified 32 cases against the GPU reference and replayed all 32 without
+mismatch; the remaining 28 cases skipped.
+
+### 10.7 Four-wave schedules for dense forward
+
+The CDNA5 ISA manual (§7.12) documents the native FP16/BF16
+`16×16×32` WMMA. Disassembly confirmed the eight-wave objects were already
+using it. The tuned objects keep that instruction, use four wave32 waves and
+64-key tiles to reduce K/V loop trips, and remove causal queue atomics and
+the counter clear by using a static grid. The larger tiles trade iterations
+for registers: the FP16 D=128 top-left object went from 256 to 440 VGPRs
+per wave with the same 16 KiB LDS. All ten new objects have zero spills.
+
+The four-wave objects take precedence only for vector-aligned exact
+FP16/BF16 heads: 32×64 tiles for either causal diagonal at D=64 with both
+lengths at most 256, and 64×64 tiles for D=128 with both lengths in
+[1024, 8192] (unmasked or either causal diagonal). All 241 previous objects
+are byte-identical and remain available. A frontend trace confirmed the
+128-thread static dispatch for exact D=128 and the 256-thread persistent
+dispatches for the padded-width fallback cases.
+
+On gfx1250, seven interleaved samples of 32 HIP graph executions compared
+each tuned object with the previous hosted object and a duplicate baseline.
+Persistent baseline timing includes its counter clear. Across 42 measured
+shape/dtype pairs in the selected windows (30 from a second shape set), the
+tuned/baseline time ratio was 0.324–0.862, geometric mean 0.569. Duplicate
+baseline medians differed by at most 0.73%, and the largest IQR/median was
+2.8%. Representative FP16 BSHD results:
+
+| B, Hq/Hkv, Sq/Sk, D, mask | Baseline (µs) | Four-wave (µs) |
+|---|---:|---:|
+| 1, 8/8, 128/128, 64, top-left | 9.90 | 5.30 |
+| 1, 8/8, 2048/2048, 128, none | 152.77 | 52.80 |
+| 1, 8/8, 8192/8192, 128, top-left | 907.38 | 504.03 |
+
+The timing compares device work, not model throughput or the FlyDSL
+engines. Timing candidates matched baseline O/LSE over the full outputs
+after the baseline was spot-checked against an FP32 reference.

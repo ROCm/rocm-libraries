@@ -1,0 +1,7 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# AOTriton 0.15b gfx1250 compiler pin; needed only when generating objects.
+triton==3.9.0
+# Shared descriptor packer's AMDGPU ELF metadata decoder.
+msgpack==1.2.3

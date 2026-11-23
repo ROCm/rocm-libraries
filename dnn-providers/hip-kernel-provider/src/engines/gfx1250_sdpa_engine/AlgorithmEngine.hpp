@@ -1,0 +1,27 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <hipdnn_plugin_sdk/interfaces/IEngine.hpp>
+#include <memory>
+
+#include "core/Handle.hpp"
+#include "device/IDevicePropertyProvider.hpp"
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+
+inline constexpr char SPLIT_KV_ENGINE_NAME[] = "hipkernel:gfx1250_sdpa_split_kv";
+inline constexpr char GROUPED_BACKWARD_ENGINE_NAME[] = "hipkernel:gfx1250_sdpa_grouped_bwd";
+
+enum class Direction
+{
+    Forward,
+    Backward,
+};
+
+std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>>
+    makeEngine(Direction direction, const device::IDevicePropertyProvider& properties);
+
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine

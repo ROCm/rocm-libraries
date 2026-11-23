@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "7896b253-cb13-5092-9f52-1561d77ab863",
+  "name": "flydsl sdpa_gfx1250_dropout_mask selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_dropout_mask.score"
+  }
+}

@@ -39,7 +39,7 @@ process imports `hipdnn_frontend` first and fails unless the `libhipdnn_backend`
 hipDNN prefixes" below.
 
 The `hipdnn_frontend` in that venv must carry every binding `hipdnn_sdpa` calls on it (for example
-`Tensor.set_ragged_offset`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
+`Tensor.set_ragged_offset_multiplier`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
 after the import (`hipdnn_sdpa.missing_bindings()`) and stops with a pytest usage error (exit 4), naming the missing
 `Class.attr` names, when the frontend is older; there is no version check, only this one.
 
@@ -63,13 +63,61 @@ python aotriton/run_aotriton.py --out <dir> --shard 2/4 --release 1        # one
 python aotriton/run_aotriton.py --out <dir> --fake always-decline          # harness check: no passes
 ```
 
+For gfx1250 bring-up, start with the checked-in representative selections
+(pass `--release 0`, since the node IDs are specific to that collection):
+
+```sh
+python aotriton/run_aotriton.py --arch gfx1250 --run representative-fwd --suite forward --release 0 --all-engines --kernel-ids --nodeids-file aotriton/selections/gfx1250-forward.txt
+python aotriton/run_aotriton.py --arch gfx1250 --run representative-bwd --suite default --release 0 --all-engines --pairs --kernel-ids --nodeids-file aotriton/selections/gfx1250-backward.txt
+```
+
+These selections exercise dense tails, GQA, both causal diagonals, padded head
+widths, and several feature boundaries including dropout and varlen. Count
+declines separately. After engine-pinned integration bundles, run both suites
+without the node-ID lists in `pytorch` and `aotriton` layout modes; shard and
+reconcile those runs independently.
+
+To inventory coverage before a numerical run, use the graph-only release-0
+audit. It collects the vendored node IDs and queries applicability from their
+tensor metadata without allocating attention inputs, building execution plans,
+or running test bodies. It defaults to both `pytorch` and `aotriton` layouts.
+
+```sh
+python aotriton/applicability.py --suite forward --hipdnn-prefix <prefix> --out forward-applicability.csv
+python aotriton/applicability.py --suite default --hipdnn-prefix <prefix> --out backward-applicability.csv
+```
+
+Use `--shard I/N` to distribute the inventory, or `--nodeids-file PATH` to
+recheck a list of affected cases. Backward cases can record separate forward
+and backward rows. `applicable` is not a numerical pass, and `reference_skip`
+records a reference restriction separately from the graph query verdict.
+
+Dense windows outside hipDNN's diagonal-band domain are tested through a
+broadcast additive mask when no bias was supplied. It preserves the
+original visibility, including windows that exclude the diagonal. Packed
+and padded varlen still use the band API; this does not add native
+signed-band support.
+
+For the vendored forward cases that combine top-left causal attention and
+matrix bias, the conformance plugin applies the causal predicate to the
+reference bias before calling ATen. The graph under test keeps its separate
+causal and bias attributes. This covers cases the unmodified vendored
+reference skips without changing its pinned files or the numerical tolerance.
+
+The conformance shim converts head-major packed fixtures to token-major
+views before declaring RFC-0014 graphs. It copies back only outputs that
+required staging. This is test adapter work, not native support for a
+head-major packed graph. The `--packed-gpu` supplement supplies expected
+token-major layouts directly. Each side shares one INT32 token-offset table
+and uses each tensor's own sequence stride as its multiplier.
+
 Other options: `--packed-gpu` (adds `tests/`' `gpu` cases), `--workers N` (default one per GPU),
 `-- <pytest args>`, `--hipdnn-nodeids-file PATH` (plugin option: run only the listed node ids). Pin engines with `HIPDNN_FWD_ENGINE` / `HIPDNN_BWD_ENGINE`.
-`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses the memory layout every SDPA
-tensor is allocated in, with no copies: `pytorch` stores O, dO and the gradients like Q (dQ/dK/dV/dB
-like their inputs), `efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias), `aotriton` keeps
-the vendored suite's own layouts (O and dO BHSD). q/k/v/b keep the vendored cases' own layouts in every
-mode. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
+`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses layouts for dense cases
+without copying: `pytorch` stores O, dO and the gradients like their inputs;
+`efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias); `aotriton`
+keeps the vendored layouts (O and dO BHSD). Each mode keeps the vendored
+Q/K/V/b layouts. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
 header, and `--all-engines` pass 2 inherits it. Varlen cases are unaffected.
 Layout coverage differs by mode (apart from `test_memory_layouts`, which sets every layout itself in every mode): the default `pytorch` never runs AOTriton's own mix (BSHD Q/K/V with BHSD
 O/dO), because O and dO follow Q; `aotriton` runs that mix but never BSHD O/dO; `efficient` always runs BSHD

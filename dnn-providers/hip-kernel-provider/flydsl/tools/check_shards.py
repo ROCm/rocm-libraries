@@ -52,6 +52,14 @@ sys.path.insert(0, str(_HERE.parent.parent / "descriptor-packaging" / "python"))
 from generators import _arch_families as families  # noqa: E402
 from generators._sdpa_bwd_spec import Spec  # noqa: E402
 from hkp_pack import provenance_sidecar  # noqa: E402
+from gen_descriptors import (  # noqa: E402
+    GFX1250_OPS,
+    GFX1250_BWD_OPS,
+    is_gfx1250_bwd,
+    validate_gfx1250_bwd_slots,
+    validate_gfx1250_catalog,
+    validate_toolchain,
+)
 
 MANIFEST_NAME = "manifest.json"
 
@@ -207,6 +215,30 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
     manifests = _manifests(content_dir)
     if not manifests:
         return [f"no */gfx*/{MANIFEST_NAME} under {content_dir}"]
+    if "gfx1250" in arches:
+        present = {op for op, target, _ in manifests if target == "gfx1250"}
+        try:
+            validate_gfx1250_bwd_slots(present, str(content_dir))
+        except ValueError as exc:
+            problems.append(str(exc))
+        # A standalone backward content root has no forward descriptors. If
+        # the forward cohort is enrolled, all its helpers remain mandatory.
+        forward = (
+            not (present & GFX1250_BWD_OPS)
+            or any((content_dir / op).is_dir() for op in GFX1250_OPS)
+        )
+        if forward:
+            for op in sorted(GFX1250_OPS - present):
+                problems.append(f"gfx1250: missing required {op}/gfx1250/{MANIFEST_NAME}")
+    for op, target, manifest in manifests:
+        if op in GFX1250_OPS or is_gfx1250_bwd(op, target):
+            try:
+                validate_toolchain(
+                    op, target, manifest.get("toolchain", {}), f"{op}/{target}"
+                )
+                validate_gfx1250_catalog(manifest, f"{op}/{target}")
+            except ValueError as exc:
+                problems.append(str(exc))
 
     for arch in arches:
         served = 0
@@ -223,6 +255,10 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                 provenance_sidecar.attach(path, kdp)
                 for document in kdp.get("kernelDescriptors", []):
                     if isinstance(document, dict):
+                        if document["name"] in shipped:
+                            problems.append(
+                                f"{arch}: {op}/{target} ships duplicate kernel {document['name']}"
+                            )
                         shipped[document["name"]] = document
             where = f"{arch}: {content_dir.name}/{op}/{target}"
             # A dV-only row is the second launch of its dK-only row, no UKD of its own.

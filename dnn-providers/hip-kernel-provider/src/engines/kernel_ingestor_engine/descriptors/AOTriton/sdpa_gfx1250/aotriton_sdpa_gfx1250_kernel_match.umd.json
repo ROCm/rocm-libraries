@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "9cfe3ebc-061e-5a34-9f6e-5f4ac69c02a9",
+  "name": "AOTriton gfx1250 SDPA forward: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.aotriton_sdpa_gfx1250.kernel_match"
+}

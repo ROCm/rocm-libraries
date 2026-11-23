@@ -188,17 +188,17 @@ def test_a_window_mask_keeps_exactly_the_keys_aotriton_keeps(
     [(-1, 3), (-1, 3, 0), (-1, 3, 1), (4, -2, 1), (BR, -1, 0), (8, BR, 0), (8, TL, 1)],
     ids=str,
 )
-def test_a_window_hipdnn_cannot_express_declines_before_any_hipdnn_call(
-    fake_sdpa, mode_record, window
-):
-    q, k, v, o, M = dense()
-    with pytest.raises(fake_sdpa.EngineDeclined) as forward:
-        fwd(q, k, v, M, o, causal=window)
-    with pytest.raises(fake_sdpa.EngineDeclined) as backward:
-        bwd(q, k, v, o, M, causal=window)
-    assert (forward.value.direction, backward.value.direction) == ("fwd", "bwd")
-    assert forward.value.reason.startswith(f"adapter: window {window!r}")
-    assert fake_sdpa.calls == [] and mode_record == []
+@pytest.mark.parametrize("direction", ["fwd", "bwd"])
+def test_dense_non_band_window_preserves_visibility(window, direction):
+    q = torch.empty(1, 2, 5, 16, dtype=torch.float16)
+    k = torch.empty(1, 2, 7, 16, dtype=q.dtype)
+    mask, bias = flash._dense_mask_and_bias(window, direction, q, k, None)
+    assert mask is None
+    visible = aotriton_keep(window, q.shape[2], k.shape[2])[None, None]
+    expected = torch.zeros_like(visible, dtype=bias.dtype).masked_fill(
+        ~visible, float("-inf")
+    )
+    torch.testing.assert_close(bias, expected)
 
 
 @pytest.mark.parametrize("window", [(4, 4, 2), (4, 4, -1), (4, 4, 0, 1)], ids=str)

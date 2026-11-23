@@ -271,7 +271,7 @@ def _manifest(content: Path, rows: list[dict], companions: list[dict]) -> None:
     manifest = {
         "op": "sdpa_bwd_dq",
         "arch": "gfx90a",
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": "0.3.4"},
         "instances": rows,
         "companions": companions,
     }

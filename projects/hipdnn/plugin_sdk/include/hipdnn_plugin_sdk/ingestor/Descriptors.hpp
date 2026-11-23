@@ -503,6 +503,8 @@ struct EngineDescriptor
     std::vector<SlotDescriptor> slots;
     /// RFC 0021 §6 bound token holding the shared workspace region's size; empty when none.
     std::string sharedWorkspaceToken;
+    /// Provider opt-in for the global workspace cap. Computed at runtime, not authored.
+    bool advertiseWorkspaceLimit = false;
 };
 
 inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
