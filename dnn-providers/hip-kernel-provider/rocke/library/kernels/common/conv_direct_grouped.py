@@ -11084,6 +11084,12 @@ class DirectDepthwiseDgradWindowedSpec:
     # row) into ``prefetch_rows + 1`` ring buffers; the swizzled chunk order
     # is applied on the source side.
     dma: bool = False
+    # WIP (``dma`` form): the dense A fragments (weights) reach LDS by the
+    # same 16-byte LDS-DMA copies, one filter row per window row ahead of
+    # that row's dY copies (prologue overlap), into min(prefetch_rows, KH)
+    # per-wave slots, and are read once into registers (forward: 16-byte
+    # reads; dgrad: ds_read_b64_tr_b16 pairs instead of 8 scalar gathers).
+    wdma: bool = False
 
     @property
     def threads_per_block(self) -> int:
@@ -11196,13 +11202,24 @@ class DirectDepthwiseDgradWindowedSpec:
         n_in, _ = self.swz_chunks()
         return ceil_div(n_in, self.threads_per_block) * self.threads_per_block
 
+    def wdma_slot_chunks(self) -> int:
+        """16-byte chunks of one wave's ``wdma`` slot: one filter row of the
+        wave's 16 channels (KW taps x cpg channels)."""
+        return DW_WIN_DENSE_CH * self.problem.KW * self.problem.cpg * 2 // 16
+
+    def wdma_slots(self) -> int:
+        return min(self.prefetch_rows, self.problem.KH)
+
     def mfma_lds_bytes(self) -> int:
         """LDS bytes of the MFMA form: double-buffered dY window rows and dX
         rows, ``block_ch + 8`` channels per pixel (16-byte bank skew)."""
         if self.lds_swz:
             n_in, n_out = self.swz_chunks()
             if self.dma:
-                return ((self.prefetch_rows + 1) * self.dma_in_chunks() + 2 * n_out) * 16
+                w = 0
+                if self.wdma:
+                    w = self.wdma_slots() * self.block_waves * self.wdma_slot_chunks()
+                return ((self.prefetch_rows + 1) * self.dma_in_chunks() + 2 * n_out + w) * 16
             return 2 * (n_in + n_out) * 16
         return _dw_mfma_lds_bytes(
             self._mfma_in_passes(),
@@ -11236,6 +11253,7 @@ class DirectDepthwiseDgradWindowedSpec:
                     "sw": self.lds_swz,
                     "xc": self.xcd_tiles,
                     "dma": self.dma,
+                    "wd": self.wdma,
                 },
             )
         return kernel_name_join(
@@ -11332,6 +11350,8 @@ def _depthwise_dgrad_win_mfma_check(
         and (spec.fwd or p.stride == 1)
     ):
         return False, "dma needs the dense lds_swz form (wave64, stride-1 window)"
+    if spec.wdma and not spec.dma:
+        return False, "wdma needs the dma form"
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
         return False, (
             f"prefetch_rows must be <= {DW_DGRAD_MFMA_MAX_PREFETCH_ROWS} "
@@ -11436,7 +11456,7 @@ def _depthwise_dgrad_win_check(
             f"w_fold, prefetch_rows and dense require mfma (got w_fold="
             f"{spec.w_fold}, prefetch_rows={spec.prefetch_rows}, dense={spec.dense})"
         )
-    elif spec.lds_swz or spec.xcd_tiles or spec.dma:
+    elif spec.lds_swz or spec.xcd_tiles or spec.dma or spec.wdma:
         return False, "lds_swz, xcd_tiles and dma require mfma"
     # A plan-time rule (the IR does not depend on it): every in-range byte
     # offset plus a sentinel must stay a valid unsigned 32-bit offset.
@@ -11956,6 +11976,7 @@ def _build_dw_dgrad_win_toeplitz(
     io_type = _io_type(p.dtype)
     SW = spec.lds_swz
     DMA = spec.dma
+    WD = spec.wdma
 
     FWD = spec.fwd
     S = spec.out_stride
@@ -12088,7 +12109,7 @@ def _build_dw_dgrad_win_toeplitz(
             c_cpg_w = b.const_i32(CPG)
             kb = b.mul(b.div(c_m, c_cpg_w), c_cpg_w)
             c_loc2 = b.mul(b.mod(c_m, c_cpg_w), b.const_i32(2))
-        for r in range(KH):
+        for r in range(0 if WD else KH):
             row = []
             for s_ in range(KW):
                 hs = []
@@ -12126,6 +12147,9 @@ def _build_dw_dgrad_win_toeplitz(
                     hs.append(b.vec_pack(halves, io_type))
                 row.append(hs)
             weights.append(row)
+        if WD:
+            # Filled row by row from the LDS slots (see ``dma_w``).
+            weights = [None] * KH  # type: ignore[list-item]
     for r in range(KH if not DN else 0):
         row: List[Value] = []
         for ph in range(KWP):
@@ -12390,8 +12414,114 @@ def _build_dw_dgrad_win_toeplitz(
             )
         )
 
+    if WD:
+        # Per-wave weight slots: slot q of wave w at chunk (q * WAVES + w) * WSC.
+        WSC = spec.wdma_slot_chunks()
+        NWS = spec.wdma_slots()
+        WAVES = spec.block_waves
+        w_smem = b.smem_alloc(
+            io_type, [NWS * WAVES * WSC, DW_DGRAD_MFMA_CH], name_hint="w_stage"
+        )
+        w_dma_base = b.readfirstlane(
+            b.trunc(
+                b.smem_ptr_add(
+                    b.smem_addr_of(w_smem),
+                    b.zext(b.mul(wave, b.const_i32(WSC * 16)), I64),
+                ),
+                I32,
+            )
+        )
+        tap_b = CPG * 2
+        w_src: List[Value] = []
+        for i in range(WSC // atom.wave):
+            e = b.add(lane, b.const_i32(i * atom.wave))
+            if FWD:
+                # Chunk e = channel m's (KW x cpg) filter row, 16 B piece rem.
+                per_m = KW * CPG // 8
+                off = b.add(
+                    b.mul(b.add(c_wave, b.div(e, b.const_i32(per_m))), b.const_i32(kk_bytes)),
+                    b.mul(b.mod(e, b.const_i32(per_m)), c16),
+                )
+            else:
+                # Chunk e = (K row kr, tap column s, half): W[kb + kr, r,
+                # KW - 1 - s, c_loc0 + 8 half .. + 7].
+                c_cpg_u = b.const_i32(CPG)
+                kb_w = b.mul(b.div(c_wave, c_cpg_u), c_cpg_u)
+                c_loc0 = b.mod(c_wave, c_cpg_u)
+                kr = b.div(e, b.const_i32(2 * KW))
+                s_e = b.div(b.mod(e, b.const_i32(2 * KW)), b.const_i32(2))
+                half = b.mod(e, b.const_i32(2))
+                off = b.add(
+                    b.mul(b.add(kb_w, kr), b.const_i32(kk_bytes)),
+                    b.add(
+                        b.mul(b.sub(b.const_i32(KW - 1), s_e), b.const_i32(tap_b)),
+                        b.mul(b.add(c_loc0, b.mul(half, c8)), b.const_i32(2)),
+                    ),
+                )
+            w_src.append(b.select(ch_ok, off, oob_lane))
+        if not FWD:
+            tr_j = b.div(col16, b.const_i32(4))
+            tr_a = b.mod(col16, b.const_i32(4))
+            tr_el = b.mul(b.mod(tr_a, b.const_i32(2)), b.const_i32(4))
+            tr_half = b.div(tr_a, b.const_i32(2))
+
+    def dma_w(y: int) -> None:
+        """Copy the filter row needed first by window row ``y`` (r = KH-1-y)
+        into the wave's slot ``y % NWS``."""
+        r = KH - 1 - y
+        tap_row = (KH - 1 - r) if FWD else r
+        soff = b.const_i32(tap_row * KW * tap_b)
+        for i, off in enumerate(w_src):
+            _dma_lds_at(
+                b,
+                b_rsrc,
+                w_dma_base,
+                ((y % NWS) * WAVES * WSC + i * atom.wave) * 16,
+                off,
+                soff,
+            )
+            vm_log.append(f"w{y}")
+
+    def read_w(y: int) -> List[List[Value]]:
+        """Weights row r = KH-1-y (``weights[r][s][h]``) from slot y % NWS."""
+        sb = b.add(
+            b.mul(wave, b.const_i32(WSC)), b.const_i32((y % NWS) * WAVES * WSC)
+        )
+        row = []
+        for s_ in range(KW):
+            hs = []
+            for h in range(H32):
+                if FWD:
+                    ch = b.add(
+                        sb,
+                        b.add(
+                            b.mul(col16, b.const_i32(KW * CPG // 8)),
+                            b.add(t, b.const_i32(s_ * CPG // 8 + 4 * h)),
+                        ),
+                    )
+                    hs.append(b.smem_load_vN(w_smem, ch, c0, dtype=io_type, n=8))
+                    continue
+                parts = []
+                for pp in range(2):
+                    kr = b.add(
+                        b.mul(t, c8), b.add(tr_j, b.const_i32(DW_WIN_DENSE_K * h + 4 * pp))
+                    )
+                    ch = b.add(
+                        sb,
+                        b.add(
+                            b.mul(b.add(b.mul(kr, b.const_i32(KW)), b.const_i32(s_)), b.const_i32(2)),
+                            tr_half,
+                        ),
+                    )
+                    parts.append(b.ds_read_tr16_b64(w_smem, ch, tr_el, dtype=io_type))
+                hs.append(b.vec_concat(*parts))
+            row.append(hs)
+        return row
+
     def dma_row(y: int) -> List[Value]:
         """Copy the dY window row ``y`` into ring buffer ``y % NBUF``."""
+        if WD and y < KH:
+            dma_w(y)
         ho = b.add(h0, b.const_i32(y + PAD - (KH - 1)))
         ok = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho))
         row_ok[y] = ok
@@ -12584,6 +12714,14 @@ def _build_dw_dgrad_win_toeplitz(
             # Row y's copies done (the younger copies and stores may fly).
             last = max(i for i, e in enumerate(vm_log) if e == f"d{y}")
             b.s_waitcnt(vmcnt=len(vm_log) - 1 - last)
+            if WD and y < KH:
+                # The slot's filter row landed with (before) row y's copies;
+                # the empty asm keeps its LDS reads below the wait.
+                b.inline_asm(";", "~{memory}")
+                weights[KH - 1 - y] = read_w(y)
+                if y + NWS < KH:
+                    # Slot y % NWS is refilled right after this row's barrier.
+                    b.s_waitcnt(lgkmcnt=0)
         elif row_ok[y] is None:
             # A zero row of dY_up (IS > 1): no staging, no MFMAs.
             rs, slots = [], []
