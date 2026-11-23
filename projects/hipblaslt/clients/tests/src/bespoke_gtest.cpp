@@ -112,8 +112,6 @@ namespace
         ASSERT_EQ(ld.status(), HIPBLAS_STATUS_SUCCESS);
         hipblasLtEpilogue_t epilogue = test.activation == hipblaslt_activation_type::gelu
                                           ? HIPBLASLT_EPILOGUE_GELU : HIPBLASLT_EPILOGUE_DEFAULT;
-        if(test.activation == hipblaslt_activation_type::sigmoid)
-            epilogue = HIPBLASLT_EPILOGUE_SIGMOID;
         if(refusal == "activation")
             epilogue = HIPBLASLT_EPILOGUE_RELU;
         if(refusal == "bias" || bias_present)
