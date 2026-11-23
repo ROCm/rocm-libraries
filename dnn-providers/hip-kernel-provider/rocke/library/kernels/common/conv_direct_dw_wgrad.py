@@ -411,6 +411,9 @@ class DwWgradLdsSpec:
     # WIP: channels per lane (8, 4 or 2); fewer let a 5x5 / 7x7 filter's
     # KH * KW * lane_ch fp32 accumulators fit.
     lane_ch: int = 8
+    # Re-key the sibling channel tiles of one partition onto one XCD when
+    # C % block_c != 0 (they share the 128 B lines at the tile seam).
+    xcd_pair: bool = False
 
     @property
     def block_c(self) -> int:
@@ -450,7 +453,7 @@ class DwWgradLdsSpec:
             f"rps{self.rows_per_seg}",
             f"tb{self.target_blocks}",
             *([f"ch{self.lane_ch}"] if self.lane_ch != 8 else []),
-            flags=flags,
+            flags=dict(flags, **({"xcdp": True} if self.xcd_pair else {})),
         )
 
     def n_channel_tiles(self) -> int:
@@ -568,7 +571,6 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
     lc = b.mod(tid, ci(LC))
     lw = b.div(tid, ci(LC))
     ctile, part = b.block_id_x(), b.block_id_y()
-    c_blk0 = b.mul(ctile, ci(BC))
     n_ct = b.div(b.add(p_Wo, ci(BWO - 1)), ci(BWO))
     n_hb = b.div(b.add(p_Ho, ci(RPS - 1)), ci(RPS))
     n_units = b.mul(b.mul(params["p_N"], n_ct), n_hb)
@@ -576,6 +578,24 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
     n_part = b.smin(
         n_units, b.div(b.add(ci(spec.target_blocks), b.sub(n_tiles, c1)), n_tiles)
     )
+    if spec.xcd_pair:
+        # Grid (n_tiles, n_part): re-key only when C % BC != 0 and 8 | n_part.
+        on = b.land(
+            b.cmp_ne(b.mod(p_C, ci(BC)), c0),
+            b.land(
+                b.cmp_ge(n_tiles, c2),
+                b.cmp_eq(b.mod(n_part, ci(8)), c0),
+            ),
+        )
+        flat = b.add(ctile, b.mul(n_tiles, part))
+        rest = b.add(
+            b.mul(b.div(flat, b.mul(n_tiles, ci(8))), ci(8)), b.mod(flat, ci(8))
+        )
+        ctile = b.readfirstlane(
+            b.select(on, b.mod(b.div(flat, ci(8)), n_tiles), ctile)
+        )
+        part = b.readfirstlane(b.select(on, rest, part))
+    c_blk0 = b.mul(ctile, ci(BC))
 
     a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])  # dY
     b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])  # X

@@ -73,6 +73,16 @@ class DwWgradMfmaSpec:
     # Images packed side by side in one column tile (small images), at the
     # pitch of image_pitch(): neighbours share their zero padding.
     unfold_n: int = 1
+    # Re-key the sibling channel blocks of one (q tile, z) onto one XCD when
+    # C % 64 != 0 (they share the 128 B lines at the channel-block seam).
+    xcd_pair: bool = False
+    # Swizzled staging: flip the 64 B half of a staged 128 B pixel row on
+    # columns with bit 1 set, so the transposed reads of columns x and x + 2
+    # of one 32-lane half-wave hit disjoint banks.
+    swz: bool = False
+
+    def xcd_paired(self) -> bool:
+        return self.xcd_pair
 
     @property
     def phased(self) -> bool:
@@ -164,7 +174,11 @@ class DwWgradMfmaSpec:
             f"pf{self.prefetch}",
             f"un{self.unfold_n}",
             f"tb{self.target_blocks}",
-            flags=flags,
+            flags=dict(
+                flags,
+                **({"xcdp": True} if self.xcd_paired() else {}),
+                **({"swz": True} if self.swz else {}),
+            ),
         )
 
     def n_channel_tiles(self) -> int:
@@ -293,6 +307,40 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     lane = b.mod(tid, ci(_WAVE))
     wave = b.readfirstlane(b.div(tid, ci(_WAVE)))
     ctile, qtile, zall = b.block_id_x(), b.block_id_y(), b.block_id_z()
+    if spec.xcd_paired():
+        # C, W, N are runtime: rebuild the grid extents (n_z as sized by the
+        # launch) and re-key only when C % 64 != 0 and 8 | gy * gz (a bijection).
+        r_gx = b.div(b.add(p_C, ci(_BC - 1)), ci(_BC))
+        r_gy = b.div(b.add(p_Wo, ci(BQ - 1)), ci(BQ))
+        r_hh = b.div(b.add(params["p_Hi"], c1), c2) if PH else params["p_Hi"]
+        r_units = b.mul(
+            b.div(b.add(p_N, ci(spec.unfold_n - 1)), ci(spec.unfold_n)),
+            b.div(b.add(r_hh, ci(spec.rows_per_chunk - 1)), ci(spec.rows_per_chunk)),
+        )
+        r_planes = b.mul(r_gx, r_gy)
+        r_nz = b.smin(
+            r_units,
+            b.smax(
+                b.div(b.add(ci(spec.target_blocks), b.sub(r_planes, c1)), r_planes), c1
+            ),
+        )
+        r_gz = b.mul(r_nz, ci(4)) if PH else r_nz
+        on = b.land(
+            b.cmp_ne(b.mod(p_C, ci(_BC)), c0),
+            b.land(
+                b.cmp_ge(r_gx, c2),
+                b.cmp_eq(b.mod(b.mul(r_gy, r_gz), ci(8)), c0),
+            ),
+        )
+        flat = b.add(ctile, b.mul(r_gx, b.add(qtile, b.mul(r_gy, zall))))
+        rest = b.add(
+            b.mul(b.div(flat, b.mul(r_gx, ci(8))), ci(8)), b.mod(flat, ci(8))
+        )
+        ctile = b.readfirstlane(
+            b.select(on, b.mod(b.div(flat, ci(8)), r_gx), ctile)
+        )
+        qtile = b.readfirstlane(b.select(on, b.mod(rest, r_gy), qtile))
+        zall = b.readfirstlane(b.select(on, b.div(rest, r_gy), zall))
     if PH:
         # z = 4 * zz + phase: phase (a, bb) = (row, column) parity of the
         # input pixels 2 * i + a, 2 * j + bb the sub-problem sees as an image.
@@ -355,7 +403,10 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
         for i in range(n_instr):
             slot = b.add(b.mul(b.add(b.mul(wave, ci(n_instr)), ci(i)), ci(_WAVE)), lane)
             col = b.div(slot, ci(_CH))
-            cc = b.add(c_blk0, b.mul(b.mod(slot, ci(_CH)), ci(8)))
+            chunk = b.mod(slot, ci(_CH))
+            if spec.swz:
+                chunk = b.xor(chunk, b.mul(b.land(b.div(col, c2), c1), ci(4)))
+            cc = b.add(c_blk0, b.mul(chunk, ci(8)))
             out.append((col, b.land(b.cmp_lt(col, ci(cols)), b.cmp_lt(cc, p_C)), cc))
         return out
 
@@ -403,7 +454,10 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     # channels 4 * (4b + j) .. + 3.
     tr_row = b.mod(b.div(lane, ci(4)), ci(4))
     tr_cg = b.add(b.mul(b.div(lane, ci(16)), ci(4)), b.mod(lane, ci(4)))
-    tr_base = b.add(b.mul(tr_row, ci(_BC)), b.mul(tr_cg, ci(4)))
+    tr_col = b.mul(tr_cg, ci(4))
+    if spec.swz:
+        tr_col = b.xor(tr_col, b.mul(b.land(b.div(tr_row, c2), c1), ci(32)))
+    tr_base = b.add(b.mul(tr_row, ci(_BC)), tr_col)
 
     def transpose_rows(stage_x, stage_y, with_x: bool):
         """Staged NHWC rows -> main_in / dnew, channel-major."""
