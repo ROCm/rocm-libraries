@@ -3989,6 +3989,19 @@ GFX950_EXTRA_CELLS = (
         0,
         dict(bk=256, kmaj=True, split_c=1, sw=True, xcd=2),
     ),
+    # opt18: rr chunked-column tile (chunk) K256 fp16 3x3 s1 p1 dense (fe1)
+    (
+        "direct_fwd_rr_mfma",
+        "fp16",
+        3,
+        3,
+        1,
+        1,
+        1,
+        0,
+        0,
+        dict(chunk=True, k4w=True),
+    ),
     # opt15: dense cpg32 dw_win wdma cells (gw) + dw_mfma wgrad rows_per_chunk=64 (dr)
     (
         "direct_depthwise_dgrad_win",
