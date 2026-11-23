@@ -105,6 +105,7 @@ def _stores(kw16: int) -> int:
     """Epilogue stores per wave (per output row: 2, or 1 for a K32 wave)."""
     return _WP * (2 if kw16 > 2 else 1)
 PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
+_XCD_ARCHES = {"gfx950": 8}  # XCDs (blocks dealt round-robin over them)
 # WIP: each step forms its DMAs' row offsets, row checks and LDS addresses
 # from a few per-tile scalars (opaque copies) instead of holding one of each
 # per DMA across the chunk loop (those spilled to VGPR lanes: v_readlane /
@@ -164,6 +165,13 @@ class FwdRrMfmaSpec:
     # WIP: grouped (runtime group count): a K block lies in one group; its
     # chunks read that group's cpg input channels
     grp: bool = False
+    # WIP: XCD-local tile walk (gfx950: blocks are dealt round-robin over 8
+    # XCDs, each with its own L2). Slot ``blk + round * PERSIST`` of XCD
+    # ``blk % 8`` maps to that XCD's contiguous run of the tile order, so the
+    # K blocks of one pixel tile and the neighbouring pixel tiles (shared
+    # halo rows / columns) are read through one L2, and an XCD's next round
+    # continues right after its current one.
+    xcd: bool = False
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -198,6 +206,7 @@ class FwdRrMfmaSpec:
                 "ctail": self.c_tail,
                 "onec": self.one_c,
                 "grp": self.grp,
+                "xcd": self.xcd,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -286,6 +295,8 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
             return f"{what} exceeds {I32_MAX} B, the i32 buffer range"
     if spec.tiles() > I32_MAX:
         return "tile count exceeds i32"
+    if spec.xcd and arch not in _XCD_ARCHES:
+        return f"xcd: the XCD-local walk is built for {sorted(_XCD_ARCHES)} only"
     return None
 
 
@@ -549,14 +560,33 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     img_a = b.mul(sa_n, c2)  # bytes per input / output image
     img_d = b.mul(sd_n, c2)
 
-    def decode(t: Value):
+    if spec.xcd:
+        # slot v = blk + round * PERSIST of XCD x = v % NX, j = (v % PERSIST)
+        # / NX -> tile x * per + min(x, rem) + round * (PERSIST / NX) + j
+        # (per, rem = T / NX, T % NX): a bijection of [0, T) (the slots of
+        # XCD x below T are exactly its per + (x < rem) tiles), so the
+        # validity test t < T stays the slot's v < T.
+        NX = _XCD_ARCHES[arch]
+        assert PERSIST % NX == 0 and NX & (NX - 1) == 0
+        x_per = b.div(T, ci(NX))
+        x_rem = b.mod(T, ci(NX))
+
+    def xcd_tile(v: Value) -> Value:
+        x = b.land(v, ci(NX - 1))
+        j = b.div(b.land(v, ci(PERSIST - 1)), ci(NX))
+        r = b.div(v, ci(PERSIST))
+        start = b.add(b.mul(x, x_per), b.smin(x, x_rem))
+        return b.add(start, b.add(b.mul(r, ci(PERSIST // NX)), j))
+
+    def decode(v: Value):
+        t = xcd_tile(v) if spec.xcd else v
         kb = b.mod(t, nkb)
         rest = b.div(t, nkb)
         w0 = b.mul(b.mod(rest, n_wt), ci(_TQ))
         rest = b.div(rest, n_wt)
         h0 = b.mul(b.mod(rest, n_ht), ci(TPV))
         n = b.div(rest, n_ht)
-        valid = b.cmp_lt(t, T)
+        valid = b.cmp_lt(v, T)
         if GRP:  # the K block's group: its input channels start at g * cpg
             gc = b.mul(b.mul(b.div(b.mul(kb, ci(TK)), KPG), CPG), c2)
             return {"kb": kb, "w0": w0, "h0": h0, "n": n, "valid": valid, "gc": gc}
