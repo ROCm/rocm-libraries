@@ -11,6 +11,7 @@ Documentation for rocWMMA is available at
 
 ### Changed
 
+* rocWMMA 4.0.0 no longer specializes `std::is_arithmetic`, `std::is_floating_point`, or `std::is_signed` for the FP8/BF8 types and XF32 by default on any toolchain. The `std::` class traits are now false for these types. Use the corresponding `rocwmma::` traits to keep their classification, overload selection, and negative input generation. See the [migration guide](docs/conceptual/migration-guide.rst).
 * `rocwmma::is_arithmetic`, `rocwmma::is_floating_point`, and `rocwmma::is_signed`, including their `_v` forms, are now rocWMMA-owned traits rather than aliases of the `std::` traits. Use them to classify the FP8/BF8 types and XF32. Code that imports both `std` and `rocwmma` and names these traits unqualified can become ambiguous, and code that relies on the old aliases' type identity must be updated. On MSVC STL, the `rocwmma::*_v` forms now also report these types correctly. HIPRTC's trait implementation is unchanged.
 * rocWMMA no longer specializes `std::is_arithmetic`, `std::is_floating_point`, or `std::is_signed` by default with libc++ 20 or later, or with an MSVC STL that annotates these traits, when the compiler supports the `no_specializations` attribute. These standard libraries reject such specializations, so rocWMMA now compiles there without extra flags. In this configuration the `std::` traits are false for the FP8/BF8 types and XF32. Other toolchains keep the legacy specializations by default. Define `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS` as `0` or `1` to override the selection.
 * Enabled existing FP32 GEMM validation cases on gfx1250 and gfx1251 in the test harness.
@@ -23,6 +24,7 @@ Documentation for rocWMMA is available at
 
 ### Upcoming changes
 
+* In rocWMMA 4.0.0, `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=1` remains a deprecated, temporary opt-in on standard libraries that accept the specializations. It does not repair standard `_v` implementations that bypass class traits. rocWMMA 5.0.0 is planned to remove it.
 * The legacy `std::` specializations of `is_arithmetic`, `is_floating_point`, and `is_signed` for the FP8/BF8 types and XF32 are deprecated. The C++ standard forbids them. Uses of the specialized `std::` class traits now emit deprecation warnings; define `ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION=1` to suppress them temporarily. Standard-library `_v` forms and traits queried inside system headers might not warn, so the diagnostics cannot find every use. rocWMMA 4.0.0 is planned to disable the specializations by default and rocWMMA 5.0.0 to remove them. Define `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=0` to adopt the permanent behavior now. See the [migration guide](docs/conceptual/migration-guide.rst).
 
 ## rocWMMA 2.2.2 for ROCm 10.3

@@ -126,20 +126,11 @@ namespace rocwmma
 
 #include <type_traits>
 
-// Keep the legacy default only where the STL does not diagnose these forbidden
-// specializations. An explicit application setting takes precedence. Test the
-// STL and attribute support together: the compiler alone does not select its STL.
+// Legacy std specializations are now opt-in. Owned rocwmma:: traits are
+// available in every mode, including the default used by new consumers.
 #ifndef ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS
-#if((defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 200000)                         \
-    || (defined(_MSVC_STL_VERSION) && defined(_NO_SPECIALIZATIONS_OF_TYPE_TRAITS))) \
-    && (__has_cpp_attribute(_Clang::__no_specializations__)                         \
-        || __has_cpp_attribute(msvc::no_specializations))
 #define ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS 0
 #define ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED 0
-#else
-#define ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS 1
-#define ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED 1
-#endif
 #endif
 
 // Defined as 1 or empty, ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION removes
@@ -159,7 +150,7 @@ namespace rocwmma
 #endif
 
 #define ROCWMMA_DETAIL_LEGACY_STD_TRAIT_MSG(TRAIT) \
-    "use rocwmma::" #TRAIT "; legacy std traits default off in 4.0 and are removed in 5.0"
+    "use rocwmma::" #TRAIT "; legacy std traits are opt-in in 4.0 and are removed in 5.0"
 
 // Declares the deprecated legacy std:: specializations for type T, forwarding
 // to rocWMMA's own traits. Expand inside namespace std.

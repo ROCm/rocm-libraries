@@ -17,9 +17,10 @@ project(rocwmma_type_traits_consumer LANGUAGES CXX HIP)
 set(CMAKE_HIP_STANDARD 17)
 set(CMAKE_HIP_STANDARD_REQUIRED ON)
 
-# Infer the expected 3.0 default from the STL's actual behavior, independently
-# of rocWMMA's selector and its compiler/STL version checks. Use the same HIP
-# compiler and flags as the consumer, and do not require executable linking.
+# The 4.0 default is off on every toolchain. Probe the STL's actual behavior,
+# independently of rocWMMA's own checks, to decide whether the explicit legacy
+# request can be tested. Use the same HIP compiler and flags as the consumer,
+# and do not require executable linking.
 include(CheckSourceCompiles)
 function(check_legacy_std_traits)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
@@ -71,11 +72,10 @@ function(add_trait_consumer mode expected)
 endfunction()
 
 add_trait_consumer(off 0)
+add_trait_consumer(default 0)
 if(ROCWMMA_STL_ACCEPTS_LEGACY_STD_TRAITS)
-    add_trait_consumer(default 1)
     add_trait_consumer(on 1)
-    message(STATUS "Trait consumers: default=1, explicit off, explicit on")
+    message(STATUS "Trait consumers: default=0, explicit off, explicit on")
 else()
-    add_trait_consumer(default 0)
     message(STATUS "Trait consumers: default=0, explicit off; the STL forbids explicit on")
 endif()
