@@ -5,6 +5,7 @@
 
 #include <hipdnn_plugin_sdk/interfaces/IEngine.hpp>
 #include <memory>
+#include <vector>
 
 #include "core/Handle.hpp"
 #include "device/IDevicePropertyProvider.hpp"
@@ -23,5 +24,9 @@ enum class Direction
 
 std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>>
     makeEngine(Direction direction, const device::IDevicePropertyProvider& properties);
+
+void orderApplicableSdpa(const Handle& handle,
+                         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
+                         std::vector<int64_t>& ids);
 
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine

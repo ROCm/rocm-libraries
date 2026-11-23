@@ -91,11 +91,12 @@ bool commonFeatures(const SdpaAttributes& a)
            && !a.amax_o_tensor_uid().has_value();
 }
 
-bool plain(const SdpaAttributes& a)
+bool denseFeatures(const SdpaAttributes& a)
 {
-    return commonFeatures(a) && a.stats_tensor_uid().has_value() && a.generate_stats().value_or(true)
-           && !a.padding_mask() && !a.causal_mask() && !a.causal_mask_bottom_right()
-           && a.left_bound().value_or(-1) == -1 && a.right_bound().value_or(-1) == -1
+    return commonFeatures(a)
+           && a.generate_stats().value_or(a.stats_tensor_uid().has_value())
+                  == a.stats_tensor_uid().has_value()
+           && !a.padding_mask()
            && !a.seq_len_q_tensor_uid().has_value() && !a.seq_len_kv_tensor_uid().has_value()
            && !a.max_seq_len_kv().has_value() && !a.page_table_k_tensor_uid().has_value()
            && !a.page_table_v_tensor_uid().has_value();
@@ -119,18 +120,35 @@ bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
 
 std::optional<Match> matchDense(const MatchContext& context, const SdpaAttributes& a, size_t cap)
 {
-    if(!plain(a))
+    if(!denseFeatures(a))
     {
         return std::nullopt;
     }
-
+    asm_sdpa_engine::plan_utils::DiagonalBand band{};
+    try
+    {
+        band = asm_sdpa_engine::plan_utils::resolveDiagonalBand(a);
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException&)
+    {
+        return std::nullopt;
+    }
+    if(band.alignment != DiagonalAlignment::TOP_LEFT
+       && band.alignment != DiagonalAlignment::BOTTOM_RIGHT)
+    {
+        return std::nullopt;
+    }
     Match m;
     auto& args = m.args.base;
     m.uids = {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
-              *a.stats_tensor_uid()};
+              a.stats_tensor_uid()};
     std::array<const TensorAttributes*, 5> tensors{};
     for(size_t i = 0; i < tensors.size(); ++i)
     {
+        if(!m.uids[i])
+        {
+            continue;
+        }
         const auto* t = graph::findTensor(context, *m.uids[i]);
         if(t == nullptr || !graph::isWellFormedOperand(*t) || t->ragged_offset_tensor_uid().has_value()
            || t->ragged_offset_multiplier() != 1 || !graph::declaresAlignment(*t, i == 4 ? 4 : 16))
@@ -150,7 +168,11 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
     const auto p = graph::problemFor(*tensors[0], *tensors[1]);
     const auto dtype = p.dataType;
     const auto scale = a.attn_scale_value().value_or(1.0f);
-    if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF) || p.headSize != D
+    if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF)
+       || (p.headSize != 64 && p.headSize != 128 && p.headSize != 256)
+       || p.batch < 1 || p.batch > 16 || p.numQueryHeads < 1 || p.numQueryHeads > 128
+       || p.numKvHeads < 1 || p.numQueryHeads % p.numKvHeads != 0
+       || p.seqLenQ < 1 || p.seqLenQ > 32 || p.seqLenKv < 1024 || p.seqLenKv > 32768
        || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != dtype)
        || !(static_cast<double>(scale) >= -graph::MAX_SOFTMAX_SCALE
             && static_cast<double>(scale) <= graph::MAX_SOFTMAX_SCALE))
@@ -158,54 +180,102 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
         return std::nullopt;
     }
     m.bf16 = dtype == DataType::BFLOAT16;
-    for(const auto& s : SCHEDULES)
+    const auto b = p.batch, h = p.numQueryHeads, hk = p.numKvHeads;
+    const auto sq = p.seqLenQ, sk = p.seqLenKv, d = p.headSize;
+    const Dims q{b, h, sq, d}, kv{b, hk, sk, d}, stats{b, h, sq, 1};
+    const std::array<Dims, 5> dimensions{q, kv, kv, q, stats};
+    const std::array<splitkv::Stride*, 5> strides{&args.q, &args.k, &args.v, &args.o, &args.stats};
+    std::array<bool, 2> layout{true, true};
+    for(size_t i = 0; i < tensors.size(); ++i)
     {
-        if(p.batch != s.b || p.numQueryHeads != s.h || p.numKvHeads != s.hk
-           || p.seqLenQ != s.sq || p.seqLenKv != s.sk)
+        if(!tensors[i])
         {
             continue;
         }
-        const Dims q{s.b, s.h, s.sq, D}, kv{s.b, s.hk, s.sk, D}, stats{s.b, s.h, s.sq, 1};
-        const std::array<Dims, 5> dimensions{q, kv, kv, q, stats};
-        const std::array<splitkv::Stride*, 5> strides{
-            &args.q, &args.k, &args.v, &args.o, &args.stats};
-        for(size_t i = 0; i < tensors.size(); ++i)
+        const auto& t = *tensors[i];
+        const auto& dims = dimensions[i];
+        const bool bh = packed(t, dims, false), bs = packed(t, dims, true);
+        if(t.data_type() != (i == STATS ? DataType::FLOAT : dtype) || (!bh && !bs))
         {
-            const auto& t = *tensors[i];
-            const auto& dims = dimensions[i];
-            if(t.data_type() != (i == 4 ? DataType::FLOAT : dtype)
-               || (!packed(t, dims, s.bshd) && !(i == 4 && packed(t, dims, !s.bshd))))
-            {
-                return std::nullopt;
-            }
-            // Ignore strides of singleton axes rather than carrying arbitrary values to device.
-            const auto stride = [&](uint32_t axis) {
-                return dims[axis] == 1 ? int64_t{0} : t.strides()->Get(axis);
-            };
-            *strides[i] = {stride(0), stride(1), stride(2)};
-            m.bytes[i] = static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3])
-                         * (i == 4 ? sizeof(float) : sizeof(uint16_t));
+            return std::nullopt;
         }
-        args.batch = s.b;
-        args.heads = s.h;
-        args.kv_heads = s.hk;
-        args.sq = s.sq;
-        args.sk = s.sk;
-        args.scale = scale;
-        args.splits = m.bf16 ? s.bfSplits : s.f16Splits;
-        if(args.splits > 1)
+        if(i != STATS)
         {
-            m.workspace = static_cast<size_t>(s.b * s.h * s.sq * args.splits * (D + 2))
-                          * sizeof(float);
-            if(m.workspace > cap)
-            {
-                m.workspace = 0;
-                args.splits = 1;
-            }
+            layout[0] &= bh;
+            layout[1] &= bs;
         }
-        return m;
+        const auto stride = [&](uint32_t axis) {
+            return dims[axis] == 1 ? int64_t{0} : t.strides()->Get(axis);
+        };
+        *strides[i] = {stride(0), stride(1), stride(2)};
+        m.bytes[i] = static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3])
+                     * (i == STATS ? sizeof(float) : sizeof(uint16_t));
     }
-    return std::nullopt;
+    if(!layout[0] && !layout[1])
+    {
+        return std::nullopt;
+    }
+    args.batch = static_cast<int>(b);
+    args.heads = static_cast<int>(h);
+    args.kv_heads = static_cast<int>(hk);
+    args.sq = static_cast<int>(sq);
+    args.sk = static_cast<int>(sk);
+    args.dim = static_cast<int>(d);
+    args.scale = scale;
+    band = asm_sdpa_engine::plan_utils::makeCoveringBoundsUnbound(band, sq, sk);
+    args.left = static_cast<int>(band.leftBound);
+    args.right = static_cast<int>(band.rightBound);
+    args.bottom_right = band.alignment == DiagonalAlignment::BOTTOM_RIGHT;
+
+    // Mirror the kernel's packed query tiles, counting only tiles with work.
+    const int groupRows = (args.heads / args.kv_heads) * args.sq;
+    const int offset = args.bottom_right ? args.sk - args.sq : 0;
+    int liveTiles = 0, longest = 0;
+    for(int row = 0; row < groupRows; row += splitkv::QUERY_TILE)
+    {
+        const int end = std::min(row + splitkv::QUERY_TILE, groupRows) - 1;
+        const bool oneHead = row / args.sq == end / args.sq;
+        const int qMin = oneHead ? row % args.sq : 0;
+        const int qMax = oneHead ? end % args.sq : args.sq - 1;
+        const int lo = args.left < 0 ? 0 : std::max(0, qMin + offset - args.left);
+        const int hi = args.right < 0 ? args.sk : std::min(args.sk, qMax + offset + args.right + 1);
+        if(lo < hi)
+        {
+            ++liveTiles;
+            longest = std::max(longest, hi - lo);
+        }
+    }
+    // Smaller head groups need more independent CTAs; bound the split count
+    // by useful key work and by the merge's single-wave metadata capacity.
+    const auto populated = std::max<int64_t>(1, b * hk * liveTiles);
+    constexpr int TARGET_CTAS = 128;
+    auto splits = std::clamp<int64_t>(std::min((TARGET_CTAS + populated - 1) / populated,
+                                               int64_t{(longest + KEYS_PER_SPLIT - 1) / KEYS_PER_SPLIT}),
+                                      1, MAX_PAGED_SPLITS);
+    bool exact = false;
+    if(d == D && args.left < 0 && args.right < 0)
+    {
+        for(const auto& s : SCHEDULES)
+        {
+            if(b == s.b && h == s.h && hk == s.hk && sq == s.sq && sk == s.sk
+               && layout[s.bshd])
+            {
+                splits = m.bf16 ? s.bfSplits : s.f16Splits;
+                exact = true;
+                break;
+            }
+        }
+    }
+    const auto bytesPerSplit = static_cast<size_t>(b * h * sq * (d + 2)) * sizeof(float);
+    const auto fitting = std::max<size_t>(1, cap / bytesPerSplit);
+    args.splits = exact && static_cast<size_t>(splits) > fitting
+                      ? 1
+                      : static_cast<int>(std::min(static_cast<size_t>(splits), fitting));
+    if(args.splits > 1)
+    {
+        m.workspace = bytesPerSplit * static_cast<size_t>(args.splits);
+    }
+    return m;
 }
 
 bool output(size_t i)

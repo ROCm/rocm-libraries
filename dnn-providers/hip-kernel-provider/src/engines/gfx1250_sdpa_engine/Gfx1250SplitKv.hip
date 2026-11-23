@@ -9,7 +9,7 @@
 
 namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv {
 namespace {
-constexpr int D = HEAD_DIM, R = 16, N = 32, VP = D + 16;
+constexpr int R = QUERY_TILE, N = 32;
 constexpr float LOG2E = 1.4426950408889634f, LN2 = 0.6931471805599453f;
 
 using U8 = uint16_t __attribute__((ext_vector_type(8)));
@@ -89,7 +89,8 @@ struct KeyRange {
 // Union of the visible key intervals for consecutive live query rows. A row
 // with no matching key gets the empty interval, including left-of-cache rows
 // when Sq > Skv and the diagonal is bottom-right.
-__device__ __forceinline__ KeyRange visible(const PagedForward& p, int sq, int sk,
+template<class Shape>
+__device__ __forceinline__ KeyRange visible(const Shape& p, int sq, int sk,
                                            int q_min, int q_max) {
     if (q_min >= sq || !sk) return {0, 0};
     const int offset = p.bottom_right ? sk - sq : 0;
@@ -111,17 +112,17 @@ __device__ __forceinline__ int64_t lookup_row(const Page& p, const int32_t* tabl
 // Waves process disjoint 32-key tiles inside a split without block barriers in the
 // loop. Each wave reuses K/V for all 16 query rows. V's wave-private LDS tile is
 // recycled as the wave's FP32 partial when the last tile has been consumed.
-union WaveLds {
-    U8 v[N][VP / 8];
+template<int D> union WaveLds {
+    U8 v[N][(D + 16) / 8];
     struct {
         F8 o[R][D / 8];
         float m[R], l[R];
     } end;
 };
 
-template<bool BF, int W, bool Direct, bool Aligned, bool Paged = false>
+template<bool BF, int W, bool Direct, bool Aligned, bool Paged, int D, bool Masked = false>
 __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t,
-                                             WaveLds (&shared)[W],
+                                             WaveLds<D> (&shared)[W],
                                              const PagedForward* paging = nullptr,
                                              const PagedBuffers* pages = nullptr) {
     const int wi = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -145,6 +146,14 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
             if (rt + low < rows)
                 row_keys = visible(*paging, sq, sk, q, q);
         }
+    } else if constexpr (Masked) {
+        const int tile_end = min(rt + R, rows) - 1;
+        const bool one_head = rt / p.sq == tile_end / p.sq;
+        tile_keys = visible(p, p.sq, p.sk, one_head ? rt % p.sq : 0,
+                           one_head ? tile_end % p.sq : p.sq - 1);
+        if (rt + low < rows) row_keys = visible(p, p.sq, p.sk, q, q);
+    }
+    if constexpr (Paged || Masked) {
         first_tile = tile_keys.begin / N;
         tiles = (tile_keys.end + N - 1) / N - first_tile;
     }
@@ -160,7 +169,8 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         vb += p.v.offset(b, kh, 0);
     }
     U16 qfrag[D / N] = {};
-    if (rt + low < rows && first + wi < last && (!Paged || row_keys.begin < row_keys.end)) {
+    if (rt + low < rows && first + wi < last
+        && (!(Paged || Masked) || row_keys.begin < row_keys.end)) {
         const auto* qp = t.q + p.q.offset(b, h, q) + half * 8;
         #pragma unroll
         for (int d = 0; d < D / N; ++d)
@@ -189,16 +199,24 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
             if (!live) continue;
         }
         // Coalesced b128 loads from the unmodified BHSD/BSHD tensor.
+        bool nonfinite_v = false;
         #pragma unroll
         for (int i = 0; i < D / 8; ++i) {
-            const int r = i * 2 + lane / (D / 8), c8 = lane % (D / 8);
+            const int vector = i * 32 + lane;
+            const int r = vector / (D / 8), c8 = vector % (D / 8);
             U8 val{};
             if constexpr (Paged) {
                 const int64_t offset = __shfl(v_offset, r, 32);
                 if (offset >= 0)
                     val = read8(vb + offset + c8 * 8);
-            } else if (Aligned || start + r < p.sk)
+            } else if (Masked ? tile_keys.contains(start + r) : (Aligned || start + r < p.sk))
                 val = read8(vb + (start + r) * p.v.s + c8 * 8);
+            if constexpr (Masked) {
+                constexpr uint16_t exponent = BF ? 0x7f80 : 0x7c00;
+                #pragma unroll
+                for (int c = 0; c < 8; ++c)
+                    nonfinite_v |= (val[c] & exponent) == exponent;
+            }
             shared[wi].v[r][c8] = val;
         }
 
@@ -221,11 +239,11 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
             if constexpr (Paged) {
                 if (ka_row) ka = cat(read8(ka_row + col), read8(ka_row + col + 16));
                 if (kb_row) kk = cat(read8(kb_row + col), read8(kb_row + col + 16));
-            } else if (Aligned || akey < p.sk) {
+            } else if (Masked ? tile_keys.contains(akey) : (Aligned || akey < p.sk)) {
                 const auto* kp = kb + akey * p.k.s + col;
                 ka = cat(read8(kp), read8(kp + 16));
             }
-            if (!Paged && (Aligned || bkey < p.sk)) {
+            if (!Paged && (Masked ? tile_keys.contains(bkey) : (Aligned || bkey < p.sk))) {
                 const auto* kp = kb + bkey * p.k.s + col;
                 kk = cat(read8(kp), read8(kp + 16));
             }
@@ -243,6 +261,9 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
                 const bool b_live = (live >> (r + R)) & 1u;
                 sa[i] = a_live && row_keys.contains(key) ? sa[i] * scale2 : -INFINITY;
                 sb[i] = b_live && row_keys.contains(key + R) ? sb[i] * scale2 : -INFINITY;
+            } else if constexpr (Masked) {
+                sa[i] = row_keys.contains(key) ? sa[i] * scale2 : -INFINITY;
+                sb[i] = row_keys.contains(key + R) ? sb[i] * scale2 : -INFINITY;
             } else {
                 sa[i] = (Aligned || key < p.sk) ? sa[i] * scale2 : -INFINITY;
                 sb[i] = (Aligned || key + R < p.sk) ? sb[i] * scale2 : -INFINITY;
@@ -256,8 +277,14 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
             // An empty row in this wave can have both score and top at -inf.
-            sa[i] = Paged && top == -INFINITY ? 0.0f : e2(sa[i] - top);
-            sb[i] = Paged && top == -INFINITY ? 0.0f : e2(sb[i] - top);
+            if constexpr (Masked) {
+                const int key = start + half * 8 + i;
+                sa[i] = row_keys.contains(key) ? e2(sa[i] - top) : 0.0f;
+                sb[i] = row_keys.contains(key + R) ? e2(sb[i] - top) : 0.0f;
+            } else {
+                sa[i] = Paged && top == -INFINITY ? 0.0f : e2(sa[i] - top);
+                sb[i] = Paged && top == -INFINITY ? 0.0f : e2(sb[i] - top);
+            }
             ps += sa[i] + sb[i];
         }
         l = fmaf(l, keep, ps + __shfl_xor(ps, 16, 32));
@@ -266,13 +293,42 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         // Cross-lane LDS transpose of each 8x8 subtile. GFX1250 K32
         // operand ordering interleaves the two 16-key groups just like pp.
         __syncwarp();
+        if constexpr (Masked) {
+            // WMMA would multiply a masked zero probability by NaN/Inf V.
+            // Only exceptional tiles need a row-specific PV fold.
+            if (__ballot(nonfinite_v)) {
+                const U8 pa = narrow<BF>(sa), pb = narrow<BF>(sb);
+                #pragma unroll 1
+                for (int r = 0; r < N; ++r) {
+                    const unsigned local = (r < R ? pa : pb)[r % 8];
+                    const auto bits = uint16_t(__shfl(local, low + ((r / 8) % 2) * R, 32));
+                    const float prob = BF ? float(__builtin_bit_cast(__bf16, bits))
+                                          : float(__builtin_bit_cast(_Float16, bits));
+                    if (row_keys.contains(start + r)) {
+                        #pragma unroll
+                        for (int d = 0; d < D / R; ++d) {
+                            if (r == max(0, row_keys.begin - start)) o[d] *= keep;
+                            const U8 raw = shared[wi].v[r][d * 2 + half];
+                            const F8 values = BF
+                                ? __builtin_convertvector(__builtin_bit_cast(B8, raw), F8)
+                                : __builtin_convertvector(__builtin_bit_cast(H8, raw), F8);
+                            #pragma unroll
+                            for (int c = 0; c < 8; ++c) o[d][c] = fmaf(prob, values[c], o[d][c]);
+                        }
+                    }
+                }
+                __syncwarp();
+                continue;
+            }
+        }
         #pragma unroll
         for (int d = 0; d < D / R; ++d) {
             const int c8 = d * 2 + trans_col8;
             const U16 vv = cat(read_transpose<BF>(&shared[wi].v[trans_row][c8]),
                                read_transpose<BF>(&shared[wi].v[trans_row + R][c8]));
             const F8 next = mma<BF>(vv, pp, o[d] * keep);
-            if (!Paged || tile_max != -INFINITY)
+            if (Masked ? (row_keys.begin < row_keys.end && row_keys.begin < start + N
+                          && start < row_keys.end) : (!Paged || tile_max != -INFINITY))
                 o[d] = next;
         }
         __syncwarp();
@@ -281,7 +337,7 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
     if constexpr (W == 1) {
         if (rt + low >= rows) return;
         if constexpr (Direct) {
-            if (!half && (!Paged || t.stats)) t.stats[p.stats.offset(b, h, q)] = lse(m, l);
+            if (!half && t.stats) t.stats[p.stats.offset(b, h, q)] = lse(m, l);
             uint16_t* dst = t.o + p.o.offset(b, h, q) + half * 8;
             const float inv = l == 0.0f ? 0.0f : 1.0f / l;
             #pragma unroll
@@ -325,7 +381,7 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         const int64_t slot = Direct ? 0 : row_slot(p, b, oh, oq, split);
         if (c == 0) {
             if constexpr (Direct) {
-                if (!Paged || t.stats) t.stats[p.stats.offset(b, oh, oq)] = lse(top, sum);
+                if (t.stats) t.stats[p.stats.offset(b, oh, oq)] = lse(top, sum);
             } else {
                 const int64_t ms = (int64_t)p.batch * p.heads * p.sq * p.splits * D + slot * 2;
                 t.ws[ms] = top;
@@ -345,21 +401,21 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
     }
 }
 
-template<bool BF, int W, bool Direct, bool Aligned>
+template<bool BF, int W, bool Direct, bool Aligned, int D, bool Masked>
 __global__ __launch_bounds__(32 * W) void segments(Forward p, Buffers t) {
-    __shared__ WaveLds shared[W];
-    segments_impl<BF, W, Direct, Aligned>(p, t, shared);
+    __shared__ WaveLds<D> shared[W];
+    segments_impl<BF, W, Direct, Aligned, false, D, Masked>(p, t, shared);
 }
 
 template<bool BF, int W, bool Direct>
 __global__ __launch_bounds__(32 * W) void paged_segments(PagedForward p, PagedBuffers t) {
-    __shared__ WaveLds shared[W];
-    segments_impl<BF, W, Direct, false, true>(p.base, t.base, shared, &p, &t);
+    __shared__ WaveLds<HEAD_DIM> shared[W];
+    segments_impl<BF, W, Direct, false, true, HEAD_DIM>(p.base, t.base, shared, &p, &t);
 }
 
 // Four rows per workgroup, one wave per row. Each lane reads one split's
 // metadata, then broadcasts its rescale for the coalesced weighted-O fold.
-template<bool BF, bool Paged = false>
+template<bool BF, int D>
 __global__ void merge(Forward p, Buffers t) {
     const int64_t row = (int64_t)blockIdx.x * 4 + threadIdx.x / 32;
     const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
@@ -378,36 +434,52 @@ __global__ void merge(Forward p, Buffers t) {
     for (int x = 16; x; x /= 2) sum += __shfl_xor(sum, x, 32);
     const float inv = sum == 0.0f ? 0.0f : 1.0f / sum;
     const float aw = a * inv;
-    float4 out{};
-    for (int s = 0; s < p.splits; ++s) {
-        const float w = __shfl(aw, s, 32);
-        const auto u = reinterpret_cast<const float4*>(in + s * D)[lane];
-        out.x = fmaf(w, u.x, out.x);
-        out.y = fmaf(w, u.y, out.y);
-        out.z = fmaf(w, u.z, out.z);
-        out.w = fmaf(w, u.w, out.w);
-    }
     const int q = row % p.sq, h = (row / p.sq) % p.heads, b = row / p.sq / p.heads;
-    if (!lane && (!Paged || t.stats)) t.stats[p.stats.offset(b, h, q)] = lse(top, sum);
+    if (!lane && t.stats) t.stats[p.stats.offset(b, h, q)] = lse(top, sum);
     using U4 = uint16_t __attribute__((ext_vector_type(4)));
-    const F8 a8{out.x, out.y, out.z, out.w, 0.0f, 0.0f, 0.0f, 0.0f};
-    const U8 r8 = narrow<BF>(a8);
-    *reinterpret_cast<U4*>(t.o + p.o.offset(b, h, q) + lane * 4) =
-        __builtin_shufflevector(r8, r8, 0, 1, 2, 3);
+    #pragma unroll
+    for (int chunk = 0; chunk < (D + 127) / 128; ++chunk) {
+        const int col = chunk * 32 + lane;
+        float4 out{};
+        for (int s = 0; s < p.splits; ++s) {
+            const float w = __shfl(aw, s, 32);
+            if (col < D / 4) {
+                const auto u = reinterpret_cast<const float4*>(in + s * D)[col];
+                out.x = fmaf(w, u.x, out.x);
+                out.y = fmaf(w, u.y, out.y);
+                out.z = fmaf(w, u.z, out.z);
+                out.w = fmaf(w, u.w, out.w);
+            }
+        }
+        if (col < D / 4) {
+            const F8 a8{out.x, out.y, out.z, out.w, 0.0f, 0.0f, 0.0f, 0.0f};
+            const U8 r8 = narrow<BF>(a8);
+            *reinterpret_cast<U4*>(t.o + p.o.offset(b, h, q) + col * 4) =
+                __builtin_shufflevector(r8, r8, 0, 1, 2, 3);
+        }
+    }
 }
 
-template<bool BF> hipError_t launch(Forward p, Buffers t, hipStream_t stream) {
+template<bool BF, int D, bool Aligned, bool Masked>
+hipError_t launch(Forward p, Buffers t, hipStream_t stream) {
     constexpr int W = 4;
     const dim3 grid((p.heads / p.kv_heads * p.sq + R - 1) / R, p.batch * p.kv_heads, p.splits);
     if (p.splits == 1) {
-        segments<BF, W, true, true><<<grid, 32 * W, 0, stream>>>(p, t);
+        segments<BF, W, true, Aligned, D, Masked><<<grid, 32 * W, 0, stream>>>(p, t);
         return hipGetLastError();
     }
-    segments<BF, W, false, true><<<grid, 32 * W, 0, stream>>>(p, t);
+    segments<BF, W, false, Aligned, D, Masked><<<grid, 32 * W, 0, stream>>>(p, t);
     if (auto status = hipGetLastError(); status != hipSuccess) return status;
     const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
-    merge<BF><<<(nrows + 3) / 4, 128, 0, stream>>>(p, t);
+    merge<BF, D><<<(nrows + 3) / 4, 128, 0, stream>>>(p, t);
     return hipGetLastError();
+}
+
+template<bool BF, int D>
+hipError_t launch_dense(Forward p, Buffers t, hipStream_t stream) {
+    if (p.left >= 0 || p.right >= 0) return launch<BF, D, false, true>(p, t, stream);
+    if (p.sk % N == 0) return launch<BF, D, true, false>(p, t, stream);
+    return launch<BF, D, false, false>(p, t, stream);
 }
 
 template<bool BF> hipError_t launch_paged(const PagedForward& shape, const PagedBuffers& buffers,
@@ -422,14 +494,25 @@ template<bool BF> hipError_t launch_paged(const PagedForward& shape, const Paged
     paged_segments<BF, W, false><<<grid, 32 * W, 0, stream>>>(shape, buffers);
     if (auto status = hipGetLastError(); status != hipSuccess) return status;
     const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
-    merge<BF, true><<<(nrows + 3) / 4, 128, 0, stream>>>(p, buffers.base);
+    merge<BF, HEAD_DIM><<<(nrows + 3) / 4, 128, 0, stream>>>(p, buffers.base);
     return hipGetLastError();
 }
 } // namespace
 
 hipError_t launchForward(bool bf16, const Forward& shape, const Buffers& buffers, hipStream_t stream) {
-    return bf16 ? launch<true>(shape, buffers, stream)
-                : launch<false>(shape, buffers, stream);
+    switch (shape.dim) {
+    case 64:
+        return bf16 ? launch_dense<true, 64>(shape, buffers, stream)
+                    : launch_dense<false, 64>(shape, buffers, stream);
+    case HEAD_DIM:
+        return bf16 ? launch_dense<true, HEAD_DIM>(shape, buffers, stream)
+                    : launch_dense<false, HEAD_DIM>(shape, buffers, stream);
+    case 256:
+        return bf16 ? launch_dense<true, 256>(shape, buffers, stream)
+                    : launch_dense<false, 256>(shape, buffers, stream);
+    default:
+        return hipErrorInvalidValue;
+    }
 }
 
 hipError_t launchPagedForward(bool bf16, const PagedForward& shape, const PagedBuffers& buffers,

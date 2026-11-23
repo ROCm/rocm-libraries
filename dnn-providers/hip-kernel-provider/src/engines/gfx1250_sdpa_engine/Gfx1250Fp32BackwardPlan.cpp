@@ -532,6 +532,20 @@ std::optional<Problem> match(const MatchContext& context)
     return p;
 }
 
+size_t rowDeltaWorkspace(const Problem& p, size_t cap)
+{
+    // One float per declared query row, including inactive positions in ragged
+    // layouts. Allow any base alignment while keeping the aligned payload in cap.
+    constexpr size_t slack = alignof(float) - 1;
+    size_t bytes;
+    if(cap == 0 || __builtin_mul_overflow(p.args.batch, p.args.heads, &bytes)
+       || __builtin_mul_overflow(bytes, p.args.sq, &bytes)
+       || __builtin_mul_overflow(bytes, sizeof(float), &bytes)
+       || __builtin_add_overflow(bytes, slack, &bytes) || bytes > cap)
+        return 0;
+    return bytes;
+}
+
 struct AddressRange
 {
     uintptr_t start;
@@ -580,6 +594,27 @@ public:
         return ptr;
     }
 
+    float* bindWorkspace(void* workspace, size_t bytes) const
+    {
+        if(bytes == 0)
+            return nullptr;
+        const auto start = reinterpret_cast<uintptr_t>(workspace);
+        uintptr_t end;
+        if(start == 0 || __builtin_add_overflow(start, bytes, &end))
+            badParam("invalid FP32 SDPA backward row-Delta workspace address");
+        // As with the output alias checks above, callers own the full
+        // disjointness guarantee for device-resolved ragged footprints.
+        for(size_t i = 0; i < _bound; ++i)
+        {
+            const auto& prior = _ranges[i];
+            if(start < prior.end && prior.start < end)
+                badParam("FP32 SDPA backward workspace aliases an operand");
+        }
+        constexpr auto alignment = alignof(float);
+        const auto padding = (alignment - start % alignment) % alignment;
+        return reinterpret_cast<float*>(static_cast<unsigned char*>(workspace) + padding);
+    }
+
     const float* bindFloat(const Scalar& scalar, float& value)
     {
         if(scalar.host)
@@ -618,17 +653,20 @@ private:
 class Fp32BackwardPlan final : public Plan
 {
 public:
-    Fp32BackwardPlan(Problem problem, int device) : _problem(std::move(problem)), _device(device) {}
+    Fp32BackwardPlan(Problem problem, int device, size_t workspace)
+        : _problem(std::move(problem)), _device(device), _workspace(workspace)
+    {
+    }
 
     size_t getWorkspaceSize(const Handle&) const override
     {
-        return 0;
+        return _workspace;
     }
 
     void execute(const Handle& handle,
                  const hipdnnPluginDeviceBuffer_t* deviceBuffers,
                  uint32_t count,
-                 void* /* workspace */) const override
+                 void* workspace) const override
     {
         if(deviceBuffers == nullptr)
         {
@@ -663,21 +701,24 @@ public:
         buffers.dropoutScaleInv = bindings.bindFloat(_problem.dropoutScaleInv, args.dropoutScaleInv);
         buffers.seed = bindings.bindInteger(_problem.seed, args.seed);
         buffers.offset = bindings.bindInteger(_problem.offset, args.offset);
+        buffers.rowDelta = bindings.bindWorkspace(workspace, _workspace);
         checkHip(gpu::launch(args, buffers, stream), "launch FP32 SDPA backward");
     }
 
 private:
     Problem _problem;
     int _device;
+    size_t _workspace;
 };
 } // namespace
 
-std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context)
+std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context, size_t cap)
 {
-    return match(context) ? std::optional<size_t>{0} : std::nullopt;
+    const auto problem = match(context);
+    return problem ? std::optional<size_t>{rowDeltaWorkspace(*problem, cap)} : std::nullopt;
 }
 
-std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context)
+std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context, size_t cap)
 {
     auto problem = match(context);
     if(!problem)
@@ -689,7 +730,8 @@ std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context)
     {
         badParam("cannot bind FP32 SDPA backward preparation device");
     }
+    const auto bytes = rowDeltaWorkspace(*problem, cap);
     checkHip(gpu::resolveKernels(), "resolve FP32 SDPA backward kernels");
-    return std::make_unique<Fp32BackwardPlan>(std::move(*problem), context.deviceId);
+    return std::make_unique<Fp32BackwardPlan>(std::move(*problem), context.deviceId, bytes);
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine

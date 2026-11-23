@@ -7,187 +7,140 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::grouped_backward
 {
 namespace
 {
-constexpr int D = 64;
 constexpr int LANES = 32;
 constexpr int THREADS = 128;
 constexpr int ROWS_PER_BLOCK = THREADS / LANES;
 
 // GEMM rows are [KV head, query token, query head within the group].
-__device__ void queryCoords(int row, int seq, int group, int& token, int& head)
+__device__ void queryCoords(const Geometry& g, int row, int queryBegin, int& token, int& head)
 {
-    token = row / group % seq;
-    head = row / (group * seq) * group + row % group;
+    const int group = g.heads / g.kvHeads;
+    token = queryBegin + row / group % g.seq;
+    head = row / (group * g.seq) * group + row % group;
 }
 
-__global__ __launch_bounds__(THREADS) void packKernel(const float* q,
-                                                       const float* dout,
-                                                       const float* o,
-                                                       float* packedQ,
-                                                       float* packedDo,
-                                                       float* delta,
-                                                       int rows, int seq, int heads, int group)
+__device__ int64_t offset(RowStrides s, int token, int head)
+{
+    return token * s.seq + head * s.head;
+}
+
+__global__ __launch_bounds__(THREADS) void packKernel(Geometry g,
+                                                      int queryBegin,
+                                                      const float* q,
+                                                      const float* dout,
+                                                      const float* o,
+                                                      const float* lse,
+                                                      float* packedQ,
+                                                      float* packedDo,
+                                                      float* delta)
 {
     const int row = blockIdx.x * ROWS_PER_BLOCK + threadIdx.x / LANES;
     const int lane = threadIdx.x % LANES;
-    if(row >= rows)
+    if(row >= g.seq * g.heads)
         return;
     int token, head;
-    queryCoords(row, seq, group, token, head);
-    const int i = (token * heads + head) * D + lane;
-    const int j = row * D + lane;
-    const float g0 = dout[i];
-    const float g1 = dout[i + LANES];
-    packedQ[j] = q[i];
-    packedQ[j + LANES] = q[i + LANES];
-    packedDo[j] = g0;
-    packedDo[j + LANES] = g1;
-    float sum = fmaf(o[i + LANES], g1, o[i] * g0);
+    queryCoords(g, row, queryBegin, token, head);
+    const bool live = !isinf(lse[offset(g.lse, token, head)]);
+    const auto qOffset = offset(g.q, token, head);
+    const auto doOffset = offset(g.dout, token, head);
+    const auto oOffset = offset(g.o, token, head);
+    // Dead rows must not feed 0*NaN into the dK/dV reductions. Only dead Q
+    // and dO are sanitized; nonfinite data on live rows are left unchanged.
+    for(int d = lane; d < g.dqk; d += LANES)
+        packedQ[row * g.dqk + d] = live ? q[qOffset + d] : 0.0F;
+    float sum = 0.0F;
+    for(int d = lane; d < g.dv; d += LANES)
+    {
+        const float grad = live ? dout[doOffset + d] : 0.0F;
+        packedDo[row * g.dv + d] = grad;
+        if(live)
+            sum = fmaf(o[oOffset + d], grad, sum);
+    }
     for(int bit = LANES / 2; bit; bit /= 2)
         sum += __shfl_xor(sum, bit, LANES);
     if(lane == 0)
         delta[row] = sum;
 }
 
-__global__ __launch_bounds__(THREADS) void derivativeKernel(float* p,
-                                                             float* ds,
-                                                             const float* delta,
-                                                             const float* lse,
-                                                             int seq, int group, int cols,
-                                                             float scale,
-                                                             int64_t statsSeq, int64_t statsHead)
+__global__ __launch_bounds__(THREADS) void derivativeKernel(Geometry g,
+                                                            int queryBegin,
+                                                            float* p,
+                                                            float* ds,
+                                                            const float* delta,
+                                                            const float* lse)
 {
     const int row = blockIdx.x;
     int token, head;
-    queryCoords(row, seq, group, token, head);
-    const float norm = lse[token * statsSeq + head * statsHead];
+    queryCoords(g, row, queryBegin, token, head);
+    const float norm = lse[offset(g.lse, token, head)];
+    const bool live = !isinf(norm);
     const float d = delta[row];
-    for(int col = threadIdx.x; col < cols; col += THREADS)
-    {
-        const int i = row * cols + col;
-        const float probability = expf(fmaf(scale, p[i], -norm));
-        p[i] = probability;
-        ds[i] = probability * (ds[i] - d);
-    }
-}
-
-__global__ __launch_bounds__(THREADS) void derivativeTileKernel(
-    Geometry g, ScoreTile tile, float* p, float* ds, const float* delta, const float* lse,
-    const float* bias, float* dbias)
-{
-    const int row = blockIdx.x;
-    int token, head;
-    queryCoords(row, g.seq, g.heads / g.kvHeads, token, head);
-    token += tile.queryBegin;
-    const auto norm = lse[token * g.statsSeq + head * g.statsHead];
-    const auto diagonal = static_cast<int64_t>(token) + tile.diagonalOffset;
     for(int col = threadIdx.x; col < g.cols; col += THREADS)
     {
-        const int key = tile.keyBegin + col;
         const int i = row * g.cols + col;
-        float probability = 0.0F;
-        float grad = 0.0F;
-        // A fully masked row may save -inf rather than a finite LSE. Do not
-        // reconstruct its probabilities (nor multiply a masked dP by zero).
-        if((tile.windowLeft == -1 || diagonal - key < tile.windowLeft)
-           && (tile.windowRight == -1 || key - diagonal <= tile.windowRight)
-           && norm != -INFINITY)
-        {
-            const float logit = bias == nullptr
-                                    ? fmaf(g.scale, p[i], -norm)
-                                    : fmaf(g.scale, p[i],
-                                           bias[head * tile.biasHead + token * tile.biasSeq + key])
-                                          - norm;
-            probability = expf(logit);
-            grad = probability * (ds[i] - delta[row]);
-        }
+        const float probability = live ? expf(fmaf(g.scale, p[i], -norm)) : 0.0F;
         p[i] = probability;
-        ds[i] = grad;
-        if(dbias != nullptr && !tile.reduceDbias)
-            dbias[head * tile.dbiasHead + token * tile.dbiasSeq + key] = grad;
+        ds[i] = live ? probability * (ds[i] - d) : 0.0F;
     }
 }
 
-__global__ __launch_bounds__(THREADS) void reduceDbiasKernel(
-    Geometry g, ScoreTile tile, const float* ds, float* dbias)
-{
-    const int token = blockIdx.x;
-    const int group = g.heads / g.kvHeads;
-    for(int col = threadIdx.x; col < g.cols; col += THREADS)
-    {
-        // Each output (query, key) is owned by exactly one tile and thread.
-        float sum = 0.0F;
-        for(int kv = 0; kv < g.kvHeads; ++kv)
-            for(int h = 0; h < group; ++h)
-                sum += ds[((kv * g.seq + token) * group + h) * g.cols + col];
-        dbias[(tile.queryBegin + token) * tile.dbiasSeq + tile.keyBegin + col] = sum;
-    }
-}
-
-__global__ __launch_bounds__(THREADS) void scatterKernel(const float* packedDq, float* dq,
-                                                          int rows, int seq, int heads, int group)
+__global__ __launch_bounds__(THREADS) void scatterKernel(Geometry g,
+                                                         int queryBegin,
+                                                         const float* packedDq,
+                                                         const float* lse,
+                                                         float* dq)
 {
     const int row = blockIdx.x * ROWS_PER_BLOCK + threadIdx.x / LANES;
     const int lane = threadIdx.x % LANES;
-    if(row >= rows)
+    if(row >= g.seq * g.heads)
         return;
     int token, head;
-    queryCoords(row, seq, group, token, head);
-    const int i = (token * heads + head) * D + lane;
-    const int j = row * D + lane;
-    dq[i] = packedDq[j];
-    dq[i + LANES] = packedDq[j + LANES];
+    queryCoords(g, row, queryBegin, token, head);
+    // A zero dS row can still multiply a nonfinite K in the GEMM. It cannot
+    // affect any other query row, and its final dQ must be exactly zero.
+    const bool live = !isinf(lse[offset(g.lse, token, head)]);
+    const auto dqOffset = offset(g.dq, token, head);
+    for(int d = lane; d < g.dqk; d += LANES)
+        dq[dqOffset + d] = live ? packedDq[row * g.dqk + d] : 0.0F;
 }
 } // namespace
 
-hipError_t resolveKernels(bool useScoreTile, bool reduceDbias)
+hipError_t resolveKernels()
 {
-    hipFuncAttributes attributes{};
-    auto status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(packKernel));
-    if(status == hipSuccess)
-        status = hipFuncGetAttributes(&attributes, useScoreTile
-            ? reinterpret_cast<const void*>(derivativeTileKernel)
-            : reinterpret_cast<const void*>(derivativeKernel));
-    if(status == hipSuccess && reduceDbias)
-        status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(reduceDbiasKernel));
-    if(status == hipSuccess)
-        status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(scatterKernel));
-    return status;
+    const void* kernels[] = {reinterpret_cast<const void*>(packKernel),
+                             reinterpret_cast<const void*>(derivativeKernel),
+                             reinterpret_cast<const void*>(scatterKernel)};
+    for(const void* kernel : kernels)
+    {
+        hipFuncAttributes attributes{};
+        const auto status = hipFuncGetAttributes(&attributes, kernel);
+        if(status != hipSuccess)
+            return status;
+    }
+    return hipSuccess;
 }
 
-hipError_t pack(hipStream_t stream, const Geometry& g, const float* q, const float* dout,
-                const float* o, float* packedQ, float* packedDo, float* delta)
+hipError_t pack(hipStream_t stream, const Geometry& g, int queryBegin, const float* q,
+                const float* dout, const float* o, const float* lse, float* packedQ,
+                float* packedDo, float* delta)
 {
     packKernel<<<(g.rows() + ROWS_PER_BLOCK - 1) / ROWS_PER_BLOCK, THREADS, 0, stream>>>(
-        q, dout, o, packedQ, packedDo, delta, g.rows(), g.seq, g.heads, g.group());
+        g, queryBegin, q, dout, o, lse, packedQ, packedDo, delta);
     return hipGetLastError();
 }
 
-hipError_t derivative(hipStream_t stream, const Geometry& g, float* p, float* ds,
+hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, float* p, float* ds,
                       const float* delta, const float* lse)
 {
-    derivativeKernel<<<g.rows(), THREADS, 0, stream>>>(
-        p, ds, delta, lse, g.seq, g.group(), g.cols, g.scale, g.statsSeq, g.statsHead);
+    derivativeKernel<<<g.rows(), THREADS, 0, stream>>>(g, queryBegin, p, ds, delta, lse);
     return hipGetLastError();
 }
 
-hipError_t derivativeTile(hipStream_t stream, const Geometry& g, const ScoreTile& tile,
-                          float* p, float* ds, const float* delta, const float* lse,
-                          const float* bias, float* dbias)
-{
-    derivativeTileKernel<<<g.rows(), THREADS, 0, stream>>>(g, tile, p, ds, delta, lse, bias, dbias);
-    auto status = hipGetLastError();
-    if(status == hipSuccess && tile.reduceDbias)
-    {
-        reduceDbiasKernel<<<g.seq, THREADS, 0, stream>>>(g, tile, ds, dbias);
-        status = hipGetLastError();
-    }
-    return status;
-}
-
-hipError_t scatter(hipStream_t stream, const Geometry& g, const float* packedDq, float* dq)
+hipError_t scatter(hipStream_t stream, const Geometry& g, int queryBegin, const float* packedDq,
+                   const float* lse, float* dq)
 {
     scatterKernel<<<(g.rows() + ROWS_PER_BLOCK - 1) / ROWS_PER_BLOCK, THREADS, 0, stream>>>(
-        packedDq, dq, g.rows(), g.seq, g.heads, g.group());
+        g, queryBegin, packedDq, lse, dq);
     return hipGetLastError();
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::grouped_backward

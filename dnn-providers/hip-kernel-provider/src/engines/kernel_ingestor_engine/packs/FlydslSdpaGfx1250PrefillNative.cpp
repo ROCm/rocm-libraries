@@ -42,9 +42,11 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t BLOCK_THREADS = 256;
 constexpr int32_t COMPACT_VARLEN_BITS = 0x0B0B;
 constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
-constexpr int64_t ALIGNED_CAUSAL_SEQUENCE = 768;
+constexpr int64_t ALIGNED_CAUSAL_MIN_SEQUENCE = 768;
+constexpr int64_t ALIGNED_CAUSAL_MAX_SEQUENCE = 1024;
+constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
 constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
-constexpr std::string_view ALIGNED_CAUSAL_SEQ_LEN_FIELD = "aligned_causal_seq_len";
+constexpr std::string_view ALIGNED_CAUSAL_FIELD = "aligned_causal";
 
 // The m32x8 performance family serves dense and compact ragged sequences.
 // Padding/used lengths need a tail fill absent from this algorithm; the broad
@@ -109,17 +111,46 @@ bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
            && *rows <= INT32_LIMIT / elementBytes - *heads - tensor.dims()->Get(HEAD_DIM_AXIS);
 }
 
-bool matchesAlignedCausalTensor(const data_objects::TensorAttributes& tensor, int64_t heads)
+bool matchesAlignedCausalTensor(const data_objects::TensorAttributes& tensor,
+                               int64_t heads,
+                               int64_t sequence)
 {
-    constexpr int64_t HEAD_STRIDE = ALIGNED_CAUSAL_SEQUENCE * ALIGNED_CAUSAL_WIDTH;
+    const auto headStride = sequence * ALIGNED_CAUSAL_WIDTH;
     return tensor.alignment() == 16 && tensor.dims()->Get(BATCH_AXIS) == 1
            && tensor.dims()->Get(HEAD_AXIS) == heads
-           && tensor.dims()->Get(SEQ_AXIS) == ALIGNED_CAUSAL_SEQUENCE
+           && tensor.dims()->Get(SEQ_AXIS) == sequence
            && tensor.dims()->Get(HEAD_DIM_AXIS) == ALIGNED_CAUSAL_WIDTH
-           && tensor.strides()->Get(BATCH_AXIS) == heads * HEAD_STRIDE
-           && tensor.strides()->Get(HEAD_AXIS) == HEAD_STRIDE
+           && tensor.strides()->Get(BATCH_AXIS) == heads * headStride
+           && tensor.strides()->Get(HEAD_AXIS) == headStride
            && tensor.strides()->Get(SEQ_AXIS) == ALIGNED_CAUSAL_WIDTH
            && tensor.strides()->Get(HEAD_DIM_AXIS) == 1;
+}
+
+bool matchesAlignedCausalGraph(const FlydslSdpaRdnaBinding& binding,
+                               const data_objects::TensorAttributes& q,
+                               const data_objects::TensorAttributes& k,
+                               const data_objects::TensorAttributes& v,
+                               const data_objects::TensorAttributes& o)
+{
+    const auto seqLen = q.dims()->Get(SEQ_AXIS);
+    // Stay in the dense BHSD tuning region; ordinary prefill instances retain
+    // mask, layout, and partial-query-tile coverage outside it.
+    return seqLen >= ALIGNED_CAUSAL_MIN_SEQUENCE && seqLen <= ALIGNED_CAUSAL_MAX_SEQUENCE
+           && seqLen % ALIGNED_CAUSAL_QUERY_TILE == 0 && !binding.packed()
+           && binding.sink == NO_SINK && binding.leftBound == UNBOUNDED && binding.rightBound == 0
+           && binding.alignBottomRight == 0 && binding.scaleSource == ScaleSource::BAKED
+           && launchScale(binding, std::nullopt, nullptr, 0, false) == 0.0625F
+           && matchesAlignedCausalTensor(q, 16, seqLen)
+           && matchesAlignedCausalTensor(k, 4, seqLen)
+           && matchesAlignedCausalTensor(v, 4, seqLen)
+           && matchesAlignedCausalTensor(o, 16, seqLen);
+}
+
+bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
+{
+    return binding.stats == NO_STATS
+           || sequenceSpanFits(
+               requireTensor(context, binding.stats), binding.packed(), sizeof(float));
 }
 
 bool kernelMatches(const MatchContext& context,
@@ -165,8 +196,7 @@ bool kernelMatches(const MatchContext& context,
             return false;
         }
     }
-    if(binding.stats != NO_STATS
-       && !sequenceSpanFits(requireTensor(context, binding.stats), binding.packed(), sizeof(float)))
+    if(!statsSpanFits(context, binding))
     {
         return false;
     }
@@ -189,16 +219,13 @@ bool kernelMatches(const MatchContext& context,
     {
         return false;
     }
-    const auto alignedCausalSeqLen = integerMetadata(kernel, ALIGNED_CAUSAL_SEQ_LEN_FIELD).value_or(0);
-    if(alignedCausalSeqLen != 0
-       && (alignedCausalSeqLen != ALIGNED_CAUSAL_SEQUENCE || *tiles != 1
-           || integerMetadata(kernel, BLOCK_N_FIELD) != 64 || binding.packed()
-           || binding.stats != NO_STATS || binding.sink != NO_SINK
-           || binding.leftBound != UNBOUNDED || binding.rightBound != 0
-           || binding.alignBottomRight != 0 || binding.scaleSource != ScaleSource::BAKED
-           || launchScale(binding, std::nullopt, nullptr, 0, false) != 0.0625F
-           || !matchesAlignedCausalTensor(q, 16) || !matchesAlignedCausalTensor(k, 4)
-           || !matchesAlignedCausalTensor(v, 4) || !matchesAlignedCausalTensor(o, 16)))
+    // The catalog default is materialized by the state manager. Do not
+    // interpret an older fixed-length object's missing field as a baseline.
+    const auto alignedCausal = integerMetadata(kernel, ALIGNED_CAUSAL_FIELD);
+    if(!alignedCausal.has_value()
+       || (*alignedCausal != 0
+           && (*alignedCausal != 1 || *tiles != 1 || integerMetadata(kernel, BLOCK_N_FIELD) != 64
+               || !matchesAlignedCausalGraph(binding, q, k, v, o))))
     {
         return false;
     }
@@ -415,6 +442,22 @@ const flydsl_sdpa::HeadPadDispatchHandler& dispatchHandler()
 
 using Matchers = flydsl_sdpa::HeadPadMatchers<&graphMatches, &kernelMatches, &score>;
 } // namespace
+
+bool shouldPreferAlignedGfx1250Prefill(const MatchContext& context)
+{
+    const auto bound = graphMatches(context);
+    if(!bound.has_value())
+    {
+        return false;
+    }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    return matchesAlignedCausalGraph(binding,
+                                     requireTensor(context, binding.q),
+                                     requireTensor(context, binding.k),
+                                     requireTensor(context, binding.v),
+                                     requireTensor(context, binding.o))
+           && statsSpanFits(context, binding);
+}
 
 void registerFlydslSdpaGfx1250PrefillSymbols(SymbolScope<Handle>& scope)
 {

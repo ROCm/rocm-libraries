@@ -870,15 +870,16 @@ def _attention_prologue(
     # defensive min() keeps start_tile_idx a valid buffer index even for an over-launched WG
     # whose whole band is empty (its per-element masks zero the work anyway).
     if aligned_causal:
-        # GQA4 packs four Q heads per token, so each 128-row CTA covers 32
-        # consecutive positions. The last N64 tile is either half or fully visible.
+        # GQA4 packs four Q heads per token: each CTA covers 32 positions.
+        # Equal Q/K lengths in whole query tiles keep the clipped prefix
+        # 32-aligned; the last N64 tile is then either half or fully visible.
         assert qk_hdim == v_hdim == 256 and gqa_ratio == 4
         assert n_block == 64 and num_q_tiles_per_wave == 1 and not mask_left and mask_right
         start_tile_idx = causal_off = v_visible_lo = fx.Int32(0)
-        last_tile_idx = m_tile_idx // fx.Int32(2)
+        v_visible_hi = fx.min((m_tile_idx + fx.Int32(1)) * fx.Int32(32), kv_len)
+        last_tile_idx = (v_visible_hi - fx.Int32(1)) // fx.Int32(n_block)
         num_tiles = last_tile_idx + fx.Int32(1)
-        v_visible_hi = (m_tile_idx + fx.Int32(1)) * fx.Int32(32)
-        tail_valid = fx.Int32(32) + (m_tile_idx % fx.Int32(2)) * fx.Int32(32)
+        tail_valid = v_visible_hi - last_tile_idx * fx.Int32(n_block)
     else:
         m_tile_idx, causal_off, kv_len_wg, num_tiles = _wg_kv_span(
             n_block=n_block,

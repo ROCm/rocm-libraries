@@ -341,18 +341,37 @@ __device__ float savedLse(const Problem& p, const Buffers& t, const Batch& g, in
     return t.data[LSE][rowOffset(p, g, LSE, h, i)];
 }
 
-__device__ float delta(const Problem& p,
-                       const Buffers& t,
-                       const Batch& g,
-                       const Scalars& s,
-                       int h,
-                       int i,
-                       InputRow dout,
-                       int lane)
+__device__ float computeDelta(const Problem& p,
+                              const Buffers& t,
+                              const Batch& g,
+                              const Scalars& s,
+                              int h,
+                              int i,
+                              InputRow dout,
+                              int lane)
 {
     const float d = dot(dout, inputRow(p, t, g, O, h, i), p.dv, lane);
     // Philox uses the undivided Delta: dS = P * (keep * s * dP - Delta).
     return t.data[MASK] != nullptr ? d * s.dropoutInv : d;
+}
+
+__device__ uint64_t queryIndex(const Problem& p, int b, int h, int i)
+{
+    return (static_cast<uint64_t>(b) * p.heads + h) * p.sq + i;
+}
+
+__device__ float rowDelta(const Problem& p,
+                          const Buffers& t,
+                          const Batch& g,
+                          const Scalars& s,
+                          int b,
+                          int h,
+                          int i,
+                          InputRow dout,
+                          int lane)
+{
+    return t.rowDelta ? t.rowDelta[queryIndex(p, b, h, i)]
+                      : computeDelta(p, t, g, s, h, i, dout, lane);
 }
 
 struct ScoreGrad
@@ -445,7 +464,11 @@ __global__ __launch_bounds__(THREADS) void queryKernel(Problem p,
             {
                 const auto q = inputRow(p, t, g, Q, h, i);
                 const auto dout = inputRow(p, t, g, DO, h, i);
-                const float d = delta(p, t, g, s, h, i, dout, lane);
+                const float d = computeDelta(p, t, g, s, h, i, dout, lane);
+                // Subsequent same-stream passes only read Delta for visible,
+                // nonempty rows, so dead rows need no workspace writes.
+                if(t.rowDelta != nullptr && lane == 0)
+                    t.rowDelta[row] = d;
                 const float slope = alibiSlope(p, h);
                 const int kh = h / (p.heads / p.keyHeads);
                 const int vh = h / (p.heads / p.valueHeads);
@@ -528,7 +551,7 @@ __device__ void keyRow(const Problem& p,
                 const auto dout = inputRow(p, t, g, DO, h, i);
                 float d = 0.0F;
                 if constexpr(WriteK)
-                    d = delta(p, t, g, s, h, i, dout, lane);
+                    d = rowDelta(p, t, g, s, b, h, i, dout, lane);
                 const auto grad = scoreGrad<WriteK, WriteV>(
                     p, t, s, q, k, dout, v, lse, d, slope, b, h, i, j, draw, lane);
                 if constexpr(WriteK)
@@ -607,7 +630,7 @@ __global__ __launch_bounds__(THREADS) void reduceBiasKernel(Problem p, Buffers t
                 continue;
             const auto q = inputRow(p, t, g, Q, h, i);
             const auto dout = inputRow(p, t, g, DO, h, i);
-            const float d = delta(p, t, g, s, h, i, dout, lane);
+            const float d = rowDelta(p, t, g, s, b, h, i, dout, lane);
             const float slope = alibiSlope(p, h);
             const int kh = h / (p.heads / p.keyHeads), vh = h / (p.heads / p.valueHeads);
             MaskDraw draw;

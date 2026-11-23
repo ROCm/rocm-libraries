@@ -311,7 +311,7 @@ GRAPH_DETERMINED_FIELDS = {
     "u2_role",
     "grid",
     "gqa_ratio",
-    "aligned_causal_seq_len",
+    "aligned_causal",
     "head_pad_op",
     "dropout_mask_op",
 }
@@ -382,7 +382,7 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # gfx90a rows, so the rows of every other arch (and the unset rows) do not carry it.
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_prep": {"vec_tail": -1},
-    "sdpa_gfx1250_prefill": {"aligned_causal_seq_len": 0},
+    "sdpa_gfx1250_prefill": {"aligned_causal": 0},
 }
 
 

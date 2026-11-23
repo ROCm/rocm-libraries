@@ -224,8 +224,9 @@ isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
   dropout, padded/used-length sequences and independent V head groups remain
   the general engine's cases.
   Two objects specialize dense, contiguous BF16/FP16 D256 prefill at
-  B=1, Hq=16, Hkv=4, Sq=Skv=768, with top-left causal masking,
-  baked scale 1/16, 16-byte tensor alignment and no stats or sink.
+  B=1, Hq=16, Hkv=4, equal Q/KV lengths 768–1024 in steps of 32, with
+  top-left causal masking, baked scale 1/16, 16-byte tensor alignment,
+  optional Stats, and no sink.
 
 The head-padding and RNG-dump helpers have their own gfx1250 objects. These
 are not `gfx12-generic` objects, and neither this target nor

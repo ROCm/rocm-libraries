@@ -50,6 +50,7 @@ struct Buffers
     const float* scale = nullptr;
     const float* dropoutScale = nullptr;
     const float* dropoutScaleInv = nullptr;
+    float* rowDelta = nullptr;
 };
 
 hipError_t resolveKernels();

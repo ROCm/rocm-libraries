@@ -9,6 +9,7 @@
 namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv
 {
 inline constexpr int HEAD_DIM = 128;
+inline constexpr int QUERY_TILE = 16;
 
 struct Stride
 {
@@ -27,6 +28,9 @@ struct Forward
     Stride q, k, v, o, stats;
     int batch, heads, kv_heads, sq, sk, splits;
     float scale;
+    int dim = HEAD_DIM;
+    int left = -1, right = -1; // dense inclusive diagonal distances
+    bool bottom_right = false;
 };
 
 struct Buffers

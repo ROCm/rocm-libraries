@@ -61,7 +61,7 @@
       "type": "string"
     },
     {
-      "name": "aligned_causal_seq_len",
+      "name": "aligned_causal",
       "type": "int",
       "default_value": 0
     }

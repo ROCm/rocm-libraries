@@ -2531,10 +2531,11 @@ or masked variants. FLOAT-sink variants are catalogued at masked 128/128.
 The Q tile is 256 packed rows, or 128 for V=256; every workgroup has 256
 threads and reserves 320 KiB LDS.
 
-The exact dense BHSD route for BF16/FP16 B=1, Hq=16, Hkv=4, D=256 and
-Sq=Skv=768 uses the same grid and TDM pipeline. With a top-left causal mask,
-16-byte tensor alignment, baked scale 1/16, and no stats or sink, each CTA
-has 32 query positions and shares a 64-key tile across the four query heads.
+The dense BHSD route for BF16/FP16 B=1, Hq=16, Hkv=4, D=256 and
+equal Q/KV lengths 768–1024 in steps of 32 uses the same grid and TDM
+pipeline. With a top-left causal mask, 16-byte tensor alignment, baked
+scale 1/16, and no sink, each CTA has 32 query positions and shares a
+64-key tile across the four query heads. Stats can be requested or omitted.
 The complete prefix skips V masking; the diagonal uses one visibility
 predicate per eight-row V fragment. Other graphs retain the generic
 prefill variants.
@@ -2557,9 +2558,9 @@ corresponding existing forward contract. The two algorithms are separate
 engines, so selection and benchmarking compare real implementations rather
 than a hidden algorithm switch.
 
-The gfx1250 FlyDSL bundles are forward-only. The separate
+The gfx1250 split backward FlyDSL pack, source-built FP32 backward, and
 [AOTriton-derived dense backward engine](../README.md#aotriton-gfx1250-attention)
-consumes the forward output and natural-log LSE for its applicable graphs.
+consume saved forward O and natural-log LSE on their applicable graphs.
 
 ### 10.3 Reproduction and publication
 

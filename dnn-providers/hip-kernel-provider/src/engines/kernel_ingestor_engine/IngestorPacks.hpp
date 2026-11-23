@@ -97,6 +97,8 @@ void resetFlydslSdpaGfx1250ModuleCache();
 void registerFlydslSdpaGfx1250PrefillSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaGfx1250PrefillModuleCache();
+/// Graph-only eligibility; callers must separately require an installed aligned object.
+bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

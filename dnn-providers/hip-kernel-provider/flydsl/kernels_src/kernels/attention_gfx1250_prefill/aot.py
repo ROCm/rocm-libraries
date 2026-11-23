@@ -37,6 +37,9 @@ batch/compact offsets uses signed64. LSE strides need only element alignment.
 Head pairs and GQA packing are checked by the builder, not silently padded.
 Catalog matching is required before launch: runtime dimensions, dtype,
 head ratio, masks and sink presence must equal the compiled knobs.
+The aligned causal mode additionally requires dense, equal Q/K lengths in
+whole 32-token query tiles, with top-left causal masking and no sink. Lengths
+are runtime arguments even in this mode.
 """
 
 import functools
@@ -79,7 +82,7 @@ def build_prefill(
     has_sink: bool = False,
     return_lse: bool = True,
     n_block: int | None = None,
-    aligned_causal_seq_len: int = 0,
+    aligned_causal: bool = False,
 ):
     """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
     if dtype not in core.SUPPORTED_DTYPES:
@@ -101,15 +104,13 @@ def build_prefill(
         > core.LDS_CHUNK_BYTES
     ):
         raise ValueError(f"KV block {n_block} exceeds the prefill LDS chunk")
-    aligned_causal = aligned_causal_seq_len != 0
     if aligned_causal and (
-        aligned_causal_seq_len != 768
-        or (qk_hdim, v_hdim, gqa_ratio, num_q_tiles_per_wave, n_block)
+        (qk_hdim, v_hdim, gqa_ratio, num_q_tiles_per_wave, n_block)
         != (256, 256, 4, 1, 64)
         or not masked
         or has_sink
     ):
-        raise ValueError("aligned causal prefill requires the exact D256/GQA4/S768 cohort")
+        raise ValueError("aligned causal prefill requires masked D256/GQA4/M128/N64 without sink")
     block_m = 128 * num_q_tiles_per_wave
 
     @flyc.kernel(known_block_size=[256, 1, 1])
@@ -170,8 +171,8 @@ def build_prefill(
         # equal-length Q/K; no varlen pointer is read.
         q_start = fx.Int32(0)
         kv_start = fx.Int32(0)
-        q_len = fx.Int32(aligned_causal_seq_len) if aligned_causal else max_seqlen_q
-        kv_len = fx.Int32(aligned_causal_seq_len) if aligned_causal else max_seqlen_k
+        q_len = max_seqlen_q
+        kv_len = max_seqlen_k
         q_batch = fx.Int64(batch)
         k_batch = fx.Int64(batch)
         if not aligned_causal:
@@ -229,7 +230,7 @@ def build_prefill(
             + fx.Int64(num_head_q - fx.Int32(1)) * lse_stride_h
             + fx.Int64(1)
         ) * fx.Int64(4)
-        wl = fx.Int32(2 * aligned_causal_seq_len)
+        wl = fx.Int32(0)  # Unused when the aligned specialization elides the left mask.
         wr = fx.Int32(0)
         if not aligned_causal:
             offset = kv_len - q_len

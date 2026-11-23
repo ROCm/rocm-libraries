@@ -92,22 +92,21 @@ hipDNN engines on Linux. It requires the kernel ingestor (for its graph
 matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
 off and does not require DVC artifacts for these two engines.
 
-- `hipkernel:gfx1250_sdpa_split_kv` accepts the tuned dense BF16/FP16 D128
-  shapes with FP32 LSE, and paged BF16/FP16 D128 queries up to 32 tokens.
-  Paged attention consumes device lengths and independent INT32 K/V tables
-  directly, supports top-left or bottom-right windows, and can omit LSE.
+- `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
+  short queries with optional Stats and diagonal windows. Its D128 paged
+  path consumes device lengths and independent INT32 K/V tables directly.
   The workspace cap selects split and merge or a single-pass plan.
-- `hipkernel:gfx1250_sdpa_grouped_bwd` runs FP32 backward with saved O/LSE.
-  It retains the tiled default-math rocBLAS path for compatible dense D64
-  graphs. Other supported graphs, or a workspace cap below the tiled path's
-  requirement, use a zero-workspace GPU path that recomputes scores.
-  This path supports batched and strided operands, padded and ragged
-  sequences, independent K and V head groups and widths, diagonal windows,
-  ALiBi, bias with broadcast dBias, and seeded or explicit-mask dropout.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
+  compatible unmasked, unbiased dense FP32 graphs. Masked and bias graphs
+  use mask-safe contractions. The general path caches one Delta per query
+  row when workspace permits and can recompute that value with zero scratch.
+  It supports padded and ragged sequences, independent K/V head groups and
+  widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
-Select the engines by name for qualification. The option does not change the
-static heuristic ranking.
+Default ordering prefers qualified fast routes and leaves the general
+backward tier behind the eligible split packs. Explicit engine selection
+and workspace caps remain available for qualification.
 
 ### AOTriton gfx1250 attention
 

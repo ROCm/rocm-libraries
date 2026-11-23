@@ -4,8 +4,14 @@
 #include "AlgorithmEngine.hpp"
 #include "AlgorithmPlans.hpp"
 #include "device/ScopedDevice.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
+#ifdef HIPDNN_ENGINE_FLYDSL
+#include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#endif
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
@@ -148,6 +154,138 @@ private:
     const device::IDevicePropertyProvider& _properties;
 };
 } // namespace
+
+void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<int64_t>& ids)
+{
+    using hipdnn_data_sdk::utilities::engineNameToId;
+    namespace ingestor = kernel_ingestor_engine;
+    namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    const auto split = engineNameToId(SPLIT_KV_ENGINE_NAME);
+    const auto grouped = engineNameToId(GROUPED_BACKWARD_ENGINE_NAME);
+    const auto fwd = engineNameToId("hipkernel:flydsl_sdpa_gfx1250");
+    const auto prefill = engineNameToId("hipkernel:flydsl_sdpa_gfx1250_prefill");
+    const auto aot = engineNameToId("hipkernel:aotriton_sdpa_gfx1250");
+    const auto aotBwd = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250");
+    const auto flyBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
+    const auto available = [&](int64_t id) { return std::find(ids.begin(), ids.end(), id); };
+    const auto prefer = [&](int64_t first, int64_t second) {
+        const auto a = available(first);
+        const auto b = available(second);
+        if(a != ids.end() && b != ids.end() && b < a)
+        {
+            std::rotate(b, a, a + 1);
+        }
+    };
+    if(ids.size() < 2 || graph.nodeCount() != 1
+       || (available(split) == ids.end() && available(prefill) == ids.end()
+           && available(grouped) == ids.end()))
+    {
+        return;
+    }
+    const auto& resolver = ingestor::deviceResolver();
+    const auto device = resolver.deviceId(handle);
+    const auto& properties = resolver.deviceProperties(device);
+    if(hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName) != "gfx1250")
+    {
+        return;
+    }
+    const sdk::MatchContext context{graph, device, properties};
+    const auto& node = graph.getNodeWrapper(0);
+    if(node.attributesType() == fb::NodeAttributes::SdpaAttributes)
+    {
+        for(const auto other : {fwd, prefill, aot})
+        {
+            prefer(split, other);
+        }
+#ifdef HIPDNN_ENGINE_FLYDSL
+        if(available(prefill) != ids.end() && ingestor::shouldPreferAlignedGfx1250Prefill(context))
+        {
+            // Applicability alone may have come from the generic prefill objects.
+            static const bool hasAligned = [] {
+                for(const auto& set : ingestor::discoverDescriptorSets())
+                {
+                    if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250_prefill")
+                    {
+                        continue;
+                    }
+                    for(const auto& pack : set.packs)
+                    {
+                        for(const auto& kernel : pack.kernels)
+                        {
+                            const auto field = kernel.metadata.find("aligned_causal");
+                            if(field != kernel.metadata.end()
+                               && std::get_if<int64_t>(&field->second) != nullptr
+                               && std::get<int64_t>(field->second) == 1)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }();
+            if(hasAligned)
+            {
+                prefer(prefill, fwd);
+                prefer(prefill, aot);
+            }
+        }
+#endif
+    }
+    else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+            && available(grouped) != ids.end())
+    {
+        const auto& attrs = node.attributesAs<fb::SdpaBackwardAttributes>();
+        const auto* q = ingestor::sdpa_graph::findTensor(context, attrs.q_tensor_uid());
+        const auto* k = ingestor::sdpa_graph::findTensor(context, attrs.k_tensor_uid());
+        bool measuredFast = false;
+        if(q != nullptr && k != nullptr && ingestor::sdpa_graph::isWellFormedOperand(*q)
+           && ingestor::sdpa_graph::isWellFormedOperand(*k))
+        {
+            const auto p = ingestor::sdpa_graph::problemFor(*q, *k);
+            constexpr std::array<std::array<int64_t, 4>, 5> legacy{{
+                {32, 512, 32, 2}, {128, 512, 16, 4}, {256, 256, 8, 2},
+                {32, 1024, 32, 8}, {17, 512, 32, 2}}};
+            const std::array shape{p.seqLenQ, p.seqLenKv, p.numQueryHeads, p.numKvHeads};
+            const bool legacyWin = p.headSize == 64
+                                   && std::find(legacy.begin(), legacy.end(), shape) != legacy.end();
+            const bool widerWin = p.headSize == 128
+                                  && shape == std::array<int64_t, 4>{257, 513, 8, 8}
+                                  && q->strides()->Get(2) == 128 && k->strides()->Get(2) == 128;
+            if(p.batch == 1 && (legacyWin || widerWin))
+            {
+                const auto selected = selectBackward(context, MAX_WORKSPACE);
+                measuredFast = selected && selected->tier == BackwardTier::Grouped;
+            }
+        }
+        if(measuredFast)
+        {
+            prefer(grouped, aotBwd);
+            prefer(grouped, flyBwd);
+        }
+        else
+        {
+            // Keep coverage-only tiers reachable without letting them hide a faster pack.
+            prefer(flyBwd, grouped);
+            const bool masked = attrs.causal_mask() || attrs.causal_mask_bottom_right()
+                                || attrs.left_bound().value_or(-1) != -1
+                                || attrs.right_bound().value_or(-1) != -1;
+            if(masked)
+            {
+                // The hosted contraction can propagate nonfinite values from
+                // invisible keys. Do not promote it over a mask-safe route.
+                prefer(grouped, aotBwd);
+                prefer(flyBwd, grouped);
+            }
+            else
+            {
+                prefer(aotBwd, grouped);
+                prefer(aotBwd, flyBwd);
+            }
+        }
+    }
+}
 
 std::unique_ptr<Engine> makeEngine(Direction direction, const device::IDevicePropertyProvider& properties)
 {
