@@ -2,12 +2,21 @@
 # SPDX-License-Identifier: MIT
 """Bespoke generation refusal when nominal bias facts are unobservable by the host.
 
-The refusal applies only to BespokeNarrowing solutions (Solution derivation calls
-bespokeProblemTypeRefusal); the ProblemType itself parses as on develop.
+The refusal applies only to BespokeNarrowing solutions, generated or handwritten
+(Solution construction calls bespokeProblemTypeRefusal); the ProblemType itself
+parses as on develop.
 """
+from pathlib import Path
+
 import pytest
+import yaml
 
 from tensilelite.SolutionStructs.Problem import ProblemType, bespokeProblemTypeRefusal
+
+LOGIC = (Path(__file__).resolve().parent / "test_data/single_activation"
+         / "gfx950_Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml")
+HANDWRITTEN = {"name": "handwritten_bias_kernel", "macrotile": [256, 256, 64], "threads": [256, 1, 1],
+               "grid": ["TilesX", "TilesY", "Batch"], "args": []}
 
 
 def request():
@@ -40,3 +49,35 @@ def test_bespoke_preserves_host_visible_nominal_bias_type(visible):
     assert problem["DataType"].isHalf()
     assert [t.value for t in problem["BiasDataTypeList"]] == config["BiasDataTypeList"]
     assert bespokeProblemTypeRefusal(problem) is None
+
+
+def library_solutions(tmp_path, monkeypatch, *, bespoke, handwritten):
+    """Solutions of a real logic file whose ProblemType omits the nominal bias type."""
+    import tensilelite.LibraryIO as LibraryIO
+    from codegen_harness import solutions_from_logic
+    doc = yaml.safe_load(LOGIC.read_text())
+    doc["ProblemType"].update(request(), DataTypeA=7, DataTypeB=7)
+    for solution in doc["Solutions"]:
+        solution.update(GlobalSplitU=1, BespokeNarrowing=bespoke)
+        if handwritten:
+            solution["CustomKernel"] = dict(HANDWRITTEN)
+    # The handwritten kernel's custom.config is the CustomKernel block itself.
+    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp: {})
+    path = tmp_path / "bias.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return solutions_from_logic(path)
+
+
+@pytest.mark.parametrize("handwritten", [False, True], ids=["generated", "handwritten"])
+def test_bespoke_solution_refuses_unobservable_nominal_bias_type(tmp_path, monkeypatch, handwritten):
+    """Feature: library construction refuses the bespoke solution, generated or handwritten."""
+    with pytest.raises(RuntimeError, match="omits DataType H"):
+        library_solutions(tmp_path, monkeypatch, bespoke=True, handwritten=handwritten)
+
+
+@pytest.mark.parametrize("handwritten", [False, True], ids=["generated", "handwritten"])
+def test_stock_solution_accepts_omitted_nominal_bias_type(tmp_path, monkeypatch, handwritten):
+    """Preservation: the same stock solution constructs as on develop."""
+    solution, = library_solutions(tmp_path, monkeypatch, bespoke=False, handwritten=handwritten)
+    assert solution["Valid"]
+    assert (solution.getAttributes().get("CustomKernel", {}).get("name") == HANDWRITTEN["name"]) == handwritten

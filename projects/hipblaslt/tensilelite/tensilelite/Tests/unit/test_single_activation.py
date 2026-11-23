@@ -333,6 +333,55 @@ def test_single_type_needs_bespoke_narrowing(name, harness, tmp_path):
         harness.solutions_from_logic(variant(tmp_path, name, bespoke=False))
 
 
+def handwritten(path, monkeypatch, **problem_type):
+    """Turn the logic's solution into a handwritten custom kernel (custom.config = its block)."""
+    import tensilelite.LibraryIO as LibraryIO
+    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp: {})
+    doc = yaml.safe_load(path.read_text())
+    doc["ProblemType"].update(problem_type)
+    for sol in doc["Solutions"]:
+        sol["CustomKernel"] = {"name": "handwritten_" + path.stem, "macrotile": [256, 256, 64],
+                               "threads": [256, 1, 1], "grid": ["TilesX", "TilesY", "Batch"], "args": []}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return path
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_handwritten_single_type_needs_bespoke_narrowing(name, harness, tmp_path, monkeypatch):
+    path = handwritten(variant(tmp_path, name, bespoke=False), monkeypatch)
+    with pytest.raises(RuntimeError, match="BespokeNarrowing"):
+        harness.solutions_from_logic(path)
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_handwritten_bespoke_single_type_is_accepted(name, harness, tmp_path, monkeypatch):
+    sol, = harness.solutions_from_logic(handwritten(variant(tmp_path, name), monkeypatch))
+    assert sol["CustomKernel"]["name"] == "handwritten_" + name + "_ua"
+    assert sol["ProblemType"]["ActivationType"] == name
+
+
+@pytest.mark.parametrize("kind", ["generated", "handwritten"])
+def test_bespoke_grouped_beta_off_is_refused(kind, harness, tmp_path, monkeypatch):
+    # The host cannot enforce beta == 0 for a grouped launch (device user arguments).
+    path = variant(tmp_path, "hipblaslt_all")
+    doc = yaml.safe_load(path.read_text())
+    doc["ProblemType"].update(GroupedGemm=True, UseBeta=False)
+    for sol in doc["Solutions"]:
+        sol["BespokeNarrowing"] = True
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    if kind == "handwritten":
+        handwritten(path, monkeypatch)
+    with pytest.raises(RuntimeError, match="UseBeta=False is not supported with GroupedGemm"):
+        harness.solutions_from_logic(path)
+
+
+def test_stock_handwritten_grouped_beta_off_is_accepted(harness, tmp_path, monkeypatch):
+    # Preservation: develop builds this handwritten stock solution.
+    path = handwritten(variant(tmp_path, "hipblaslt_all"), monkeypatch, GroupedGemm=True, UseBeta=False)
+    sol, = harness.solutions_from_logic(path)
+    assert sol["Valid"]
+
+
 @pytest.mark.parametrize("name", FORWARD)
 def test_activation_loop_has_one_body(name, harness, tmp_path):
     from rocisa.label import LabelManager
