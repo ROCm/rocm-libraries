@@ -606,6 +606,13 @@ CACHE_FWD_PATCH_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (128, 128, 64, 4, 4, 32),
 )
 CACHE_FWD_PATCH_PIPELINES: Tuple[str, ...] = ("mem", "compv4")
+# WIP (gfx950): patch geometries that also get the DMA-staged two-stage K loop
+# (ImplicitGemmConvSpec.dtl, mem pipeline only).
+CACHE_FWD_PATCH_DTL_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (32, 32, 64, 2, 2, 16),
+    (64, 64, 64, 2, 2, 32),
+    (64, 128, 64, 1, 4, 16),
+)
 CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (32, 64, 64, 1, 4, 16),
     (64, 64, 64, 2, 2, 16),
@@ -1287,10 +1294,16 @@ def _fwd_patch_variants(arch: str, dtype: str, geometry: tuple) -> Tuple[dict, .
         not in CACHE_FWD_PATCH_GEOMETRIES
     ):
         return ()
+    extra = ()
+    if (
+        pipeline == "mem"
+        and (tile_m, tile_n, tile_k, warp_m, warp_n, wt) in CACHE_FWD_PATCH_DTL_GEOMETRIES
+    ):
+        extra = (dict(chiplet_swizzle=True, dtl=True),)
     return (
         dict(chiplet_swizzle=True),
         dict(chiplet_swizzle=True, prefetch_global_regs=True),
-    )
+    ) + extra
 
 
 def _fwd_patch_jobs(

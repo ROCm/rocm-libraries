@@ -155,6 +155,9 @@ class KernelIdentity:
     # identity_supports_problem). fwd (ImplicitGemmConvSpec.patch): the
     # width-folded patch GEMM's loads. Left out of the hash while False.
     patch: bool = False
+    # fwd only (ImplicitGemmConvSpec.dtl): the patch GEMM's DMA-staged two-stage
+    # K loop. Left out of the hash while False.
+    dtl: bool = False
     # dgrad only (DgradConvSpec.tap_outer_k): the stride-1 tap-outer K loop.
     # Serves only problems whose kpg is a multiple of tile_k (see
     # identity_supports_problem). Left out of the hash while False.
@@ -261,6 +264,8 @@ class KernelIdentity:
             del fields["uniform_k_decode"]
         if not fields["patch"]:
             del fields["patch"]
+        if not fields["dtl"]:
+            del fields["dtl"]
         if not fields["tap_outer_k"]:
             del fields["tap_outer_k"]
         for name in ("dy_halo", "dy_halo_setprio", "dy_halo_kouter_pad", "halo_max_wo"):
