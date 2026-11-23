@@ -1349,6 +1349,17 @@ WGRAD_TILED_OS_NARROW = (
     (1, 2, 2, 1, 4, 4),
     (2, 2, 2, 2, 2, 1),
 )
+# WIP: the four-group ping-pong (q_groups 4, pp_tight, 32x32 wave tiles on
+# 2x1 / 1x2 waves) storing fp32 slabs, at a rows_per_seg that fills exactly
+# one round of 256 blocks: 3x3 pad-1 big images with 64-128 channels, where
+# rows_per_seg 30 / 60 leave a partial second or third pass of segments.
+# (dtype, rows_per_seg, waves_k, waves_c)
+WGRAD_TILED_Q4_SLAB = (
+    ("fp16", 66, 1, 2),
+    ("fp16", 66, 2, 1),
+    ("fp16", 132, 1, 2),
+    ("bf16", 66, 2, 1),
+)
 # WIP: Nx1 filters (and so 1xN layers on one-row images, run exchanged): up
 # to 32 one-column images packed per strip; eight-wave blocks.
 WGRAD_TILED_COL_WAVES = ((2, 4, 4, 2), (4, 2, 2, 4), (2, 2, 4, 2), (2, 2, 2, 4))
@@ -2736,6 +2747,24 @@ def _knob_grid(
                 if qg == 4:
                     knobs["pp_tight"] = True
                 yield knobs
+        if caps is None or (caps.KH, caps.KW, caps.PAD, caps.PAD_W) == (3, 3, 1, 1):
+            for dt, rps, wk, wc in WGRAD_TILED_Q4_SLAB:
+                if dt == dtype:
+                    yield dict(
+                        pingpong=True,
+                        pp_tight=True,
+                        prefetch=2,
+                        q_groups=4,
+                        row_unroll=0,
+                        rows_per_seg=rps,
+                        slab=True,
+                        target_blocks=256,
+                        unfold_n=1,
+                        wave_c16=2,
+                        wave_k16=2,
+                        waves_c=wc,
+                        waves_k=wk,
+                    )
 
 
 # WIP: bk 256 wt grid rows with the xt8 wave tile
