@@ -542,6 +542,7 @@ logical order alone cannot rule out a padded head, token or batch. If LSE is
 requested it must also be packed `[B,Hq,Sq]` or `[B,Sq,Hq,1]` for this tile.
 Other supported views bind the original object and its original launch grid;
 `binding.grid` and `binding.block` describe the launch over the supplied views.
+`binding.launch.kernel_spec` identifies the object loaded for that launch.
 Only the geometry changes, not the mask arguments or optional natural-log LSE.
 
 The request describes layout (`dense`, `ragged`, or `paged`, power-of-two

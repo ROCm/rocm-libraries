@@ -1682,6 +1682,7 @@ def bind_rdna_prefill_torch(
         )
         return tensors["out"]
 
+    launch.kernel_spec = spec
     return TorchBinding(launch=launch, grid=grid, block=block)
 
 

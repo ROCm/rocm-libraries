@@ -83,6 +83,7 @@ from .common import (
     _device_num_cus,
     _request_errors,
     _selector_matches,
+    normalize_band,
 )
 from .wmma_rules import (
     WMMA_DECODE_PATH,
@@ -370,9 +371,8 @@ def _gfx1201_causal_d64(req: AttentionRequest) -> bool:
             AttentionMaskType.TOP_LEFT_CAUSAL,
             AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
         )
-        and req.right_bound == -1
+        and req.right_bound in (-1, 0)
         and req.window_right is None
-        and req.diagonal_alignment is None
         and req.features() <= {"layout_dense", "causal", "causal_bottom_right", "lse"}
     )
 
@@ -582,6 +582,20 @@ def _wmma_request_refusal(req: AttentionRequest) -> Optional[str]:
         mask_type = AttentionMaskType(int(req.mask_type))
     except ValueError:
         return f"unsupported mask_type {req.mask_type!r}"
+    if (
+        req.arch == "gfx1201"
+        and req.diagonal_alignment is not None
+        and mask_type in (
+            AttentionMaskType.TOP_LEFT_CAUSAL,
+            AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        )
+    ):
+        # Causal kinds imply their alignment. Accept its explicit spelling,
+        # but don't silently execute the opposite diagonal on a conflict.
+        try:
+            normalize_band(req)
+        except ValueError as error:
+            return str(error)
     if mask_type == AttentionMaskType.SLIDING_WINDOW:
         left, right = _window_bounds(req)
         if left == -1 and right == -1:
