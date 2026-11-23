@@ -2727,7 +2727,7 @@ def _chunk_plans(plan_fn, p, chunks):
     # WIP (L64): the kernels that rebase their activations per image /
     # segment run the whole batch as one launch
     whole = []
-    if len(chunks) > 1 and ONE_LAUNCH:
+    if len(chunks) > 1:
         whole = [pl for pl in plan_fn(p)[0] if _one_launch(pl)]
     plans, rejected = by_size[chunks[0]]
     rejected = list(rejected)
@@ -2749,8 +2749,8 @@ def _chunk_plans(plan_fn, p, chunks):
     return plans, rejected, per_chunk
 
 
-#: WIP (L64, python only, off by default): ROCKE_ONE_LAUNCH=1 runs the
-#: plans of :func:`_one_launch` as one launch over the whole batch.
+#: WIP (L64, python only): ROCKE_ONE_LAUNCH=1 also runs rr as one launch
+#: (it gains < 1 %; off by default). The tiled wgrad l64 cells always do.
 ONE_LAUNCH = os.environ.get("ROCKE_ONE_LAUNCH", "0") == "1"
 
 
@@ -2761,7 +2761,7 @@ def _one_launch(plan) -> bool:
     algo = plan.identity.algorithm
     knobs = plan.identity.knobs or ""
     if algo == "direct_fwd_rr_mfma":
-        return True
+        return ONE_LAUNCH
     return algo == "direct_wgrad_tiled" and '"l64": true' in knobs
 
 
