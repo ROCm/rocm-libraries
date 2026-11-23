@@ -2009,6 +2009,41 @@ def test_count_jobs_matches_the_generators(monkeypatch, directions):
     assert counted == walked
 
 
+@pytest.mark.parametrize("dtype", ["fp32", "tf32"])
+def test_aot_wgrad_fp32_kouter_and_register_prefetch(monkeypatch, dtype):
+    """gfx950 fp32 wgrad caches the K-outer tile on the fp32 atoms, plus the
+    register-prefetch loop of each widest-vector (4 / 4) two-stage or cshuffle
+    kernel; TF32 (fp32 storage, BF16x3 atoms) keeps the M-outer tile and gets
+    neither. ``count_jobs`` counts exactly what the walk yields."""
+    from rocke.core.arch import ArchTarget
+
+    _shrink_sweep_grid(monkeypatch)
+    monkeypatch.setattr(aj, "_TILE_K", (16, 32))
+    monkeypatch.setattr(aj, "_VECS", (2, 4))
+    target = ArchTarget.from_gfx("gfx950")
+    split_ks = (1, 2)
+    jobs = list(aj._wgrad_jobs("gfx950", dtype, 64, "mma", target, split_ks))
+    assert jobs
+    assert len(jobs) == aj.count_jobs(
+        dtype=dtype, target=target, directions=("wgrad",), split_ks=split_ks
+    )
+    pgr = [j.identity for j in jobs if j.identity.prefetch_global_regs]
+    if dtype == "tf32":
+        assert not any(j.identity.lds_k_outer for j in jobs)
+        assert not pgr
+        return
+    for j in jobs:
+        i = j.identity
+        assert i.lds_k_outer == ((i.warp_tile_m, i.warp_tile_k) in ((16, 4), (32, 2)))
+    assert pgr and all(
+        i.lds_k_outer
+        and (i.vector_size_a, i.vector_size_b) == (4, 4)
+        and not i.prefetch_addr
+        and (i.two_stage if i.epilogue == "default" else not i.two_stage)
+        for i in pgr
+    )
+
+
 def test_aot_wgrad_dgrad_jobs_pick_the_lds_layout_and_split(monkeypatch):
     """The AOT grid builds what the JIT sweep would pick, not spec defaults.
 

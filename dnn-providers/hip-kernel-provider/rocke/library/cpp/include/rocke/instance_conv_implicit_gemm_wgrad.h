@@ -250,6 +250,14 @@ int rocke_wgrad_conv_spec_mfmas_per_warp_m(const rocke_implicit_gemm_conv_wgrad_
 /* spec.mfmas_per_warp_n: tile_n / (warp_n * warp_tile_n). */
 int rocke_wgrad_conv_spec_mfmas_per_warp_n(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 
+/* Python _kouter_plain_read: fp32 A/B with fp32 MFMA math (not TF32), whose
+ * K-outer fragments are read in place rather than through a transpose read. */
+bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python _kouter_fp32_pad: the row pad (elements) of one fp32 K-outer operand
+ * tile -- (16 - tile_mn) mod 32 for the 16-wide atom, 0 for the 32-wide one. */
+int rocke_wgrad_kouter_fp32_pad(int tile_mn, int warp_tile_mn);
+
 /* spec.wg_M: output channels per group (p.K / p.groups). */
 int rocke_wgrad_conv_spec_wg_M(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 

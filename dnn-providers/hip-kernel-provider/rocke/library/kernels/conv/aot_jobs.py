@@ -64,7 +64,8 @@ Per direction, on top of that:
   ``prefetch_addr`` follow ``WgradConvSpec.default_lds_k_outer`` /
   ``default_prefetch_addr`` per geometry. On gfx950 the register-prefetch
   K loop (``prefetch_global_regs``) is built next to the plain loop of the 8 / 8
-  wide kernels on the ``CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, with
+  wide kernels on the ``CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, and
+  next to every fp32 K-outer 4 / 4 wide kernel, with
   the cshuffle epilogue (split_k = 1 and atomic split-K) and two-stage
   split-K. On wave32 (WMMA, gfx1250) the
   synchronous default-epilogue kernels (split_k = 1 and atomic split-K) are
@@ -1497,6 +1498,8 @@ def _wgrad_jobs(
             warp_tile_m=wt,
             warp_tile_n=wt,
             wave_size=wave_size,
+            warp_tile_k=atom.k,
+            tf32=dtype == "tf32",
         )
         # The row stride is the LDS bank-conflict lever on the M-outer tile.
         # Left unset the spec falls back to a flat pad of 8, which is not
@@ -1570,7 +1573,7 @@ def _wgrad_jobs(
                     if chunks is None:
                         continue
                     kcfgs = [kcfg]
-                    if _wgrad_prefetch_global_regs(arch, kcfg):
+                    if _wgrad_prefetch_global_regs(arch, kcfg, dtype):
                         # The register-prefetch form of the plain K loop
                         # (WgradConvSpec.prefetch_global_regs), next to it. It
                         # replaces the carried-offset loop, so prefetch_addr
@@ -1719,15 +1722,21 @@ def _wgrad_prefetch_global_regs_stage(
     return split_k > 1 and two_stage
 
 
-def _wgrad_prefetch_global_regs(arch: str, cfg: dict) -> bool:
+def _wgrad_prefetch_global_regs(arch: str, cfg: dict, dtype: str = "") -> bool:
     """Whether a wgrad job also gets the register-prefetch K loop.
 
     Built next to the plain synchronous loop of the widest-vector (8 / 8)
-    configurations of the :data:`CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover;
-    see WgradConvSpec.prefetch_global_regs.
+    configurations of the :data:`CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover,
+    and of every widest-vector (4 / 4) fp32 K-outer configuration (see
+    :func:`_wgrad_prefetch_global_regs_fp32`); see
+    WgradConvSpec.prefetch_global_regs.
     """
     if cfg.get("async_dma") or cfg.get("unroll_k"):
         return False
+    if _wgrad_prefetch_global_regs_fp32(arch, cfg, dtype):
+        return _wgrad_prefetch_global_regs_stage(
+            cfg["epilogue"], cfg.get("split_k", 1), cfg.get("two_stage", False)
+        )
     if (cfg.get("vector_size_a"), cfg.get("vector_size_b")) != (8, 8):
         return False
     geometry = (
@@ -1742,6 +1751,42 @@ def _wgrad_prefetch_global_regs(arch: str, cfg: dict) -> bool:
         arch, geometry
     ) and _wgrad_prefetch_global_regs_stage(
         cfg["epilogue"], cfg.get("split_k", 1), cfg.get("two_stage", False)
+    )
+
+
+def _wgrad_kouter_fp32_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether an fp32 wgrad geometry builds the K-outer tile, and so gets the
+    fp32 register-prefetch kernels (for :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "fp32"
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+        )
+    )
+
+
+def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether an fp32 wgrad configuration is in the register-prefetch cover.
+
+    fp32 (not TF32) on the K-outer tile at the widest fp32 vectors (4 / 4),
+    on every geometry: the fp32 MFMA atoms are four times slower than the
+    16-bit ones, so the next tile's loads always have a long MFMA phase to
+    hide under, whatever the tile.
+    """
+    return (
+        arch in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "fp32"
+        and bool(cfg.get("lds_k_outer"))
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
     )
 
 
@@ -2279,9 +2324,10 @@ def count_jobs(
                 else:
                     stages, asyncs = len(split_ks), 0
                 total += vecs * stages * layouts + asyncs * layouts
-                if 8 in _VECS and _wgrad_prefetch_global_regs_geometry(
-                    target.gfx, geo[:6]
-                ):
+                if (
+                    8 in _VECS
+                    and _wgrad_prefetch_global_regs_geometry(target.gfx, geo[:6])
+                ) or (4 in _VECS and _wgrad_kouter_fp32_geometry(target, dtype, geo)):
                     # The register-prefetch variants of the (8, 8) kernel.
                     total += layouts * sum(
                         _wgrad_prefetch_global_regs_stage(geo[7], sk, ts)
@@ -2507,6 +2553,10 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
         # Merging is depthwise only: cpg = kpg = 1, and 64 groups divide by
         # every merge degree.
         groups, channels = 64, 1
+    if caps.get("pointwise"):
+        # The pointwise (1x1, stride 1, pad 0, ungrouped) kernel: its flat
+        # addressing is selected by the problem, so the probe must be one.
+        return ConvProblem(N=1, Hi=extent, Wi=extent, C=channels, K=channels, Y=1, X=1)
     return ConvProblem(
         N=1,
         Hi=extent,

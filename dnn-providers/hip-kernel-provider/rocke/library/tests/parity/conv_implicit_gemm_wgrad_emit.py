@@ -114,6 +114,13 @@
 #   108 -- the same base at split_k = 1 with vector_size_c = 2: the cshuffle
 #         store epilogue must honour the explicit dW width (C = 64 alone
 #         would pick 8) in both engines.
+#   109-114 -- fp32 A/B on the K-outer tile (the fp32 MFMA atoms read their
+#         one-element fragments in place, no transpose read; see _KOUTER_FP32):
+#         two-stage split-K on the 16x16x4 atom (109) and on the 32x32x2 atom
+#         under compv4 (110), the register-prefetch loop (111), a pointwise
+#         144-wide tile under prefetch_addr (112: the 16-wide atom's pads of 0
+#         and 16), the cshuffle fp32 split-K atomic (113), and an explicit
+#         lds_k_pad, which both engines must reject (114).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -129,7 +136,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-108, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-114, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -234,6 +241,59 @@ _ATOMIC_VEC_C_BASES = {
 }
 
 
+# fp32 K-outer configs: index -> WgradConvSpec overrides on an fp32 two-stage
+# split-K base (3x3, N8 56x56 C=K=64, 64x64x16 tile, 2x2 warps, 16x16x4 atom).
+_KOUTER_FP32 = {
+    109: {},
+    110: dict(
+        tile_m=128,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=2,
+        pipeline="compv4",
+    ),
+    111: dict(pipeline="compv3", prefetch_global_regs=True),
+    112: dict(
+        problem=ConvProblem(N=8, Hi=56, Wi=56, C=64, K=144, Y=1, X=1),
+        tile_m=144,
+        warp_m=1,
+        prefetch_addr=True,
+    ),
+    113: dict(
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=2,
+        tile_k=32,
+        epilogue="cshuffle",
+        split_k=2,
+        two_stage=False,
+    ),
+    114: dict(lds_k_pad=4),
+}
+
+
+def _kouter_fp32_spec(idx: int):
+    kw = dict(
+        problem=ConvProblem(N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3),
+        data=ConvDataSpec(dtype_a="fp32", dtype_b="fp32", dtype_d="fp32"),
+        tile_m=64,
+        tile_n=64,
+        tile_k=16,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=4,
+        pipeline="mem",
+        epilogue="default",
+        split_k=4,
+        two_stage=True,
+        lds_k_outer=True,
+    )
+    kw.update(_KOUTER_FP32[idx])
+    return WgradConvSpec(**kw), "gfx950"
+
+
 def _spec(idx: int):
     """Return (spec, arch) for config index `idx`.
 
@@ -242,6 +302,9 @@ def _spec(idx: int):
     illustrative of the validator contract; no differential harness consumes
     them (see the module header).
     """
+    if idx in _KOUTER_FP32:
+        return _kouter_fp32_spec(idx)
+
     if idx in _ATOMIC_VEC_C_BASES:
         from dataclasses import replace
 

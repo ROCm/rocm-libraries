@@ -117,6 +117,21 @@ int rocke_wgrad_conv_spec_mfmas_per_warp_n(const rocke_implicit_gemm_conv_wgrad_
     return s->tile_n / (s->warp_n * s->warp_tile_n);
 }
 
+bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    const char* da = s->dtype_a ? s->dtype_a : "fp16";
+    const char* db = s->dtype_b ? s->dtype_b : "fp16";
+    return strcmp(da, "fp32") == 0 && strcmp(db, "fp32") == 0
+           && !rocke_conv_data_is_tf32(s->mma_dtype);
+}
+
+int rocke_wgrad_kouter_fp32_pad(int tile_mn, int warp_tile_mn)
+{
+    if(warp_tile_mn != 16)
+        return 0;
+    return ((16 - tile_mn) % 32 + 32) % 32;
+}
+
 /* wg_M = kpg  (output channels per group; K when groups == 1) */
 int rocke_wgrad_conv_spec_wg_M(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
 {
@@ -1400,12 +1415,35 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
         return false;
     }
 
+    /* lds_k_outer with fp32 A/B (Python _kouter_plain_read): the fp32 MFMA
+     * atoms take one element per lane, so the fragment is read in place -- no
+     * transpose read. wave64 and the fp32 atoms only. Mirrors
+     * WgradConvSpec.validate(). */
+    if(s->lds_k_outer && rocke_wgrad_kouter_plain_read(s))
+    {
+        const bool atom_ok
+            = (s->warp_tile_m == 16 && s->warp_tile_n == 16 && s->warp_tile_k == 4)
+              || (s->warp_tile_m == 32 && s->warp_tile_n == 32 && s->warp_tile_k == 2);
+        if(s->wave_size != 64 || !atom_ok)
+        {
+            if(reason && reason_cap)
+                snprintf(reason,
+                         reason_cap,
+                         "lds_k_outer with fp32 A/B requires a wave64 fp32 MFMA atom "
+                         "in [(16, 16, 4), (32, 32, 2)]; got %dx%dx%d on wave%d",
+                         s->warp_tile_m,
+                         s->warp_tile_n,
+                         s->warp_tile_k,
+                         s->wave_size);
+            return false;
+        }
+    }
     /* lds_k_outer: ds_read_b64_tr_b16 is a gfx950 wave64 16-bit transpose read.
      * The fragment formula is derived per 16-lane group over a 16- or 32-wide
      * atom edge; it carries the per-lane fragment length (4 for 16x16x16, 8 for
      * 16x16x32 and 32x32x16) rather than assuming 8, so every 16-bit atom on
      * those edges is covered.  Mirrors WgradConvSpec.validate(). */
-    if(s->lds_k_outer)
+    else if(s->lds_k_outer)
     {
         const char* da = s->dtype_a ? s->dtype_a : "fp16";
         const char* db = s->dtype_b ? s->dtype_b : "fp16";
@@ -3238,9 +3276,15 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
              * Mirrors Python _kouter_pad. */
             const int kpad
                 = (spec->async_dma && spec->wave_size == 64) ? 0 : ROCKE_WGRAD_KOUTER_PAD;
-            a_sh[1] = ctx->block_m + kpad;
+            /* fp32: per-operand pads, Python _kouter_fp32_pad. */
+            const bool plain = rocke_wgrad_kouter_plain_read(spec);
+            a_sh[1]
+                = ctx->block_m
+                  + (plain ? rocke_wgrad_kouter_fp32_pad(ctx->block_m, spec->warp_tile_m) : kpad);
             b_sh[0] = ctx->block_k;
-            b_sh[1] = ctx->block_n + kpad;
+            b_sh[1]
+                = ctx->block_n
+                  + (plain ? rocke_wgrad_kouter_fp32_pad(ctx->block_n, spec->warp_tile_n) : kpad);
         }
         /* Element type must follow the operand dtype, exactly as Python does with
          * ir_dtype_a / ir_dtype_b. Hardcoding f16 typed the LDS pool and every
@@ -3309,6 +3353,7 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     /* Loaders */
     ctx->async_dma = spec->async_dma;
     ctx->lds_k_outer = spec->lds_k_outer;
+    ctx->kouter_plain_read = spec->lds_k_outer && rocke_wgrad_kouter_plain_read(spec);
     /* The async A slot has no a_load_override; give it the wgrad dY descriptor
      * (swapped coordinates on the K-outer tile) so it does not fall back to the
      * forward descriptor. */
@@ -4607,7 +4652,7 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
      * closures emit no IR), so they must be materialised here to keep the SSA
      * numbering byte-identical. Emitted only on the K-outer path: an
      * unconditional emission would add ops to every existing config. */
-    if(ctx.lds_k_outer && spec->wave_size == 64)
+    if(ctx.lds_k_outer && spec->wave_size == 64 && !ctx.kouter_plain_read)
     {
         /* Python: b.mul(b.mod(lane, b.const_i32(4)), b.const_i32(4)) -- evaluated
          * strictly left-to-right. C argument order is unspecified, so sequence

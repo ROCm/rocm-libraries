@@ -1395,6 +1395,18 @@ class TestWgradDefaultLdsKOuter(unittest.TestCase):
         self.assertFalse(self._sel(warp_tile_m=64))
         self.assertFalse(self._sel(wave_size=32))
 
+    def test_fp32_atoms_on_gfx950(self):
+        """fp32 takes the K-outer tile on its own MFMA atoms (read in place),
+        never under TF32, and only where the atom is named."""
+        fp32 = dict(dtype_a="fp32", dtype_b="fp32")
+        for wt, k in ((16, 4), (32, 2)):
+            with self.subTest(atom=(wt, k)):
+                kw = dict(fp32, warp_tile_m=wt, warp_tile_n=wt, warp_tile_k=k)
+                self.assertTrue(self._sel(**kw))
+                self.assertFalse(self._sel(tf32=True, **kw))
+                self.assertFalse(self._sel(arch="gfx942", **kw))
+        self.assertFalse(self._sel(warp_tile_k=16, **fp32))
+
     def test_no_env_override(self):
         """The policy is a pure function of its arguments.
 
@@ -3415,6 +3427,100 @@ def _run_tf32(spec, arch: str):
 def _tf32_rel_err(out, ref) -> float:
     """max |out - ref| relative to the reference's peak |dW|."""
     return float((out - ref).abs().max() / ref.abs().max())
+
+
+class TestWgradKOuterFp32Pad(unittest.TestCase):
+    """The fp32 K-outer row pads (CPU only): a 16-wide atom puts two k rows of
+    16 in one 32-lane ds_read_b32 phase, so the row stride must be 16 mod 32;
+    a 32-wide atom reads 32 consecutive dwords of one row and takes no pad."""
+
+    def test_pads(self):
+        from kernels.common.conv_implicit_gemm_wgrad import _kouter_fp32_pad
+
+        for tile in (16, 32, 64, 128, 144, 192, 256):
+            with self.subTest(tile=tile):
+                pad16 = _kouter_fp32_pad(tile, 16)
+                self.assertEqual((tile + pad16) % 32, 16)
+                self.assertEqual(pad16 % 4, 0)
+                self.assertLess(pad16, 32)
+                self.assertEqual(_kouter_fp32_pad(tile, 32), 0)
+
+
+# fp32 K-outer numerics: the fp32 MFMA atoms (edge, k) on gfx950.
+_FP32_KOUTER_ATOMS = ((16, 4), (32, 2))
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"fp32 K-outer wgrad is gfx950 only (got {GPU_ARCH})",
+)
+class TestConvWgradFp32KOuter(unittest.TestCase):
+    """GPU numerics for the fp32 K-outer tile, whose one-element fragments are
+    read in place (no transpose read), across the epilogue modes and K loops
+    the gfx950 cache builds it with."""
+
+    def _check(self, problem, label: str, **kw) -> None:
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for edge, k in _FP32_KOUTER_ATOMS:
+            spec = _tf32_spec(
+                problem,
+                (edge, k),
+                **dict(
+                    dict(
+                        data=ConvDataSpec("fp32", "fp32", "fp32"),
+                        tile_k=16,
+                        lds_k_outer=True,
+                    ),
+                    **kw,
+                ),
+            )
+            with self.subTest(case=label, atom=f"{edge}x{edge}x{k}"):
+                ok, why = is_valid_wgrad_spec(spec, GPU_ARCH)
+                self.assertTrue(ok, f"{label}: {why}")
+                out, ref = _run_tf32(spec, GPU_ARCH)
+                rel = _tf32_rel_err(out, ref)
+                self.assertLess(rel, 1e-5, f"{label}: rel_err={rel:.3e}")
+
+    def test_epilogues(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            for epi in _EPILOGUES:
+                self._check(p, f"{shape.id}/{epi}", epilogue=epi)
+
+    def test_split_k(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/spk4", split_k=4, epilogue="cshuffle")
+            self._check(p, f"{shape.id}/two_stage", split_k=4, two_stage=True)
+
+    def test_k_loops(self):
+        p = _tf32_problem(_SHAPES[0])
+        self._check(
+            p, "pgr/two_stage", split_k=4, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True,
+        )  # fmt: skip
+        self._check(p, "pfa", prefetch_addr=True)
+        self._check(p, "unroll_k", unroll_k=True, pipeline="compv4")
+
+    def test_wide_tile_pads(self):
+        """A 144-wide A tile (pad 0 on the 16-wide atom) next to a 64-wide B."""
+        p = _tf32_problem(
+            _Shape("1x1_N2H14W14C64K144", N=2, Hi=14, Wi=14, C=64, K=144, Y=1, X=1)
+        )
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+        spec = WgradConvSpec(
+            problem=p,
+            data=ConvDataSpec("fp32", "fp32", "fp32"),
+            tile_m=144, tile_n=64, tile_k=16, warp_m=1, warp_n=2,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=4,
+            lds_k_outer=True, split_k=4, two_stage=True,
+        )  # fmt: skip
+        out, ref = _run_tf32(spec, GPU_ARCH)
+        self.assertLess(_tf32_rel_err(out, ref), 1e-5)
 
 
 class TestConvWgradTf32Bound(unittest.TestCase):

@@ -1,0 +1,139 @@
+<!--
+Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+SPDX-License-Identifier: MIT
+-->
+
+# fp32 implicit-GEMM wgrad: the K-outer LDS tile — gfx950 case study
+
+Why the fp32 implicit-GEMM wgrad kernels from the AOT cache ran well below the
+MFMA rate on long-reduction layers (pointwise and 3x3, `N*Ho*Wo` in the
+hundreds of thousands), and what changed. Per
+[`platform/AGENTS.md`](../../../../platform/AGENTS.md) §Compliance this document
+records methodology, levers and qualitative outcomes only: no latency,
+throughput or bandwidth figures appear here.
+
+## Table of contents
+
+- [What was investigated](#what-was-investigated)
+- [The instrument](#the-instrument)
+- [Finding 1: the fp32 M-outer tile scatters and bank-conflicts](#finding-1-the-fp32-m-outer-tile-scatters-and-bank-conflicts)
+- [Finding 2: fp32 needs no transpose read](#finding-2-fp32-needs-no-transpose-read)
+- [Finding 3: the register-prefetch loop helps once LDS is clean](#finding-3-the-register-prefetch-loop-helps-once-lds-is-clean)
+- [Not taken](#not-taken)
+- [Correctness gate](#correctness-gate)
+- [Replay](#replay)
+- [Keep / revert / defer decisions](#keep--revert--defer-decisions)
+
+## What was investigated
+
+On gfx950 the fp32 wgrad layers that split a very long reduction (two-stage
+split-K into the f32 workspace) were selected from the cached grid at their
+best tile and split degree, and still issued their MFMAs at a fraction of the
+rate the fp32 atoms sustain. Kernel traces showed the workspace clear and the
+Stage 2 fold to be a negligible share of the launch: the main K loop was the
+whole cost.
+
+## The instrument
+
+- `rocprofv3 --kernel-trace` over `--run-from-cache` with `--kernels-file`
+  naming one cached kernel, to split the launch into its kernels.
+- `rocprofv3 --pmc` on the same run: `SQ_LDS_BANK_CONFLICT` against
+  `SQ_LDS_IDX_ACTIVE`, `SQ_INSTS_LDS_{LOAD,STORE}`, `SQ_INSTS_VALU`,
+  `SQ_VALU_MFMA_BUSY_CYCLES`, `SQ_WAVES`, `FETCH_SIZE`.
+- The ISA of the cached binary (`reproduce_kernel` + `llvm-objdump`).
+- A reference vendor kernel for the same layers, profiled the same way.
+
+## Finding 1: the fp32 M-outer tile scatters and bank-conflicts
+
+`default_lds_k_outer` returned `False` for fp32, so every fp32 wgrad binary
+stored its tiles M-outer, `(tile_mn, tile_k + 8)`. Both operands are
+contiguous along the free axis (dY along K, X along C), so each global vector
+is transposed on store: the ISA shows `ds_write2_b32` pairs, one dword per
+`k` row, 24 dwords apart. That stride puts the lanes of one store on a handful
+of banks, and the counters showed bank-conflict cycles as the large majority of
+the LDS-active cycles in the K loop. The 16-bit pad derivation
+(`default_lds_k_pad`) does not cover fp32 or gfx950, so nothing tuned it.
+
+## Finding 2: fp32 needs no transpose read
+
+The 16-bit K-outer tile exists to replace that scatter, but it relies on the
+gfx950 transpose read. The fp32 MFMA atoms (16x16x4, 32x32x2) take **one
+element per lane**: lane `l` reads `(m = l % MN, k = l // MN)`. On a K-outer
+tile, `(tile_k, tile_mn + pad)`, that is a plain `ds_read_b32` at `(k, m)` --
+no transpose, no new instruction -- while the store side becomes the wide
+`ds_write_b128` of the global vector.
+
+The row pad follows from the gfx950 `ds_read_b32` rule (32-lane phases,
+conflicts modulo 32 dwords; see
+[`lds-bank-conflict-expert/references/gfx950.md`](../../../../platform/dsl_docs/optimization/utilities/skills/lds-bank-conflict-expert/references/gfx950.md)):
+
+- 32x32x2: a phase is 32 consecutive `m` of one `k` row -- conflict-free at
+  any stride, so no pad.
+- 16x16x4: a phase is two `k` rows of 16 `m` -- conflict-free when the row
+  stride is 16 modulo 32. `_kouter_fp32_pad` takes the smallest such pad (a
+  multiple of 4, so each row stays 16-byte aligned for the wide store).
+
+With the K-outer tile the bank-conflict counter dropped to zero, LDS-active
+cycles fell several-fold, and the same geometry ran substantially faster on
+every long-reduction layer measured. The gain held across the tile ladder,
+so the policy switches every fp32 wgrad atom on gfx950 rather than adding an
+axis to the cache.
+
+## Finding 3: the register-prefetch loop helps once LDS is clean
+
+With the scatter gone, the K loop waits on its global loads. The
+register-prefetch loop (`prefetch_global_regs`, built so far only for the
+16-bit 8 / 8 cover) issues tile `k + 1`'s loads before tile `k`'s MFMAs. On
+fp32 the MFMA phase per tile is long, so the loads have room to hide; the
+cache now builds it next to every fp32 K-outer 4 / 4 two-stage and cshuffle
+kernel, and the `compv3` / `compv4` hints place the loads earlier in the MFMA
+stream than `mem`. It carried the fastest kernel on most of the pointwise
+layers measured.
+
+## Not taken
+
+- **Pointwise (1x1) binaries.** The kernel has a flat-address pointwise path,
+  but the cache builds only the generic grouped binary. Building the ungrouped
+  pointwise copy measured only a small gain on the layers tried, inside the
+  run-to-run spread; not added to the grid.
+- **unroll_k on the K-outer tile.** Slower than the single-buffer loop on the
+  layers tried.
+- **TF32.** TF32 on gfx950 emulates each atom with three BF16 MFMAs whose
+  eight-element fragments run along `k`; on a K-outer tile they would be
+  eight strided reads instead of two wide ones. TF32 keeps the M-outer tile.
+
+## Correctness gate
+
+Every timed kernel passed the sweep's `--verify` against the torch reference.
+`TestConvWgradFp32KOuter` (GPU) covers both fp32 atoms on the default and
+cshuffle epilogues, split-K atomic, two-stage, the register-prefetch,
+prefetch_addr and unroll_k loops, and a 144-wide tile (pad 0 next to pad 16);
+`TestWgradKOuterFp32Pad` and `TestWgradDefaultLdsKOuter` pin the pad and the
+policy on CPU; `test_aot_wgrad_fp32_kouter_and_register_prefetch` pins the
+cached grid and its job count. Parity configs 109-114 hold both engines
+byte-identical on the new path (and both reject an explicit `lds_k_pad`).
+
+## Replay
+
+From `library/`:
+
+```bash
+export PYTHONPATH=.:../platform/python
+python -m benchmarks.common.benchmark_implicit_gemm_conv --compile-all \
+    --arch gfx950 --dtype fp32 --direction wgrad --cache-dir kernel_cache --jobs 64
+python benchmarks/common/run_conv_shards.py --miopen-file wgrad_fp32_cases.txt \
+    --script implicit -- --run-from-cache kernel_cache --arch gfx950 \
+    --fast-rank --verify --timing staged
+# Counters for one cached kernel:
+rocprofv3 --pmc SQ_LDS_BANK_CONFLICT SQ_LDS_IDX_ACTIVE SQ_INSTS_LDS -- \
+    python -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache kernel_cache \
+    --arch gfx950 --miopen-file one_case.txt --kernels-file one_kernel.txt
+```
+
+## Keep / revert / defer decisions
+
+- **Keep:** the fp32 K-outer tile on gfx950 (policy, both engines), its pads,
+  and the fp32 register-prefetch kernels in the cache.
+- **Defer:** a TF32 K-outer read (eight strided reads per fragment, or a
+  loader that walks `k` across lanes); the pointwise binaries; refitting the
+  split-K planner on fp32 curves (it reuses the 16-bit constants).

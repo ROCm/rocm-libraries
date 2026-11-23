@@ -89,6 +89,12 @@
  *  108    the same base at split_k = 1 with vector_size_c = 2: the cshuffle
  *         store epilogue honours the explicit dW width (C = 64 alone would
  *         pick 8). Must match the Python _ATOMIC_VEC_C_BASES.
+ *  109-114 fp32 A/B on the K-outer tile (fragments read in place): two-stage
+ *         on the 16x16x4 (109) and 32x32x2 compv4 (110) atoms, the
+ *         register-prefetch loop (111), a pointwise 144-wide tile under
+ *         prefetch_addr (112), the cshuffle fp32 split-K atomic (113) and an
+ *         explicit lds_k_pad, which both engines must reject (114). Must match
+ *         the Python _KOUTER_FP32.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -311,8 +317,75 @@ static int make_cfg_tf32(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
 
 /* Fill the config for index `idx`. Returns 0 on success, -1 if unknown.
  * On success sets *spec and *arch. */
+/* fp32 A/B on the K-outer tile, configs 109-114 (Python _KOUTER_FP32): an
+ * fp32 two-stage split-K base (3x3, N8 56x56 C=K=64, 64x64x16 tile, 2x2 warps,
+ * 16x16x4 atom) and its variants. */
+static int
+    make_kouter_fp32_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    *spec = rocke_implicit_gemm_conv_wgrad_spec_default();
+    spec->problem = rocke_conv_problem_default(8, 56, 56, 64, 64, 3, 3);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 16;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 4;
+    spec->pipeline = "mem";
+    spec->epilogue = "default";
+    spec->split_k = 4;
+    spec->two_stage = true;
+    spec->lds_k_outer = true;
+    switch(idx)
+    {
+    case 109:
+        break;
+    case 110:
+        spec->tile_m = 128;
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->pipeline = "compv4";
+        break;
+    case 111:
+        spec->pipeline = "compv3";
+        spec->prefetch_global_regs = true;
+        break;
+    case 112:
+        spec->problem = rocke_conv_problem_default(8, 56, 56, 64, 144, 1, 1);
+        spec->tile_m = 144;
+        spec->warp_m = 1;
+        spec->prefetch_addr = true;
+        break;
+    case 113:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 32;
+        spec->epilogue = "cshuffle";
+        spec->split_k = 2;
+        spec->two_stage = false;
+        break;
+    case 114:
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    default:
+        return -1;
+    }
+    *arch = "gfx950";
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 109 && idx <= 114)
+        return make_kouter_fp32_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 89 && idx <= 105)

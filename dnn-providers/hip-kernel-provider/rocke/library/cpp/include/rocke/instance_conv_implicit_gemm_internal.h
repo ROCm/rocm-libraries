@@ -475,6 +475,10 @@ typedef struct rocke_conv_build_ctx
     /* spec.lds_k_outer (wgrad only). Zeroed by the ctx memset, so the forward
      * and dgrad drivers keep their exact previous behaviour. */
     bool lds_k_outer;
+    /* K-outer fp32 tile read in place (wgrad only): the fp32 MFMA atoms take
+     * one element per lane, so the fragment at (k, free) needs no transpose
+     * read. Python _kouter_plain_read. Zeroed by the ctx memset. */
+    bool kouter_plain_read;
     /* Optional override for the A-operand descriptor on the ASYNC load path.
      * The sync path already has a_load_override; the async slot had no hook and
      * always called rocke_conv_a_descriptor, which is the forward descriptor.

@@ -372,7 +372,7 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
 
         for(int mi = 0; mi < ctx->mfmas_m; ++mi)
         {
-            if(ctx->lds_k_outer)
+            if(ctx->lds_k_outer && !ctx->kouter_plain_read)
             {
                 /* Python skips the a_row computation entirely on this path
                  * (it `continue`s before it), so emitting it here would add
@@ -399,7 +399,13 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_m_off,
                 rocke_b_add(b, rocke_b_const_i32(b, mi * spec->warp_tile_m), m_in_atom));
-            if(ov != NULL && ov->a_operand_override != NULL)
+            if(ctx->kouter_plain_read)
+            {
+                /* fp32 K-outer: one element per lane, read in place at (k, m). */
+                a_rows[mi] = rocke_conv_load_mma_operand(
+                    b, A_src, col_base, a_row, ctx->a_per_lane, ctx->smem_dtype, ctx->is_tf32);
+            }
+            else if(ov != NULL && ov->a_operand_override != NULL)
             {
                 a_rows[mi] = ov->a_operand_override(b,
                                                     spec,
@@ -420,7 +426,7 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
 
         for(int ni = 0; ni < ctx->mfmas_n; ++ni)
         {
-            if(ctx->lds_k_outer)
+            if(ctx->lds_k_outer && !ctx->kouter_plain_read)
             {
                 rocke_value_t* mn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
                 rocke_value_t* mn_base = rocke_b_add(b, warp_n_off, mn_c);
@@ -443,8 +449,20 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_n_off,
                 rocke_b_add(b, rocke_b_const_i32(b, ni * spec->warp_tile_n), n_in_atom));
-            b_cols[ni] = rocke_conv_load_mma_operand(
-                b, B_src, b_row, col_base, ctx->b_per_lane, ctx->smem_dtype, ctx->is_tf32);
+            b_cols[ni] = ctx->kouter_plain_read ? rocke_conv_load_mma_operand(b,
+                                                                              B_src,
+                                                                              col_base,
+                                                                              b_row,
+                                                                              ctx->b_per_lane,
+                                                                              ctx->smem_dtype,
+                                                                              ctx->is_tf32)
+                                                : rocke_conv_load_mma_operand(b,
+                                                                              B_src,
+                                                                              b_row,
+                                                                              col_base,
+                                                                              ctx->b_per_lane,
+                                                                              ctx->smem_dtype,
+                                                                              ctx->is_tf32);
         }
 
         int flat = 0;

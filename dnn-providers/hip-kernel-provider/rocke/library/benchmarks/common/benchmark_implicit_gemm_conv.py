@@ -2388,6 +2388,8 @@ def _build_wgrad_one(args_tuple):
         warp_tile_m=warp_tile_mn,
         warp_tile_n=warp_tile_mn,
         wave_size=target.wave_size,
+        warp_tile_k=warp_tile_k,
+        tf32=dtype == "tf32",
     )
     # Likewise deduced per combo: the M-outer row stride is a function of
     # tile_k, which is a sweep axis. None means "no derivation for this
@@ -2570,6 +2572,8 @@ def _build_wgrad_two_stage_one(args_tuple):
         warp_tile_m=warp_tile_mn,
         warp_tile_n=warp_tile_mn,
         wave_size=target.wave_size,
+        warp_tile_k=warp_tile_k,
+        tf32=dtype == "tf32",
     )
 
     spec = WgradConvSpec(

@@ -418,7 +418,20 @@ wgrad (WgradConvSpec.validate + is_valid_wgrad_spec):
   wave32: warp_tile (m, n, k) == (16, 16, 32)   # the only WMMA atom
   lds_k_pad is None            # rejected, not ignored
   async_dma implies lds_k_outer
+  -- or, fp32 A/B with fp32 MFMA math (not TF32):
+  wave64, warp_tile (m, n, k) in ((16, 16, 4), (32, 32, 2))
+```
 
+The fp32 MFMA atoms take one element per lane, so on the fp32 K-outer tile
+each fragment is read in place at `(k, free)` -- no transpose read. Its row
+pads come from `_kouter_fp32_pad`: the 16-wide atom puts two `k` rows of 16 in
+one 32-lane `ds_read_b32` phase, so the row stride is made 16 modulo 32; the
+32-wide atom reads 32 consecutive dwords of one row and takes no pad. The
+wgrad predicate turns it on for those atoms on gfx950 when given
+`warp_tile_k` and not `tf32`; see
+[`wgrad_fp32_kouter_case_study.md`](../../../builders/gfx950/conv_wgrad/wgrad_fp32_kouter_case_study.md).
+
+```text
 dgrad (DgradConvSpec.validate + is_valid_dgrad_spec):
   arch in _LDS_K_OUTER_ARCH_WAVE  # {"gfx950": 64, "gfx1250": 32}
   wave_size == _LDS_K_OUTER_ARCH_WAVE[arch]
