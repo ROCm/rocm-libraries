@@ -80,6 +80,11 @@ class DwWgradMfmaSpec:
     # columns with bit 1 set, so the transposed reads of columns x and x + 2
     # of one 32-lane half-wave hit disjoint banks.
     swz: bool = False
+    # A direct: every lane reads its channel's whole main_in window itself
+    # (the four lanes of a channel share one address = LDS broadcast) instead
+    # of a quarter each plus quad broadcasts; and the DMA lane offsets are
+    # built once per unit (each step adds only the row offset).
+    adir: bool = False
 
     def xcd_paired(self) -> bool:
         return self.xcd_pair
@@ -178,6 +183,7 @@ class DwWgradMfmaSpec:
                 flags,
                 **({"xcdp": True} if self.xcd_paired() else {}),
                 **({"swz": True} if self.swz else {}),
+                **({"adir": True} if self.adir else {}),
             ),
         )
 
@@ -516,6 +522,9 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
         )
         for k in range(ceil_div(NWR, 4))
     ]
+    a_dir = (
+        [b.add(b.mul(ch_w, ci(HALF)), ci(8 * m)) for m in range(NWR)] if spec.adir else []
+    )
     # Likewise the newest dY row: lane j of a channel reads q tiles j, j + 4.
     d_reads = [
         b.add(
@@ -558,11 +567,18 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
 
     def compute(ring, accs):
         """MFMA the X row in main_in against the dY rows in ``ring``."""
-        part = [
-            words(b.smem_load_vN(main_in, c0, idx, dtype=io_type, n=8), 4)
-            for idx in a_reads
-        ]
-        win = [bcast(part[m // 4][e], m % 4) for m in range(NWR) for e in range(4)]
+        if spec.adir:
+            win = [
+                w
+                for idx in a_dir
+                for w in words(b.smem_load_vN(main_in, c0, idx, dtype=io_type, n=8), 4)
+            ]
+        else:
+            part = [
+                words(b.smem_load_vN(main_in, c0, idx, dtype=io_type, n=8), 4)
+                for idx in a_reads
+            ]
+            win = [bcast(part[m // 4][e], m % 4) for m in range(NWR) for e in range(4)]
         if spec.preshift:
             win = [b.perm_b32(win[j + 1], win[j], pre_sel) for j in range(WW)]
         bfr = [
@@ -622,9 +638,39 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
             x_img = b.mul(n_img, sx_n)
             y_img = b.mul(n_img, sdy_n)
 
+            if spec.adir:
+                # Byte offsets of the lanes for this unit, OOB lanes at 2^31 - 1;
+                # a step adds the row's bytes, or 2^31 for a row outside the
+                # image (u32 sum stays >= 2^31 > the buffer size, no wrap).
+                def lane_base(offs, img):
+                    out = []
+                    for off, okl, j in offs:
+                        ok = okl
+                        if UN > 1:
+                            ok = b.land(ok, b.cmp_lt(b.add(n_img, j), p_N))
+                        out.append(b.select(ok, b.mul(b.add(off, img), c2), oob))
+                    return out
+
+                xb = lane_base(x_offs, b.add(x_img, x_base) if PH else x_img)
+                yb = lane_base(y_offs, y_img)
+                row_oob = ci(-(1 << 31))
+
             def issue(buf: int, t: Value):
                 """DMA step t: X row y0 - PRE + t (steps >= PRE) and dY row y + PAD."""
                 y = b.add(b.sub(y0, ci(PRE)), t)
+                if spec.adir:
+                    x_ok = b.land(b.cmp_ge(t, ci(PRE)), b.cmp_lt(t, n_steps))
+                    xr = b.readfirstlane(b.select(x_ok, b.mul(b.mul(y, sx_h), c2), row_oob))
+                    for i, base in enumerate(xb):
+                        dma(b_rsrc, x_addr[buf], IX, i, b.add(base, xr))
+                    pr = b.add(y, ci(PAD))
+                    y_ok = b.land(
+                        b.land(b.cmp_ge(pr, c0), b.cmp_lt(pr, p_Ho)), b.cmp_lt(t, n_steps)
+                    )
+                    yr = b.readfirstlane(b.select(y_ok, b.mul(b.mul(pr, sdy_h), c2), row_oob))
+                    for i, base in enumerate(yb):
+                        dma(a_rsrc, y_addr[buf], IY, i, b.add(base, yr))
+                    return
                 x_ok = b.land(b.cmp_ge(t, ci(PRE)), b.cmp_lt(t, n_steps))
                 x_row = b.add(x_img, b.mul(y, sx_h))
                 if PH:
