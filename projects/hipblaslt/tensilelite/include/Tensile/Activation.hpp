@@ -82,8 +82,8 @@ namespace TensileLite
     TENSILELITEHOST_EXPORT int getAdditionalArgNum(ActivationType d);
 
     // True for the forward activations hipBLASLt can request that TensileLite builds as a
-    // single-activation kernel (logic ActivationType gelu, relu, sigmoid, silu or clamp): the
-    // kernel applies only that activation and has no activationType argument.
+    // single-activation bespoke kernel (logic BespokeActivationType gelu, relu, silu or clamp):
+    // the kernel applies only that activation and has no activationType argument.
     // Keep in step with ActivationType.isSingleActivation() in tensilelite/Activation.py.
     inline bool isSingleActivationType(ActivationType t)
     {
@@ -91,7 +91,6 @@ namespace TensileLite
         {
         case ActivationType::Gelu:
         case ActivationType::Relu:
-        case ActivationType::Sigmoid:
         case ActivationType::Silu:
         case ActivationType::Clamp:
             return true;

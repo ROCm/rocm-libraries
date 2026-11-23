@@ -1,9 +1,13 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Consumer-visible generation refusal when nominal bias facts are unobservable."""
+"""Bespoke generation refusal when nominal bias facts are unobservable by the host.
+
+The refusal applies only to BespokeNarrowing solutions (Solution derivation calls
+bespokeProblemTypeRefusal); the ProblemType itself parses as on develop.
+"""
 import pytest
 
-from tensilelite.SolutionStructs.Problem import ProblemType
+from tensilelite.SolutionStructs.Problem import ProblemType, bespokeProblemTypeRefusal
 
 
 def request():
@@ -12,22 +16,20 @@ def request():
             "UseBias": 1, "BiasDataTypeList": [0, 7]}
 
 
-def test_generation_refuses_unobservable_nominal_bias_type():
-    """Feature: refuse an omitted nominal Half type not recoverable by the host.
+def test_stock_problem_type_accepts_omitted_nominal_bias_type():
+    """Preservation: the ProblemType parse is develop's; no stock refusal."""
+    problem = ProblemType(request(), False)
+    assert [t.value for t in problem["BiasDataTypeList"]] == [0, 7]
 
-    Adding the nominal-type generation refusal passes; removing it fails again.
-    """
-    with pytest.raises(RuntimeError):
-        ProblemType(request(), False)
+
+def test_bespoke_refuses_unobservable_nominal_bias_type():
+    """Feature: a bespoke solution cannot omit a nominal Half type the host cannot recover."""
+    assert "omits DataType" in bespokeProblemTypeRefusal(ProblemType(request(), False))
 
 
 @pytest.mark.parametrize("visible", ["whitelisted", "mac"], ids=["nominal-in-list", "nominal-is-mac"])
-def test_generation_preserves_host_visible_nominal_bias_type(visible):
-    """Preservation: do not reject lists the existing host predicates can enforce.
-
-    Constrain the refusal to unobservable omitted types; an unconditional
-    UseBias/wider-nominal-type refusal makes these accepted requests fail again.
-    """
+def test_bespoke_preserves_host_visible_nominal_bias_type(visible):
+    """Preservation: do not reject lists the existing host predicates can enforce."""
     config = request()
     if visible == "whitelisted":
         config["BiasDataTypeList"] = [0, 4]
@@ -37,3 +39,4 @@ def test_generation_preserves_host_visible_nominal_bias_type(visible):
     assert problem["UseBias"] == 1
     assert problem["DataType"].isHalf()
     assert [t.value for t in problem["BiasDataTypeList"]] == config["BiasDataTypeList"]
+    assert bespokeProblemTypeRefusal(problem) is None

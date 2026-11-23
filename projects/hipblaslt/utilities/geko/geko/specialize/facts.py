@@ -24,7 +24,7 @@ __all__ = ["Refused", "call_facts", "check_stock", "narrowing", "EXPRESSIBLE"]
 
 DTYPES = {"bf16": 7, "f16": 4, "f32": 0}  # TensileLite DataType enum values
 ACTIVATIONS = {"none": "none", "gelu": "gelu", "relu": "relu", "silu": "silu",
-               "swish": "silu", "clamp": "clamp", "sigmoid": "sigmoid"}  # logged name -> TensileLite
+               "swish": "silu", "clamp": "clamp"}  # logged name -> TensileLite
 GRADIENT_ACTIVATIONS = {"dgelu", "drelu", "bgrada", "bgradb"}
 BIAS_HAS_M = {1, 3}  # UseBias / UseScaleAlphaVec: 1 = M, 2 = N, 3 = both
 STOCK_FORWARD_DOMAIN = {"Gradient": False, "UseE": False, "OutputAmaxD": False, "UseScaleAB": "",
@@ -107,8 +107,8 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
         act = str(act).strip().lower()
         if act in GRADIENT_ACTIVATIONS:
             raise Refused("gradient", f"activation {act!r} is a gradient epilogue (refused)")
-        if act == "sigmoid" and bias_vector is True:
-            raise Refused("sigmoid-bias", "sigmoid with bias is never in the domain")
+        if act == "sigmoid":
+            raise Refused("sigmoid", "sigmoid epilogue not reported by this hipBLASLt")
         if act not in ACTIVATIONS:
             raise Refused("unsupported-activation",
                           f"activation {act!r} is not one of {sorted(ACTIVATIONS)} (never computed as another)")
@@ -289,7 +289,9 @@ def narrowing(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool,
         elif "ActivationType" in excluded:
             withhold("ActivationType", "excluded by --exclude-controls")
         else:
-            req.update(Activation=True, ActivationType=act)
+            # ActivationType alone keeps TensileLite's stock rule (a single name becomes none);
+            # BespokeActivationType requests the single-activation bespoke kernel.
+            req.update(Activation=True, ActivationType=act, BespokeActivationType=act)
 
     bias = call["bias"]
     if bias is UNKNOWN:
@@ -311,13 +313,6 @@ def narrowing(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool,
             withhold("UseBias", "excluded by --exclude-controls")
         else:
             req["BiasDataTypeList"] = [DTYPES[call["bias_type"]]]
-
-    # TensileLite rejects a single sigmoid activation together with bias; when bias stays
-    # general (unknown, unproven or excluded), the single sigmoid stays general too.
-    if req.get("ActivationType") == "sigmoid" and req.get("UseBias", stock_pt.get("UseBias", 0)) != 0:
-        del req["ActivationType"], req["Activation"]
-        withhold("ActivationType", "bias unknown or kept general; sigmoid+UseBias unsupported, so the "
-                 "single sigmoid activation is not applied")
 
     if stock_pt.get("UseScaleAlphaVec", 0) != 0:
         if not host:

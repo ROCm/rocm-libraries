@@ -94,7 +94,8 @@ def test_activation_none_exclusion_is_scoped_and_records_why_it_stays_general(tm
     general = result["logic"][entries["none"]["logic_file"].split("/")[-1]]["ProblemType"]
     narrowed = result["logic"][entries["relu"]["logic_file"].split("/")[-1]]["ProblemType"]
     assert general["ActivationType"] == "hipblaslt_all" and general["Activation"] is True
-    assert narrowed["ActivationType"] == "relu"
+    assert narrowed["ActivationType"] == "relu" and narrowed["BespokeActivationType"] == "relu"
+    assert "BespokeActivationType" not in general
     assert entries["none"]["call_count"] == 5 and entries["relu"]["call_count"] == 3
     notes = [note for note in entries["none"]["facts_not_applied"] if note["fact"] == "ActivationType"]
     assert len(notes) == 1 and "exclude" in notes[0]["reason"].lower()
@@ -153,6 +154,9 @@ def test_writer_rolls_back_unhonoured_optional_derivation_facts(
             logic = copy.deepcopy(logic)
             target = logic["ProblemType"] if section == "ProblemType" else logic["Solutions"][0]
             target[field] = derived_value
+            if field == "ActivationType":
+                # A target tree without the single-activation request keeps the general type.
+                target.pop("BespokeActivationType", None)
         return real_derive(self, logic, scratch, name)
 
     monkeypatch.setattr(recipe.Deriver, "derive", derive)

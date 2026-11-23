@@ -23,6 +23,7 @@ namespace
         case ActivationType::Relu: return "relu";
         case ActivationType::Gelu: return "gelu";
         case ActivationType::Sigmoid: return "sigmoid";
+        case ActivationType::Silu: return "silu";
         case ActivationType::All: return "all";
         case ActivationType::Hipblaslt_all: return "hipblaslt_all";
         default: throw std::runtime_error("unexpected activation in contract fixture");

@@ -170,12 +170,12 @@ def test_library_solution_marks_only_opted_in_solutions(tmp_path, value):
 
 @pytest.mark.parametrize("value", [None, False, True], ids=["absent", "false", "true"])
 def test_single_activation_needs_opt_in(tmp_path, value):
-    # A single ActivationType exists only in bespoke requests; without the key the
-    # host would not guard the kernel, so generation refuses it.
+    # A single ActivationType comes only from BespokeActivationType; without the key
+    # the host would not guard the kernel, so generation refuses it.
     from codegen_harness import solutions_from_logic
 
     data = with_key(store_logic(), value)
-    data["ProblemType"].update(Activation=True, ActivationType="gelu")
+    data["ProblemType"].update(Activation=True, ActivationType="gelu", BespokeActivationType="gelu")
     path = write_logic(tmp_path, data, "single_gelu")
     if value:
         assert all(s["Valid"] for s in solutions_from_logic(path))

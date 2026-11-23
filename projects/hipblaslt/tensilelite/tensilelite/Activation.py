@@ -283,14 +283,10 @@ class ActivationType:
         return self.value.capitalize()
 
     def isSingleActivation(self) -> bool:
-        # A forward activation hipBLASLt can request (gelu, relu, sigmoid, silu, clamp) that a
+        # A forward activation hipBLASLt can request (gelu, relu, silu, clamp) that a bespoke
         # kernel can be built for on its own: only that activation, no run-time selection.
         # Keep in step with isSingleActivationType() in include/Tensile/Activation.hpp.
-        if self.value in ['none', 'all', 'hipblaslt_all'] or self.value not in self.lookup:
-            return False
-        entry = self.lookup[self.value]
-        return bool(entry['supported_by'] & ActivationType.SupportedBy.HIPBLASLT) and \
-            not entry['instance'].isGradient
+        return self.value in ('gelu', 'relu', 'silu', 'clamp')
 
 @dataclass
 class actCacheInfo:

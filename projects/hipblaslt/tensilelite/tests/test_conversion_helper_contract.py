@@ -114,6 +114,8 @@ def write_logic(directory, family, activation, flags, bespoke, number):
                                 ActivationType=activation, UseBias=bias,
                                 BiasDataTypeList=bias_types, UseScaleCD=scale_cd,
                                 UseScaleAlphaVec=sav)
+    if activation not in ("none", "all", "hipblaslt_all"):
+        logic["ProblemType"]["BespokeActivationType"] = activation
     logic["Solutions"][0].update(RECIPE, BespokeNarrowing=bespoke)
     path = directory / f"{number:03d}_gfx950_{'bespoke' if bespoke else 'stock'}.yaml"
     path.write_text(yaml.safe_dump(logic, sort_keys=False))

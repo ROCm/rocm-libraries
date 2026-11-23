@@ -13,8 +13,8 @@ using namespace TensileLite;
 using namespace TensileLite::testing;
 namespace
 {
-    constexpr std::array<ActivationType, 5> singles = {ActivationType::Gelu,
-        ActivationType::Relu, ActivationType::Sigmoid, ActivationType::Silu, ActivationType::Clamp};
+    constexpr std::array<ActivationType, 4> singles = {ActivationType::Gelu,
+        ActivationType::Relu, ActivationType::Silu, ActivationType::Clamp};
     ContractionProblemGemm makeProblem(ActivationType type, ActivationType activationEnum)
     {
         auto problem = dummyProblem();

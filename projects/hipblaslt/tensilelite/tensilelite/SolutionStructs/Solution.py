@@ -74,7 +74,7 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_ABSOLUTE, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
-from .Problem import ProblemType, bespokeNarrowing, effectiveSummationElementMultiple, exactSizeContradictions
+from .Problem import ProblemType, bespokeNarrowing, bespokeProblemTypeRefusal, effectiveSummationElementMultiple, exactSizeContradictions
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
   b_rotate_reason as segBRotateReason
 from ..Toolchain.Component import Assembler
@@ -2078,15 +2078,15 @@ class Solution(collections.abc.Mapping):
       # The amax workspace/counter indexes dense output tiles within one batch.
       # Publish the corresponding runtime predicate, including for explicit YAML.
       state["BatchSizeEqual"] = 1
-    # A single ActivationType exists only in bespoke requests, and the host guards only
+    # A single ActivationType comes only from BespokeActivationType, and the host guards only
     # BespokeNarrowing solutions at launch: refuse the kernel rather than leave it unguarded.
     if state["ProblemType"]["ActivationType"].isSingleActivation() and not bespokeNarrowing(state):
-      raise RuntimeError("ActivationType %s needs BespokeNarrowing: true"
+      raise RuntimeError("BespokeActivationType %s needs BespokeNarrowing: true"
                          % state["ProblemType"]["ActivationType"])
-    # Beta-off Stream-K did not assemble before the Betapad alias, and its beta == 0 fact is
-    # guarded at launch only for BespokeNarrowing solutions: refuse it without the key.
-    if not state["ProblemType"]["UseBeta"] and isStreamK(state) and not bespokeNarrowing(state):
-      raise RuntimeError("UseBeta: false with Stream-K needs BespokeNarrowing: true")
+    if bespokeNarrowing(state):
+      refusal = bespokeProblemTypeRefusal(state["ProblemType"])
+      if refusal:
+        raise RuntimeError(refusal)
     if dcpAutoSkip is None:
       # Re-derive pair-dependent scalar state from pristine input on each retry.
       pristine = copy.deepcopy(state) if pgrAutoPairRequested(state) else None

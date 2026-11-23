@@ -205,14 +205,6 @@ def test_unknown_bias_presence_refuses_bias_capable_recipe_and_generates_compani
     assert_bias_refused_and_companion_generated(result, uncertain, companion)
 
 
-def test_unknown_bias_sigmoid_refuses_bias_and_generates_companion(tmp_path, monkeypatch):
-    uncertain = row(activation_type="sigmoid", call_count=7)
-    del uncertain["bias_vector"]
-    companion = row(activation_type="relu", call_count=3)
-    result = specialize(tmp_path, [uncertain, companion], monkeypatch)
-    assert_bias_refused_and_companion_generated(result, uncertain, companion)
-
-
 # Clamp needs both arguments; other facts still apply.
 @pytest.mark.parametrize("missing", ["activation_arg0", "activation_arg1", "both"])
 def test_unknown_clamp_arguments_withhold_single_activation(missing, tmp_path, monkeypatch):
@@ -318,7 +310,8 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     ({"bias_vector": True, "bias_source": "a"}, {}, "bias source"),
     ({"bias_vector": True, "bias_source": "b"}, {}, "bias source"),
     ({"activation_type": "tanh"}, {}, "activation"),
-    ({"activation_type": "sigmoid", "bias_vector": True}, {}, "sigmoid"),
+    ({"activation_type": "sigmoid"}, {}, "sigmoid epilogue not reported"),
+    ({"activation_type": "sigmoid", "bias_vector": True}, {}, "sigmoid epilogue not reported"),
     ({}, {"output_amax": True}, "amax"), ({}, {"output_amax": None}, "amax"),
     ({"bias_vector": True}, {"bias_axis": "N"}, "bias"),
     ({}, {"call_route": "grouped"}, "grouped"),
@@ -326,7 +319,7 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     ({}, {"call_route": "hipblaslt-ext"}, "route"),
     ({}, {"call_route": "RocRoller"}, "RocRoller"),
 ], ids=["gradient", "gradient_activation", "aux", "scaleC", "scaleD", "scaleA", "scaleB", "bias_source_a",
-        "bias_source_b", "tanh", "sigmoid_bias", "amax", "unknown_amax", "bias_N", "grouped", "device_args",
+        "bias_source_b", "tanh", "sigmoid", "sigmoid_bias", "amax", "unknown_amax", "bias_N", "grouped", "device_args",
         "ext", "RocRoller"])
 def test_out_of_domain_calls_are_refused(changes, route_changes, reason, tmp_path, monkeypatch):
     result = specialize(tmp_path, [row(call_count=7, **changes)], monkeypatch, route_changes=route_changes)

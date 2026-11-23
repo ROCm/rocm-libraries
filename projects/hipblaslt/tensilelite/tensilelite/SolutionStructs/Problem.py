@@ -975,11 +975,6 @@ class ProblemType(Mapping):
           if anchorDim not in self.state["IndexAssignments%s"%tc]:
               raise Exception("SetConstStride%s=%s anchorDim=%u is not in IndexAssignments%s"%(tc, sc, anchorDim, tc))
 
-    # Grouped launches do not evaluate the BetaZero predicate and device-side UserArguments
-    # can change beta after initialize, so the host cannot enforce beta == 0 for a grouped kernel.
-    if self["GroupedGemm"] and not self["UseBeta"]:
-      raise RuntimeError("UseBeta=False is not supported with GroupedGemm")
-
     # Bias
     # If compute data type is not equal to dest data type, TensileLite will run conversion kernel.
     # In this case we don't need to apply bias in beta only kernel.
@@ -991,14 +986,6 @@ class ProblemType(Mapping):
       if "BiasDataTypeList" in config:
         self["BiasDataTypeList"] = [DataType(btype) for btype in config["BiasDataTypeList"]]
         self["BiasDataTypeList"].sort() # Make name unique
-        # The host sees the bias default through MacDataTypeA, ComputeDataType and DestDataType
-        # only; a list omitting a wider DataType outside that set could not be guarded at launch.
-        dataType = self["DataType"]
-        if self["UseBias"] and dataType.numBytes() > 1 \
-            and dataType not in self["BiasDataTypeList"] \
-            and dataType not in (self["MacDataTypeA"], self["ComputeDataType"], self["DestDataType"]):
-          raise RuntimeError("BiasDataTypeList %s omits DataType %s, which the host cannot see" \
-                             % (self["BiasDataTypeList"], dataType))
       else:
         self["BiasDataTypeList"] = getBiasDataTypeListDefault(self)
     else:
@@ -1016,23 +1003,20 @@ class ProblemType(Mapping):
       self["GateResidualDataTypeList"] = []
 
     # Activation
-    # ActivationType 'all' and 'hipblaslt_all' select the activation at run time and are active
-    # only when the Activation configuration is present; otherwise ActivationType is 'none'.
-    # A single forward activation hipBLASLt can request (gelu, relu, sigmoid, silu, clamp) builds
-    # only that activation and needs Activation: true. Any other explicit name is refused.
-    # hipBLASLt has no sigmoid+bias epilogue: refuse the request instead of normalizing it away.
-    typeStr = str(config.get("ActivationType", 'none')).lower()
-    if typeStr == 'sigmoid' and self["UseBias"]:
-      printExit("ActivationType sigmoid with UseBias=%s is not supported" % self["UseBias"])
-    if typeStr in ['none', 'all', 'hipblaslt_all']:
-      if "Activation" not in config:
+    # Currently, ActivationType supports only 'all' and 'hipblaslt_all', and is active only when the Activation configuration is set to True.
+    # Otherwise, ActivationType will be set to 'none'.
+    # A bespoke single activation is requested only through BespokeActivationType.
+    if "BespokeActivationType" in config:
+      typeStr = bespokeActivationType(config)
+    elif isinstance(config.get("ActivationType"), ActivationType) and config["ActivationType"].isSingleActivation():
+      # Re-parse of a ProblemType that already holds a validated bespoke single activation.
+      typeStr = config["ActivationType"]
+    elif "Activation" in config:
+      typeStr = config.get("ActivationType", 'none')
+      if typeStr not in ['all', 'hipblaslt_all']:
         typeStr = 'none'
-    elif typeStr in ActivationType.lookup and ActivationType(typeStr).isSingleActivation():
-      if not config.get("Activation", False):
-        printExit("ActivationType %s needs Activation: true." % typeStr)
     else:
-      printExit("ActivationType %s is not supported; use none, all, hipblaslt_all, gelu, relu, "
-                "sigmoid, silu or clamp." % config["ActivationType"])
+      typeStr = 'none'
     self["ActivationType"] = ActivationType(typeStr)
     if "ActivationComputeDataType" in config:
       self["ActivationComputeDataType"] = DataType(config["ActivationComputeDataType"])
@@ -1514,6 +1498,41 @@ def getGateResidualDataTypeListDefault(problem: ProblemType) -> List[DataType]:
 
 def bespokeNarrowing(state) -> bool:
   return state.get("BespokeNarrowing", False) is True
+
+def bespokeActivationType(config) -> str:
+  """The single forward activation (gelu, relu, silu or clamp) that ProblemType key
+  BespokeActivationType requests: the kernel applies only that activation and has no
+  activation-type argument. ActivationType itself keeps its stock rule, so no stock input
+  selects a single activation. It needs Activation: true and an ActivationType that is
+  absent or the same name; Solution requires BespokeNarrowing: true on every solution."""
+  typeStr = str(config["BespokeActivationType"]).lower()
+  if typeStr not in ActivationType.lookup or not ActivationType(typeStr).isSingleActivation():
+    printExit("BespokeActivationType %s is not supported; use gelu, relu, silu or clamp."
+              % config["BespokeActivationType"])
+  if not config.get("Activation", False):
+    printExit("BespokeActivationType %s needs Activation: true." % typeStr)
+  if "ActivationType" in config and str(config["ActivationType"]).lower() != typeStr:
+    printExit("BespokeActivationType %s does not match ActivationType %s."
+              % (typeStr, config["ActivationType"]))
+  return typeStr
+
+def bespokeProblemTypeRefusal(problemType):
+  """Why a BespokeNarrowing solution cannot be built for problemType, or None.
+  The host enforces a bespoke solution's narrowed facts at launch. Grouped launches do not
+  evaluate the BetaZero predicate and device-side UserArguments can change beta after
+  initialize, so beta == 0 cannot be enforced for a grouped kernel. The host sees the bias
+  default through MacDataTypeA, ComputeDataType and DestDataType only, so a list omitting a
+  wider DataType outside that set could not be guarded."""
+  if problemType["GroupedGemm"] and not problemType["UseBeta"]:
+    return "UseBeta=False is not supported with GroupedGemm"
+  dataType = problemType["DataType"]
+  if problemType["UseBias"] and dataType.numBytes() > 1 \
+      and dataType not in problemType["BiasDataTypeList"] \
+      and dataType not in (problemType["MacDataTypeA"], problemType["ComputeDataType"],
+                           problemType["DestDataType"]):
+    return "BiasDataTypeList %s omits DataType %s, which the host cannot see" \
+           % (problemType["BiasDataTypeList"], dataType)
+  return None
 
 ################################################################################
 # Exact sizes as element multiples

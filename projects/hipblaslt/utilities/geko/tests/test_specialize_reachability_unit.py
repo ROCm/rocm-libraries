@@ -52,7 +52,7 @@ def test_writer_refuses_single_activation_rejecting_one_own_identity(reverse, tm
 
     def incompatible_activation(call, stock_pt, keep_beta, excluded=frozenset()):
         request, notes = real_narrowing(call, stock_pt, keep_beta, excluded)
-        request.update(Activation=True, ActivationType="relu")
+        request.update(Activation=True, ActivationType="relu", BespokeActivationType="relu")
         return request, notes
 
     monkeypatch.setattr(facts, "narrowing", incompatible_activation)
@@ -66,6 +66,7 @@ def test_writer_refuses_single_activation_rejecting_one_own_identity(reverse, tm
     assert set(calls) == {"relu"}
     assert len(result["logic"]) == len(result["refusals"]) == 1
     assert one_solution(result)["ProblemType"]["ActivationType"] == "relu"
+    assert one_solution(result)["ProblemType"]["BespokeActivationType"] == "relu"
     refusal = result["refusals"][0]
     assert refusal["identity"] == identity(rejected) and refusal["call_count"] == 11
     assert "activation" in refusal["reason"].lower()

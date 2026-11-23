@@ -109,9 +109,9 @@ namespace
     constexpr HelperFamily families[] = {
         {"SB", rocisa::DataType::BFloat16, 0, ActivationType::None, 0},
         {"SB_BiasB", rocisa::DataType::BFloat16, 1, ActivationType::None, 0},
-        {"SH_SIGMOIDS_ScaleAlphaVec", rocisa::DataType::Half, 0, ActivationType::Sigmoid, 1},
+        {"SH_SILUS_ScaleAlphaVec", rocisa::DataType::Half, 0, ActivationType::Silu, 1},
         {"SS", rocisa::DataType::Float, 0, ActivationType::None, 0},
-        {"SS_SIGMOIDS", rocisa::DataType::Float, 0, ActivationType::Sigmoid, 0},
+        {"SS_SILUS", rocisa::DataType::Float, 0, ActivationType::Silu, 0},
     };
 
     std::string familyHelperName(HelperFamily const& family, bool useBeta, bool bespoke,

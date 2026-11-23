@@ -317,6 +317,7 @@ def build_bespoke(build: BaselineBuild, recipe: Recipe, call: Dict[str, Any], ke
                                 "reason": f"the target tree derives ActivationType={got['ActivationType']} "
                                           f"from ActivationType={req_pt['ActivationType']}"})
             del req_pt["ActivationType"], req_pt["Activation"]
+            req_pt.pop("BespokeActivationType", None)
     for key in ("UseBeta", "UseBias", "BiasDataTypeList", "UseScaleAlphaVec"):
         if key in req_pt and got[key] != req_pt[key]:
             not_applied.append({"fact": key, "requested": req_pt[key], "kept": stock_pt.get(key),

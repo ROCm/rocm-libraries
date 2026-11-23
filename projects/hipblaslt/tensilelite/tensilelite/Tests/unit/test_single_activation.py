@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: MIT
 """Single-activation consumer contracts, CPU-only.
 
+A single activation is requested only through the bespoke ProblemType key
+BespokeActivationType (with Activation: true) and is valid only for
+BespokeNarrowing solutions. ActivationType keeps develop's parsing: any name
+other than all/hipblaslt_all, or a missing Activation key, becomes none.
 Feature: retaining a validated single type, one-body emission, helper identity,
 and exact enum whitelist make these pass; normalization to none, broad dispatch,
 or dropping the whitelist break them again. Preservation: stock runtime/default
-semantics and serialized row bytes, each proven by a scratch production mutation.
-The retained gradient acceptance and unsupported-to-none tests are intentionally
-replaced by generation refusal: bespoke generation covers dense forward GEMM only.
+semantics and serialized row bytes.
 """
 import copy
 from pathlib import Path
@@ -25,9 +27,9 @@ pytestmark = pytest.mark.unit
 HERE = Path(__file__).resolve().parent
 LOGIC = HERE / "test_data/single_activation/gfx950_Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml"
 CODEGEN = HERE / "characterization/_codegen"
-FORWARD = ("gelu", "relu", "sigmoid", "silu", "clamp")
-ENUMS = {"gelu": "Gelu", "relu": "Relu", "sigmoid": "Sigmoid", "silu": "Silu", "clamp": "Clamp"}
-ARGS = {"gelu": [], "relu": [], "sigmoid": [], "silu": [], "clamp": ["activationAlpha", "activationBeta"]}
+FORWARD = ("gelu", "relu", "silu", "clamp")
+ENUMS = {"gelu": "Gelu", "relu": "Relu", "silu": "Silu", "clamp": "Clamp"}
+ARGS = {"gelu": [], "relu": [], "silu": [], "clamp": ["activationAlpha", "activationBeta"]}
 GELU_MARKER = "0x3d372713"  # float32 0.044715, the GELU polynomial coefficient
 
 
@@ -35,40 +37,72 @@ def make_pt(**overrides):
     return ProblemType({"DataType": 0, **overrides}, False)
 
 
+def make_single(name, **overrides):
+    return make_pt(Activation=True, ActivationType=name, BespokeActivationType=name, **overrides)
+
+
 @pytest.mark.parametrize("name", FORWARD)
 def test_single_type_is_kept(name):
-    pt = make_pt(Activation=True, ActivationType=name, UseBias=0)
+    pt = make_single(name, UseBias=0)
     assert pt["ActivationType"] == name
     assert "_%s_S" % name.upper() in str(pt)
 
 
+@pytest.mark.parametrize("name", FORWARD)
+def test_single_type_without_ActivationType_key_is_kept(name):
+    assert make_pt(Activation=True, BespokeActivationType=name)["ActivationType"] == name
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_parsed_single_type_survives_reparse(name):
+    # A solution re-parses the ProblemType object its logic file produced.
+    pt = make_single(name)
+    assert ProblemType(pt, False)["ActivationType"] == name
+    assert ProblemType(dict(pt.state), False)["ActivationType"] == name
+
+
+@pytest.mark.parametrize("name", FORWARD)
+@pytest.mark.parametrize("activation", [True, False, None], ids=["active", "inactive", "keyless"])
+def test_plain_single_name_keeps_develop_normalization(name, activation):
+    config = {"ActivationType": name} if activation is None else {"Activation": activation, "ActivationType": name}
+    assert make_pt(**config)["ActivationType"] == "none"
+
+
 def test_single_type_name_is_case_insensitive():
-    assert make_pt(Activation=True, ActivationType="Gelu")["ActivationType"] == "gelu"
+    assert make_pt(Activation=True, ActivationType="Gelu", BespokeActivationType="Gelu")["ActivationType"] == "gelu"
 
 
 @pytest.mark.parametrize("name", FORWARD)
 def test_single_type_needs_activation_true(name):
     with pytest.raises(SystemExit):
-        make_pt(Activation=False, ActivationType=name)
+        make_pt(Activation=False, BespokeActivationType=name)
 
 
 @pytest.mark.parametrize("name", FORWARD)
 def test_single_type_needs_activation_enable_flag(name):
     with pytest.raises(SystemExit):
-        make_pt(ActivationType=name)
+        make_pt(BespokeActivationType=name)
+
+
+@pytest.mark.parametrize("name", FORWARD)
+@pytest.mark.parametrize("other", ["none", "hipblaslt_all", "all", "relue"])
+def test_single_type_must_match_ActivationType(name, other):
+    with pytest.raises(SystemExit):
+        make_pt(Activation=True, ActivationType=other, BespokeActivationType=name)
 
 
 @pytest.mark.parametrize("name", ["abs", "clippedrelu", "leakyrelu", "tanh", "geluscaling", "swish",
-                                 "exp", "not_an_activation", "gellu", "hipblaslt_relu", "hipblaslt_gelu"])
-def test_unsupported_or_misspelled_explicit_type_is_rejected(name):
+                                 "exp", "not_an_activation", "gellu", "hipblaslt_relu", "hipblaslt_gelu",
+                                 "sigmoid", "none", "all", "hipblaslt_all", "dgelu", "drelu"])
+def test_unsupported_or_misspelled_bespoke_type_is_rejected(name):
     with pytest.raises(SystemExit):
-        make_pt(Activation=True, ActivationType=name)
+        make_pt(Activation=True, BespokeActivationType=name)
 
 
 @pytest.mark.parametrize("name", FORWARD)
 def test_single_type_rejects_grouped_gemm(name):
     with pytest.raises(SystemExit):
-        make_pt(Activation=True, ActivationType=name, GroupedGemm=True)
+        make_single(name, GroupedGemm=True)
 
 
 @pytest.mark.parametrize("name", FORWARD)
@@ -76,19 +110,7 @@ def test_single_type_rejects_grouped_gemm(name):
                                         ("UseScaleCD", True)])
 def test_single_type_rejects_out_of_domain_epilogue(name, field, value):
     with pytest.raises(SystemExit):
-        make_pt(Activation=True, ActivationType=name, UseBias=1 if field == "Gradient" else 0,
-                **{field: value})
-
-
-@pytest.mark.parametrize("name", ["dgelu", "drelu"])
-def test_gradient_single_type_is_refused(name):
-    with pytest.raises(SystemExit):
-        make_pt(Activation=True, ActivationType=name, Gradient=True, UseBias=1)
-
-
-def test_sigmoid_single_type_with_bias_is_refused():
-    with pytest.raises(SystemExit):
-        make_pt(Activation=True, ActivationType="sigmoid", UseBias=1)
+        make_single(name, UseBias=1 if field == "Gradient" else 0, **{field: value})
 
 
 @pytest.mark.parametrize("activation", [True, False])
@@ -117,16 +139,19 @@ def harness():
         sys.path.remove(str(CODEGEN))
 
 
-def variant(tmp_path, name, *, afc=False, user_args=True):
+def variant(tmp_path, name, *, afc=False, user_args=True, bespoke=True):
     doc = yaml.safe_load(LOGIC.read_text())
+    single = name not in ("none", "all", "hipblaslt_all")
     doc["ProblemType"].update(Activation=name != "none", ActivationType=name,
-                              SupportUserArgs=user_args, UseBias=0 if name == "sigmoid" else 1)
+                              SupportUserArgs=user_args, UseBias=1)
+    if single:
+        doc["ProblemType"]["BespokeActivationType"] = name
     for sol in doc["Solutions"]:
         sol["ActivationFuncCall"] = afc
         # GlobalSplitU=0 is a derived SK value, not a public YAML request.
         sol["GlobalSplitU"] = 1
         # A single activation is a bespoke request (generation refuses it without the key).
-        sol["BespokeNarrowing"] = name not in ("none", "all", "hipblaslt_all")
+        sol["BespokeNarrowing"] = single and bespoke
     path = tmp_path / (name + ("_afc" if afc else "") + ("_ua" if user_args else "") + ".yaml")
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
     return path
@@ -149,7 +174,7 @@ def test_single_type_register_usage_matches_hipblaslt_all(name, harness):
 def test_contraction_predicates_for_single_type(name):
     from tensilelite import Contractions
     state = copy.deepcopy(yaml.safe_load(LOGIC.read_text())["ProblemType"])
-    state.update(ActivationType=name, UseBias=0 if name == "sigmoid" else 1)
+    state.update(ActivationType=name, UseBias=1)
     pt = Contractions.ProblemType.FromOriginalState(state)
     assert {p.tag: p.value for p in pt.predicates(includeType=True)}["Activation"] == name
     assert [p.value for p in pt.predicates(includeOperation=True)
@@ -203,18 +228,20 @@ def test_gelu_kernel_has_one_body_per_store_path(harness, tmp_path):
 
 
 @pytest.mark.parametrize("name,opcode", [("gelu", r"v_exp_f32"), ("relu", r"v_(?:pk_)?max_f32"),
-                                      ("sigmoid", r"v_exp_f32"), ("silu", r"v_exp_f32"),
+                                      ("silu", r"v_exp_f32"),
                                       ("clamp", r"v_(?:pk_)?min_f32")])
 def test_inline_kernel_contains_requested_activation_body(name, opcode, harness, tmp_path):
     single_path = variant(tmp_path, name)
     none_path = variant(tmp_path, "none")
-    if name == "sigmoid":
-        control = yaml.safe_load(none_path.read_text())
-        control["ProblemType"]["UseBias"] = 0
-        none_path.write_text(yaml.safe_dump(control, sort_keys=False))
     _, single = emit(harness, single_path)
     _, none = emit(harness, none_path)
     assert len(re.findall(r"^" + opcode + r"\b", single, re.M)) > len(re.findall(r"^" + opcode + r"\b", none, re.M))
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_single_type_needs_bespoke_narrowing(name, harness, tmp_path):
+    with pytest.raises(RuntimeError, match="BespokeNarrowing"):
+        harness.solutions_from_logic(variant(tmp_path, name, bespoke=False))
 
 
 @pytest.mark.parametrize("name", FORWARD)

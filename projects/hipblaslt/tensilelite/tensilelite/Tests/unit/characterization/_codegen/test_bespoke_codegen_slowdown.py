@@ -48,9 +48,9 @@ STOCK_RECIPES = ("bf16_streamk.yaml", "bf16_bias_streamk.yaml",
 FAMILIES = (
     ("bf16_streamk.yaml", "SB", "none", 0, [], 0),
     ("bf16_bias_streamk.yaml", "SB_BiasB", "none", 1, [7], 0),
-    ("f16_streamk.yaml", "SH_SIGMOIDS_ScaleAlphaVec", "sigmoid", 0, [], 1),
+    ("f16_streamk.yaml", "SH_SILUS_ScaleAlphaVec", "silu", 0, [], 1),
     ("f32_streamk.yaml", "SS", "none", 0, [], 0),
-    ("f32_streamk.yaml", "SS_SIGMOIDS", "sigmoid", 0, [], 0),
+    ("f32_streamk.yaml", "SS_SILUS", "silu", 0, [], 0),
 )
 SINGLE_BUFFER_RECIPE = {"StreamK": 0, "GlobalSplitU": 2,
                         "GlobalSplitUAlgorithm": "SingleBuffer",
@@ -90,7 +90,8 @@ def paired_conversion_helpers(request, tmp_path_factory, general_conversion_help
         path = variant(recipe, out / f"{algorithm}.yaml",
                        problem={"UseBeta": use_beta, "ActivationType": activation,
                                 "UseBias": bias, "BiasDataTypeList": bias_types,
-                                "UseScaleAlphaVec": sav},
+                                "UseScaleAlphaVec": sav,
+                                **({"BespokeActivationType": activation} if activation != "none" else {})},
                        solution=dict(SINGLE_BUFFER_RECIPE if algorithm == "SingleBuffer" else {},
                                      BespokeNarrowing=True))
         with pytest.MonkeyPatch.context() as patch:

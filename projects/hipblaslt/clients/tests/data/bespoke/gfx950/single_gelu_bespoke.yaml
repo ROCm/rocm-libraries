@@ -203,6 +203,7 @@ ProblemType:
   ActivationComputeDataType: 0
   ActivationNoGuard: false
   ActivationType: gelu
+  BespokeActivationType: gelu
   AllowNoFreeDims: false
   AssignedDerivedParameters: true
   Batched: true
