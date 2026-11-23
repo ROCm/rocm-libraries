@@ -299,6 +299,10 @@ class FwdFlexMfmaSpec:
     # neighbouring X tiles (shared input rows) and the K tiles of one X tile
     # then share an L2.
     xcd: bool = False
+    # WIP: with xcd, the tile list is K-major (tile = tk * nxt + tx), so the
+    # contiguous run one XCD walks covers a K-tile share and all X tiles:
+    # each XCD reads 1/8 of the weights (weight-stationary L2).
+    kmaj: bool = False
     # WIP: a channel tail (C % 64 != 0, C % 8 == 0): ceil(C / 64) chunks, the
     # last chunk's granules past C load zeros (input and weights).
     c_tail: bool = False
@@ -395,6 +399,7 @@ class FwdFlexMfmaSpec:
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
+                "km": self.kmaj,
                 "ct": self.c_tail,
                 "cs4": self.cs == 4,
                 "cs2": self.cs == 2,
@@ -610,6 +615,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = problem_dims_reason(p)
     if why is not None:
         return why
+    if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
+        return "kmaj: needs xcd, no ds, no grp"
     if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
         return "sw: cs 1 only, no ds or flat, at least 3 taps"
     if spec.grp:
@@ -895,8 +902,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     def item_info(t: Value) -> Dict[str, Value]:
         tl = b.div(t, ci(SP))
         pc = b.mod(t, ci(SP))
-        tx = f_nkt.div(tl)
-        tk = b.sub(tl, b.mul(tx, nkt))
+        if spec.kmaj:
+            tk = b.div(tl, nxt)
+            tx = b.sub(tl, b.mul(tk, nxt))
+        else:
+            tx = f_nkt.div(tl)
+            tk = b.sub(tl, b.mul(tx, nkt))
         if DS:
             ph = b.div(tx, TPP)
             pa, pb = phase_ab(ph)
@@ -1494,8 +1505,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
 
     def epilogue(accs, t: Value, rnd: Value):
         tl = b.div(t, ci(SP))
-        tx = f_nkt.div(tl)
-        tk = b.sub(tl, b.mul(tx, nkt))
+        if spec.kmaj:
+            tk = b.div(tl, nxt)
+            tx = b.sub(tl, b.mul(tk, nxt))
+        else:
+            tx = f_nkt.div(tl)
+            tk = b.sub(tl, b.mul(tx, nkt))
         if GRP:
             gi, tk = grp_tk(tk)
             gk = b.mul(gi, K)  # the group's first output channel
@@ -2126,8 +2141,12 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     def item_info(t: Value) -> Dict[str, Value]:
         tl = b.div(t, ci(SP))
         pc = b.mod(t, ci(SP))
-        tx = b.div(tl, nkt)
-        tk = b.mod(tl, nkt)
+        if spec.kmaj:
+            tk = b.div(tl, nxt)
+            tx = b.mod(tl, nxt)
+        else:
+            tx = b.div(tl, nkt)
+            tk = b.mod(tl, nkt)
         x0 = b.mul(tx, ci(BX))
         x1 = b.sub(b.smin(b.add(x0, ci(BX)), NX), c1)
         n0, n1 = b.div(x0, hw), b.div(x1, hw)
@@ -3049,6 +3068,8 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         pc = b.mod(t, ci(SP))
         ch0 = b.div(b.mul(pc, nch), ci(SP))
         ch1 = b.div(b.mul(b.add(pc, c1), nch), ci(SP))
+        if spec.kmaj:
+            return dict(pc=pc, tx=b.mod(tl, nxt), tk=b.div(tl, nxt), ch0=ch0, ch1=ch1)
         return dict(pc=pc, tx=b.div(tl, nkt), tk=b.mod(tl, nkt), ch0=ch0, ch1=ch1)
 
     # DMA offset table, per wave: [tap][wave][pixel of 8][instr]
