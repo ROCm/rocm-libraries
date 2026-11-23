@@ -1,0 +1,30 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+relu:
+  DataType: 0
+  Activation: true
+  ActivationType: relu
+hipblaslt_relu:
+  DataType: 0
+  Activation: true
+  ActivationType: hipblaslt_relu
+misspelled:
+  DataType: 0
+  Activation: true
+  ActivationType: relue
+no_activation_key:
+  DataType: 0
+  ActivationType: relu
+grouped_beta_off:
+  DataType: 0
+  GroupedGemm: true
+  UseBeta: false
+bias_omits_input:
+  DataType: 4
+  MacDataTypeA: 7
+  MacDataTypeB: 7
+  ComputeDataType: 0
+  DestDataType: 0
+  HighPrecisionAccumulate: true
+  UseBias: 1
+  BiasDataTypeList: [0, 7]
