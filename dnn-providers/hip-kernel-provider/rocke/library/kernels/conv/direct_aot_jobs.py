@@ -184,6 +184,10 @@ DW_TILED_DGRAD_BLOCK_W = (4, 8, 16, 32)
 DW_TILED_DGRAD_BLOCK_H = (1, 2, 3, 4, 7)
 DW_TILED_DGRAD_BLOCK_WAVES = (1,)
 DW_BLOCK_WAVES = (1, 2, 4)
+# Row tiles of the small-group spatial forward (0 = whole image per block):
+# few-channel maps with a small batch (C3 480x640, N 7) put < 1 wave per CU
+# on the whole-image walk.
+DW_SPATIAL_BLOCK_H = (16, 32, 64)
 # Output-stationary depthwise forward. Widths and heights of 7 and 14 tile the
 # 7/14/28/56-wide feature maps of the common CNN stages without a ragged edge;
 # the spec validator drops the tiles that overflow the register budget and the
@@ -2814,6 +2818,8 @@ def _knob_grid_base(
     elif variant == "direct_depthwise_spatial":
         for waves in DW_BLOCK_WAVES:
             yield dict(block_waves=waves)
+        for bh, waves in itertools.product(DW_SPATIAL_BLOCK_H, DW_BLOCK_WAVES[:2]):
+            yield dict(block_waves=waves, block_h=bh)
     elif variant == "direct_depthwise_tiled":
         for bw, bh, waves, unroll in itertools.product(
             DW_TILED_BLOCK_W, DW_TILED_BLOCK_H, DW_TILED_BLOCK_WAVES, DW_TILED_UNROLL

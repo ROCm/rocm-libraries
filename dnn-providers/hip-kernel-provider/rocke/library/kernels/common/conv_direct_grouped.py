@@ -14135,6 +14135,11 @@ class DirectDepthwiseSpatialSpec:
     name: str = "direct_depthwise_spatial"
     block_waves: int = 1
     wave_size: int = 64
+    # Output rows per block (0: one block walks the whole image). A row tile
+    # puts ``ceil(Ho / block_h)`` blocks on each image, each streaming its
+    # ``(block_h - 1) * stride + KH`` input rows: the whole-image walk leaves
+    # small-N, few-channel maps (C3 480x640) at < 1 wave per CU.
+    block_h: int = 0
 
     @property
     def n_w_per_wave(self) -> int:
@@ -14156,11 +14161,14 @@ class DirectDepthwiseSpatialSpec:
             self.name,
             p.short(),
             f"bwv{self.block_waves}",
+            *([f"bh{self.block_h}"] if self.block_h else []),
             flags=_scalar_name_flags(p.dtype),
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.block_h < 0:
+            raise ValueError(f"block_h must be >= 0 (got {self.block_h})")
         why = _scalar_dtype_reason("DirectDepthwiseSpatialSpec", p.dtype)
         if why is not None:
             raise ValueError(why)
@@ -14210,6 +14218,8 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups {p.groups} > wave_size {spec.wave_size}"
     if spec.n_w_per_wave == 0:
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
+    if spec.block_h < 0:
+        return False, f"block_h must be >= 0 (got {spec.block_h})"
     return True, "ok"
 
 
@@ -14241,8 +14251,10 @@ def build_direct_depthwise_spatial(
     # Two waves per SIMD: the KH x KW weights and the prefetch window push
     # larger filters just over the threshold for one wave, and the two-wave
     # budget spills a few loop-invariant weights while being faster overall.
-    # Small filters fit either way.
-    b.kernel.attrs["waves_per_eu"] = 2
+    # Small filters fit either way. A row-tiled block (block_h) of the large
+    # filters takes one wave per SIMD instead: its tile count already fills
+    # the device, and the whole register file keeps the weights out of scratch.
+    b.kernel.attrs["waves_per_eu"] = 1 if spec.block_h and p.KH * p.KW > 64 else 2
 
     io_type = _io_type(p.dtype)
 
@@ -14272,7 +14284,17 @@ def build_direct_depthwise_spatial(
     w_in_wave = b.div(t_in_wave, c_groups)
 
     bx = b.block_id_x()
-    n = b.block_id_z()
+    BH = spec.block_h
+    if BH:
+        # bz = image * h_tiles + row tile; h_tiles follows the runtime Ho.
+        bz = b.block_id_z()
+        h_tiles = b.div(b.add(params["p_Ho"], b.const_i32(BH - 1)), b.const_i32(BH))
+        n = b.div(bz, h_tiles)
+        # First padded input row of the tile (a multiple of the stride).
+        y_base = b.mul(b.mod(bz, h_tiles), b.const_i32(BH * c_stride_dw))
+    else:
+        n = b.block_id_z()
+        y_base = None
 
     # AOT: groups is a kernarg, so the W positions per wave (and with them the
     # block's W tile) are derived at run time; the host sizes the grid with
@@ -14312,9 +14334,19 @@ def build_direct_depthwise_spatial(
     c1 = b.const_i32(1)
     c_KH = b.const_i32(p.KH)
     c_stride_rv = b.const_i32(c_stride_dw)
-    # n_iters = H + KH - 1 rows; the loop walks them KH at a time.
-    n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
-    n_groups_v = b.div(b.add(n_iters_v, b.const_i32(p.KH - 1)), c_KH)
+    if BH:
+        # A row tile walks (BH - 1) * stride + KH padded input rows from y_base.
+        n_iters_c = (BH - 1) * c_stride_dw + p.KH
+        n_iters_v = b.const_i32(n_iters_c)
+        n_groups_v = b.const_i32(-(-n_iters_c // p.KH))
+    else:
+        # n_iters = H + KH - 1 rows; the loop walks them KH at a time.
+        n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
+        n_groups_v = b.div(b.add(n_iters_v, b.const_i32(p.KH - 1)), c_KH)
+
+    def abs_row(y: Value) -> Value:
+        """Padded input row of the tile-local step ``y``."""
+        return b.add(y_base, y) if BH else y
 
     # Split each input offset into a per-lane column part and a wave-uniform
     # row part. The column part -- and with it the column bounds and the lane
@@ -14360,7 +14392,7 @@ def build_direct_depthwise_spatial(
     PF = min(p.KH, -(-16 // p.KW))
     iter_args = [(f"sp_acc_{kh}", zero_f32) for kh in range(p.KH)]
     for k in range(PF):
-        for s_const, a_h in enumerate(load_row(b.const_i32(k))):
+        for s_const, a_h in enumerate(load_row(abs_row(b.const_i32(k)))):
             iter_args.append((f"sp_a_r{k}_s{s_const}", a_h))
     group_loop = b.scf_for_iter(
         c0,
@@ -14377,7 +14409,7 @@ def build_direct_depthwise_spatial(
         for j in range(p.KH):
             y_j = b.add(b.mul(grp_iv, c_KH), b.const_i32(j))
             j_valid = b.cmp_lt(y_j, n_iters_v)
-            window.append(load_row(b.add(y_j, b.const_i32(PF))))
+            window.append(load_row(abs_row(b.add(y_j, b.const_i32(PF)))))
             a_row = [b.cast_to_f32(a_h) for a_h in window.pop(0)]
 
             for s_const in range(p.KW):
@@ -14402,8 +14434,11 @@ def build_direct_depthwise_spatial(
                 flush_stride = b.cmp_eq(b.mod(p_flush_rv, c_stride_rv), c0)
                 should_flush = b.land(flush_ge, flush_stride)
 
-            ho_row_j = b.div(p_flush_rv, c_stride_rv)
+            ho_row_j = b.div(abs_row(p_flush_rv), c_stride_rv)
             store_ok = b.land(q_ok, should_flush)
+            if BH:
+                # The last row tile may run past Ho.
+                store_ok = b.land(store_ok, b.cmp_lt(ho_row_j, params["p_Ho"]))
 
             acc_val = new_accs[P_FLUSH_j]  # STATIC index
             d_off, _ = d_desc.offset(b, n=n, h=ho_row_j, w=q_out, k=ch)
@@ -14875,8 +14910,11 @@ def direct_launch_geometry(spec) -> Tuple[Tuple[int, int, int], Tuple[int, int, 
         grid = (ceil_div(p.Wo, spec.block_q), p.groups // spec.block_groups, p.N)
         return grid, (spec.threads_per_block, 1, 1)
     if isinstance(spec, DirectDepthwiseSpatialSpec):
-        # Every channel of the image lives in one wavefront.
-        return (ceil_div(p.Wo, spec.block_w), 1, p.N), (spec.threads_per_block, 1, 1)
+        # Every channel of the image lives in one wavefront; bz = image * row
+        # tiles + row tile (one tile without block_h).
+        h_tiles = ceil_div(p.Ho, spec.block_h) if spec.block_h else 1
+        grid = (ceil_div(p.Wo, spec.block_w), 1, p.N * h_tiles)
+        return grid, (spec.threads_per_block, 1, 1)
     if isinstance(spec, DirectDepthwiseSpec):
         grid = (ceil_div(p.Wo, spec.block_w), ceil_div(p.groups, spec.block_ch), p.N)
         return grid, (spec.threads_per_block, 1, 1)
