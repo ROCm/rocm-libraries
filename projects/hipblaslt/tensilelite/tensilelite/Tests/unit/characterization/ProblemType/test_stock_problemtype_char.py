@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Keyless ProblemType inputs retain develop's accepted state and name.
 
-Goldens were serialized from develop 98737a5c5f4, not from the changed parser.
+Goldens were serialized from develop before bespoke-kernel support, not from the changed parser.
 Restoring stock activation normalization and gating the grouped-beta/bias
 refusals makes these pass. Applying those rules to keyless inputs breaks them.
 """

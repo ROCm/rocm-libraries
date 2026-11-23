@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Stock emission, refusal and helper-order goldens from develop 98737a5c5f4.
+"""Stock emission, refusal and helper-order goldens from develop before bespoke-kernel support.
 
 The even-trip loop and SIMD allocation fixes must be bespoke-only. Restoring
 those gates makes the stock goldens pass; widening either gate breaks them.

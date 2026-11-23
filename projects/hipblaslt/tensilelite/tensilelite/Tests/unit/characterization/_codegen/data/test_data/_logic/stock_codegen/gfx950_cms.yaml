@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-# Stock recipe for develop 98737a5c5f4 behavior comparisons.
+# Stock recipe for comparisons with develop before bespoke-kernel support.
 ArchitectureName: gfx950
 CUCount: 256
 DefaultSolution:
