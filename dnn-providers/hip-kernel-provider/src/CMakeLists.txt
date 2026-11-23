@@ -173,7 +173,7 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
     find_program(_hkp_gfx1250_hipcc NAMES hipcc HINTS "${ROCM_PATH}/bin" REQUIRED)
     set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
     set(_hkp_sdpa_objects "")
-    foreach(_hkp_kernel IN ITEMS Gfx1250SplitKv Gfx1250GroupedBackward)
+    foreach(_hkp_kernel IN ITEMS Gfx1250SplitKv Gfx1250GroupedBackward Gfx1250Fp32Backward)
         set(_hkp_source "${_hkp_sdpa_dir}/${_hkp_kernel}.hip")
         set(_hkp_object "${CMAKE_CURRENT_BINARY_DIR}/${_hkp_kernel}.o")
         add_custom_command(
@@ -192,7 +192,8 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
     target_sources(hip_kernel_provider_impl PRIVATE
         "${_hkp_sdpa_dir}/AlgorithmEngine.cpp"
         "${_hkp_sdpa_dir}/Gfx1250SplitKvPlan.cpp"
-        "${_hkp_sdpa_dir}/Gfx1250GroupedBackwardPlan.cpp")
+        "${_hkp_sdpa_dir}/Gfx1250GroupedBackwardPlan.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250Fp32BackwardPlan.cpp")
     target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_GFX1250_SDPA_ALGORITHMS)
     target_link_libraries(hip_kernel_provider_impl PRIVATE roc::rocblas)
     target_link_libraries(hip_kernel_provider_private PRIVATE hkp_gfx1250_sdpa_kernels roc::rocblas)

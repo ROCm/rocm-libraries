@@ -97,16 +97,17 @@ off and does not require DVC artifacts for these two engines.
   Paged attention consumes device lengths and independent INT32 K/V tables
   directly, supports top-left or bottom-right windows, and can omit LSE.
   The workspace cap selects split and merge or a single-pass plan.
-- `hipkernel:gfx1250_sdpa_grouped_bwd` accepts dense FP32 D64 batch-one
-  BSHD grouped-query graphs with saved O/LSE. A tiled default-math rocBLAS
-  path bounds the score scratch for long sequences and supports diagonal
-  windows or additive bias with optional full or head-broadcast dBias.
-  It declines below its required workspace; select an existing backward
-  engine instead.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` runs FP32 backward with saved O/LSE.
+  It retains the tiled default-math rocBLAS path for compatible dense D64
+  graphs. Other supported graphs, or a workspace cap below the tiled path's
+  requirement, use a zero-workspace GPU path that recomputes scores.
+  This path supports batched and strided operands, padded and ragged
+  sequences, independent K and V head groups and widths, diagonal windows,
+  ALiBi, bias with broadcast dBias, and seeded or explicit-mask dropout.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Select the engines by name for qualification. The option does not change the
-static heuristic ranking or extend the existing engines' feature coverage.
+static heuristic ranking.
 
 ### AOTriton gfx1250 attention
 

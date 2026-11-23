@@ -445,9 +445,15 @@ private:
 
 std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap)
 {
+    if(cap == 0)
+    {
+        return fp32FallbackWorkspace(context);
+    }
     const auto problem = match(context);
     if(!problem || !supportedEnvironment())
-        return std::nullopt;
+    {
+        return fp32FallbackWorkspace(context);
+    }
     const device::ScopedDevice bind(context.deviceId);
     if(!bind.bound())
         badParam("cannot bind grouped backward workspace query device");
@@ -455,14 +461,20 @@ std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap)
     blas.create();
     rocblas_initialize();
     const auto layout = query(blas.get(), *problem, cap);
-    return layout ? std::optional<size_t>{layout->bytes()} : std::nullopt;
+    return layout ? std::optional<size_t>{layout->bytes()} : fp32FallbackWorkspace(context);
 }
 
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
 {
+    if(cap == 0)
+    {
+        return makeFp32FallbackPlan(context);
+    }
     const auto problem = match(context);
     if(!problem || !supportedEnvironment())
-        return nullptr;
+    {
+        return makeFp32FallbackPlan(context);
+    }
     const device::ScopedDevice bind(context.deviceId);
     if(!bind.bound())
         badParam("cannot bind grouped backward preparation device");
@@ -471,7 +483,10 @@ std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
     rocblas_initialize();
     const auto layout = query(blas->get(), *problem, cap);
     if(!layout)
-        return nullptr;
+    {
+        blas.reset();
+        return makeFp32FallbackPlan(context);
+    }
     checkHip(grouped_backward::resolveKernels(!problem->legacy, problem->scoreTile.reduceDbias),
              "resolve grouped backward kernels");
     return std::make_unique<GroupedPlan>(*problem, context.deviceId, *layout, std::move(blas));

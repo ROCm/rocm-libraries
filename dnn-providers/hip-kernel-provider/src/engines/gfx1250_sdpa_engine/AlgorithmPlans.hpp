@@ -22,4 +22,7 @@ std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap);
 std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap);
 
+std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context);
+std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context);
+
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine
