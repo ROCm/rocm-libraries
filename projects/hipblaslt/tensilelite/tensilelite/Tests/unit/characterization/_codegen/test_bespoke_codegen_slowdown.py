@@ -138,7 +138,8 @@ def beta_free_helpers(request, tmp_path_factory):
     path = variant(recipe, out / "beta_free.yaml",
                    problem={"UseBeta": False, "ActivationType": activation,
                             "UseBias": bias, "BiasDataTypeList": bias_types,
-                            "UseScaleAlphaVec": sav},
+                            "UseScaleAlphaVec": sav,
+                            **({"BespokeActivationType": activation} if activation != "none" else {})},
                    solution={"BespokeNarrowing": True})
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
