@@ -120,7 +120,7 @@ assert _PAD_B + 6 * 256 <= _BUF_B
 
 def fwd_rr_weight_bytes(problem: DirectConvProblem) -> int:
     """Bytes of the formatted weights (same element count as the filter)."""
-    return 2 * problem.total_k * 3 * problem.KW * ceil_div(problem.total_c, _CK) * _CK
+    return 2 * problem.total_k * 3 * problem.KW * ceil_div(problem.cpg, _CK) * _CK
 
 
 def _chan(m: int) -> int:
@@ -161,6 +161,9 @@ class FwdRrMfmaSpec:
     # chunk that DMAs the next tile's chunk, so tiles alternate the LDS buffer
     # (the odd_c two-tile loop)
     one_c: bool = False
+    # WIP: grouped (runtime group count): a K block lies in one group; its
+    # chunks read that group's cpg input channels
+    grp: bool = False
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -194,6 +197,7 @@ class FwdRrMfmaSpec:
                 "k4w": self.k4w,
                 "ctail": self.c_tail,
                 "onec": self.one_c,
+                "grp": self.grp,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -230,8 +234,10 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
     why = problem_dims_reason(p)
     if why is not None:
         return why
-    if p.groups != 1:
-        return "groups must be 1"
+    if p.groups != 1 and not spec.grp:
+        return "groups must be 1 (grp takes grouped rows)"
+    if spec.grp and (p.groups < 2 or p.kpg % spec.tk or spec.unfold):
+        return "grp: groups >= 2, a whole number of K blocks per group, no unfold"
     if p.KH != 3 or p.KW not in (3, 1) or (p.stride, p.dil_h, p.dil_w) != (1, 1, 1):
         return "3x3 or 3x1, stride 1, dilation 1 only"
     if p.pad_w < -1 or not (0 <= p.PAD <= 2 and 0 <= p.PAD_W <= p.KW - 1):
@@ -247,19 +253,19 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
     if spec.unfold and 32 * 2 * p.H * p.total_c > I32_MAX:
         return "unfold: 32 images exceed the i32 buffer range"
     if spec.one_c:
-        if p.total_c > _CK or p.total_c % 8:
+        if p.cpg > _CK or p.cpg % 8:
             return f"one_c needs C <= {_CK}, a multiple of 8"
-        if (p.total_c < _CK) != spec.c_tail or spec.odd_c:
+        if (p.cpg < _CK) != spec.c_tail or spec.odd_c:
             return "one_c: c_tail exactly when C < 64, no odd_c"
         nchk = 1
     elif spec.c_tail:
-        if p.total_c % 8 or p.total_c % _CK == 0:
+        if p.cpg % 8 or p.cpg % _CK == 0:
             return f"c_tail needs C a multiple of 8 but not of {_CK}"
-        nchk = ceil_div(p.total_c, _CK)
-    elif p.total_c % _CK:
-        return f"C {p.total_c} must be a multiple of {_CK} (c_tail takes the rest)"
+        nchk = ceil_div(p.cpg, _CK)
+    elif p.cpg % _CK:
+        return f"C {p.cpg} must be a multiple of {_CK} (c_tail takes the rest)"
     else:
-        nchk = p.total_c // _CK
+        nchk = p.cpg // _CK
     if spec.one_c:
         pass
     elif spec.odd_c:
@@ -365,7 +371,7 @@ class FwdRrWfmtSpec:
         )
 
     def launch_geometry(self):
-        granules = self.problem.total_k * 3 * self.fw * ceil_div(self.problem.total_c, _CK) * _CK // 8
+        granules = self.problem.total_k * 3 * self.fw * ceil_div(self.problem.cpg, _CK) * _CK // 8
         return (ceil_div(granules, self.threads), 1, 1), (self.threads, 1, 1)
 
 
@@ -534,7 +540,10 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     else:
         n_wt = b.div(b.add(p_Wo, ci(_TQ - 1)), ci(_TQ))
         T = b.mul(b.mul(b.mul(p_N, n_ht), n_wt), nkb)
-    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
+    GRP = spec.grp
+    CPG = b.div(C, params["p_groups"]) if GRP else C  # channels per group
+    KPG = b.div(K, params["p_groups"]) if GRP else K
+    nch = b.div(b.add(CPG, ci(_CK - 1)), ci(_CK))
     blk = b.block_id_x()
     rounds = b.div(b.add(b.sub(T, blk), ci(PERSIST - 1)), ci(PERSIST))
     img_a = b.mul(sa_n, c2)  # bytes per input / output image
@@ -548,6 +557,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         h0 = b.mul(b.mod(rest, n_ht), ci(TPV))
         n = b.div(rest, n_ht)
         valid = b.cmp_lt(t, T)
+        if GRP:  # the K block's group: its input channels start at g * cpg
+            gc = b.mul(b.mul(b.div(b.mul(kb, ci(TK)), KPG), CPG), c2)
+            return {"kb": kb, "w0": w0, "h0": h0, "n": n, "valid": valid, "gc": gc}
         if UNF:  # w0 is the first image; columns are images
             ncol = b.select(valid, b.smin(b.sub(p_N, w0), ci(_TQ)), c0)
             return {"kb": kb, "w0": c0, "h0": h0, "n": w0, "valid": valid, "ncol": ncol}
@@ -613,6 +625,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         sh = b.select(b.cmp_gt(ctx["w0"], c0), ci(PW), c0)
         h0 = b.select(ctx["valid"], b.sub(ctx["h0"], ci(PH)), ci(-(1 << 20)))
         col_b = b.add(b.mul(b.mul(b.sub(ctx["w0"], sh), C), c2), b.mul(ch, ci(_PX_B)))
+        if GRP:
+            col_b = b.add(col_b, ctx["gc"])
         return {
             "h0": opaque_s(h0),
             "col": opaque_s(col_b),
@@ -667,6 +681,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             rok = b.land(rok, real)
         row = b.mul(b.add(b.mul(h, p_Wi), b.sub(ctx["w0"], sh)), b.mul(C, c2))
         so = b.select(rok, b.add(row, b.mul(ch, ci(_PX_B))), c0)
+        if GRP:
+            so = b.add(so, ctx["gc"])
         if spec.c_tail:
             voff = c_tail_voff(u, ch, voff)
         rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
@@ -681,7 +697,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         else:
             sg = b.xor(b.div(b.mod(ln, ci(32)), ci(4)), b.div(ln, ci(32)))
             lch = b.add(b.mul(sg, ci(8)), b.mul(b.mod(ln, ci(4)), c2))
-        cok = b.cmp_lt(b.add(lch, b.mul(ch, ci(_CK))), C)
+        cok = b.cmp_lt(b.add(lch, b.mul(ch, ci(_CK))), CPG)
         return b.select(cok, voff, oob)
 
     # ---- weights ------------------------------------------------------------

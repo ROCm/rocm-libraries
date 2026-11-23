@@ -1196,8 +1196,8 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
     """WIP: an rr forward plan of the dgrad-transposed problem ``tp`` with its
     weight format swapped for the ``dg`` form, which reads the dgrad's own
     filter: two launches, no filter transpose. None when that is not cached."""
-    if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG:
-        return None
+    if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG or tp.groups != 1:
+        return None  # (the dg format reads a dense filter)
     fmt, conv = fp.steps
     kn = json.loads(fp.identity.knobs or "{}")
     did = rr_wfmt_identity(

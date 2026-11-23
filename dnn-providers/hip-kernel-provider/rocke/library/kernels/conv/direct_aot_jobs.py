@@ -3345,10 +3345,17 @@ def _knob_grid_base(
         # block (K96 / K128 would not fit the register file)
         yield dict(kw16=2, c64=True)
         yield dict(kw16=2, c64=True, odd_c=True)
-        if caps is None or caps.PAD == 1:
-            # WIP: C64 K64 (one chunk per tile)
+        if caps is None or caps.PAD in (0, 1):
+            # WIP: C64 (one chunk per tile), K64 / K128 / K256 blocks
             yield dict(kw16=2, one_c=True)
             yield dict(kw16=2, c64=True, one_c=True)
+            yield dict(one_c=True)
+            yield dict(k4w=True, one_c=True)
+        if caps is None or caps.PAD == 1:
+            # WIP: grouped rows (cpg 64 / 128 / 256), one group per K block
+            yield dict(grp=True)
+            yield dict(kw16=2, grp=True)
+            yield dict(kw16=2, one_c=True, grp=True)
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -4121,7 +4128,7 @@ def probe_problem(
             N=64 if unf else 1,
             H=64,
             W=1 if unf else 64,
-            groups=1,
+            groups=2 if (knobs or {}).get("grp") else 1,
             cpg=channels,
             kpg=768 if (knobs or {}).get("k4w") else 384,
             KH=caps.KH,
