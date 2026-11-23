@@ -4,14 +4,19 @@
 #include "AlgorithmPlans.hpp"
 #include "SplitKvLaunch.hpp"
 #include "device/ScopedDevice.hpp"
+#include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace hip_kernel_provider::gfx1250_sdpa_engine
 {
@@ -22,6 +27,26 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using Dims = std::array<int64_t, 4>;
 constexpr auto D = splitkv::HEAD_DIM;
 constexpr size_t WORKSPACE_ALIGNMENT = 32; // FP32x8 partial stores
+constexpr int MAX_PAGED_QUERY = 32;
+constexpr int MAX_PAGED_SPLITS = 16;
+constexpr int KEYS_PER_SPLIT = 256;
+constexpr int MAX_GRID_Y = 65535;
+// Leave room to round up to a full 32-key tile on the device.
+constexpr int MAX_PAGED_KEYS = std::numeric_limits<int>::max() - 31;
+
+enum Operand : size_t
+{
+    Q,
+    K,
+    V,
+    O,
+    STATS,
+    K_TABLE,
+    V_TABLE,
+    Q_LENGTH,
+    KV_LENGTH,
+    NUM_OPERANDS
+};
 
 struct Schedule
 {
@@ -41,24 +66,20 @@ constexpr Schedule SCHEDULES[] = {
 
 struct Match
 {
-    splitkv::Forward args{};
-    std::array<int64_t, 5> uids{};
-    std::array<size_t, 5> bytes{};
+    splitkv::PagedForward args{};
+    std::array<std::optional<int64_t>, NUM_OPERANDS> uids{};
+    std::array<size_t, NUM_OPERANDS> bytes{};
     size_t workspace = 0;
     bool bf16 = false;
+    bool paged = false;
 };
 
-bool plain(const SdpaAttributes& a)
+bool commonFeatures(const SdpaAttributes& a)
 {
     return a.implementation() == AttentionImplementation::AUTO
-           && a.stats_tensor_uid().has_value() && a.generate_stats().value_or(true)
            && !a.scale_tensor_uid().has_value() && !a.attn_mask_tensor_uid().has_value()
-           && !a.sink_token_tensor_uid().has_value() && !a.alibi_mask() && !a.padding_mask()
-           && !a.causal_mask() && !a.causal_mask_bottom_right() && a.left_bound().value_or(-1) == -1
-           && a.right_bound().value_or(-1) == -1 && !a.seq_len_q_tensor_uid().has_value()
-           && !a.seq_len_kv_tensor_uid().has_value() && !a.cu_seq_len_q_tensor_uid().has_value()
-           && !a.cu_seq_len_kv_tensor_uid().has_value() && !a.max_seq_len_kv().has_value()
-           && !a.page_table_k_tensor_uid().has_value() && !a.page_table_v_tensor_uid().has_value()
+           && !a.sink_token_tensor_uid().has_value() && !a.alibi_mask()
+           && !a.cu_seq_len_q_tensor_uid().has_value() && !a.cu_seq_len_kv_tensor_uid().has_value()
            && !a.block_mask_tensor_uid().has_value() && a.dropout_probability().value_or(0) == 0
            && !a.seed_tensor_uid().has_value() && !a.offset_tensor_uid().has_value()
            && !a.dropout_mask_tensor_uid().has_value() && !a.dropout_scale_tensor_uid().has_value()
@@ -68,6 +89,16 @@ bool plain(const SdpaAttributes& a)
            && !a.descale_s_tensor_uid().has_value() && !a.scale_s_tensor_uid().has_value()
            && !a.scale_o_tensor_uid().has_value() && !a.amax_s_tensor_uid().has_value()
            && !a.amax_o_tensor_uid().has_value();
+}
+
+bool plain(const SdpaAttributes& a)
+{
+    return commonFeatures(a) && a.stats_tensor_uid().has_value() && a.generate_stats().value_or(true)
+           && !a.padding_mask() && !a.causal_mask() && !a.causal_mask_bottom_right()
+           && a.left_bound().value_or(-1) == -1 && a.right_bound().value_or(-1) == -1
+           && !a.seq_len_q_tensor_uid().has_value() && !a.seq_len_kv_tensor_uid().has_value()
+           && !a.max_seq_len_kv().has_value() && !a.page_table_k_tensor_uid().has_value()
+           && !a.page_table_v_tensor_uid().has_value();
 }
 
 bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
@@ -86,25 +117,21 @@ bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
     return true;
 }
 
-std::optional<Match> match(const MatchContext& context, size_t cap)
+std::optional<Match> matchDense(const MatchContext& context, const SdpaAttributes& a, size_t cap)
 {
-    const std::string_view arch = context.deviceProperties.gcnArchName;
-    const auto wave = context.deviceProperties.warpSize;
-    const auto* a = graph::sdpaNode(context);
-    if(arch.substr(0, arch.find(':')) != "gfx1250" || (wave != 0 && wave != 32)
-       || a == nullptr || context.graph.getGraph().is_override_shape_enabled()
-       || !graph::computesInFloat(context) || !plain(*a))
+    if(!plain(a))
     {
         return std::nullopt;
     }
 
     Match m;
-    m.uids = {a->q_tensor_uid(), a->k_tensor_uid(), a->v_tensor_uid(), a->o_tensor_uid(),
-              *a->stats_tensor_uid()};
+    auto& args = m.args.base;
+    m.uids = {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
+              *a.stats_tensor_uid()};
     std::array<const TensorAttributes*, 5> tensors{};
     for(size_t i = 0; i < tensors.size(); ++i)
     {
-        const auto* t = graph::findTensor(context, m.uids[i]);
+        const auto* t = graph::findTensor(context, *m.uids[i]);
         if(t == nullptr || !graph::isWellFormedOperand(*t) || t->ragged_offset_tensor_uid().has_value()
            || t->ragged_offset_multiplier() != 1 || !graph::declaresAlignment(*t, i == 4 ? 4 : 16))
         {
@@ -122,9 +149,9 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
 
     const auto p = graph::problemFor(*tensors[0], *tensors[1]);
     const auto dtype = p.dataType;
-    const auto scale = a->attn_scale_value().value_or(1.0f);
+    const auto scale = a.attn_scale_value().value_or(1.0f);
     if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF) || p.headSize != D
-       || (a->mma_core_mode() != DataType::UNSET && a->mma_core_mode() != dtype)
+       || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != dtype)
        || !(static_cast<double>(scale) >= -graph::MAX_SOFTMAX_SCALE
             && static_cast<double>(scale) <= graph::MAX_SOFTMAX_SCALE))
     {
@@ -141,7 +168,7 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
         const Dims q{s.b, s.h, s.sq, D}, kv{s.b, s.hk, s.sk, D}, stats{s.b, s.h, s.sq, 1};
         const std::array<Dims, 5> dimensions{q, kv, kv, q, stats};
         const std::array<splitkv::Stride*, 5> strides{
-            &m.args.q, &m.args.k, &m.args.v, &m.args.o, &m.args.stats};
+            &args.q, &args.k, &args.v, &args.o, &args.stats};
         for(size_t i = 0; i < tensors.size(); ++i)
         {
             const auto& t = *tensors[i];
@@ -159,26 +186,254 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
             m.bytes[i] = static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3])
                          * (i == 4 ? sizeof(float) : sizeof(uint16_t));
         }
-        m.args.batch = s.b;
-        m.args.heads = s.h;
-        m.args.kv_heads = s.hk;
-        m.args.sq = s.sq;
-        m.args.sk = s.sk;
-        m.args.scale = scale;
-        m.args.splits = m.bf16 ? s.bfSplits : s.f16Splits;
-        if(m.args.splits > 1)
+        args.batch = s.b;
+        args.heads = s.h;
+        args.kv_heads = s.hk;
+        args.sq = s.sq;
+        args.sk = s.sk;
+        args.scale = scale;
+        args.splits = m.bf16 ? s.bfSplits : s.f16Splits;
+        if(args.splits > 1)
         {
-            m.workspace = static_cast<size_t>(s.b * s.h * s.sq * m.args.splits * (D + 2))
+            m.workspace = static_cast<size_t>(s.b * s.h * s.sq * args.splits * (D + 2))
                           * sizeof(float);
             if(m.workspace > cap)
             {
                 m.workspace = 0;
-                m.args.splits = 1;
+                args.splits = 1;
             }
         }
         return m;
     }
     return std::nullopt;
+}
+
+bool output(size_t i)
+{
+    return i == O || i == STATS;
+}
+
+constexpr int64_t alignment(size_t i)
+{
+    return i <= O ? 16 : 4;
+}
+
+struct View
+{
+    Dims dims{};
+    splitkv::Stride stride{};
+};
+
+// Bounds the full address span, including holes in a strided cache/table,
+// before any dimensions or strides are narrowed or passed to the GPU.
+bool readView(const TensorAttributes& t, size_t role, View& view, size_t& bytes)
+{
+    const bool vector = role <= O;
+    if(!graph::isWellFormedOperand(t) || t.ragged_offset_tensor_uid().has_value()
+       || t.ragged_offset_multiplier() != 1 || !graph::declaresAlignment(t, alignment(role))
+       || (vector && t.strides()->Get(3) != 1))
+    {
+        return false;
+    }
+
+    const int64_t item = vector ? sizeof(uint16_t) : sizeof(int32_t);
+    constexpr auto limit = std::numeric_limits<std::ptrdiff_t>::max();
+    std::array<std::pair<int64_t, int64_t>, 4> axes{}; // stride, extent
+    for(uint32_t i = 0; i < view.dims.size(); ++i)
+    {
+        const auto dim = t.dims()->Get(i);
+        const auto stride = t.strides()->Get(i);
+        if(stride < 0)
+        {
+            return false;
+        }
+        view.dims[i] = dim;
+        if(dim == 1)
+        {
+            continue; // arbitrary nonnegative strides on singleton axes
+        }
+        if(stride == 0 || (vector && i < 3 && stride % (alignment(role) / item) != 0))
+        {
+            return false;
+        }
+        axes[i] = {stride, dim};
+    }
+    view.stride = {axes[0].first, axes[1].first, axes[2].first};
+    const bool writes = output(role);
+    if(writes)
+    {
+        // Each written stride must clear the whole span of its inner axes.
+        std::sort(axes.begin(), axes.end());
+    }
+    int64_t span = 1;
+    for(const auto& [stride, dim] : axes)
+    {
+        if(stride == 0) // singleton
+        {
+            continue;
+        }
+        if((writes && stride < span) || stride > (limit / item - span) / (dim - 1))
+        {
+            return false;
+        }
+        span += (dim - 1) * stride;
+    }
+    bytes = static_cast<size_t>(span * item);
+    return true;
+}
+
+std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttributes& a, size_t cap)
+{
+    // Padding is defined by the presence of both lengths (SEM-008), regardless
+    // of whether the producer also sets padding_mask.
+    const bool stats = a.stats_tensor_uid().has_value();
+    if(!commonFeatures(a) || a.generate_stats().value_or(stats) != stats
+       || !a.page_table_k_tensor_uid() || !a.page_table_v_tensor_uid()
+       || !a.seq_len_q_tensor_uid() || !a.seq_len_kv_tensor_uid())
+    {
+        return std::nullopt;
+    }
+
+    asm_sdpa_engine::plan_utils::DiagonalBand band{};
+    try
+    {
+        band = asm_sdpa_engine::plan_utils::resolveDiagonalBand(a);
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException&)
+    {
+        return std::nullopt;
+    }
+    if(band.alignment != DiagonalAlignment::TOP_LEFT
+       && band.alignment != DiagonalAlignment::BOTTOM_RIGHT)
+    {
+        return std::nullopt;
+    }
+
+    Match m;
+    m.paged = true;
+    m.uids = {a.q_tensor_uid(),
+              a.k_tensor_uid(),
+              a.v_tensor_uid(),
+              a.o_tensor_uid(),
+              std::nullopt,
+              *a.page_table_k_tensor_uid(),
+              *a.page_table_v_tensor_uid(),
+              *a.seq_len_q_tensor_uid(),
+              *a.seq_len_kv_tensor_uid()};
+    if(stats)
+    {
+        m.uids[STATS] = *a.stats_tensor_uid();
+    }
+    const auto* q = graph::findTensor(context, *m.uids[Q]);
+    const auto dtype = q != nullptr ? q->data_type() : DataType::UNSET;
+    const auto scale = a.attn_scale_value().value_or(1.0f);
+    if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF)
+       || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != dtype)
+       || !(static_cast<double>(scale) >= -graph::MAX_SOFTMAX_SCALE
+            && static_cast<double>(scale) <= graph::MAX_SOFTMAX_SCALE))
+    {
+        return std::nullopt;
+    }
+
+    std::array<View, NUM_OPERANDS> views{};
+    for(size_t i = 0; i < views.size(); ++i)
+    {
+        if(!m.uids[i])
+        {
+            continue;
+        }
+        const auto* t = graph::findTensor(context, *m.uids[i]);
+        const auto expected = i <= O ? dtype : i == STATS ? DataType::FLOAT : DataType::INT32;
+        if(t == nullptr || t->data_type() != expected || !readView(*t, i, views[i], m.bytes[i]))
+        {
+            return std::nullopt;
+        }
+        for(size_t j = 0; j < i; ++j)
+        {
+            if((output(i) || output(j)) && m.uids[i] == m.uids[j])
+            {
+                return std::nullopt;
+            }
+        }
+    }
+
+    const auto [b, h, sq, d] = views[Q].dims;
+    const auto [kp, hk, ks, kd] = views[K].dims;
+    const auto [vp, hv, vs, vd] = views[V].dims;
+    if(d != D || kd != D || vd != D || hv != hk || h % hk != 0 || sq > MAX_PAGED_QUERY
+       || b > MAX_GRID_Y / hk || h > graph::INT32_LIMIT
+       || views[O].dims != views[Q].dims || (stats && views[STATS].dims != Dims{b, h, sq, 1})
+       || views[Q_LENGTH].dims != Dims{b, 1, 1, 1} || views[KV_LENGTH].dims != Dims{b, 1, 1, 1}
+       || kp > graph::INT32_LIMIT || vp > graph::INT32_LIMIT
+       || ks > graph::INT32_LIMIT || vs > graph::INT32_LIMIT)
+    {
+        return std::nullopt;
+    }
+    const auto nrows = b * h * sq;
+    // The merge launches one wave per row. Keep its work-item grid in range.
+    if(nrows > graph::INT32_LIMIT / 32)
+    {
+        return std::nullopt;
+    }
+
+    const auto kw = views[K_TABLE].dims[2], vw = views[V_TABLE].dims[2];
+    if(views[K_TABLE].dims != Dims{b, 1, kw, 1} || views[V_TABLE].dims != Dims{b, 1, vw, 1}
+       || kw > graph::INT32_LIMIT || vw > graph::INT32_LIMIT)
+    {
+        return std::nullopt;
+    }
+    // Both sides are paged and neither bias nor RNG dump is supported, so the
+    // SEM-009 inferred extent is the smaller capacity. Widths must be exact.
+    const auto sk = a.max_seq_len_kv() ? int64_t{*a.max_seq_len_kv()} : std::min(kw * ks, vw * vs);
+    if(sk <= 0 || sk > MAX_PAGED_KEYS || kw != 1 + (sk - 1) / ks || vw != 1 + (sk - 1) / vs)
+    {
+        return std::nullopt;
+    }
+
+    m.bf16 = dtype == DataType::BFLOAT16;
+    auto& p = m.args;
+    p.base = {views[Q].stride, views[K].stride, views[V].stride, views[O].stride, views[STATS].stride,
+              static_cast<int>(b), static_cast<int>(h), static_cast<int>(hk), static_cast<int>(sq),
+              static_cast<int>(sk), 1, scale};
+    p.k_page = {static_cast<int>(ks), static_cast<int>(kp), static_cast<int>(kw),
+                views[K_TABLE].stride.b, views[K_TABLE].stride.s};
+    p.v_page = {static_cast<int>(vs), static_cast<int>(vp), static_cast<int>(vw),
+                views[V_TABLE].stride.b, views[V_TABLE].stride.s};
+    p.q_length_stride = views[Q_LENGTH].stride.b;
+    p.kv_length_stride = views[KV_LENGTH].stride.b;
+    // Any larger bound covers the cache/query span for all valid actual lengths.
+    const auto maxDistance = std::max(sq, sk);
+    p.left = static_cast<int>(std::min(band.leftBound, maxDistance));
+    p.right = static_cast<int>(std::min(band.rightBound, maxDistance));
+    p.bottom_right = band.alignment == DiagonalAlignment::BOTTOM_RIGHT;
+
+    // A narrow sliding band does not need to launch splits across the entire
+    // cache. When scratch does not fit, run the same tiles in one workgroup.
+    const auto span = p.left < 0 || p.right < 0 ? sk : std::min(sk, int64_t{p.left} + p.right + sq);
+    const auto splits = std::min<int64_t>(MAX_PAGED_SPLITS, 1 + (span - 1) / KEYS_PER_SPLIT);
+    const auto bytesPerSplit = static_cast<size_t>(nrows) * (D + 2) * sizeof(float);
+    if(splits > 1 && static_cast<size_t>(splits) <= cap / bytesPerSplit)
+    {
+        p.base.splits = static_cast<int>(splits);
+        m.workspace = bytesPerSplit * static_cast<size_t>(splits);
+    }
+    return m;
+}
+
+std::optional<Match> match(const MatchContext& context, size_t cap)
+{
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    const auto wave = context.deviceProperties.warpSize;
+    const auto* a = graph::sdpaNode(context);
+    if(arch.substr(0, arch.find(':')) != "gfx1250" || (wave != 0 && wave != 32)
+       || a == nullptr || context.graph.getGraph().is_override_shape_enabled()
+       || !graph::computesInFloat(context))
+    {
+        return std::nullopt;
+    }
+    return a->page_table_k_tensor_uid() || a->page_table_v_tensor_uid()
+               ? matchPaged(context, *a, cap)
+               : matchDense(context, *a, cap);
 }
 
 [[noreturn]] void badBuffer(const char* detail)
@@ -208,17 +463,22 @@ public:
         {
             badBuffer("gfx1250 split-KV: missing device buffer list");
         }
-        std::array<void*, 5> ptrs{};
+        std::array<void*, NUM_OPERANDS> ptrs{};
         for(size_t i = 0; i < ptrs.size(); ++i)
         {
-            auto* ptr = hipdnn_plugin_sdk::findDeviceBuffer(_matched.uids[i], buffers, count).ptr;
-            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % (i == 4 ? 4 : 16) != 0)
+            if(!_matched.uids[i])
+            {
+                continue;
+            }
+            auto* ptr = hipdnn_plugin_sdk::findDeviceBuffer(*_matched.uids[i], buffers, count).ptr;
+            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % static_cast<uintptr_t>(alignment(i)) != 0)
             {
                 badBuffer("gfx1250 split-KV: null or misaligned operand");
             }
-            for(size_t j = 0; i >= 3 && j < i; ++j)
+            for(size_t j = 0; j < i; ++j)
             {
-                if(overlaps(ptr, _matched.bytes[i], ptrs[j], _matched.bytes[j]))
+                if(ptrs[j] && (output(i) || output(j))
+                   && overlaps(ptr, _matched.bytes[i], ptrs[j], _matched.bytes[j]))
                 {
                     badBuffer("gfx1250 split-KV: overlapping output and operand");
                 }
@@ -233,17 +493,17 @@ public:
             }
             for(size_t i = 0; i < ptrs.size(); ++i)
             {
-                if(overlaps(workspace, _matched.workspace, ptrs[i], _matched.bytes[i]))
+                if(ptrs[i] && overlaps(workspace, _matched.workspace, ptrs[i], _matched.bytes[i]))
                 {
                     badBuffer("gfx1250 split-KV: workspace overlaps an operand");
                 }
             }
         }
-        const splitkv::Buffers args{static_cast<const uint16_t*>(ptrs[0]),
-                                   static_cast<const uint16_t*>(ptrs[1]),
-                                   static_cast<const uint16_t*>(ptrs[2]),
-                                   static_cast<uint16_t*>(ptrs[3]),
-                                   static_cast<float*>(ptrs[4]),
+        const splitkv::Buffers args{static_cast<const uint16_t*>(ptrs[Q]),
+                                   static_cast<const uint16_t*>(ptrs[K]),
+                                   static_cast<const uint16_t*>(ptrs[V]),
+                                   static_cast<uint16_t*>(ptrs[O]),
+                                   static_cast<float*>(ptrs[STATS]),
                                    static_cast<float*>(workspace)};
         const auto stream = handle.getStream();
         int streamDevice = -1;
@@ -257,7 +517,17 @@ public:
         {
             badBuffer("gfx1250 split-KV: cannot bind execution device");
         }
-        const auto status = splitkv::launchForward(_matched.bf16, _matched.args, args, stream);
+        const auto status = _matched.paged
+                                ? splitkv::launchPagedForward(
+                                      _matched.bf16,
+                                      _matched.args,
+                                      {args,
+                                       static_cast<const int32_t*>(ptrs[K_TABLE]),
+                                       static_cast<const int32_t*>(ptrs[V_TABLE]),
+                                       static_cast<const int32_t*>(ptrs[Q_LENGTH]),
+                                       static_cast<const int32_t*>(ptrs[KV_LENGTH])},
+                                      stream)
+                                : splitkv::launchForward(_matched.bf16, _matched.args.base, args, stream);
         if(status != hipSuccess)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(

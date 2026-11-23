@@ -39,5 +39,33 @@ struct Buffers
     float* ws;
 };
 
+struct Page
+{
+    int tokens, count, width;
+    int64_t batch_stride, entry_stride;
+};
+
+struct PagedForward
+{
+    Forward base;
+    Page k_page, v_page;
+    int64_t q_length_stride, kv_length_stride;
+    int left, right; // inclusive distances from the diagonal (-1 = unbounded)
+    bool bottom_right;
+};
+
+struct PagedBuffers
+{
+    Buffers base;
+    const int32_t* k_table;
+    const int32_t* v_table;
+    const int32_t* q_length;
+    const int32_t* kv_length;
+};
+
+hipError_t launchPagedForward(bool bf16,
+                              const PagedForward& shape,
+                              const PagedBuffers& buffers,
+                              hipStream_t stream);
 hipError_t launchForward(bool bf16, const Forward& shape, const Buffers& buffers, hipStream_t stream);
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv

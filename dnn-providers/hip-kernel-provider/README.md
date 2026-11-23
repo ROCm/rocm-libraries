@@ -93,11 +93,15 @@ matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
 off and does not require DVC artifacts for these two engines.
 
 - `hipkernel:gfx1250_sdpa_split_kv` accepts the tuned dense BF16/FP16 D128
-  short-query shapes with FP32 LSE. The workspace cap selects either the tuned
-  split and merge or a single-pass, zero-workspace plan.
-- `hipkernel:gfx1250_sdpa_grouped_bwd` accepts the tuned dense FP32 D64
-  batch-one BSHD shapes with saved O/LSE. It uses default-math rocBLAS and
-  declines when the workspace cap is too low; select an existing backward
+  shapes with FP32 LSE, and paged BF16/FP16 D128 queries up to 32 tokens.
+  Paged attention consumes device lengths and independent INT32 K/V tables
+  directly, supports top-left or bottom-right windows, and can omit LSE.
+  The workspace cap selects split and merge or a single-pass plan.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` accepts dense FP32 D64 batch-one
+  BSHD grouped-query graphs with saved O/LSE. A tiled default-math rocBLAS
+  path bounds the score scratch for long sequences and supports diagonal
+  windows or additive bias with optional full or head-broadcast dBias.
+  It declines below its required workspace; select an existing backward
   engine instead.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.

@@ -70,6 +70,59 @@ __global__ __launch_bounds__(THREADS) void derivativeKernel(float* p,
     }
 }
 
+__global__ __launch_bounds__(THREADS) void derivativeTileKernel(
+    Geometry g, ScoreTile tile, float* p, float* ds, const float* delta, const float* lse,
+    const float* bias, float* dbias)
+{
+    const int row = blockIdx.x;
+    int token, head;
+    queryCoords(row, g.seq, g.heads / g.kvHeads, token, head);
+    token += tile.queryBegin;
+    const auto norm = lse[token * g.statsSeq + head * g.statsHead];
+    const auto diagonal = static_cast<int64_t>(token) + tile.diagonalOffset;
+    for(int col = threadIdx.x; col < g.cols; col += THREADS)
+    {
+        const int key = tile.keyBegin + col;
+        const int i = row * g.cols + col;
+        float probability = 0.0F;
+        float grad = 0.0F;
+        // A fully masked row may save -inf rather than a finite LSE. Do not
+        // reconstruct its probabilities (nor multiply a masked dP by zero).
+        if((tile.windowLeft == -1 || diagonal - key < tile.windowLeft)
+           && (tile.windowRight == -1 || key - diagonal <= tile.windowRight)
+           && norm != -INFINITY)
+        {
+            const float logit = bias == nullptr
+                                    ? fmaf(g.scale, p[i], -norm)
+                                    : fmaf(g.scale, p[i],
+                                           bias[head * tile.biasHead + token * tile.biasSeq + key])
+                                          - norm;
+            probability = expf(logit);
+            grad = probability * (ds[i] - delta[row]);
+        }
+        p[i] = probability;
+        ds[i] = grad;
+        if(dbias != nullptr && !tile.reduceDbias)
+            dbias[head * tile.dbiasHead + token * tile.dbiasSeq + key] = grad;
+    }
+}
+
+__global__ __launch_bounds__(THREADS) void reduceDbiasKernel(
+    Geometry g, ScoreTile tile, const float* ds, float* dbias)
+{
+    const int token = blockIdx.x;
+    const int group = g.heads / g.kvHeads;
+    for(int col = threadIdx.x; col < g.cols; col += THREADS)
+    {
+        // Each output (query, key) is owned by exactly one tile and thread.
+        float sum = 0.0F;
+        for(int kv = 0; kv < g.kvHeads; ++kv)
+            for(int h = 0; h < group; ++h)
+                sum += ds[((kv * g.seq + token) * group + h) * g.cols + col];
+        dbias[(tile.queryBegin + token) * tile.dbiasSeq + tile.keyBegin + col] = sum;
+    }
+}
+
 __global__ __launch_bounds__(THREADS) void scatterKernel(const float* packedDq, float* dq,
                                                           int rows, int seq, int heads, int group)
 {
@@ -86,12 +139,16 @@ __global__ __launch_bounds__(THREADS) void scatterKernel(const float* packedDq, 
 }
 } // namespace
 
-hipError_t resolveKernels()
+hipError_t resolveKernels(bool useScoreTile, bool reduceDbias)
 {
     hipFuncAttributes attributes{};
     auto status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(packKernel));
     if(status == hipSuccess)
-        status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(derivativeKernel));
+        status = hipFuncGetAttributes(&attributes, useScoreTile
+            ? reinterpret_cast<const void*>(derivativeTileKernel)
+            : reinterpret_cast<const void*>(derivativeKernel));
+    if(status == hipSuccess && reduceDbias)
+        status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(reduceDbiasKernel));
     if(status == hipSuccess)
         status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(scatterKernel));
     return status;
@@ -111,6 +168,20 @@ hipError_t derivative(hipStream_t stream, const Geometry& g, float* p, float* ds
     derivativeKernel<<<g.rows(), THREADS, 0, stream>>>(
         p, ds, delta, lse, g.seq, g.group(), g.cols, g.scale, g.statsSeq, g.statsHead);
     return hipGetLastError();
+}
+
+hipError_t derivativeTile(hipStream_t stream, const Geometry& g, const ScoreTile& tile,
+                          float* p, float* ds, const float* delta, const float* lse,
+                          const float* bias, float* dbias)
+{
+    derivativeTileKernel<<<g.rows(), THREADS, 0, stream>>>(g, tile, p, ds, delta, lse, bias, dbias);
+    auto status = hipGetLastError();
+    if(status == hipSuccess && tile.reduceDbias)
+    {
+        reduceDbiasKernel<<<g.seq, THREADS, 0, stream>>>(g, tile, ds, dbias);
+        status = hipGetLastError();
+    }
+    return status;
 }
 
 hipError_t scatter(hipStream_t stream, const Geometry& g, const float* packedDq, float* dq)
