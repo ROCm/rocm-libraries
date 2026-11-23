@@ -127,6 +127,10 @@ class DirectWgradTiledSpec:
     # (WgradSlabFoldSpec) sums into the 16-bit dW: the call is this launch and
     # the fold, with no zero-fill and no cast.
     slab: bool = False
+    # WIP (L64): each segment addresses dY / X through descriptors rebased
+    # (64-bit) to its first image, so one launch covers a batch whose
+    # operands pass the 2^31-byte buffer range (A_bytes / B_bytes unused).
+    l64: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -249,6 +253,8 @@ class DirectWgradTiledSpec:
             flags["gp"] = True
         if self.slab:
             flags["sl"] = True
+        if self.l64:
+            flags["l64"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -358,6 +364,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
+    if spec.l64 and spec.unfold_n * 2 * max(
+        p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c
+    ) >= (1 << 31) - 1:
+        return False, "l64: a segment's images exceed the i32 buffer range"
     if spec.row_unroll < 0:
         return False, "row_unroll must be >= 0"
     if spec.target_blocks < 1:
@@ -617,8 +627,10 @@ def build_direct_wgrad_tiled(
         wave_k_id = b.mod(wave, ci(spec.waves_k))
         wave_c_id = b.div(wave, ci(spec.waves_k))
 
-    a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
-    b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
+    L64 = spec.l64
+    if not L64:
+        a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
+        b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
 
     # ---- LDS: one allocation per ring buffer (one alias scope each) ---------
     dy_bufs = [
@@ -668,6 +680,17 @@ def build_direct_wgrad_tiled(
     sx_h = params["p_X_stride_hi"]
     sx_w = params["p_X_stride_wi"]
 
+    def seg_rsrcs(n0: Value):
+        """L64: dY / X descriptors of the segment's images n0 .. n0 + UN - 1
+        (a 64-bit rebased base; images past N are masked by the lanes)."""
+        n0 = b.readfirstlane(n0)
+        out = []
+        for ptr, sn in ((params["A"], sdy_n), (params["B"], sx_n)):
+            img_b = b.mul(sn, c_two)
+            base = b.global_ptr_offset(ptr, b.mul(b.zext(n0, I64), b.zext(img_b, I64)))
+            out.append(b.buffer_rsrc(base, b.mul(ci(UN), img_b)))
+        return out
+
     def seg_lane_offsets(n0: Value, q0: Value):
         """Per-instruction (lane offset in elements, lane valid) for one strip."""
         dy = []
@@ -675,7 +698,10 @@ def build_direct_wgrad_tiled(
             n_i = b.add(n0, img)
             wo = b.add(q0, col)
             ok = b.land(okr, b.land(b.cmp_lt(wo, p_Wo), b.cmp_lt(n_i, p_N)))
-            off = b.add(b.add(b.mul(n_i, sdy_n), b.mul(wo, sdy_w)), b.add(k_blk0, ch))
+            off = b.add(
+                b.add(b.mul(img if L64 else n_i, sdy_n), b.mul(wo, sdy_w)),
+                b.add(k_blk0, ch),
+            )
             dy.append((off, ok))
         xs = []
         for img, col, ch, okr in x_lanes:
@@ -685,13 +711,18 @@ def build_direct_wgrad_tiled(
                 okr,
                 b.land(b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, p_W)), b.cmp_lt(n_i, p_N)),
             )
-            off = b.add(b.add(b.mul(n_i, sx_n), b.mul(wi, sx_w)), b.add(c_glb0, ch))
+            off = b.add(
+                b.add(b.mul(img if L64 else n_i, sx_n), b.mul(wi, sx_w)),
+                b.add(c_glb0, ch),
+            )
             xs.append((off, ok))
-        return dy, xs
+        if L64:
+            return dy, xs, *seg_rsrcs(n0)
+        return dy, xs, a_rsrc, b_rsrc
 
     def issue_row(buf: int, t: Value, h0: Value, h_end: Value, lane_offs, t_end: Value):
         """DMA row ``t`` of the segment into buffer ``buf``."""
-        dy_offs, x_offs = lane_offs
+        dy_offs, x_offs, a_rsrc, b_rsrc = lane_offs
         hi = b.add(h0, b.sub(t, ci(T_PRO)))
         ho = b.add(hi, ci(PAD))
         live = b.cmp_lt(t, t_end)
