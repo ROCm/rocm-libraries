@@ -62,6 +62,76 @@ def test_parsed_single_type_survives_reparse(name):
 
 
 @pytest.mark.parametrize("name", FORWARD)
+def test_activation_object_without_bespoke_key_keeps_develop_normalization(name):
+    # Develop normalizes a single type to none whether the config holds its name or an
+    # ActivationType object; only the BespokeActivationType key requests one.
+    assert make_pt(Activation=True, ActivationType=ActivationType(name))["ActivationType"] == "none"
+    reparsed = dict(make_pt(Activation=True, ActivationType="hipblaslt_all").state)
+    reparsed["ActivationType"] = ActivationType(name)
+    assert ProblemType(reparsed, False)["ActivationType"] == "none"
+
+
+@pytest.mark.parametrize("name", ["none", "all", "hipblaslt_all"])
+def test_stock_serialized_problem_type_has_no_bespoke_key(name):
+    from tensilelite.SolutionStructs.Problem import problemTypeToEnum
+    state = copy.deepcopy(make_pt(Activation=name != "none", ActivationType=name).state)
+    problemTypeToEnum(state)
+    assert "BespokeActivationType" not in state
+    assert state["ActivationType"] == name
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_merged_logic_keeps_single_type(name, tmp_path):
+    # TensileMergeLibrary writes the merged logic from the re-parsed ProblemType state.
+    from tensilelite.TensileMergeLibrary import compareProblemType
+    doc = yaml.safe_load(variant(tmp_path, name).read_text())
+    original, incoming = copy.deepcopy(doc), copy.deepcopy(doc)
+    compareProblemType(original, incoming)
+    written = yaml.safe_load(yaml.safe_dump(original["ProblemType"]))
+    reparsed = ProblemType(written, False)
+    assert reparsed["ActivationType"] == name
+    assert str(reparsed) == str(ProblemType(doc["ProblemType"], False))
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_written_solutions_keep_single_type(name, harness, tmp_path):
+    # Benchmarking writes its solutions with LibraryIO.writeSolutions and reads them back.
+    from tensilelite import LibraryIO
+    from tensilelite.SolutionStructs.Problem import ProblemSizes
+    path = tmp_path / "solutions.yaml"
+    with harness._isolated_globals():
+        sol, = harness._solutions_from_logic_unguarded(variant(tmp_path, name))
+        before = str(sol)
+        sizes = ProblemSizes(sol["ProblemType"], [{"Exact": [256, 256, 1, 256]}])
+        LibraryIO.writeSolutions(str(path), sizes, None, None, [sol])
+        _, (reread,) = LibraryIO.parseSolutionsFile(str(path), harness.get_assembler(), False, False,
+                                                    False, harness.get_isa_info_map())
+        assert reread["ProblemType"]["ActivationType"] == name
+        assert str(reread) == before
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_created_library_logic_keeps_single_type(name, harness, tmp_path):
+    # LibraryLogic writes the analysed logic with LibraryIO.createLibraryLogic.
+    from tensilelite import LibraryIO
+    source = variant(tmp_path, name)
+    with harness._isolated_globals():
+        logic = LibraryIO.parseLibraryLogicFile(str(source), harness.get_assembler(), False, False, False,
+                                                harness.get_isa_info_map(), False)
+        data = LibraryIO.createLibraryLogic(logic.schedule, logic.architecture, ["Device 0000"],
+                                            "Prediction",
+                                            (logic.problemType, logic.solutions, None, None, None,
+                                             None, None, "DeviceEfficiency"))
+    written = tmp_path / "written" / source.name
+    written.parent.mkdir()
+    LibraryIO.writeYAML(str(written), data, explicit_start=False, explicit_end=False, sort_keys=False)
+    assert emit(harness, written) == emit(harness, source)
+    sol, = harness.solutions_from_logic(written)
+    assert sol["ProblemType"]["ActivationType"] == name
+    assert sol["BespokeNarrowing"] is True
+
+
+@pytest.mark.parametrize("name", FORWARD)
 @pytest.mark.parametrize("activation", [True, False, None], ids=["active", "inactive", "keyless"])
 def test_plain_single_name_keeps_develop_normalization(name, activation):
     config = {"ActivationType": name} if activation is None else {"Activation": activation, "ActivationType": name}
