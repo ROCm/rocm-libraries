@@ -4148,6 +4148,31 @@ GFX950_EXTRA_CELLS = (
         0,
         dict(pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_tail=True, row_unroll=0, rows_per_seg=0, slab=True, target_blocks=256, unfold_n=4, wave_c16=2, wave_k16=2, waves_c=1, waves_k=2),
     ),
+    # opt16: tiled wgrad cells for the n240 322x182 fp16 twin-label rows (l64 two-group, unfold 4 / 1)
+    (
+        "direct_wgrad_tiled",
+        "fp16",
+        3,
+        3,
+        0,
+        0,
+        1,
+        0,
+        0,
+        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=4, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+    ),
+    (
+        "direct_wgrad_tiled",
+        "fp16",
+        3,
+        3,
+        0,
+        0,
+        1,
+        0,
+        0,
+        dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=164, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
+    ),
 )
 
 
