@@ -301,12 +301,8 @@ namespace TensileLite
 
             // OLC's re-rank: it re-orders Origami's order and takes the predicate
             // verdicts of the configs it offers.
-            OrigamiOLC::RerankSource<MyProblem,
-                                       MySolution,
-                                       decltype(matches),
-                                       decltype(keepOrder)>
-                rerankSource(
-                    problem, hardware, solution_list, solution_name_ids, matches, keepOrder);
+            OrigamiOLC::RerankSource<MyProblem, MySolution, decltype(matches), decltype(keepOrder)>
+                rerankSource(solution_list, solution_name_ids, matches, keepOrder);
 
 #endif
 
