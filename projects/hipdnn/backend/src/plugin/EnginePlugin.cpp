@@ -275,15 +275,15 @@ std::vector<int64_t>
 
     engineIds.resize(numEngines);
 
-    std::sort(engineIds.begin(), engineIds.end());
-    if(std::adjacent_find(engineIds.begin(), engineIds.end()) != engineIds.end())
+    // The provider's order is a preference for engines that the fallback
+    // policy does not rank explicitly. Validate without sorting it away.
+    for(auto it = engineIds.begin(); it != engineIds.end(); ++it)
     {
-        throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "Duplicate engine IDs found");
-    }
-
-    for(const auto engineId : engineIds)
-    {
-        if(std::find(_allEngineIds.begin(), _allEngineIds.end(), engineId) == _allEngineIds.end())
+        if(std::find(engineIds.begin(), it, *it) != it)
+        {
+            throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "Duplicate engine IDs found");
+        }
+        if(std::find(_allEngineIds.begin(), _allEngineIds.end(), *it) == _allEngineIds.end())
         {
             throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
                                   "Engine ID not found in the plugin's known IDs");
