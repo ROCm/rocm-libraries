@@ -155,8 +155,8 @@ class KernelIdentity:
     # identity_supports_problem). fwd (ImplicitGemmConvSpec.patch): the
     # width-folded patch GEMM's loads. Left out of the hash while False.
     patch: bool = False
-    # fwd only (ImplicitGemmConvSpec.dtl): the patch GEMM's DMA-staged two-stage
-    # K loop. Left out of the hash while False.
+    # fwd and dgrad (ImplicitGemmConvSpec.dtl / DgradConvSpec.dtl): the patch
+    # GEMM's DMA-staged two-stage K loop. Left out of the hash while False.
     dtl: bool = False
     # dgrad only (DgradConvSpec.tap_outer_k): the stride-1 tap-outer K loop.
     # Serves only problems whose kpg is a multiple of tile_k (see

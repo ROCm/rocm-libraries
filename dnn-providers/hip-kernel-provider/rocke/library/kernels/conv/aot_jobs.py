@@ -2033,6 +2033,15 @@ CACHE_DGRAD_PATCH_CHIP_GEOMETRIES: frozenset = frozenset(
         (128, 256, 64, 2, 4, 16, "compv4"),
     )
 )
+#: WIP (gfx950): patch dgrad geometries that also get the DMA-staged
+#: two-stage K loop (DgradConvSpec.dtl, XCD-grouped order, vector width 8).
+CACHE_DGRAD_PATCH_DTL_GEOMETRIES: frozenset = frozenset(
+    (
+        (32, 64, 128, 2, 2, 16, "mem"),
+        (64, 64, 64, 2, 2, 16, "mem"),
+        (128, 128, 64, 2, 2, 16, "mem"),
+    )
+)
 #: WIP: split-K degrees of the patch dgrad (gfx950).
 CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
@@ -2059,6 +2068,39 @@ def _dgrad_jobs(
     ):
         yield job
         kw_ = job.spec_kwargs
+        if (
+            arch in CACHE_DGRAD_PGR_ARCHS
+            and kw_.get("patch")
+            and kw_.get("uniform_k_decode")
+            and kw_.get("lds_k_outer")
+            and kw_.get("vector_size_b") == 8
+            and kw_.get("split_k", 1) == 1
+            and not kw_.get("chiplet_swizzle")
+            and (
+                kw_["tile_m"],
+                kw_["tile_n"],
+                kw_["tile_k"],
+                kw_["warp_m"],
+                kw_["warp_n"],
+                kw_["warp_tile_m"],
+                kw_["pipeline"],
+            )
+            in CACHE_DGRAD_PATCH_DTL_GEOMETRIES
+        ):
+            # WIP: the DMA-staged two-stage K loop on the patch GEMM.
+            cfg = {
+                **kw_,
+                "uniform_k_decode": False,
+                "chiplet_swizzle": True,
+                "dtl": True,
+            }
+            yield replace(
+                job,
+                identity=replace(
+                    job.identity, uniform_k_decode=False, chiplet_swizzle=True, dtl=True
+                ),
+                spec_kwargs=cfg,
+            )
         if (
             arch in CACHE_DGRAD_PGR_ARCHS
             and kw_.get("uniform_k_decode")

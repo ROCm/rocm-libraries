@@ -819,6 +819,15 @@ class DgradConvSpec:
     #
     # Default False: strictly additive.
     patch: bool = False
+    # WIP (gfx950, patch only): the patch GEMM's K loop as two LDS stages filled
+    # by 16-byte DRAM->LDS DMAs (inline asm, so the explicit waits are the only
+    # ones), one barrier per K tile (wait for the tile, barrier, refill the
+    # other stage, MFMAs). A (dY, M-outer) is a packed tile whose 16-byte chunk
+    # c of row r sits at slot c ^ (r & 7); B (W, K-outer, read by the transpose
+    # reads) a packed tile whose chunk c of K row k sits at c ^ g(k), g chosen
+    # so the four K rows of one transpose read hit distinct banks. The swizzle
+    # moves to the global address on the load side. Tagged ``dtl``.
+    dtl: bool = False
     # WIP: register-prefetch form of the uniform_k_decode loop: tile k+1's
     # global reads are issued into VGPRs right after tile k is published to
     # LDS and stay in flight under tile k's MFMAs (LDS-only barriers), as
@@ -909,6 +918,8 @@ class DgradConvSpec:
         """Row pad of the K-outer B tile (see dy_halo_kouter_pad)."""
         if self.dy_halo > 0 and self.dy_halo_kouter_pad > 0:
             return self.dy_halo_kouter_pad
+        if self.dtl:
+            return 0
         return _KOUTER_PAD
 
     @property
@@ -1114,6 +1125,7 @@ class DgradConvSpec:
                 # A different K-loop body; only tagged when set.
                 "ukd": self.uniform_k_decode,
                 "patch": self.patch,
+                "dtl": self.dtl,
                 "chip": self.chiplet_swizzle,
                 "pgr": self.prefetch_global_regs,
                 # The A row pad changes the LDS layout, so a non-default pad
@@ -1245,6 +1257,9 @@ class DgradConvSpec:
         _patch_why = _patch_conflict(self)
         if _patch_why:
             raise ValueError(_patch_why)
+        _dtl_why = _dtl_conflict(self)
+        if _dtl_why:
+            raise ValueError(_dtl_why)
         _pgr_why = _pgr_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
@@ -1275,6 +1290,8 @@ class DgradConvSpec:
     def effective_lds_layout(self) -> LdsLayout:
         if self.lds_layout is not None:
             layout = self.lds_layout
+        elif self.dtl:
+            layout = LdsLayout.packed_async(self.tile_k)
         elif self.lds_k_pad is not None:
             layout = LdsLayout.padded_k(self.tile_k, self.lds_k_pad)
         elif self.async_dma:
@@ -1360,6 +1377,31 @@ def _patch_conflict(spec: "DgradConvSpec") -> str:
             "patch serves patch embeddings only (no padding or dilation, "
             "stride >= filter)"
         )
+    return ""
+
+
+def _dtl_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.dtl`` cannot be honoured, or ``""`` if it can."""
+    if not spec.dtl:
+        return ""
+    if not spec.patch or not spec.lds_k_outer:
+        return "dtl is built on the K-outer patch GEMM only"
+    if spec.split_k != 1 or spec.async_dma or spec.unroll_k:
+        return "dtl has its own K loop (no split-K / async_dma / unroll_k)"
+    if spec.prefetch_global_regs or spec.uniform_k_decode:
+        return "dtl has its own K loop (no pgr / ukd)"
+    if spec.tap_outer_k or spec.dy_halo or spec.pipeline == "wavelet":
+        return "dtl: no tap_outer_k / dy_halo / wavelet"
+    if spec.wave_size != 64 or spec.data.dtype_a not in ("fp16", "bf16"):
+        return "dtl: wave64, 16-bit operands"
+    if (spec.warp_tile_m, spec.warp_tile_k) not in ((16, 32), (32, 16)):
+        return "dtl needs MFMA fragments of one 16-byte chunk"
+    for rows, cols in ((spec.tile_m, spec.tile_k), (spec.tile_k, spec.tile_n)):
+        cpr = cols // 8
+        if cols % 8 or cpr & (cpr - 1) or (rows * cpr) % spec.block_size:
+            return "dtl: tiles must be whole passes of 16-byte chunks"
+    if spec.tile_n < 16:
+        return "dtl: tile_n >= 16"
     return ""
 
 
@@ -1599,10 +1641,12 @@ def _dgrad_lds_charge(spec: DgradConvSpec) -> tuple[int, int, int]:
         if spec.lds_k_outer
         else _lds_layout.storage_shape(spec.tile_n)
     )
-    # dy_halo=2 double-buffers the B tile.
-    _b_copies = 2 if spec.dy_halo == 2 else 1
+    # dy_halo=2 double-buffers the B tile; dtl both tiles.
+    _b_copies = 2 if spec.dy_halo == 2 or spec.dtl else 1
+    _a_copies = 2 if spec.dtl else 1
     _ab_bytes = (
-        _a_shape[0] * _a_shape[1] + _b_copies * _b_shape[0] * _b_shape[1]
+        _a_copies * _a_shape[0] * _a_shape[1]
+        + _b_copies * _b_shape[0] * _b_shape[1]
     ) * _ab_dtype_bytes
     _c_dtype_bytes = 4 if spec.data.dtype_d == "fp32" else 2
     _c_lds = (
@@ -1674,6 +1718,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _pgr_why = _pgr_conflict(spec)
     if _pgr_why:
         return False, _pgr_why
+    _dtl_why = _dtl_conflict(spec)
+    if _dtl_why:
+        return False, _dtl_why
     _n_sub = len(spec.compute_sub_gemms())
     if _n_sub > spec.max_sub_gemms:
         return False, (
@@ -2443,6 +2490,12 @@ def _build_tilde_dgrad(
         if spec.dy_halo == 2
         else None
     )
+    # dtl: the second stage of both tiles.
+    if spec.dtl:
+        A_dtl2 = b.smem_alloc(
+            ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem2"
+        )
+        B_dtl2 = b.smem_alloc(ir_dtype_b, b_shape, name_hint="B_smem2")
 
     mfmas_m = spec.mfmas_per_warp_m
     mfmas_n = spec.mfmas_per_warp_n
@@ -2751,6 +2804,54 @@ def _build_tilde_dgrad(
             dtype=_smem_dtype if _smem_dtype is not None else F16,
         )
 
+    if spec.dtl:
+        if op.family != "mma" or a_per_lane != 8 or b_per_lane != 8:
+            raise ValueError("dtl needs MFMA fragments of one 16-byte chunk")
+        _dtl_cpr_a = block_k // 8
+        _dtl_cpr_b = block_n // 8
+        _dtl_mask_a = b.const_i32((min(_dtl_cpr_a, 8) - 1) << 3)
+        _dtl_lane_mod4 = b.mul(b.mod(lane, b.const_i32(4)), b.const_i32(4))
+        _dtl_grp16 = b.div(b.mod(lane, b.const_i32(16)), b.const_i32(4))
+
+    def _dtl_g(k_row: Value) -> Value:
+        """dtl: the chunk XOR of K row ``k_row`` of the K-outer B tile. The
+        four rows one transpose read covers (16 lanes x 8 bytes) land on
+        distinct 32-byte bank groups of a 128-byte line."""
+        if _dtl_cpr_b >= 8:
+            return b.shl(b.land(k_row, b.const_i32(3)), b.const_i32(1))
+        if _dtl_cpr_b == 4:
+            return b.land(k_row, b.const_i32(2))
+        return c0
+
+    def _tr_frag_dtl(smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int):
+        """The wave64 transpose-read fragment of ConvKOuterFragmentReader on
+        the dtl-swizzled K-outer tile (element col -> col ^ (g(row) << 3))."""
+        c_mn = b.const_i32(mn_atom)
+        col = b.add(
+            mn_base,
+            b.add(
+                b.mul(b.div(b.mod(lane, c_mn), b.const_i32(16)), b.const_i32(16)),
+                _dtl_lane_mod4,
+            ),
+        )
+        row0 = b.add(k_base, b.add(b.mul(b.div(lane, c_mn), b.const_i32(n)), _dtl_grp16))
+        parts = []
+        for r in range(n // 4):
+            row = b.add(row0, b.const_i32(4 * r))
+            pcol = b.xor(col, b.shl(_dtl_g(row), b.const_i32(3)))
+            parts.append(
+                b.ds_read_tr16_b64(
+                    smem,
+                    row,
+                    pcol,
+                    dtype=_smem_dtype if _smem_dtype is not None else F16,
+                )
+            )
+        out = parts[0]
+        for pt in parts[1:]:
+            out = b.vec_concat(out, pt)
+        return out
+
     def emit_load_phase(k_off: Value, A_dst: Value, B_dst: Value) -> None:
         k_off_capture[0] = k_off
         a_sync_loader.load(
@@ -2855,7 +2956,9 @@ def _build_tilde_dgrad(
                         b,
                         A_src,
                         a_row,
-                        col_base,
+                        b.xor(col_base, b.land(b.shl(a_row, b.const_i32(3)), _dtl_mask_a))
+                        if spec.dtl
+                        else col_base,
                         a_per_lane,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
@@ -2865,7 +2968,7 @@ def _build_tilde_dgrad(
             for ni in range(mfmas_n):
                 if spec.lds_k_outer:
                     b_cols.append(
-                        _tr_frag(
+                        (_tr_frag_dtl if spec.dtl else _tr_frag)(
                             B_src,
                             b.add(warp_n_off, b.const_i32(ni * spec.warp_tile_n)),
                             b.const_i32(kk * spec.warp_tile_k),
@@ -3528,6 +3631,85 @@ def _build_tilde_dgrad(
         )
         return b.kernel
 
+    def _emit_dtl_loop() -> List[Value]:
+        """The ``dtl`` K loop (patch GEMM, split_k 1). Returns the final
+        accumulators.
+
+        The patch record is the pointwise one: dY row m of the GEMM is at m*K,
+        W row k at k*N (N = Y*X*C, c_dg_N). Each lane's 16-byte chunks of a
+        K tile have a loop-invariant base offset and row predicate; a tile
+        adds a uniform K offset and the K bound. Two LDS stages, the loop
+        unrolled 2x so each phase names its stage: wait for the tile, one
+        barrier (it also retires the other stage's reads of the phase
+        before), refill the other stage, MFMAs on this one. An odd tile
+        count's extra tile is past K: zeros.
+        """
+        from kernels.common.conv_direct_fwd_flex_mfma import _dma_lds_at
+        from rocke.core.ir import I64 as _I64
+
+        c_oob = b.const_i32((1 << 31) - 1)
+        c2 = b.const_i32(2)
+        # Per lane, per pass: (byte base, row predicate, k term) for A and B.
+        a_pass = []
+        for p_ in range(block_m * _dtl_cpr_a // threads):
+            chunk = b.add(tid, b.const_i32(p_ * threads))
+            row = b.div(chunk, b.const_i32(_dtl_cpr_a))
+            slot = b.mod(chunk, b.const_i32(_dtl_cpr_a))
+            col = b.shl(
+                b.xor(slot, b.land(row, b.const_i32(min(_dtl_cpr_a, 8) - 1))),
+                b.const_i32(3),
+            )
+            m = b.add(block_m_off_v, row)
+            base = b.mul(b.add(b.mul(m, c_K), col), c2)
+            a_pass.append((base, b.cmp_lt(m, rec_gemm_m), col))
+        b_pass = []
+        for p_ in range(block_k * _dtl_cpr_b // threads):
+            chunk = b.add(tid, b.const_i32(p_ * threads))
+            row = b.div(chunk, b.const_i32(_dtl_cpr_b))
+            slot = b.mod(chunk, b.const_i32(_dtl_cpr_b))
+            n = b.add(block_n_off_v, b.shl(b.xor(slot, _dtl_g(row)), b.const_i32(3)))
+            base = b.mul(b.add(b.mul(row, c_dg_N), n), c2)
+            b_pass.append((base, b.cmp_lt(n, c_dg_N), row))
+        c_kstep_b = b.mul(c_dg_N, c2)
+
+        def stage_base(dst: Value) -> Value:
+            wave_base = b.smem_ptr_add(
+                b.smem_addr_of(dst),
+                b.zext(b.mul(warp_id, b.const_i32(64 * 16)), _I64),
+            )
+            return b.readfirstlane(b.trunc(wave_base, I32))
+
+        def load(k0: Value, A_dst: Value, B_dst: Value) -> None:
+            k_left = b.sub(c_K, k0)
+            sa = stage_base(A_dst)
+            a_add = b.mul(k0, c2)
+            for p_, (base, ok, col) in enumerate(a_pass):
+                v = b.land(ok, b.cmp_lt(col, k_left))
+                _dma_lds_at(b, dy_rsrc, sa, p_ * threads * 16, b.select(v, b.add(base, a_add), c_oob), c0)
+            sb = stage_base(B_dst)
+            b_add = b.mul(k0, c_kstep_b)
+            for p_, (base, ok, row) in enumerate(b_pass):
+                v = b.land(ok, b.cmp_lt(row, k_left))
+                _dma_lds_at(b, w_rsrc, sb, p_ * threads * 16, b.select(v, b.add(base, b_add), c_oob), c0)
+
+        load(k_lo, A_smem, B_smem)
+        c_2bk = b.const_i32(2 * block_k)
+        for_op = b.scf_for_iter(k_lo, k_hi, c_2bk, accs, iv_name="k_dtl")
+        with for_op as (k0, iter_vars):
+            state = list(iter_vars)
+            for ph, (cur, nxt) in enumerate(
+                (((A_smem, B_smem), (A_dtl2, B_dtl2)), ((A_dtl2, B_dtl2), (A_smem, B_smem)))
+            ):
+                k_cur = k0 if ph == 0 else b.add(k0, c_block_k)
+                b.s_waitcnt(vmcnt=0)
+                b.sync()
+                load(b.add(k_cur, c_block_k), nxt[0], nxt[1])
+                state = emit_mfma_phase(cur[0], cur[1], state)
+            b.scf_yield(*state)
+        b.s_waitcnt(vmcnt=0)
+        b.sync()
+        return list(for_op.results)
+
     def _emit_dx_zero_fill() -> None:
         """Zero the three odd (hi, wi) residues of this tile's dX pixels."""
         vec = 8
@@ -3597,6 +3779,8 @@ def _build_tilde_dgrad(
 
     if spec.dy_halo:
         final_accs = _emit_dy_halo_loop()
+    elif spec.dtl:
+        final_accs = _emit_dtl_loop()
     elif spec.tap_outer_k:
         final_accs = _emit_tap_outer_loops()
     elif spec.uniform_k_decode:
