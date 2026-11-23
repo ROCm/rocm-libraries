@@ -94,6 +94,16 @@ def test_merged_logic_keeps_single_type(name, tmp_path):
 
 
 @pytest.mark.parametrize("name", FORWARD)
+def test_merging_single_type_with_stock_logic_is_refused(name, tmp_path):
+    from tensilelite.TensileMergeLibrary import compareProblemType
+    bespoke = yaml.safe_load(variant(tmp_path, name).read_text())
+    stock = yaml.safe_load(variant(tmp_path, "hipblaslt_all").read_text())
+    for original, incoming in ((bespoke, stock), (stock, bespoke)):
+        with pytest.raises(SystemExit, match="ProblemType in library logic doesn't match"):
+            compareProblemType(copy.deepcopy(original), copy.deepcopy(incoming))
+
+
+@pytest.mark.parametrize("name", FORWARD)
 def test_written_solutions_keep_single_type(name, harness, tmp_path):
     # Benchmarking writes its solutions with LibraryIO.writeSolutions and reads them back.
     from tensilelite import LibraryIO

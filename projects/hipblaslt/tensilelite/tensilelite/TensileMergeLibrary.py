@@ -305,8 +305,12 @@ def compareProblemType(oriData: dict[str, Any], incData: dict[str, Any]):
 
     results = ""
     if oriProblemType != incProblemType:
+        # BespokeActivationType is present only in bespoke single-activation logic.
+        bespokeKey = "BespokeActivationType"
+        if oriProblemType.get(bespokeKey) != incProblemType.get(bespokeKey):
+            results += f"\t{bespokeKey}: {oriProblemType.get(bespokeKey)} != {incProblemType.get(bespokeKey)}\n"
         for item in oriProblemType:
-            if oriProblemType[item] != incProblemType[item]:
+            if item != bespokeKey and oriProblemType[item] != incProblemType[item]:
                 results += f"\t{item}: {oriProblemType[item]} != {incProblemType[item]}\n"
     if results:
         sys.exit(f"[Error] ProblemType in library logic doesn't match: \n{results}")

@@ -1005,12 +1005,11 @@ class ProblemType(Mapping):
     # Activation
     # Currently, ActivationType supports only 'all' and 'hipblaslt_all', and is active only when the Activation configuration is set to True.
     # Otherwise, ActivationType will be set to 'none'.
-    # A bespoke single activation is requested only through BespokeActivationType.
+    # A bespoke single activation is requested only through BespokeActivationType. The key is
+    # kept in the state (only when set) so written logic and solution files request it again.
     if "BespokeActivationType" in config:
       typeStr = bespokeActivationType(config)
-    elif isinstance(config.get("ActivationType"), ActivationType) and config["ActivationType"].isSingleActivation():
-      # Re-parse of a ProblemType that already holds a validated bespoke single activation.
-      typeStr = config["ActivationType"]
+      self["BespokeActivationType"] = typeStr
     elif "Activation" in config:
       typeStr = config.get("ActivationType", 'none')
       if typeStr not in ['all', 'hipblaslt_all']:
