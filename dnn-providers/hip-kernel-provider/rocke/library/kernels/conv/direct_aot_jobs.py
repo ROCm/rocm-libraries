@@ -1364,6 +1364,19 @@ WGRAD_TILED_Q4_SLAB = (
     ("fp16", 132, 1, 2),
     ("bf16", 66, 2, 1),
 )
+# WIP: the same slab cell at the rows_per_seg that fills one round for the row
+# (multiple of 3): the cells that won a row, (dtype, rows_per_seg, waves_k, waves_c)
+WGRAD_TILED_Q4_SLAB_ROUND = (
+    ("fp16", 33, 1, 2),
+    ("fp16", 33, 2, 1),
+    ("fp16", 39, 2, 1),
+    ("fp16", 129, 1, 2),
+    ("fp16", 129, 2, 1),
+    ("fp16", 258, 1, 2),
+    ("bf16", 33, 1, 2),
+    ("bf16", 39, 2, 1),
+    ("bf16", 129, 1, 2),
+)
 # WIP: Nx1 filters (and so 1xN layers on one-row images, run exchanged): up
 # to 32 one-column images packed per strip; eight-wave blocks.
 WGRAD_TILED_COL_WAVES = ((2, 4, 4, 2), (4, 2, 2, 4), (2, 2, 4, 2), (2, 2, 2, 4))
@@ -3102,6 +3115,18 @@ GFX950_EXTRA_CELLS = (
         dict(prefetch=2, q_tiles=4, rows_per_chunk=6, target_blocks=2048, unfold_n=1),
     ),
     (
+        "direct_wgrad_dw_mfma",
+        "fp16",
+        3,
+        3,
+        1,
+        1,
+        1,
+        1,
+        1,
+        dict(prefetch=2, q_tiles=4, rows_per_chunk=6, target_blocks=1024, unfold_n=1),
+    ),
+    (
         "direct_wgrad_tiled",
         "fp16",
         3,
@@ -3264,7 +3289,7 @@ def _knob_grid(
                     knobs["pp_tight"] = True
                 yield knobs
         if caps is None or (caps.KH, caps.KW, caps.PAD, caps.PAD_W) == (3, 3, 1, 1):
-            for dt, rps, wk, wc in WGRAD_TILED_Q4_SLAB:
+            for dt, rps, wk, wc in WGRAD_TILED_Q4_SLAB + WGRAD_TILED_Q4_SLAB_ROUND:
                 if dt == dtype:
                     yield dict(
                         pingpong=True,
