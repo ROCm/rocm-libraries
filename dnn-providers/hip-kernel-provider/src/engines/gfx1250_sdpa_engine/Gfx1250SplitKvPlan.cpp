@@ -30,12 +30,13 @@ struct Schedule
     int bfSplits, f16Splits;
 };
 
-// Short-query winners from algorithm-gap/split-kv-gpu3.json (four waves).
+// Four waves throughout. Keep Q32 GQA single-pass: integrated replay did
+// not recover the cost of the merge or justify its 2 MiB scratch.
 constexpr Schedule SCHEDULES[] = {
     {1, 32, 8, 1, 2048, true, 16, 16},
     {4, 32, 8, 1, 4096, false, 8, 16},
     {1, 16, 1, 16, 4096, true, 8, 8},
-    {2, 32, 8, 32, 1024, true, 2, 2},
+    {2, 32, 8, 32, 1024, true, 1, 1},
 };
 
 struct Match
