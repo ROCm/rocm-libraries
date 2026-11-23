@@ -121,7 +121,8 @@ _WARP_MN_GFX1250 = _WARP_MN + (16,)
 # _PIPELINES there. "mem" is the neutral one: no scheduling hints.
 _ASYNC_PIPELINE = "mem"
 # Split-K degrees swept when --split-k 0 (auto) is passed for wgrad.
-_SPLIT_K_AUTO = (128, 64, 32, 16, 8, 4, 2, 1)
+# 384: the packed-atomic fp16 wgrad of the patch-embed 1x1 s2 rows (n128 112^2/128^2 C32 K224) is fastest there.
+_SPLIT_K_AUTO = (384, 128, 64, 32, 16, 8, 4, 2, 1)
 # The spec split_k that builds the wgrad split-K kernel. Any value > 1 builds
 # the same kernel (the degree is a kernarg); this one is only its label.
 _SPLIT_K_BUILD = 2
