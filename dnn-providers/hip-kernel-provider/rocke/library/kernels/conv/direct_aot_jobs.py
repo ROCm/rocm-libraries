@@ -686,6 +686,9 @@ DGRAD_WMMA_DILATED_KNOBS = (
 # 7x7 fits LDS only below the 128-channel block its transposing weight reads
 # need.
 DGRAD_PP_MFMA_FILTERS = (3, 5)
+# Grouped cells (one group per block, per-group channels baked): the
+# reference workloads' 56-channel 3x3 groups.
+DGRAD_PP_MFMA_GROUPED_CHANNELS = (56,)
 WGRAD_MFMA_K = (32,)
 # Wave32 WMMA direct forward (direct_fwd_wmma): (waves_k, waves_p, tiles_k,
 # tiles_p, tile_w, tile_n, ck, stages, prefetch, split_barrier,
@@ -2238,6 +2241,10 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=0, kpg=0)
             for k in DGRAD_PP_MFMA_FILTERS
+        )
+        + tuple(
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=c, kpg=c)
+            for c in DGRAD_PP_MFMA_GROUPED_CHANNELS
         ),
     ),
     # Stem dgrad on wave32 WMMA: patch embeddings (stride == filter, no
@@ -4632,9 +4639,12 @@ def _knob_grid_base(
     elif variant == _DGRAD_PP_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and transposing LDS reads: gfx950 only
-        from kernels.common.conv_direct_dgrad_pp_mfma import BLOCK_K
+        from kernels.common.conv_direct_dgrad_pp_mfma import (
+            BLOCK_K,
+            GROUPED_BLOCK_K,
+        )
 
-        for bk in BLOCK_K:
+        for bk in GROUPED_BLOCK_K if caps is not None and caps.cpg > 0 else BLOCK_K:
             yield dict(block_k=bk)
     elif variant == _DGRAD_WMMA:
         from rocke.core.arch import ArchTarget
