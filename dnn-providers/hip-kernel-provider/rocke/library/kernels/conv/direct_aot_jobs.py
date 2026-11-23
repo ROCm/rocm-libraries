@@ -4113,8 +4113,8 @@ def _knob_grid_base(
         if caps is not None:
             # XCD-local tile walk (rr.xcd): only the rows where it beat the
             # plain walk
-            for kw, pad, xkn in _RR_XCD_CELLS:
-                if caps.KW == kw and caps.PAD == pad:
+            for xdt, kw, pad, xkn in _RR_XCD_CELLS:
+                if dtype == xdt and caps.KW == kw and caps.PAD == pad:
                     yield dict(xkn, xcd=True)
         if caps is not None and caps.KW == 1:
             # WIP: 3x1 tiles, plain and unfolded (32 images per tile)
@@ -4632,21 +4632,24 @@ def _split_reduce_job(
     )
 
 
-# (filter width, pad, knobs) of the rows-in-registers forward cells that also
-# get the XCD-local tile walk (xcd=True)
+# (dtype, filter width, pad, knobs) of the rows-in-registers forward cells that
+# also get the XCD-local tile walk (xcd=True), per dtype where it won
 _RR_XCD_CELLS = (
-    (3, 1, {"kw16": 3}),
-    (3, 1, {}),
-    (3, 1, {"k4w": True}),
-    (3, 1, {"c64": True, "kw16": 2}),
-    (3, 1, {"grp": True, "kw16": 2}),
-    (3, 1, {"k4w": True, "one_c": True}),
-    (3, 2, {"c64": True, "kw16": 2}),
-    (3, 0, {"one_c": True}),
-    (1, 1, {"unfold": True}),
-    (1, 1, {"k4w": True, "unfold": True}),
-    (1, 1, {"kw16": 2, "one_c": True, "unfold": True}),
-    (1, 2, {"k4w": True, "unfold": True}),
+    ("bf16", 3, 1, {"kw16": 3}),
+    ("bf16", 3, 1, {}),
+    ("bf16", 3, 2, {"c64": True, "kw16": 2}),
+    ("fp16", 3, 1, {"kw16": 3}),
+    ("fp16", 3, 1, {}),
+    ("fp16", 3, 1, {"k4w": True}),
+    ("fp16", 3, 1, {"c64": True, "kw16": 2}),
+    ("fp16", 3, 1, {"grp": True, "kw16": 2}),
+    ("fp16", 3, 1, {"k4w": True, "one_c": True}),
+    ("fp16", 3, 2, {"c64": True, "kw16": 2}),
+    ("fp16", 3, 0, {"one_c": True}),
+    ("fp16", 1, 1, {"unfold": True}),
+    ("fp16", 1, 1, {"k4w": True, "unfold": True}),
+    ("fp16", 1, 1, {"kw16": 2, "one_c": True, "unfold": True}),
+    ("fp16", 1, 2, {"k4w": True, "unfold": True}),
 )
 
 
