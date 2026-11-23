@@ -3977,6 +3977,11 @@ def _knob_grid_base(
             yield dict(bk=bk, split_c=sc)
             yield dict(bk=bk, split_c=sc, xcd=True)
             yield dict(bk=bk, split_c=sc, c_tail=True)
+            if sc == 1 and bk != 64:
+                # WIP: positions-inner sweep (taps unrolled per chunk)
+                yield dict(bk=bk, split_c=sc, sw=True)
+                yield dict(bk=bk, split_c=sc, xcd=True, sw=True)
+                yield dict(bk=bk, split_c=sc, c_tail=True, sw=True)
             if bk != 64:
                 yield dict(bk=bk, split_c=sc, bx=128)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
@@ -4009,6 +4014,9 @@ def _knob_grid_base(
                     ):
                         # (channel tail on dilated / 1x7 cells: scratch)
                         yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
+                        if sc == 1:
+                            # WIP: positions-inner sweep
+                            yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True, sw=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
                 if bk == 128 and sc in FWD_FLEX_CS4_SPLITS:
