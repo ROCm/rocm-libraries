@@ -31,7 +31,7 @@ BenchmarkProblems:
       Batched: True
       UseE: True
       Activation: True
-      ActivationType: hipblaslt_all
+      ActivationType: hipblaslt_relu
 
     - # BenchmarkProblemSizeGroup
       InitialSolutionParameters:
@@ -55,8 +55,6 @@ BenchmarkProblems:
           - Exact: [64, 256, 1, 128]   # Non-square
           # === RANGE SIZES ===
           - Range: [ [64, 64, 256], [64, 64, 256], [1], [128] ]
-        - ActivationArgs:
-          - [Enum: relu]
 
   # FP16 with UseE and TemporalHintE
   -
@@ -72,7 +70,7 @@ BenchmarkProblems:
       Batched: True
       UseE: True
       Activation: True
-      ActivationType: hipblaslt_all
+      ActivationType: hipblaslt_gelu
 
     - # BenchmarkProblemSizeGroup
       InitialSolutionParameters:
@@ -94,8 +92,6 @@ BenchmarkProblems:
           - Exact: [64, 64, 5, 64]     # Batched
           # === RANGE SIZES ===
           - Range: [ [64, 64, 256], [64, 64, 256], [1], [128] ]
-        - ActivationArgs:
-          - [Enum: gelu]
 
   # BF16 with UseE and NonVolatileE
   -
@@ -111,7 +107,7 @@ BenchmarkProblems:
       Batched: True
       UseE: True
       Activation: True
-      ActivationType: hipblaslt_all
+      ActivationType: hipblaslt_relu
 
     - # BenchmarkProblemSizeGroup
       InitialSolutionParameters:
@@ -133,5 +129,3 @@ BenchmarkProblems:
           - Exact: [97, 97, 1, 97]     # Prime
           # === RANGE SIZES ===
           - Range: [ [64, 64, 256], [64, 64, 256], [1], [128] ]
-        - ActivationArgs:
-          - [Enum: relu]
