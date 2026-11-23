@@ -19,16 +19,17 @@ using MatchContext = hipdnn_plugin_sdk::ingestor::MatchContext;
 
 std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap);
-std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap);
 
 enum class BackwardTier { Grouped, RowDelta, Scalar };
-struct BackwardSelection
+// A rocBLAS-free preview. Grouped is a preference, not a guarantee that
+// rocBLAS's exact scratch requirement will fit the cap.
+struct BackwardPreview
 {
-    BackwardTier tier;
-    size_t workspaceBytes;
+    BackwardTier preferredTier;
+    size_t maxWorkspaceBytes;
 };
-std::optional<BackwardSelection> selectBackward(const MatchContext& context, size_t cap);
+std::optional<BackwardPreview> previewBackward(const MatchContext& context, size_t cap);
 std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context, size_t cap);
 

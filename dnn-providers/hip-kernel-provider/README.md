@@ -96,11 +96,15 @@ off and does not require DVC artifacts for these two engines.
   short queries with optional Stats and diagonal windows. Its paged path is
   limited to D128 and at most 32 queries and requires both device length
   tensors and both INT32 K/V page tables; it is not general paged prefill.
-  The workspace cap selects split and merge or a single-pass plan.
+  The planner bounds the splits by the mask-visible key span and workspace
+  cap. If only one split is useful or fits, it runs without scratch.
   It also serves the qualified D128 FP32 top-left causal prefill geometry
   (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
   prefix split and merge that stages the first partial in O. If the split
   workspace does not fit, a single online FP32 kernel uses zero scratch.
+  On that geometry the two paths used 4,014,080 bytes and zero bytes,
+  respectively. Two same-input trials measured about 40 µs versus 90 µs
+  per HIP graph replay, so split-prefix remains preferred when it fits.
 - `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
   compatible unmasked, unbiased dense FP32 graphs. When workspace permits,
   it groups batches and KV heads in the same contractions. Masked and bias
@@ -108,6 +112,9 @@ off and does not require DVC artifacts for these two engines.
   row when workspace permits and can recompute that value with zero scratch.
   It supports padded and ragged sequences, independent K/V head groups and
   widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
+  Discovery and ordering do not initialize or query rocBLAS. Before a grouped
+  plan is built, the configured cap bounds its workspace; the built plan
+  reports exact caller workspace, including the queried rocBLAS scratch.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general
@@ -134,6 +141,8 @@ pack Stats and compute Delta, compute dK/dV, then compute dQ. It consumes
 natural-log FP32 Stats and covers dense FP16, BF16 and FP32 with independent
 Q/K and V widths up to 256, shared K/V head mapping, and either causal diagonal.
 It declines bias, dropout, varlen and sliding windows.
+Causal stages bound the tile loops by the selected diagonal, mask partial
+tiles, and still write zero gradients for wholly invisible output tiles.
 For unmasked BF16 packed BHSD with B1, Hq4/Hkv2, S128, and D64,
 the backward catalog adds AOTriton 0.15b gradient stages with independent
 32-key dK/dV and 64-query dQ tiles. The provider uses this route ahead of

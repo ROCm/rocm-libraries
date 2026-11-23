@@ -169,7 +169,7 @@ struct Layout
 // A single affine stride can cross batch boundaries only when stepping to the
 // next batch is equivalent to stepping past all of the KV heads. With one KV
 // head, there is no within-batch stride to preserve.
-std::optional<rocblas_stride> flatPitch(int batches, int kvHeads, int64_t batch, int64_t head)
+std::optional<int64_t> flatPitch(int batches, int kvHeads, int64_t batch, int64_t head)
 {
     if(batches == 1)
         return head;
@@ -281,6 +281,9 @@ public:
         checkBlas(rocblas_set_math_mode(_handle, rocblas_default_math), "set FP32 math mode");
         checkBlas(rocblas_set_pointer_mode(_handle, rocblas_pointer_mode_host), "set host scalars");
         checkBlas(rocblas_set_workspace(_handle, nullptr, 0), "release default BLAS workspace");
+        // Warm up before execution can be captured. This can load Tensile
+        // data, so it must only run during grouped plan preparation.
+        rocblas_initialize();
     }
     rocblas_handle get() const { return _handle; }
 
@@ -343,7 +346,7 @@ std::optional<Layout>
     return layout.bytes() <= cap ? std::optional<Layout>{layout} : std::nullopt;
 }
 
-std::optional<Layout> query(rocblas_handle handle, const Problem& problem, Layout layout, size_t cap)
+bool query(rocblas_handle handle, const Problem& problem, Layout& layout, size_t cap)
 {
     const auto& g = problem.g;
     const int queryTile = layout.queryTile;
@@ -387,9 +390,7 @@ std::optional<Layout> query(rocblas_handle handle, const Problem& problem, Layou
     checkBlas(stopped, "stop grouped BLAS workspace query");
     // Always supply a nonempty external buffer, even for zero-scratch solutions.
     layout.blasBytes = std::max(bytes, ALIGNMENT);
-    if(layout.blasBytes > cap - layout.blasOffset - (ALIGNMENT - 1))
-        return std::nullopt;
-    return layout;
+    return layout.blasBytes <= cap - layout.blasOffset - (ALIGNMENT - 1);
 }
 
 bool supportedEnvironment()
@@ -408,8 +409,15 @@ bool supportsDevicePointerBatch()
     return useLt != nullptr && std::string_view(useLt) == "0";
 }
 
-std::optional<Layout> groupedLayout(const MatchContext& context, const Problem& problem,
-                                    size_t cap, std::unique_ptr<Blas>& blas)
+std::optional<Problem> matchGrouped(const MatchContext& context, size_t cap)
+{
+    return cap != 0 && supportedEnvironment() ? match(context) : std::nullopt;
+}
+
+// Share candidate order and the minimum scratch calculation between discovery
+// and preparation. Only preparation refines candidates with a rocBLAS query.
+template <typename Fits>
+std::optional<Layout> groupedLayout(const Problem& problem, size_t cap, Fits fits)
 {
     cap = std::min(cap, MAX_WORKSPACE);
     const auto& g = problem.g;
@@ -419,19 +427,10 @@ std::optional<Layout> groupedLayout(const MatchContext& context, const Problem& 
     const int queries = std::min(g.seq, queryLimit);
     const int keys = std::min(g.cols, KEY_TILE);
     const auto tryShape = [&](int q, int k, int batches, KvBatch mode) -> std::optional<Layout> {
-        const auto candidate = layoutFor(problem, q, k, batches, cap, mode);
-        if(!candidate)
+        auto candidate = layoutFor(problem, q, k, batches, cap, mode);
+        if(candidate && !fits(*candidate, cap))
             return std::nullopt;
-        const device::ScopedDevice bind(context.deviceId);
-        if(!bind.bound())
-            badParam("cannot bind grouped backward workspace query device");
-        if(!blas)
-        {
-            blas = std::make_unique<Blas>(context.deviceId);
-            blas->create();
-            rocblas_initialize();
-        }
-        return query(blas->get(), problem, *candidate, cap);
+        return candidate;
     };
     const auto choose = [&](int batches, bool nonAffine, KvBatch mode) -> std::optional<Layout> {
         if(const auto full = tryShape(g.seq, g.cols, batches, mode))
@@ -663,46 +662,46 @@ private:
 };
 } // namespace
 
-std::optional<BackwardSelection> selectBackward(const MatchContext& context, size_t cap)
+std::optional<BackwardPreview> previewBackward(const MatchContext& context, size_t cap)
 {
-    if(cap != 0 && supportedEnvironment())
+    if(const auto problem = matchGrouped(context, cap))
     {
-        if(const auto problem = match(context))
+        if(groupedLayout(*problem, cap, [](const Layout&, size_t) { return true; }))
         {
-            std::unique_ptr<Blas> blas;
-            if(const auto layout = groupedLayout(context, *problem, cap, blas))
-                return BackwardSelection{BackwardTier::Grouped, layout->bytes()};
+            // The candidate includes a minimum external BLAS region, not the
+            // queried size. The cap bounds any grouped or fallback plan built
+            // here; the constructed plan reports its exact requirement.
+            return BackwardPreview{BackwardTier::Grouped, cap};
         }
     }
     const auto bytes = fp32FallbackWorkspace(context, cap);
     if(!bytes)
         return std::nullopt;
-    return BackwardSelection{*bytes == 0 ? BackwardTier::Scalar : BackwardTier::RowDelta, *bytes};
-}
-
-std::optional<size_t> backwardWorkspace(const MatchContext& context, size_t cap)
-{
-    const auto selected = selectBackward(context, cap);
-    return selected ? std::optional<size_t>{selected->workspaceBytes} : std::nullopt;
+    return BackwardPreview{*bytes == 0 ? BackwardTier::Scalar : BackwardTier::RowDelta, *bytes};
 }
 
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
 {
-    if(cap != 0 && supportedEnvironment())
+    if(auto problem = matchGrouped(context, cap))
     {
-        if(auto problem = match(context))
-        {
-            std::unique_ptr<Blas> blas;
-            if(const auto layout = groupedLayout(context, *problem, cap, blas))
+        const device::ScopedDevice bind(context.deviceId);
+        if(!bind.bound())
+            badParam("cannot bind grouped backward preparation device");
+        std::unique_ptr<Blas> blas;
+        const auto layout = groupedLayout(*problem, cap, [&](Layout& candidate, size_t limit) {
+            if(!blas)
             {
-                const device::ScopedDevice bind(context.deviceId);
-                if(!bind.bound())
-                    badParam("cannot bind grouped backward preparation device");
-                checkHip(grouped_backward::resolveKernels(layout->usesPointers(), layout->packsKv()),
-                         "resolve grouped backward kernels");
-                return std::make_unique<GroupedPlan>(
-                    std::move(*problem), context.deviceId, *layout, std::move(blas));
+                blas = std::make_unique<Blas>(context.deviceId);
+                blas->create();
             }
+            return query(blas->get(), *problem, candidate, limit);
+        });
+        if(layout)
+        {
+            checkHip(grouped_backward::resolveKernels(layout->usesPointers(), layout->packsKv()),
+                     "resolve grouped backward kernels");
+            return std::make_unique<GroupedPlan>(
+                std::move(*problem), context.deviceId, *layout, std::move(blas));
         }
     }
     return makeFp32FallbackPlan(context, cap);

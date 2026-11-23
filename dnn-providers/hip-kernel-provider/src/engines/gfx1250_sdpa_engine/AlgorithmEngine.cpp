@@ -55,7 +55,7 @@ public:
 
     bool isApplicable(Handle& handle, const Graph& graph) const override
     {
-        return workspace(handle, graph, MAX_WORKSPACE).has_value();
+        return maxWorkspace(handle, graph, MAX_WORKSPACE).has_value();
     }
 
     void getDetails(Handle& handle,
@@ -84,7 +84,7 @@ public:
                                const Graph& graph,
                                const EngineConfig& config) const override
     {
-        const auto bytes = workspace(handle, graph, workspaceLimit(config));
+        const auto bytes = maxWorkspace(handle, graph, workspaceLimit(config));
         if(!bytes)
         {
             decline();
@@ -136,11 +136,15 @@ private:
         return evaluate(MatchContext{graph, ordinal, properties});
     }
 
-    std::optional<size_t> workspace(const Handle& handle, const Graph& graph, size_t cap) const
+    std::optional<size_t> maxWorkspace(const Handle& handle, const Graph& graph, size_t cap) const
     {
-        return match(handle, graph, [&](const MatchContext& context) {
-            return _direction == Direction::Forward ? forwardWorkspace(context, cap)
-                                                    : backwardWorkspace(context, cap);
+        return match(handle, graph, [&](const MatchContext& context) -> std::optional<size_t> {
+            if(_direction == Direction::Forward)
+            {
+                return forwardWorkspace(context, cap);
+            }
+            const auto preview = previewBackward(context, cap);
+            return preview ? std::optional<size_t>{preview->maxWorkspaceBytes} : std::nullopt;
         });
     }
 
@@ -264,8 +268,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
                                   && q->strides()->Get(2) == 128 && k->strides()->Get(2) == 128;
             if(p.batch == 1 && (legacyWin || widerWin))
             {
-                const auto selected = selectBackward(context, MAX_WORKSPACE);
-                measuredFast = selected && selected->tier == BackwardTier::Grouped;
+                const auto preview = previewBackward(context, MAX_WORKSPACE);
+                measuredFast = preview && preview->preferredTier == BackwardTier::Grouped;
             }
         }
         if(measuredFast)

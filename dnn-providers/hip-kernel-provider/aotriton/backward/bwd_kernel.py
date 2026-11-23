@@ -33,17 +33,23 @@ def _stats_offset(b, h, Hq, Sq, rows):
 
 
 @triton.jit
+def _diagonal_shift(Sq, Sk, CAUSAL_TYPE: tl.constexpr):
+    return Sk - Sq if CAUSAL_TYPE == 2 else 0
+
+
+@triton.jit
 def _probability_and_ds(
-    q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE: tl.constexpr
+    q, k, v, do, L, Delta, b, h, m, n, m0, n0, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE: tl.constexpr
 ):
     offset = _stats_offset(b, h, Hq, Sq, m)
     l = tl.load(L + offset, m < Sq, other=float("inf"))
     delta = tl.load(Delta + offset, m < Sq, other=0)
     valid = (m[:, None] < Sq) & (n[None, :] < Sk)
-    if CAUSAL_TYPE == 1:
-        valid = valid & (n[None, :] <= m[:, None])
-    elif CAUSAL_TYPE == 2:
-        valid = valid & (n[None, :] <= m[:, None] + (Sk - Sq))
+    if CAUSAL_TYPE != 0:
+        shift = _diagonal_shift(Sq, Sk, CAUSAL_TYPE)
+        # Only a tile crossing the diagonal needs a pairwise causal mask.
+        if tl.minimum(n0 + n.shape[0], Sk) - 1 > m0 + shift:
+            valid = valid & (n[None, :] <= m[:, None] + shift)
     logits = tl.dot(q, tl.trans(k), input_precision="ieee") * qk_scale
     active = valid & (l[:, None] != float("inf"))
     p = tl.where(active, tl.exp2(logits - l[:, None]), 0)
@@ -169,28 +175,34 @@ def bwd_kernel_dk_dv(
     CAUSAL_TYPE: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    n = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    n0 = tl.program_id(0) * BLOCK
+    n = n0 + tl.arange(0, BLOCK)
     hk = tl.program_id(1)
     b = tl.program_id(2)
     d = tl.arange(0, HEAD_DIM_MAX)
-    k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
-    v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
     dk = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
     dv = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
     group = Hq // Hkv
     qk_scale = sm_scale * 1.4426950408889634
-    # One owner per KV tile: reduce all query tiles and grouped heads locally.
-    for h in range(hk * group, (hk + 1) * group):
-        for start in range(0, Sq, BLOCK):
-            m = start + tl.arange(0, BLOCK)
-            q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
-            do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
-            p, ds, active = _probability_and_ds(
-                q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
-            )
-            active_t = tl.trans(active)
-            dv = _gradient_dot(tl.trans(p), do, active_t, dv)
-            dk = _gradient_dot(tl.trans(ds), q, active_t, dk)
+    first_q = 0
+    if CAUSAL_TYPE != 0:
+        first_q = tl.maximum(0, n0 - _diagonal_shift(Sq, Sk, CAUSAL_TYPE))
+    # Keep the stores outside the guard so invisible KV tiles overwrite dK/dV.
+    if first_q < Sq:
+        k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
+        v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
+        for h in range(hk * group, (hk + 1) * group):
+            for start in range(first_q // BLOCK * BLOCK, Sq, BLOCK):
+                m = start + tl.arange(0, BLOCK)
+                q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
+                do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
+                p, ds, active = _probability_and_ds(
+                    q, k, v, do, L, Delta, b, h, m, n, start, n0, Hq, Sq, Sk,
+                    qk_scale, CAUSAL_TYPE
+                )
+                active_t = tl.trans(active)
+                dv = _gradient_dot(tl.trans(p), do, active_t, dv)
+                dk = _gradient_dot(tl.trans(ds), q, active_t, dk)
     _store(DK, dk * sm_scale, b, hk, n, d, stride_dkz, stride_dkh, stride_dkm, Sk, Dq)
     _store(DV, dv, b, hk, n, d, stride_dvz, stride_dvh, stride_dvm, Sk, Dv)
 
@@ -230,21 +242,27 @@ def bwd_kernel_dq(
     CAUSAL_TYPE: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    m = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    m0 = tl.program_id(0) * BLOCK
+    m = m0 + tl.arange(0, BLOCK)
     h = tl.program_id(1)
     b = tl.program_id(2)
     hk = h // (Hq // Hkv)
     d = tl.arange(0, HEAD_DIM_MAX)
-    q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
-    do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
     dq = tl.full((BLOCK, HEAD_DIM_MAX), 0, tl.float32)
     qk_scale = sm_scale * 1.4426950408889634
-    for start in range(0, Sk, BLOCK):
-        n = start + tl.arange(0, BLOCK)
-        k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
-        v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
-        _, ds, active = _probability_and_ds(
-            q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
-        )
-        dq = _gradient_dot(ds, k, active, dq)
+    kv_end = Sk
+    if CAUSAL_TYPE != 0:
+        kv_end = tl.minimum(Sk, tl.minimum(m0 + BLOCK, Sq) + _diagonal_shift(Sq, Sk, CAUSAL_TYPE))
+    if kv_end > 0:
+        q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
+        do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
+        for start in range(0, kv_end, BLOCK):
+            n = start + tl.arange(0, BLOCK)
+            k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
+            v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
+            _, ds, active = _probability_and_ds(
+                q, k, v, do, L, Delta, b, h, m, n, m0, start, Hq, Sq, Sk,
+                qk_scale, CAUSAL_TYPE
+            )
+            dq = _gradient_dot(ds, k, active, dq)
     _store(DQ, dq * sm_scale, b, h, m, d, stride_dqz, stride_dqh, stride_dqm, Sq, Dq)

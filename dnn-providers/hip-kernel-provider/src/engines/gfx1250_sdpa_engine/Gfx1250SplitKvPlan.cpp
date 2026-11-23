@@ -551,15 +551,20 @@ std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttribute
     p.right = static_cast<int>(std::min(band.rightBound, maxDistance));
     p.bottom_right = band.alignment == DiagonalAlignment::BOTTOM_RIGHT;
 
-    // A narrow sliding band does not need to launch splits across the entire
-    // cache. When scratch does not fit, run the same tiles in one workgroup.
-    const auto span = p.left < 0 || p.right < 0 ? sk : std::min(sk, int64_t{p.left} + p.right + sq);
-    const auto splits = std::min<int64_t>(MAX_PAGED_SPLITS, 1 + (span - 1) / KEYS_PER_SPLIT);
+    // Bound the device's per-tile visible range by the union over all live query
+    // rows. The TL diagonal starts at key 0, so only the right bound limits
+    // this union. The BR diagonal ends at the actual last KV key, so only the
+    // left bound limits it, even as the per-batch lengths change.
+    const auto limitingBound = p.bottom_right ? p.left : p.right;
+    const auto span = limitingBound < 0 ? sk : std::min(sk, sq + limitingBound);
+    const auto usefulSplits
+        = std::min<int64_t>(MAX_PAGED_SPLITS, 1 + (span - 1) / KEYS_PER_SPLIT);
     const auto bytesPerSplit = static_cast<size_t>(nrows) * (D + 2) * sizeof(float);
-    if(splits > 1 && static_cast<size_t>(splits) <= cap / bytesPerSplit)
+    const auto fitting = std::max<size_t>(1, cap / bytesPerSplit);
+    p.base.splits = static_cast<int>(std::min(static_cast<size_t>(usefulSplits), fitting));
+    if(p.base.splits > 1)
     {
-        p.base.splits = static_cast<int>(splits);
-        m.workspace = bytesPerSplit * static_cast<size_t>(splits);
+        m.workspace = bytesPerSplit * static_cast<size_t>(p.base.splits);
     }
     return m;
 }
