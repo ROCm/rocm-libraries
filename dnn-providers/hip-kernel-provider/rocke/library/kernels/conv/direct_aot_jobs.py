@@ -3977,11 +3977,12 @@ def _knob_grid_base(
             yield dict(bk=bk, split_c=sc)
             yield dict(bk=bk, split_c=sc, xcd=True)
             yield dict(bk=bk, split_c=sc, c_tail=True)
-            if sc == 1 and bk != 64:
+            if bk != 64:
                 # WIP: positions-inner sweep (taps unrolled per chunk)
                 yield dict(bk=bk, split_c=sc, sw=True)
                 yield dict(bk=bk, split_c=sc, xcd=True, sw=True)
-                yield dict(bk=bk, split_c=sc, c_tail=True, sw=True)
+                if sc == 1:
+                    yield dict(bk=bk, split_c=sc, c_tail=True, sw=True)
             if bk != 64:
                 yield dict(bk=bk, split_c=sc, bx=128)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True)
@@ -4009,6 +4010,10 @@ def _knob_grid_base(
                     # transposing weight reads per step)
                     yield dict(bk=bk, split_c=sc, wt=True, xt8=True)
                     yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True)
+                    if sc == 1:
+                        # WIP: positions-inner sweep
+                        yield dict(bk=bk, split_c=sc, wt=True, xt8=True, sw=True)
+                        yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True, sw=True)
                     if caps is None or (
                         max(caps.dil_h, caps.dil_w) == 1 and (caps.KH, caps.KW) != (1, 7)
                     ):
