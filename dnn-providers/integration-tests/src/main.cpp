@@ -116,6 +116,9 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--te", "--test-engine")
             .help("Engine name to test against (e.g., MIOPEN_ENGINE). "
                   "Omit to let hipDNN select the engine.");
+        parser.add_argument("--require-verified-on-arch")
+            .help("Fail on the named base GPU architecture if no bundle has a numerical "
+                  "oracle comparison, or if capture is enabled and no replay is verified.");
         parser.add_argument("--fail-on-unsupported")
             .default_value(false)
             .implicit_value(true)
@@ -766,6 +769,16 @@ int main(int argc, char** argv) noexcept
                           << ", rejected " << verifiers.rejected << ", none " << verifiers.none
                           << "\n";
             }
+            const bool requireVerified = parser.is_used("--require-verified-on-arch")
+                && hipdnn_integration_tests::bundle::baseArchToken(
+                       hipdnn_integration_tests::TestConfig::get().getCurrentArch())
+                       == parser.get<std::string>("--require-verified-on-arch");
+            if(requireVerified
+               && verifiers.golden + verifiers.gpuReference + verifiers.cpuReference == 0)
+            {
+                std::cerr << "Error: no bundle was verified by a numerical oracle.\n";
+                exitCode = 1;
+            }
 
             if(graphCapture.settings.has_value())
             {
@@ -785,7 +798,7 @@ int main(int argc, char** argv) noexcept
                 // of the selected cases would otherwise fail on the rejection cases alone.
                 const auto rejected = static_cast<int>(verifiers.rejected);
                 const int capturablePasses = passed > rejected ? passed - rejected : 0;
-                if(capturablePasses > 0 && captures.replayed == 0)
+                if((requireVerified || capturablePasses > 0) && captures.replayed == 0)
                 {
                     std::cerr << "\nFATAL: --graph-capture is active and " << capturablePasses
                               << " test(s) passed other than expected rejections, but not one "

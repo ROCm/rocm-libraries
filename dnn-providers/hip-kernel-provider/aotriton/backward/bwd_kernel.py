@@ -49,17 +49,40 @@ def _probability_and_ds(
     p = tl.where(active, tl.exp2(logits - l[:, None]), 0)
     dp = tl.dot(do, tl.trans(v), input_precision="ieee")
     ds = tl.where(active, p * (dp - delta[:, None]), 0)
-    return p, ds
+    return p, ds, active
 
 
 @triton.jit
-def _gradient_dot(weights, x, acc):
+def _masked_gradient_dot(weights, x, active, acc):
+    # No low-precision conversion, and no multiplication by an invisible
+    # operand. Gather one reduction slice at a time to avoid a 3-D tile.
+    for i in range(x.shape[0]):
+        col = tl.full((weights.shape[0], 1), i, tl.int32)
+        row = tl.full((1, x.shape[1]), i, tl.int32)
+        w = tl.gather(weights, col, axis=1)
+        visible = tl.gather(active, col, axis=1)
+        rhs = tl.gather(x, row, axis=0).to(tl.float32)
+        acc = tl.fma(w, tl.where(visible, rhs, 0.0), acc)
+    return acc
+
+
+@triton.jit
+def _gradient_dot(weights, x, active, acc):
+    # Masked weights are zero, but zero times a nonfinite operand is not.
+    # Do not use the weight's value as a mask: an active weight can be zero.
+    safe = tl.min(tl.abs(x.to(tl.float32)) < float("inf"), axis=1)
     rounded = weights.to(x.dtype)
-    acc = tl.dot(rounded, x, acc, input_precision="ieee")
-    if x.dtype == tl.bfloat16:
-        # Recover FP32 weight precision before the gradient reduction.
-        residual = (weights - rounded.to(tl.float32)).to(tl.bfloat16)
-        acc = tl.dot(residual, x, acc, input_precision="ieee")
+    if x.dtype == tl.float16 or x.dtype == tl.bfloat16:
+        # The FP32 dS can overflow when narrowed even if dS @ x is finite.
+        safe = safe & tl.min(tl.abs(rounded.to(tl.float32)) < float("inf"), axis=0)
+    if tl.min(safe, axis=0):
+        acc = tl.dot(rounded, x, acc, input_precision="ieee")
+        if x.dtype == tl.bfloat16:
+            # Recover FP32 weight precision before the gradient reduction.
+            residual = (weights - rounded.to(tl.float32)).to(tl.bfloat16)
+            acc = tl.dot(residual, x, acc, input_precision="ieee")
+    else:
+        acc = _masked_gradient_dot(weights, x, active, acc)
     return acc
 
 
@@ -162,11 +185,12 @@ def bwd_kernel_dk_dv(
             m = start + tl.arange(0, BLOCK)
             q = _load(Q, b, h, m, d, stride_qz, stride_qh, stride_qm, Sq, Dq)
             do = _load(DO, b, h, m, d, stride_doz, stride_doh, stride_dom, Sq, Dv)
-            p, ds = _probability_and_ds(
+            p, ds, active = _probability_and_ds(
                 q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
             )
-            dv = _gradient_dot(tl.trans(p), do, dv)
-            dk = _gradient_dot(tl.trans(ds), q, dk)
+            active_t = tl.trans(active)
+            dv = _gradient_dot(tl.trans(p), do, active_t, dv)
+            dk = _gradient_dot(tl.trans(ds), q, active_t, dk)
     _store(DK, dk * sm_scale, b, hk, n, d, stride_dkz, stride_dkh, stride_dkm, Sk, Dq)
     _store(DV, dv, b, hk, n, d, stride_dvz, stride_dvh, stride_dvm, Sk, Dv)
 
@@ -219,8 +243,8 @@ def bwd_kernel_dq(
         n = start + tl.arange(0, BLOCK)
         k = _load(K, b, hk, n, d, stride_kz, stride_kh, stride_km, Sk, Dq)
         v = _load(V, b, hk, n, d, stride_vz, stride_vh, stride_vm, Sk, Dv)
-        _, ds = _probability_and_ds(
+        _, ds, active = _probability_and_ds(
             q, k, v, do, L, Delta, b, h, m, n, Hq, Sq, Sk, qk_scale, CAUSAL_TYPE
         )
-        dq = _gradient_dot(ds, k, dq)
+        dq = _gradient_dot(ds, k, active, dq)
     _store(DQ, dq * sm_scale, b, h, m, d, stride_dqz, stride_dqh, stride_dqm, Sq, Dq)

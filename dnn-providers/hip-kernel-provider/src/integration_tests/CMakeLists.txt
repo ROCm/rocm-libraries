@@ -81,6 +81,11 @@ if(ENABLE_HIP_FLASH2_ENGINE)
         add_subdirectory(hip_flash2_engine)
     endif()
 endif()
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS AND HIPDNN_ENABLE_SDPA)
+    target_sources(hip_kernel_provider_integration_tests PRIVATE
+        IntegrationGpuGfx1250SdpaAlgorithms.cpp
+    )
+endif()
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The attention knob suites: each a source and the comma-separated engines it pins. A
     # suite is compiled whenever the product root carries all of them, on any build arch,
@@ -378,6 +383,10 @@ foreach(_hkp_bwd_engine IN ITEMS split merged)
         # the external-integration registration shares.
         hkp_flydsl_sdpa_bwd_arch_toml(_hkp_bwd_toml ${_hkp_bwd_engine} ${_hkp_bwd_arch})
         hkp_reserve_census_shard(_hkp_bwd_shard_dest ${_hkp_bwd_arch} FILES "${_hkp_bwd_toml}")
+        set(_hkp_bwd_verify_args "")
+        if(_hkp_bwd_arch STREQUAL "gfx1250")
+            set(_hkp_bwd_verify_args --require-verified-on-arch gfx1250)
+        endif()
         add_external_integration_test_target(
             TARGET_NAME hip_kernel_provider_flydsl_sdpa_bwd_${_hkp_bwd_engine}_${_hkp_bwd_arch}_gpu_ref_integration_tests
             PLUGIN_TARGET hip_kernel_provider
@@ -387,6 +396,7 @@ foreach(_hkp_bwd_engine IN ITEMS split merged)
             INSTALL_STAGING_KEY hkp_census_${_hkp_bwd_arch}
             REFERENCE_EXECUTOR gpu
             TEST_CONFIG "${_hkp_bwd_toml}"
+            EXTRA_ARGS ${_hkp_bwd_verify_args}
             GTEST_FILTER "quick_SdpaBackward_*:standard_SdpaBackward_*:comprehensive_SdpaBackward_*:full_SdpaBackward_*:-*_fwd_pair*"
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
         )

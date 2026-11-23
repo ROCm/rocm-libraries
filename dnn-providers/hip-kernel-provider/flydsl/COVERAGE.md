@@ -2702,3 +2702,17 @@ baseline medians differed by at most 0.73%, and the largest IQR/median was
 The timing compares device work, not model throughput or the FlyDSL
 engines. Timing candidates matched baseline O/LSE over the full outputs
 after the baseline was spot-checked against an FP32 reference.
+
+### 10.8 Forward/backward pairs on gfx1250
+
+Forward acceptance alone is not a training support claim. A training case
+requires a backward plan for the same dtype, dimensions, head mapping, bias,
+mask, and saved forward state.
+
+| Graph family | Forward | Backward and paired status |
+|---|---|---|
+| Dense FP16/BF16 with shared K/V head mapping, no bias | General FlyDSL or hosted AOTriton, within their forward limits | Split FlyDSL or hosted AOTriton where the backward matcher also accepts the graph. Hosted backward requires FP32 natural-log Stats and declines dropout, varlen, and finite windows. |
+| FP16/BF16 with independent K/V head counts | General FlyDSL | Not a training pair in these gfx1250 engines: the concrete split catalog omits independent K/V grouping and hosted backward requires shared mapping. |
+| FP16/BF16 with FP32 additive bias | General FlyDSL | Not a training pair in these gfx1250 engines: the concrete split catalog omits this bias/dtype combination and hosted backward declines bias. |
+| FP32 backward with independent K/V grouping or supported bias | Use a matching FP32 forward plan and save Stats | The source-built grouped backward engine covers compatible FP32 graphs; it is not a fallback for FP16/BF16 operands. |
+| Native paged forward | BF16/FP16, D128, at most 32 queries; requires both INT32 K/V page tables and both device length tensors | Forward-only in the native split-KV engine; not general paged prefill or a training pair. |

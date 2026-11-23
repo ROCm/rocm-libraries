@@ -211,7 +211,7 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
                     val = read8(vb + offset + c8 * 8);
             } else if (Masked ? tile_keys.contains(start + r) : (Aligned || start + r < p.sk))
                 val = read8(vb + (start + r) * p.v.s + c8 * 8);
-            if constexpr (Masked) {
+            if constexpr (Paged || Masked) {
                 constexpr uint16_t exponent = BF ? 0x7f80 : 0x7c00;
                 #pragma unroll
                 for (int c = 0; c < 8; ++c)
@@ -293,21 +293,23 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         // Cross-lane LDS transpose of each 8x8 subtile. GFX1250 K32
         // operand ordering interleaves the two 16-key groups just like pp.
         __syncwarp();
-        if constexpr (Masked) {
+        if constexpr (Paged || Masked) {
             // WMMA would multiply a masked zero probability by NaN/Inf V.
             // Only exceptional tiles need a row-specific PV fold.
             if (__ballot(nonfinite_v)) {
                 const U8 pa = narrow<BF>(sa), pb = narrow<BF>(sb);
+                #pragma unroll
+                for (int d = 0; d < D / R; ++d) o[d] *= keep;
                 #pragma unroll 1
                 for (int r = 0; r < N; ++r) {
                     const unsigned local = (r < R ? pa : pb)[r % 8];
                     const auto bits = uint16_t(__shfl(local, low + ((r / 8) % 2) * R, 32));
                     const float prob = BF ? float(__builtin_bit_cast(__bf16, bits))
                                           : float(__builtin_bit_cast(_Float16, bits));
-                    if (row_keys.contains(start + r)) {
+                    if (row_keys.contains(start + r)
+                        && (!Paged || ((live >> r) & 1u))) {
                         #pragma unroll
                         for (int d = 0; d < D / R; ++d) {
-                            if (r == max(0, row_keys.begin - start)) o[d] *= keep;
                             const U8 raw = shared[wi].v[r][d * 2 + half];
                             const F8 values = BF
                                 ? __builtin_convertvector(__builtin_bit_cast(B8, raw), F8)
@@ -391,12 +393,15 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         #pragma unroll
         for (int d = c; d < D / 8; d += C) {
             F8 out{};
-            #pragma unroll
-            for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * a[w];
-            if constexpr (Direct)
-                *reinterpret_cast<U8*>(t.o + p.o.offset(b, oh, oq) + d * 8) = narrow<BF>(out * inv);
-            else
+            if constexpr (Direct) {
+                #pragma unroll
+                for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * (a[w] * inv);
+                *reinterpret_cast<U8*>(t.o + p.o.offset(b, oh, oq) + d * 8) = narrow<BF>(out);
+            } else {
+                #pragma unroll
+                for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * a[w];
                 reinterpret_cast<F8*>(t.ws + slot * D)[d] = out;
+            }
         }
     }
 }

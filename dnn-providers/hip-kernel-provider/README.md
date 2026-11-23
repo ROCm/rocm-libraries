@@ -93,8 +93,9 @@ matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
 off and does not require DVC artifacts for these two engines.
 
 - `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
-  short queries with optional Stats and diagonal windows. Its D128 paged
-  path consumes device lengths and independent INT32 K/V tables directly.
+  short queries with optional Stats and diagonal windows. Its paged path is
+  limited to D128 and at most 32 queries and requires both device length
+  tensors and both INT32 K/V page tables; it is not general paged prefill.
   The workspace cap selects split and merge or a single-pass plan.
   It also serves the qualified D128 FP32 top-left causal prefill geometry
   (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
@@ -112,6 +113,8 @@ Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general
 backward tier behind the eligible split packs. Explicit engine selection
 and workspace caps remain available for qualification.
+See [gfx1250 forward/backward pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
+for the training coverage and the 16-bit forward-only combinations.
 
 ### AOTriton gfx1250 attention
 
@@ -142,6 +145,10 @@ The generation commands, compiler and source pins are recorded for
 and the [backward generator](aotriton/backward/gen_sdpa_bwd_gfx1250.py).
 Both catalogs can be generated locally before their target directories are
 published to the `ingestor` DVC remote.
+Regenerate the affected gfx1250 FlyDSL backward and hosted AOTriton backward
+objects when updating their kernel sources; existing installed objects do not
+pick up source fixes. The hosted FP16 gradient range regression is in
+`aotriton/backward/test_bwd_kernel.py` and requires ROCm PyTorch on gfx1250.
 See [gfx1250 coverage and comparison](flydsl/COVERAGE.md#10-sdpa-forward-on-gfx1250).
 
 ### Testing

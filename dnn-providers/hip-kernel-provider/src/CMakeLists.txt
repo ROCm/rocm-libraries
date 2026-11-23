@@ -374,6 +374,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     #   those of the engine's own lane (engine, TOML, reference executor, install routing);
     #   <install test file> receives the categorized suites, as the engine's own lane's do.
     function(_hkp_add_graph_capture_lane stem install_test_file)
+        cmake_parse_arguments(PARSE_ARGV 2 CAPTURE "" "REQUIRE_VERIFIED_ON_ARCH" "")
+        set(_capture_args --graph-capture)
+        if(CAPTURE_REQUIRE_VERIFIED_ON_ARCH)
+            list(APPEND _capture_args --require-verified-on-arch "${CAPTURE_REQUIRE_VERIFIED_ON_ARCH}")
+        endif()
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
             list(APPEND _category_args
@@ -385,11 +390,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         add_external_integration_test_target(
             TARGET_NAME    ${stem}-graph-capture-external-integration-check
             PLUGIN_TARGET  hip_kernel_provider
-            EXTRA_ARGS     --graph-capture
+            EXTRA_ARGS     ${_capture_args}
             GTEST_FILTER   ${HKP_GRAPH_CAPTURE_GTEST_FILTER}
             ENVIRONMENT    ${TEST_ENVIRONMENT}
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
-            ${ARGN}
+            ${CAPTURE_UNPARSED_ARGUMENTS}
             ${_category_args}
         )
     endfunction()
@@ -771,7 +776,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     endif()
 
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
-    # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content and gfx11-generic
+    # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942, gfx90a, gfx1250 and gfx11-generic
     # content, which the pack expands to every gfx11 member this build targets; merged
     # ships gfx950 only. Each (engine, architecture) the product ships gets its own
     # engine-pinned target in that architecture's shard, for the reason the gfx950 dense
@@ -820,6 +825,12 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     TEST_NAME_PREFIX ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}-external-integration
                 )
             endif()
+            set(_hkp_bwd_verify_args "")
+            set(_hkp_bwd_capture_args "")
+            if(_hkp_bwd_arch STREQUAL "gfx1250")
+                set(_hkp_bwd_verify_args --require-verified-on-arch gfx1250)
+                set(_hkp_bwd_capture_args REQUIRE_VERIFIED_ON_ARCH gfx1250)
+            endif()
 
             add_external_integration_test_target(
                 TARGET_NAME    ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}-external-integration-check
@@ -827,6 +838,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    "${_hkp_bwd_toml}"
+                EXTRA_ARGS     ${_hkp_bwd_verify_args}
                 ${_hkp_bwd_shard_args}
                 GTEST_FILTER   "quick_SdpaBackward_*:standard_SdpaBackward_*:comprehensive_SdpaBackward_*:full_SdpaBackward_*:-*_fwd_pair*"
                 ENVIRONMENT    ${TEST_ENVIRONMENT}
@@ -840,6 +852,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    "${_hkp_bwd_toml}"
+                ${_hkp_bwd_capture_args}
                 ${_hkp_bwd_shard_args}
             )
         endforeach()

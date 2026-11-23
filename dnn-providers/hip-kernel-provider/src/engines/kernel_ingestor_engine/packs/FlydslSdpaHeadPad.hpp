@@ -631,7 +631,9 @@ inline HeadPadPlan
         result.paddedUnits = static_cast<int32_t>(width * units);
         result.strideBatch = stride(BATCH_AXIS);
         result.strideHead = stride(HEAD_AXIS);
-        result.strideSequence = stride(SEQ_AXIS);
+        // Packed copies index the global token, not the local sequence row.
+        result.strideSequence = result.rowOffset == NO_SEQ_LEN ? stride(SEQ_AXIS)
+                                                               : strides->Get(SEQ_AXIS) * units;
         result.padded
             = HeadPadLayout{layout.batch * units, layout.head * units, layout.sequence * units};
         result.bytes = static_cast<size_t>(*elements * 2 * units);

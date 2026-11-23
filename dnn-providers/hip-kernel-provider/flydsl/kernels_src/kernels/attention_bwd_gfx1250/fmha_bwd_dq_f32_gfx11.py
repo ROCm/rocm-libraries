@@ -32,6 +32,7 @@ Every accumulation is fp32 in a fixed order (no atomics, no cross-thread combine
 Rows past `seqlen_q` read zero Q/dO rows, `LSE' = +inf` and `Delta = 0`: P = dS = 0. A kv row past `seqlen_k` reads zeros and its P is selected to 0.
 Visibility: plain / bias keep kv `< seqlen_k`; causal also keeps `q - wl <= kv <= q + wr` using the per-sequence bounds.
 `rt_flags` bit 3 selects raw distances relative to the bottom-right diagonal. The kv loop walks only the tile range the Q block can see.
+An empty block window skips the kv loop; live query rows with no visible keys still store zero dQ.
 P is selected to 0 after the exponential, so no -inf is formed before `exp2`.
 
 Padded head (`padded=1`): Q, K and the dQ store use `hdim_qk <= tile`, V and dO use `hdim_vo <= tile`; a column past its runtime extent loads 0 and the dQ store is
@@ -304,11 +305,10 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 c = idx % fx.Int32(DC)
                 grow = row0 + r
                 gcol = fx.Int32(chunk * DC) + c
-                if const_expr(row_lo is None):
-                    ok = grow < row_limit
-                else:
-                    # row_lo <= grow < row_limit as one unsigned compare
-                    ok = fx.Uint32(grow - row_lo) < fx.Uint32(row_limit - row_lo)
+                ok = grow < row_limit
+                if const_expr(row_lo is not None):
+                    # Keep both bounds signed: a reversed interval must not wrap to a large unsigned span.
+                    ok = ok & (grow >= row_lo)
                 rr = ok.select(grow, fx.Int32(0))
                 if const_expr(col_limit is not None):
                     okc = gcol < col_limit
@@ -391,22 +391,19 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 a.window_left, a.window_right, seqlen_q, seqlen_k, a.rt_flags
             )
             q_last = common_utils.smin(start_q + fx.Int32(BM), seqlen_q) - fx.Int32(1)
-            blk_last = common_utils.sdiv_rd_pow2(seqlen_k - fx.Int32(1), BN)
-            v_lo = common_utils.smax(
-                common_utils.sdiv_rd_pow2(start_q - wl, BN), fx.Int32(0)
-            )
-            v_hi = common_utils.smin(
-                blk_last, common_utils.sdiv_rd_pow2(q_last + wr, BN)
-            )
-            v_hi = common_utils.ssel(alive, v_hi, v_lo - fx.Int32(1))
-            kv_lo_i32 = v_lo * fx.Int32(BN)
-            kv_hi_i32 = common_utils.smax(
-                (v_hi + fx.Int32(1)) * fx.Int32(BN), kv_lo_i32
-            )
             # The live key interval [live_lo, live_hi) of this Q block: the keys some row of the block sees. K and V rows outside it are staged as zeros
             # (their pairs are all invisible: P = dS = 0), so a non-finite K or V at a key no row sees reaches neither S, dP nor the dS . K sum.
             live_lo = common_utils.smax(start_q - wl, fx.Int32(0))
             live_hi = common_utils.smin(q_last + wr + fx.Int32(1), seqlen_k)
+            # Test the signed interval before tile rounding: an empty window can have both edges in the same KV tile.
+            has_keys = alive & (live_lo < live_hi) & (wl >= fx.Int32(0) - wr)
+            kv_lo_i32 = common_utils.sdiv_rd_pow2(live_lo, BN) * fx.Int32(BN)
+            kv_hi_i32 = common_utils.ssel(
+                has_keys,
+                (common_utils.sdiv_rd_pow2(live_hi - fx.Int32(1), BN) + fx.Int32(1))
+                * fx.Int32(BN),
+                kv_lo_i32,
+            )
             pair_first = [
                 common_utils.smax(pair_q[i] - wl, fx.Int32(0))
                 for i in range_constexpr(NPAIR)
@@ -667,6 +664,11 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
         # ---- scale and store dQ (sm_scale applied once): element-wise, so a column past hdim_qk is never written ----
         own_q = start_q + own_row
         q_live = own_q < seqlen_q
+        if const_expr(CAUSAL):
+            # An empty row can share a KV iteration with a nonempty row; it still owns a zero store.
+            row_has_keys = common_utils.smax(
+                own_q - wl, fx.Int32(0)
+            ) < common_utils.smin(own_q + wr + fx.Int32(1), seqlen_k)
         for c in range_constexpr(NCH):
             for j in range_constexpr(J):
                 col = fx.Int32(c * DC + j * TPR) + cpart
@@ -675,6 +677,8 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     cond = cond & (col < qk_lim)
                 with _if_then(_scf.IfOp(fx.as_ir_value(cond))):
                     val = fx.Float32(loop_results[c * J + j]) * sm_scale
+                    if const_expr(CAUSAL):
+                        val = row_has_keys.select(val, c_zero)
                     fx.ptr_store(
                         val,
                         dq_p
