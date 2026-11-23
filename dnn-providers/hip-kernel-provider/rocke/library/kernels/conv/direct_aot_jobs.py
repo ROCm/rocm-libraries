@@ -4173,6 +4173,31 @@ GFX950_EXTRA_CELLS = (
         0,
         dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=164, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
     ),
+    # WIP: 2x1 16-wide-k four-group ping-pong at unfold 4 for small-C 35x35 / 7-8 px 3x3 wgrad rows.
+    (
+        "direct_wgrad_tiled",
+        "fp16",
+        3,
+        3,
+        1,
+        1,
+        1,
+        0,
+        0,
+        dict(pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_tail=True, row_unroll=0, rows_per_seg=0, slab=True, target_blocks=256, unfold_n=4, wave_c16=2, wave_k16=1, waves_c=1, waves_k=2),
+    ),
+    (
+        "direct_wgrad_tiled",
+        "fp16",
+        3,
+        3,
+        1,
+        1,
+        1,
+        0,
+        0,
+        dict(dw16=True, one_split=True, pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=4, wave_c16=2, wave_k16=1, waves_c=1, waves_k=2),
+    ),
 )
 
 
