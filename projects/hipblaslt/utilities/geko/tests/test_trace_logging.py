@@ -7,8 +7,6 @@ HIPBLASLT_TENSILE_LIBPATH and LD_LIBRARY_PATH choose the host/device libraries.
 """
 from __future__ import annotations
 
-import csv
-import math
 import os
 from pathlib import Path
 import shlex
@@ -60,19 +58,6 @@ def producer(request, tmp_path_factory):
         return cache[key]
 
     return run
-
-
-@pytest.mark.parametrize("mask", [32, 64, 128])
-def test_sigmoid_is_named_in_each_log_mask(producer, mask):
-    """Feature: add Sigmoid to the host converter; removing that case breaks it."""
-    records, _ = producer("Sigmoid", mask)
-    if mask == 32:
-        tokens = shlex.split(records[0])
-        activation = tokens[tokens.index("--activation_type") + 1]
-    else:
-        assert len(records) == 1
-        activation = records[0]["activation_type"]
-    assert activation == "sigmoid", f"mask-{mask} sigmoid was logged as {activation!r}"
 
 
 @pytest.mark.parametrize("scenario,want", [("Default", 0), ("Device", 1), ("Vector", 4)])
@@ -148,42 +133,12 @@ def test_other_activation_names_are_preserved(producer, scenario, want, mask):
     assert got == want, f"mask-{mask} {scenario} was logged as {got!r}, expected {want!r}"
 
 
-@pytest.mark.parametrize("scenario", ["Default", "Sigmoid"])
-def test_mask64_record_is_unchanged_except_sigmoid(producer, scenario):
+def test_mask64_record_is_unchanged(producer):
     """Preservation: changing a profile value/key/order fails the captured oracle."""
-    records, _ = producer(scenario, 64)
-    expected = yaml.safe_load((DATA / f"mask64-{scenario.lower()}.yaml").read_text())
-    assert records == expected, "mask-64 output changed beyond the sigmoid correction"
+    records, _ = producer("Default", 64)
+    expected = yaml.safe_load((DATA / "mask64-default.yaml").read_text())
+    assert records == expected, "mask-64 output changed"
     assert list(records[0]) == list(expected[0]), "mask-64 field order changed"
-
-
-def test_logged_sigmoid_bench_command_round_trips(producer, request, tmp_path):
-    """Feature: corrected producer line must still be accepted and execute sigmoid."""
-    records, _ = producer("Sigmoid", 32)
-    assert len(records) == 1
-    tokens = shlex.split(records[0])
-    assert tokens[tokens.index("--activation_type") + 1] == "sigmoid", (
-        "logged bench line cannot round-trip sigmoid: producer logged another activation"
-    )
-    binary = Path(request.config.getoption("--hipblaslt-path")) / "clients" / "hipblaslt-bench"
-    child_env = os.environ.copy()
-    child_env.pop("HIPBLASLT_LOG_LEVEL", None)
-    child_env["HIPBLASLT_LOG_MASK"] = "0"
-    child_env["HIPBLASLT_LOG_FILE"] = str(tmp_path / "roundtrip.yaml")
-    # Replay every logged argument verbatim; only add the enforced numerical check.
-    result = subprocess.run([str(binary), *tokens[1:], "-v"], env=child_env, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    (tmp_path / "roundtrip.out").write_text(result.stdout)
-    assert result.returncode == 0, result.stdout
-    lines = result.stdout.splitlines()
-    verdicts = []
-    for i, line in enumerate(lines[:-1]):
-        header = next(csv.reader([line]))
-        if "norm_error" in header:
-            values = next(csv.reader([lines[i + 1]]))
-            verdicts.append(float(values[header.index("norm_error")]))
-    assert verdicts, "hipblaslt-bench emitted no enforced norm_error verdict"
-    assert all(math.isfinite(error) and error < 0.00001 for error in verdicts), verdicts
 
 
 def _f32(value):

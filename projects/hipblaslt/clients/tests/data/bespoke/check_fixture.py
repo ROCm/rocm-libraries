@@ -52,8 +52,6 @@ def check(build, table, output):
             assert solution["problemType"]["useBeta"] is False, "Stream-K discarded UseBeta=false"
         if name == "single_gelu_bespoke":
             assert solution["problemType"]["activationType"] == "Gelu", "single GELU was not retained"
-        if name == "sigmoid_client_bespoke":
-            assert solution["problemType"]["activationType"] == "Sigmoid", "single sigmoid was not retained"
         if name in ("exact_size160_bespoke", "edge_removal_bespoke"):
             source = assembly[solution["kernelName"]]
             edges = re.findall(r"\bs_cbranch_scc1\s+(label_GW_\w+(?:Then|Else))\b", source)

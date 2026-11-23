@@ -4,7 +4,6 @@
 #include "hipblaslt_test.hpp"
 #include "hipBuffer.hpp"
 #include "norm.hpp"
-#include "sigmoid_test_observer.hpp"
 #include "utility.hpp"
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <spawn.h>
@@ -21,10 +20,6 @@
 #include <optional>
 #include <regex>
 
-// testing_matmul.hpp defines non-inline functions; its sole test translation
-// unit is matmul_gtest.cpp. Reuse that real client and its test-only observer.
-void testing_matmul(const Arguments& arg);
-
 extern char** environ;
 extern "C" void hipblaslt_tuning_reset_for_test();
 
@@ -40,7 +35,6 @@ namespace
     const FixtureCase features[] = {
         {"beta_off_streamk", 64, 128, 385, 0, hipblaslt_activation_type::none},
         {"single_gelu", 64, 128, 385, 1, hipblaslt_activation_type::gelu},
-        {"sigmoid_client", 64, 128, 385, 1, hipblaslt_activation_type::sigmoid},
         {"exact_size160", 320, 64, 64, 1, hipblaslt_activation_type::none},
         {"edge_removal", 64, 128, 385, 1, hipblaslt_activation_type::none},
         {"loop_exits", 64, 128, 512, 1, hipblaslt_activation_type::none},
@@ -71,47 +65,6 @@ namespace
             }
         ADD_FAILURE() << "Missing build-local fixture index: " << root << '/' << name;
         return -1;
-    }
-
-    void numerical_client(const FixtureCase& test, int index)
-    {
-        Arguments arg{};
-        arg.init();
-        arg.a_type = arg.b_type = arg.c_type = arg.d_type = HIP_R_16BF;
-        arg.compute_type = HIPBLAS_COMPUTE_32F;
-        arg.scale_type = HIP_R_32F;
-        arg.transA = 'T';
-        arg.transB = 'N';
-        arg.M[0] = test.m;
-        arg.N[0] = test.n;
-        arg.K[0] = test.k;
-        arg.lda[0] = arg.ldb[0] = test.k;
-        arg.ldc[0] = arg.ldd[0] = test.m;
-        arg.batch_count = 1;
-        arg.alpha = 1;
-        arg.beta = test.beta;
-        arg.bias_vector = 0;
-        arg.scaleAlpha_vector = false;
-        arg.activation_type = test.activation;
-        arg.api_method = 0;
-        arg.algo_method = 2;
-        arg.solution_index = index;
-        arg.requested_solution_num = 1;
-        arg.unit_check = 0;
-        arg.norm_check = 1;
-        arg.norm_check_assert = true;
-        arg.timing = 0;
-        arg.cold_iters = 0;
-        arg.iters = 1;
-        SigmoidEpilogueObservation observation;
-        SigmoidObservationScope scope(observation);
-        testing_matmul(arg);
-        hipblaslt_cout << std::endl;
-        if(test.activation == hipblaslt_activation_type::sigmoid)
-        {
-            ASSERT_TRUE(observation.sent);
-            ASSERT_EQ(observation.epilogue, HIPBLASLT_EPILOGUE_SIGMOID);
-        }
     }
 
     // This path intentionally never asks matmulIsAlgoSupported/isAlgoSupported.
@@ -235,8 +188,6 @@ namespace
                 if(test.activation == hipblaslt_activation_type::gelu)
                     reference = 0.5 * reference * (1 + std::tanh(0.7978845608028654
                                 * (reference + 0.044715 * reference * reference * reference)));
-                if(test.activation == hipblaslt_activation_type::sigmoid)
-                    reference = 1 / (1 + std::exp(-reference));
                 const double delta = double(d[i + j * m]) - reference;
                 squared_error += delta * delta;
                 squared_reference += reference * reference;
@@ -291,9 +242,6 @@ namespace
                                                                          : name + '_' + variant);
                     ASSERT_GE(index, 0);
                     unchecked(test, index, "");
-                    if(test.activation == hipblaslt_activation_type::sigmoid
-                       && !testing::Test::HasFailure())
-                        numerical_client(test, index);
                     if(testing::Test::HasFailure())
                         return;
                 }
@@ -301,7 +249,7 @@ namespace
             }
         const auto refusal = name.substr(std::strlen("refuse_"));
         const auto& control = refusal == "activation" ? features[1]
-                              : refusal == "size" ? features[3] : features[0];
+                              : refusal == "size" ? features[2] : features[0];
         const int index = fixture_index(root, std::string(control.name) + "_bespoke");
         ASSERT_GE(index, 0);
         unchecked(control, index, "");
@@ -432,7 +380,7 @@ namespace
         }
     }
     INSTANTIATE_TEST_SUITE_P(Bespoke, BespokeFixture,
-                            testing::Values("beta_off_streamk", "single_gelu", "sigmoid_client",
+                            testing::Values("beta_off_streamk", "single_gelu",
                                             "exact_size160", "edge_removal", "loop_exits",
                                             "refuse_beta", "refuse_activation", "refuse_bias",
                                             "refuse_sav", "refuse_size", "bias_absent_pinned",

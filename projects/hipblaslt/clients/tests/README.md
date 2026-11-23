@@ -28,9 +28,9 @@ specified, including feature suffixes such as `gfx942:xnack+`). Building
 `data/bespoke/<arch>` through the normal `create_device_library` /
 `TensileCreateLibrary` CMake path. No downloaded or workstation-specific
 library is required. The fixtures share a general Stream-K recipe and contain
-bespoke beta-off, GELU, sigmoid, exact-size, full-tile edge and fixed-GSU1
+bespoke beta-off, GELU, exact-size, full-tile edge and fixed-GSU1
 loop solutions, plus small regular/grouped bias-present recipes and their general
-parents: thirteen solutions per architecture. gfx950 covers a 160-wide tile; gfx942 uses
+parents: twelve solutions per architecture. gfx950 covers a 160-wide tile; gfx942 uses
 its native MT32x64x128 recipe. These are test-only synthetic boundary recipes,
 not tuned performance cases.
 
@@ -54,9 +54,7 @@ Each case execs a fresh copy of `hipblaslt-test`, sets
 creating a handle**, and leaves the parent's library environment untouched.
 Tests are gated to gfx950/gfx942. Numerical cases pin the generated index,
 check every output against an independent full scalar reference and require
-a finite `norm_error` within the client's `norm_check` tolerance. The sigmoid
-case also reuses the real matmul client with `norm_check=1` and
-`norm_check_assert=true`, and observes the real descriptor epilogue. Each
+a finite `norm_error` within the client's `norm_check` tolerance. Each
 refusal runs an independently norm-checked compatible call first, then
 `getAlgosFromIndex` → `hipblasLtMatmul` without any support check, and requires
 `HIPBLAS_STATUS_INVALID_VALUE` for beta, activation, bias, alpha-vector or

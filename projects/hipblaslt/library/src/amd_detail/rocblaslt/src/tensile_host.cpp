@@ -1106,8 +1106,6 @@ namespace
             return "swish";
         case TensileLite::ActivationType::Clamp:
             return "clamp";
-        case TensileLite::ActivationType::Sigmoid:
-            return "sigmoid";
         case TensileLite::ActivationType::None:
         default:
             return "none";

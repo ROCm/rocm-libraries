@@ -137,12 +137,6 @@ namespace
         }
     };
 
-    TEST_F(TraceLoggingProducer, Sigmoid)
-    {
-        epilogue(HIPBLASLT_EPILOGUE_SIGMOID);
-        ASSERT_NO_FATAL_FAILURE(select());
-        launch(1);
-    }
     TEST_F(TraceLoggingProducer, Default)
     {
         // Intentionally do not set POINTER_MODE: the descriptor default is host.
@@ -446,8 +440,8 @@ namespace
     class TraceLoggingRecord : public ::testing::TestWithParam<const char*> {};
     TEST_P(TraceLoggingRecord, pre_checkin_RecordContent)
     {
-        // Preserve the raw enum, sigmoid mapping and max_digits10 argument output.
-        // Omitting/defaulting a field, mapping sigmoid to none, or six-digit
+        // Preserve the raw enum and max_digits10 argument output.
+        // Omitting/defaulting a field or six-digit
         // formatting must fail this host test without any geko test installed.
         const std::string scenario = GetParam();
         std::vector<TraceRecord> records;
@@ -495,14 +489,13 @@ namespace
             EXPECT_EQ(record["call_count"], "1");
             EXPECT_EQ(record["pointer_mode"], scenario == "Device" ? "1"
                                              : scenario == "Vector" ? "4" : "0");
-            EXPECT_EQ(record["activation_type"], scenario == "Sigmoid" ? "sigmoid"
-                                                : scenario == "ClampExponent" ? "clamp" : "none");
+            EXPECT_EQ(record["activation_type"], scenario == "ClampExponent" ? "clamp" : "none");
             expect_float(record["activation_arg0"], scenario == "ClampExponent" ? -2e10f : 0.0f);
             expect_float(record["activation_arg1"], scenario == "ClampExponent" ? 1e10f : 0.0f);
         }
     }
     INSTANTIATE_TEST_SUITE_P(Mask128, TraceLoggingRecord,
-        ::testing::Values("Default", "Device", "Vector", "PointerPair", "Sigmoid",
+        ::testing::Values("Default", "Device", "Vector", "PointerPair",
                           "ClampArg0Ulp", "ClampArg1Ulp", "ClampExponent"),
         [](const ::testing::TestParamInfo<const char*>& info) { return info.param; });
 
