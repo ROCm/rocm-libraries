@@ -498,8 +498,9 @@ CACHE_FWD_SPLIT_K_VECS: Tuple[int, ...] = (4, 8)
 CACHE_FWD_SPLIT_K_MFMA_TILE_M: Tuple[int, ...] = (32, 64, 128)
 CACHE_FWD_SPLIT_K_MFMA_TILE_N: Tuple[int, ...] = (32, 64, 128)
 CACHE_FWD_SPLIT_K_MFMA_PIPELINES: Tuple[str, ...] = ("mem", "compv3")
-# 16-byte vectors only: the layers it serves have deep, 8-aligned channels.
-CACHE_FWD_SPLIT_K_MFMA_VECS: Tuple[int, ...] = (8,)
+# 16-byte vectors only (8 lanes of a 16-bit dtype, 4 of fp32 / tf32): the
+# layers it serves have deep, channel-aligned rows.
+CACHE_FWD_SPLIT_K_MFMA_LOAD_BYTES = 16
 # Tallest output tile a one-wave (1x1-warp) MFMA split-K kernel is built at.
 # One wave holding 128 rows sits at the register ceiling, and the split adds
 # the slice bounds and the slab base on top: those binaries spill (to scratch
@@ -1140,10 +1141,14 @@ def _fwd_split_geometry(geometry: tuple) -> bool:
     )
 
 
-def _fwd_split_vecs(atom) -> Tuple[int, ...]:
-    """The load / store widths split-K forward kernels are built at."""
+def _fwd_split_vecs(atom, dtype_a: str) -> Tuple[int, ...]:
+    """The load / store widths split-K forward kernels are built at: on MFMA
+    the one 16-byte width of the ``dtype_a`` storage."""
     if atom.family != "wmma":
-        return CACHE_FWD_SPLIT_K_MFMA_VECS
+        return (
+            CACHE_FWD_SPLIT_K_MFMA_LOAD_BYTES
+            // {"fp16": 2, "bf16": 2, "fp32": 4}[storage_dtype(dtype_a)],
+        )
     return CACHE_FWD_SPLIT_K_VECS
 
 
@@ -1215,7 +1220,7 @@ def _fwd_split_jobs(
             )
     if not _fwd_split_geometry(geometry):
         return
-    vecs = _fwd_split_vecs(atom)
+    vecs = _fwd_split_vecs(atom, da)
     for vec_ab, vec_c in itertools.product(vecs, vecs):
         cfg = dict(
             tile_m=tile_m,
@@ -2237,7 +2242,7 @@ def count_jobs(
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
-                    total += len(_fwd_split_vecs(geo[8])) ** 2
+                    total += len(_fwd_split_vecs(geo[8], da)) ** 2
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
                     total += len(CACHE_FWD_SPLIT_K_CLUSTER_DEGREES)
             elif direction == "wgrad":

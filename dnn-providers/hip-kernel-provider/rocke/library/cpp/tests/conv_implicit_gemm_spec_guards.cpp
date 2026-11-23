@@ -109,8 +109,6 @@ int main()
 {
     static const char* const k_no_pipeline = "pipeline must be set (got None)";
     static const char* const k_no_epilogue = "epilogue must be set (got None)";
-    static const char* const k_fp32_split
-        = "split-K forward reduces through Stage 2: dtype_d must be fp16 or bf16 (got fp32)";
     const Case cases[] = {
         /* 66..73: the MFMA split-K forward (split_k=2) */
         {66, nullptr},
@@ -131,12 +129,12 @@ int main()
         {80, "LDS budget 196608 bytes (A/B=x2 98304, C=16384) > 163840 cap on gfx950"},
         {81, "LDS budget 196608 bytes (A/B=196608, C=131072) > 163840 cap on gfx950"},
         /* 82..84: a two-stage split with fp32 output: TF32 on gfx950 and
-         * gfx942, plain fp32 on gfx1250 WMMA */
-        {82, k_fp32_split},
-        {83, k_fp32_split},
-        {84, k_fp32_split},
-        /* 85: config 84 in the cluster form, which folds with the same cast */
-        {85, "split-K forward folds through the cluster: dtype_d must be fp16 or bf16 (got fp32)"},
+         * gfx942 (MFMA: Stage 2 folds into fp32), plain fp32 on gfx1250 WMMA */
+        {82, nullptr},
+        {83, nullptr},
+        {84, "split-K forward with fp32 output is wired for MFMA only"},
+        /* 85: config 84 in the cluster form, which is not wired for fp32 */
+        {85, "split-K forward folds through the cluster: fp32 output is not wired"},
     };
     for(const Case& c : cases)
         run(c);

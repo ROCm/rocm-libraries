@@ -588,8 +588,9 @@ bool rocke_conv_fwd_split_k_available(const rocke_implicit_gemm_conv_spec_t* s,
     }
     /* The two-stage form folds the slabs through Stage 2 on every family, and
      * the cluster form folds them in Stage 1 with the same cast, so ask Stage
-     * 2's own validator for the output dtype: fp32 (plain or under mma_dtype
-     * "tf32") stays unsplit. Python: fwd_split_k_reduce_reason. */
+     * 2's own validator for the output dtype. An fp32 output (plain or under
+     * mma_dtype "tf32") is admitted on the MFMA two-stage form only. Python:
+     * fwd_split_k_reduce_reason. */
     if(s->split_k > 1)
     {
         rocke_fwd_split_k_reduce_spec_t r = rocke_fwd_split_k_reduce_spec_default();
@@ -603,6 +604,21 @@ bool rocke_conv_fwd_split_k_available(const rocke_implicit_gemm_conv_spec_t* s,
                             s->split_k_cluster ? "folds through the cluster"
                                                : "reduces through Stage 2",
                             why);
+        }
+        if(s->dtype_d != NULL && strcmp(s->dtype_d, "fp32") == 0)
+        {
+            if(s->split_k_cluster)
+            {
+                ROCKE_SPEC_FAIL(reason,
+                                reason_cap,
+                                "split-K forward folds through the cluster: fp32 output is "
+                                "not wired");
+            }
+            if(family != NULL && strcmp(family, "wmma") == 0)
+            {
+                ROCKE_SPEC_FAIL(
+                    reason, reason_cap, "split-K forward with fp32 output is wired for MFMA only");
+            }
         }
     }
     if(!rocke_conv_acc_epilogue_is_identity(&s->acc_epilogue))

@@ -6578,7 +6578,7 @@ def _cached_bind(
         # The cluster form folds in-kernel and has no Stage 2.
         s2_launcher, s2_values, s2_cfg = _fwd_stage2(
             problem,
-            case_dtype,
+            ident.dtype_d,
             arch,
             stage2_kernels,
             KernelLauncher,

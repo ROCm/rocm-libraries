@@ -671,7 +671,7 @@ _FWD_SPLIT_K_MFMA_PIPELINES = ("mem", "compv3", "compv4")
 
 
 def fwd_split_k_reduce_reason(
-    dtype_d: Optional[str], cluster: bool = False
+    dtype_d: Optional[str], cluster: bool = False, family: str = "mma"
 ) -> Optional[str]:
     """Why the split-K slabs cannot be folded into ``dtype_d``, or ``None``.
 
@@ -679,7 +679,9 @@ def fwd_split_k_reduce_reason(
     ``conv_fwd_split_k_reduce`` on every family, so its admission asks Stage
     2's own validator rather than repeating its dtype list. The cluster form
     (``cluster``) folds in Stage 1 with the same fp32-to-output cast, so it
-    takes the same outputs.
+    takes the same outputs. An fp32 output (plain fp32 or TF32 compute over
+    fp32 storage) is admitted on the MFMA two-stage form only: the cluster
+    fold and the WMMA (``family`` ``"wmma"``) fp32 paths are not validated.
     """
     try:
         FwdSplitKReduceSpec(dtype_d=dtype_d).validate()
@@ -687,6 +689,10 @@ def fwd_split_k_reduce_reason(
         if cluster:
             return f"split-K forward folds through the cluster: {exc}"
         return f"split-K forward reduces through Stage 2: {exc}"
+    if dtype_d == "fp32" and cluster:
+        return "split-K forward folds through the cluster: fp32 output is not wired"
+    if dtype_d == "fp32" and family == "wmma":
+        return "split-K forward with fp32 output is wired for MFMA only"
     return None
 
 
@@ -704,9 +710,10 @@ def fwd_split_k_reason(
     or the cluster fold) only adds and casts them, so the accumulator
     epilogue (bias / scale / ReLU / clamp) must be the identity. Both the
     two-stage form and the cluster fold take only an output Stage 2 can fold
-    into, on every family (:func:`fwd_split_k_reduce_reason`): fp16 / bf16, so
-    fp32 storage (and TF32 compute over it) stays unsplit. ``target`` (an
-    ``ArchTarget``) gates the cluster form on workgroup-cluster launch.
+    into (:func:`fwd_split_k_reduce_reason`): fp16 / bf16 on every family,
+    and fp32 (plain or under TF32 compute) on the MFMA two-stage form.
+    ``target`` (an ``ArchTarget``) gates the cluster form on workgroup-cluster
+    launch.
     """
     if spec.split_k < 1:
         return f"split_k must be >= 1 (got {spec.split_k})"
@@ -717,7 +724,7 @@ def fwd_split_k_reason(
         )
     if spec.split_k > 1:
         _why = fwd_split_k_reduce_reason(
-            spec.data.dtype_d, cluster=bool(spec.split_k_cluster)
+            spec.data.dtype_d, cluster=bool(spec.split_k_cluster), family=family
         )
         if _why is not None:
             return _why

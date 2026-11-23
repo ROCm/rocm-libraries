@@ -30,7 +30,8 @@ contributes what is conv-specific:
 * the gridDim.z budget (``z = groups * split_k``);
 * for the forward split (the two-stage kernel, WMMA or MFMA, built on
   :data:`FWD_SPLIT_K_ARCHS` only): its GEMM ``N*[Do*]Ho*Wo x kpg x
-  [Z*]Y*X*cpg``, the problems it cannot take (pointwise, 3-D) and the i32
+  [Z*]Y*X*cpg``, the problems it cannot take (3-D; pointwise outside
+  :data:`FWD_SPLIT_K_POINTWISE_ARCHS`) and the i32
   workspace of ``split_k`` fp32 slabs of the output. Its auto degree comes from
   :func:`select_split_k_fwd` -- no arch it is built for
   has a fitted cost model. Its partials meet in fp32 slabs, never in 16-bit
@@ -100,6 +101,7 @@ from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nb
 __all__ = [
     "ATOMIC_16BIT_MAX_SPLIT_K",
     "FWD_SPLIT_K_ARCHS",
+    "FWD_SPLIT_K_POINTWISE_ARCHS",
     "MAX_WGRAD_WS_BYTES",
     "WGRAD_ASSUMED_WAVES_PER_CU",
     "WGRAD_TARGET_WAVES_PER_CU",
@@ -126,6 +128,9 @@ MAX_WGRAD_WS_BYTES = (1 << 31) - 4
 # gfx950 runs it on MFMA (wave64): the same plain K loop over one slice and the
 # same fp32 slab + Stage 2 fold.
 FWD_SPLIT_K_ARCHS = ("gfx1250", "gfx950")
+# Of those, the targets whose general split-K binaries also serve pointwise
+# (1x1, stride 1, no pad) problems: the ones it was validated on.
+FWD_SPLIT_K_POINTWISE_ARCHS = ("gfx950",)
 # The forward workspace is addressed through an i32 byte count like every
 # operand.
 MAX_FWD_WS_BYTES = (1 << 31) - 1
@@ -792,11 +797,18 @@ def fwd_split_k_problem_reason(p: ConvProblem, arch: str) -> str | None:
 
     Only what the problem and the target decide; the spec-level gates (WMMA,
     pipeline, epilogue) are the builder's
-    (:func:`kernels.common.conv_implicit_gemm.fwd_split_k_reason`).
+    (:func:`kernels.common.conv_implicit_gemm.fwd_split_k_reason`). On
+    :data:`FWD_SPLIT_K_POINTWISE_ARCHS` a pointwise problem is served too: the
+    cached split-K binaries are general kernels, and 1x1 problems run the
+    general kernels. A spec built for the pointwise problem itself takes the
+    pointwise fast path, which the builder refuses to split, so an auto
+    request there still builds the plain kernel
+    (:func:`kernels.common.conv_implicit_gemm.resolve_fwd_split_k_spec`).
     """
-    if base_arch_from_target_id(arch) not in FWD_SPLIT_K_ARCHS:
+    base = base_arch_from_target_id(arch)
+    if base not in FWD_SPLIT_K_ARCHS:
         return f"split-K forward is built for {', '.join(FWD_SPLIT_K_ARCHS)} only"
-    if p.is_pointwise:
+    if p.is_pointwise and base not in FWD_SPLIT_K_POINTWISE_ARCHS:
         return "split-K forward does not support the pointwise fast path"
     if p.is_3d:
         return "split-K forward does not support 3-D convolution"

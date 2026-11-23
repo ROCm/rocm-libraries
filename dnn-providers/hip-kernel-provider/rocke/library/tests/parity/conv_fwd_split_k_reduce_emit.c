@@ -22,6 +22,8 @@
  *   8  bf16, vec 4, runtime slab loop, gfx950
  *   9  vec 3 (rejected by both engines)
  *   10 dtype_d NULL (rejected by both engines, not defaulted)
+ *   11 fp32, vec 4, runtime slab loop, gfx950
+ *   12 fp32, vec 1 (scalar store), unrolled fold, degree 8, gfx950
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +57,8 @@ static int make_cfg(int idx, rocke_fwd_split_k_reduce_spec_t* spec, const char**
         {"bf16", 4, 256, 0, "gfx950"},
         {"bf16", 3, 256, 0, "gfx1250"},
         {NULL, 4, 256, 0, "gfx1250"},
+        {"fp32", 4, 256, 0, "gfx950"},
+        {"fp32", 1, 256, 8, "gfx950"},
     };
     if(idx < 0 || idx >= (int)(sizeof(kCfgs) / sizeof(kCfgs[0])))
         return -1;
