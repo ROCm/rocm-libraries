@@ -1118,6 +1118,225 @@ WGRAD_TILED_AUTO = (
     ((2, 2, 2, 2), (3, 4), 1),
     ((2, 2, 2, 2), (3, 4), 4),
 )
+# WIP: balanced segments for one layer each (gfx950): rows_per_seg /
+# target_blocks picked so the segments fill whole rounds of blocks per CU.
+# (dtype, KH, KW, PAD, PAD_W, knobs); the knobs are the whole cell (no pk16 /
+# slab twins added).
+WGRAD_TILED_BAL = (
+    (
+        "bf16", 3, 3, 0, 0,
+        dict(
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=164,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=4,
+            waves_k=2,
+        ),
+    ),
+    (
+        "bf16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=132,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "bf16", 3, 3, 1, 1,
+        dict(
+            prefetch=5,
+            row_unroll=6,
+            rows_per_seg=60,
+            target_blocks=510,
+            unfold_n=1,
+            wave_c16=1,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=2,
+        ),
+    ),
+    (
+        "fp16", 1, 3, 0, 1,
+        dict(
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=0,
+            slab=True,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pk16=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=129,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pk16=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=132,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pk16=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=21,
+            target_blocks=252,
+            unfold_n=1,
+            wave_c16=1,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pk16=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=1024,
+            unfold_n=4,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=33,
+            slab=True,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=48,
+            target_blocks=252,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            pingpong=True,
+            prefetch=2,
+            row_unroll=0,
+            rows_per_seg=72,
+            slab=True,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=1,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            prefetch=3,
+            row_unroll=0,
+            rows_per_seg=120,
+            slab=True,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=1,
+            wave_k16=1,
+            waves_c=2,
+            waves_k=2,
+        ),
+    ),
+    (
+        "fp16", 3, 3, 1, 1,
+        dict(
+            prefetch=5,
+            row_unroll=6,
+            rows_per_seg=60,
+            target_blocks=510,
+            unfold_n=1,
+            wave_c16=1,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=2,
+        ),
+    ),
+)
 # WIP: Nx1 filters (and so 1xN layers on one-row images, run exchanged): up
 # to 32 one-column images packed per strip; eight-wave blocks.
 WGRAD_TILED_COL_WAVES = ((2, 4, 4, 2), (4, 2, 2, 4), (2, 2, 4, 2), (2, 2, 2, 4))
@@ -2475,6 +2694,13 @@ def _knob_grid(
             # WIP: the same tile storing fp32 slabs, folded into the 16-bit
             # dW by a second launch (no zero-fill, no atomics, no cast)
             yield dict(knobs, slab=True)
+    if variant == "direct_wgrad_tiled":
+        for dt, kh, kw, ph, pw, knobs in WGRAD_TILED_BAL:
+            if dt == dtype and (
+                caps is None
+                or (caps.KH, caps.KW, caps.PAD, caps.PAD_W) == (kh, kw, ph, pw)
+            ):
+                yield dict(knobs)
 
 
 # WIP: bk 256 wt grid rows with the xt8 wave tile
