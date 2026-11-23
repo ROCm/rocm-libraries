@@ -1337,6 +1337,18 @@ WGRAD_TILED_BAL = (
         ),
     ),
 )
+# WIP: narrow one-pass wgrad (dW-bound, small images, deep channels; gfx950
+# fp16 3x3 pad 1): one block per channel tile (one_split) storing the 16-bit
+# dW (dw16), the pixel reduction split over the block's wave groups and
+# summed in LDS: four groups ping-ponged in halves (q_groups 4, pp_tight) on
+# 2x1 waves, or two groups on 2x2 waves. (wave_k16, wave_c16, waves_k,
+# waves_c, q_groups, unfold_n): the cells that won a row.
+WGRAD_TILED_OS_NARROW = (
+    (2, 2, 2, 1, 4, 1),
+    (2, 2, 2, 1, 4, 2),
+    (1, 2, 2, 1, 4, 4),
+    (2, 2, 2, 2, 2, 1),
+)
 # WIP: Nx1 filters (and so 1xN layers on one-row images, run exchanged): up
 # to 32 one-column images packed per strip; eight-wave blocks.
 WGRAD_TILED_COL_WAVES = ((2, 4, 4, 2), (4, 2, 2, 4), (2, 2, 4, 2), (2, 2, 2, 4))
@@ -2701,6 +2713,29 @@ def _knob_grid(
                 or (caps.KH, caps.KW, caps.PAD, caps.PAD_W) == (kh, kw, ph, pw)
             ):
                 yield dict(knobs)
+        if dtype == "fp16" and (
+            caps is None or (caps.KH, caps.KW, caps.PAD, caps.PAD_W) == (3, 3, 1, 1)
+        ):
+            for wk16, wc16, wk, wc, qg, un in WGRAD_TILED_OS_NARROW:
+                knobs = dict(
+                    wave_k16=wk16,
+                    wave_c16=wc16,
+                    waves_k=wk,
+                    waves_c=wc,
+                    prefetch=2,
+                    row_unroll=0,
+                    rows_per_seg=0,
+                    target_blocks=256,
+                    unfold_n=un,
+                    row_tail=True,
+                    one_split=True,
+                    dw16=True,
+                    q_groups=qg,
+                    pingpong=True,
+                )
+                if qg == 4:
+                    knobs["pp_tight"] = True
+                yield knobs
 
 
 # WIP: bk 256 wt grid rows with the xt8 wave tile
