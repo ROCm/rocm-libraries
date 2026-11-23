@@ -80,6 +80,7 @@ from rocke.core.ir import (
     F16,
     F32,
     I32,
+    I64,
     TF32,
     IRBuilder,
     KernelDef,
@@ -10877,6 +10878,20 @@ def _dw_mfma_lds_bytes(
     return 2 * (in_px + out_px) * (block_ch + DW_DGRAD_MFMA_CH) * 2
 
 
+def _dma_lds_at(
+    b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value
+) -> None:
+    """16-byte ``buffer_load ... lds`` of every lane into LDS at the
+    wave-uniform ``base`` (an SGPR) plus the constant ``imm`` (lane-contiguous).
+    As inline asm the waitcnt pass does not track it: the kernel's explicit
+    ``s_waitcnt vmcnt`` before the barrier is the only wait."""
+    b.inline_asm(
+        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "v,s,s,s,~{m0},~{scc},~{memory}",
+        [voff, rsrc, soff, base],
+    )
+
+
 # Swizzled LDS staging of the Toeplitz form (``lds_swz``, wave64 MFMA): both
 # staging buffers hold 16-byte channel chunks without the per-pixel pad,
 # chunk ``c`` of local pixel ``lo`` of image ``f`` at
@@ -11064,6 +11079,11 @@ class DirectDepthwiseDgradWindowedSpec:
     # tiles; neighbouring column tiles then share their window halo in one
     # L2 instead of refetching it on another XCD.
     xcd_tiles: bool = False
+    # WIP (dense ``lds_swz`` form): the dY window rows reach LDS by 16-byte
+    # LDS-DMA copies straight from memory (no VGPR round trip, one barrier per
+    # row) into ``prefetch_rows + 1`` ring buffers; the swizzled chunk order
+    # is applied on the source side.
+    dma: bool = False
 
     @property
     def threads_per_block(self) -> int:
@@ -11170,11 +11190,19 @@ class DirectDepthwiseDgradWindowedSpec:
         )
         return n_in + 1, n_out + 1
 
+    def dma_in_chunks(self) -> int:
+        """16-byte slots of one dY ring buffer of the ``dma`` form: the
+        swizzled chunk span rounded up to whole block-wide copies."""
+        n_in, _ = self.swz_chunks()
+        return ceil_div(n_in, self.threads_per_block) * self.threads_per_block
+
     def mfma_lds_bytes(self) -> int:
         """LDS bytes of the MFMA form: double-buffered dY window rows and dX
         rows, ``block_ch + 8`` channels per pixel (16-byte bank skew)."""
         if self.lds_swz:
             n_in, n_out = self.swz_chunks()
+            if self.dma:
+                return ((self.prefetch_rows + 1) * self.dma_in_chunks() + 2 * n_out) * 16
             return 2 * (n_in + n_out) * 16
         return _dw_mfma_lds_bytes(
             self._mfma_in_passes(),
@@ -11207,6 +11235,7 @@ class DirectDepthwiseDgradWindowedSpec:
                     "dn": self.dense,
                     "sw": self.lds_swz,
                     "xc": self.xcd_tiles,
+                    "dma": self.dma,
                 },
             )
         return kernel_name_join(
@@ -11296,6 +11325,13 @@ def _depthwise_dgrad_win_mfma_check(
         return False, f"lds_swz needs the wave64 MFMA (got wave_size={spec.wave_size})"
     if spec.xcd_tiles and spec.wave_size != 64:
         return False, f"xcd_tiles needs the wave64 MFMA (got wave_size={spec.wave_size})"
+    if spec.dma and not (
+        spec.lds_swz
+        and spec.dense
+        and spec.wave_size == 64
+        and (spec.fwd or p.stride == 1)
+    ):
+        return False, "dma needs the dense lds_swz form (wave64, stride-1 window)"
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
         return False, (
             f"prefetch_rows must be <= {DW_DGRAD_MFMA_MAX_PREFETCH_ROWS} "
@@ -11400,8 +11436,8 @@ def _depthwise_dgrad_win_check(
             f"w_fold, prefetch_rows and dense require mfma (got w_fold="
             f"{spec.w_fold}, prefetch_rows={spec.prefetch_rows}, dense={spec.dense})"
         )
-    elif spec.lds_swz or spec.xcd_tiles:
-        return False, "lds_swz and xcd_tiles require mfma"
+    elif spec.lds_swz or spec.xcd_tiles or spec.dma:
+        return False, "lds_swz, xcd_tiles and dma require mfma"
     # A plan-time rule (the IR does not depend on it): every in-range byte
     # offset plus a sentinel must stay a valid unsigned 32-bit offset.
     dy_bytes = p.N * p.Ho * p.Wo * p.total_c * 2
@@ -11919,6 +11955,7 @@ def _build_dw_dgrad_win_toeplitz(
     CH_PAD = BLOCK_CH + DW_DGRAD_MFMA_CH
     io_type = _io_type(p.dtype)
     SW = spec.lds_swz
+    DMA = spec.dma
 
     FWD = spec.fwd
     S = spec.out_stride
@@ -12260,7 +12297,13 @@ def _build_dw_dgrad_win_toeplitz(
     n_in = F * U * PER_PX
     in_passes = -(-n_in // THREADS)
     in_px = -(-in_passes * THREADS // PER_PX)
-    if SW:
+    if DMA:
+        NBUF = spec.prefetch_rows + 1
+        NSD = spec.dma_in_chunks()
+        i_smem = b.smem_alloc(
+            io_type, [NBUF, NSD, DW_DGRAD_MFMA_CH], name_hint="dy_stage"
+        )
+    elif SW:
         i_smem = b.smem_alloc(
             io_type, [2, sw_in_n, DW_DGRAD_MFMA_CH], name_hint="dy_stage"
         )
@@ -12268,14 +12311,35 @@ def _build_dw_dgrad_win_toeplitz(
         i_smem = b.smem_alloc(io_type, [2, in_px, CH_PAD], name_hint="dy_stage")
     c_U = b.const_i32(U)
     in_plan: List[Tuple[Value, Value, Value]] = []
-    for i in range(in_passes):
+    n_dma = NSD // THREADS if DMA else 0
+    for i in range(n_dma if DMA else in_passes):
         idx = b.add(tid, b.const_i32(i * THREADS))
-        px = b.div(idx, c_per_px)
-        ch8 = b.mul(b.mod(idx, c_per_px), c8)
-        img_i = b.add(img0, b.div(px, c_U))
-        wo = b.add(x0, b.add(b.mod(px, c_U), b.const_i32(COL0)))
+        if DMA:
+            # LDS slot idx of the swizzled ring buffer: invert sw_at (image
+            # pitch, pixel, rotated chunk) to the source pixel and chunk.
+            w_l, img_l, rot_l = lay_in
+            fi = b.div(idx, b.const_i32(img_l))
+            rem = b.mod(idx, b.const_i32(img_l))
+            lo = b.div(rem, c_per_px)
+            cs = b.mod(rem, c_per_px)
+            if rot_l:
+                cs = b.mod(
+                    b.sub(b.add(cs, c_per_px), b.mod(b.div(lo, b.const_i32(rot_l)), c_per_px)),
+                    c_per_px,
+                )
+            px = b.add(b.mul(fi, c_U), lo)
+            ch8 = b.mul(cs, c8)
+            img_i = b.add(img0, fi)
+            wo = b.add(x0, b.add(lo, b.const_i32(COL0)))
+            slot_ok = b.land(b.cmp_lt(fi, b.const_i32(F)), b.cmp_lt(rem, b.const_i32(U * PER_PX)))
+        else:
+            px = b.div(idx, c_per_px)
+            ch8 = b.mul(b.mod(idx, c_per_px), c8)
+            img_i = b.add(img0, b.div(px, c_U))
+            wo = b.add(x0, b.add(b.mod(px, c_U), b.const_i32(COL0)))
+            slot_ok = b.cmp_lt(idx, b.const_i32(n_in))
         ch_i = b.add(ch_blk, ch8)
-        ok = b.land(b.cmp_lt(idx, b.const_i32(n_in)), b.cmp_lt(img_i, p_N))
+        ok = b.land(slot_ok, b.cmp_lt(img_i, p_N))
         if IS > 1:
             # dY_up column wo is dY column wo / 2 when even, zero when odd.
             c_IS = b.const_i32(IS)
@@ -12314,9 +12378,40 @@ def _build_dw_dgrad_win_toeplitz(
         else []
     )
     row_ok: Dict[int, Optional[Value]] = {}
+    vm_log: List[str] = []  # VMEM ops in issue order: "d<row>" copies, "s" stores
+    if DMA:
+        dma_base = b.readfirstlane(
+            b.trunc(
+                b.smem_ptr_add(
+                    b.smem_addr_of(i_smem),
+                    b.zext(b.mul(wave, b.const_i32(atom.wave * 16)), I64),
+                ),
+                I32,
+            )
+        )
+
+    def dma_row(y: int) -> List[Value]:
+        """Copy the dY window row ``y`` into ring buffer ``y % NBUF``."""
+        ho = b.add(h0, b.const_i32(y + PAD - (KH - 1)))
+        ok = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho))
+        row_ok[y] = ok
+        dy_row = b.select(ok, b.mul(ho, dy_row_bytes), oob_uniform)
+        for i, (_, _, off) in enumerate(in_plan):
+            _dma_lds_at(
+                b,
+                a_rsrc,
+                dma_base,
+                ((y % NBUF) * NSD + i * THREADS) * 16,
+                b.add(off, dy_row),
+                c0,
+            )
+            vm_log.append(f"d{y}")
+        return []
 
     def load_row(y: int) -> List[Value]:
         """Issue the 16-byte dY window loads of local row ``y``."""
+        if DMA:
+            return dma_row(y)
         rel_ho = y + PAD - (KH - 1)
         if IS > 1:
             # dY_up row h0 + rel_ho (h0 even): an odd one is zero (never
@@ -12363,6 +12458,7 @@ def _build_dw_dgrad_win_toeplitz(
             else:
                 v = b.smem_load_vN(o_smem, buf, px, ch8, dtype=io_type, n=8)
             _buf_store_vN(b, p.dtype, d_rsrc, b.add(g_off, dx_row), c0, v, 4)
+            vm_log.append("s")
 
     n_rows = ROWS + KH - 1
     PF = spec.prefetch_rows
@@ -12481,9 +12577,14 @@ def _build_dw_dgrad_win_toeplitz(
         slots = [(y + r - (KH - 1)) % KH for r in rs]
         raw = pending.pop(y)
         buf = b.const_i32(y % 2)
+        ibuf = b.const_i32(y % NBUF) if DMA else buf
         rel_ho = y + PAD - (KH - 1)
         halo = rel_ho < 0 or rel_ho >= ROWS
-        if row_ok[y] is None:
+        if DMA:
+            # Row y's copies done (the younger copies and stores may fly).
+            last = max(i for i, e in enumerate(vm_log) if e == f"d{y}")
+            b.s_waitcnt(vmcnt=len(vm_log) - 1 - last)
+        elif row_ok[y] is None:
             # A zero row of dY_up (IS > 1): no staging, no MFMAs.
             rs, slots = [], []
         elif halo:
@@ -12512,10 +12613,10 @@ def _build_dw_dgrad_win_toeplitz(
                 iv_name=f"dwm_y{y}",
             )
             with loop as (_, accs):
-                b.scf_yield(*multiply(accs, buf, rs))
+                b.scf_yield(*multiply(accs, ibuf, rs))
             new = loop.results
         else:
-            new = multiply([acc[sl] for sl in slots], buf, rs)
+            new = multiply([acc[sl] for sl in slots], ibuf, rs)
         for sl, v in zip(slots, new):
             acc[sl] = v
         hi_local = y - (KH - 1)
