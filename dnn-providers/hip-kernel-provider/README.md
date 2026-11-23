@@ -96,6 +96,10 @@ off and does not require DVC artifacts for these two engines.
   short queries with optional Stats and diagonal windows. Its D128 paged
   path consumes device lengths and independent INT32 K/V tables directly.
   The workspace cap selects split and merge or a single-pass plan.
+  It also serves the qualified D128 FP32 top-left causal prefill geometry
+  (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
+  prefix split and merge. If that scratch does not fit, another engine
+  serves the graph.
 - `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
   compatible unmasked, unbiased dense FP32 graphs. Masked and bias graphs
   use mask-safe contractions. The general path caches one Delta per query

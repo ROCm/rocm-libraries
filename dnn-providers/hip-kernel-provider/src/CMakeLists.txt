@@ -173,13 +173,18 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
     find_program(_hkp_gfx1250_hipcc NAMES hipcc HINTS "${ROCM_PATH}/bin" REQUIRED)
     set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
     set(_hkp_sdpa_objects "")
-    foreach(_hkp_kernel IN ITEMS Gfx1250SplitKv Gfx1250GroupedBackward Gfx1250Fp32Backward)
+    foreach(_hkp_kernel IN ITEMS Gfx1250SplitKv Gfx1250GroupedBackward Gfx1250Fp32Backward Gfx1250Fp32Prefix)
         set(_hkp_source "${_hkp_sdpa_dir}/${_hkp_kernel}.hip")
         set(_hkp_object "${CMAKE_CURRENT_BINARY_DIR}/${_hkp_kernel}.o")
+        set(_hkp_fp_flags "")
+        if(_hkp_kernel STREQUAL "Gfx1250Fp32Prefix")
+            set(_hkp_fp_flags -fno-fast-math -ffp-contract=off -fdenormal-fp-math=ieee)
+        endif()
         add_custom_command(
             OUTPUT "${_hkp_object}"
             COMMAND "${_hkp_gfx1250_hipcc}" --offload-arch=gfx1250 -O3 -std=c++17
-                    -fPIC -fno-strict-aliasing -MMD -MF "${_hkp_object}.d" -MT "${_hkp_object}"
+                    -fPIC -fno-strict-aliasing ${_hkp_fp_flags}
+                    -MMD -MF "${_hkp_object}.d" -MT "${_hkp_object}"
                     -c "${_hkp_source}" -o "${_hkp_object}"
             DEPENDS "${_hkp_source}"
             DEPFILE "${_hkp_object}.d"

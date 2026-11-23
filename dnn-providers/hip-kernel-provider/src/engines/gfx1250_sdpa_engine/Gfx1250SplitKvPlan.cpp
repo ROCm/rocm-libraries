@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "AlgorithmPlans.hpp"
+#include "Fp32PrefixLaunch.hpp"
 #include "SplitKvLaunch.hpp"
 #include "device/ScopedDevice.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
@@ -67,6 +69,7 @@ constexpr Schedule SCHEDULES[] = {
 struct Match
 {
     splitkv::PagedForward args{};
+    std::optional<fp32_prefix::Shape> prefix;
     std::array<std::optional<int64_t>, NUM_OPERANDS> uids{};
     std::array<size_t, NUM_OPERANDS> bytes{};
     size_t workspace = 0;
@@ -116,6 +119,71 @@ bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
         }
     }
     return true;
+}
+
+std::optional<Match> matchFp32Prefix(const MatchContext& context,
+                                    const SdpaAttributes& a,
+                                    size_t cap)
+{
+    if(!denseFeatures(a) || !a.stats_tensor_uid()
+       || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != DataType::FLOAT))
+    {
+        return std::nullopt;
+    }
+    asm_sdpa_engine::plan_utils::DiagonalBand band{};
+    try
+    {
+        band = asm_sdpa_engine::plan_utils::resolveDiagonalBand(a);
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException&)
+    {
+        return std::nullopt;
+    }
+    const auto scale = a.attn_scale_value().value_or(1.0F);
+    if(band.alignment != DiagonalAlignment::TOP_LEFT || band.leftBound != -1
+       || band.rightBound != 0 || !(std::abs(static_cast<double>(scale)) <= graph::MAX_SOFTMAX_SCALE))
+    {
+        return std::nullopt;
+    }
+    Match m;
+    m.uids = {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
+              *a.stats_tensor_uid()};
+    // Bound admission to the measured layout and geometry. Other FP32 graphs
+    // continue to use the general provider; they do not inherit this schedule.
+    constexpr std::array<Dims, 5> dimensions{{
+        {1, 8, 384, 128}, {1, 2, 768, 128}, {1, 2, 768, 128},
+        {1, 8, 384, 128}, {1, 8, 384, 1}}};
+    fp32_prefix::Shape args{{}, {}, {}, {}, {}, 8, 2, 384, 768, scale};
+    const std::array<fp32_prefix::Stride*, 5> strides{
+        &args.q, &args.k, &args.v, &args.o, &args.lse};
+    for(size_t i = 0; i < dimensions.size(); ++i)
+    {
+        const auto* t = graph::findTensor(context, *m.uids[i]);
+        const auto& dims = dimensions[i];
+        if(t == nullptr || !graph::isWellFormedOperand(*t) || t->data_type() != DataType::FLOAT
+           || t->ragged_offset_tensor_uid().has_value() || t->ragged_offset_multiplier() != 1
+           || !graph::declaresAlignment(*t, i == STATS ? 4 : 16) || !packed(*t, dims, true))
+        {
+            return std::nullopt;
+        }
+        for(size_t j = 0; i >= O && j < i; ++j)
+        {
+            if(m.uids[i] == m.uids[j])
+            {
+                return std::nullopt;
+            }
+        }
+        *strides[i] = {t->strides()->Get(1), t->strides()->Get(2)};
+        m.bytes[i] = static_cast<size_t>(dims[1] * dims[2] * dims[3]) * sizeof(float);
+    }
+    const auto bytes = fp32_prefix::workspaceBytes(args);
+    if(bytes > cap)
+    {
+        return std::nullopt;
+    }
+    m.prefix = args;
+    m.workspace = static_cast<size_t>(bytes);
+    return m;
 }
 
 std::optional<Match> matchDense(const MatchContext& context, const SdpaAttributes& a, size_t cap)
@@ -501,8 +569,13 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
     {
         return std::nullopt;
     }
-    return a->page_table_k_tensor_uid() || a->page_table_v_tensor_uid()
-               ? matchPaged(context, *a, cap)
+    if(a->page_table_k_tensor_uid() || a->page_table_v_tensor_uid())
+    {
+        return matchPaged(context, *a, cap);
+    }
+    const auto* q = graph::findTensor(context, a->q_tensor_uid());
+    return q != nullptr && q->data_type() == DataType::FLOAT
+               ? matchFp32Prefix(context, *a, cap)
                : matchDense(context, *a, cap);
 }
 
@@ -587,7 +660,18 @@ public:
         {
             badBuffer("gfx1250 split-KV: cannot bind execution device");
         }
-        const auto status = _matched.paged
+        const auto status = _matched.prefix
+                                ? fp32_prefix::launch(
+                                      *_matched.prefix,
+                                      {static_cast<const float*>(ptrs[Q]),
+                                       static_cast<const float*>(ptrs[K]),
+                                       static_cast<const float*>(ptrs[V]),
+                                       static_cast<float*>(ptrs[O]),
+                                       static_cast<float*>(ptrs[STATS]),
+                                       static_cast<float*>(workspace)},
+                                      _matched.workspace,
+                                      stream)
+                            : _matched.paged
                                 ? splitkv::launchPagedForward(
                                       _matched.bf16,
                                       _matched.args,
