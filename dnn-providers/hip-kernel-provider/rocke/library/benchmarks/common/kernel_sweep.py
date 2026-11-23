@@ -24,6 +24,7 @@ compiles, caches and launches it.
 from __future__ import annotations
 
 import gc
+import itertools
 import time
 from concurrent.futures import (
     FIRST_COMPLETED,
@@ -54,6 +55,7 @@ from kernels.conv.aot_jobs import (  # noqa: F401 (the grid and builder, re-expo
     CACHE_GROUPED,
     CACHE_MAX_ACC_REGS,
     CACHE_PIPELINES,
+    CACHE_SPATIAL_DIMS,
     CACHE_TILE_K,
     CACHE_TILE_MN,
     CACHE_VECS,
@@ -66,6 +68,7 @@ from kernels.conv.aot_jobs import (  # noqa: F401 (the grid and builder, re-expo
     TF32_TRIPLE,
     BuildJob,
     _direction_jobs,
+    _spatial_jobs,
     conv_data_spec,
     dtype_triple,
     storage_dtype,
@@ -88,8 +91,9 @@ def _enumerate_chunk(
     llvm_flavor: str,
     geometries: Sequence[tuple],
     streamk: Tuple[Sequence[str], Sequence[str]] = ((), ()),
+    spatial_dim: int = 2,
 ) -> Tuple[int, List[Tuple[str, BuildJob]]]:
-    """Walk one direction over ``geometries``.
+    """Walk one direction (at one spatial rank) over ``geometries``.
 
     Returns the raw candidate count and the ``(key, job)`` pairs that are
     valid and first-seen within the chunk, in generator order. Duplicates
@@ -99,13 +103,14 @@ def _enumerate_chunk(
     out: List[Tuple[str, BuildJob]] = []
     seen = set()
     n_raw = 0
-    for job in _direction_jobs(
+    for job in _spatial_jobs(
         direction,
         arch,
         dtype,
         target,
         split_ks,
         max_sub_gemms,
+        spatial_dim=spatial_dim,
         geometries=geometries,
         llvm_flavor=llvm_flavor,
         streamk_modes=streamk[0],
@@ -139,6 +144,7 @@ def _enumerate_worker(payload):
         validate,
         flavor,
         streamk,
+        spatial_dim,
         lo,
         hi,
     ) = payload
@@ -161,6 +167,7 @@ def _enumerate_worker(payload):
         flavor,
         geos[lo:hi],
         streamk,
+        spatial_dim,
     )
 
 
@@ -197,11 +204,13 @@ def enumerate_jobs(
     log_every_s: float = 5.0,
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    spatial_dims: Sequence[int] = CACHE_SPATIAL_DIMS,
 ) -> List[BuildJob]:
     """All buildable jobs for the requested directions, deduped by identity.
 
     ``streamk_modes`` (empty by default) adds the opt-in wgrad stream-K
-    kernels for those launch modes x ``streamk_reductions``.
+    kernels for those launch modes x ``streamk_reductions``. ``spatial_dims``
+    (2-D only by default) adds the 3-D (NDHWC) copies of the grid with 3 (see :func:`kernels.conv.aot_jobs._lift_3d`).
 
     With ``validate=True`` (the default) each candidate is run through its
     direction's spec validator first, so the returned list is what will
@@ -225,7 +234,7 @@ def enumerate_jobs(
     # Chunk bounds are per direction: wgrad's grid is longer than fwd's and
     # dgrad's (see _grid_axes), so one shared set of bounds would truncate it.
     payloads = []
-    for direction in directions:
+    for spatial_dim, direction in itertools.product(spatial_dims, directions):
         n_geos = len(_geometry_list(target, dtype, direction))
         # Enough chunks per direction to keep every worker busy despite uneven
         # chunk costs, and to give the serial walk regular progress points.
@@ -240,6 +249,7 @@ def enumerate_jobs(
                 validate,
                 flavor,
                 streamk,
+                spatial_dim,
             )
             + (n_geos * i // n_chunks, n_geos * (i + 1) // n_chunks)
             for i in range(n_chunks)
@@ -255,6 +265,7 @@ def enumerate_jobs(
             streamk_modes=streamk_modes,
             streamk_reductions=streamk_reductions,
             llvm_flavor=flavor,
+            spatial_dims=spatial_dims,
         )
         log(f"  {total} candidates to check with {jobs} process(es)")
 
@@ -299,6 +310,7 @@ def enumerate_jobs(
                     flavor,
                     geos[lo:hi],
                     streamk,
+                    payload[-3],
                 ),
             )
     else:
@@ -495,11 +507,12 @@ def compile_all(
     log=print,
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    spatial_dims: Sequence[int] = CACHE_SPATIAL_DIMS,
 ) -> int:
     """Populate ``cache`` with every implicit-GEMM variant for ``arch``/``dtype``.
 
     ``streamk_modes`` opts the wgrad stream-K kernels in (see
-    :data:`CACHE_WGRAD_STREAMK_MODES`).
+    :data:`CACHE_WGRAD_STREAMK_MODES`); ``spatial_dims`` the 3-D ones.
 
     Compilation is embarrassingly parallel and dominated by LLVM, so it fans
     out over processes; ``jobs`` defaults to one but the caller normally passes
@@ -521,6 +534,7 @@ def compile_all(
             log=log,
             streamk_modes=streamk_modes,
             streamk_reductions=streamk_reductions,
+            spatial_dims=spatial_dims,
         ),
         build=kernel_for_job,
         arch=arch,

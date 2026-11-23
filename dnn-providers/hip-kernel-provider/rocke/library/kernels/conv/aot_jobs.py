@@ -116,9 +116,16 @@ Every direction builds the grouped kernel only: it serves groups == 1 as well
 
 Not swept (spec defaults): fwd ``lds_k_outer`` (off), wgrad ``async_dma``,
 ``chiplet_swizzle``, ``lds_layout``, ``waves_per_eu``, accumulator epilogues,
-``cshuffle_no_alias``, the pointwise fast path (1x1 problems run the general
-kernels) and 3-D convolution. The direct-conv cache sweeps its own grid: see
+``cshuffle_no_alias`` and the pointwise fast path (1x1 problems run the general
+kernels). The direct-conv cache sweeps its own grid: see
 :mod:`benchmarks.common.direct_kernel_sweep`.
+
+3-D convolution (NDHWC) is opt-in (``spatial_dims`` containing 3;
+``--compile-all --spatial-dims 2,3``): every job of the 2-D grid that has a 3-D form
+gets a 3-D copy (:func:`_lift_3d`), built against a 3-D probe and recorded as
+``is_3d``, so its binary only serves 3-D problems and the 2-D entries keep
+their hashes; dgrad lifts its tilde binaries only (not split-K). The forward
+split-K and group-merged kernels have no 3-D form and are dropped.
 
 Two more are not swept but are not left at the spec default either -- both are
 pure functions of the geometry, so they are derived rather than searched.
@@ -134,12 +141,11 @@ K-outer one, since that layout takes its stride from the builder.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from kernels.common.conv_split_k import FWD_SPLIT_K_ARCHS
 from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
-
 
 # ---------------------------------------------------------------------------
 # Implicit-GEMM AOT configuration grid
@@ -566,6 +572,14 @@ CACHE_WGRAD_STREAMK_SCALAR_REDUCTIONS: Tuple[str, ...] = ("tree", "workspace")
 CACHE_WGRAD_STREAMK_SCALAR_MIN_TILE_N = 128
 
 # Private aliases for internal use -- the generators below refer to these.
+# Spatial ranks the AOT grid can build. 2 is the default cache; 3 lifts the
+# jobs that have a 3-D form to NDHWC (see _lift_3d).
+CACHE_SPATIAL_DIMS: Tuple[int, ...] = (2,)
+SUPPORTED_SPATIAL_DIMS: Tuple[int, ...] = (2, 3)
+# Directions whose implicit-GEMM emitter has a 3-D form.
+_3D_DIRECTIONS: Tuple[str, ...] = ("fwd", "wgrad", "dgrad")
+
+
 _TILE_MN = CACHE_TILE_MN
 _TILE_K = CACHE_TILE_K
 _WARP_MN = CACHE_WARP_MN
@@ -2089,13 +2103,14 @@ def job_for_identity(identity: KernelIdentity) -> BuildJob:
         if identity.direction == "wgrad" and identity.streamk != "off"
         else {}
     )
-    for job in _direction_jobs(
+    for job in _spatial_jobs(
         identity.direction,
         identity.arch,
         dtype,
         target,
         (identity.split_k,),
         identity.max_sub_gemms,
+        spatial_dim=3 if identity.is_3d else 2,
         geometries=[geometry],
         llvm_flavor=identity.llvm_flavor,
         **streamk,
@@ -2205,9 +2220,14 @@ def count_jobs(
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
     llvm_flavor: Optional[str] = None,
+    spatial_dims: Sequence[int] = CACHE_SPATIAL_DIMS,
 ) -> int:
     """Raw candidate count ``kernel_sweep.enumerate_jobs`` walks, before
     dedup/validation.
+
+    With 3 in ``spatial_dims`` each direction's count is taken once more: an
+    upper bound on the 3-D copies, since only part of the grid has a 3-D form
+    (see :func:`_lift_3d`).
 
     ``llvm_flavor`` is the flavor the enumeration records (see
     :func:`_job_flavor`); it gates the cluster split-K forward jobs.
@@ -2233,6 +2253,7 @@ def count_jobs(
     for direction in directions:
         if direction not in _AOT_ALIAS_PIPELINES:
             continue
+        before = total
         for geo in _geometries(target, mma_family, da, db, direction):
             pipeline = geo[6]
             if not _aot_pipeline(direction, pipeline):
@@ -2298,6 +2319,10 @@ def count_jobs(
                     )
                 if _is_patch_geometry(geo):
                     total += len(_VECS)
+        ranks = (2 in spatial_dims) + (
+            3 in spatial_dims and direction in _3D_DIRECTIONS
+        )
+        total = before + (total - before) * ranks
     return total
 
 
@@ -2336,6 +2361,86 @@ def _direction_jobs(
     raise ValueError(f"unknown direction {direction!r}")
 
 
+def _lift_3d(job: BuildJob, arch: str) -> Optional[BuildJob]:
+    """The 3-D (NDHWC) copy of a 2-D job, or ``None`` if it has none.
+
+    The spec kwargs are the 2-D job's: the emitted code differs only through
+    the probe problem, which :func:`_probe_problem` gives a depth axis when
+    ``caps["is_3d"]`` is set. ``is_3d`` is a capability of the identity, so the
+    copy hashes apart from its 2-D twin and serves 3-D problems only. The async
+    loaders' chunk widths are taken from the probe, so they are re-derived on
+    the 3-D one rather than copied.
+    """
+    if job.direction not in _3D_DIRECTIONS:
+        return None
+    if job.caps.get("group_merge", 1) > 1:
+        # Group merging is 2-D only (the merged channel decode lives in the
+        # 2-D split address form).
+        return None
+    if job.direction == "dgrad" and (
+        not job.caps.get("tilde")
+        or job.caps.get("patch")
+        or job.caps.get("halo_filter")
+        or job.identity.split_k > 1
+    ):
+        # 3-D dgrad is the tilde binary alone (DgradConvSpec's 3-D rules):
+        # it serves every stride, and the stride-1, patch, dY-halo and
+        # split-K variants are 2-D decompositions.
+        return None
+    caps = dict(job.caps, is_3d=True)
+    ident = job.identity
+    chunks: Dict[str, int] = {}
+    if ident.async_dma:
+        dtypes = (ident.dtype_a, ident.dtype_b, ident.dtype_d)
+        if job.direction == "fwd":
+            got = _async_chunks(job.spec_kwargs, dtypes, caps, arch)
+        else:
+            got = _wgrad_async_chunks(job.spec_kwargs, dtypes, caps, arch)
+            if got is None:
+                return None
+        chunks = dict(
+            async_chunk_a=got.get("async_chunk_a", 0),
+            async_chunk_b=got.get("async_chunk_b", 0),
+        )
+    return BuildJob(
+        identity=replace(ident, is_3d=True, **chunks),
+        direction=job.direction,
+        spec_kwargs=job.spec_kwargs,
+        caps=caps,
+    )
+
+
+def _spatial_jobs(
+    direction: str,
+    arch: str,
+    dtype: str,
+    target,
+    split_ks: Sequence[int],
+    max_sub_gemms: int,
+    spatial_dim: int = 2,
+    **kw,
+) -> Iterator[BuildJob]:
+    """:func:`_direction_jobs` for one spatial rank (2: NHWC, 3: NDHWC)."""
+    if spatial_dim not in SUPPORTED_SPATIAL_DIMS:
+        raise ValueError(
+            f"spatial_dim {spatial_dim}: the AOT grid builds "
+            f"{'/'.join(map(str, SUPPORTED_SPATIAL_DIMS))}-D convolution"
+        )
+    if spatial_dim == 2:
+        yield from _direction_jobs(
+            direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
+        )
+        return
+    if direction not in _3D_DIRECTIONS:
+        return
+    for job in _direction_jobs(
+        direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
+    ):
+        lifted = _lift_3d(job, arch)
+        if lifted is not None:
+            yield lifted
+
+
 def _geometry_list(target, dtype: str, direction: Optional[str] = None) -> List[tuple]:
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     da, db, _ = dtype_triple(dtype)
@@ -2365,6 +2470,12 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
     from kernels.common._conv_implicit_gemm_common import ConvProblem
 
     caps = caps or {}
+    if caps.get("is_3d"):
+        # The 3-D binary: the same probe with a depth axis that mirrors H.
+        flat = _probe_problem(
+            direction, {k: v for k, v in caps.items() if k != "is_3d"}
+        )
+        return replace(flat, Di=flat.Hi, Z=flat.Y, sD=flat.sH, pD=flat.pH, dD=flat.dH)
     if caps.get("patch"):
         # The patch dgrad's record is the patch embedding's own.
         return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)

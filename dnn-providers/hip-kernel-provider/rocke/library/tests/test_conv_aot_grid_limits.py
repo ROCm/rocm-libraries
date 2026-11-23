@@ -152,3 +152,69 @@ def test_wmma_wgrad_deepk_geometries_only_valid_on_their_arches(gfx):
         assert all(v == {False, True} for v in found.values())
     else:
         assert not found
+
+
+# ---------------------------------------------------------------------------
+# The opt-in 3-D (NDHWC) copy of the grid (spatial_dims containing 3)
+# ---------------------------------------------------------------------------
+
+
+def _jobs_3d(direction: str, n_geometries: int = 6):
+    """2-D and 3-D jobs of a few gfx950 fp32 geometries, as the cache walks them."""
+    target = ArchTarget.from_gfx("gfx950")
+    geos = aj._geometry_list(target, "fp32", direction)
+    geos = geos[len(geos) // 2 : len(geos) // 2 + n_geometries]
+    out = {}
+    for dim in aj.SUPPORTED_SPATIAL_DIMS:
+        out[dim] = list(
+            aj._spatial_jobs(
+                direction,
+                "gfx950",
+                "fp32",
+                target,
+                aj.CACHE_WGRAD_SPLIT_KS,
+                aj.CACHE_DGRAD_MAX_SUB_GEMMS,
+                spatial_dim=dim,
+                geometries=geos,
+            )
+        )
+    return out
+
+
+@pytest.mark.parametrize("direction", ["fwd", "wgrad", "dgrad"])
+def test_3d_jobs_are_their_own_identities(direction):
+    jobs = _jobs_3d(direction)
+    assert jobs[3], f"no 3-D {direction} job"
+    assert all(not j.identity.is_3d for j in jobs[2])
+    assert all(j.identity.is_3d and j.caps["is_3d"] for j in jobs[3])
+    hashes_2d = {j.identity.stable_hash() for j in jobs[2]}
+    assert not hashes_2d & {j.identity.stable_hash() for j in jobs[3]}
+    valid = [j for j in jobs[3] if aj._spec_is_valid(j, "gfx950", "fp32")]
+    assert valid, f"no 3-D {direction} job validates"
+    for job in valid[:4]:
+        assert aj.job_for_identity(job.identity).identity == job.identity
+        assert aj.spec_for_job(job, "fp32").problem.is_3d
+
+
+def test_3d_dgrad_is_the_tilde_binary_alone():
+    jobs = _jobs_3d("dgrad")[3]
+    assert all(j.caps.get("tilde") for j in jobs)
+    assert all(j.identity.split_k == 1 for j in jobs)
+    assert not any(
+        j.identity.patch or j.identity.tap_outer_k or j.identity.dy_halo for j in jobs
+    )
+
+
+def test_3d_probe_mirrors_the_2d_one_in_depth():
+    p = aj._probe_problem("dgrad", {"grouped": True, "tilde": True, "is_3d": True})
+    assert (p.Di, p.Z, p.sD, p.pD, p.dD) == (p.Hi, p.Y, p.sH, p.pH, p.dH)
+
+
+def test_count_jobs_counts_the_3d_copies():
+    target = ArchTarget.from_gfx("gfx950")
+    for direction in ("fwd", "wgrad", "dgrad"):
+        flat = aj.count_jobs(dtype="fp32", target=target, directions=(direction,))
+        both = aj.count_jobs(
+            dtype="fp32", target=target, directions=(direction,), spatial_dims=(2, 3)
+        )
+        assert both == 2 * flat

@@ -1787,6 +1787,15 @@ def main() -> int:
         "each case's own direction.",
     )
     cache_grp.add_argument(
+        "--spatial-dims",
+        default="2",
+        dest="spatial_dims",
+        metavar="LIST",
+        help="--compile-all only: comma-separated spatial ranks to build, of 2 "
+        "(NHWC, default) and 3 (NDHWC). --run-from-cache serves each case "
+        "from the kernels of its own rank.",
+    )
+    cache_grp.add_argument(
         "--limit",
         type=int,
         default=None,
@@ -1844,6 +1853,15 @@ def main() -> int:
     )
     if args.direction is None:
         args.direction = "fwd"
+    try:
+        args.spatial_dims = tuple(
+            sorted({int(d) for d in args.spatial_dims.split(",") if d.strip()})
+        )
+    except ValueError:
+        args.spatial_dims = ()
+    if not args.spatial_dims or not set(args.spatial_dims) <= {2, 3}:
+        print("--spatial-dims: expected a list of 2 and/or 3", file=sys.stderr)
+        return 2
 
     # Checked here rather than left to the slice: --csv-top is a bare bound on
     # rocke_results, so 0 would write a headers-only CSV and a negative value
@@ -4856,6 +4874,7 @@ def _cache_dispatch(args, arch, target, cases) -> int:
                     limit=args.limit,
                     streamk_modes=args.streamk_modes,
                     streamk_reductions=args.streamk_reductions,
+                    spatial_dims=args.spatial_dims,
                 ),
             )
         return rc
@@ -5103,9 +5122,13 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # wgrad contracts dY x X -> dW, dgrad contracts dY x W -> dX. The
             # three tensors always bind to the same three kernarg slots, so
             # only their extents differ.
-            nhwc = (problem.N, problem.Hi, problem.Wi, problem.C)
-            nhwk = (problem.N, problem.Ho, problem.Wo, problem.K)
-            krsc = (problem.K, problem.Y, problem.X, problem.cpg)
+            # 3-D: N[D]HWC / N[D]HWK / K[Z]YXC.
+            depth = (problem.Di,) if problem.is_3d else ()
+            nhwc = (problem.N, *depth, problem.Hi, problem.Wi, problem.C)
+            depth = (problem.Do,) if problem.is_3d else ()
+            nhwk = (problem.N, *depth, problem.Ho, problem.Wo, problem.K)
+            depth = (problem.Z,) if problem.is_3d else ()
+            krsc = (problem.K, *depth, problem.Y, problem.X, problem.cpg)
             if direction == "wgrad":
                 a_shape, b_shape, d_shape = nhwk, nhwc, krsc
             elif direction == "dgrad":
@@ -6399,7 +6422,7 @@ def _cached_bind_batch(batch_chunks, direction, problem, ident, *rest):
     """
     if len(batch_chunks) == 1:
         return _cached_bind(direction, problem, ident, *rest)
-    (meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail) = rest
+    meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail = rest
     runs = []
     if direction == "wgrad":
         # A (dY) and B (X) are the activations, D (dW) the reduction target:
