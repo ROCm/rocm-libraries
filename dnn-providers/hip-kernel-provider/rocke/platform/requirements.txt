@@ -6,7 +6,7 @@
 # C++ engine binding, on-GPU launch/numeric, and the test harness.
 #
 # ROCm is NOT a pip package and cannot be pinned here. It is a system dependency
-# (libamd_comgr, libamdhip64, hipcc/amdclang) that must be installed separately.
+# (libamd_comgr, libamdhip64, amdclang++) that must be installed separately.
 #   Required:    ROCm with comgr + HIP discoverable by the dynamic linker; the
 #                recommended release is in dsl_docs/development/setup_guide.md §1.
 #                AUTO queries the loaded COMGR compiler to select the LLVM IR

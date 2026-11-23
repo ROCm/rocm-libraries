@@ -10,7 +10,7 @@ engine-internals work see [`engine_contributing.md`](./engine_contributing.md).
 ## 1. Recommended stack
 
 The DSL generates AMDGPU LLVM IR text and compiles it to a HSACO with
-`libamd_comgr` (no hipcc, no MLIR). The IR flavor follows the compiler the loaded
+`libamd_comgr` (no amdclang++, no MLIR). The IR flavor follows the compiler the loaded
 COMGR runs, which rocKE finds and queries itself (§5,
 [Compiler detection and provenance](../reference/env_flags.md#compiler-detection-and-provenance)).
 
