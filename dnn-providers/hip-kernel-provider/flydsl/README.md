@@ -217,12 +217,15 @@ isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
   The engine supports independent K/V head counts,
   strided operands and LSE, two-sided masks at either diagonal, additive bias,
   sinks, padded and packed sequences, and Philox dropout through width 256.
-- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 54 objects derived from AITER's
+- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 56 objects derived from AITER's
   gfx1250 m32x8 TDM/WMMA kernel. Its exact head pairs are 64/64, 128/128,
   192/128 and 256/256, with GQA ratios 1, 4 and 8. It serves dense and compact
   packed sequences, masks and the catalogued FLOAT-sink variants. Bias,
   dropout, padded/used-length sequences and independent V head groups remain
   the general engine's cases.
+  Two objects specialize dense, contiguous BF16/FP16 D256 prefill at
+  B=1, Hq=16, Hkv=4, Sq=Skv=768, with top-left causal masking,
+  baked scale 1/16, 16-byte tensor alignment and no stats or sink.
 
 The head-padding and RNG-dump helpers have their own gfx1250 objects. These
 are not `gfx12-generic` objects, and neither this target nor
@@ -256,6 +259,9 @@ The BF16 round-to-nearest dK/dV kernel uses the upper half of the native
 K32 WMMA for a second BF16 term representing the rounding residual of
 `dS` or `P`. This reduces contraction error on cancellation-heavy gradients
 without changing callers' tensor types, the workspace, or the kernarg ABI.
+For BF16/FP16 dropout, four adjacent dK/dV lanes share Philox draws and
+exchange packed keep bits. This leaves the counter mapping, mask, and
+workspace unchanged.
 
 Local gfx1250 tuning overlays may add `gfx1250_local_schedule_shape` to
 selected forward and split-backward rows. Tagged rows match only the

@@ -687,7 +687,8 @@ def _build_managers(
 
 
 def _load_visible_v(
-    v_mgr, bases, j, row0, visible_lo, visible_hi, swap_delta, lane_idx
+    v_mgr, bases, j, row0, visible_lo, visible_hi, swap_delta, lane_idx, *,
+    aligned_causal=False,
 ):
     """Zero keys invisible to every valid query in this workgroup before PV.
 
@@ -699,6 +700,11 @@ def _load_visible_v(
     # contraction/half axes are the fast axes; odd waves exchange the LDS splits.
     kv_frag = j % (v_mgr.n_block // WMMA_M)
     first = fx.Int32(kv_frag * WMMA_M) + (lane_idx // fx.Int32(WMMA_M)) * fx.Int32(8)
+    if aligned_causal:
+        # The visible prefix ends at a multiple of 32, and both the 8-row
+        # fragment and the possible 32-row split swap preserve that alignment.
+        row = row0 + (first + swap_delta) % fx.Int32(v_mgr.n_block)
+        return (row < visible_hi).select(value, fx.full(8, 0.0, v_mgr.elem_dtype))
     elements = []
     for i in range(8):
         row = row0 + (first + fx.Int32(i) + swap_delta) % fx.Int32(v_mgr.n_block)
@@ -739,6 +745,7 @@ def _attention_prologue(
     elem_dtype,
     warp_idx,  # runtime fx.Int32 wave index
     lds_base,  # LDS base (fx.Int32), allocated once by the caller (_alloc_lds)
+    aligned_causal=False,
 ):
     """Everything both halves do before the first body, traced once per build.
 
@@ -862,35 +869,47 @@ def _attention_prologue(
     # moves start_tile_idx past whole tiles before the WG's min query's band start. The
     # defensive min() keeps start_tile_idx a valid buffer index even for an over-launched WG
     # whose whole band is empty (its per-element masks zero the work anyway).
-    m_tile_idx, causal_off, kv_len_wg, num_tiles = _wg_kv_span(
-        n_block=n_block,
-        mask_right=mask_right,
-        gqa_ratio=gqa_ratio,
-        num_q_tiles_per_wave=num_q_tiles_per_wave,
-        q_len=q_len,
-        kv_len=kv_len,
-        window_right=window_right,
-        m_tile_idx=m_tile_idx,
-    )
-    v_visible_lo, v_visible_hi = _wg_visible_kv_span(
-        mask_left=mask_left,
-        mask_right=mask_right,
-        gqa_ratio=gqa_ratio,
-        num_q_tiles_per_wave=num_q_tiles_per_wave,
-        m_tile_idx=m_tile_idx,
-        q_len=q_len,
-        kv_len=kv_len,
-        window_left=window_left,
-        window_right=window_right,
-    )
-    last_tile_idx = num_tiles - fx.Int32(1)  # always carries the kv_len tail
-    if mask_left:
-        wg_min_seq = (m_tile_idx * fx.Int32(BLOCK_M)) // fx.Int32(gqa_ratio)
-        kv_lo = fx.max(wg_min_seq + causal_off - window_left, fx.Int32(0))
-        start_tile_idx = kv_lo // fx.Int32(n_block)
-        start_tile_idx = fx.min(start_tile_idx, last_tile_idx)
+    if aligned_causal:
+        # GQA4 packs four Q heads per token, so each 128-row CTA covers 32
+        # consecutive positions. The last N64 tile is either half or fully visible.
+        assert qk_hdim == v_hdim == 256 and gqa_ratio == 4
+        assert n_block == 64 and num_q_tiles_per_wave == 1 and not mask_left and mask_right
+        start_tile_idx = causal_off = v_visible_lo = fx.Int32(0)
+        last_tile_idx = m_tile_idx // fx.Int32(2)
+        num_tiles = last_tile_idx + fx.Int32(1)
+        v_visible_hi = (m_tile_idx + fx.Int32(1)) * fx.Int32(32)
+        tail_valid = fx.Int32(32) + (m_tile_idx % fx.Int32(2)) * fx.Int32(32)
     else:
-        start_tile_idx = fx.Int32(0)
+        m_tile_idx, causal_off, kv_len_wg, num_tiles = _wg_kv_span(
+            n_block=n_block,
+            mask_right=mask_right,
+            gqa_ratio=gqa_ratio,
+            num_q_tiles_per_wave=num_q_tiles_per_wave,
+            q_len=q_len,
+            kv_len=kv_len,
+            window_right=window_right,
+            m_tile_idx=m_tile_idx,
+        )
+        v_visible_lo, v_visible_hi = _wg_visible_kv_span(
+            mask_left=mask_left,
+            mask_right=mask_right,
+            gqa_ratio=gqa_ratio,
+            num_q_tiles_per_wave=num_q_tiles_per_wave,
+            m_tile_idx=m_tile_idx,
+            q_len=q_len,
+            kv_len=kv_len,
+            window_left=window_left,
+            window_right=window_right,
+        )
+        last_tile_idx = num_tiles - fx.Int32(1)  # always carries the kv_len tail
+        if mask_left:
+            wg_min_seq = (m_tile_idx * fx.Int32(BLOCK_M)) // fx.Int32(gqa_ratio)
+            kv_lo = fx.max(wg_min_seq + causal_off - window_left, fx.Int32(0))
+            start_tile_idx = kv_lo // fx.Int32(n_block)
+            start_tile_idx = fx.min(start_tile_idx, last_tile_idx)
+        else:
+            start_tile_idx = fx.Int32(0)
+        tail_valid = kv_len_wg - last_tile_idx * fx.Int32(n_block)
 
     def _tile_row0(t):  # clamped to the last tile, never guarded off the end
         return fx.min(t, last_tile_idx) * fx.Int32(n_block)
@@ -900,8 +919,6 @@ def _attention_prologue(
     # _tile_row0's clamp. A scalar select keeps this out of the VALU -- the min/max form
     # folds to v_med3_i32, which has no scalar counterpart, so a uniform value would go
     # out to a VGPR and come back through v_readfirstlane_b32 on every body.
-    tail_valid = kv_len_wg - last_tile_idx * fx.Int32(n_block)
-
     def _kv_valid(t):
         return (t < last_tile_idx).select(fx.Int32(n_block), tail_valid)
 
@@ -1170,6 +1187,7 @@ def _attention_core_multi_kv_tiles(
     lds_base,  # LDS base (fx.Int32), allocated once by the caller (_alloc_lds)
     prologue,  # dict from _attention_prologue: managers, LDS map, KV span, Q fragments
     elem_dtype,  # compile-time fx.BFloat16 / fx.Float16 for Q/K/V/P/O fragments
+    aligned_causal=False,
 ):
     """Layout-agnostic m32x8 compute, shared by the THD and BSHD kernel entries.
 
@@ -1333,20 +1351,24 @@ def _attention_core_multi_kv_tiles(
     _seed_head = []
     for j in range(_num_head_carry):
         # Same per-pair pin as ``_issue_head`` in the body.
-        _seed_head.append(
-            _raw(
-                _load_visible_v(
-                    v_mgr,
-                    v_lds_ld[0],
-                    j,
-                    (start_tile_idx - fx.Int32(1)) * fx.Int32(n_block),
-                    v_visible_lo,
-                    v_visible_hi,
-                    _kv_swap_delta,
-                    lane_idx,
+        if aligned_causal:
+            # The prologue zeroed this dummy slot before the copy fence.
+            _seed_head.append(_raw(v_mgr.load_one_to_reg(v_lds_ld[0], j)))
+        else:
+            _seed_head.append(
+                _raw(
+                    _load_visible_v(
+                        v_mgr,
+                        v_lds_ld[0],
+                        j,
+                        (start_tile_idx - fx.Int32(1)) * fx.Int32(n_block),
+                        v_visible_lo,
+                        v_visible_hi,
+                        _kv_swap_delta,
+                        lane_idx,
+                    )
                 )
             )
-        )
         if len(_seed_head) % _vld_group == 0:
             rocdl.sched_barrier(0)
     _init = _init + _seed_head
@@ -1468,6 +1490,8 @@ def _attention_core_multi_kv_tiles(
             return k_mgr.load_one_to_reg(k_curr, j)
 
         def _v_emit(j):
+            if aligned_causal and not mask_right:
+                return v_mgr.load_one_to_reg(v_curr, j)
             return _load_visible_v(
                 v_mgr,
                 v_curr,
@@ -1477,6 +1501,7 @@ def _attention_core_multi_kv_tiles(
                 v_visible_hi,
                 _kv_swap_delta,
                 lane_idx,
+                aligned_causal=aligned_causal,
             )
 
         def _issue_head(emit, first, last, carried=()):
@@ -1604,7 +1629,9 @@ def _attention_core_multi_kv_tiles(
         # is pure scheduling. Dropping it halves the in-loop barriers and wins everywhere
         # except non-window-masked qk_hdim 256 (n_block 64), which regresses ~4%.
         # Compile-time constant, so both halves still agree on the barrier count.
-        _keep_phase_wall = qk_hdim >= 256 and not (mask_left and mask_right)
+        _keep_phase_wall = qk_hdim >= 256 and not (
+            mask_right and (mask_left or aligned_causal)
+        )
 
         def _phase_barrier():
             # One half leaves the WMMA stream here as the other enters it; the
@@ -1684,8 +1711,10 @@ def _attention_core_multi_kv_tiles(
             # and already fenced. Mirrors the lagging half -- both issue the head just
             # before the barrier preceding the gemm that consumes it, ahead of the
             # narrowing for the same reason.
-            head_next = _issue_head(
-                lambda j: _load_visible_v(
+            def _next_v_emit(j):
+                if aligned_causal and not mask_right:
+                    return v_mgr.load_one_to_reg(v_slots[1], j)
+                return _load_visible_v(
                     v_mgr,
                     v_slots[1],
                     j,
@@ -1694,7 +1723,11 @@ def _attention_core_multi_kv_tiles(
                     v_visible_hi,
                     _kv_swap_delta,
                     lane_idx,
-                ),
+                    aligned_causal=aligned_causal,
+                )
+
+            head_next = _issue_head(
+                _next_v_emit,
                 0,
                 _num_head_carry,
             )
@@ -1732,13 +1765,16 @@ def _attention_core_multi_kv_tiles(
     # clean_hi_idx = first tile that could need RIGHT masking = the WG's earliest query's
     # diagonal tile ((min q_max + 1)//n_block). Kept <= last_tile_idx so the tail tile stays in
     # the right loop, and >= start_tile_idx for a valid partition.
-    if mask_right:
-        wg_min_seq = (m_tile_idx * fx.Int32(BLOCK_M)) // fx.Int32(gqa_ratio)
-        qmax_min = fx.max(wg_min_seq + causal_off + window_right, fx.Int32(0))
-        clean_hi_idx = (qmax_min + fx.Int32(1)) // fx.Int32(n_block)
+    if aligned_causal:
+        clean_hi_idx = last_tile_idx
     else:
-        clean_hi_idx = fx.Int32(num_tiles)
-    clean_hi_idx = fx.max(fx.min(clean_hi_idx, last_tile_idx), start_tile_idx)
+        if mask_right:
+            wg_min_seq = (m_tile_idx * fx.Int32(BLOCK_M)) // fx.Int32(gqa_ratio)
+            qmax_min = fx.max(wg_min_seq + causal_off + window_right, fx.Int32(0))
+            clean_hi_idx = (qmax_min + fx.Int32(1)) // fx.Int32(n_block)
+        else:
+            clean_hi_idx = fx.Int32(num_tiles)
+        clean_hi_idx = fx.max(fx.min(clean_hi_idx, last_tile_idx), start_tile_idx)
 
     # clean_lo_idx = first tile fully at/above the WG's latest query's window start
     # (ceildiv(max q_min, n_block)); clamped into [start_tile_idx, clean_hi_idx].

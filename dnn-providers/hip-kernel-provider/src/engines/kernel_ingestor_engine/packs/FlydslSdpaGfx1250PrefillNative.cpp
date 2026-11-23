@@ -42,6 +42,9 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t BLOCK_THREADS = 256;
 constexpr int32_t COMPACT_VARLEN_BITS = 0x0B0B;
 constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
+constexpr int64_t ALIGNED_CAUSAL_SEQUENCE = 768;
+constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
+constexpr std::string_view ALIGNED_CAUSAL_SEQ_LEN_FIELD = "aligned_causal_seq_len";
 
 // The m32x8 performance family serves dense and compact ragged sequences.
 // Padding/used lengths need a tail fill absent from this algorithm; the broad
@@ -104,6 +107,19 @@ bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
          tensor.dims()->Get(HEAD_AXIS) > 1 ? tensor.strides()->Get(HEAD_AXIS) : 0});
     return rows.has_value() && heads.has_value()
            && *rows <= INT32_LIMIT / elementBytes - *heads - tensor.dims()->Get(HEAD_DIM_AXIS);
+}
+
+bool matchesAlignedCausalTensor(const data_objects::TensorAttributes& tensor, int64_t heads)
+{
+    constexpr int64_t HEAD_STRIDE = ALIGNED_CAUSAL_SEQUENCE * ALIGNED_CAUSAL_WIDTH;
+    return tensor.alignment() == 16 && tensor.dims()->Get(BATCH_AXIS) == 1
+           && tensor.dims()->Get(HEAD_AXIS) == heads
+           && tensor.dims()->Get(SEQ_AXIS) == ALIGNED_CAUSAL_SEQUENCE
+           && tensor.dims()->Get(HEAD_DIM_AXIS) == ALIGNED_CAUSAL_WIDTH
+           && tensor.strides()->Get(BATCH_AXIS) == heads * HEAD_STRIDE
+           && tensor.strides()->Get(HEAD_AXIS) == HEAD_STRIDE
+           && tensor.strides()->Get(SEQ_AXIS) == ALIGNED_CAUSAL_WIDTH
+           && tensor.strides()->Get(HEAD_DIM_AXIS) == 1;
 }
 
 bool kernelMatches(const MatchContext& context,
@@ -170,6 +186,19 @@ bool kernelMatches(const MatchContext& context,
        || integerMetadata(kernel, HAS_SINK_FIELD) != (binding.sink == NO_SINK ? 0 : 1)
        || integerMetadata(kernel, CAUSAL_FIELD)
               != (binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED ? 1 : 0))
+    {
+        return false;
+    }
+    const auto alignedCausalSeqLen = integerMetadata(kernel, ALIGNED_CAUSAL_SEQ_LEN_FIELD).value_or(0);
+    if(alignedCausalSeqLen != 0
+       && (alignedCausalSeqLen != ALIGNED_CAUSAL_SEQUENCE || *tiles != 1
+           || integerMetadata(kernel, BLOCK_N_FIELD) != 64 || binding.packed()
+           || binding.stats != NO_STATS || binding.sink != NO_SINK
+           || binding.leftBound != UNBOUNDED || binding.rightBound != 0
+           || binding.alignBottomRight != 0 || binding.scaleSource != ScaleSource::BAKED
+           || launchScale(binding, std::nullopt, nullptr, 0, false) != 0.0625F
+           || !matchesAlignedCausalTensor(q, 16) || !matchesAlignedCausalTensor(k, 4)
+           || !matchesAlignedCausalTensor(v, 4) || !matchesAlignedCausalTensor(o, 16)))
     {
         return false;
     }

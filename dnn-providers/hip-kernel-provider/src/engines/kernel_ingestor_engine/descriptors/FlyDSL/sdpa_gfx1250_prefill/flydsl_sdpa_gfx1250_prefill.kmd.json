@@ -59,6 +59,11 @@
     {
       "name": "head_pad_op",
       "type": "string"
+    },
+    {
+      "name": "aligned_causal_seq_len",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

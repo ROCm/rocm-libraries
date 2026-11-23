@@ -79,6 +79,7 @@ def build_prefill(
     has_sink: bool = False,
     return_lse: bool = True,
     n_block: int | None = None,
+    aligned_causal_seq_len: int = 0,
 ):
     """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
     if dtype not in core.SUPPORTED_DTYPES:
@@ -100,6 +101,15 @@ def build_prefill(
         > core.LDS_CHUNK_BYTES
     ):
         raise ValueError(f"KV block {n_block} exceeds the prefill LDS chunk")
+    aligned_causal = aligned_causal_seq_len != 0
+    if aligned_causal and (
+        aligned_causal_seq_len != 768
+        or (qk_hdim, v_hdim, gqa_ratio, num_q_tiles_per_wave, n_block)
+        != (256, 256, 4, 1, 64)
+        or not masked
+        or has_sink
+    ):
+        raise ValueError("aligned causal prefill requires the exact D256/GQA4/S768 cohort")
     block_m = 128 * num_q_tiles_per_wave
 
     @flyc.kernel(known_block_size=[256, 1, 1])
@@ -156,39 +166,43 @@ def build_prefill(
         lse_stride_s: fx.Int64,
     ):
         batch = fx.Int32(gpu.block_id("z"))
-        q_side = varlen_bits & fx.Int32(0xFF)
-        k_side = (varlen_bits >> fx.Int32(8)) & fx.Int32(0xFF)
+        # In the aligned branch the native matcher guarantees dense,
+        # equal-length Q/K; no varlen pointer is read.
         q_start = fx.Int32(0)
         kv_start = fx.Int32(0)
-        q_len = max_seqlen_q
-        kv_len = max_seqlen_k
-        if q_side == fx.Int32(0x0B):
-            q_start, q_end = core._load_seqlen_pair(
-                _typed_pointer(seqinfo_q0, fx.Int32, alignment=4), batch
-            )
-            q_len = q_end - q_start
-        elif q_side == fx.Int32(0x04):
-            q_len = fx.Int32(
-                fx.ptr_load(
-                    _typed_pointer(seqinfo_q0, fx.Int32, alignment=4) + fx.Int64(batch)
+        q_len = fx.Int32(aligned_causal_seq_len) if aligned_causal else max_seqlen_q
+        kv_len = fx.Int32(aligned_causal_seq_len) if aligned_causal else max_seqlen_k
+        q_batch = fx.Int64(batch)
+        k_batch = fx.Int64(batch)
+        if not aligned_causal:
+            q_side = varlen_bits & fx.Int32(0xFF)
+            k_side = (varlen_bits >> fx.Int32(8)) & fx.Int32(0xFF)
+            if q_side == fx.Int32(0x0B):
+                q_start, q_end = core._load_seqlen_pair(
+                    _typed_pointer(seqinfo_q0, fx.Int32, alignment=4), batch
                 )
-            )
-        if k_side == fx.Int32(0x0B):
-            kv_start, kv_end = core._load_seqlen_pair(
-                _typed_pointer(seqinfo_k0, fx.Int32, alignment=4), batch
-            )
-            kv_len = kv_end - kv_start
-        elif k_side == fx.Int32(0x04):
-            kv_len = fx.Int32(
-                fx.ptr_load(
-                    _typed_pointer(seqinfo_k0, fx.Int32, alignment=4) + fx.Int64(batch)
+                q_len = q_end - q_start
+            elif q_side == fx.Int32(0x04):
+                q_len = fx.Int32(
+                    fx.ptr_load(
+                        _typed_pointer(seqinfo_q0, fx.Int32, alignment=4) + fx.Int64(batch)
+                    )
                 )
-            )
-
-        q_packed = q_side == fx.Int32(0x0B)
-        k_packed = k_side == fx.Int32(0x0B)
-        q_batch = q_packed.select(fx.Int64(0), fx.Int64(batch))
-        k_batch = k_packed.select(fx.Int64(0), fx.Int64(batch))
+            if k_side == fx.Int32(0x0B):
+                kv_start, kv_end = core._load_seqlen_pair(
+                    _typed_pointer(seqinfo_k0, fx.Int32, alignment=4), batch
+                )
+                kv_len = kv_end - kv_start
+            elif k_side == fx.Int32(0x04):
+                kv_len = fx.Int32(
+                    fx.ptr_load(
+                        _typed_pointer(seqinfo_k0, fx.Int32, alignment=4) + fx.Int64(batch)
+                    )
+                )
+            q_packed = q_side == fx.Int32(0x0B)
+            k_packed = k_side == fx.Int32(0x0B)
+            q_batch = q_packed.select(fx.Int64(0), q_batch)
+            k_batch = k_packed.select(fx.Int64(0), k_batch)
         ptr_q = _typed_pointer(
             Q, elem_type, q_batch * stride_q_batch + fx.Int64(q_start) * stride_q_seq
         )
@@ -215,23 +229,26 @@ def build_prefill(
             + fx.Int64(num_head_q - fx.Int32(1)) * lse_stride_h
             + fx.Int64(1)
         ) * fx.Int64(4)
-        offset = kv_len - q_len
-        aligned_offset = (
-            (varlen_bits & fx.Int32(ALIGN_BOTTOM_RIGHT)) != fx.Int32(0)
-        ).select(offset, fx.Int32(0))
-        # The source core uses bottom-right-relative bounds. Shift top-left
-        # distances per sequence; do not reuse host maxima for ragged lengths.
-        # Replace unbounded distances before shifting, so both compiled masks
-        # are truly absent there even with unequal Q/K sequence lengths.
-        broad_bound = q_len + kv_len
-        wl = (window_left < fx.Int32(0)).select(
-            broad_bound, fx.min(window_left, broad_bound)
-        )
-        wr = (window_right < fx.Int32(0)).select(
-            broad_bound, fx.min(window_right, broad_bound)
-        )
-        wl = wl + offset - aligned_offset
-        wr = wr - offset + aligned_offset
+        wl = fx.Int32(2 * aligned_causal_seq_len)
+        wr = fx.Int32(0)
+        if not aligned_causal:
+            offset = kv_len - q_len
+            aligned_offset = (
+                (varlen_bits & fx.Int32(ALIGN_BOTTOM_RIGHT)) != fx.Int32(0)
+            ).select(offset, fx.Int32(0))
+            # The source core uses bottom-right-relative bounds. Shift top-left
+            # distances per sequence; do not reuse host maxima for ragged lengths.
+            # Replace unbounded distances before shifting, so both compiled masks
+            # are truly absent there even with unequal Q/K sequence lengths.
+            broad_bound = q_len + kv_len
+            wl = (window_left < fx.Int32(0)).select(
+                broad_bound, fx.min(window_left, broad_bound)
+            )
+            wr = (window_right < fx.Int32(0)).select(
+                broad_bound, fx.min(window_right, broad_bound)
+            )
+            wl = wl + offset - aligned_offset
+            wr = wr - offset + aligned_offset
 
         num_m_tiles = fx.ceildiv(max_seqlen_q * fx.Int32(gqa_ratio), fx.Int32(block_m))
         m_tile_idx = core._m_tile_idx(num_m_tiles)
@@ -243,7 +260,7 @@ def build_prefill(
                     "qk_hdim": qk_hdim,
                     "v_hdim": v_hdim,
                     "n_block": n_block,
-                    "mask_left": masked,
+                    "mask_left": masked and not aligned_causal,
                     "mask_right": masked,
                     "return_lse": return_lse,
                     "has_sink": has_sink,
@@ -283,6 +300,7 @@ def build_prefill(
                 prologue = core._attention_prologue(
                     warp_idx=warp_idx,
                     lds_base=lds_base,
+                    aligned_causal=aligned_causal,
                     **{key: state_kwargs[key] for key in core._PROLOGUE_KEYS},
                 )
                 epi_state = core._epi_state_zeros(
@@ -293,6 +311,7 @@ def build_prefill(
                         warp_idx=warp_idx,
                         warp_type=core.WarpType.LO,
                         lds_base=lds_base,
+                        aligned_causal=aligned_causal,
                         prologue=prologue,
                         **state_kwargs,
                     )
@@ -301,6 +320,7 @@ def build_prefill(
                         warp_idx=warp_idx,
                         warp_type=core.WarpType.HI,
                         lds_base=lds_base,
+                        aligned_causal=aligned_causal,
                         prologue=prologue,
                         **state_kwargs,
                     )

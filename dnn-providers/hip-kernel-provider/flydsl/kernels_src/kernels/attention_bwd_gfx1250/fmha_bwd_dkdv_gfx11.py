@@ -60,9 +60,9 @@ each wave masks at its own role's bound (K role `hdim_qk`, V role `hdim_vo`).
 Dropout (compile time, `meta.dropout`): the mask is the gfx950 map (`philox.py`, Philox 4x32-10 with a 64-bit counter; the width table falls
 back to 32 for gfx11). Element (q, kv) of sequence z and query head h draws counter `offset + (z Hq + h) max_seqlen_q ceil(max_seqlen_k / 4) +
 q ceil(max_seqlen_k / 4) + kv / 4`, slot `kv % 4`, `offset = *philox_offset1 + philox_offset2`, seed `*philox_seed_ptr`; `idropout_p` is the i32
-keep threshold (`philox.dropout_threshold`), `dropout_scale` = 1 / (1 - p). The lane holds one kv column and `acc_elems` q rows (8 on WMMA, 4 on MFMA16), so each element is
-its own Philox call (4x redundant; the slot is a loop-invariant select). dV takes `keep * scale * P`, dS = P (keep * scale * dP - Delta) with the
-undropped P (the softmax denominator is undropped and baked into LSE'). A GQA group draws a distinct plane per query head.
+keep threshold (`philox.dropout_threshold`), `dropout_scale` = 1 / (1 - p). Each wave32 lane owns one key column and eight query rows.
+Four adjacent lanes share the same Philox counter for a query row. They distribute the eight draws, then exchange packed keep bits.
+dV takes `keep * scale * P`; dS uses the undropped P and dropped dP. Each GQA query head draws a distinct plane.
 
 GQA / varlen: the workgroup of (kv tile, kv head, sequence) loops over its group's query heads and their Q blocks in one flat
 loop (iteration -> (group member, block)), accumulating dK / dV of the KV head in registers in a fixed order: deterministic, no atomics.
@@ -243,6 +243,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
     OPW = lay.op_width(ABI)
     WARP_SIZE = lay.warp_size(ABI)
     ACC = lay.acc_elems(ABI)  # f32 accumulator elements per lane of a 16x16 tile
+    if DROPOUT:
+        assert ACC == 8 and WARP_SIZE == 32 and PHILOX_RN == 4
+        assert ROWS_PER_WAVE == 16
 
     HEAD_FASTEST = knobs.grid_order == "head_fastest"
     TEAM_WAVES = knobs.team_waves
@@ -877,8 +880,11 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
             _ph_stride = PHILOX.grid_plane(
                 _ph_off, fx.Int32(0), max_seqlen_q, max_seqlen_k
             )[1]
-            # This lane's kv column is fixed for the whole kernel, so is its slot of each Philox call.
-            _ph_slot = kv_row_abs_i32 % fx.Int32(PHILOX_RN)
+            # One aligned quartet shares a counter for each query row. Its
+            # lane-local word index also selects the two rows this lane draws.
+            _ph_slot = fx.Int32(lane16) & fx.Int32(3)
+            _ph_quad = fx.Int32(lane) & fx.Int32(28)
+            _ph_bit_upper = _ph_slot + fx.Int32(4)
 
         # ---- Dump preamble: header words, written by the thread whose id is the word index ----
         if const_expr(DUMP):
@@ -1289,6 +1295,32 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
                             fx.Float32(elem_dtype(_b).to(fx.Float32))
                             for _b in _bias_raw
                         ]
+                if const_expr(DROPOUT):
+                    # Compute two keep nibbles in each lane and exchange the
+                    # packed results. Even inactive KV lanes produce draws.
+                    _keep_bits = fx.Int32(0)
+                    for _half in range_constexpr(2):
+                        _producer_q = _q_row_start_i32 + fx.Int32(_qs) + fx.Int32(
+                            lay.acc_row(_ph_slot + fx.Int32(4 * _half), klane, ABI)
+                        )
+                        _poff = PHILOX.grid_offset(
+                            _ph_base, _ph_stride, _producer_q, kv_row_abs_i32
+                        )
+                        _words = keep_mask(PHILOX.u32(_ph_seed, _poff), idropout_p)
+                        for _word in range_constexpr(4):
+                            _keep_bits = _keep_bits | _words[_word].select(
+                                fx.Int32(1 << (4 * _half + _word)), fx.Int32(0)
+                            )
+                    _keep_rows = [
+                        fx.Int32(
+                            rocdl.ds_bpermute(
+                                fx.Int32.ir_type,
+                                fx.as_ir_value((_ph_quad + fx.Int32(_r)) * fx.Int32(4)),
+                                fx.as_ir_value(_keep_bits),
+                            )
+                        )
+                        for _r in range_constexpr(4)
+                    ]
                 _p_vals = []
                 _ds_vals = []
                 _pdrop_vals = []
@@ -1331,16 +1363,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     _p = _dead.select(fx.Float32(0.0), _p)
                     _p_vals.append(_p)
                     if const_expr(DROPOUT):
-                        _poff = PHILOX.grid_offset(
-                            _ph_base, _ph_stride, _q_row_i32, kv_row_abs_i32
-                        )
-                        _rv = PHILOX.u32(_ph_seed, _poff)
-                        _pick = fx.Int32(_rv[0])
-                        for _j in range_constexpr(PHILOX_RN - 1):
-                            _pick = (_ph_slot == fx.Int32(_j + 1)).select(
-                                fx.Int32(_rv[_j + 1]), _pick
-                            )
-                        _keep = keep_mask([_pick], idropout_p)[0]
+                        _bit = _ph_slot if const_expr(_si < 4) else _ph_bit_upper
+                        _keep = ((_keep_rows[_si % 4] >> _bit) & fx.Int32(1)) != fx.Int32(0)
                         # dV takes the dropped, rescaled P; dS keeps the undropped P and a dropped, rescaled dP.
                         _pdrop_vals.append(
                             _keep.select(

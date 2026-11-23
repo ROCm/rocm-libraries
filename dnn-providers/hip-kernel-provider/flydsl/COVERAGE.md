@@ -2469,7 +2469,7 @@ objects. The two FlyDSL engines use FlyDSL 0.5.0 without changing the existing
 |---|---:|---|
 | `hipkernel:aotriton_sdpa_gfx1250` | 241 | Vendored AOTriton gfx1250 Triton forward, retaining the upstream tile LUT and causal persistence |
 | `hipkernel:flydsl_sdpa_gfx1250` | 230 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU products |
-| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 54 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
+| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 56 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
 | Head-padding helper | 1 | 16-bit-unit copies, also preserving FLOAT bit patterns |
 | RNG-dump helper | 1 | Philox4x32-10 keep-mask writer |
 
@@ -2530,6 +2530,14 @@ head pairs 64/64, 128/128, 192/128 and 256/256, GQA ratios 1/4/8, and plain
 or masked variants. FLOAT-sink variants are catalogued at masked 128/128.
 The Q tile is 256 packed rows, or 128 for V=256; every workgroup has 256
 threads and reserves 320 KiB LDS.
+
+The exact dense BHSD route for BF16/FP16 B=1, Hq=16, Hkv=4, D=256 and
+Sq=Skv=768 uses the same grid and TDM pipeline. With a top-left causal mask,
+16-byte tensor alignment, baked scale 1/16, and no stats or sink, each CTA
+has 32 query positions and shares a 64-key tile across the four query heads.
+The complete prefix skips V masking; the diagonal uses one visibility
+predicate per eight-row V fragment. Other graphs retain the generic
+prefill variants.
 
 It serves dense and compact packed sequences, unequal sequence lengths,
 either diagonal and two-sided bounds. Q/K/V/O rows must preserve 16-byte

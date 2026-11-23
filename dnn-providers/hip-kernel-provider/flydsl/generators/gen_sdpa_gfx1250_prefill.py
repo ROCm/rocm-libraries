@@ -101,6 +101,7 @@ def _build_one(instance: Instance, dump_dir: Path) -> tuple[bytes, dict]:
         has_sink=bool(knobs["has_sink"]),
         return_lse=True,
         n_block=knobs["block_n"],
+        aligned_causal_seq_len=knobs.get("aligned_causal_seq_len", 0),
     )
     for attribute, expected in (
         ("block_size", knobs["block_threads"]),

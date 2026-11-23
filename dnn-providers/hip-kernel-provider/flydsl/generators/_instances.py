@@ -7686,6 +7686,16 @@ def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
                                 },
                             )
                         )
+    # Keep every existing object as the fallback. The exact dense top-left
+    # causal S768 route outranks it only where the native matcher admits it.
+    instances.extend(
+        replace(row, priority=row.priority + 1,
+                knobs=row.knobs | {"aligned_causal_seq_len": 768})
+        for row in tuple(instances)
+        if row.knobs["head_dim"] == 256
+        and row.knobs["gqa_ratio"] == 4
+        and row.knobs["causal"]
+    )
     _assert_unique(instances)
     return instances
 

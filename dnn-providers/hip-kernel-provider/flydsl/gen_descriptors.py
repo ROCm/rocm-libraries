@@ -311,6 +311,7 @@ GRAPH_DETERMINED_FIELDS = {
     "u2_role",
     "grid",
     "gqa_ratio",
+    "aligned_causal_seq_len",
     "head_pad_op",
     "dropout_mask_op",
 }
@@ -379,7 +380,10 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # Per op, the knobs an instance row may leave out, which the KMD reads at the value given here. The KMD of an op is one for every arch,
 # so its schema holds these knobs whichever arch's rows are being described: prep's ``vec_tail`` is set only on the padded gfx942 and
 # gfx90a rows, so the rows of every other arch (and the unset rows) do not carry it.
-KMD_DEFAULTS: dict[str, dict[str, Any]] = {"sdpa_bwd_prep": {"vec_tail": -1}}
+KMD_DEFAULTS: dict[str, dict[str, Any]] = {
+    "sdpa_bwd_prep": {"vec_tail": -1},
+    "sdpa_gfx1250_prefill": {"aligned_causal_seq_len": 0},
+}
 
 
 def knob_fields(op: str, fields: Any) -> list[str]:
