@@ -10877,6 +10877,114 @@ def _dw_mfma_lds_bytes(
     return 2 * (in_px + out_px) * (block_ch + DW_DGRAD_MFMA_CH) * 2
 
 
+# Swizzled LDS staging of the Toeplitz form (``lds_swz``, wave64 MFMA): both
+# staging buffers hold 16-byte channel chunks without the per-pixel pad,
+# chunk ``c`` of local pixel ``lo`` of image ``f`` at
+# ``f * IMG + lo * Q + (c + lo // ROT) % Q`` (``Q = block_ch / 8``). ROT and
+# the image pitch IMG are picked per kernel against the gfx950 LDS rules
+# (rocke.analysis.lds profile: ds_read_b128 16 lanes per phase on a 256-byte
+# window, phase bits (5, 4^3^2); writes 8 / 16 lanes per phase on 128 bytes)
+# over the four access shapes: the B-fragment reads, the dY staging stores,
+# the D-fragment stores and the dX drain reads.
+def _dw_lds_phase(read: bool, width: int, lane: int) -> Tuple[int, ...]:
+    b5, b4, b3, b2 = (lane >> 5) & 1, (lane >> 4) & 1, (lane >> 3) & 1, (lane >> 2) & 1
+    if read:
+        return (b5,) if width == 8 else (b5, b4 ^ b3 ^ b2)
+    return (b5, b4) if width == 8 else (b5, b4, b3)
+
+
+def _dw_lds_cycles(read: bool, width: int, addrs: Sequence[Tuple[int, int]]) -> int:
+    """Predicted bank cycles of one wave instruction (lane, byte address)."""
+    banks_n = 64 if read else 32
+    phases: Dict[Tuple[int, ...], set] = {}
+    for lane, a in addrs:
+        phases.setdefault(_dw_lds_phase(read, width, lane), set()).add(a)
+    tot = 0
+    for v in phases.values():
+        banks: Dict[int, set] = {}
+        for a in v:
+            for d in range(width // 4):
+                dw = a // 4 + d
+                banks.setdefault(dw % banks_n, set()).add(dw)
+        tot += max(len(x) for x in banks.values())
+    return tot
+
+
+def _dw_swz_chunk(px: int, c: int, w: int, img: int, q: int, rot: int) -> int:
+    f, lo = divmod(px, w)
+    return f * img + lo * q + ((c + lo // rot) % q if rot else c)
+
+
+@lru_cache(maxsize=None)
+def _dw_win_swz_layout(
+    KW: int, F: int, waves: int, cpg: int, dense: bool, S: int
+) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
+    """((W, IMG, ROT) of the dY staging, (W, IMG, ROT) of the dX staging)."""
+    SUB = 16 // F
+    TW = 16 // F if dense else 32 // F
+    KWP = (KW + 4) // 4
+    U = TW + KW - 1 if dense else TW + 4 * KWP - 2
+    Q = waves * (DW_WIN_DENSE_CH if dense else DW_DGRAD_MFMA_CH) // DW_DGRAD_MFMA_CH
+    T = waves * 64
+
+    def side(w: int, shapes) -> Tuple[int, int, int]:
+        span = w * Q
+        best = None
+        for rot in (0, 1, 2, 4) if Q > 1 else (0,):
+            for img in range(span, span + 17) if F > 1 else (span,):
+                cy = 0
+                for read, width, lanes in shapes:
+                    cy += _dw_lds_cycles(
+                        read,
+                        width,
+                        [
+                            (l, _dw_swz_chunk(px, c // 8, w, img, Q, rot) * 16 + (c % 8) * 2)
+                            for l, px, c in lanes
+                        ],
+                    )
+                key = (cy, img, rot)
+                if best is None or key < best:
+                    best = key
+        return (w, best[1], best[2])
+
+    ins, outs = [], []
+    for wv in range(waves):
+        wch = wv * (DW_WIN_DENSE_CH if dense else DW_DGRAD_MFMA_CH)
+        L = range(64)
+        if dense:
+            grp = wch // cpg * cpg
+            for s_ in range(KW):
+                for h in range(cpg // DW_WIN_DENSE_K):
+                    ins.append((True, 16, [
+                        (l, (l % 16) // SUB * U + (l % 16) % SUB + s_,
+                         grp + 8 * (l // 16) + DW_WIN_DENSE_K * h) for l in L]))
+            outs.append((False, 8, [
+                (l, (l % 16) // SUB * TW + (l % 16) % SUB, wch + 4 * (l // 16)) for l in L]))
+        else:
+            grp = wch // max(cpg, 8) * max(cpg, 8) if cpg > 1 else wch
+            for ph in range(KWP):
+                for h in range(max(1, cpg // DW_DGRAD_MFMA_CH)):
+                    ins.append((True, 16, [
+                        (l, (l % 16) // SUB * U + 2 * ((l % 16) % SUB) + l // 16 + 4 * ph,
+                         grp + 8 * h) for l in L]))
+            outs.append((False, 8, [
+                (l, (l % 16) // SUB * TW + 2 * ((l % 16) % SUB) + (l // 16) // 2,
+                 wch + 4 * ((l // 16) % 2)) for l in L]))
+        for n, shapes, read in ((F * U * Q, ins, False), (F * (TW // S) * Q, outs, True)):
+            for i in range(-(-n // T)):
+                lanes = []
+                for l in L:
+                    idx = wv * 64 + l + i * T
+                    if idx < n:
+                        px = idx // Q
+                        if read and S > 1:
+                            px = px // (TW // S) * TW + px % (TW // S) * S
+                        lanes.append((l, px, (idx % Q) * 8))
+                if lanes:
+                    shapes.append((read, 16, lanes))
+    return side(U, ins), side(TW, outs)
+
+
 @dataclass(frozen=True)
 class DirectDepthwiseDgradWindowedSpec:
     """Windowed depthwise dgrad kernel (stride 1, cpg = kpg = 1).
@@ -10947,6 +11055,15 @@ class DirectDepthwiseDgradWindowedSpec:
     # KH * KW * cpg / 32 MFMAs per wave and no Toeplitz pass is padded
     # (tile_w = 16 / w_fold).
     dense: bool = False
+    # Swizzled LDS staging (wave64 MFMA form): unpadded 16-byte channel
+    # chunks, rotated per pixel, at a per-kernel image pitch (see
+    # :func:`_dw_win_swz_layout`) instead of the 16-byte pixel pad.
+    lds_swz: bool = False
+    # XCD-contiguous tile order (gfx950): the launch is remapped so each XCD
+    # runs one contiguous run of (column tile, channel block, row band)
+    # tiles; neighbouring column tiles then share their window halo in one
+    # L2 instead of refetching it on another XCD.
+    xcd_tiles: bool = False
 
     @property
     def threads_per_block(self) -> int:
@@ -11033,9 +11150,32 @@ class DirectDepthwiseDgradWindowedSpec:
         frag = _dw_toeplitz_lanes(self.wave_size).frag_vgprs
         return frag * (p.KH * kwp + p.KH + kwp) + 4 * rows
 
+    def swz_layout(self):
+        """``_dw_win_swz_layout`` of this spec (``lds_swz``)."""
+        p = self.problem
+        return _dw_win_swz_layout(
+            p.KW, self.w_fold, self.block_waves, p.cpg, self.dense, self.out_stride
+        )
+
+    def swz_chunks(self) -> Tuple[int, int]:
+        """16-byte chunks per buffer of the swizzled dY and dX staging."""
+        (wi, ii, ri), (wo, io, ro) = self.swz_layout()
+        q = self.block_ch // DW_DGRAD_MFMA_CH
+        in_px = ceil_div(self._mfma_in_passes() * self.threads_per_block, q)
+        n_in = max(_dw_swz_chunk(px, c, wi, ii, q, ri) for px in range(in_px) for c in range(q))
+        n_out = max(
+            _dw_swz_chunk(px, c, wo, io, q, ro)
+            for px in range(self.w_fold * self.tile_w)
+            for c in range(q)
+        )
+        return n_in + 1, n_out + 1
+
     def mfma_lds_bytes(self) -> int:
         """LDS bytes of the MFMA form: double-buffered dY window rows and dX
         rows, ``block_ch + 8`` channels per pixel (16-byte bank skew)."""
+        if self.lds_swz:
+            n_in, n_out = self.swz_chunks()
+            return 2 * (n_in + n_out) * 16
         return _dw_mfma_lds_bytes(
             self._mfma_in_passes(),
             self.threads_per_block,
@@ -11065,6 +11205,8 @@ class DirectDepthwiseDgradWindowedSpec:
                     f"g{p.cpg}": self.grouped,
                     "s2": self.out_stride == 2 or (not self.fwd and p.stride == 2),
                     "dn": self.dense,
+                    "sw": self.lds_swz,
+                    "xc": self.xcd_tiles,
                 },
             )
         return kernel_name_join(
@@ -11150,6 +11292,10 @@ def _depthwise_dgrad_win_mfma_check(
         )
     if spec.w_fold not in DW_DGRAD_MFMA_W_FOLDS:
         return False, f"w_fold must be 1, 2 or 4 (got {spec.w_fold})"
+    if spec.lds_swz and spec.wave_size != 64:
+        return False, f"lds_swz needs the wave64 MFMA (got wave_size={spec.wave_size})"
+    if spec.xcd_tiles and spec.wave_size != 64:
+        return False, f"xcd_tiles needs the wave64 MFMA (got wave_size={spec.wave_size})"
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
         return False, (
             f"prefetch_rows must be <= {DW_DGRAD_MFMA_MAX_PREFETCH_ROWS} "
@@ -11254,6 +11400,8 @@ def _depthwise_dgrad_win_check(
             f"w_fold, prefetch_rows and dense require mfma (got w_fold="
             f"{spec.w_fold}, prefetch_rows={spec.prefetch_rows}, dense={spec.dense})"
         )
+    elif spec.lds_swz or spec.xcd_tiles:
+        return False, "lds_swz and xcd_tiles require mfma"
     # A plan-time rule (the IR does not depend on it): every in-range byte
     # offset plus a sentinel must stay a valid unsigned 32-bit offset.
     dy_bytes = p.N * p.Ho * p.Wo * p.total_c * 2
@@ -11308,6 +11456,10 @@ def is_valid_depthwise_dgrad_win_spec(
                 False,
                 f"mfma needs one of {DW_DGRAD_MFMA_ARCHES} (got {arch}){hint}",
             )
+    if spec.xcd_tiles and arch not in _XCD_TILES_ARCHES:
+        return False, (
+            f"xcd_tiles is built for {sorted(_XCD_TILES_ARCHES)} only (got {arch})"
+        )
     return _depthwise_dgrad_win_check(spec)
 
 
@@ -11338,10 +11490,11 @@ def _dw_win_byte_strides(b: IRBuilder, params: Dict[str, Value], fwd: bool = Fal
     return tuple(b.mul(params[n], c2) for n in names)
 
 
-def _dw_win_tile(b: IRBuilder, p_Hi: Value, rows: int):
+def _dw_win_tile(b: IRBuilder, p_Hi: Value, rows: int, bz: Optional[Value] = None):
     """``(image_tile, h0)`` of this block: block z is
     ``image_tile * h_tiles + h_tile`` with ``h_tiles = ceil(p_Hi / rows)``."""
-    bz = b.block_id_z()
+    if bz is None:
+        bz = b.block_id_z()
     c_rows = b.const_i32(rows)
     h_tiles = b.div(b.add(p_Hi, b.const_i32(rows - 1)), c_rows)
     n_tile = b.div(bz, h_tiles)
@@ -11765,6 +11918,7 @@ def _build_dw_dgrad_win_toeplitz(
     PER_PX = BLOCK_CH // DW_DGRAD_MFMA_CH  # 16-byte channel chunks per pixel
     CH_PAD = BLOCK_CH + DW_DGRAD_MFMA_CH
     io_type = _io_type(p.dtype)
+    SW = spec.lds_swz
 
     FWD = spec.fwd
     S = spec.out_stride
@@ -11819,7 +11973,30 @@ def _build_dw_dgrad_win_toeplitz(
     tid = b.thread_id_x()
     bx = b.block_id_x()
     by = b.block_id_y()
-    n_tile, h0 = _dw_win_tile(b, p_Hi, ROWS)
+    bz = None
+    if spec.xcd_tiles:
+        # Launch order is column tile fastest, then channel block, then
+        # (image tile, row band). Remap it to XCD-contiguous runs so the
+        # column tiles sharing a window halo land in one L2; the grid comes
+        # from the kernargs, only the XCD count is baked.
+        xc_gx = b.div(b.add(p_Wi, b.const_i32(TW - 1)), b.const_i32(TW))
+        xc_gy = b.div(b.add(p_G, b.const_i32(BLOCK_CH - 1)), b.const_i32(BLOCK_CH))
+        xc_gz = b.mul(
+            b.div(b.add(p_N, b.const_i32(F - 1)), b.const_i32(F)),
+            b.div(b.add(p_Hi, b.const_i32(ROWS - 1)), b.const_i32(ROWS)),
+        )
+        xc_gxy = b.mul(xc_gx, xc_gy)
+        xc_lin = b.add(bx, b.add(b.mul(by, xc_gx), b.mul(b.block_id_z(), xc_gxy)))
+        xc_lin = chiplet_transform_chunked_runtime(
+            b,
+            xc_lin,
+            num_wgs=b.mul(xc_gxy, xc_gz),
+            num_xcds=_XCD_TILES_ARCHES[arch],
+        )
+        bx = b.mod(xc_lin, xc_gx)
+        by = b.mod(b.div(xc_lin, xc_gx), xc_gy)
+        bz = b.div(xc_lin, xc_gxy)
+    n_tile, h0 = _dw_win_tile(b, p_Hi, ROWS, bz)
     c_wave_size = b.const_i32(atom.wave)
     lane = b.mod(tid, c_wave_size)
     wave = b.div(tid, c_wave_size)
@@ -12002,7 +12179,33 @@ def _build_dw_dgrad_win_toeplitz(
     # fragment (MFMA: 4 channels of column 2 (n % SUB) + t // 2; WMMA: the
     # wave's 8 channels of column 2 (n % SUB) + t); the block then drains each
     # pixel's BLOCK_CH channels in 16-byte chunks.
-    o_smem = b.smem_alloc(io_type, [2, F * TW, CH_PAD], name_hint="dx_stage")
+    sw_memo: Dict[Tuple[int, int, int], Value] = {}
+
+    def sw_at(lay: Tuple[int, int, int], px: Value, ch: Value) -> Tuple[Value, Value]:
+        """(chunk, element) of channel ``ch`` of pixel ``px`` in a swizzled
+        staging buffer (``lds_swz``; see :func:`_dw_win_swz_layout`)."""
+        key = (id(lay), id(px), id(ch))
+        if key not in sw_memo:
+            w, img, rot = lay
+            fi = b.div(px, b.const_i32(w))
+            lo = b.mod(px, b.const_i32(w))
+            c = b.div(ch, c8)
+            if rot:
+                c = b.mod(b.add(c, b.div(lo, b.const_i32(rot))), b.const_i32(PER_PX))
+            sw_memo[key] = b.add(
+                b.add(b.mul(fi, b.const_i32(img)), b.mul(lo, b.const_i32(PER_PX))), c
+            )
+        return sw_memo[key], b.mod(ch, c8)
+
+    if SW:
+        lay_in, lay_out = spec.swz_layout()
+        sw_in_n, sw_out_n = spec.swz_chunks()
+    if SW:
+        o_smem = b.smem_alloc(
+            io_type, [2, sw_out_n, DW_DGRAD_MFMA_CH], name_hint="dx_stage"
+        )
+    else:
+        o_smem = b.smem_alloc(io_type, [2, F * TW, CH_PAD], name_hint="dx_stage")
     o_col = b.add(
         b.mul(f, b.const_i32(TW)),
         b.add(pair2, t if J == 2 else b.div(t, b.const_i32(2))),
@@ -12015,6 +12218,7 @@ def _build_dw_dgrad_win_toeplitz(
         # Lane (n, t): channels wave_ch + 4 t .. + 3 of column n % SUB.
         o_col = b.add(b.mul(f, b.const_i32(TW)), b.mod(col16, c_sub))
         o_ch = b.add(wave_ch, b.mul(t, b.const_i32(4)))
+    o_at = sw_at(lay_out, o_col, o_ch) if SW else (o_col, o_ch)
     n_out = F * (TW // S) * PER_PX
     c_TW = b.const_i32(TW)
     if S > 1:
@@ -12056,7 +12260,12 @@ def _build_dw_dgrad_win_toeplitz(
     n_in = F * U * PER_PX
     in_passes = -(-n_in // THREADS)
     in_px = -(-in_passes * THREADS // PER_PX)
-    i_smem = b.smem_alloc(io_type, [2, in_px, CH_PAD], name_hint="dy_stage")
+    if SW:
+        i_smem = b.smem_alloc(
+            io_type, [2, sw_in_n, DW_DGRAD_MFMA_CH], name_hint="dy_stage"
+        )
+    else:
+        i_smem = b.smem_alloc(io_type, [2, in_px, CH_PAD], name_hint="dy_stage")
     c_U = b.const_i32(U)
     in_plan: List[Tuple[Value, Value, Value]] = []
     for i in range(in_passes):
@@ -12095,6 +12304,15 @@ def _build_dw_dgrad_win_toeplitz(
         else []
     )
 
+    # Dense form: lane (n, t) reads channels grp_ch + 8 t + 32 h.
+    dn_ch = (
+        [
+            b.add(grp_ch, b.add(b.mul(t, c8), b.const_i32(DW_WIN_DENSE_K * h)))
+            for h in range(H32)
+        ]
+        if DN and SW
+        else []
+    )
     row_ok: Dict[int, Optional[Value]] = {}
 
     def load_row(y: int) -> List[Value]:
@@ -12138,7 +12356,12 @@ def _build_dw_dgrad_win_toeplitz(
 
     def drain_out(buf: Value, dx_row: Value) -> None:
         for px, ch8, g_off in drain:
-            v = b.smem_load_vN(o_smem, buf, px, ch8, dtype=io_type, n=8)
+            if SW:
+                v = b.smem_load_vN(
+                    o_smem, buf, *sw_at(lay_out, px, ch8), dtype=io_type, n=8
+                )
+            else:
+                v = b.smem_load_vN(o_smem, buf, px, ch8, dtype=io_type, n=8)
             _buf_store_vN(b, p.dtype, d_rsrc, b.add(g_off, dx_row), c0, v, 4)
 
     n_rows = ROWS + KH - 1
@@ -12149,12 +12372,30 @@ def _build_dw_dgrad_win_toeplitz(
 
     def stage_row(raw: List[Value], buf: Value) -> None:
         for (px, ch8, _), v in zip(in_plan, raw):
-            b.smem_store_vN(i_smem, [buf, px, ch8], v, 8)
+            if SW:
+                b.smem_store_vN(i_smem, [buf, *sw_at(lay_in, px, ch8)], v, 8)
+            else:
+                b.smem_store_vN(i_smem, [buf, px, ch8], v, 8)
 
-    def b_frag(buf: Value, ph: int, ch: Value) -> Value:
+    # Swizzled form: every B-read address once, ahead of the guarded rows.
+    sw_b: Dict[Tuple[int, int, int], Tuple[Value, Value]] = {}
+    if SW and not DN:
+        for ph in range(KWP):
+            for h in range(H8 if G8 else 1):
+                ch_h = b.add(grp_ch, b.const_i32(8 * h)) if G8 else wave_ch
+                for j in range(J):
+                    sw_b[(ph, j, h)] = sw_at(lay_in, b_px[ph][j], ch_h)
+
+    def b_frag(buf: Value, ph: int, ch: Optional[Value], h: int = 0) -> Value:
         """The B fragment of pass ``ph``: one 8-channel read per K chunk."""
         reads = [
-            b.smem_load_vN(i_smem, buf, b_px[ph][j], ch, dtype=io_type, n=8)
+            b.smem_load_vN(
+                i_smem,
+                buf,
+                *(sw_b[(ph, j, h)] if SW else (b_px[ph][j], ch)),
+                dtype=io_type,
+                n=8,
+            )
             for j in range(J)
         ]
         return reads[0] if J == 1 else b.vec_concat(*reads)
@@ -12164,11 +12405,18 @@ def _build_dw_dgrad_win_toeplitz(
             out = list(accs)
             for s_ in range(KW):
                 for h in range(H32):
+                    ch_dn = (
+                        dn_ch[h]
+                        if SW
+                        else b.add(
+                            grp_ch,
+                            b.add(b.mul(t, c8), b.const_i32(DW_WIN_DENSE_K * h)),
+                        )
+                    )
                     x = b.smem_load_vN(
                         i_smem,
                         buf,
-                        b_px_dn[s_],
-                        b.add(grp_ch, b.add(b.mul(t, c8), b.const_i32(DW_WIN_DENSE_K * h))),
+                        *(sw_at(lay_in, b_px_dn[s_], ch_dn) if SW else (b_px_dn[s_], ch_dn)),
                         dtype=io_type,
                         n=8,
                     )
@@ -12178,7 +12426,12 @@ def _build_dw_dgrad_win_toeplitz(
         if G8:
             # Input chunk h of the wave's group: its 8 channels at grp_ch + 8h.
             xs = [
-                [b_frag(buf, ph, b.add(grp_ch, b.const_i32(8 * h))) for h in range(H8)]
+                [
+                    b_frag(buf, ph, None, h)
+                    if SW
+                    else b_frag(buf, ph, b.add(grp_ch, b.const_i32(8 * h)))
+                    for h in range(H8)
+                ]
                 for ph in range(KWP)
             ]
             out = list(accs)
@@ -12204,6 +12457,16 @@ def _build_dw_dgrad_win_toeplitz(
     # Every phase still syncs and drains its finished dX row, so the double
     # buffers keep alternating. (A row inside the tile but past the image
     # still multiplies zeros; guarding it would cost every full tile.)
+    if SW:
+        # Every other swizzled address ahead of the guarded rows too (the
+        # memo must not hand a value defined inside a guard to a later row).
+        for px, ch8, _ in in_plan:
+            sw_at(lay_in, px, ch8)
+        for px, ch8, _ in drain:
+            sw_at(lay_out, px, ch8)
+        for s_ in range(KW if DN else 0):
+            for h in range(H32):
+                sw_at(lay_in, b_px_dn[s_], dn_ch[h])
     c1 = b.const_i32(1)
     pend_out: Optional[Tuple[Value, Value]] = None
     acc: List[Value] = [zero_acc] * KH
@@ -12229,7 +12492,7 @@ def _build_dw_dgrad_win_toeplitz(
         else:
             stage_row(raw, buf)
         if pend_out is not None:
-            b.smem_store_vN(o_smem, [buf, o_col, o_ch], pend_out[0], atom.acc_len)
+            b.smem_store_vN(o_smem, [buf, *o_at], pend_out[0], atom.acc_len)
         b.sync_lds_only()
         if pend_out is not None:
             drain_out(buf, pend_out[1])
@@ -12263,7 +12526,7 @@ def _build_dw_dgrad_win_toeplitz(
         acc[slot] = zero_acc
     if pend_out is not None:
         buf = b.const_i32(n_rows % 2)
-        b.smem_store_vN(o_smem, [buf, o_col, o_ch], pend_out[0], atom.acc_len)
+        b.smem_store_vN(o_smem, [buf, *o_at], pend_out[0], atom.acc_len)
         b.sync_lds_only()
         drain_out(buf, pend_out[1])
     return b.kernel
