@@ -812,6 +812,17 @@ class Solution(collections.abc.Mapping):
     pre_records = validateParameterTypes(self._state, srcFile=srcName)
     mergeMismatchRecords(pre_records)
 
+    # Generated and handwritten custom solutions alike: a single ActivationType comes only from
+    # BespokeActivationType, and the host guards only BespokeNarrowing solutions at launch, so
+    # refuse the kernel rather than leave it unguarded.
+    if self._state["ProblemType"]["ActivationType"].isSingleActivation() and not bespokeNarrowing(self._state):
+      raise RuntimeError("BespokeActivationType %s needs BespokeNarrowing: true"
+                         % self._state["ProblemType"]["ActivationType"])
+    if bespokeNarrowing(self._state):
+      refusal = bespokeProblemTypeRefusal(self._state["ProblemType"])
+      if refusal:
+        raise RuntimeError(refusal)
+
     isHandwrittenCustomKernel = ("CustomKernel" in self._state
         and self._state["CustomKernel"].get("name", "")
         and not self._state["CustomKernel"].get("generated", False))
@@ -2078,15 +2089,6 @@ class Solution(collections.abc.Mapping):
       # The amax workspace/counter indexes dense output tiles within one batch.
       # Publish the corresponding runtime predicate, including for explicit YAML.
       state["BatchSizeEqual"] = 1
-    # A single ActivationType comes only from BespokeActivationType, and the host guards only
-    # BespokeNarrowing solutions at launch: refuse the kernel rather than leave it unguarded.
-    if state["ProblemType"]["ActivationType"].isSingleActivation() and not bespokeNarrowing(state):
-      raise RuntimeError("BespokeActivationType %s needs BespokeNarrowing: true"
-                         % state["ProblemType"]["ActivationType"])
-    if bespokeNarrowing(state):
-      refusal = bespokeProblemTypeRefusal(state["ProblemType"])
-      if refusal:
-        raise RuntimeError(refusal)
     if dcpAutoSkip is None:
       # Re-derive pair-dependent scalar state from pristine input on each retry.
       pristine = copy.deepcopy(state) if pgrAutoPairRequested(state) else None
