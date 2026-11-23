@@ -75,6 +75,7 @@ struct Match
     size_t workspace = 0;
     bool bf16 = false;
     bool paged = false;
+    bool onlinePrefix = false;
 };
 
 bool commonFeatures(const SdpaAttributes& a)
@@ -176,7 +177,12 @@ std::optional<Match> matchFp32Prefix(const MatchContext& context,
         *strides[i] = {t->strides()->Get(1), t->strides()->Get(2)};
         m.bytes[i] = static_cast<size_t>(dims[1] * dims[2] * dims[3]) * sizeof(float);
     }
-    const auto bytes = fp32_prefix::workspaceBytes(args);
+    auto bytes = fp32_prefix::workspaceBytes(args);
+    if(bytes > cap)
+    {
+        bytes = fp32_prefix::onlineWorkspaceBytes(args);
+        m.onlinePrefix = true;
+    }
     if(bytes > cap)
     {
         return std::nullopt;
@@ -660,28 +666,35 @@ public:
         {
             badBuffer("gfx1250 split-KV: cannot bind execution device");
         }
-        const auto status = _matched.prefix
-                                ? fp32_prefix::launch(
-                                      *_matched.prefix,
-                                      {static_cast<const float*>(ptrs[Q]),
-                                       static_cast<const float*>(ptrs[K]),
-                                       static_cast<const float*>(ptrs[V]),
-                                       static_cast<float*>(ptrs[O]),
-                                       static_cast<float*>(ptrs[STATS]),
-                                       static_cast<float*>(workspace)},
-                                      _matched.workspace,
-                                      stream)
-                            : _matched.paged
-                                ? splitkv::launchPagedForward(
-                                      _matched.bf16,
-                                      _matched.args,
-                                      {args,
-                                       static_cast<const int32_t*>(ptrs[K_TABLE]),
-                                       static_cast<const int32_t*>(ptrs[V_TABLE]),
-                                       static_cast<const int32_t*>(ptrs[Q_LENGTH]),
-                                       static_cast<const int32_t*>(ptrs[KV_LENGTH])},
-                                      stream)
-                                : splitkv::launchForward(_matched.bf16, _matched.args.base, args, stream);
+        hipError_t status;
+        if(_matched.prefix)
+        {
+            const fp32_prefix::Buffers prefixBuffers{static_cast<const float*>(ptrs[Q]),
+                                               static_cast<const float*>(ptrs[K]),
+                                               static_cast<const float*>(ptrs[V]),
+                                               static_cast<float*>(ptrs[O]),
+                                               static_cast<float*>(ptrs[STATS]),
+                                               static_cast<float*>(workspace)};
+            const auto launch = _matched.onlinePrefix ? fp32_prefix::launchOnline
+                                                       : fp32_prefix::launch;
+            status = launch(*_matched.prefix, prefixBuffers, _matched.workspace, stream);
+        }
+        else if(_matched.paged)
+        {
+            status = splitkv::launchPagedForward(
+                _matched.bf16,
+                _matched.args,
+                {args,
+                 static_cast<const int32_t*>(ptrs[K_TABLE]),
+                 static_cast<const int32_t*>(ptrs[V_TABLE]),
+                 static_cast<const int32_t*>(ptrs[Q_LENGTH]),
+                 static_cast<const int32_t*>(ptrs[KV_LENGTH])},
+                stream);
+        }
+        else
+        {
+            status = splitkv::launchForward(_matched.bf16, _matched.args.base, args, stream);
+        }
         if(status != hipSuccess)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(

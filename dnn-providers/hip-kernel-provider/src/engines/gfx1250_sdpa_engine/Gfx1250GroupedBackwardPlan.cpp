@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -24,6 +25,8 @@ namespace
 namespace bwd = kernel_ingestor_engine::flydsl_sdpa_bwd;
 namespace runtime = kernel_ingestor_engine::materialized_sdpa::detail;
 using grouped_backward::Geometry;
+using grouped_backward::GemmMatrices;
+using grouped_backward::MatrixView;
 using grouped_backward::RowStrides;
 using runtime::badParam;
 using runtime::checkBlas;
@@ -35,13 +38,15 @@ constexpr int MAX_HEADS = 64;
 constexpr int QUERY_TILE = 128;
 constexpr int MAX_TILE_ROWS = 2048;
 constexpr int KEY_TILE = 512;
+constexpr int MAX_BATCH_GRID = 65535;
+constexpr int LANES_PER_WAVE = 32;
 enum Role { Q, K, V, O, DO, LSE, DQ, DK, DV, COUNT };
 using Buffers = std::array<float*, COUNT>;
+constexpr std::array KV_ROLES{K, V, DK, DV};
 
 struct Problem
 {
     Geometry g;
-    int batch;
     std::array<bwd::Strides, COUNT> strides;
     std::array<int64_t, COUNT> uids;
     std::array<size_t, COUNT> bytes;
@@ -107,12 +112,13 @@ std::optional<Problem> match(const MatchContext& context)
        || a.seq_len_kv_tensor_uid().has_value()
        || a.attn_mask_tensor_uid().has_value() || a.dbias_tensor_uid().has_value())
         return std::nullopt;
-    const auto row = [](bwd::Strides s) { return RowStrides{s.seq, s.head}; };
+    const auto row = [](bwd::Strides s) { return RowStrides{s.seq, s.head, s.batch}; };
     const Geometry g{static_cast<int>(p->seqLenQ), static_cast<int>(p->seqLenKv),
                      static_cast<int>(p->numHeads), static_cast<int>(p->numKvHeads),
                      static_cast<int>(p->headDimQk), static_cast<int>(p->headDimV),
-                     p->scaleValue, row(p->q), row(p->dO), row(p->o), row(p->stats), row(p->dQ)};
-    Problem problem{g, static_cast<int>(p->batch),
+                     static_cast<int>(p->batch), p->scaleValue,
+                     row(p->q), row(p->dO), row(p->o), row(p->stats), row(p->dQ)};
+    Problem problem{g,
                     {p->q, p->k, p->v, p->o, p->dO, p->stats, p->dQ, p->dK, p->dV},
                     {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
                      a.do_tensor_uid(), a.stats_tensor_uid(), a.dq_tensor_uid(),
@@ -125,7 +131,7 @@ std::optional<Problem> match(const MatchContext& context)
         const int width = role == LSE ? 1
                           : role == Q || role == K || role == DQ || role == DK ? g.dqk
                                                                              : g.dv;
-        const auto bytes = spanBytes(problem.batch, kv ? g.kvHeads : g.heads,
+        const auto bytes = spanBytes(g.batch, kv ? g.kvHeads : g.heads,
                                      kv ? g.cols : g.seq, width, problem.strides[role]);
         if(!bytes)
             return std::nullopt;
@@ -146,56 +152,111 @@ struct Scratch
     float* p = nullptr;
     float* ds = nullptr;
     float* delta = nullptr;
+    Buffers kv{};
 };
 
-// Encode the five GEMMs once so size query and execution use identical geometry.
+struct Layout
+{
+    size_t packedQ, packedDo, scoreElements, kvOffset, pointerOffset, blasOffset, blasBytes;
+    std::array<size_t, COUNT> kvElements;
+    int queryTile, keyTile, batchTile;
+    bool reuseQ;
+    bool usesPointers() const { return pointerOffset != blasOffset; }
+    bool packsKv() const { return kvOffset != pointerOffset; }
+    size_t bytes() const { return ALIGNMENT - 1 + blasOffset + blasBytes; }
+};
+
+// A single affine stride can cross batch boundaries only when stepping to the
+// next batch is equivalent to stepping past all of the KV heads. With one KV
+// head, there is no within-batch stride to preserve.
+std::optional<rocblas_stride> flatPitch(int batches, int kvHeads, int64_t batch, int64_t head)
+{
+    if(batches == 1)
+        return head;
+    if(kvHeads == 1)
+        return batch;
+    if(batch % kvHeads == 0 && batch / kvHeads == head)
+        return head;
+    return std::nullopt;
+}
+
+GemmMatrices matricesFor(const Geometry& g, const Problem& problem,
+                         const Buffers& b, const Scratch& s, const Layout& layout)
+{
+    const int m = g.group() * g.seq;
+    const auto packed = [&](float* data, int rows, int width) {
+        const int64_t head = int64_t{rows} * width;
+        return MatrixView{data, g.kvHeads * head, head, width};
+    };
+    const auto kv = [&](Role r, int width) {
+        if(layout.kvElements[r] != 0)
+            return packed(s.kv[r], g.cols, width);
+        const auto stride = problem.strides[r];
+        return MatrixView{b[r], stride.batch, stride.head,
+                          std::max(width, static_cast<int>(stride.seq))};
+    };
+    return {{packed(s.q, m, g.dqk), packed(s.dout, m, g.dv), packed(s.dq, m, g.dqk),
+             packed(s.p, m, g.cols), packed(s.ds, m, g.cols), kv(K, g.dqk), kv(V, g.dv),
+             kv(DK, g.dqk), kv(DV, g.dv)}};
+}
+
+// Encode the five GEMMs once so size query and execution use identical geometry,
+// including batch count, pitches and the choice of API for each contraction.
 // rocBLAS sees the physical row-major matrices as their column-major transposes.
 rocblas_status gemm(rocblas_handle handle, const Geometry& g, int phase,
-                    const Problem& problem, const Buffers& b, const Scratch& s,
+                    const Layout& layout, const GemmMatrices& matrices, float** pointers,
                     bool accumulateKv, bool accumulateQ)
 {
+    using namespace grouped_backward;
     constexpr auto N = rocblas_operation_none;
     constexpr auto T = rocblas_operation_transpose;
     const int m = g.group() * g.seq;
-    const auto& strides = problem.strides;
-    const auto ld = [&](Role r, int width) {
-        return std::max(width, static_cast<int>(strides[r].seq));
-    };
-    const rocblas_stride packedQ = m * g.dqk;
-    const rocblas_stride packedDo = m * g.dv;
-    const rocblas_stride scores = m * g.cols;
+    const int count = g.contractions();
     const float one = 1.0F;
     const float zero = 0.0F;
-    const float& betaKv = accumulateKv ? one : zero;
+    // With key tiling, staging is reused across keys and gradients accumulate
+    // when scattered. With one key tile, they accumulate in their GEMMs.
+    const auto betaKv = [&](Role r) {
+        return accumulateKv && (layout.reuseQ || layout.kvElements[r] == 0) ? one : zero;
+    };
     const float& betaQ = accumulateQ ? one : zero;
     const auto submit = [&](rocblas_operation ta, rocblas_operation tb, int x, int y, int z,
                             const float& alpha, const float& beta,
-                            const float* a, int lda, rocblas_stride sa,
-                            const float* rhs, int ldb, rocblas_stride sb,
-                            float* c, int ldc, rocblas_stride sc) {
-        return rocblas_sgemm_strided_batched(handle, ta, tb, x, y, z, &alpha, a, lda, sa,
-                                            rhs, ldb, sb, &beta, c, ldc, sc, g.kvHeads);
+                            MatrixSlot a, MatrixSlot b, MatrixSlot c) {
+        const auto aView = matrices.views[a];
+        const auto bView = matrices.views[b];
+        const auto cView = matrices.views[c];
+        const auto stride = [&](MatrixView view) {
+            return flatPitch(g.batch, g.kvHeads, view.batch, view.head);
+        };
+        const auto sa = stride(aView);
+        const auto sb = stride(bView);
+        const auto sc = stride(cView);
+        if(sa && sb && sc)
+            return rocblas_sgemm_strided_batched(handle, ta, tb, x, y, z, &alpha,
+                                                aView.data, aView.leading, *sa, bView.data,
+                                                bView.leading, *sb, &beta, cView.data,
+                                                cView.leading, *sc, count);
+
+        const auto table = [&](MatrixSlot slot) {
+            return pointers == nullptr ? nullptr : pointers + slot * count;
+        };
+        return rocblas_sgemm_batched(handle, ta, tb, x, y, z, &alpha,
+                                    table(a), aView.leading, table(b), bView.leading,
+                                    &beta, table(c), cView.leading, count);
     };
     switch(phase)
     {
     case 0: // QK^T
-        return submit(T, N, g.cols, m, g.dqk, one, zero,
-                      b[K], ld(K, g.dqk), strides[K].head, s.q, g.dqk, packedQ,
-                      s.p, g.cols, scores);
+        return submit(T, N, g.cols, m, g.dqk, one, zero, Keys, PackedQ, P);
     case 1: // dO V^T
-        return submit(T, N, g.cols, m, g.dv, one, zero,
-                      b[V], ld(V, g.dv), strides[V].head, s.dout, g.dv, packedDo,
-                      s.ds, g.cols, scores);
+        return submit(T, N, g.cols, m, g.dv, one, zero, Values, PackedDo, Ds);
     case 2: // dV = P^T dO
-        return submit(N, T, g.dv, g.cols, m, one, betaKv, s.dout, g.dv, packedDo,
-                      s.p, g.cols, scores, b[DV], ld(DV, g.dv), strides[DV].head);
+        return submit(N, T, g.dv, g.cols, m, one, betaKv(DV), PackedDo, P, DValues);
     case 3: // dK = scale dS^T Q
-        return submit(N, T, g.dqk, g.cols, m, g.scale, betaKv, s.q, g.dqk, packedQ,
-                      s.ds, g.cols, scores, b[DK], ld(DK, g.dqk), strides[DK].head);
+        return submit(N, T, g.dqk, g.cols, m, g.scale, betaKv(DK), PackedQ, Ds, DKeys);
     default: // dQ = scale dS K
-        return submit(N, N, g.dqk, m, g.cols, g.scale, betaQ,
-                      b[K], ld(K, g.dqk), strides[K].head, s.ds, g.cols, scores,
-                      s.dq, g.dqk, packedQ);
+        return submit(N, N, g.dqk, m, g.cols, g.scale, betaQ, Keys, Ds, PackedDq);
     }
 }
 
@@ -228,25 +289,58 @@ private:
     rocblas_handle _handle = nullptr;
 };
 
-struct Layout
-{
-    size_t packedQ, packedDo, scoreElements, blasOffset, blasBytes;
-    int queryTile, keyTile;
-    bool reuseQ;
-    size_t bytes() const { return ALIGNMENT - 1 + blasOffset + blasBytes; }
-};
+enum class KvBatch { Affine, Pointers };
 
-Layout layoutFor(const Geometry& g, int queries, int keys)
+std::optional<Layout>
+    layoutFor(const Problem& problem, int queries, int keys, int batches, size_t cap,
+              KvBatch mode)
 {
-    const auto rows = static_cast<size_t>(queries * g.heads);
+    const auto& g = problem.g;
+    const auto rowsPerBatch = static_cast<size_t>(queries * g.heads);
+    const auto batchCount = static_cast<size_t>(batches);
+    // A single key tile may overwrite packed Q with dQ after its only dK GEMM.
+    const bool reuseQ = keys == g.cols;
+    const auto floatsPerRow = static_cast<size_t>((reuseQ ? g.dqk : 2 * g.dqk)
+                                                 + g.dv + 2 * keys + 1);
+    // Bound products before computing the allocation or narrowing launch indices.
+    if(rowsPerBatch > cap / sizeof(float) / floatsPerRow / batchCount)
+        return std::nullopt;
+    const auto rows = rowsPerBatch * batchCount;
     const auto packedQ = rows * static_cast<size_t>(g.dqk);
     const auto packedDo = rows * static_cast<size_t>(g.dv);
     const auto scores = rows * static_cast<size_t>(keys);
-    // A single key tile may overwrite packed Q with dQ after its only dK GEMM.
-    const bool reuseQ = keys == g.cols;
-    const auto elements = packedQ + packedDo + (reuseQ ? 0 : packedQ) + 2 * scores + rows;
-    const auto offset = (elements * sizeof(float) + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
-    return {packedQ, packedDo, scores, offset, ALIGNMENT, queries, keys, reuseQ};
+    const auto align = [](size_t bytes) {
+        return (bytes + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
+    };
+    const auto count = static_cast<size_t>(batches * g.kvHeads);
+    std::array<size_t, COUNT> kvElements{};
+    size_t kvBytes = 0;
+    bool usesPointers = false;
+    for(const auto role : KV_ROLES)
+    {
+        const auto s = problem.strides[role];
+        if(flatPitch(batches, g.kvHeads, s.batch, s.head))
+            continue;
+        if(mode == KvBatch::Pointers)
+        {
+            usesPointers = true;
+            continue;
+        }
+        const auto width = static_cast<size_t>(role == K || role == DK ? g.dqk : g.dv);
+        const auto keyCount = static_cast<size_t>(keys);
+        if(count > (cap - kvBytes) / sizeof(float) / width / keyCount)
+            return std::nullopt;
+        kvElements[role] = count * keyCount * width;
+        kvBytes += kvElements[role] * sizeof(float);
+    }
+    const auto kvOffset = align(rows * floatsPerRow * sizeof(float));
+    const auto pointerOffset = kvOffset + align(kvBytes);
+    const auto pointerBytes = usesPointers ? count * grouped_backward::MatrixCount * sizeof(float*)
+                                          : 0;
+    Layout layout{packedQ, packedDo, scores, kvOffset, pointerOffset,
+                  pointerOffset + align(pointerBytes), ALIGNMENT, kvElements, queries, keys,
+                  batches, reuseQ};
+    return layout.bytes() <= cap ? std::optional<Layout>{layout} : std::nullopt;
 }
 
 std::optional<Layout> query(rocblas_handle handle, const Problem& problem, Layout layout, size_t cap)
@@ -273,9 +367,12 @@ std::optional<Layout> query(rocblas_handle handle, const Problem& problem, Layou
             auto tile = g;
             tile.seq = std::min(queryTile, g.seq - q);
             tile.cols = std::min(keyTile, g.cols - k);
+            tile.batch = layout.batchTile;
+            const auto matrices = matricesFor(tile, problem, {}, {}, layout);
             for(int phase = 0; phase < 5; ++phase)
             {
-                const auto result = gemm(handle, tile, phase, problem, {}, {}, q != 0, k != 0);
+                const auto result
+                    = gemm(handle, tile, phase, layout, matrices, nullptr, q != 0, k != 0);
                 if(!runtime::isQueryStatus(result))
                 {
                     status = result;
@@ -301,6 +398,16 @@ bool supportedEnvironment()
     return numerics == nullptr || std::strtol(numerics, nullptr, 0) == 0;
 }
 
+bool supportsDevicePointerBatch()
+{
+    if constexpr(runtime::HAS_NATIVE_BLASLT_BATCH)
+        return true;
+    // Older hipBLASLt integrations can read device pointer tables back on the
+    // host. Keep the serial/strided route unless that backend is disabled.
+    const auto* useLt = std::getenv("ROCBLAS_USE_HIPBLASLT");
+    return useLt != nullptr && std::string_view(useLt) == "0";
+}
+
 std::optional<Layout> groupedLayout(const MatchContext& context, const Problem& problem,
                                     size_t cap, std::unique_ptr<Blas>& blas)
 {
@@ -311,32 +418,68 @@ std::optional<Layout> groupedLayout(const MatchContext& context, const Problem& 
         queryLimit /= 2;
     const int queries = std::min(g.seq, queryLimit);
     const int keys = std::min(g.cols, KEY_TILE);
-    const auto full = layoutFor(g, g.seq, g.cols);
-    const auto queryTiled = layoutFor(g, queries, g.cols);
-    const auto tiled = layoutFor(g, queries, keys);
-    if(full.bytes() > cap && queryTiled.bytes() > cap && tiled.bytes() > cap)
+    const auto tryShape = [&](int q, int k, int batches, KvBatch mode) -> std::optional<Layout> {
+        const auto candidate = layoutFor(problem, q, k, batches, cap, mode);
+        if(!candidate)
+            return std::nullopt;
+        const device::ScopedDevice bind(context.deviceId);
+        if(!bind.bound())
+            badParam("cannot bind grouped backward workspace query device");
+        if(!blas)
+        {
+            blas = std::make_unique<Blas>(context.deviceId);
+            blas->create();
+            rocblas_initialize();
+        }
+        return query(blas->get(), problem, *candidate, cap);
+    };
+    const auto choose = [&](int batches, bool nonAffine, KvBatch mode) -> std::optional<Layout> {
+        if(const auto full = tryShape(g.seq, g.cols, batches, mode))
+            return full;
+        for(int keyTile : {g.cols, keys})
+        {
+            if(queries != g.seq || keyTile != g.cols)
+            {
+                if(const auto tiled = tryShape(queries, keyTile, batches, mode))
+                    return tiled;
+            }
+            if(nonAffine)
+            {
+                // Leave room for staged KV matrices while keeping enough
+                // query rows per GEMM to avoid a launch for every token.
+                const int step = std::max(8, LANES_PER_WAVE / g.group());
+                for(int q = (queries - 1) / step * step; q >= step; q -= step)
+                    if(const auto compact = tryShape(q, keyTile, batches, mode))
+                        return compact;
+            }
+            if(keyTile == keys)
+                break;
+        }
         return std::nullopt;
+    };
 
-    const device::ScopedDevice bind(context.deviceId);
-    if(!bind.bound())
-        badParam("cannot bind grouped backward workspace query device");
-    blas = std::make_unique<Blas>(context.deviceId);
-    blas->create();
-    rocblas_initialize();
-    // Preserve the fast one-shot schedule when it fits. When query tiling is
-    // necessary, try keeping all keys in one GEMM before splitting dQ's sum.
-    if(full.bytes() <= cap)
+    // Try concurrent batches first, preserving the one-shot B1 schedule and
+    // preferring whole-key query tiles over splitting the dQ reduction.
+    for(int batches : {g.batch, 1})
     {
-        if(const auto result = query(blas->get(), problem, full, cap))
-            return result;
+        if(batches > MAX_BATCH_GRID)
+            continue;
+        const bool nonAffine = std::any_of(KV_ROLES.begin(), KV_ROLES.end(), [&](Role role) {
+            const auto s = problem.strides[role];
+            return !flatPitch(batches, g.kvHeads, s.batch, s.head);
+        });
+        if(const auto affine = choose(batches, nonAffine, KvBatch::Affine))
+            return affine;
+        // Pointer tables need less scratch, but are not capture-safe with
+        // older hipBLASLt backends. Prefer affine SGEMM on every installation.
+        if(nonAffine && supportsDevicePointerBatch())
+            if(const auto pointers = choose(batches, nonAffine, KvBatch::Pointers))
+                return pointers;
+        if(batches == 1)
+            break;
+        // If even the concurrent tiled schedule exceeds the cap, retain the
+        // old serial-batch grouped schedule before falling back to row delta.
     }
-    if(queryTiled.bytes() <= cap && queries != g.seq)
-    {
-        if(const auto result = query(blas->get(), problem, queryTiled, cap))
-            return result;
-    }
-    if(tiled.bytes() <= cap && keys != g.cols)
-        return query(blas->get(), problem, tiled, cap);
     return std::nullopt;
 }
 
@@ -409,6 +552,18 @@ public:
             scratch.p += _layout.packedQ;
         scratch.ds = scratch.p + _layout.scoreElements;
         scratch.delta = scratch.ds + _layout.scoreElements;
+        auto* kvBase = reinterpret_cast<float*>(base + _layout.kvOffset);
+        for(const auto role : KV_ROLES)
+        {
+            if(_layout.kvElements[role] != 0)
+            {
+                scratch.kv[role] = kvBase;
+                kvBase += _layout.kvElements[role];
+            }
+        }
+        auto** pointers = _layout.usesPointers()
+                              ? reinterpret_cast<float**>(base + _layout.pointerOffset)
+                              : nullptr;
 
         // Serialize only host submission to this plan-owned handle. Concurrent GPU
         // executions require distinct workspace and non-overlapping output buffers.
@@ -417,23 +572,43 @@ public:
         runtime::BlasStream bindStream(blas, stream);
         checkBlas(rocblas_set_workspace(blas, base + _layout.blasOffset, _layout.blasBytes),
                   "bind grouped backward caller workspace");
-        // Reuse the same caller workspace for each independent batch, preserving
-        // per-operand batch pitch and ordering on the execution stream.
-        for(int batch = 0; batch < _problem.batch; ++batch)
+        for(int batch = 0; batch < _problem.g.batch; batch += _layout.batchTile)
         {
             auto operands = b;
             for(size_t i = 0; i < b.size(); ++i)
                 operands[i] += batch * _problem.strides[i].batch;
-            enqueue(stream, blas, operands, scratch);
+            enqueue(stream, blas, operands, scratch, pointers);
         }
         bindStream.reset();
     }
 
 private:
     void enqueue(hipStream_t stream, rocblas_handle blas, const Buffers& b,
-                 const Scratch& scratch) const
+                 const Scratch& scratch, float** pointers) const
     {
-        const auto& g = _problem.g;
+        auto g = _problem.g;
+        g.batch = _layout.batchTile;
+        const auto transfer = [&](Role role, const Buffers& operands) {
+            const auto s = _problem.strides[role];
+            return grouped_backward::KvTransfer{
+                operands[role], scratch.kv[role], RowStrides{s.seq, s.head, s.batch}};
+        };
+        const auto packKv = [&](const Geometry& tile, const Buffers& operands) {
+            if(scratch.kv[K] != nullptr || scratch.kv[V] != nullptr)
+                checkHip(grouped_backward::packKv(stream, tile, transfer(K, operands),
+                                                  transfer(V, operands)),
+                         "pack grouped K and V");
+        };
+        const auto scatterKv = [&](const Geometry& tile, const Buffers& operands, bool add) {
+            if(scratch.kv[DK] != nullptr || scratch.kv[DV] != nullptr)
+                checkHip(grouped_backward::scatterKv(stream, tile, transfer(DK, operands),
+                                                     transfer(DV, operands), add),
+                         "scatter grouped dK and dV");
+        };
+        // Whole-key tiles reuse staged K/V across query tiles and accumulate
+        // the staged gradients in place until a single final scatter.
+        if(_layout.reuseQ)
+            packKv(g, b);
         for(int q = 0; q < g.seq; q += _layout.queryTile)
         {
             auto tile = g;
@@ -445,29 +620,39 @@ private:
             {
                 tile.cols = std::min(_layout.keyTile, g.cols - k);
                 auto operands = b;
-                for(const auto role : {K, V, DK, DV})
+                for(const auto role : KV_ROLES)
                     operands[role] += k * _problem.strides[role].seq;
+                if(!_layout.reuseQ)
+                    packKv(tile, operands);
+                const auto matrices = matricesFor(tile, _problem, operands, scratch, _layout);
+                if(pointers != nullptr)
+                    checkHip(grouped_backward::buildPointers(stream, tile, matrices, pointers),
+                             "build grouped GEMM device pointer table");
 
                 // Tiles recompute P and dS from Q, K, dO, V and saved O/LSE.
                 // The first contributor overwrites each output (beta = 0);
                 // later tiles accumulate in stream order with no atomics.
-                checkBlas(gemm(blas, tile, 0, _problem, operands, scratch, false, false),
+                checkBlas(gemm(blas, tile, 0, _layout, matrices, pointers, false, false),
                           "grouped QK^T");
-                checkBlas(gemm(blas, tile, 1, _problem, operands, scratch, false, false),
+                checkBlas(gemm(blas, tile, 1, _layout, matrices, pointers, false, false),
                           "grouped dO V^T");
                 checkHip(grouped_backward::derivative(stream, tile, q, scratch.p, scratch.ds,
                                                       scratch.delta, b[LSE]),
                          "compute grouped P and dS");
-                checkBlas(gemm(blas, tile, 2, _problem, operands, scratch, q != 0, false),
+                checkBlas(gemm(blas, tile, 2, _layout, matrices, pointers, q != 0, false),
                           "grouped dV");
-                checkBlas(gemm(blas, tile, 3, _problem, operands, scratch, q != 0, false),
+                checkBlas(gemm(blas, tile, 3, _layout, matrices, pointers, q != 0, false),
                           "grouped dK");
-                checkBlas(gemm(blas, tile, 4, _problem, operands, scratch, false, k != 0),
+                checkBlas(gemm(blas, tile, 4, _layout, matrices, pointers, false, k != 0),
                           "grouped dQ");
+                if(!_layout.reuseQ)
+                    scatterKv(tile, operands, q != 0);
             }
             checkHip(grouped_backward::scatter(stream, tile, q, scratch.dq, b[LSE], b[DQ]),
                      "scatter grouped dQ");
         }
+        if(_layout.reuseQ)
+            scatterKv(g, b, false);
     }
 
     Problem _problem;
@@ -513,7 +698,8 @@ std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
                 const device::ScopedDevice bind(context.deviceId);
                 if(!bind.bound())
                     badParam("cannot bind grouped backward preparation device");
-                checkHip(grouped_backward::resolveKernels(), "resolve grouped backward kernels");
+                checkHip(grouped_backward::resolveKernels(layout->usesPointers(), layout->packsKv()),
+                         "resolve grouped backward kernels");
                 return std::make_unique<GroupedPlan>(
                     std::move(*problem), context.deviceId, *layout, std::move(blas));
             }

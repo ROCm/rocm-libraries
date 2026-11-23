@@ -43,6 +43,7 @@ class Variant:
     dtype: str
     head_dim_max: int
     causal_type: int
+    short_dense: bool = False
 
     @property
     def block(self) -> int:
@@ -51,15 +52,21 @@ class Variant:
         )
         return 16 if wide else 32
 
+    def stage_block(self, stage: str) -> int:
+        # The small BF16 cohort has few Q and KV CTAs. Keep the 32-key
+        # dK/dV schedule, but reuse K/V over 64 query rows in dQ.
+        return 64 if self.short_dense and stage == "dq" else self.block
+
     @property
     def name(self) -> str:
-        return f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
+        stem = f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
+        return stem + ("_short_dense" if self.short_dense else "")
 
     def filename(self, stage: str) -> str:
         # Preprocessing is identical for all three causal modes.
         stem = (
             f"attn_bwd_{self.dtype}_d{self.head_dim_max}"
-            if stage == "prep"
+            if stage == "prep" and not self.short_dense
             else self.name
         )
         return f"{stem}_{stage}.hsaco"
@@ -69,7 +76,7 @@ def variants() -> list[Variant]:
     return [
         Variant(*args)
         for args in product(("bf16", "fp16", "fp32"), (32, 64, 128, 256), range(3))
-    ]
+    ] + [Variant("bf16", 64, 0, short_dense=True)]
 
 
 def _params(row: Variant, stage: str) -> dict[str, str]:
@@ -240,15 +247,20 @@ def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
 
     sys.path.insert(0, str(AOTRITON / "kernels"))
     try:
-        import bwd_kernel
+        if row.short_dense and stage != "prep":
+            import bwd_short_dense as bwd_kernel
+        else:
+            import bwd_kernel
     finally:
         sys.path.pop(0)
     entry = getattr(bwd_kernel, SYMBOLS[stage])
     params = _params(row, stage)
     constants = {"HEAD_DIM_MAX": row.head_dim_max}
-    if stage != "prep":
+    if stage == "prep":
+        constants["NATURAL_STATS"] = row.short_dense
+    else:
         constants["CAUSAL_TYPE"] = row.causal_type
-        constants["BLOCK"] = row.block
+        constants["BLOCK"] = row.stage_block(stage)
     signature = {name: params.get(name, "constexpr") for name in entry.arg_names}
     if (
         tuple(n for n in signature if n in params) != tuple(params)
@@ -310,15 +322,15 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                     "dtype": row.dtype,
                     "head_dim_max": row.head_dim_max,
                     "causal_type": row.causal_type,
-                    "block_m": row.block,
-                    "block_n": row.block,
+                    "block_m": row.stage_block("dq"),
+                    "block_n": row.stage_block("dkdv"),
                     "block_size": THREADS,
                     **{
                         f"{stage}_shared_bytes": rec["shared_bytes"]
                         for stage, rec in records.items()
                     },
                 },
-                "priority": 512 - row.head_dim_max,
+                "priority": 512 - row.head_dim_max + int(row.short_dense),
             }
         )
     return {

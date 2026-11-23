@@ -28,4 +28,12 @@ struct Buffers
 
 uint64_t workspaceBytes(const Shape& shape);
 hipError_t launch(const Shape& shape, const Buffers& buffers, uint64_t bytes, hipStream_t stream);
+
+// Opt-in, zero-workspace schedule for the exact packed BSHD D128/H8/Hk2/Q384/K768
+// top-left causal cohort. Unsupported shapes return UINT64_MAX.
+uint64_t onlineWorkspaceBytes(const Shape& shape);
+hipError_t launchOnline(const Shape& shape,
+                        const Buffers& buffers,
+                        uint64_t bytes,
+                        hipStream_t stream);
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix

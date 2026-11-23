@@ -31,6 +31,7 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp"
 
@@ -286,6 +287,17 @@ const T* metadata(const KernelDefinition& kernel, const char* field)
 
 using SharedBytes = std::array<unsigned int, STAGE_COUNT>;
 
+bool shortDenseShape(const Problem& problem)
+{
+    const auto& p = problem.bwd;
+    const auto packed = [](const auto& stride) { return stride.seq == 64 && stride.head == 8192; };
+    return p.dtype == DataType::BFLOAT16 && problem.causalType == 0
+           && p.batch == 1 && p.numHeads == 4 && p.numKvHeads == 2
+           && p.seqLenQ == 128 && p.seqLenKv == 128 && p.headDimQk == 64 && p.headDimV == 64
+           && packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
+           && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+}
+
 std::optional<SharedBytes>
     matchKernel(const MatchContext& context, const Problem& problem, const KernelDefinition& kernel)
 {
@@ -297,7 +309,8 @@ std::optional<SharedBytes>
     const auto tile = gradientTile(problem.widthTile, problem.bwd.dtype);
     if(dtype == nullptr || *dtype != dtypeName(problem.bwd.dtype)
        || !intEquals("head_dim_max", problem.widthTile)
-       || !intEquals("causal_type", problem.causalType) || !intEquals("block_m", tile)
+       || !intEquals("causal_type", problem.causalType)
+       || !(intEquals("block_m", tile) || (shortDenseShape(problem) && intEquals("block_m", 64)))
        || !intEquals("block_n", tile) || !intEquals("block_size", BLOCK_THREADS)
        || kernel.sources.size() != STAGE_COUNT)
     {
@@ -417,7 +430,8 @@ public:
                                                 signatureFor(stage));
             const auto& p = problem->bwd;
             const bool kv = stage == DKDV;
-            const auto tile = stage == PREP ? PREP_ROWS : gradientTile(problem->widthTile, p.dtype);
+            const auto tile = stage == PREP ? PREP_ROWS
+                                           : *metadata<int64_t>(kernel, kv ? "block_n" : "block_m");
             code.setBlockSize(BLOCK_THREADS, 1, 1);
             code.setGridSize(static_cast<unsigned int>(tilesFor(kv ? p.seqLenKv : p.seqLenQ, tile)),
                              static_cast<unsigned int>(kv ? p.numKvHeads : p.numHeads),
@@ -599,6 +613,39 @@ compilation::KpackModuleCache& moduleCache()
     return s_cache;
 }
 } // namespace
+
+bool shouldPreferShortDenseAotritonBwd(const MatchContext& context)
+{
+    const auto problem = matchProblem(context);
+    if(!problem || !shortDenseShape(*problem))
+    {
+        return false;
+    }
+    static const bool hasShortDense = [] {
+        for(const auto& set : discoverDescriptorSets())
+        {
+            if(set.engine.name != "hipkernel:aotriton_sdpa_bwd_gfx1250")
+            {
+                continue;
+            }
+            for(const auto& pack : set.packs)
+            {
+                if(std::find(pack.arch.begin(), pack.arch.end(), "gfx1250") == pack.arch.end())
+                {
+                    continue;
+                }
+                if(std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
+                       return kernel.name == "attn_bwd_bf16_d64_c0_short_dense";
+                   }))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }();
+    return hasShortDense;
+}
 
 void registerAotritonSdpaBwdGfx1250Symbols(SymbolScope<Handle>& scope)
 {

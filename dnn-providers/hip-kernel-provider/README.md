@@ -98,11 +98,12 @@ off and does not require DVC artifacts for these two engines.
   The workspace cap selects split and merge or a single-pass plan.
   It also serves the qualified D128 FP32 top-left causal prefill geometry
   (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
-  prefix split and merge. If that scratch does not fit, another engine
-  serves the graph.
+  prefix split and merge that stages the first partial in O. If the split
+  workspace does not fit, a single online FP32 kernel uses zero scratch.
 - `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
-  compatible unmasked, unbiased dense FP32 graphs. Masked and bias graphs
-  use mask-safe contractions. The general path caches one Delta per query
+  compatible unmasked, unbiased dense FP32 graphs. When workspace permits,
+  it groups batches and KV heads in the same contractions. Masked and bias
+  graphs use mask-safe contractions. The general path caches one Delta per query
   row when workspace permits and can recompute that value with zero scratch.
   It supports padded and ragged sequences, independent K/V head groups and
   widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
@@ -130,6 +131,11 @@ pack Stats and compute Delta, compute dK/dV, then compute dQ. It consumes
 natural-log FP32 Stats and covers dense FP16, BF16 and FP32 with independent
 Q/K and V widths up to 256, shared K/V head mapping, and either causal diagonal.
 It declines bias, dropout, varlen and sliding windows.
+For unmasked BF16 packed BHSD with B1, Hq4/Hkv2, S128, and D64,
+the backward catalog adds AOTriton 0.15b gradient stages with independent
+32-key dK/dV and 64-query dQ tiles. The provider uses this route ahead of
+FlyDSL split when the specialized objects and source-built ordering are
+enabled; other shapes and feature combinations keep their existing routes.
 
 The generation commands, compiler and source pins are recorded for
 [forward](src/engines/kernel_ingestor_engine/descriptors/AOTriton/sdpa_gfx1250/gfx1250.SOURCE.md)

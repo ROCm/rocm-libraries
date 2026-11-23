@@ -82,6 +82,7 @@ def bwd_preprocess(
     Sq,
     Dv,
     HEAD_DIM_MAX: tl.constexpr,
+    NATURAL_STATS: tl.constexpr,
 ):
     m = tl.program_id(0) * 32 + tl.arange(0, 32)
     h = tl.program_id(1)
@@ -98,7 +99,9 @@ def bwd_preprocess(
         m < Sq,
         other=-float("inf"),
     )
-    l = tl.where(stats == -float("inf"), float("inf"), stats * 1.4426950408889634)
+    l = tl.where(stats == -float("inf"), float("inf"), stats)
+    if not NATURAL_STATS:
+        l *= 1.4426950408889634
     offset = _stats_offset(b, h, tl.num_programs(1), Sq, m)
     tl.store(L + offset, l, m < Sq)
     tl.store(Delta + offset, delta, m < Sq)

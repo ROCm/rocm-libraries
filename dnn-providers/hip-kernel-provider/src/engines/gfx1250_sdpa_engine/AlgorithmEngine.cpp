@@ -6,7 +6,7 @@
 #include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
-#ifdef HIPDNN_ENGINE_FLYDSL
+#if defined(HIPDNN_ENGINE_FLYDSL) || defined(HIPDNN_ENGINE_AOTRITON_BWD)
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #endif
 
@@ -179,7 +179,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     };
     if(ids.size() < 2 || graph.nodeCount() != 1
        || (available(split) == ids.end() && available(prefill) == ids.end()
-           && available(grouped) == ids.end()))
+           && available(grouped) == ids.end()
+           && (available(aotBwd) == ids.end() || available(flyBwd) == ids.end())))
     {
         return;
     }
@@ -233,6 +234,14 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         }
 #endif
     }
+#ifdef HIPDNN_ENGINE_AOTRITON_BWD
+    else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+            && available(aotBwd) != ids.end() && available(flyBwd) != ids.end()
+            && ingestor::shouldPreferShortDenseAotritonBwd(context))
+    {
+        prefer(aotBwd, flyBwd);
+    }
+#endif
     else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
             && available(grouped) != ids.end())
     {
