@@ -663,7 +663,9 @@ def _verify_kernel(
     import torch
 
     if zero_init_out:
-        rt.memset(out_dev, 0, out_t.nbytes)
+        # ROCKE_POISON_OUT=1: fill with 0xFF instead, so a kernel that leaves
+        # output elements unwritten (dgrad zero residues) fails verification.
+        rt.memset(out_dev, 0xFF if os.environ.get("ROCKE_POISON_OUT") else 0, out_t.nbytes)
 
     if launch_fn is not None:
         launch_fn()
@@ -6704,8 +6706,16 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
         # kernel leaves residues unwritten (1x1 at stride 2): part of the cost.
         from builders.common.convolution_backward_data import _dx_fully_written
 
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_fuses_dx_zero_fill
+
+        # The kernel zeroes the residues of its own tile when it can (no memset).
         extras["zero_dx"] = not _dx_fully_written(
             problem, sub_gemms, bool(ident.patch)
+        ) and not dgrad_fuses_dx_zero_fill(
+            problem,
+            dtype_d=ident.dtype_d,
+            split_k=ident.split_k,
+            pipeline=ident.pipeline,
         )
         blocks = sum(
             -(-sg.gemm_m // ident.tile_m) * -(-sg.gemm_n // ident.tile_n)
