@@ -186,7 +186,68 @@ void init_code(nb::module_ m)
                  return new rocisa::LogicalLeaf(self);
              })
         .def("schedCategory", &rocisa::LogicalLeaf::schedCategory)
-        .def("schedOpcodeName", &rocisa::LogicalLeaf::schedOpcodeName);
+        .def("schedOpcodeName", &rocisa::LogicalLeaf::schedOpcodeName)
+        // LDS mem-token forwarding (Phase 3 §10.2 A): same signature as rocisa
+        // Instruction so a leaf is a drop-in for inst.setMemToken(...).
+        .def("setMemToken", &rocisa::LogicalLeaf::setMemToken, nb::arg("token").none())
+        .def("getMemToken", &rocisa::LogicalLeaf::getMemToken)
+        // GIR frame-action forwarding (logical-IR migration): same signature as
+        // rocisa Instruction so a leaf is a drop-in for the
+        // gir_to_rocisa._stamp_action item.setGirActionData(...) call. Parses the
+        // same accesses dicts as the Instruction binding, then forwards onto the
+        // leaf's wrapped logical instruction's giraction.
+        .def(
+            "setGirActionData",
+            [](rocisa::LogicalLeaf& self,
+               uint64_t             actionId,
+               uint64_t             anchorAction,
+               rocisa::GirActionKind kind,
+               const nb::sequence&   accesses) {
+                std::vector<rocisa::GirAccess> out;
+                for(auto item : accesses)
+                {
+                    auto              d = nb::cast<nb::dict>(item);
+                    rocisa::GirAccess a;
+                    a.isWrite    = nb::cast<bool>(d["is_write"]);
+                    a.operand    = nb::cast<int>(d["operand"]);
+                    a.ring       = nb::cast<int>(d["ring"]);
+                    a.genId      = nb::cast<int>(d["gen"]);
+                    a.gdelta     = nb::cast<int>(d["gdelta"]);
+                    a.absolute   = nb::cast<int>(d["absolute"]);
+                    a.crossAgent = nb::cast<bool>(d["cross_agent"]);
+                    out.push_back(std::move(a));
+                }
+                self.setGirActionData(actionId, anchorAction, kind, out);
+            },
+            nb::arg("action_id"),
+            nb::arg("anchor_action"),
+            nb::arg("kind"),
+            nb::arg("accesses"))
+        .def("getGirActionData",
+             [](const rocisa::LogicalLeaf& self) -> nb::object {
+                 auto data = self.getGirActionData();
+                 if(!data)
+                     return nb::none();
+                 nb::dict result;
+                 result["action_id"]     = nb::int_(data->actionId);
+                 result["anchor_action"] = nb::int_(data->anchorAction);
+                 result["kind"]          = nb::int_(static_cast<uint8_t>(data->kind));
+                 nb::list accesses;
+                 for(const rocisa::GirAccess& src : data->accesses)
+                 {
+                     nb::dict access;
+                     access["is_write"]    = nb::bool_(src.isWrite);
+                     access["operand"]     = nb::int_(src.operand);
+                     access["ring"]        = nb::int_(src.ring);
+                     access["gen"]         = nb::int_(src.genId);
+                     access["gdelta"]      = nb::int_(src.gdelta);
+                     access["absolute"]    = nb::int_(src.absolute);
+                     access["cross_agent"] = nb::bool_(src.crossAgent);
+                     accesses.append(std::move(access));
+                 }
+                 result["accesses"] = accesses;
+                 return result;
+             });
 
     nb::class_<rocisa::Module, rocisa::Item>(m_code, "Module")
         .def(nb::init<const std::string&>(), nb::arg("name") = "")
