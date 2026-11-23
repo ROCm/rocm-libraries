@@ -341,6 +341,12 @@ class FwdFlexMfmaSpec:
     # epilogue also stores the zeros of the tapless phases' pixels next to
     # each stored one (one launch, no memset of dX)
     zf: bool = False
+    # WIP zf with light zero items (0: off): the compute items store no
+    # zeros; the tapless phases' pixels are stored by a store-only loop after
+    # a block's items, ZL_PX phase pixels per unit, dealt by cost to the
+    # blocks with one item fewer (a compute item ~ zl units; the grid fills
+    # every CU when the items alone do not)
+    zl: int = 0
     # WIP: an output channel count that is not a multiple of 8 (e.g. 27, 36):
     # the epilogue stores 16-bit elements, each masked by K (the 16-byte
     # stores would be misaligned and cross into the next pixel); weight rows
@@ -396,6 +402,7 @@ class FwdFlexMfmaSpec:
             f"k{self.bk}",
             f"sc{self.split_c}",
             f"x{self.bx}" if self.bx != 256 else "",
+            f"zl{self.zl}" if self.zl else "",
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
@@ -425,6 +432,11 @@ class FwdFlexMfmaSpec:
         return tiles * self.split_c
 
     def grid(self) -> Tuple[int, int, int]:
+        if self.zl:
+            p = self.problem
+            sh, sw = ds_strides(self)
+            nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
+            return (min(self.items() + ceil_div(nxp, ZL_PX), PERSIST), 1, 1)
         return (min(self.items(), PERSIST), 1, 1)
 
     def launch_geometry(self):
@@ -477,6 +489,9 @@ def ds_zero_deltas(spec: FwdFlexMfmaSpec):
     (a0, b0), = ds_order(spec)
     return [(a - a0, c - b0) for a in range(sh) for c in range(sw) if (a, c) != (a0, b0)]
 
+
+# zl: phase pixels of a light zero unit (8 per wave)
+ZL_PX = 64
 
 # zf: the dX pixel index of the epilogue's LDS table keeps the low ZF_BITS
 # bits; bit ZF_BITS + d flags that tapless neighbour d lies inside dX
@@ -548,6 +563,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
                 return "zf: split_c 1 and wt only, no h1"
             if len(ds_order(spec)) != 1 or len(ds_zero_deltas(spec)) + ZF_BITS > 31:
                 return "zf: one output phase with taps, the others none"
+            if spec.zl and (spec.zl < 0 or spec.cs != 1 or spec.xcd or spec.k_tail):
+                return "zl: zf with cs 1, no xcd / k_tail"
             if p.N * p.H * p.W >= 1 << ZF_BITS:
                 return f"zf: dX pixels exceed 2^{ZF_BITS}"
             if any(pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax if t > 0):
@@ -1592,7 +1609,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         po = b.add(po, gk)
                     b0 = b.select(xok, b.mul(b.add(po, b.add(kbase, kq)), c2), oob)
                 zb = []
-                if spec.zf:
+                if spec.zf and not spec.zl:
                     # the tapless neighbours' pixels: zeros
                     for d, (da, db) in enumerate(ds_zero_deltas(spec)):
                         zok = b.land(
@@ -2053,11 +2070,74 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         if not g1 or EPI_CONC:
             b.s_barrier_bare()  # balance the barrier count
 
-    with b.scf_if_else(b.cmp_eq(g, c0)) as (then_ctx, else_ctx):
-        with then_ctx:
-            run(False)
-        with else_ctx:
-            run(True)
+    def groups():
+        with b.scf_if_else(b.cmp_eq(g, c0)) as (then_ctx, else_ctx):
+            with then_ctx:
+                run(False)
+            with else_ctx:
+                run(True)
+
+    if not spec.zl:
+        groups()
+        return b.kernel
+
+    # ---- zl: light zero units after the items ---------------------------------
+    # blocks past G (the items alone fill fewer CUs) run no item
+    with b.scf_if(b.cmp_lt(blk, G)):
+        groups()
+    ZU = b.div(b.add(NXP, ci(ZL_PX - 1)), ci(ZL_PX))
+    big = b.cmp_ge(TI, ci(PERSIST))
+    GL = b.smin(b.add(TI, ZU), ci(PERSIST))
+    xtra = b.sub(GL, G)  # 0 when big
+    # light blocks (one item fewer): ds deals slot G - 1 - b in odd rounds,
+    # so the heavy ones are b >= G - part (full odd) or b < part (even)
+    uneven = b.select(big, b.cmp_gt(part, c0), b.cmp_gt(xtra, c0))
+    L = b.select(big, b.select(uneven, b.sub(G, part), G), b.select(uneven, xtra, G))
+    odd = b.cmp_eq(b.mod(full, c2), c1)
+    o_big = b.select(odd, blk, b.mod(b.add(blk, L), G))
+    o_sm = b.select(b.cmp_ge(blk, G), b.sub(blk, G), b.add(blk, xtra))
+    o = b.select(big, o_big, o_sm)
+    NB = b.select(big, G, GL)
+    E = b.select(uneven, ci(spec.zl), c0)
+    few = b.cmp_le(ZU, b.mul(L, E))  # the light blocks' slack takes them all
+    RZ = b.sub(ZU, b.mul(L, E))
+
+    def first_unit(o_: Value) -> Value:
+        ol = b.smin(o_, L)
+        a = b.div(b.mul(ol, ZU), L)
+        bb = b.add(b.mul(ol, E), b.div(b.mul(o_, RZ), NB))
+        return b.select(few, a, bb)
+
+    u0, u1 = first_unit(o), first_unit(b.add(o, c1))
+    (a0, b0), = PORD
+    ZD = ds_zero_deltas(spec)
+    ln = opaque_lane()
+    pp, jg = dv(ln, 8), md(ln, 8)
+    nkc = b.div(b.add(K, ci(63)), ci(64))
+    zv = b.vec_bitcast(b.vec_pack([c0] * 4, I32), half8)
+    with b.scf_for(u0, u1, c1, iv_name="zu") as u:
+        xl = b.add(b.mul(u, ci(ZL_PX)), b.add(b.mul(wave, ci(8)), pp))
+        ok = b.cmp_lt(xl, NXP)
+        n = b.div(xl, hwq)
+        rem = b.sub(xl, b.mul(n, hwq))
+        qi = b.div(rem, Wq)
+        qj = b.sub(rem, b.mul(qi, Wq))
+        oh = b.add(b.mul(qi, ci(SDH)), ci(a0))
+        ow = b.add(b.mul(qj, ci(SDW)), ci(b0))
+        op = b.add(b.mul(b.add(b.mul(n, p_Ho), oh), p_Wo), ow)
+        zb = []
+        for da, db in ZD:
+            zok = b.land(
+                ok, b.land(b.cmp_lt(b.add(oh, ci(da)), p_Ho), b.cmp_lt(b.add(ow, ci(db)), p_Wo))
+            )
+            zp = b.add(op, b.add(b.mul(ci(da), p_Wo), ci(db)))
+            zb.append((zok, b.add(b.mul(b.mul(zp, K), c2), b.mul(jg, ci(16)))))
+        with b.scf_for(c0, nkc, c1, iv_name="zk") as kc:
+            kok = b.cmp_lt(b.add(b.mul(kc, ci(64)), b.mul(jg, ci(8))), K)
+            ko = b.mul(kc, ci(128))
+            for zok, zo in zb:
+                off = b.select(b.land(zok, kok), b.add(zo, ko), oob)
+                _buf_store_vN(b, dtype, d_rsrc, off, c0, zv, 4)
     return b.kernel
 
 
