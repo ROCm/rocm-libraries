@@ -217,6 +217,7 @@ TYPED_TEST(ComplexLoadStore, BufferLoadStoreMasking)
 {
     check_buffer_masking<TypeParam, 1>();
     check_buffer_masking<TypeParam, 2>();
+    check_buffer_masking<TypeParam, 4>();
 }
 
 // Kernels read and write through DynamicBuffer. For LDS, and for global memory with a 64-bit
