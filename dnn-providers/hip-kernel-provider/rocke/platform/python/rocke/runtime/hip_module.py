@@ -253,6 +253,44 @@ def _check(s: int, where: str) -> None:
         raise HipError(f"{where}: hipError({s}) {msg.decode() if msg else ''}")
 
 
+class LaunchRecorder:
+    """Ops a dry-run of a timed ``run()`` would have enqueued (see :func:`record_launches`).
+
+    ``ops`` holds ``("k", fn, grid, block, shared, stream, extra)`` and
+    ``("m", ptr, value, nbytes, stream)`` tuples in order. ``ok`` goes False
+    when the run did anything else that matters to a timed batch (a cluster or
+    GPU-checked launch, a blocking launch or memset), so the caller must not
+    replay the list in place of the run.
+    """
+
+    __slots__ = ("ops", "ok")
+
+    def __init__(self) -> None:
+        self.ops: list = []
+        self.ok = True
+
+
+_RECORDER: "Optional[LaunchRecorder]" = None
+
+
+class record_launches:
+    """Context: prepared launches and ``memset_async`` calls are recorded, not issued.
+
+    Lets a timing harness replay a bound ``run()`` from native code (no Python
+    in the launch loop; see ``benchmarks.common.batched_timing``).
+    """
+
+    def __enter__(self) -> LaunchRecorder:
+        global _RECORDER
+        self._prev = _RECORDER
+        _RECORDER = LaunchRecorder()
+        return _RECORDER
+
+    def __exit__(self, *exc) -> None:
+        global _RECORDER
+        _RECORDER = self._prev
+
+
 _hip_inited = False
 
 
@@ -841,6 +879,8 @@ class Runtime:
         )
 
     def memset(self, ptr: int, value: int, nbytes: int) -> None:
+        if _RECORDER is not None:
+            _RECORDER.ok = False
         _check(_hipMemset(ctypes.c_void_p(ptr), value, nbytes), "hipMemset")
 
     def memset_async(self, ptr: int, value: int, nbytes: int, stream: int = 0) -> None:
@@ -858,6 +898,9 @@ class Runtime:
         launches by FIFO alone, so it is also what makes a batch of such
         kernels safe to queue back to back on shared buffers.
         """
+        if _RECORDER is not None:
+            _RECORDER.ops.append(("m", ptr, value, nbytes, int(stream)))
+            return
         _check(
             _hipMemsetAsync(
                 ctypes.c_void_p(ptr), value, nbytes, ctypes.c_void_p(stream)
@@ -1169,6 +1212,8 @@ class Runtime:
         ``grid``. The same argument exists on :meth:`launch_blocking` and
         :meth:`launch_kernelparams`.
         """
+        if _RECORDER is not None:
+            _RECORDER.ok = False
         s = int(stream)
         # Eagerly reap any prior launches on this stream that have
         # already completed. Keeps the bucket bounded in steady state.
@@ -1273,6 +1318,9 @@ class Runtime:
             cfg_ref = ctypes.byref(cfg)
 
             def enqueue_cluster(_keep=keep + (cfg, attr)) -> None:
+                if _RECORDER is not None:
+                    _RECORDER.ok = False
+                    return
                 if checked:
                     _GPU_CHECKS.note(fn, stream_id)
                 Runtime._launch_cluster(cfg_ref, fn, None, extra, "prepare_launch")
@@ -1280,6 +1328,12 @@ class Runtime:
             return enqueue_cluster
 
         def enqueue(_keep=keep) -> None:
+            rec = _RECORDER
+            if rec is not None:
+                if checked:
+                    rec.ok = False
+                rec.ops.append(("k", fn, grid, block, shared_bytes, stream_id, extra))
+                return
             if checked:
                 _GPU_CHECKS.note(fn, stream_id)
             _check(_hipModuleLaunchKernel(*call_args), "hipModuleLaunchKernel")
@@ -1322,6 +1376,8 @@ class Runtime:
         ``hipStreamSynchronize``. A kernel without one costs a dictionary
         lookup.
         """
+        if _RECORDER is not None:
+            _RECORDER.ok = False
         s = int(stream)
         # Eagerly reap any prior async launches that have completed.
         # Cheap (~0.1 us when the bucket is empty); keeps the bucket
