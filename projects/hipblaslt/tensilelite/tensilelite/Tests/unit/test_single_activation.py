@@ -170,6 +170,15 @@ def test_single_type_register_usage_matches_hipblaslt_all(name, harness):
             assert single[name]["vgpr"] >= 1
 
 
+def test_none_register_usage_keeps_develop_key(harness):
+    # Only a single activation's enum name is lower-cased; develop's entry for none stays.
+    with harness._isolated_globals():
+        harness.get_assembler()
+        harness._init_rocisa_for({"ISA": (9, 5, 0), "WavefrontSize": 64})
+        usage = ActivationModule().getAllGprUsage(DataType("s"), ActivationType("none"))
+    assert usage == {"None": {"vgpr": 0, "sgpr": 0}}
+
+
 @pytest.mark.parametrize("name", FORWARD)
 def test_contraction_predicates_for_single_type(name):
     from tensilelite import Contractions

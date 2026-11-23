@@ -407,8 +407,9 @@ class ActivationModule:
         elif actType == 'hipblaslt_all':
             enumList = ActivationType.getEnumStrList(cDataType, configSupported=ActivationType.SupportedBy.HIPBLASLT, exportType=exportType)
         else:
-            # str() of an ActivationType is capitalized; getModule matches lower-case names.
-            enumList = [str(actType).lower()]
+            # str() of an ActivationType is capitalized; getModule matches lower-case names,
+            # so a single activation uses its lower-case name.
+            enumList = [str(actType).lower() if ActivationType(actType).isSingleActivation() else str(actType)]
         for enumStr in enumList:
             _ = self.getModule(cDataType, enumStr, 0, 1) # dummy vgpr
             usage[enumStr] = {"vgpr": self.vgprCounter, "sgpr": self.sgprCounter}
