@@ -77,16 +77,18 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
     static constexpr index_t kNWarp        = BlockFmhaShape::Gemm0BlockWarps::at(I1);
 
-    static constexpr bool kIsGroupMode       = Problem::kIsGroupMode;
-    static constexpr bool kPadSeqLenQ        = Problem::kPadSeqLenQ;
-    static constexpr bool kPadSeqLenK        = Problem::kPadSeqLenK;
-    static constexpr bool kPadHeadDimQ       = Problem::kPadHeadDimQ;
-    static constexpr bool kPadHeadDimV       = Problem::kPadHeadDimV;
-    static constexpr bool kHasLogitsSoftCap  = Problem::kHasLogitsSoftCap;
-    static constexpr bool kHasDropout        = Problem::kHasDropout;
-    static constexpr auto BiasEnum           = Problem::BiasEnum;
-    static constexpr bool kStoreLSE          = Problem::kStoreLSE;
-    static constexpr bool kHasSink           = Problem::kHasSink;
+    static constexpr bool kIsGroupMode      = Problem::kIsGroupMode;
+    static constexpr bool kPadSeqLenQ       = Problem::kPadSeqLenQ;
+    static constexpr bool kPadSeqLenK       = Problem::kPadSeqLenK;
+    static constexpr bool kPadHeadDimQ      = Problem::kPadHeadDimQ;
+    static constexpr bool kPadHeadDimV      = Problem::kPadHeadDimV;
+    static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasDropout       = Problem::kHasDropout;
+    static constexpr auto BiasEnum          = Problem::BiasEnum;
+    static constexpr bool kStoreLSE         = Problem::kStoreLSE;
+    static constexpr bool kHasSink          = Problem::kHasSink;
+    // Sink tokens make the KV walk jump from the prefix to the window; a dense mask has no prefix.
+    static constexpr bool kHasSinkPrefix     = kHasSink && FmhaMask::IsMasking;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
     static constexpr auto QScaleEnum         = Problem::QScaleEnum;
     // Query rows fold the heads of one KV head: row = g * seqlen_q + s.
@@ -1271,16 +1273,16 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         [[maybe_unused]] KVDescales k_descales;
         [[maybe_unused]] KVDescales v_descales;
         [[maybe_unused]] index_t kv_scale_origin = kv_load_start;
-        // Without sink tokens the tiles are contiguous, so a cursor replaces the division.
+        // Without a sink prefix the tiles are contiguous, so a cursor replaces the division.
         [[maybe_unused]] KVScaleCursor kv_scale_cursor;
-        if constexpr(kBlockScale && !kHasSink)
+        if constexpr(kBlockScale && !kHasSinkPrefix)
             kv_scale_cursor = KVScaleCursor(kv_load_start, block_scale_size_kv);
         [[maybe_unused]] KVScaleOffsets kv_scale_offsets;
         if constexpr(kBlockScale)
         {
             k_descale_res = MakeKVDescaleResource(k_descale_ptr, kv_last, block_scale_size_kv);
             v_descale_res = MakeKVDescaleResource(v_descale_ptr, kv_last, block_scale_size_kv);
-            if constexpr(kHasSink)
+            if constexpr(kHasSinkPrefix)
             {
                 LoadKVDescalesAt(k_descale_res, kv_scale_origin, block_scale_size_kv, k_descales);
                 LoadKVDescalesAt(v_descale_res, kv_scale_origin, block_scale_size_kv, v_descales);
@@ -1449,7 +1451,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     static_for<0, k1_loops, 1>{}(
                         [&](auto i_k1) { v_scales_bs(i_k1) = PackVScale(v_descales, i_k1); });
                     // Both descale sets are consumed; fetch the next tile's.
-                    if constexpr(kHasSink)
+                    if constexpr(kHasSinkPrefix)
                     {
                         const index_t next = i_total_loops + 1;
                         kv_scale_origin    = next < num_sink_loop ? kN0 * next + kv_load_start
@@ -1954,7 +1956,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
             auto run_softmax = [&] {
                 __builtin_amdgcn_s_setprio(kSoftmaxMaxPrio);
-                if constexpr(kBlockScale && !kHasSink)
+                if constexpr(kBlockScale && !kHasSinkPrefix)
                     AdvanceKVScaleCursor(kv_scale_cursor, kv_scale_offsets);
                 auto s_new = cast_tile<SMPLComputeDataType>(s_acc);
 
