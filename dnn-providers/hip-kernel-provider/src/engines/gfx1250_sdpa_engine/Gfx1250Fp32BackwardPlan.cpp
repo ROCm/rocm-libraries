@@ -532,18 +532,36 @@ std::optional<Problem> match(const MatchContext& context)
     return p;
 }
 
-size_t rowDeltaWorkspace(const Problem& p, size_t cap)
+struct Workspace
 {
-    // One float per declared query row, including inactive positions in ragged
-    // layouts. Allow any base alignment while keeping the aligned payload in cap.
+    size_t bytes = 0;
+    size_t biasPartialOffset = 0; // In floats from the aligned row-Delta base.
+};
+
+Workspace selectWorkspace(const Problem& p, size_t cap)
+{
+    // Each payload is one float per declared query row. Both share one
+    // alignment adjustment, including when the caller supplies an unaligned base.
     constexpr size_t slack = alignof(float) - 1;
-    size_t bytes;
-    if(cap == 0 || __builtin_mul_overflow(p.args.batch, p.args.heads, &bytes)
-       || __builtin_mul_overflow(bytes, p.args.sq, &bytes)
-       || __builtin_mul_overflow(bytes, sizeof(float), &bytes)
-       || __builtin_add_overflow(bytes, slack, &bytes) || bytes > cap)
-        return 0;
-    return bytes;
+    const auto& a = p.args;
+    size_t rows, rowBytes, bytes;
+    if(cap == 0 || __builtin_mul_overflow(a.batch, a.heads, &rows)
+       || __builtin_mul_overflow(rows, a.sq, &rows)
+       || __builtin_mul_overflow(rows, sizeof(float), &rowBytes)
+       || __builtin_add_overflow(rowBytes, slack, &bytes) || bytes > cap)
+        return {};
+
+    // A scalar destination reduces each dQ row in its entirety. A full
+    // 1x1x1x1 score already uses the direct-store path; other broadcasts may
+    // require multiple destinations per row or a segmented reduction.
+    if(a.dbiasBatch == 1 && a.dbiasHeads == 1 && a.dbiasQueries == 1 && a.dbiasKeys == 1
+       && (rows > 1 || a.sk > 1))
+    {
+        size_t combined;
+        if(!__builtin_add_overflow(bytes, rowBytes, &combined) && combined <= cap)
+            return {combined, rows};
+    }
+    return {bytes, 0};
 }
 
 struct AddressRange
@@ -601,7 +619,7 @@ public:
         const auto start = reinterpret_cast<uintptr_t>(workspace);
         uintptr_t end;
         if(start == 0 || __builtin_add_overflow(start, bytes, &end))
-            badParam("invalid FP32 SDPA backward row-Delta workspace address");
+            badParam("invalid FP32 SDPA backward workspace address");
         // As with the output alias checks above, callers own the full
         // disjointness guarantee for device-resolved ragged footprints.
         for(size_t i = 0; i < _bound; ++i)
@@ -653,14 +671,14 @@ private:
 class Fp32BackwardPlan final : public Plan
 {
 public:
-    Fp32BackwardPlan(Problem problem, int device, size_t workspace)
+    Fp32BackwardPlan(Problem problem, int device, Workspace workspace)
         : _problem(std::move(problem)), _device(device), _workspace(workspace)
     {
     }
 
     size_t getWorkspaceSize(const Handle&) const override
     {
-        return _workspace;
+        return _workspace.bytes;
     }
 
     void execute(const Handle& handle,
@@ -701,21 +719,23 @@ public:
         buffers.dropoutScaleInv = bindings.bindFloat(_problem.dropoutScaleInv, args.dropoutScaleInv);
         buffers.seed = bindings.bindInteger(_problem.seed, args.seed);
         buffers.offset = bindings.bindInteger(_problem.offset, args.offset);
-        buffers.rowDelta = bindings.bindWorkspace(workspace, _workspace);
+        buffers.rowDelta = bindings.bindWorkspace(workspace, _workspace.bytes);
+        if(_workspace.biasPartialOffset != 0)
+            buffers.biasPartials = buffers.rowDelta + _workspace.biasPartialOffset;
         checkHip(gpu::launch(args, buffers, stream), "launch FP32 SDPA backward");
     }
 
 private:
     Problem _problem;
     int _device;
-    size_t _workspace;
+    Workspace _workspace;
 };
 } // namespace
 
 std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context, size_t cap)
 {
     const auto problem = match(context);
-    return problem ? std::optional<size_t>{rowDeltaWorkspace(*problem, cap)} : std::nullopt;
+    return problem ? std::optional<size_t>{selectWorkspace(*problem, cap).bytes} : std::nullopt;
 }
 
 std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context, size_t cap)
@@ -730,8 +750,8 @@ std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context, size_t c
     {
         badParam("cannot bind FP32 SDPA backward preparation device");
     }
-    const auto bytes = rowDeltaWorkspace(*problem, cap);
+    const auto workspace = selectWorkspace(*problem, cap);
     checkHip(gpu::resolveKernels(), "resolve FP32 SDPA backward kernels");
-    return std::make_unique<Fp32BackwardPlan>(std::move(*problem), context.deviceId, bytes);
+    return std::make_unique<Fp32BackwardPlan>(std::move(*problem), context.deviceId, workspace);
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine

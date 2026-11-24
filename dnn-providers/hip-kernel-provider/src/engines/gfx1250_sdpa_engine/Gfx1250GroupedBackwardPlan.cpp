@@ -36,6 +36,7 @@ constexpr size_t MAX_WORKSPACE = 64 * size_t{1024} * 1024;
 constexpr int MAX_SEQUENCE = 8192;
 constexpr int MAX_HEADS = 64;
 constexpr int QUERY_TILE = 128;
+constexpr std::array SMALL_QUERY_TILES{64, 32};
 constexpr int MAX_TILE_ROWS = 2048;
 constexpr int KEY_TILE = 512;
 constexpr int MAX_BATCH_GRID = 65535;
@@ -459,6 +460,8 @@ std::optional<Layout> groupedLayout(const Problem& problem, size_t cap, Fits fit
 
     // Try concurrent batches first, preserving the one-shot B1 schedule and
     // preferring whole-key query tiles over splitting the dQ reduction.
+    std::array<int, 2> affineBatches{};
+    size_t affineCount = 0;
     for(int batches : {g.batch, 1})
     {
         if(batches > MAX_BATCH_GRID)
@@ -469,6 +472,8 @@ std::optional<Layout> groupedLayout(const Problem& problem, size_t cap, Fits fit
         });
         if(const auto affine = choose(batches, nonAffine, KvBatch::Affine))
             return affine;
+        if(!nonAffine)
+            affineBatches[affineCount++] = batches;
         // Pointer tables need less scratch, but are not capture-safe with
         // older hipBLASLt backends. Prefer affine SGEMM on every installation.
         if(nonAffine && supportsDevicePointerBatch())
@@ -479,6 +484,21 @@ std::optional<Layout> groupedLayout(const Problem& problem, size_t cap, Fits fit
         // If even the concurrent tiled schedule exceeds the cap, retain the
         // old serial-batch grouped schedule before falling back to row delta.
     }
+
+    // Keep the existing concurrent and serial routes when they fit. Direct
+    // affine KV needs no staging, so a bounded query ladder can recover a
+    // grouped plan under tighter caps without scanning intermediate sizes.
+    for(size_t i = 0; i < affineCount; ++i)
+        for(int q : SMALL_QUERY_TILES)
+        {
+            if(q >= queries)
+                continue;
+            if(const auto wholeKey = tryShape(q, g.cols, affineBatches[i], KvBatch::Affine))
+                return wholeKey;
+            if(keys != g.cols)
+                if(const auto splitKey = tryShape(q, keys, affineBatches[i], KvBatch::Affine))
+                    return splitKey;
+        }
     return std::nullopt;
 }
 

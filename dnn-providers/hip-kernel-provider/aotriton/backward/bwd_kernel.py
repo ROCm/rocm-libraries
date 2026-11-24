@@ -79,8 +79,13 @@ def _gradient_dot(weights, x, active, acc):
     safe = tl.min(tl.abs(x.to(tl.float32)) < float("inf"), axis=1)
     rounded = weights.to(x.dtype)
     if x.dtype == tl.float16 or x.dtype == tl.bfloat16:
-        # The FP32 dS can overflow when narrowed even if dS @ x is finite.
-        safe = safe & tl.min(tl.abs(rounded.to(tl.float32)) < float("inf"), axis=0)
+        # Narrowing may overflow even when the final gradient is finite.
+        rounded_f32 = rounded.to(tl.float32)
+        in_range = tl.abs(rounded_f32) < float("inf")
+        if x.dtype == tl.float16:
+            # A nonzero dS that rounds to zero can still yield a large dS @ x.
+            in_range = in_range & ((rounded_f32 != 0.0) | (weights == 0.0))
+        safe = safe & tl.min(in_range, axis=0)
     if tl.min(safe, axis=0):
         acc = tl.dot(rounded, x, acc, input_precision="ieee")
         if x.dtype == tl.bfloat16:

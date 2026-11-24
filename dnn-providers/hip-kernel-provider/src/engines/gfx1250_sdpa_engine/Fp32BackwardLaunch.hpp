@@ -51,6 +51,8 @@ struct Buffers
     const float* dropoutScale = nullptr;
     const float* dropoutScaleInv = nullptr;
     float* rowDelta = nullptr;
+    // Optional B*H*Sq row sums for a fully broadcast scalar dBias.
+    float* biasPartials = nullptr;
 };
 
 hipError_t resolveKernels();

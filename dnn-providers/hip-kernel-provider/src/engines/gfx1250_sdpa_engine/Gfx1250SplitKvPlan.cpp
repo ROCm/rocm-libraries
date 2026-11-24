@@ -28,7 +28,7 @@ namespace graph = kernel_ingestor_engine::sdpa_graph;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using Dims = std::array<int64_t, 4>;
 constexpr auto D = splitkv::HEAD_DIM;
-constexpr size_t WORKSPACE_ALIGNMENT = 32; // FP32x8 partial stores
+constexpr size_t WORKSPACE_ALIGNMENT = 32; // FP32x8 normalized split output stores
 constexpr int MAX_PAGED_QUERY = 32;
 constexpr int MAX_PAGED_SPLITS = 16;
 constexpr int KEYS_PER_SPLIT = 256;
@@ -55,12 +55,13 @@ struct Schedule
     int b, h, hk, sq, sk;
     bool bshd;
     int bfSplits, f16Splits;
+    bool allowIntermediateSplits = false;
 };
 
 // Four waves throughout. Keep Q32 GQA single-pass: integrated replay did
 // not recover the cost of the merge or justify its 2 MiB scratch.
 constexpr Schedule SCHEDULES[] = {
-    {1, 32, 8, 1, 2048, true, 16, 16},
+    {1, 32, 8, 1, 2048, true, 16, 16, true},
     {4, 32, 8, 1, 4096, false, 8, 16},
     {1, 16, 1, 16, 4096, true, 8, 8},
     {2, 32, 8, 32, 1024, true, 1, 1},
@@ -327,6 +328,7 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
                                                int64_t{(longest + KEYS_PER_SPLIT - 1) / KEYS_PER_SPLIT}),
                                       1, MAX_PAGED_SPLITS);
     bool exact = false;
+    bool allowIntermediateSplits = false;
     if(d == D && args.left < 0 && args.right < 0)
     {
         for(const auto& s : SCHEDULES)
@@ -336,15 +338,28 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
             {
                 splits = m.bf16 ? s.bfSplits : s.f16Splits;
                 exact = true;
+                allowIntermediateSplits = s.allowIntermediateSplits;
                 break;
             }
         }
     }
     const auto bytesPerSplit = static_cast<size_t>(b * h * sq * (d + 2)) * sizeof(float);
     const auto fitting = std::max<size_t>(1, cap / bytesPerSplit);
-    args.splits = exact && static_cast<size_t>(splits) > fitting
-                      ? 1
-                      : static_cast<int>(std::min(static_cast<size_t>(splits), fitting));
+    if(allowIntermediateSplits)
+    {
+        // Use only the measured powers of two for this decode schedule.
+        while(static_cast<size_t>(splits) > fitting)
+        {
+            splits /= 2;
+        }
+        args.splits = static_cast<int>(splits);
+    }
+    else
+    {
+        args.splits = exact && static_cast<size_t>(splits) > fitting
+                          ? 1
+                          : static_cast<int>(std::min(static_cast<size_t>(splits), fitting));
+    }
     if(args.splits > 1)
     {
         m.workspace = bytesPerSplit * static_cast<size_t>(args.splits);

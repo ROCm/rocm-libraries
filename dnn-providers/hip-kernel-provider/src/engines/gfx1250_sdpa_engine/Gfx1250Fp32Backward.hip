@@ -429,6 +429,7 @@ __device__ ScoreGrad scoreGrad(const Problem& p,
     return grad;
 }
 
+template <bool PartialBias>
 __global__ __launch_bounds__(THREADS) void queryKernel(Problem p,
                                                        Buffers t,
                                                        uint64_t rows,
@@ -443,7 +444,7 @@ __global__ __launch_bounds__(THREADS) void queryKernel(Problem p,
         const int i = row % p.sq, h = (row / p.sq) % p.heads, b = row / p.sq / p.heads;
         const Batch g = batchGeometry(p, t, b);
         const bool live = i < g.nq;
-        if(!live && !storeBias && t.offsets[DQ] != nullptr)
+        if(!PartialBias && !live && !storeBias && t.offsets[DQ] != nullptr)
             continue;
         Accumulator dq{t.data[DQ], p.views[DQ].stride[3], 0, {}};
         if(live || t.offsets[DQ] == nullptr)
@@ -452,6 +453,7 @@ __global__ __launch_bounds__(THREADS) void queryKernel(Problem p,
             dq.width = p.dqk;
             dq.begin(lane);
         }
+        float biasSum = 0.0F;
         Range keys = live ? visibleKeys(p, i, g.nq, g.nk) : Range{0, 0};
         if(keys.begin < keys.end)
         {
@@ -481,13 +483,25 @@ __global__ __launch_bounds__(THREADS) void queryKernel(Problem p,
                         p, t, s, q, k, dout, v, lse, d, slope, b, h, i, j, draw, lane);
                     if(grad.live)
                         dq.add(grad.ds * s.scale, k, lane);
-                    if(storeBias && lane == 0)
+                    if constexpr(PartialBias)
+                    {
+                        if(lane == 0)
+                            biasSum += grad.ds;
+                    }
+                    else if(storeBias && lane == 0)
                         t.data[DBIAS][scoreOffset(p.views[DBIAS], b, h, i, j)] = grad.ds;
                 }
             }
         }
         dq.store(lane);
-        if(storeBias)
+        if constexpr(PartialBias)
+        {
+            // Every declared row has one writer, including dead/packed rows
+            // and empty windows. No workspace initialization is required.
+            if(lane == 0)
+                t.biasPartials[row] = biasSum;
+        }
+        else if(storeBias)
         {
             const auto& view = p.views[DBIAS];
             const Range written = keys.begin < keys.end ? keys : Range{0, 0};
@@ -657,6 +671,28 @@ __global__ __launch_bounds__(THREADS) void reduceBiasKernel(Problem p, Buffers t
     }
 }
 
+// Fixed row partitions per thread, then a fixed wave and workgroup sum.
+// No atomics, and no score reconstruction in the scalar-bias path.
+__global__ __launch_bounds__(THREADS) void reduceScalarBiasKernel(Buffers t, uint64_t rows)
+{
+    __shared__ float partial[WAVES];
+    const int tid = threadIdx.x;
+    float sum = 0.0F;
+    for(uint64_t row = tid; row < rows; row += THREADS)
+        sum += t.biasPartials[row];
+    sum = laneSum(sum);
+    if(tid % LANES == 0)
+        partial[tid / LANES] = sum;
+    __syncthreads();
+    if(tid == 0)
+    {
+        float result = 0.0F;
+        for(int w = 0; w < WAVES; ++w)
+            result += partial[w];
+        t.data[DBIAS][0] = result;
+    }
+}
+
 unsigned blocks(uint64_t work, unsigned perBlock)
 {
     constexpr unsigned MAX_BLOCKS = 65535;
@@ -667,9 +703,11 @@ unsigned blocks(uint64_t work, unsigned perBlock)
 
 hipError_t resolveKernels()
 {
-    const void* kernels[] = {reinterpret_cast<const void*>(queryKernel),
+    const void* kernels[] = {reinterpret_cast<const void*>(queryKernel<false>),
+                             reinterpret_cast<const void*>(queryKernel<true>),
                              reinterpret_cast<const void*>(keyKernel),
-                             reinterpret_cast<const void*>(reduceBiasKernel)};
+                             reinterpret_cast<const void*>(reduceBiasKernel),
+                             reinterpret_cast<const void*>(reduceScalarBiasKernel)};
     for(const void* kernel : kernels)
     {
         hipFuncAttributes attributes{};
@@ -690,7 +728,11 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
     const uint64_t rows = p.keyHeads == p.valueHeads
                               ? keyRows
                               : keyRows + static_cast<uint64_t>(p.batch) * p.valueHeads * p.sk;
-    queryKernel<<<blocks(queries, WAVES), THREADS, 0, stream>>>(p, t, queries, storeBias);
+    if(t.biasPartials != nullptr)
+        queryKernel<true><<<blocks(queries, WAVES), THREADS, 0, stream>>>(p, t, queries, false);
+    else
+        queryKernel<false><<<blocks(queries, WAVES), THREADS, 0, stream>>>(
+            p, t, queries, storeBias);
     auto status = hipGetLastError();
     if(status != hipSuccess)
         return status;
@@ -698,7 +740,12 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
     status = hipGetLastError();
     if(status != hipSuccess)
         return status;
-    if(t.data[DBIAS] != nullptr && !storeBias)
+    if(t.biasPartials != nullptr)
+    {
+        reduceScalarBiasKernel<<<1, THREADS, 0, stream>>>(t, queries);
+        status = hipGetLastError();
+    }
+    else if(t.data[DBIAS] != nullptr && !storeBias)
     {
         const uint64_t count = static_cast<uint64_t>(p.dbiasBatch) * p.dbiasHeads * p.dbiasQueries
                                * p.dbiasKeys;

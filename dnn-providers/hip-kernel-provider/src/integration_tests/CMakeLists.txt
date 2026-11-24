@@ -165,6 +165,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             kernel_ingestor_engine/IntegrationGpuAotritonSdpaGfx1250.cpp
         )
     endif()
+    if(HIPKERNELPROVIDER_AOTRITON_BWD_ACTIVE AND HIPDNN_ENABLE_SDPA)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuAotritonSdpaBwdGfx1250.cpp
+        )
+    endif()
     # The FlyDSL SDPA engines end to end through the frontend Graph API (Graph::sdpa needs
     # HIPDNN_ENABLE_SDPA; the source compiles empty without it).
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL AND HIPDNN_ENABLE_SDPA)

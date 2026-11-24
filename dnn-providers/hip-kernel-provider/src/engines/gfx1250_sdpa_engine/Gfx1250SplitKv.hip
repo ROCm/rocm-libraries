@@ -353,8 +353,9 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
                 t.ws[ms + 1] = l;
             }
             auto* dst = reinterpret_cast<F8*>(t.ws + slot * D);
+            const float inv = l == 0.0f ? 0.0f : 1.0f / l;
             #pragma unroll
-            for (int d = 0; d < D / R; ++d) dst[d * 2 + half] = o[d];
+            for (int d = 0; d < D / R; ++d) dst[d * 2 + half] = o[d] * inv;
         }
     } else {
         if (!half) {
@@ -393,13 +394,13 @@ __device__ __forceinline__ void segments_impl(const Forward& p, const Buffers& t
         #pragma unroll
         for (int d = c; d < D / 8; d += C) {
             F8 out{};
+            // Normalize before adding wave numerators: their unscaled sum
+            // can overflow even when the attention result is finite.
+            #pragma unroll
+            for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * (a[w] * inv);
             if constexpr (Direct) {
-                #pragma unroll
-                for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * (a[w] * inv);
                 *reinterpret_cast<U8*>(t.o + p.o.offset(b, oh, oq) + d * 8) = narrow<BF>(out);
             } else {
-                #pragma unroll
-                for (int w = 0; w < W; ++w) out += shared[w].end.o[r][d] * a[w];
                 reinterpret_cast<F8*>(t.ws + slot * D)[d] = out;
             }
         }
@@ -434,11 +435,12 @@ __global__ void merge(Forward p, Buffers t) {
     #pragma unroll
     for (int x = 16; x; x /= 2) top = fmaxf(top, __shfl_xor(top, x, 32));
     const float a = relative_weight(m, l, top);
-    float sum = a * l;
+    const float mass = a * l;
+    float sum = mass;
     #pragma unroll
     for (int x = 16; x; x /= 2) sum += __shfl_xor(sum, x, 32);
     const float inv = sum == 0.0f ? 0.0f : 1.0f / sum;
-    const float aw = a * inv;
+    const float aw = mass * inv;
     const int q = row % p.sq, h = (row / p.sq) % p.heads, b = row / p.sq / p.heads;
     if (!lane && t.stats) t.stats[p.stats.offset(b, h, q)] = lse(top, sum);
     using U4 = uint16_t __attribute__((ext_vector_type(4)));

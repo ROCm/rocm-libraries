@@ -98,6 +98,11 @@ off and does not require DVC artifacts for these two engines.
   tensors and both INT32 K/V page tables; it is not general paged prefill.
   The planner bounds the splits by the mask-visible key span and workspace
   cap. If only one split is useful or fits, it runs without scratch.
+  Split outputs are normalized in FP32 before the merge, which combines
+  them using their local softmax masses rather than summing numerators.
+  The qualified B1/Hq32/Hkv8/Q1/KV2048/D128 BSHD decode schedule can use
+  2, 4, or 8 splits when the cap excludes the preferred 16. The qualified
+  Q32 schedule remains single-pass.
   It also serves the qualified D128 FP32 top-left causal prefill geometry
   (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
   prefix split and merge that stages the first partial in O. If the split
@@ -112,9 +117,13 @@ off and does not require DVC artifacts for these two engines.
   row when workspace permits and can recompute that value with zero scratch.
   It supports padded and ragged sequences, independent K/V head groups and
   widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
+  Scalar dBias can reuse one sum per dQ row when a second row-sized workspace
+  buffer fits. Other broadcasts and tighter caps use the existing reduction.
   Discovery and ordering do not initialize or query rocBLAS. Before a grouped
   plan is built, the configured cap bounds its workspace; the built plan
   reports exact caller workspace, including the queried rocBLAS scratch.
+  If no existing affine layout fits, the planner also tries 64- and
+  32-query tiles before using the general fallback.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general
@@ -143,6 +152,8 @@ Q/K and V widths up to 256, shared K/V head mapping, and either causal diagonal.
 It declines bias, dropout, varlen and sliding windows.
 Causal stages bound the tile loops by the selected diagonal, mask partial
 tiles, and still write zero gradients for wholly invisible output tiles.
+The hosted FP16 contraction falls back to FP32 for tiles where narrowing
+would overflow or turn a nonzero weight into zero.
 For unmasked BF16 packed BHSD with B1, Hq4/Hkv2, S128, and D64,
 the backward catalog adds AOTriton 0.15b gradient stages with independent
 32-key dK/dV and 64-query dQ tiles. The provider uses this route ahead of
