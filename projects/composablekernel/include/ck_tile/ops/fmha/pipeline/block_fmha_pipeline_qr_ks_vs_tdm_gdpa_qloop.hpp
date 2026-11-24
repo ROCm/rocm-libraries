@@ -30,6 +30,8 @@ struct QrTdmGdpaQLoopLdsArenaLayout
     static constexpr index_t kV0Offset        = PingPong::kV0Offset;
     static constexpr index_t kV1Offset        = PingPong::kV1Offset;
     static constexpr bool kDoubleV            = PingPong::kDoubleV;
+    static constexpr bool kSingleK            = PingPong::kSingleK;
+    static constexpr index_t kArenaBudget     = PingPong::kArenaBudget;
     static constexpr bool kQOnBothV           = false;
     static constexpr index_t kQOffset =
         integer_least_multiple(kV1Offset + kVBytes, kRegionAlignment);
