@@ -2353,11 +2353,12 @@ class TestConvDgrad3d(unittest.TestCase):
         (1, 6, 6, 6, 64, 64, 3, 1, 1, 2),
     )
 
-    def _check(self, *, ukd, epilogue, dtype="fp32"):
+    def _check(self, *, ukd, epilogue, dtype="fp32", wt=16, k_pack=False):
         from builders.common.conv_reference import dgrad_reference
         from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
         from kernels.common.conv_implicit_gemm_dgrad import (
             DgradConvSpec,
+            _dgrad_f32_k_pack,
             is_valid_dgrad_spec,
         )
 
@@ -2392,20 +2393,31 @@ class TestConvDgrad3d(unittest.TestCase):
                 tile_n=32,
                 tile_k=32,
                 warp_m=2,
-                warp_n=2,
-                warp_tile_m=16,
-                warp_tile_n=16,
-                warp_tile_k=4,
+                warp_n=32 // wt,
+                warp_tile_m=wt,
+                warp_tile_n=wt,
+                warp_tile_k={16: 4, 32: 2}[wt],
                 pipeline="mem",
                 epilogue=epilogue,
                 vector_size_a=4,
                 vector_size_b=4,
                 vector_size_c=4 if epilogue == "cshuffle" else 1,
                 uniform_k_decode=ukd,
+                lds_k_pad=(
+                    DgradConvSpec.default_lds_k_pad(
+                        arch=ARCH, tile_k=32, dtype_a=dtype, dtype_b=dtype
+                    )
+                    if k_pack
+                    else None
+                ),
             )
             ok, reason = is_valid_dgrad_spec(spec, ARCH)
             self.assertTrue(ok, reason)
             spec.validate()
+            if k_pack:
+                # The cache's fp32 kernels: the K-packed MFMA phase and its
+                # row pad, on the 3-D tilde loaders.
+                self.assertGreater(_dgrad_f32_k_pack(spec, ARCH), 1)
             for shape in self._PROBLEMS:
                 if (shape[-1] > 1) != (groups > 1):
                     continue
@@ -2425,6 +2437,12 @@ class TestConvDgrad3d(unittest.TestCase):
 
     def test_uniform_k_decode_cshuffle(self):
         self._check(ukd=True, epilogue="cshuffle")
+
+    def test_f32_k_pack_16x16x4(self):
+        self._check(ukd=True, epilogue="cshuffle", k_pack=True)
+
+    def test_f32_k_pack_32x32x2(self):
+        self._check(ukd=False, epilogue="default", wt=32, k_pack=True)
 
 
 if __name__ == "__main__":
