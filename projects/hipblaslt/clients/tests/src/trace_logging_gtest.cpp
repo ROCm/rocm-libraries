@@ -327,14 +327,17 @@ namespace
         TraceLogFile log;
         ASSERT_TRUE(log.valid);
         // The logger is process-global and flushes at exit. Exec a fresh producer,
-        // inheriting the allocated GPU but replacing only the logging settings.
+        // inheriting the allocated GPU but replacing the logging settings and dropping
+        // the parent's sharding, which could otherwise select zero producers.
         std::vector<std::string> environment;
         for(char** entry = environ; *entry; ++entry)
         {
             const std::string value(*entry);
             const auto name = value.substr(0, value.find('='));
             if(name != "HIPBLASLT_LOG_LEVEL" && name != "HIPBLASLT_LOG_MASK"
-               && name != "HIPBLASLT_LOG_FILE" && name != "GTEST_OUTPUT")
+               && name != "HIPBLASLT_LOG_FILE" && name != "GTEST_OUTPUT"
+               && name != "GTEST_SHARD_INDEX" && name != "GTEST_TOTAL_SHARDS"
+               && name != "GTEST_SHARD_STATUS_FILE")
                 environment.push_back(value);
         }
         environment.emplace_back("HIPBLASLT_LOG_MASK=128");

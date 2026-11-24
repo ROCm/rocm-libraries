@@ -46,7 +46,10 @@ def producer(request, tmp_path_factory):
         if key not in cache:
             path = directory / f"{scenario}-{mask}.yaml"
             child_env = os.environ.copy()
-            child_env.pop("HIPBLASLT_LOG_LEVEL", None)
+            # One producer per child: a sharded parent's shard could select zero tests.
+            for name in ("HIPBLASLT_LOG_LEVEL", "GTEST_SHARD_INDEX", "GTEST_TOTAL_SHARDS",
+                         "GTEST_SHARD_STATUS_FILE"):
+                child_env.pop(name, None)
             child_env["HIPBLASLT_LOG_MASK"] = str(mask)
             child_env["HIPBLASLT_LOG_FILE"] = str(path)
             command = [str(binary), f"--gtest_filter=DISABLED_TraceLoggingProducer.{scenario}",
@@ -64,6 +67,17 @@ def producer(request, tmp_path_factory):
         return cache[key]
 
     return run
+
+
+def test_producer_ignores_parent_gtest_sharding(producer, monkeypatch, tmp_path):
+    """Isolation: a sharded parent (TheRock) must not shard the one-test producer away."""
+    status = tmp_path / "shard-status"
+    monkeypatch.setenv("GTEST_TOTAL_SHARDS", "2")
+    monkeypatch.setenv("GTEST_SHARD_INDEX", "1")
+    monkeypatch.setenv("GTEST_SHARD_STATUS_FILE", str(status))
+    records, _ = producer("Device", 64)  # no other test spawns this key
+    assert records
+    assert not status.exists(), "producer inherited GTEST_SHARD_STATUS_FILE"
 
 
 @pytest.mark.parametrize("scenario,want", [("Default", 0), ("Device", 1), ("Vector", 4)])
