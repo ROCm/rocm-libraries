@@ -477,20 +477,31 @@ def _ds_offsets(asm, op):
             for line in asm.splitlines() if op in line and "offset:" in line]
 
 
+def _group_stride(asm):
+    """Bytes between two groups' slabs.
+
+    The group a read targets is a runtime value, so it rides in the address
+    register and the stride is the scalar the register is built from, not a
+    DS immediate.
+    """
+    for line in asm.splitlines():
+        if "s_mov_b32" in line and "bytes per group" in line:
+            return int(line.split(",")[1].split()[0], 16)
+    raise AssertionError("no group stride emitted in:\n" + asm)
+
+
 @pytest.mark.parametrize("miwg,waves_per_group",
                          [((1, 1), 1), ((1, 2), 2), ((2, 1), 2), ((2, 2), 4)])
 def test_reduction_slab_is_per_wave_not_per_group(
         _gp_gfx950, _rocisa_gfx950, miwg, waves_per_group):
     """A group's slab holds every wave in the group, so it scales with the grid.
 
-    The reads walk the groups in order within a chunk, so the second read's
-    offset *is* the distance between two groups' slabs. Sizing that off the
-    group alone -- which is right only at one wave per group -- makes the waves
-    of a group overwrite each other, and no other assertion here would notice.
+    Sizing the slab off the group alone -- which is right only at one wave per
+    group -- makes the waves of a group overwrite each other, and no other
+    assertion here would notice.
     """
     asm = _reduction_asm(2, miwg)
-    group_stride = _ds_offsets(asm, "ds_read")[1]
-    assert group_stride == _WAVE_BYTES * waves_per_group
+    assert _group_stride(asm) == _WAVE_BYTES * waves_per_group
 
 
 @pytest.mark.parametrize("miwg", [(1, 1), (1, 2), (2, 1), (2, 2)])
@@ -502,13 +513,21 @@ def test_reduction_write_address_is_keyed_by_the_whole_wave_id(
     so numbering slabs by the absolute wave id already lands group g's at
     g*groupBytes and the write needs no group term of its own. Shifting Serial
     by more than the wavefront size -- which is what extracting the group id
-    does -- is exactly the bug this guards.
+    does -- is exactly the bug this guards, so the wave-id shifts are checked
+    apart from the one the read side legitimately uses for the group id.
     """
     asm = _reduction_asm(2, miwg)
-    shifts = [int(line.split(",")[1].strip(), 16) for line in asm.splitlines()
+    shifts = [(int(line.split(",")[1].strip(), 16), line) for line in asm.splitlines()
               if "v_lshrrev_b32" in line and "vgprSerial" in line]
     assert shifts, "the write address must be derived from Serial"
-    assert set(shifts) == {_WAVE_SIZE.bit_length() - 1}
+    wave_id = [s for s, line in shifts if "group id" not in line]
+    assert wave_id and set(wave_id) == {_WAVE_SIZE.bit_length() - 1}
+
+    # The group id is the part above the wave id, so its shift spans the whole
+    # group. Reusing the wave-id shift here would pair the wrong groups.
+    waves_per_group = miwg[0] * miwg[1]
+    group_id = [s for s, line in shifts if "group id" in line]
+    assert group_id == [(_WAVE_SIZE * waves_per_group).bit_length() - 1]
 
 
 def test_reduction_reads_this_waves_slot_in_every_group(
@@ -543,14 +562,48 @@ def test_reduction_slabs_tile_lds_without_overlap(_gp_gfx950, _rocisa_gfx950):
     writes = _ds_offsets(asm, "ds_write")
     reads = _ds_offsets(asm, "ds_read")
     chunk_bytes = writes[1] - writes[0]
-    group_stride = _WAVE_BYTES * waves_per_group
 
     # Chunks tile one wave's slot exactly.
     assert writes == [c * chunk_bytes for c in range(len(writes))]
     assert len(writes) * chunk_bytes == _WAVE_BYTES
 
-    # Reads cover the same chunks in every group, and stay inside the slabs.
-    assert sorted(set(reads)) == sorted(
-        g * group_stride + c * chunk_bytes
-        for g in range(groups) for c in range(len(writes)))
-    assert max(reads) + chunk_bytes <= group_stride * groups
+    # Reads walk the same chunks. Which group they land in is carried by the
+    # address register, so the immediates stay inside one slab.
+    assert sorted(set(reads)) == sorted(set(writes))
+    assert _group_stride(asm) == _WAVE_BYTES * waves_per_group
+    assert max(reads) + chunk_bytes <= _group_stride(asm)
+
+
+@pytest.mark.parametrize("groups", [2, 4])
+def test_reduction_reads_only_the_other_groups(_gp_gfx950, _rocisa_gfx950, groups):
+    """A wave holds its own partial already, so it must not read it back.
+
+    The other groups are enumerated by XOR, which covers each exactly once
+    because the group count is a power of two and g ^ k != g for k != 0.
+    Reading all L groups instead would be correct but would round-trip this
+    wave's own accumulators through LDS for nothing.
+    """
+    asm = _reduction_asm(groups, (1, 1))
+    xors = [line for line in asm.splitlines()
+            if "v_xor_b32" in line and "away from this one" in line]
+    assert len(xors) == groups - 1
+    assert sorted(int(line.split(",")[1].strip(), 16) for line in xors) == \
+        list(range(1, groups))
+
+    # One read per chunk per other group, and none for the wave's own.
+    chunks = len(_ds_offsets(asm, "ds_write"))
+    assert len(_ds_offsets(asm, "ds_read")) == chunks * (groups - 1)
+
+
+def test_reduction_retires_its_loads_without_a_full_drain(_gp_gfx950, _rocisa_gfx950):
+    """Loads run ahead of the adds and retire against a staged count.
+
+    Draining to lgkmcnt(0) before every chunk's adds would serialise the
+    reduction on LDS latency once per chunk; the only full drains it needs are
+    the two that bracket the staging write.
+    """
+    asm = _reduction_asm(2, (1, 1))
+    waits = [int(line.split("lgkmcnt(")[1].split(")")[0])
+             for line in asm.splitlines() if "lgkmcnt(" in line]
+    assert waits.count(0) <= 2, "only the barriers' drains should be full"
+    assert any(w > 0 for w in waits), "the adds must retire against a staged count"
