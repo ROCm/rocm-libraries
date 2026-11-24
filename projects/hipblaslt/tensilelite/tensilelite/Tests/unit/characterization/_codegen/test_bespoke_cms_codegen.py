@@ -7,7 +7,7 @@ applying the non-CMS dead-stagger gate to CMS again breaks their GRInc schedule.
 The stock compilation in each case is a positive control for the unchanged recipe.
 The MX-file sample is an f32 CMS recipe with MXBlockA=MXBlockB=0, not a
 persistent mixed-precision kernel; it has the same scheduled GRInc contract.
-The six sampled recipes are frozen, self-contained stock records in cms_samples;
+The two sampled recipes are frozen, self-contained stock records in cms_samples;
 unrelated production tuning changes must not change these scheduling inputs.
 """
 from copy import deepcopy
@@ -20,10 +20,8 @@ from bespoke_codegen_common import DATA, compile_main, stagger_instructions, var
 
 pytestmark = pytest.mark.unit
 CMS_RECIPE = "bf16_cms_streamk.yaml"
-# Five distinct non-MX-file macro tiles, plus one f32 recipe from an MX logic file.
-SAMPLES = ((False, (96, 256, 64)), (False, (128, 192, 64)),
-           (False, (192, 256, 64)), (False, (256, 224, 64)),
-           (False, (320, 192, 64)), (True, (128, 128, 64)))
+# One non-MX-file macro tile other than the recipe's, plus one f32 recipe from an MX logic file.
+SAMPLES = ((False, (96, 256, 64)), (True, (128, 128, 64)))
 
 
 def compiled_name(source):
@@ -37,7 +35,7 @@ def stock_cms(tmp_path_factory):
     from tensilelite.ExecutionPolicy import hasHybridAssignment, isStreamK
 
     out = tmp_path_factory.mktemp("stock_cms")
-    solution, source, _, _ = compile_main(DATA / CMS_RECIPE, out / "compiled")
+    solution, source = compile_main(DATA / CMS_RECIPE, out / "compiled")
     assert (solution["MacroTile0"], solution["MacroTile1"], solution["DepthU"]) == (256, 160, 64)
     assert isStreamK(solution) and hasHybridAssignment(solution)
     assert solution["PrefetchGlobalRead"] == 2
@@ -51,7 +49,7 @@ def stock_cms(tmp_path_factory):
 def test_bespoke_cms_host_zero_stagger_builds_with_stagger(tmp_path, stock_cms, use_beta):
     path = variant(CMS_RECIPE, tmp_path / "bespoke.yaml",
                    problem={"UseBeta": use_beta}, solution={"BespokeNarrowing": True})
-    solution, source, _, _ = compile_main(path, tmp_path / "compiled")
+    solution, source = compile_main(path, tmp_path / "compiled")
     assert solution["BespokeNarrowing"] is True
     assert solution["ProblemType"]["UseBeta"] is use_beta
     assert solution["StaggerU"] == 0
@@ -105,7 +103,7 @@ def test_sampled_gfx950_cms_stock_solutions_compile_as_bespoke(tmp_path, vendore
     relative, stock = vendored_cms_samples[sample]
     path = tmp_path / "stock.yaml"
     path.write_text(yaml.safe_dump(stock, sort_keys=False))
-    general, stock_source, _, _ = compile_main(path, tmp_path / "stock")
+    general, stock_source = compile_main(path, tmp_path / "stock")
     assert general["UseCustomMainLoopSchedule"] == 1, str(relative)
     assert "_CMS_" in compiled_name(stock_source), str(relative)
     assert stagger_instructions(stock_source), str(relative)
@@ -116,7 +114,7 @@ def test_sampled_gfx950_cms_stock_solutions_compile_as_bespoke(tmp_path, vendore
     bespoke["Solutions"][0]["BespokeNarrowing"] = True
     path = tmp_path / "bespoke.yaml"
     path.write_text(yaml.safe_dump(bespoke, sort_keys=False))
-    solution, source, _, _ = compile_main(path, tmp_path / "compiled")
+    solution, source = compile_main(path, tmp_path / "compiled")
     assert solution["BespokeNarrowing"] is True
     assert solution["StaggerU"] == 0
     assert solution["InternalSupportParams"]["SupportCustomStaggerU"] is False

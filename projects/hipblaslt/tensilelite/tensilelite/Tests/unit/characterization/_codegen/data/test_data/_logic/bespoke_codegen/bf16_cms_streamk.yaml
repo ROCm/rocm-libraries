@@ -1,3 +1,8 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Solution 83 (CMS Stream-K, MT256x160x64) of the stock gfx950 library logic
+# Logic/asm_full/gfx950/gfx950/Origami/gfx950_Cijk_Ailk_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml,
+# scheduling parameters unchanged.
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950

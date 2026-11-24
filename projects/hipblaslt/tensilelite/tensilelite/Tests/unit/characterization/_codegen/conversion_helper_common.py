@@ -1,11 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Real conversion-helper derivation/emission, shared by the retained
-`test_conversion_usebeta_false.py` and an external matched-library acceptance test.
-
-Self-contained (no external tools, workstation paths or fixed core lists); the
-matched-library and launch-harness preparation lives with that external test.
-"""
+"""Real conversion-helper derivation/emission for the bespoke conversion tests."""
 from pathlib import Path
 
 import yaml

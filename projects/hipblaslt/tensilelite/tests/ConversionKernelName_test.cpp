@@ -99,8 +99,8 @@ TEST(ConversionKernelName, BespokeAndStockResolveSeparateConversionHelpers)
 
 namespace
 {
-    // The helper families whose emitted (device) names the TensileLite codegen test
-    // test_bespoke_codegen_slowdown.py pins with the same literal spelling.
+    // The helper families whose emitted (device) names the TensileLite codegen tests
+    // (test_bespoke_conversion_stagger.py) spell the same way.
     struct HelperFamily
     {
         const char*      name;

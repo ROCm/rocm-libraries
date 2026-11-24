@@ -1,5 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# Solution 12 (CMS, MT96x256x64) of the stock gfx950 library logic
+# Logic/asm_full/gfx950/gfx950_id75a8/Equality/gfx950_Cijk_Alik_Bljk_HHS_BH_BiasSH_HAS_SAV_UserArgs.yaml,
+# scheduling parameters unchanged.
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950

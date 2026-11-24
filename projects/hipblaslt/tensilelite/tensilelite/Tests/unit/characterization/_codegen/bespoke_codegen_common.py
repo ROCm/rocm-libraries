@@ -1,7 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """CPU-only production derivation, compilation and ISA inspection for narrowing."""
-import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -9,7 +8,6 @@ from pathlib import Path
 import yaml
 
 import codegen_harness as H
-from measure_generation import _elfSections
 
 DATA = Path(__file__).parent / "data/test_data/_logic/bespoke_codegen"
 
@@ -46,19 +44,6 @@ def disassemble(path):
     return symbols
 
 
-def text_digest(path):
-    data = path.read_bytes()
-    _, offset, size = _elfSections(data)[".text"]
-    assert size > 0
-    return hashlib.sha256(data[offset:offset + size]).hexdigest()
-
-
-def assembly_digest(instructions):
-    # Only the objdump decoration (addresses/raw encodings) is removed. Operands,
-    # immediates, instructions and their order remain byte-pinned.
-    return hashlib.sha256("\n".join(text for _, text in instructions).encode()).hexdigest()
-
-
 def compile_helpers(path, out):
     from tensilelite.TensileCreateLibrary import Run
     from tensilelite.Toolchain.Source import makeSourceToolchain, buildSourceCodeObjectFiles
@@ -84,7 +69,7 @@ def compile_helpers(path, out):
     conversions = {name: code for name, code in symbols.items()
                    if name.startswith("Cijk_") and "_PostGSU" in name}
     assert conversions, "compiled object contains no post-GSU helper"
-    return conversions, text_digest(obj)
+    return conversions
 
 
 def helper_source(path, out):
@@ -102,8 +87,8 @@ def helper_source(path, out):
     return (out / "Kernels.cpp").read_text()
 
 
-
 def compile_main(path, out):
+    """The emitted kernel source of path's one solution, assembled for gfx950."""
     out.mkdir(parents=True)
     (solution,) = H.solutions_from_logic(path)
     assert solution["Valid"], "normal derivation refused the recipe"
@@ -117,11 +102,8 @@ def compile_main(path, out):
     assembler = makeAssemblyToolchain(validateToolchain("amdclang++"),
                                      validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER), "4").assembler
     assembler("gfx950", solution["WavefrontSize"], str(src), str(obj))
-    symbols = disassemble(obj)
-    # Assembly objects retain local loop labels as symbols; inspect all their
-    # instructions in machine-code order, not just the first basic block.
-    instructions = sorted(instruction for code in symbols.values() for instruction in code)
-    return solution, source, instructions, text_digest(obj)
+    assert obj.is_file(), "emitted kernel source did not assemble"
+    return solution, source
 
 
 def stagger_instructions(source):

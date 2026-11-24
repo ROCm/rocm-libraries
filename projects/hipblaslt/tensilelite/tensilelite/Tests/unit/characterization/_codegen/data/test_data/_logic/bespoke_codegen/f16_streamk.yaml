@@ -1,3 +1,7 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# One Stream-K solution (SolutionIndex 90, MT160x256x64) of the stock gfx950 Logic/asm_full
+# library logic for Cijk_Ailk_Bjlk_HHS_BH_BiasSH_HAS_SAV_UserArgs, unchanged.
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950
