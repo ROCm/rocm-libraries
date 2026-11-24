@@ -7,7 +7,7 @@ scalar text plus a typed view) to call-weighted CallEntry counts, observations a
 
 Fixtures in test_data/specialize_calls: producer_*.yaml are hipBLASLt logs
 (HIPBLASLT_LOG_MASK=128, producer_mask64.yaml mask 64) written by the
-TraceLoggingProducer helpers of hipblaslt-test (trace_logging_gtest.cpp);
+DISABLED_TraceLoggingProducer helpers of hipblaslt-test (trace_logging_gtest.cpp);
 reference_*_mask34.log are mask-34 log excerpts of bf16 vLLM runs (Qwen2.5-72B,
 Qwen3-32B); mask128_reference.json holds the per-identity counts of an
 independent mask-128 parser over the producer excerpts.

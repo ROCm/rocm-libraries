@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Real hipblaslt-test producers (GPU; run with -n 0).
 
-The producers are the TraceLoggingProducer cases of a built hipblaslt-test, found at
-<--hipblaslt-path>/build/release/clients/hipblaslt-test (the repository's default
-build directory) or on PATH; the tests skip when neither exists.
+The producers are the disabled DISABLED_TraceLoggingProducer cases of a built
+hipblaslt-test, found at <--hipblaslt-path>/build/release/clients/hipblaslt-test (the
+repository's default build directory) or on PATH; the tests skip when neither exists.
 HIPBLASLT_TENSILE_LIBPATH and LD_LIBRARY_PATH choose the host/device libraries.
 """
 from __future__ import annotations
@@ -49,7 +49,8 @@ def producer(request, tmp_path_factory):
             child_env.pop("HIPBLASLT_LOG_LEVEL", None)
             child_env["HIPBLASLT_LOG_MASK"] = str(mask)
             child_env["HIPBLASLT_LOG_FILE"] = str(path)
-            command = [str(binary), f"--gtest_filter=TraceLoggingProducer.{scenario}"]
+            command = [str(binary), f"--gtest_filter=DISABLED_TraceLoggingProducer.{scenario}",
+                       "--gtest_also_run_disabled_tests"]
             result = subprocess.run(command, env=child_env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
             (directory / f"{scenario}-{mask}.out").write_text(result.stdout)

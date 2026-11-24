@@ -24,8 +24,10 @@ extern char** environ;
 
 namespace
 {
-    // Each producer is run in its own process by test_trace_logging.py. The
-    // library's real mask-64/128 aggregation is flushed at normal process exit.
+    // The producers are disabled tests, so a test run never collects them: the
+    // consumers below (and geko's trace logging tests) run each one in its own
+    // process with --gtest_also_run_disabled_tests. The library's real
+    // mask-64/128 aggregation is flushed at normal process exit.
     class TraceLoggingProducer : public ::testing::Test
     {
     protected:
@@ -136,33 +138,34 @@ namespace
             launch(second_count);
         }
     };
+    using DISABLED_TraceLoggingProducer = TraceLoggingProducer;
 
-    TEST_F(TraceLoggingProducer, Default)
+    TEST_F(DISABLED_TraceLoggingProducer, Default)
     {
         // Intentionally do not set POINTER_MODE: the descriptor default is host.
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, Device)
+    TEST_F(DISABLED_TraceLoggingProducer, Device)
     {
         pointer_mode(HIPBLASLT_POINTER_MODE_DEVICE);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, Vector)
+    TEST_F(DISABLED_TraceLoggingProducer, Vector)
     {
         pointer_mode(HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, Clamp)
+    TEST_F(DISABLED_TraceLoggingProducer, Clamp)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(-1.5f, 2.25f);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, PointerPair)
+    TEST_F(DISABLED_TraceLoggingProducer, PointerPair)
     {
         pointer_mode(HIPBLASLT_POINTER_MODE_DEVICE);
         ASSERT_NO_FATAL_FAILURE(select());
@@ -171,7 +174,7 @@ namespace
         // Reuse the very same algo to isolate the pointer-mode aggregation key.
         launch(3);
     }
-    TEST_F(TraceLoggingProducer, ClampArg0Pair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0Pair)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(-1.5f, 2.25f);
@@ -180,7 +183,7 @@ namespace
         clamp(-0.5f, 2.25f);
         launch(3);
     }
-    TEST_F(TraceLoggingProducer, ClampArg1Pair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1Pair)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(-1.5f, 2.25f);
@@ -189,31 +192,31 @@ namespace
         clamp(-1.5f, 3.5f);
         launch(3);
     }
-    TEST_F(TraceLoggingProducer, Relu)
+    TEST_F(DISABLED_TraceLoggingProducer, Relu)
     {
         epilogue(HIPBLASLT_EPILOGUE_RELU);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, Gelu)
+    TEST_F(DISABLED_TraceLoggingProducer, Gelu)
     {
         epilogue(HIPBLASLT_EPILOGUE_GELU);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, Silu)
+    TEST_F(DISABLED_TraceLoggingProducer, Silu)
     {
         epilogue(HIPBLASLT_EPILOGUE_SWISH_EXT);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, DRelu)
+    TEST_F(DISABLED_TraceLoggingProducer, DRelu)
     {
         epilogue(HIPBLASLT_EPILOGUE_DRELU);
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(TraceLoggingProducer, DGelu)
+    TEST_F(DISABLED_TraceLoggingProducer, DGelu)
     {
         epilogue(HIPBLASLT_EPILOGUE_DGELU);
         ASSERT_NO_FATAL_FAILURE(select());
@@ -221,7 +224,7 @@ namespace
     }
     // Arguments one binary32 ulp apart, and values whose shortest
     // round-trip form needs an exponent.
-    TEST_F(TraceLoggingProducer, ClampArg0Ulp)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0Ulp)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(1.0f, 2.25f);
@@ -230,7 +233,7 @@ namespace
         clamp(std::nextafterf(1.0f, 2.0f), 2.25f);
         launch(3);
     }
-    TEST_F(TraceLoggingProducer, ClampArg1Ulp)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1Ulp)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(-1.5f, 1.0f);
@@ -239,7 +242,7 @@ namespace
         clamp(-1.5f, std::nextafterf(1.0f, 2.0f));
         launch(3);
     }
-    TEST_F(TraceLoggingProducer, ClampExponent)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampExponent)
     {
         epilogue(HIPBLASLT_EPILOGUE_CLAMP_EXT);
         clamp(-2e10f, 1e10f);
@@ -247,22 +250,22 @@ namespace
         launch(1);
     }
 
-    TEST_F(TraceLoggingProducer, ClampArg0NaN)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0NaN)
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         argument_pair(0, nan, nan);
     }
-    TEST_F(TraceLoggingProducer, ClampArg1NaN)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1NaN)
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         argument_pair(1, nan, nan);
     }
-    TEST_F(TraceLoggingProducer, ClampArg0NaNSignPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0NaNSignPair)
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         argument_pair(0, nan, -nan);
     }
-    TEST_F(TraceLoggingProducer, ClampArg1NaNSignPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1NaNSignPair)
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         argument_pair(1, nan, -nan);
@@ -274,20 +277,20 @@ namespace
         std::memcpy(&value, &bits, sizeof(value));
         return value;
     }
-    TEST_F(TraceLoggingProducer, ClampArg0NaNPayloadPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0NaNPayloadPair)
     {
         argument_pair(0, nan_payload(0x7fc00000u), nan_payload(0x7fc12345u));
     }
-    TEST_F(TraceLoggingProducer, ClampArg1NaNPayloadPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1NaNPayloadPair)
     {
         argument_pair(1, nan_payload(0x7fc00000u), nan_payload(0x7fc12345u));
     }
-    TEST_F(TraceLoggingProducer, ClampArg0InfinityPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg0InfinityPair)
     {
         const float inf = std::numeric_limits<float>::infinity();
         argument_pair(0, inf, -inf, 2, 3);
     }
-    TEST_F(TraceLoggingProducer, ClampArg1InfinityPair)
+    TEST_F(DISABLED_TraceLoggingProducer, ClampArg1InfinityPair)
     {
         const float inf = std::numeric_limits<float>::infinity();
         argument_pair(1, inf, -inf, 2, 3);
@@ -341,8 +344,10 @@ namespace
             envp.push_back(entry.data());
         envp.push_back(nullptr);
         const std::string executable = hipblaslt_exepath() + "hipblaslt-test";
-        const std::string filter = std::string("--gtest_filter=TraceLoggingProducer.") + scenario;
+        const std::string filter
+            = std::string("--gtest_filter=DISABLED_TraceLoggingProducer.") + scenario;
         char* argv[] = {const_cast<char*>(executable.c_str()), const_cast<char*>(filter.c_str()),
+                        const_cast<char*>("--gtest_also_run_disabled_tests"),
                         const_cast<char*>("--gtest_repeat=1"),
                         const_cast<char*>("--gtest_color=no"), nullptr};
         pid_t pid;
