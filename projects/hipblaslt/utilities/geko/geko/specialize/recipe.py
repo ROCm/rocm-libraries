@@ -40,7 +40,7 @@ from geko.specialize.calls import UNKNOWN
 # Stock logic directory of a hipBLASLt source checkout, below projects/hipblaslt.
 CHECKOUT_LOGIC = ("library", "src", "amd_detail", "rocblaslt", "src", "Tensile", "Logic", "asm_full")
 
-ARCH_ISA = {"gfx950": (9, 5, 0), "gfx942": (9, 4, 2)}
+ARCH_ISA = {"gfx950": (9, 5, 0)}  # --specialize is validated on gfx950 only
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 

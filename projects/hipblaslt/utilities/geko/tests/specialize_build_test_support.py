@@ -4,7 +4,6 @@
 libraries and ELF symbols. Baseline .dat placeholders only identify the input build."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -18,7 +17,7 @@ import pytest
 import yaml
 
 from tests.specialize_test_support import (
-    RECIPES, build_fixture, command, input_fixture, invoke, outputs, row, tree_hash,
+    RECIPES, build_fixture, command, input_fixture, invoke, outputs, row,
 )
 
 
@@ -35,11 +34,10 @@ def tree(root):
             for path in sorted(root.rglob("*"))}
 
 
-def subset_fixture(root, arch="gfx950"):
+def subset_fixture(root):
     baseline = build_fixture(root / "baseline")
     source = baseline / "source-logic"
-    recipes = ("dp", "dp_other") if arch == "gfx950" else ("g942",)
-    keep = {RECIPES[name]["logic_file"] for name in recipes}
+    keep = {RECIPES[name]["logic_file"] for name in ("dp", "dp_other")}
     for path in source.rglob("*"):
         if path.is_file() and str(path.relative_to(source)) not in keep:
             path.unlink()
@@ -48,31 +46,24 @@ def subset_fixture(root, arch="gfx950"):
     table = {index: entry for index, entry in table.items() if Path(entry[0]).is_file()}
     table_path.write_text(yaml.safe_dump(table))
     records = [row(activation_type="none", call_count=2), row(activation_type="relu", call_count=3)]
-    if arch == "gfx942":
-        records = [row("g942", call_count=5)]
     logs, facts = input_fixture(root, records)
-    metadata_path = logs / "run.json"
-    metadata = json.loads(metadata_path.read_text())
-    metadata.update(library=str(baseline / "Tensile/library" / arch),
-                    library_fp=tree_hash(baseline / "Tensile/library" / arch))
-    metadata_path.write_text(json.dumps(metadata))
     return baseline, logs.parent, facts.parent, records
 
 
-def build_case(root, monkeypatch, *, arch="gfx950", stock_only=False):
-    baseline, logs, facts, records = subset_fixture(root, arch)
+def build_case(root, monkeypatch, *, stock_only=False):
+    baseline, logs, facts, records = subset_fixture(root)
     before = files(baseline / "source-logic")
     destination = root / "built"
     work = root / "work"
     # Stale user logic must not leak into this run's merged input.
-    stale = work / "logic" / arch / "stale-user.yaml"
+    stale = work / "logic" / "gfx950" / "stale-user.yaml"
     stale.parent.mkdir(parents=True)
     stale.write_text("not: a library logic file\n")
     extra = ["--keep-beta", "--jobs", "1", "--build-library", str(destination)]
     if stock_only:
         extra.append("--stock-only")
     start = time.perf_counter()
-    code = invoke(command(root, logs, facts, work, arch, extra), monkeypatch)
+    code = invoke(command(root, logs, facts, work, extra=extra), monkeypatch)
     elapsed = time.perf_counter() - start
     result = outputs(work, code)
     result.update(baseline=baseline, before=before, destination=destination,
@@ -153,12 +144,6 @@ def run_tcl(logic, out, arch="gfx950", jobs=1):
 def merged_case(tmp_path_factory):
     with pytest.MonkeyPatch.context() as monkeypatch:
         return build_case(tmp_path_factory.mktemp("merged"), monkeypatch)
-
-
-@pytest.fixture(scope="module")
-def gfx942_case(tmp_path_factory):
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        return build_case(tmp_path_factory.mktemp("gfx942"), monkeypatch, arch="gfx942")
 
 
 @pytest.fixture(scope="module")

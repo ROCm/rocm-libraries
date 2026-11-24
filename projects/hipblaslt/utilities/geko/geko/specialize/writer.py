@@ -41,7 +41,6 @@ from geko.specialize.recipe import (
 )
 
 LOG_NAME = re.compile(r"^hipblaslt_\d+\.log$")
-UNTESTED = {"gfx942": "untested-gfx942"}  # outputs for archs not validated on hardware
 # A hand-written custom-kernel recipe cannot be specialized (bespoke custom kernels are not supported):
 # the call is listed with this status and reason, never generated.
 CUSTOM_STATUS = "custom-kernel-recipe-unsupported"
@@ -417,7 +416,7 @@ def _csv_rows(unit: Unit, arch: str, model: str) -> List[Dict[str, str]]:
         "sav": ABSENT if typed("scaleAlpha_vector") is UNKNOWN else str(int(bool(typed("scaleAlpha_vector")))),
         "recipe_mode": "pinned-parent", "refusal_cases": "",
         "extra_outputs": ";".join(extra) or "none", "api_path": api_path,
-        "run_configuration": unit.cfg.name, "arch": arch, "label": UNTESTED.get(arch, ""),
+        "run_configuration": unit.cfg.name, "arch": arch,
         "status": unit.status, "refusal": unit.refusal.reason if unit.refusal else "",
         "expected_kernel_name": unit.bespoke.kernel_name if unit.bespoke else "",
         "bespoke_logic_file": unit.logic_file,
@@ -518,10 +517,6 @@ def _build_library(arch: str, logic_dir: Path, out: Path, jobs: int) -> Dict[str
     cxx = TCL_CXX if Path(TCL_CXX).exists() else (shutil.which("amdclang++") or TCL_CXX)
     cmd = [sys.executable, "-m", "tensilelite.TensileCreateLibrary", f"--architecture={arch}",
            f"--cxx-compiler={cxx}", f"--jobs={jobs}", *TCL_OPTIONS, str(logic_dir), str(out), "HIP"]
-    if arch in UNTESTED:  # the label travels with the library tree
-        (out / UNTESTED[arch].replace("untested", "UNTESTED")).write_text(
-            f"{arch} output of geko --specialize: generated and built on CPU only, never validated on "
-            f"{arch} hardware.\n")
     with open(out / "tcl.log", "w") as log:
         rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=out).returncode
     table = out / "MatchTable.yaml"
@@ -591,7 +586,7 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
     work = Path(workdir)
     try:
         if arch not in ARCH_ISA:
-            raise UsageError(f"--arch {arch}: --specialize supports {sorted(ARCH_ISA)}")
+            raise UsageError(f"--arch {arch}: --specialize is validated on gfx950 only")
         if jobs is not None and not 1 <= jobs <= MAX_JOBS:
             raise UsageError(f"--jobs {jobs}: TensileCreateLibrary jobs must be 1..{MAX_JOBS} "
                              f"(CPU limit {MAX_JOBS})")
@@ -627,8 +622,7 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
             _invalidate(work)
             path = getattr(e, "path", None)
             entry = {"code": "whole-input", "reason": f"whole input refused: {e}", "file": str(path) if path else ""}
-            label = UNTESTED.get(arch, "")
-            doc = {"schema": 1, "arch": arch, **({"label": label} if label else {}), "refusals": [entry]}
+            doc = {"schema": 1, "arch": arch, "refusals": [entry]}
             (work / "refusals.json").write_text(json.dumps(doc, indent=2) + "\n")
             _error(entry["reason"])
             return 1
@@ -671,7 +665,6 @@ def _model_run_problem(run_path: Optional[Path], run_json: Optional[Dict[str, An
 
 def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_library, stock_only, jobs,
          start) -> int:
-    label = UNTESTED.get(arch, "")
     configs: List[Configuration] = []
     units: List[Unit] = []
     errors: List[Dict[str, Any]] = []
@@ -807,8 +800,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
     for unit in units:
         if unit.bespoke:
             text = json.dumps(unit.bespoke.logic, sort_keys=True, default=str)
-            suffix = f"__{label}" if label else ""
-            unit.logic_file = f"{arch}_bespoke__{hashlib.sha256(text.encode()).hexdigest()[:16]}{suffix}.yaml"
+            unit.logic_file = f"{arch}_bespoke__{hashlib.sha256(text.encode()).hexdigest()[:16]}.yaml"
             path = logic_dir / unit.logic_file
             if not path.exists():
                 write_logic(path, unit.bespoke.logic)
@@ -843,12 +835,11 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
 
 
 def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, stock_only, unused_exclusions):
-    label = UNTESTED.get(arch, "")
     models = {c.name: str(((c.run_json or {}).get("model") or {}).get("slug", "")) for c in configs}
     rows = [row for unit in units for row in _csv_rows(unit, arch, models[unit.cfg.name])]
     extra = [c for c in (rows[0] if rows else {}) if c not in MANIFEST_COLUMNS]
     if not rows:
-        extra = ["run_configuration", "arch", "label", "status", "refusal"]
+        extra = ["run_configuration", "arch", "status", "refusal"]
     with open(work / "calls.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=MANIFEST_COLUMNS + extra)
         writer.writeheader()
@@ -872,7 +863,7 @@ def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, s
             "logic_file": unit.logic_file,
             "facts_applied": unit.bespoke.applied if unit.bespoke else [],
             "facts_not_applied": unit.bespoke.not_applied if unit.bespoke else [],
-            "keep_beta": bool(keep_beta), **({"label": label} if label else {}),
+            "keep_beta": bool(keep_beta),
         })
     grouped: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     for unit in units:
@@ -887,7 +878,7 @@ def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, s
     refusals = [grouped[k] for k in sorted(grouped, key=lambda k: json.dumps(k))]
     refusals += [{"identity": None, **e} for e in errors]
     manifest = {
-        "schema": 1, "arch": arch, **({"label": label} if label else {}),
+        "schema": 1, "arch": arch,
         "stage": "keep-beta" if keep_beta else "B", "stock_only": bool(stock_only),
         "build": {"root": str(build.root), "matchtable": str(build.matchtable_path),
                   "source_logic": str(build.logic_root), "library": str(build.library),
@@ -903,5 +894,5 @@ def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, s
     }
     (work / "specialize_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-    doc = {"schema": 1, "arch": arch, **({"label": label} if label else {}), "refusals": refusals}
+    doc = {"schema": 1, "arch": arch, "refusals": refusals}
     (work / "refusals.json").write_text(json.dumps(doc, indent=2) + "\n")

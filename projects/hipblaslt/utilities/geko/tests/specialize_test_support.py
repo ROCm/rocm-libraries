@@ -77,7 +77,7 @@ def row(recipe="dp", **changes):
         record.update(M="128", N="128", K="128", lda="128", ldb="128", ldc="128", ldd="128",
                       a_type="f32_r", b_type="f32_r", c_type="f32_r", d_type="f32_r", bias_type="f32_r",
                       aux_type="f32_r", beta="1.000000")
-    if recipe in {"sk", "g942"}:
+    if recipe == "sk":
         record.update(transA="T", M="2048", N="576", K="8192", lda="8192", ldb="8192", ldc="2048", ldd="2048")
     if recipe == "f16":
         record.update(a_type="f16_r", b_type="f16_r", c_type="f16_r", d_type="f16_r", bias_type="f16_r", aux_type="f16_r")
@@ -143,15 +143,19 @@ def build_fixture(root):
     root = Path(root)
     source = root / "source-logic"
     shutil.copytree(DATA / "stock", source)
-    # Second recipe identities built from the dp file: a byte copy at another path, and
-    # the same stock file with another of its solutions (see stock.source.json).
+    # Further recipe identities built from the dp file: a byte copy at another path, the
+    # same stock file with another of its solutions, and the same file declaring another
+    # architecture (see stock.source.json).
     dp = (source / RECIPES["dp"]["logic_file"]).read_text()
     head, rest = dp.split("Solutions:\n", 1)
     variants = {"duplicate": dp,
                 "dp_other": head + "Solutions:\n" + (DATA / "solution98_Solutions.yaml").read_text()
-                + "IndexOrder:\n" + rest.split("IndexOrder:\n", 1)[1]}
+                + "IndexOrder:\n" + rest.split("IndexOrder:\n", 1)[1],
+                "other_arch": dp.replace("ArchitectureName: gfx950\n", "ArchitectureName: gfx90a\n", 1)}
     for name, text in variants.items():
-        (source / RECIPES[name]["logic_file"]).write_text(text)
+        path = source / RECIPES[name]["logic_file"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
     for name, metadata in RECIPES.items():
         assert sha(source / metadata["logic_file"]) == metadata["source_sha256"], f"stock fixture {name} changed"
     table = yaml.safe_load((DATA / "MatchTable.yaml").read_text())
@@ -159,11 +163,10 @@ def build_fixture(root):
     (root / "device-library").mkdir()
     (root / "device-library" / "MatchTable.yaml").write_text(yaml.safe_dump(table))
     (root / "params.txt").write_text(f"src=fixture logic={source} build={root} jobs=1\nfixture-build\n")
-    for arch in ("gfx950", "gfx942"):
-        library = root / "Tensile" / "library" / arch
-        library.mkdir(parents=True)
-        # A content-tree fixture, not a loadable GPU library.
-        (library / f"TensileLibrary_lazy_{arch}.dat").write_bytes(("fixture-" + arch).encode())
+    library = root / "Tensile" / "library" / "gfx950"
+    library.mkdir(parents=True)
+    # A content-tree fixture, not a loadable GPU library.
+    (library / "TensileLibrary_lazy_gfx950.dat").write_bytes(b"fixture-gfx950")
     return root
 
 

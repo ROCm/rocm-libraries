@@ -15,34 +15,27 @@ import yaml
 
 from geko.specialize import writer
 from tests.specialize_build_test_support import (
-    files, gfx942_case, library_solutions, match_table, merged_case, run_tcl,
+    files, library_solutions, match_table, merged_case, run_tcl,
     subset_fixture, symbols,
 )
 from tests.specialize_test_support import RECIPES, command, identity, invoke, outputs
 
 
-# Flags match the cmake build; arch and output agree; gfx942 output is labelled
-# untested (manifest, calls, output-local UNTESTED-gfx942 file).
-@pytest.mark.parametrize("case_fixture,arch", [("merged_case", "gfx950"), ("gfx942_case", "gfx942")])
-def test_tcl_options_and_selected_architecture_are_preserved(case_fixture, arch, request):
-    case = request.getfixturevalue(case_fixture)
+# Flags match the cmake build; arch and output agree.
+def test_tcl_options_and_selected_architecture_are_preserved(merged_case):
+    case = merged_case
     assert case["code"] == 0
     metadata = case["manifest"]["build"]["library"]
     argv = metadata["command"]
     assert argv[1:3] == ["-m", "tensilelite.TensileCreateLibrary"]
     assert set(argv[3:-3]) == {
-        f"--architecture={arch}", "--cxx-compiler=/opt/rocm/bin/amdclang++", "--jobs=1",
+        "--architecture=gfx950", "--cxx-compiler=/opt/rocm/bin/amdclang++", "--jobs=1",
         "--no-compress", "--disable-asm-comments", "--gfx1250v0"}
     assert argv[-2:] == [str(case["destination"]), "HIP"]
     assert metadata["jobs"] == 1 and metadata["exit"] == 0
-    directory = case["destination"] / "library" / arch
+    directory = case["destination"] / "library" / "gfx950"
     assert list(directory.glob("TensileLibrary_lazy_*.dat.zlib")), "default msgpack + lazy loading must be preserved"
-    assert not (case["destination"] / "library" / ("gfx942" if arch == "gfx950" else "gfx950")).exists()
-    if arch == "gfx942":
-        assert case["manifest"].get("label") == "untested-gfx942"
-        assert (case["destination"] / "UNTESTED-gfx942").is_file()
-        assert case["manifest"]["calls"][0]["recipe"]["source_file"] == RECIPES["g942"]["logic_file"]
-        assert all(call.get("label") == "untested-gfx942" for call in case["manifest"]["calls"])
+    assert [path.name for path in (case["destination"] / "library").iterdir() if path.is_dir()] == ["gfx950"]
 
 
 # Pass: every expected name resolves through actual TCL index remapping to a

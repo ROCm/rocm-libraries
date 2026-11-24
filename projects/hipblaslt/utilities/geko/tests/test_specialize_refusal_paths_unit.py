@@ -218,9 +218,9 @@ def test_recipe_deriver_refuses_no_valid_derived_solution(defect, tmp_path):
 # Pass: MatchTable resolution refuses another architecture while keeping its
 # healthy companion. Break: infer architecture from an index/name or skip it.
 def test_recipe_architecture_mismatch_refuses_only_its_call(tmp_path, monkeypatch):
-    rejected = row("g942", call_count=7)
+    rejected = row("other_arch", M="64", lda="64", ldc="64", ldd="64", call_count=7)
     result = specialize(tmp_path, [row(call_count=3), rejected], monkeypatch)
-    entry = refusal(result, 7, "gfx942")
+    entry = refusal(result, 7, "gfx90a")
     assert entry["code"] == "arch" and "gfx950" in entry["reason"]
     assert entry["identity"] == identity(rejected)
     assert len(result["logic"]) == 1

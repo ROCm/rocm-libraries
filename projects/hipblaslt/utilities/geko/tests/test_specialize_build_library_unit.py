@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from tests.specialize_build_test_support import (
-    assert_unchanged_refusal, build, files, gfx942_case, library_solutions, match_table, merged_case,
+    assert_unchanged_refusal, build, files, library_solutions, match_table, merged_case,
     seed_work, stock_case, subset_fixture, tree,
 )
 from tests.specialize_test_support import (
@@ -34,9 +34,8 @@ def build_metadata(case):
 
 # Break: bespoke-only scratch staging, YAML reserialization, in-place stock changes,
 # or dropping the untraced stock recipe.
-@pytest.mark.parametrize("case_fixture", ["merged_case", "gfx942_case"])
-def test_merged_logic_persists_byte_identical_stock_and_separate_bespoke(case_fixture, request):
-    case = request.getfixturevalue(case_fixture)
+def test_merged_logic_persists_byte_identical_stock_and_separate_bespoke(merged_case):
+    case = merged_case
     assert case["code"] == 0
     logic = Path(build_metadata(case)["command"][-3])
     assert logic.is_dir(), "TCL input must persist after specialization, not disappear with derivation scratch"
@@ -98,7 +97,7 @@ def test_built_library_contains_untraced_stock_and_each_bespoke(merged_case):
 
 # Break: copy the baseline MatchTable, write the map inside the loadable library tree,
 # or persist deleted scratch paths.
-@pytest.mark.parametrize("case_fixture", ["merged_case", "gfx942_case", "stock_case"])
+@pytest.mark.parametrize("case_fixture", ["merged_case", "stock_case"])
 def test_built_matchtable_beside_library_resolves_current_call_identities(case_fixture, request):
     case = request.getfixturevalue(case_fixture)
     assert case["code"] == 0
@@ -132,7 +131,7 @@ def test_built_matchtable_beside_library_resolves_current_call_identities(case_f
 
 
 # Break: omit merge or TCL time, write a string/NaN, or a bogus zero total.
-@pytest.mark.parametrize("case_fixture", ["merged_case", "gfx942_case", "stock_case"])
+@pytest.mark.parametrize("case_fixture", ["merged_case", "stock_case"])
 def test_manifest_records_each_stage_wall_time(case_fixture, request):
     case = request.getfixturevalue(case_fixture)
     assert case["code"] == 0

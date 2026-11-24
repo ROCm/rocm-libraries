@@ -334,8 +334,8 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs | SpecializeArgs:
                                             ("--workdir", ns.workdir)) if value is None]
         if missing:
             parser.error(f"--specialize requires {', '.join(missing)}")
-        if ns.arch not in ("gfx950", "gfx942"):
-            parser.error("--specialize supports --arch gfx950 or gfx942")
+        if ns.arch != "gfx950":
+            parser.error(f"--arch {ns.arch}: --specialize is validated on gfx950 only")
         return SpecializeArgs(ns.workload, ns.route_facts, ns.hipblaslt, ns.arch, ns.workdir, ns.keep_beta,
                               ns.exclude_controls, ns.build_library, ns.stock_only, ns.jobs, ns.logic_root)
     if ns.devices is None:

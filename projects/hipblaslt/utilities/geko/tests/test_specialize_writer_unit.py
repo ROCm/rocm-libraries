@@ -214,19 +214,20 @@ def test_unused_exclusions_are_reported_without_discarding_valid_matches(tmp_pat
     assert warnings[0]["facts"] == ["UseBeta"]
 
 
-# Break: hardcode gfx950 inputs or omit the untested label on any output.
-def test_gfx942_selects_its_inputs_and_labels_every_output(tmp_path, monkeypatch):
-    result = specialize(tmp_path, [row("g942")], monkeypatch, arch="gfx942")
-    assert result["code"] == 0
-    logic = one_solution(result)
-    assert logic["ArchitectureName"] == "gfx942"
-    assert len(result["manifest"]["calls"]) == 1
-    assert result["manifest"]["arch"] == "gfx942"
-    assert result["manifest"]["calls"][0]["recipe"]["source_file"] == RECIPES["g942"]["logic_file"]
-    for filename in ("calls.csv", "specialize_manifest.json", "refusals.json"):
-        assert "untested-gfx942" in (result["work"] / filename).read_text()
-    assert "untested-gfx942" in json.dumps(logic) or "untested-gfx942" in next(iter(result["logic"]))
-    assert not (result["work"] / "logic/gfx950").exists()
+# Pass: bespoke generation is validated on gfx950 only, so any other --arch is a usage
+# error naming gfx950. Break: accept another arch and write unvalidated output.
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
+def test_specialize_accepts_only_gfx950(arch, tmp_path, monkeypatch, capsys):
+    logs, facts = configured(tmp_path, [row()])
+    out = tmp_path / "out"
+    try:
+        code = invoke(command(tmp_path, logs.parent, facts.parent, out, arch=arch), monkeypatch)
+    except SystemExit as exit_:
+        code = exit_.code
+    assert code == 2
+    error = capsys.readouterr().err
+    assert f"--arch {arch}" in error and "gfx950" in error and "only" in error, error
+    assert not out.exists()
 
 
 # The README's specialize example runs on the portable fixture and writes the corpus.
@@ -252,7 +253,7 @@ def seed_user_files(work):
     files = {
         work / "logic/mine/keep.yaml": b"user: keep this logic\n",
         work / "logic/gfx950/handwritten.yaml": b"user: same architecture\n",
-        work / "logic/gfx942/stock.yaml": b"user: other architecture\n",
+        work / "logic/gfx90a/stock.yaml": b"user: other architecture\n",
         work / "logic/gfx950/notes.txt": b"user notes inside logic\n",
     }
     for path, content in files.items():
@@ -341,7 +342,7 @@ def empty_user_workspace(root, monkeypatch, user_arch):
 
 # Break: prune every empty arch directory, or remove/recreate the selected one, when
 # this run removed no owned file from it.
-@pytest.mark.parametrize("user_arch", ["gfx942", "gfx950"], ids=["unrelated_arch", "selected_arch"])
+@pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 @pytest.mark.parametrize("outcome", ["success", "whole_input"])
 def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch, tmp_path, monkeypatch):
     logs, facts, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
@@ -369,7 +370,7 @@ def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch,
 
 
 # Break: invalidate before discovering a missing route-facts input.
-@pytest.mark.parametrize("user_arch", ["gfx942", "gfx950"], ids=["unrelated_arch", "selected_arch"])
+@pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 def test_usage_error_preserves_unowned_empty_logic_directories(user_arch, tmp_path, monkeypatch):
     logs, facts, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
     args = command(tmp_path, logs.parent, tmp_path / "nonexistent-route-facts", work)
