@@ -3,7 +3,7 @@ Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 SPDX-License-Identifier: MIT
 -->
 
-# fp32 implicit-GEMM wgrad: the K-outer LDS tile — gfx950 case study
+# fp32 / TF32 implicit-GEMM wgrad: the K-outer LDS tile — gfx950 case study
 
 Why the fp32 implicit-GEMM wgrad kernels from the AOT cache ran well below the
 MFMA rate on long-reduction layers (pointwise and 3x3, `N*Ho*Wo` in the
@@ -19,6 +19,7 @@ throughput or bandwidth figures appear here.
 - [Finding 1: the fp32 M-outer tile scatters and bank-conflicts](#finding-1-the-fp32-m-outer-tile-scatters-and-bank-conflicts)
 - [Finding 2: fp32 needs no transpose read](#finding-2-fp32-needs-no-transpose-read)
 - [Finding 3: the register-prefetch loop helps once LDS is clean](#finding-3-the-register-prefetch-loop-helps-once-lds-is-clean)
+- [Finding 4: TF32 takes the same tile](#finding-4-tf32-takes-the-same-tile)
 - [Not taken](#not-taken)
 - [Correctness gate](#correctness-gate)
 - [Replay](#replay)
@@ -90,6 +91,21 @@ kernel, and the `compv3` / `compv4` hints place the loads earlier in the MFMA
 stream than `mem`. It carried the fastest kernel on most of the pointwise
 layers measured.
 
+## Finding 4: TF32 takes the same tile
+
+TF32 on gfx950 emulates each atom with three BF16 MFMAs and keeps fp32 tiles
+in LDS, so it had the same M-outer scatter on store. Its fragment is eight
+fp32 along `k` per lane (32x32x16, 16x16x32). On the K-outer tile that is
+eight single-element `ds_read_b32` down `k` at the lane's free-axis column
+instead of two `ds_read_b128` along a row -- more read instructions, but the
+32-lane phases of the 32-wide atom stay conflict-free and the store side
+becomes the wide write. Measured on the same layers, the K-outer TF32 kernel
+was substantially faster than the M-outer one of the same geometry, so the
+policy turns it on for the TF32 atoms as well (no row pad: the 16-wide
+atom's two rows per phase sit eight rows apart, which no 16-byte-aligned
+stride separates). The shared TF32 gate still refuses `lds_k_outer` for
+dgrad, whose K-outer read is the 16-bit transpose.
+
 ## Not taken
 
 - **Pointwise (1x1) binaries.** The kernel has a flat-address pointwise path,
@@ -98,19 +114,19 @@ layers measured.
   run-to-run spread; not added to the grid.
 - **unroll_k on the K-outer tile.** Slower than the single-buffer loop on the
   layers tried.
-- **TF32.** TF32 on gfx950 emulates each atom with three BF16 MFMAs whose
-  eight-element fragments run along `k`; on a K-outer tile they would be
-  eight strided reads instead of two wide ones. TF32 keeps the M-outer tile.
+- **The register-prefetch loop for TF32.** It did not separate from the
+  plain loop on the layers tried; the cache builds it for fp32 math only.
 
 ## Correctness gate
 
 Every timed kernel passed the sweep's `--verify` against the torch reference.
-`TestConvWgradFp32KOuter` (GPU) covers both fp32 atoms on the default and
+`TestConvWgradTf32.test_lds_k_outer` covers the TF32 K-outer tile on both
+gfx950 atoms; `TestConvWgradFp32KOuter` (GPU) covers both fp32 atoms on the default and
 cshuffle epilogues, split-K atomic, two-stage, the register-prefetch,
 prefetch_addr and unroll_k loops, and a 144-wide tile (pad 0 next to pad 16);
 `TestWgradKOuterFp32Pad` and `TestWgradDefaultLdsKOuter` pin the pad and the
 policy on CPU; `test_aot_wgrad_fp32_kouter_and_register_prefetch` pins the
-cached grid and its job count. Parity configs 109-114 hold both engines
+cached grid and its job count. Parity configs 87 and 109-115 hold both engines
 byte-identical on the new path (and both reject an explicit `lds_k_pad`).
 
 ## Replay
@@ -132,8 +148,8 @@ rocprofv3 --pmc SQ_LDS_BANK_CONFLICT SQ_LDS_IDX_ACTIVE SQ_INSTS_LDS -- \
 
 ## Keep / revert / defer decisions
 
-- **Keep:** the fp32 K-outer tile on gfx950 (policy, both engines), its pads,
-  and the fp32 register-prefetch kernels in the cache.
-- **Defer:** a TF32 K-outer read (eight strided reads per fragment, or a
-  loader that walks `k` across lanes); the pointwise binaries; refitting the
-  split-K planner on fp32 curves (it reuses the 16-bit constants).
+- **Keep:** the fp32-storage K-outer tile on gfx950 for fp32 and TF32 math
+  (policy, both engines), its pads, and the fp32 register-prefetch kernels in
+  the cache.
+- **Defer:** the pointwise binaries; refitting the split-K planner on fp32
+  curves (it reuses the 16-bit constants); a wider TF32 K-outer read.

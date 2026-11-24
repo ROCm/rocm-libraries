@@ -418,17 +418,19 @@ wgrad (WgradConvSpec.validate + is_valid_wgrad_spec):
   wave32: warp_tile (m, n, k) == (16, 16, 32)   # the only WMMA atom
   lds_k_pad is None            # rejected, not ignored
   async_dma implies lds_k_outer
-  -- or, fp32 A/B with fp32 MFMA math (not TF32):
-  wave64, warp_tile (m, n, k) in ((16, 16, 4), (32, 32, 2))
+  -- or, fp32 A/B storage:
+  wave64, fp32 math: warp_tile (m, n, k) in ((16, 16, 4), (32, 32, 2))
+          TF32 math (gfx950 BF16x3): ((32, 32, 16), (16, 16, 32))
 ```
 
-The fp32 MFMA atoms take one element per lane, so on the fp32 K-outer tile
-each fragment is read in place at `(k, free)` -- no transpose read. Its row
-pads come from `_kouter_fp32_pad`: the 16-wide atom puts two `k` rows of 16 in
-one 32-lane `ds_read_b32` phase, so the row stride is made 16 modulo 32; the
-32-wide atom reads 32 consecutive dwords of one row and takes no pad. The
-wgrad predicate turns it on for those atoms on gfx950 when given
-`warp_tile_k` and not `tf32`; see
+With fp32 storage each fragment is read in place down `k` at its free-axis
+column -- no transpose read: one `ds_read_b32` for the one-element fp32
+atoms, eight for the TF32 atoms. fp32 row pads come from `_kouter_fp32_pad`:
+the 16-wide atom puts two `k` rows of 16 in one 32-lane `ds_read_b32` phase,
+so the row stride is made 16 modulo 32; the 32-wide atom reads 32 consecutive
+dwords of one row and takes no pad; TF32 takes no pad. The wgrad predicate
+turns it on for the atoms of the math in use on gfx950 when given
+`warp_tile_k` (and `tf32` for TF32); see
 [`wgrad_fp32_kouter_case_study.md`](../../../builders/gfx950/conv_wgrad/wgrad_fp32_kouter_case_study.md).
 
 ```text
