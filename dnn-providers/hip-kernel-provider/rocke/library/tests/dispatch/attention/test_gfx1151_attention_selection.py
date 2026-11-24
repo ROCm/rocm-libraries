@@ -87,7 +87,7 @@ def _is_valid(spec, arch):
 def _d64_request(**changes):
     fields = dict(
         arch="gfx1201", layout="dense", batch=1, seqlen_q=256, seqlen_k=320,
-        hdim_q=64, hdim_v=64, mask_type=AttentionMaskType.TOP_LEFT_CAUSAL,
+        hdim_q=64, hdim_v=64, mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
     )
     return _request(**(fields | changes))
 
