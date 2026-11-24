@@ -372,6 +372,11 @@ WGRAD_WAVES_FIXED = (
 WGRAD_WAVES_C_WIDE = (3, 4, 6, 8, 12, 16)
 WGRAD_WAVES_K_WIDE = (1, 2, 4)
 WGRAD_HPB = (30, 60, 120)
+# Extra output-row blocks for the 3x3 filter. A block runs every one of its
+# ho_per_block rows (the row loop is unrolled), so a height that the ladder
+# above does not divide pays MFMAs on rows past H: these divide the common
+# feature-map heights (20, 25, 40, 50, 75, 80, 100, 160, 200, ...) exactly.
+WGRAD_HPB_3X3 = (20, 25, 40, 50, 100)
 # Stem dgrad (direct_dgrad_patch_wmma / direct_dgrad_smallc_wmma): the patch
 # sizes of the patch embeddings the cache serves.
 DGRAD_PATCH_SIZES = (4, 14, 16)
@@ -628,6 +633,10 @@ DGRAD_WMMA_DILATED_KNOBS = (
 # need.
 DGRAD_PP_MFMA_FILTERS = (3, 5)
 WGRAD_MFMA_K = (32,)
+# fp32 also gets the 16-column tile: on the native fp32 atom (16x16x4) it pads
+# nothing, and it halves the column padding of an output width that is not a
+# multiple of 32 (an emulated TF32 atom is 32 deep, so tf32 keeps 32 only).
+WGRAD_MFMA_K_FP32 = (16, 32)
 # Wave32 WMMA direct forward (direct_fwd_wmma): (waves_k, waves_p, tiles_k,
 # tiles_p, tile_w, tile_n, ck, stages, prefetch, split_barrier,
 # wave_epilogue, phase_split, row_ring); prefetch builds with the
@@ -2699,9 +2708,11 @@ def _knob_grid(
                     lds_epilogue=True,
                 )
             return
-        for (wk, wc, wq), hpb, mk in itertools.product(
-            wgrad_waves(), WGRAD_HPB, WGRAD_MFMA_K
-        ):
+        hpbs = WGRAD_HPB
+        if caps is None or caps.KH == 3:
+            hpbs = WGRAD_HPB + WGRAD_HPB_3X3
+        mks = WGRAD_MFMA_K_FP32 if dtype == "fp32" else WGRAD_MFMA_K
+        for (wk, wc, wq), hpb, mk in itertools.product(wgrad_waves(), hpbs, mks):
             yield dict(waves_k=wk, waves_c=wc, waves_q=wq, ho_per_block=hpb, mfma_k=mk)
     elif variant == "direct_wgrad_small_c":
         from rocke.core.arch import ArchTarget
