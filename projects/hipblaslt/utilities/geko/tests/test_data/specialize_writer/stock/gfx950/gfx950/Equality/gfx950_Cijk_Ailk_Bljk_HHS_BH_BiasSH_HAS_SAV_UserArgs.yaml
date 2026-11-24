@@ -1,3 +1,7 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Solutions[0] of the stock library logic
+# Logic/asm_full/gfx950/gfx950/Equality/gfx950_Cijk_Ailk_Bljk_HHS_BH_BiasSH_HAS_SAV_UserArgs.yaml, as a one-solution file.
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx950
 ArchitectureName: gfx950

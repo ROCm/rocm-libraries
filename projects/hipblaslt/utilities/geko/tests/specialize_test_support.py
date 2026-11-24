@@ -162,8 +162,8 @@ def build_fixture(root):
     source = root / "source-logic"
     shutil.copytree(DATA / "stock", source)
     # Further recipe identities built from the dp file: a byte copy at another path, the
-    # same stock file with another of its solutions, and the same file declaring another
-    # architecture (see stock.source.json).
+    # same stock file with its Solutions[98] (solution98_Solutions.yaml, unchanged), and the
+    # same file declaring another architecture.
     dp = (source / RECIPES["dp"]["logic_file"]).read_text()
     head, rest = dp.split("Solutions:\n", 1)
     variants = {"duplicate": dp,

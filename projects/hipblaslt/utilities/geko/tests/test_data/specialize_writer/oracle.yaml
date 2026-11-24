@@ -1,5 +1,5 @@
 # Expected bespoke logic per host case and beta policy (A = --keep-beta, B = default),
-# stored as independent changes to the stock recipe (see oracle.source.json).
+# stored as narrowing changes recorded by a reference generator independent of geko.
 host_calls:
   dp_beta0: {recipe: dp, changes: {}}
   dp_beta_negzero: {recipe: dp, changes: {beta: '-0.000000'}}
