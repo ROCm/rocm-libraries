@@ -41,8 +41,8 @@ ORDINARY_ROUTE = "ordinary matmul API"
 # so the deployed library's heuristic, which the bespoke solution joins, selects the call's solution.
 HEURISTIC_ROUTE = "hipBLASLt heuristic"
 # Runtime route of a call without route facts: a trace cannot show it, so the logged solution
-# (confirmed by name through the baseline MatchTable) is the recipe. Correctness does not depend on
-# the route: on every route the bespoke solution passes its predicates or its launch guard, or is refused.
+# (confirmed by name through the baseline MatchTable) is the recipe. A bespoke solution is expected
+# to be correct on every route: it passes its predicates or its launch guard, or is refused.
 TRACE_ROUTE = "logged solution (trace only)"
 # The trace's own proof of a fact, recorded as evidence of the trace-derived route facts.
 TRACE_EVIDENCE = {
@@ -154,8 +154,8 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
 
 
 def trace_route(identity: CallIdentity) -> Dict[str, Any]:
-    """Route facts of one call derived from its mask-128 record and the stock recipe, used when no
-    route-facts document covers its configuration. A fact the record does not show stays unproven."""
+    """Route facts of one call derived from its mask-128 record and the stock recipe, used when
+    --route-facts is not given. A fact the record does not show stays unproven."""
     function = identity.typed("function")
     ordinary = function is not UNKNOWN and str(function) == "matmul"
     source, gradient = identity.typed("bias_source"), identity.typed("gradient")
@@ -164,21 +164,23 @@ def trace_route(identity: CallIdentity) -> Dict[str, Any]:
                 (("call_route", ordinary), ("bias_axis", axis), ("output_amax", True)) if known}
     return {"call_route": ORDINARY_ROUTE if ordinary else None, "runtime_route": TRACE_ROUTE,
             "bias_axis": axis, "output_amax": False, "evidence": evidence,
-            "reason": None if ordinary else f"the trace record's function {identity['function']} is not matmul"}
+            "reason": None if ordinary else "the trace record's function is not logged" if function is UNKNOWN
+            else f"the trace record's function {identity['function']} is not matmul"}
 
 
 def documented_route(entry: Optional[Mapping[str, Any]], identity: CallIdentity) -> Optional[Dict[str, Any]]:
-    """The route-facts entry of one call, made no wider than its trace: a fact the trace leaves
-    unproven (API route, bias axis) is withheld even if the entry proves it, and a document's
-    runtime route must be proven (it never takes the trace-only value). None stays None."""
+    """The route-facts entry of one call, made no wider than its trace: an accepted value of a fact
+    the trace leaves unproven (API route, bias axis) is withheld even if the entry proves it, while
+    a documented value that refuses the call is kept; a document's runtime route must be proven (it
+    never takes the trace-only value). None stays None."""
     if entry is None:
         return None
     derived = trace_route(identity)
     route = dict(entry, evidence=dict(entry.get("evidence") or {}))
     if route.get("runtime_route") == TRACE_ROUTE:
         route["runtime_route"] = None
-    for fact in ("call_route", "bias_axis"):
-        if derived[fact] is None and proven(route, fact):
+    for fact, accepted in (("call_route", (ORDINARY_ROUTE,)), ("bias_axis", ("M", "none"))):
+        if derived[fact] is None and proven(route, fact) and route.get(fact) in accepted:
             route[fact] = None
             route["evidence"][fact] = []
             if fact == "call_route":
@@ -189,9 +191,9 @@ def documented_route(entry: Optional[Mapping[str, Any]], identity: CallIdentity)
 def route_facts(route: Optional[Mapping[str, Any]]) -> Any:
     """Check the route facts of one call; returns the proven bias axis (or UNKNOWN).
 
-    A call without route facts (no route-facts document for its configuration) has the
-    trace-derived ones (``trace_route``). A configuration whose document has no entry with
-    evidence for the call refuses it; a value outside the documented strings is refused
+    Without --route-facts a call has the trace-derived ones (``trace_route``). With it, a
+    configuration without a document, or whose document has no entry with evidence for the
+    call, refuses it; a value outside the documented strings is refused
     with the accepted values, never read as a default."""
     if not proven(route, "call_route") or route.get("call_route") is None:
         why = (route or {}).get("reason") or "no route-facts entry with evidence for this call"

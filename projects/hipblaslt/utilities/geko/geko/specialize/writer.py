@@ -605,8 +605,9 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
                              "PYTHONPATH (see the README, Specialize setup)") from None
         build = BaselineBuild(Path(hipblaslt), arch, None, logic_root)
         configs_in = _configurations(Path(workload_log))
-        # Route facts are optional: a configuration without a document uses the trace-derived facts.
-        routes = _route_documents(Path(route_facts)) if route_facts else {}
+        # Route facts are optional: without --route-facts every call uses the trace-derived facts;
+        # with it, a configuration without a document is refused as before.
+        routes = _route_documents(Path(route_facts)) if route_facts else None
     except UsageError as e:
         _error(f"usage: {e}")
         return 2
@@ -678,7 +679,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
                 raise TraceError(run_path, f"{run_path}: run.json is not valid JSON ({e})") from None
             if not isinstance(run_json, dict):
                 raise TraceError(run_path, f"{run_path}: run.json is not a JSON object")
-        cfg = Configuration(name, logs, run_json, routes.get(name))
+        cfg = Configuration(name, logs, run_json, routes.get(name) if routes is not None else None)
         if run_json is not None:
             cfg.fingerprint = ("missing" if "library_fp" not in run_json
                                else "verified" if run_json["library_fp"] == build.fingerprint else "mismatch")
@@ -715,7 +716,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
             continue
         route_calls = {_identity_key(c.get("identity") or {}): c for c in (cfg.route or {}).get("calls", [])}
         for identity, entry in table.items():
-            route = (F.trace_route(identity) if cfg.route is None else
+            route = (F.trace_route(identity) if routes is None else
                      F.documented_route(route_calls.get(_identity_key(logged_identity(identity))), identity))
             units.append(Unit(cfg, identity, entry.call_count, dict(entry.observations), dict(entry.sources),
                               route=route))

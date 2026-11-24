@@ -9,6 +9,7 @@ a fact stricter. Break: refuse without route facts, derive a fact the trace does
 or let route facts widen a trace-derived fact.
 """
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -16,8 +17,8 @@ import pytest
 from geko.specialize import facts as facts_api
 from geko.specialize.calls import load_calls
 from tests.specialize_test_support import (
-    build_fixture, command, input_fixture, invoke, one_solution, outputs, readme_specialize_examples, refusal, row,
-    write_rows,
+    build_fixture, command, input_fixture, invoke, one_solution, outputs, readme_fenced_blocks,
+    readme_specialize_examples, refusal, row, write_rows,
 )
 from tests.test_specialize_facts_unit import checked_stock_error, stock_problem_type
 
@@ -63,6 +64,16 @@ def test_record_of_another_function_leaves_the_api_route_unknown(tmp_path):
         facts_api.call_facts(ident, route)
     assert caught.value.code == "missing-generation-fact"
     assert "matmul_unknown" in caught.value.reason
+
+
+def test_record_without_a_function_says_it_is_not_logged(tmp_path):
+    record = row()
+    del record["function"]
+    ident = identity_of(tmp_path, record)
+    with pytest.raises(facts_api.Refused) as caught:
+        facts_api.call_facts(ident, facts_api.trace_route(ident))
+    assert caught.value.code == "missing-generation-fact"
+    assert "function is not logged" in caught.value.reason and "UNKNOWN" not in caught.value.reason
 
 
 @pytest.mark.parametrize("changes,axis", [
@@ -120,6 +131,29 @@ def test_route_facts_do_not_widen_an_unknown_bias_axis(tmp_path):
     assert entry["bias_axis"] == "M", "the route-facts document itself is not modified"
 
 
+@pytest.mark.parametrize("axis", ["N", "both", "sideways"])
+@pytest.mark.parametrize("remove", ["bias_source", "gradient"])
+def test_route_facts_rejecting_bias_axis_still_refuses_when_the_trace_axis_is_unknown(tmp_path, axis, remove):
+    record = row(bias_vector=True)
+    del record[remove]
+    ident = identity_of(tmp_path, record)
+    entry = {"call_route": facts_api.ORDINARY_ROUTE, "bias_axis": axis, "output_amax": False,
+             "runtime_route": facts_api.HEURISTIC_ROUTE,
+             "evidence": {k: ["x"] for k in ("call_route", "bias_axis", "output_amax", "runtime_route")}}
+    with pytest.raises(facts_api.Refused) as caught:
+        facts_api.call_facts(ident, facts_api.documented_route(entry, ident))
+    assert caught.value.code == "bias-axis" and repr(axis) in caught.value.reason
+
+
+def test_route_facts_rejecting_api_route_still_refuses_when_the_trace_route_is_unknown(tmp_path):
+    ident = identity_of(tmp_path, row(function="matmul_unknown"))
+    entry = {"call_route": "grouped GEMM API", "output_amax": False, "runtime_route": facts_api.HEURISTIC_ROUTE,
+             "evidence": {k: ["x"] for k in ("call_route", "output_amax", "runtime_route")}}
+    with pytest.raises(facts_api.Refused) as caught:
+        facts_api.call_facts(ident, facts_api.documented_route(entry, ident))
+    assert caught.value.code == "grouped"
+
+
 def test_route_facts_do_not_widen_an_unknown_api_route(tmp_path):
     ident = identity_of(tmp_path, row(function="matmul_unknown"))
     entry = {"call_route": facts_api.ORDINARY_ROUTE, "output_amax": False,
@@ -175,6 +209,22 @@ def test_route_facts_stricter_route_still_refuses(tmp_path, monkeypatch):
     refusal(result, 5, "grouped")
 
 
+# With --route-facts given, a configuration without a matching document is refused as before;
+# the trace-derived facts apply only when no --route-facts option is given at all.
+@pytest.mark.usefixtures("tensilelite_sys_path")
+def test_route_facts_without_a_document_for_the_configuration_refuses(tmp_path, monkeypatch):
+    build_fixture(tmp_path / "baseline")
+    logs, facts = input_fixture(tmp_path, [row(call_count=7)])
+    doc = json.loads(facts.read_text())
+    doc["run_configuration"] = "another-configuration"
+    facts.write_text(json.dumps(doc))
+    result = outputs(tmp_path / "out", invoke(command(tmp_path, logs.parent, facts.parent, tmp_path / "out"),
+                                              monkeypatch))
+    entry = refusal(result, 7, "missing generation fact: route")
+    assert entry["code"] == "missing-generation-fact"
+    assert not result["logic"]
+
+
 # Unit-level acceptance: the same input with and without route facts gives byte-identical
 # logic files and calls.csv, and the same manifest apart from its timings.
 @pytest.mark.usefixtures("tensilelite_sys_path")
@@ -206,3 +256,23 @@ def test_readme_one_command_specializes_from_the_trace_alone(tmp_path, monkeypat
         args[args.index(flag) + 1] = value
     result = outputs(out, invoke(args, monkeypatch))
     assert result["code"] == 0 and result["refusals"] == [] and len(result["logic"]) == 1
+
+
+# The optional route-facts commands use the setup's $W paths and create the API trace directory
+# (the hipBLASLt logger does not create it).
+def test_readme_route_facts_commands_use_the_setup_paths():
+    blocks = [block for _, block in readme_fenced_blocks((Path(__file__).parents[1] / "README.md").read_text())
+              if "route-facts" in block and "HIPBLASLT_LOG_MASK=16" in block]
+    assert len(blocks) == 1
+    lines = blocks[0].replace("\\\n", " ").splitlines()
+    log_file = next(t for line in lines for t in line.split() if t.startswith("HIPBLASLT_LOG_FILE="))
+    log_dir = log_file.split("=", 1)[1].rsplit("/", 1)[0]
+    assert log_dir.startswith("$W/")
+    mkdirs = [i for i, line in enumerate(lines) if line.startswith("mkdir -p") and log_dir in line.split()]
+    logs = [i for i, line in enumerate(lines) if "HIPBLASLT_LOG_FILE=" in line]
+    assert mkdirs and mkdirs[0] < logs[0], "the API trace directory is created before the run"
+    tokens = shlex.split(next(line for line in lines if " route-facts " in line), comments=True)
+    paths = [tokens[tokens.index("route-facts") + 1], tokens[tokens.index("--api-log") + 1],
+             tokens[tokens.index("--out") + 1]]
+    assert all(p.startswith("$W/") for p in paths), paths
+    assert tokens[tokens.index("--api-log") + 1] == log_dir
