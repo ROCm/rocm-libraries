@@ -4,6 +4,7 @@
 #include "origami/nn/olc/rank.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -37,6 +38,21 @@ std::mutex& dump_mutex() {
 }  // namespace
 
 bool feature_dump_enabled() { return dump_file() != nullptr; }
+
+namespace {
+// Selection-time instrumentation: ORIGAMI_OLC_TIMING=<file> appends one line per re-rank call.
+std::FILE* timing_file() {
+  static std::FILE* f = [] {
+    const char* path = std::getenv("ORIGAMI_OLC_TIMING");
+    return (path && *path) ? std::fopen(path, "a") : nullptr;
+  }();
+  return f;
+}
+using clk = std::chrono::steady_clock;
+struct call_timing_t { double feat_us = 0, eval_us = 0; };
+thread_local call_timing_t t_timing;
+double us_since(clk::time_point t) { return std::chrono::duration<double, std::micro>(clk::now() - t).count(); }
+}  // namespace
 
 void feature_dump_write(const std::string& text) {
   std::FILE* f = dump_file();
@@ -164,6 +180,7 @@ void corrector_t::rank_checked(const problem_t& problem, const hardware_t& hardw
   rows.resize(n * nf);
   all.resize(features::num_columns);
   available.resize(features::num_columns);
+  const auto t_feat = clk::now();
   for (std::size_t i = 0; i < n; ++i) {
     const candidate_t& c   = candidates[i];
     double*            row = rows.data() + i * nf;
@@ -225,8 +242,11 @@ void corrector_t::rank_checked(const problem_t& problem, const hardware_t& hardw
     }
     feature_dump_write(text);
   }
+  t_timing.feat_us = us_since(t_feat);
+  const auto t_eval = clk::now();
   res.yhat.resize(n);
   model_->evaluate_batch(rows.data(), n, res.yhat.data());
+  t_timing.eval_us = us_since(t_eval);
   if (corrected) {
     res.corrected.resize(n);
     for (std::size_t i = 0; i < n; ++i)
@@ -247,6 +267,7 @@ bool rerank_configs(const corrector_t&                  corrector,
                     std::vector<prediction_result_t>& results,
                     rerank_source_t*                  source) {
   static const std::vector<std::size_t> kNoOrder;
+  const auto                            t_start = clk::now();
   std::string                           detail;
   const status_t problem_status = corrector.check_problem(problem, hardware, &detail);
   if (problem_status != status_t::ok) {
@@ -268,6 +289,8 @@ bool rerank_configs(const corrector_t&                  corrector,
     candidates.push_back(c);
     positions.push_back(i);
   }
+  const double cand_us = us_since(t_start);
+  t_timing = {};
   // check_problem passed above.
   thread_local olc_result_t res;
   corrector.rank_checked(problem, hardware, candidates.data(), candidates.size(), false, res);
@@ -290,6 +313,10 @@ bool rerank_configs(const corrector_t&                  corrector,
   }
   std::copy(ranked.begin(), ranked.end(), results.begin());
   if (source) source->outcome(status_t::ok, res.detail, res.order);
+  if (std::FILE* tf = timing_file())
+    std::fprintf(tf, "T\t%zu\t%zu\t%zu\t%zu\t%zu\t%.2f\t%.2f\t%.2f\t%.2f\n", problem.size.m, problem.size.n,
+                 problem.size.k, problem.batch, candidates.size(), cand_us, t_timing.feat_us, t_timing.eval_us,
+                 us_since(t_start));
   return true;
 }
 
