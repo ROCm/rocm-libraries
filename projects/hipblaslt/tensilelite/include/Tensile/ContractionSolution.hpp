@@ -1428,7 +1428,7 @@ namespace TensileLite
         // For a bespokeNarrowing solution, the narrowed-fact leaves of problemPredicate
         // (BetaZero, Activation other than all/hipblaslt_all, UseBias 0, UseScaleAlphaVec 0,
         // a BiasDataTypeWhiteList missing a default bias type, Bound/Free0/Free1SizeMultiple,
-        // SizeEqual), collected once at load by collectNarrowedFactPredicate(). With
+        // SizeEqual, AmaxDCheck), collected once at load by collectNarrowedFactPredicate(). With
         // UseBias != 0 it also holds BiasPresent, which the same call conjoins to
         // problemPredicate so selection skips such a solution for a no-bias problem. Null for
         // every other solution (all stock), whose launch paths stay unguarded as before.

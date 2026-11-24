@@ -5102,6 +5102,10 @@ namespace TensileLite
         auto isNarrowed = [&](std::shared_ptr<Pred> const& p) -> bool {
             if(std::dynamic_pointer_cast<PC::BetaZero>(p) || std::dynamic_pointer_cast<PC::SizeEqual>(p))
                 return true;
+            // A caller-supplied index skips selection, so the amax-output state the solution
+            // was generated for is checked at launch too.
+            if(std::dynamic_pointer_cast<PC::AmaxDCheck>(p))
+                return true;
             if(auto q = std::dynamic_pointer_cast<PC::BoundSizeMultiple>(p))
                 return q->value > 1;
             if(auto q = std::dynamic_pointer_cast<PC::Free0SizeMultiple>(p))

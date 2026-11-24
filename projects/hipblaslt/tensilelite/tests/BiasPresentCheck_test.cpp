@@ -75,6 +75,44 @@ namespace
         EXPECT_FALSE((*nonbias.narrowedFactPredicate)(gemm));
     }
 
+    // A bespoke solution has no amax output (OutputAmaxD false, its AmaxDCheck problem
+    // predicate): a caller-supplied index must not launch it for a problem that asks for
+    // amax, so the AmaxD check is part of its narrowed-fact guard. Stock keeps no guard.
+    // Break: leave AmaxDCheck out of collectNarrowedFactPredicate().
+    TEST(NarrowedFactAmaxD, bespoke_solution_refuses_amax_problem)
+    {
+        for(bool otherFact : {false, true})
+        {
+            SCOPED_TRACE(otherFact);
+            ContractionSolution bespoke;
+            bespoke.bespokeNarrowing = true;
+            std::vector<std::shared_ptr<Pred>> preds{std::make_shared<PC::AmaxDCheck>(false)};
+            if(otherFact)
+                preds.push_back(std::make_shared<PC::UseBiasCheck>(0));
+            bespoke.problemPredicate = std::make_shared<Predicates::And<ContractionProblemGemm>>(preds);
+            bespoke.collectNarrowedFactPredicate();
+            ASSERT_NE(bespoke.narrowedFactPredicate, nullptr);
+            auto gemm = problem();
+            gemm.setUseBias(0);
+            gemm.setOutputAmaxD(false);
+            EXPECT_TRUE((*bespoke.narrowedFactPredicate)(gemm));
+            gemm.setOutputAmaxD(true);
+            EXPECT_FALSE((*bespoke.narrowedFactPredicate)(gemm));
+        }
+    }
+
+    TEST(NarrowedFactAmaxD, stock_solution_keeps_no_guard)
+    {
+        for(bool amax : {false, true})
+        {
+            SCOPED_TRACE(amax);
+            ContractionSolution stock;
+            stock.problemPredicate = std::make_shared<PC::AmaxDCheck>(amax);
+            stock.collectNarrowedFactPredicate();
+            EXPECT_EQ(stock.narrowedFactPredicate, nullptr);
+        }
+    }
+
     TEST(BiasPresentDerivedFacts, bias_source_whitelist_preserves_matching_source)
     {
         auto pred   = std::make_shared<PC::BiasSrcWhiteList>();

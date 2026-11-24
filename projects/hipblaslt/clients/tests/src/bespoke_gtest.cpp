@@ -134,6 +134,13 @@ namespace
                                                     &mode, sizeof(mode)), HIPBLAS_STATUS_SUCCESS);
             alpha_ptr = extra.buf();
         }
+        if(refusal == "amax")
+        {
+            // The bespoke kernel has no amax output; a pinned index must not launch it for an amax call.
+            void* amax = extra.buf();
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER,
+                                                    &amax, sizeof(amax)), HIPBLAS_STATUS_SUCCESS);
+        }
         std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
         if(select)
         {
@@ -381,7 +388,7 @@ namespace
                             testing::Values("beta_off_streamk", "single_gelu",
                                             "exact_size160", "edge_removal", "loop_exits",
                                             "refuse_beta", "refuse_activation", "refuse_bias",
-                                            "refuse_sav", "refuse_size", "bias_absent_pinned",
+                                            "refuse_sav", "refuse_size", "refuse_amax", "bias_absent_pinned",
                                             "bias_absent_selection", "bias_present_selection",
                                             "bias_pinned_ext", "bias_pinned_ext_setproblem",
                                             "bias_pinned_grouped", "bias_pinned_device_args",
