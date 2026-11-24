@@ -180,7 +180,9 @@ rocke_status_t rocke_wmma_fmha_decode_row_tiles(
 /* wmma_fmha_decode_num_splits: `spec` must be resolved (or carry an explicit
  * dv_split). wg_per_cu / min_tiles_per_wave take the Python defaults 2 / 4
  * when passed <= 0. kv_len is the visible key range (hi - lo of kv_range);
- * num_cus the device's multiprocessor count. */
+ * num_cus the device's multiprocessor count. This sizing query accepts zero
+ * batch, pack_groups or row_tiles (effective group product one); the launch
+ * planner and grid helpers do not accept empty work. */
 rocke_status_t rocke_wmma_fmha_decode_num_splits(const rocke_wmma_fmha_decode_spec_t* spec,
                                                  int batch,
                                                  int pack_groups,
@@ -205,9 +207,10 @@ rocke_status_t rocke_wmma_fmha_decode_grid(const rocke_wmma_fmha_decode_spec_t* 
 rocke_status_t rocke_wmma_fmha_decode_merge_grid(
     int batch, int num_query_heads, int seqlen_q, int grid[3], int block[3]);
 
-/* Split workspace: byte offsets into one allocation of `bytes` (all zero with
- * one split). WS_O = base + ws_o, WS_LSE = base + ws_lse, WS_CNT = base +
- * ws_cnt (fused merge only; zero-initialised once, re-armed by the kernel). */
+/* Split workspace: byte offsets into one allocation of `bytes`. With
+ * num_splits <= 1 this is a sizing query returning all zeros, including for
+ * empty dimensions. WS_O = base + ws_o, WS_LSE = base + ws_lse, WS_CNT =
+ * base + ws_cnt (fused merge only; zero-initialised once, re-armed by the kernel). */
 typedef struct rocke_wmma_fmha_decode_workspace
 {
     int64_t ws_o;
