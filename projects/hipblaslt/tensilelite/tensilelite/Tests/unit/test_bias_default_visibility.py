@@ -13,8 +13,7 @@ import yaml
 
 from tensilelite.SolutionStructs.Problem import ProblemType, bespokeProblemTypeRefusal
 
-LOGIC = (Path(__file__).resolve().parent / "test_data/single_activation"
-         / "gfx950_Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml")
+LOGIC = Path(__file__).resolve().parent / "test_data/single_activation_gfx950_bbs_sk5.yaml"
 HANDWRITTEN = {"name": "handwritten_bias_kernel", "macrotile": [256, 256, 64], "threads": [256, 1, 1],
                "grid": ["TilesX", "TilesY", "Batch"], "args": []}
 
