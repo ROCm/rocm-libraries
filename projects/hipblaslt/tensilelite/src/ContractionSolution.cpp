@@ -2020,6 +2020,37 @@ namespace TensileLite
             std::cout << "solution doesn't support configurable staggerU" << std::endl;
     }
 
+    bool ContractionSolution::pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const
+    {
+        if(!internalArgsSupport.pureGemmArgBit || problemType.groupedGemm)
+            return false;
+        // Features the pure-gemm pass has no copy of (the capability excludes them already).
+        if(problemType.useGradient || problemType.useE || problemType.useGateResidual
+           || problemType.useScaleCD || !problemType.useScaleAB.empty() || problemType.outputAmaxD
+           || problemType.outputPeerD || problem.getParams().deviceScalarAlpha())
+            return false;
+        if(problemType.useBeta)
+        {
+            // The kernel tests the bits of the beta kernarg, so -0.0 is not pure.
+            KernelArguments beta(false);
+            beta.append("beta", inputs.beta, problem.betaType());
+            auto const* bytes = static_cast<uint8_t const*>(beta.data());
+            for(size_t i = 0; i < beta.size(); i++)
+                if(bytes[i] != 0)
+                    return false;
+        }
+        if(problemType.useBias
+           && (problemType.stridedBatched ? inputs.bias : static_cast<void const*>(inputs.batchBias))
+                  != nullptr)
+            return false;
+        if(problemType.useScaleAlphaVec && inputs.scaleAlphaVec != nullptr)
+            return false;
+        if(problemType.activationType != ActivationType::None
+           && problem.getParams().activationEnum() != ActivationType::None)
+            return false;
+        return true;
+    }
+
     template <bool T_Debug, bool Legacy, typename KA>
     void ContractionSolution::kernelArgs(uint32_t                            gemmCount,
                                          uint32_t                            argType,
@@ -2308,9 +2339,14 @@ namespace TensileLite
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
+            uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);
+            if(T_Debug)
+                std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
+                          << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
+                          << std::endl;
             if(problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             3,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2330,7 +2366,7 @@ namespace TensileLite
             }
             else
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             0,
                                             rv.args,
                                             usesStreamKSpatialCluster()
