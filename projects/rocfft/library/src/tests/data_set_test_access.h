@@ -33,6 +33,11 @@ struct data_set_test_access
     {
         data_set.reorder_length_axes(order);
     }
+    static std::vector<data_set_t> compress_kernel_batches(std::vector<data_set_t> layouts)
+    {
+        data_set_t::compress_batch_axes_consistently_in(layouts, true);
+        return layouts;
+    }
     static void clear(data_set_t& data_set)
     {
         data_set.clear();
