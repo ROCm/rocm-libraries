@@ -57,6 +57,7 @@ Each parameter resolves independently, first match wins:
 | Module option | Default | CLI | Meaning |
 |---|---|---|---|
 | `WmmaQueueCoverCycles` | -1 = automatic, (queue depth - 1) x the next WMMA's latency (`stinkytofu-opt`: 0 = off) | `--wmma-queue-cover-cycles=N` | Cycles of queued WMMA work that must remain before a ds_load, filler or `tensor_load` may issue. Below N, and with room in the queue, the next ready WMMA goes first, so the pipe never runs dry. Forced picks (a promoted barrier) are not held. Useful range is up to about 64 (the pipe buffers 8 WMMAs of 8 cycles). 0 = queue model off: one WMMA at a time. |
+| `WmmaGapMsbBudget` | false | `--wmma-gap-msb-budget` | Cap the scheduled work between two WMMAs: at most 6 non-WMMA instructions and at most 3 VGPR MSB switches (`s_set_vgpr_msb`; the switch into the next WMMA is not counted). A non-WMMA pick that would break the cap issues the next ready WMMA instead. With no WMMA ready, or for a promoted pick, the cap is relaxed. Waits inserted after scheduling (`s_wait_*`, `s_nop`) are not counted. |
 
 The queue model runs only with `WmmaQueueCoverCycles != 0`, which is the production default.
 With 0, the schedule is the original single-window one. While it is on, a queue reset (the loop

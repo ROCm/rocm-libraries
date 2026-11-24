@@ -182,6 +182,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     resolvedKnobs.tensorLoadDsLoadGapCycles;
                 passFeatureConfig.dagFeatures.wmmaQueueCoverCycles =
                     moduleOptions.WmmaQueueCoverCycles;
+                passFeatureConfig.dagFeatures.wmmaGapMsbBudget = moduleOptions.WmmaGapMsbBudget;
                 passFeatureConfig.dagFeatures.wmmaRefillMode =
                     static_cast<PassFeatureConfig::WmmaRefillMode>(moduleOptions.WmmaRefillMode);
                 passFeatureConfig.dagFeatures.wmmaBatchSize =

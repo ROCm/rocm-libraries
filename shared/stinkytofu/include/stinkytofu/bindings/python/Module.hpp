@@ -152,6 +152,7 @@
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
+    X(WmmaGapMsbBudget, bool, false)      /* <= 6 insts / 3 MSB switches between WMMAs */          \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
     X(DsReadCreditLifetimeB64, int, 0)    /* b64 ds_read credit lifetime; 0 = shared lifetime */   \
     X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \

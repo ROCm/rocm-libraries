@@ -717,6 +717,36 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // -1 = unknown.
     int currentMsb_ = -1;
 
+    // WMMA gap budget (wmmaGapMsbBudget): non-WMMA picks and VGPR-MSB switches since the
+    // last WMMA, and the MSB the issued order leaves in effect. Per BB, not per region:
+    // InsertVgprMsbPass carries its MSB across region cuts.
+    static constexpr int kWmmaGapMaxInsts = 6;
+    static constexpr int kWmmaGapMaxMsbSwitches = 3;
+    int wmmaGapInsts_ = 0;
+    int wmmaGapMsbSwitches_ = 0;
+    int wmmaGapMsb_ = -1;
+    bool wmmaGapMsbBudgetOn() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.wmmaGapMsbBudget;
+    }
+    bool wmmaGapSwitchesMsb(const DAGNode* n) const {
+        return n->requiredMsb != -1 && n->requiredMsb != wmmaGapMsb_;
+    }
+    // Whether issuing \p n keeps the gap within budget: <= 6 instructions and <= 3 MSB switches.
+    bool wmmaGapAllows(const DAGNode* n) const {
+        const int switches = wmmaGapMsbSwitches_ + (wmmaGapSwitchesMsb(n) ? 1 : 0);
+        return wmmaGapInsts_ + 1 <= kWmmaGapMaxInsts && switches <= kWmmaGapMaxMsbSwitches;
+    }
+    void noteWmmaGapPick(const DAGNode* n) {
+        if (isMatrixInstruction(*n->inst)) {
+            wmmaGapInsts_ = 0;
+            wmmaGapMsbSwitches_ = 0;
+        } else {
+            ++wmmaGapInsts_;
+            if (wmmaGapSwitchesMsb(n)) ++wmmaGapMsbSwitches_;
+        }
+        if (n->requiredMsb != -1) wmmaGapMsb_ = n->requiredMsb;
+    }
+
     // Region ds_read totals: the relief paces against cumulative progress, so it needs the
     // region's totals as well as what has issued so far.
     int dsTotalThisRegion_ = 0;
@@ -2754,6 +2784,7 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
                   << (lastPickedNode_ ? std::to_string(lastPickedNode_->id) : std::string("none"))
                   << "\n");
     auto rememberPick = [this](DAGNode* node) {
+        noteWmmaGapPick(node);
         lastPickedNode_ = node;
         if (isBarrier(*node->inst)) barriersIssuedThisRegion_.insert(node->inst);
         noteSccChainIssue(node);
@@ -2857,6 +2888,17 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
             int pickKind = -1;
             int pickWait = 0;
             if (findSmallestPickableNonWmma(pickedDS, &smallestPickable, &pickKind, &pickWait)) {
+                // Over the WMMA gap budget: the next WMMA goes first (Phase E). With no WMMA
+                // ready the budget is relaxed.
+                if (wmmaGapMsbBudgetOn() && !wmmaGapAllows(smallestPickable)) {
+                    PASS_DEBUG(std::cerr
+                               << "[CDNA5 wmmaGapBudget] "
+                               << (wmmaQueue.empty() ? "relaxed" : "yield to WMMA")
+                               << " dagId=" << smallestPickable->id << " insts=" << wmmaGapInsts_
+                               << " msbSwitches=" << wmmaGapMsbSwitches_
+                               << " switches=" << wmmaGapSwitchesMsb(smallestPickable) << "\n");
+                    if (!wmmaQueue.empty()) break;
+                }
                 PASS_DEBUG(std::cerr << "[CDNA5 pickOne] NonWmmaFill picked dagId="
                                      << smallestPickable->id << " kind=" << pickKind
                                      << " wait=" << pickWait << " inWindow=" << inWindow << "\n");
@@ -3039,6 +3081,9 @@ void CDNA5ReadyQueue::onInit(IRList::iterator regionStart, IRList::iterator regi
     resetActiveWindow();
     carriedWar_.clear();
     openBarrierIds_.clear();
+    wmmaGapInsts_ = 0;
+    wmmaGapMsbSwitches_ = 0;
+    wmmaGapMsb_ = -1;
     nonWmmaFillsSinceActiveWmma_ = 0;
     fillsThisWindow_ = 0;
     windowTookWaitAluDs_ = false;

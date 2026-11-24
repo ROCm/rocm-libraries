@@ -37,6 +37,7 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/ir/asm/VgprMsbEncoding.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
@@ -3032,6 +3033,109 @@ std::string wdShape(const std::vector<std::string>& seq) {
     return s;
 }
 }  // namespace
+
+// Per gap between two WMMAs: {non-WMMA instructions, VGPR-MSB switches}. A switch is counted
+// as InsertVgprMsbPass emits one (a VGPR op whose computeRequiredMsb differs from the one in
+// effect); the switch into the closing WMMA is not counted.
+std::vector<std::pair<int, int>> wmmaGapMsbStats(const BasicBlock& block) {
+    std::vector<std::pair<int, int>> gaps;
+    int msb = -1;
+    bool open = false;
+    std::pair<int, int> gap{0, 0};
+    for (const IRBase& ir : block) {
+        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+        const auto* inst = cast<StinkyInstruction>(&ir);
+        if (inst->getHwInstDesc() == nullptr) continue;
+        const auto [required, hasVgpr] = computeRequiredMsb(inst);
+        const bool switches = hasVgpr && required != msb;
+        if (hasVgpr) msb = required;
+        if (isMatrixInstruction(*inst)) {
+            if (open) gaps.push_back(gap);
+            open = true;
+            gap = {0, 0};
+        } else if (open) {
+            ++gap.first;
+            if (switches) ++gap.second;
+        }
+    }
+    return gaps;
+}
+
+bool wmmaGapWithinMsbBudget(const std::pair<int, int>& gap) {
+    const auto [insts, switches] = gap;
+    return insts <= 6 && switches <= 3;
+}
+
+std::string dumpWmmaGaps(const std::vector<std::pair<int, int>>& gaps) {
+    std::string s;
+    for (const auto& [n, m] : gaps) s += std::to_string(n) + "/" + std::to_string(m) + " ";
+    return s;
+}
+
+// WmmaGapMsbBudget: ds_loads alternate between VGPR banks 0 and 1, so each one switches the
+// MSB. Off, a WMMA window takes more of them than the budget allows; on, every gap between two
+// WMMAs stays within 6 instructions and 3 MSB switches: the first takes 3 ds_loads.
+TEST_F(DAGSchedulerPassTest, WmmaGapMsbBudget_CapsMsbSwitchesBetweenWmmas) {
+    std::vector<std::pair<int, int>> gaps[2];
+    for (int v = 0; v < 2; ++v) {
+        SetUp();
+        for (int i = 0; i < 24; i++)
+            createMovableDsLoad(/*destReg=*/(i % 2 == 0 ? 0 : 256) + 100 + i * 4,
+                                /*addrReg=*/80, /*ldsToken=*/i + 1);
+        for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 1000 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsReadQueueDepth = 32;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 0;
+        pfc.dagFeatures.wmmaGapMsbBudget = v == 1;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        gaps[v] = wmmaGapMsbStats(*bb);
+        EXPECT_EQ(countStinkyInstructions(*bb), 30);
+    }
+    EXPECT_FALSE(std::all_of(gaps[0].begin(), gaps[0].end(), wmmaGapWithinMsbBudget))
+        << dumpWmmaGaps(gaps[0]);
+    EXPECT_TRUE(std::all_of(gaps[1].begin(), gaps[1].end(), wmmaGapWithinMsbBudget))
+        << dumpWmmaGaps(gaps[1]);
+    ASSERT_EQ(gaps[1].size(), 5u) << dumpWmmaGaps(gaps[1]);
+    EXPECT_EQ(gaps[1].front(), std::make_pair(3, 3)) << dumpWmmaGaps(gaps[1]);
+}
+
+// WmmaGapMsbBudget with every ds_load in one VGPR bank: only the first load of a gap switches
+// the MSB, so the instruction cap binds. Off, a WMMA window takes 7 of them; on, at most 6.
+TEST_F(DAGSchedulerPassTest, WmmaGapMsbBudget_CapsInstructionsBetweenWmmas) {
+    std::vector<std::pair<int, int>> gaps[2];
+    for (int v = 0; v < 2; ++v) {
+        SetUp();
+        for (int i = 0; i < 24; i++)
+            createMovableDsLoad(/*destReg=*/100 + i * 4, /*addrReg=*/80, /*ldsToken=*/i + 1);
+        for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 1000 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsReadQueueDepth = 32;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 0;
+        pfc.dagFeatures.wmmaGapMsbBudget = v == 1;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        gaps[v] = wmmaGapMsbStats(*bb);
+        EXPECT_EQ(countStinkyInstructions(*bb), 30);
+    }
+    const auto maxInsts = [](const std::vector<std::pair<int, int>>& g) {
+        int m = 0;
+        for (const auto& gap : g) m = std::max(m, gap.first);
+        return m;
+    };
+    EXPECT_GT(maxInsts(gaps[0]), 6) << dumpWmmaGaps(gaps[0]);
+    EXPECT_EQ(maxInsts(gaps[1]), 6) << dumpWmmaGaps(gaps[1]);
+    EXPECT_TRUE(std::all_of(gaps[1].begin(), gaps[1].end(), wmmaGapWithinMsbBudget))
+        << dumpWmmaGaps(gaps[1]);
+}
 
 // The queue model needs a cover other than 0. With cover 0 the schedule is the original
 // single-window one: while ds_loads are ready each WMMA window is filled, so the first two WMMAs
