@@ -1,12 +1,11 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Retained real store-D harness coverage for store trimming.
+"""Store-D harness coverage for store trimming.
 
-Feature nodes exercise deferred-body removal. Roundtrip nodes preserve exact
-stores and canaries; replacing the real buffer-store emitter with no stores
-breaks them. This harness masks incompatible sizes with subtile guards, so it
-is deliberately NOT used as a launch-refusal oracle. Full GEMM and launch-path
-coverage live in an external acceptance test outside this tree.
+Feature nodes exercise deferred-body removal (CPU). Roundtrip nodes (gfx950)
+preserve exact stores and canaries; replacing the real buffer-store emitter with
+no stores breaks them. This harness masks incompatible sizes with subtile guards,
+so it is deliberately NOT used as a launch-refusal oracle.
 """
 import math
 import re
@@ -15,7 +14,7 @@ import numpy as np
 import pytest
 
 import test_storeD_roundtrip as T
-from gpu_test_helpers import TileConfig, init_rocisa
+from gpu_test_helpers import TileConfig, init_rocisa, requires_gpu
 
 
 class _Kernel(dict):
@@ -86,7 +85,7 @@ for cfg in (C128, C256):
     CASES.append(("none", cfg, 17, 23))
 
 
-@pytest.mark.gpu
+@requires_gpu
 @pytest.mark.parametrize("use_bf16", [False, True], ids=["f32", "bf16"])
 @pytest.mark.parametrize("mode,cfg,si,sj", CASES,
                          ids=[f"{m}_{c.label}_m{si}n{sj}" for m, c, si, sj in CASES])
