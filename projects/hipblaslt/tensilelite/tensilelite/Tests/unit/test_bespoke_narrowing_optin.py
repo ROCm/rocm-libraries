@@ -18,9 +18,8 @@ import yaml
 
 pytestmark = pytest.mark.unit
 HERE = Path(__file__).parent
-STORE_LOGIC = HERE / "store_trim_data" / "gfx950_sk3_userargs_mt32x64.yaml"  # MT32x64
-EXACT_DATA = HERE / "exact_size_data"
-LOOP_LOGIC = HERE / "test_data" / "half_exit_gfx950_mt32x64.yaml"
+DATA = HERE / "test_data"
+LOOP_LOGIC = DATA / "half_exit_gfx950_mt32x64.yaml"  # MT32x64
 
 
 def write_logic(tmp_path, data, name):
@@ -60,14 +59,14 @@ def edge_bodies(source):
 
 
 def store_logic(af0=32, af1=64):
-    data = yaml.safe_load(STORE_LOGIC.read_text())
+    data = yaml.safe_load(LOOP_LOGIC.read_text())
     for solution in data["Solutions"]:
-        solution.update(AssertFree0ElementMultiple=af0, AssertFree1ElementMultiple=af1)
+        solution.update(AssertFree0ElementMultiple=af0, AssertFree1ElementMultiple=af1, GlobalSplitU=0)
     return data
 
 
 def exact_logic():
-    data = yaml.safe_load((EXACT_DATA / "gfx950_mt160.yaml").read_text())
+    data = yaml.safe_load((DATA / "exact_size_gfx950_mt160.yaml").read_text())
     data["Solutions"][0]["AssertSizeEqual"] = {0: 320, 1: 64}
     return data
 
@@ -107,14 +106,14 @@ def test_name_carries_opt_in_only_when_true(tmp_path):
 def test_exact_sizes_keep_edges_and_stock_name_without_opt_in(tmp_path, value):
     _, name, source = emit(tmp_path, with_key(exact_logic(), value), "stock_exact")
     assert edge_dispatch(source), "AssertSizeEqual without opt-in removed the edge dispatch"
-    stock = json.loads((EXACT_DATA / "stock_names.json").read_text())["160"]["symbol"]
+    stock = json.loads((DATA / "exact_size_stock_names.json").read_text())["160"]["symbol"]
     assert name == stock, "AssertSizeEqual without opt-in changed the stock kernel name"
 
 
 def test_exact_sizes_remove_edges_and_rename_with_opt_in(tmp_path):
     _, name, source = emit(tmp_path, with_key(exact_logic(), True), "bespoke_exact")
     assert edge_dispatch(source) == [] and edge_bodies(source) == []
-    stock = json.loads((EXACT_DATA / "stock_names.json").read_text())["160"]["symbol"]
+    stock = json.loads((DATA / "exact_size_stock_names.json").read_text())["160"]["symbol"]
     assert name != stock
 
 
@@ -131,7 +130,7 @@ def test_exact_k_removes_tail_with_opt_in(tmp_path):
 def test_contradicting_exact_size_refused_only_with_opt_in(tmp_path):
     from codegen_harness import solutions_from_logic
 
-    data = yaml.safe_load((EXACT_DATA / "gfx950_mt160.yaml").read_text())
+    data = yaml.safe_load((DATA / "exact_size_gfx950_mt160.yaml").read_text())
     data["Solutions"][0].update(AssertFree0ElementMultiple=64, AssertSizeEqual={0: 480})
     solutions = solutions_from_logic(write_logic(tmp_path, data, "stock_contradiction"))
     assert len(solutions) == 1 and solutions[0]["Valid"], "stock logic without opt-in must derive as before"

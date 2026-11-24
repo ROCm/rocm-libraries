@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 pytestmark = pytest.mark.unit
-DATA = Path(__file__).parent / "exact_size_data"
+DATA = Path(__file__).parent / "test_data"
 
 
 def write_logic(tmp_path, data, name):
@@ -36,7 +36,7 @@ def test_pretokenized_stamp_keeps_general_and_exact_identities(tmp_path, order):
     from tensilelite.SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
     from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions, groupKernelRecords
 
-    data = yaml.safe_load((DATA / "gfx950_mt160.yaml").read_text())
+    data = yaml.safe_load((DATA / "exact_size_gfx950_mt160.yaml").read_text())
     recipe = data["Solutions"][0]
     exact = copy.deepcopy(data)
     exact["Solutions"][0].update(AssertSizeEqual={0: 320, 1: 64}, BespokeNarrowing=True)

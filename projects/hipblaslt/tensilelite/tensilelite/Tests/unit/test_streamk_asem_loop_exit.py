@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-_LOGIC = Path(__file__).resolve().parent / "streamk_asem_data" / "gfx950_sk3_userargs_mt32x64.yaml"
+_LOGIC = Path(__file__).resolve().parent / "test_data" / "half_exit_gfx950_mt32x64.yaml"
 
 from loop_exit_test_helpers import (emit, dec_blocks as _dec_blocks,
                                     assemble as _assemble, has_single_iteration_escape,

@@ -18,12 +18,12 @@ import yaml
 from loop_exit_test_helpers import assemble, dec_blocks, pristine_default_solution
 
 pytestmark = pytest.mark.unit
-DATA = Path(__file__).parent / "exact_size_data"
+DATA = Path(__file__).parent / "test_data"
 LOOP = Path(__file__).parent / "test_data/half_exit_gfx950_mt32x64.yaml"
 
 
 def document(width=160):
-    return copy.deepcopy(yaml.safe_load((DATA / f"gfx950_mt{width}.yaml").read_text()))
+    return copy.deepcopy(yaml.safe_load((DATA / f"exact_size_gfx950_mt{width}.yaml").read_text()))
 
 
 def write_logic(tmp_path, data, name="exact"):
@@ -246,7 +246,7 @@ def test_stock_generated_kernel_names_unchanged(tmp_path, width):
     from tensilelite.SolutionStructs.Naming import getKernelNameMin, getKernelFileBase
 
     kernel, = generateKernelObjectsFromSolutions(solutions_from_logic(write_logic(tmp_path, document(width))))
-    expected = json.loads((DATA / "stock_names.json").read_text())[str(width)]
+    expected = json.loads((DATA / "exact_size_stock_names.json").read_text())[str(width)]
     assert getKernelNameMin(kernel, False) == expected["symbol"], "stock generated symbol changed"
     assert getKernelFileBase(False, kernel) == expected["artifact"], "stock artifact name changed"
 

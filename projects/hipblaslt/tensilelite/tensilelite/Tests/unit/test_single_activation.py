@@ -25,7 +25,7 @@ from tensilelite.SolutionStructs.Problem import ProblemType
 
 pytestmark = pytest.mark.unit
 HERE = Path(__file__).resolve().parent
-LOGIC = HERE / "test_data/single_activation/gfx950_Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs.yaml"
+LOGIC = HERE / "test_data/single_activation_gfx950_bbs_sk5.yaml"
 CODEGEN = HERE / "characterization/_codegen"
 FORWARD = ("gelu", "relu", "silu", "clamp")
 ENUMS = {"gelu": "Gelu", "relu": "Relu", "silu": "Silu", "clamp": "Clamp"}

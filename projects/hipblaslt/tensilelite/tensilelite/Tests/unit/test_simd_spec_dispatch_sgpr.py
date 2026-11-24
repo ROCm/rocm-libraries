@@ -29,10 +29,10 @@ from rocisa.register import RegisterPool
 
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
-_DATA = Path(__file__).resolve().parent / "simd_spec_dispatch_data"
-# Origami SK5 #80 trimmed (MT256x256x64, CMS, AdaptiveGemm=1, AF0EM=256, ASEM=64,
+_DATA = Path(__file__).resolve().parent / "test_data"
+# Origami SK #80 trimmed (MT256x256x64, CMS, AdaptiveGemm=1, AF0EM=256, ASEM=64,
 # StreamKForceDPOnly=1).
-_LOGIC_80 = _DATA / "gfx950_sk5_fdpo_cms_mt256x256.yaml"
+_LOGIC_80 = _DATA / "half_exit_gfx950_cms_mt256x256.yaml"
 
 
 def _amdclang():
@@ -125,7 +125,7 @@ def test_force_dp_only_mt256_cms_sk3_emits_and_assembles(tmp_path):
     """#80 as StreamK=3 + ForceDPOnly (normalized to TileProcessingStrategy=
     DataParallel, WorkAssignment=StaticGrid): the simdSpecDispatch temporaries
     fit the SGPR budget."""
-    _, src, err = _emit_variant(tmp_path, "fdpo3", _LOGIC_80, sol={"StreamK": 3})
+    _, src, err = _emit_variant(tmp_path, "fdpo3", _LOGIC_80, sol={"StreamK": 3, "GlobalSplitU": 0})
     assert err == 0
     assert re.search(r"_TPSDP_", src) and re.search(r"_WASG_", src)
     assert "AddressFlags" not in src and "AddressWS" not in src

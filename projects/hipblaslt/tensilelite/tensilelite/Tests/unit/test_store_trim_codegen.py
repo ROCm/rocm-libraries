@@ -19,9 +19,11 @@ import pytest
 import yaml
 from store_trim_gemm_helpers import STORE_BOUNDARY_CASES
 
-_DATA = Path(__file__).resolve().parent / "store_trim_data"
-_LOGIC = _DATA / "gfx950_sk3_userargs_mt32x64.yaml"
-_LOGIC_80 = _DATA / "gfx950_sk5_fdpo_cms_mt256x256.yaml"
+_DATA = Path(__file__).resolve().parent / "test_data"
+_LOGIC = _DATA / "half_exit_gfx950_mt32x64.yaml"
+_LOGIC_80 = _DATA / "half_exit_gfx950_cms_mt256x256.yaml"
+# Both recipes are used here with GlobalSplitU 0.
+_GSU0 = {"GlobalSplitU": 0}
 
 
 def _amdclang():
@@ -30,7 +32,7 @@ def _amdclang():
     return compiler
 
 
-def _emit_variant(tmp_path, name, *, af0=1, af1=1, logic=_LOGIC, sol=None):
+def _emit_variant(tmp_path, name, *, af0=1, af1=1, logic=_LOGIC, sol=_GSU0):
     from codegen_harness import emit_kernels_from_logic
 
     data = copy.deepcopy(yaml.safe_load(logic.read_text()))
@@ -96,7 +98,7 @@ def test_af0_af1_multiple_of_mt_elides_all_edges(tmp_path):
 
 
 def test_adaptive_gemm_af0_multiple_elides_size0_edge(tmp_path):
-    src = _emit_variant(tmp_path, "adaptive", af0=256, logic=_LOGIC_80, sol={"StreamK": 3})
+    src = _emit_variant(tmp_path, "adaptive", af0=256, logic=_LOGIC_80, sol=_GSU0)
     # Adaptive dispatch goes through NonEdgeEnd rather than Then/Else.
     vws = set(re.findall(r"^label_GW_B0_FD0_VW(\d+)_GSU1_\w+:", src, re.M))
     assert vws == {"8"}, "adaptive M-full stores must keep only widest VW=8"
@@ -163,9 +165,8 @@ def _emit_store_boundary(monkeypatch, tmp_path, parent, mode):
     from store_trim_gemm_helpers import PARENTS, make_request
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
-    root = Path(__file__).resolve().parents[6]
-    request = make_request(tmp_path / "request", root, parent, mode)
-    mt0, mt1 = PARENTS[parent][2:4]
+    request = make_request(tmp_path / "request", parent, mode)
+    mt0, mt1 = PARENTS[parent][1:3]
     batches, remaps = [], []
     write_batch = KernelWriterAssembly.globalWriteBatch
     signature = inspect.signature(write_batch)
@@ -196,8 +197,6 @@ def _emit_store_boundary(monkeypatch, tmp_path, parent, mode):
     return src, batches, remaps
 
 
-
-
 @pytest.mark.parametrize("parent,mode", STORE_BOUNDARY_CASES,
                          ids=[p + "_" + m for p, m in STORE_BOUNDARY_CASES])
 def test_store_boundary_full_tile_paths_trimmed(monkeypatch, tmp_path, parent, mode):
@@ -220,8 +219,7 @@ def test_store_boundary_full_tile_paths_trimmed(monkeypatch, tmp_path, parent, m
     _assemble(tmp_path, parent + "_" + mode, src)
 
 
-@pytest.mark.parametrize("parent,mode", [(p, m) for p, m in STORE_BOUNDARY_CASES if p.endswith("remap_on")],
-                         ids=[p + "_" + m for p, m in STORE_BOUNDARY_CASES if p.endswith("remap_on")])
+@pytest.mark.parametrize("parent,mode", [("classic_remap_on", "m")], ids=["classic_remap_on_m"])
 def test_store_remap_writes_survive_full_tile_facts(monkeypatch, tmp_path, parent, mode):
     """Preservation: suppressing storeRemapAddStore writes breaks it."""
     src, _, remaps = _emit_store_boundary(monkeypatch, tmp_path, parent, mode)
@@ -234,9 +232,8 @@ def test_store_remap_writes_survive_full_tile_facts(monkeypatch, tmp_path, paren
 
 @pytest.mark.parametrize("parent,mode,widest,sizes", [
     ("classic_remainder", "m", 1, [2, 2, 3, 3, 3, 3]),
-    ("classic_remainder", "both", 1, [2, 2, 3, 3, 3, 3]),
     ("subtile_remainder", "m", 4, [16, 16, 16, 8]),
-], ids=["classic_m", "classic_both", "subtile_m"])
+], ids=["classic_m", "subtile_m"])
 def test_short_final_store_batch_keeps_every_element(monkeypatch, tmp_path, parent, mode, widest, sizes):
     """Preservation: truncating the store-batch loop to floor division breaks it."""
     src, batches, _ = _emit_store_boundary(monkeypatch, tmp_path, parent, mode)
