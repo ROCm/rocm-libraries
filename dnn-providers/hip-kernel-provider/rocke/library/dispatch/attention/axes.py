@@ -377,7 +377,7 @@ _RDNA_WMMA_AXES: Tuple[KnobAxis, ...] = (
     _choices_axis("wave_pair", (True, False)),
     _choices_axis("block_n", (16, 32, 64)),
     _choices_axis("waves_per_eu", (0, 1, 2, 4)),
-    _choices_axis("scheduler_strategy", (None, "max-ilp")),
+    _choices_axis("scheduler_strategy", (None, "max-ilp", "max-memory-clause")),
     _choices_axis("lazy_rescale", (True, False)),
     _choices_axis("k_pad", (0, 8, 16)),
     _choices_axis("v_pad", (0, 8, 16)),

@@ -17,6 +17,7 @@ from dispatch.attention import (
     attention_candidates,
     attention_tuning_spec,
     dispatch_attention,
+    tuning_spec_with_knobs,
 )
 from dispatch.attention.axes import (
     WMMA_DECODE_PATH_FIELDS,
@@ -773,6 +774,29 @@ _DECODE_KNOBS = {
     "fp8_cvt",
     "tanh_fast",
 }
+
+
+@pytest.mark.parametrize("arch", RDNA_WMMA_ARCHES)
+def test_max_memory_clause_is_a_replayable_prefill_opt_in(arch):
+    def strategies(path):
+        axis = next(a for a in tuning_axes(arch, path) if a.name == "scheduler_strategy")
+        return {choice[0][1] for choice in axis.choices if choice}
+
+    assert strategies("wmma") == {None, "max-ilp", "max-memory-clause"}
+    assert strategies("wmma_decode") == {None, "max-ilp"}
+    req = _request(arch=arch, layout="dense", mask_type=AttentionMaskType.TOP_LEFT_CAUSAL)
+    for dtype in ("fp16", "bf16"):
+        auto = dispatch_attention(dataclasses.replace(req, dtype=dtype)).spec
+        assert (auto.block_m, auto.block_n, auto.scheduler_strategy) == (128, 32, None)
+
+    spec_id = tuned_wmma_selectors(arch, "prefill")[1]
+    tuned = tuning_spec_with_knobs(
+        req, spec_id, {"block_m": 64, "scheduler_strategy": "max-memory-clause"}
+    )
+    assert (tuned.kernel_spec.bm, tuned.kernel_spec.block_n) == (64, 32)
+    assert tuned.kernel_spec.kernel_name().endswith("_sched_max_memory_clause")
+    assert tuned.build(arch).attrs["scheduler_strategy"] == "max-memory-clause"
+    assert attention_tuning_spec(req, spec_id, tuned.tuning_id, dict(tuned.knobs)) == tuned
 
 
 class TestRdnaWmmaTunedCandidates(unittest.TestCase):

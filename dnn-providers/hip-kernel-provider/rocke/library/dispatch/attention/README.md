@@ -545,6 +545,13 @@ Other supported views bind the original object and its original launch grid;
 `binding.launch.kernel_spec` identifies the object loaded for that launch.
 Only the geometry changes, not the mask arguments or optional natural-log LSE.
 
+The RDNA prefill tuning space also accepts the named
+`scheduler_strategy="max-memory-clause"` opt-in. In particular, an FP16 D128
+causal BM64/BN32 configuration can request it explicitly through
+`tuning_spec_with_knobs`; automatic routing, BF16 defaults and the decode knob
+space are unchanged. The larger D128 auto tile and the D64 cutoff remain as
+documented above.
+
 The request describes layout (`dense`, `ragged`, or `paged`, power-of-two
 pages) and score features (`use_softcap`, `use_sinks`, `use_alibi`,
 `use_qq_bias`, legacy `sliding_window`, optional `window_right`, or explicit
