@@ -214,6 +214,60 @@ static int make_cfg_3d(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch
     return 0;
 }
 
+/* fp32 on the native fp32 MFMA atoms: the K-packed MFMA phase on gfx950, with
+ * the row pad DgradConvSpec.default_lds_k_pad picks. Keep in lockstep with
+ * _f32_k_pack_spec() in conv_implicit_gemm_dgrad_emit.py (which lists what
+ * each index covers). */
+static int make_cfg_f32_k_pack(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    const int stride = (idx == 78) ? 2 : 1;
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, stride, stride, 1, 1, 1, 1);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 4;
+    spec->tile_k = 32;
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 77:
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 4;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    case 78:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 16;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    case 79:
+        spec->tile_k = 8;
+        spec->pipeline = "compv3";
+        spec->vector_size_a = 2;
+        spec->vector_size_b = 2;
+        break;
+    case 80:
+        *arch = "gfx942";
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -234,6 +288,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
     if(idx >= 71 && idx <= 76)
         return make_cfg_3d(idx, spec, arch);
+    if(idx >= 77 && idx <= 80)
+        return make_cfg_f32_k_pack(idx, spec, arch);
 
     switch(idx)
     {

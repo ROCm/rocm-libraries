@@ -199,6 +199,29 @@ static int _dgrad_default_lds_k_pad(int tile_k)
 static rocke_conv_lds_layout_t _dgrad_effective_lds_layout(const rocke_dgrad_conv_spec_t* spec);
 static const char* _dgrad_mma_family(const char* arch);
 
+/* Python _f32_k_pack_applies / _dgrad_f32_k_pack: atoms per packed K step of
+ * the fp32 MFMA phase (1 = one atom per step). On the K-packed arch, fp32
+ * storage and compute, wave64, M-outer, outside the wavelet pipeline: the
+ * widest power of two up to ROCKE_DGRAD_F32_K_PACK_MAX dividing the atom count
+ * of a K tile whose M-outer row stride keeps every packed read aligned. */
+static int _dgrad_f32_k_pack(const rocke_dgrad_conv_spec_t* s, const char* arch)
+{
+    if(!arch || strcmp(arch, ROCKE_DGRAD_F32_K_PACK_ARCH) != 0)
+        return 1;
+    if(s->wave_size != 64 || !s->dtype_a || strcmp(s->dtype_a, "fp32") != 0 || !s->dtype_b
+       || strcmp(s->dtype_b, "fp32") != 0 || s->mma_dtype != NULL || s->lds_k_outer
+       || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+        return 1;
+    rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
+    if(layout.swizzle != NULL)
+        return 1;
+    int k_atoms = rocke_dgrad_conv_spec_k_atoms_per_tile_k(s);
+    int k_pack = ROCKE_DGRAD_F32_K_PACK_MAX;
+    while(k_pack > 1 && ((k_atoms % k_pack) != 0 || (layout.row_stride % k_pack) != 0))
+        k_pack /= 2;
+    return k_pack;
+}
+
 /* Python _dgrad_lds_charge: (A/B bytes, C bytes, total bytes) of LDS the
  * builder allocates. One A and one B tile whatever the pipeline (compv4 is a
  * schedule policy here; async_dma / unroll_k are rejected). The spec has no
@@ -3173,6 +3196,8 @@ static rocke_kernel_def_t*
             = (a_per_lane + ROCKE_CONV_TF32_LDS_LOAD_MAX - 1) / ROCKE_CONV_TF32_LDS_LOAD_MAX;
         mfma_issues_per_atom = rocke_conv_mfma_issues_per_mma(op);
     }
+    /* Python k_pack: atoms per packed K step of the MFMA phase. */
+    const int k_pack = is_wmma ? 1 : _dgrad_f32_k_pack(spec, arch);
 
     // ---- 1D grid: block_id_x covers all sub-GEMMs' tiles ----
     rocke_value_t* flat_block_id = rocke_b_block_id_x(b);
@@ -4207,11 +4232,14 @@ static rocke_kernel_def_t*
             for(int i = 0; i < num_accs; i++)
                 new_accs[i] = in_vars[i];
 
-            for(int kk = 0; kk < k_atoms; kk++)
+            /* k_pack > 1: one packed step reads k_pack atoms' K columns per
+             * lane and issues the k_pack atoms, atom j on element j. */
+            for(int kk = 0; kk < k_atoms / k_pack; kk++)
             {
-                rocke_value_t* _cb_mul = rocke_b_mul(b, k_blk, rocke_b_const_i32(b, a_per_lane));
-                rocke_value_t* col_base
-                    = rocke_b_add(b, _cb_mul, rocke_b_const_i32(b, kk * spec->warp_tile_k));
+                rocke_value_t* _cb_mul
+                    = rocke_b_mul(b, k_blk, rocke_b_const_i32(b, a_per_lane * k_pack));
+                rocke_value_t* col_base = rocke_b_add(
+                    b, _cb_mul, rocke_b_const_i32(b, kk * spec->warp_tile_k * k_pack));
 
                 rocke_value_t* a_rows[ROCKE_CONV_MAX_ACCS];
                 for(int mi = 0; mi < mfmas_m; mi++)
@@ -4224,7 +4252,7 @@ static rocke_kernel_def_t*
                     if(a_row_map)
                         a_row = (*a_row_map)(a_row);
                     a_rows[mi] = rocke_conv_load_mma_operand(
-                        b, A_smem, a_row, col_base, a_per_lane, smem_dtype, is_tf32);
+                        b, A_smem, a_row, col_base, a_per_lane * k_pack, smem_dtype, is_tf32);
                 }
 
                 rocke_value_t* b_cols[ROCKE_CONV_MAX_ACCS];
@@ -4257,25 +4285,35 @@ static rocke_kernel_def_t*
                         warp_n_off,
                         rocke_b_add(b, rocke_b_const_i32(b, ni * spec->warp_tile_n), n_in_atom));
                     b_cols[ni] = rocke_conv_load_mma_operand(
-                        b, B_src, b_row, col_base, b_per_lane, smem_dtype, is_tf32);
+                        b, B_src, b_row, col_base, b_per_lane * k_pack, smem_dtype, is_tf32);
                 }
 
-                int flat = 0;
-                for(int mi = 0; mi < mfmas_m; mi++)
+                for(int j = 0; j < k_pack; j++)
                 {
-                    for(int ni = 0; ni < mfmas_n; ni++)
+                    int flat = 0;
+                    for(int mi = 0; mi < mfmas_m; mi++)
                     {
-                        new_accs[flat]
-                            = rocke_conv_emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat]);
-                        flat++;
+                        for(int ni = 0; ni < mfmas_n; ni++)
+                        {
+                            rocke_value_t* a_op = a_rows[mi];
+                            rocke_value_t* b_op = b_cols[ni];
+                            if(k_pack > 1)
+                            {
+                                a_op = rocke_b_vec_extract(b, a_op, j);
+                                b_op = rocke_b_vec_extract(b, b_op, j);
+                            }
+                            new_accs[flat]
+                                = rocke_conv_emit_mfma(b, atom, a_op, b_op, new_accs[flat]);
+                            flat++;
+                        }
                     }
                 }
 
                 rocke_schedule_policy_emit_after_mfma_step(&schedule,
                                                            b,
                                                            (mfmas_m + mfmas_n) * ds_reads_per_frag,
-                                                           mfmas_m * mfmas_n
-                                                               * mfma_issues_per_atom);
+                                                           mfmas_m * mfmas_n * mfma_issues_per_atom
+                                                               * k_pack);
             }
         }
         else if(is_wmma)

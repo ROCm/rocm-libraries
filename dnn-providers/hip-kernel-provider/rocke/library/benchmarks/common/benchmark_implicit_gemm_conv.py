@@ -2767,6 +2767,19 @@ def _build_dgrad_one(args_tuple):
             arch=arch, wave_size=target.wave_size, pipeline=pipeline
         ),
     )
+    # The M-outer row pad the AOT cache builds for this combo (the K-packed
+    # fp32 phase); None keeps the spec default.
+    _k_pad = DgradConvSpec.default_lds_k_pad(
+        arch=arch,
+        tile_k=tile_k,
+        dtype_a=spec.data.mma_a,
+        dtype_b=spec.data.mma_b,
+        lds_k_outer=spec.lds_k_outer,
+        wave_size=target.wave_size,
+        pipeline=pipeline,
+    )
+    if _k_pad is not None:
+        spec = dc_replace(spec, lds_k_pad=_k_pad)
     ok, _ = is_valid_dgrad_spec(spec, arch)
     if not ok:
         return None

@@ -1246,6 +1246,8 @@ def _spec(idx: int):
         return _split_k_cshuffle_spec(idx)
     if 71 <= idx <= 76:
         return _3d_spec(idx)
+    if 77 <= idx <= 80:
+        return _f32_k_pack_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1462,6 +1464,76 @@ def _3d_spec(idx: int):
     if idx == 76:
         base.update(split_k=2)
     return DgradConvSpec(**base), "gfx950"
+
+
+# fp32 on the native fp32 MFMA atoms: the K-packed MFMA phase on gfx950
+# (_dgrad_f32_k_pack), with the row pad DgradConvSpec.default_lds_k_pad picks.
+# N=2 16x16 C=K=64 3x3 pad 1, 64x64 tile, 2x2 warps, 4-wide loads. Keep in
+# lockstep with make_cfg_f32_k_pack() in conv_implicit_gemm_dgrad_emit.c.
+#   77: 16x16x4, tile_k 32, stride 1 tap_outer_k, compv4/cshuffle (k_pack 4)
+#   78: 32x32x2, tile_k 16, stride 2 (tilde sub-GEMMs), mem/default (k_pack 4)
+#   79: 16x16x4, tile_k 8, stride 1, compv3/default, 2-wide loads, default pad
+#       (k_pack 2)
+#   80: gfx942 16x16x4, tile_k 32: not K-packed (one atom per step)
+_FP32 = ConvDataSpec("fp32", "fp32", "fp32")
+
+
+def _f32_k_pack_spec(idx: int):
+    arch, wt, tile_k, stride, kw = {
+        77: (
+            "gfx950",
+            (16, 16, 4),
+            32,
+            1,
+            dict(
+                tap_outer_k=True,
+                pipeline="compv4",
+                epilogue="cshuffle",
+                lds_k_pad=4,
+            ),
+        ),
+        78: ("gfx950", (32, 32, 2), 16, 2, dict(lds_k_pad=4)),
+        79: (
+            "gfx950",
+            (16, 16, 4),
+            8,
+            1,
+            dict(pipeline="compv3", vector_size_a=2, vector_size_b=2),
+        ),
+        80: ("gfx942", (16, 16, 4), 32, 1, {}),
+    }[idx]
+    base = {
+        "problem": _cp(
+            N=2,
+            Hi=16,
+            Wi=16,
+            C=64,
+            K=64,
+            Y=3,
+            X=3,
+            sH=stride,
+            sW=stride,
+            pH=1,
+            pW=1,
+        ),
+        "data": _FP32,
+        "tile_m": 64,
+        "tile_n": 64,
+        "tile_k": tile_k,
+        "warp_m": 2,
+        "warp_n": 2,
+        "warp_tile_m": wt[0],
+        "warp_tile_n": wt[1],
+        "warp_tile_k": wt[2],
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 4,
+        "vector_size_b": 4,
+    }
+    base.update(kw)
+    if base["epilogue"] == "cshuffle":
+        base["vector_size_c"] = 4
+    return DgradConvSpec(**base), arch
 
 
 def main() -> int:

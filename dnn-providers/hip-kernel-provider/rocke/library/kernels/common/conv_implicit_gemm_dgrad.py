@@ -776,6 +776,72 @@ def _default_lds_k_pad(tile_k: int) -> int:
     return 8 if tile_k >= 16 else 0
 
 
+# fp32 on the native fp32 MFMA atoms (16x16x4, 32x32x2): an atom takes one
+# element per lane, so the plain MFMA phase reads every operand fragment with a
+# ds_read_b32. Where the atom count of a K tile allows, the K-packed phase reads
+# K_PACK consecutive K elements per lane in one ds_read_b{64,128} and issues
+# K_PACK atoms, atom j taking element j: lane group g covers K columns
+# g*K_PACK .. g*K_PACK + K_PACK - 1 of each packed step instead of one column
+# per atom. A and B use the same mapping, so every K column still meets its
+# partner exactly once; only the summation order changes. Arches whose fp32
+# dgrad was measured with it; mirrors ROCKE_DGRAD_F32_K_PACK_ARCH.
+_F32_K_PACK_ARCHES = frozenset({"gfx950"})
+_F32_K_PACK_MAX = 4
+# The M-outer row pad that goes with the K-packed phase (see
+# DgradConvSpec.default_lds_k_pad).
+_F32_K_PACK_LDS_K_PAD = 4
+
+
+def _f32_k_pack_applies(
+    arch: str,
+    *,
+    dtype_a: str,
+    dtype_b: str,
+    mma_dtype: Optional[str],
+    lds_k_outer: bool,
+    wave_size: int,
+    pipeline: str,
+) -> bool:
+    """Whether the K-packed fp32 MFMA phase is the one this kernel runs."""
+    return (
+        arch in _F32_K_PACK_ARCHES
+        and wave_size == 64
+        and dtype_a == "fp32"
+        and dtype_b == "fp32"
+        and mma_dtype is None
+        and not lds_k_outer
+        and pipeline != "wavelet"
+    )
+
+
+def _dgrad_f32_k_pack(spec: "DgradConvSpec", arch: str) -> int:
+    """Atoms per packed K step of the MFMA phase; 1 is the plain phase.
+
+    The widest power of two up to ``_F32_K_PACK_MAX`` that divides the atom
+    count of a K tile, provided the M-outer row stride keeps every packed read
+    aligned to its width. Mirrors ``_dgrad_f32_k_pack`` in the C++ engine.
+    """
+    if not _f32_k_pack_applies(
+        arch,
+        dtype_a=spec.data.dtype_a,
+        dtype_b=spec.data.dtype_b,
+        mma_dtype=spec.data.mma_dtype,
+        lds_k_outer=spec.lds_k_outer,
+        wave_size=spec.wave_size,
+        pipeline=spec.pipeline,
+    ):
+        return 1
+    layout = spec.effective_lds_layout()
+    if layout.swizzle is not None:
+        return 1
+    k_pack = _F32_K_PACK_MAX
+    while k_pack > 1 and (
+        spec.k_atoms_per_tile_k % k_pack or layout.row_stride % k_pack
+    ):
+        k_pack //= 2
+    return k_pack
+
+
 # Upper bound on fp32 accumulators per lane accepted by is_valid_dgrad_spec.
 # Mirrors ROCKE_DGRAD_MAX_ACC_REGS_PER_LANE.
 _MAX_ACC_REGS_PER_LANE = 256
@@ -1106,6 +1172,45 @@ class DgradConvSpec:
             return False
         # 16-bit free-axis width > 1 requires an even channel run.
         return cpg % 2 == 0
+
+    @staticmethod
+    def default_lds_k_pad(
+        *,
+        arch: str,
+        tile_k: int,
+        dtype_a: str,
+        dtype_b: str,
+        lds_k_outer: bool = False,
+        wave_size: int = 64,
+        pipeline: str = "mem",
+    ) -> Optional[int]:
+        """The M-outer LDS row pad for this spec, or ``None`` for the default.
+
+        Selection policy only, in the same role as ``default_lds_k_outer``: the
+        ``lds_k_pad`` field still defaults to ``None`` (a pad of 8), so callers
+        that build specs for the cache or a sweep ask this what to pass.
+
+        ``dtype_a`` / ``dtype_b`` are the compute dtypes (``"tf32"`` for a TF32
+        kernel). It answers only for the K-packed fp32 MFMA phase
+        (``_dgrad_f32_k_pack``), whose fragment reads are ``ds_read_b128``: a
+        row stride of ``tile_k + 4`` elements is conflict-free for the 32x32x2
+        atom's 32 rows and costs the 16x16x4 atom at most one extra pass, where
+        the flat pad of 8 is 2-way on 32x32x2; on the swept fp32 cases it is
+        the faster of the two on both atoms.
+        """
+        if tile_k < 16:
+            return None
+        if not _f32_k_pack_applies(
+            arch,
+            dtype_a=dtype_a,
+            dtype_b=dtype_b,
+            mma_dtype=None,
+            lds_k_outer=lds_k_outer,
+            wave_size=wave_size,
+            pipeline=pipeline,
+        ):
+            return None
+        return _F32_K_PACK_LDS_K_PAD
 
     # ---- dgrad GEMM dimensions ----
 
@@ -2340,6 +2445,8 @@ def _build_tilde_dgrad(
     if spec.data.is_tf32:
         _ds_reads_per_frag = -(-a_per_lane // _TF32_LDS_LOAD_MAX)
         _mfma_issues_per_atom = _mfma_issues_per_mma(op)
+    # Atoms per packed K step of the MFMA phase (1: one atom per step).
+    k_pack = _dgrad_f32_k_pack(spec, arch) if op.family == "mma" else 1
 
     block_m, block_n, block_k = spec.tile_m, spec.tile_n, spec.tile_k
 
@@ -3020,10 +3127,13 @@ def _build_tilde_dgrad(
         warp_m_off = grid.warp_m_off(b)
         warp_n_off = grid.warp_n_off(b)
         new_accs: List[Value] = list(iter_vars)
-        for kk in range(k_atoms):
+        # k_pack > 1: one packed step reads k_pack atoms' K columns per lane
+        # (lane group k_blk holds columns k_blk * k_pack ..) and issues the
+        # k_pack atoms, atom j on element j of A and B alike.
+        for kk in range(k_atoms // k_pack):
             col_base = b.add(
-                b.mul(k_blk, b.const_i32(a_per_lane)),
-                b.const_i32(kk * spec.warp_tile_k),
+                b.mul(k_blk, b.const_i32(a_per_lane * k_pack)),
+                b.const_i32(kk * spec.warp_tile_k * k_pack),
             )
             a_rows = []
             for mi in range(mfmas_m):
@@ -3039,7 +3149,7 @@ def _build_tilde_dgrad(
                         A_src,
                         a_row,
                         col_base,
-                        a_per_lane,
+                        a_per_lane * k_pack,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
                     )
@@ -3067,21 +3177,26 @@ def _build_tilde_dgrad(
                         B_src,
                         b_row,
                         col_base,
-                        b_per_lane,
+                        b_per_lane * k_pack,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
                     )
                 )
-            flat = 0
-            for mi in range(mfmas_m):
-                for ni in range(mfmas_n):
-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
-                    new_accs[flat] = acc
-                    flat += 1
+            for j in range(k_pack):
+                flat = 0
+                for mi in range(mfmas_m):
+                    for ni in range(mfmas_n):
+                        a_op, b_op = a_rows[mi], b_cols[ni]
+                        if k_pack > 1:
+                            a_op = b.vec_extract(a_op, j)
+                            b_op = b.vec_extract(b_op, j)
+                        acc = _emit_mfma(b, atom, a_op, b_op, new_accs[flat])
+                        new_accs[flat] = acc
+                        flat += 1
             schedule.emit_after_mfma_step(
                 b,
                 ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
-                mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom,
+                mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom * k_pack,
             )
         return new_accs
 

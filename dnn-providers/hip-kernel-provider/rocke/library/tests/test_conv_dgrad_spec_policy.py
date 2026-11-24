@@ -928,3 +928,120 @@ class TestAotSplitKCover(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _mfma_ops(kernel):
+    """(name, operand count) of every MMA op in ``kernel``, in emission order."""
+    out = []
+
+    def walk(ops):
+        for op in ops:
+            if "mma" in op.name or "mfma" in op.name:
+                out.append(op)
+            for r in getattr(op, "regions", ()) or ():
+                walk(r.ops)
+
+    walk(kernel.body.ops)
+    return out
+
+
+def _f32_spec(wt=16, tile_k=32, **kw):
+    atom_k = {16: 4, 32: 2}[wt]
+    base = dict(
+        dtype="fp32",
+        lds_k_outer=False,
+        warp_tile_m=wt,
+        warp_tile_n=wt,
+        warp_tile_k=atom_k,
+        tile_k=tile_k,
+        vector_size_a=4,
+        vector_size_b=4,
+        vector_size_c=4,
+    )
+    base.update(kw)
+    return _spec(**base)
+
+
+class TestF32KPack(unittest.TestCase):
+    """The K-packed fp32 MFMA phase and the row pad that goes with it."""
+
+    def test_default_lds_k_pad_policy(self):
+        pad = DgradConvSpec.default_lds_k_pad
+        kw = dict(tile_k=32, dtype_a="fp32", dtype_b="fp32")
+        self.assertEqual(pad(arch="gfx950", **kw), 4)
+        for pipeline in ("compv3", "compv4"):
+            self.assertEqual(pad(arch="gfx950", pipeline=pipeline, **kw), 4)
+        # Not the K-packed phase: keep the spec default.
+        self.assertIsNone(pad(arch="gfx942", **kw))
+        self.assertIsNone(pad(arch="gfx950", lds_k_outer=True, **kw))
+        self.assertIsNone(pad(arch="gfx950", pipeline="wavelet", **kw))
+        self.assertIsNone(pad(arch="gfx950", wave_size=32, **kw))
+        self.assertIsNone(pad(arch="gfx950", tile_k=8, dtype_a="fp32", dtype_b="fp32"))
+        for dt in ("tf32", "fp16", "bf16"):
+            self.assertIsNone(pad(arch="gfx950", tile_k=32, dtype_a=dt, dtype_b=dt))
+
+    def test_k_pack_degree(self):
+        kp = dgrad_mod._dgrad_f32_k_pack
+        # 16x16x4: 8 atoms per 32-deep tile, 2 per 8-deep one, 1 per 4-deep one.
+        self.assertEqual(kp(_f32_spec(tile_k=32, lds_k_pad=4), "gfx950"), 4)
+        self.assertEqual(kp(_f32_spec(tile_k=8), "gfx950"), 2)
+        self.assertEqual(kp(_f32_spec(tile_k=4), "gfx950"), 1)
+        # 32x32x2: 8 atoms per 16-deep tile.
+        self.assertEqual(kp(_f32_spec(wt=32, tile_k=16, lds_k_pad=4), "gfx950"), 4)
+        # A row stride that only keeps 8-byte reads aligned.
+        self.assertEqual(kp(_f32_spec(tile_k=16, lds_k_pad=2), "gfx950"), 2)
+        # Other arches, TF32 compute and 16-bit data keep one atom per step.
+        self.assertEqual(kp(_f32_spec(), "gfx942"), 1)
+        tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
+        self.assertEqual(
+            kp(_f32_spec(data=tf32, warp_tile_k=32, tile_k=64), "gfx950"), 1
+        )
+        self.assertEqual(kp(_spec(lds_k_outer=False), "gfx950"), 1)
+
+    def test_packed_phase_reads_wide_and_issues_every_atom(self):
+        spec = _f32_spec(tile_k=32, lds_k_pad=4)
+        kernel = build_implicit_gemm_conv_dgrad(spec, arch=_ARCH)
+        mfmas = _mfma_ops(kernel)
+        # 2x2 warps of a 64x64 tile: 2x2 16x16 atoms per warp, 8 per K tile.
+        self.assertEqual(len(mfmas), spec.mfmas_per_warp_m * spec.mfmas_per_warp_n * 8)
+        loads = []
+
+        def walk(ops):
+            for op in ops:
+                if op.name == "tile.smem_load_vN":
+                    loads.append(op.results[0].type)
+                for r in getattr(op, "regions", ()) or ():
+                    walk(r.ops)
+
+        walk(kernel.body.ops)
+        # One ds_read_b128 per fragment: four K columns per lane.
+        self.assertEqual({t.count for t in loads}, {4})
+
+    def test_aot_fp32_jobs_carry_the_pad(self):
+        from rocke.core.arch import ArchTarget
+
+        for arch, dtype, want in (
+            ("gfx950", "fp32", 4),
+            ("gfx950", "tf32", 0),
+            ("gfx950", "fp16", 0),
+            ("gfx942", "fp32", 0),
+        ):
+            target = ArchTarget.from_gfx(arch)
+            da = "tf32" if dtype == "tf32" else dtype
+            atom = target.mma.select_largest_k(
+                family="mma", a_dtype=da, b_dtype=da, c_dtype="fp32", m=16, n=16
+            )
+            geo = [(64, 64, 32, 2, 2, 16, "compv4", "cshuffle", atom)]
+            jobs = list(
+                aj._dgrad_jobs(arch, dtype, 64, "mma", target, 64, geometries=geo)
+            )
+            self.assertTrue(jobs, (arch, dtype))
+            for j in jobs:
+                if j.identity.lds_k_outer:
+                    continue
+                self.assertEqual(j.identity.lds_k_pad, want, (arch, dtype))
+                self.assertEqual(j.spec_kwargs.get("lds_k_pad", 0), want)
+                if want:
+                    self.assertEqual(
+                        aj.job_for_identity(j.identity).identity, j.identity
+                    )

@@ -982,7 +982,7 @@ def _dgrad_reference(problem, dtype, seed=0):
     """fp32 torch reference dX (NHWC) for the inputs _dgrad_run_inprocess draws."""
     import torch
 
-    td = {"fp16": torch.float16, "bf16": torch.bfloat16}[dtype]
+    td = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[dtype]
     p = problem
     torch.manual_seed(seed)
     # Same draw order as _dgrad_run_inprocess, so the inputs match.
@@ -1150,6 +1150,82 @@ class TestConvDgradLdsKOuter(unittest.TestCase):
         delta = (ref.float() - got.float()).abs().max().item()
         scale = ref.float().abs().max().item()
         self.assertLess(delta / max(scale, 1e-6), 5e-2)
+
+
+@unittest.skipUnless(
+    ARCH == "gfx950" and _HAS_TORCH, "the K-packed fp32 phase runs on gfx950 + torch"
+)
+class TestConvDgradF32KPack(unittest.TestCase):
+    """fp32 dgrad through the K-packed MFMA phase against the torch reference.
+
+    The packed phase permutes which K column each atom of a step consumes, on A
+    and B alike; a lane-mapping error drops or doubles columns, which no
+    tolerance hides. Covers both fp32 atoms, both packing degrees, the
+    tap-outer and the tilde K loops, partial M/N/K tiles and split-K.
+    """
+
+    def _check(self, *, wt, tile_k, stride=1, split_k=1, tap_outer=False, **shape):
+        from kernels.common.conv_implicit_gemm import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            _dgrad_f32_k_pack,
+            is_valid_dgrad_spec,
+        )
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        import torch
+
+        dims = dict(N=2, Hi=13, Wi=11, C=48, K=64, Y=3, X=3, pH=1, pW=1)
+        dims.update(shape)
+        p = ConvProblem(sH=stride, sW=stride, **dims)
+        spec = DgradConvSpec(
+            problem=p,
+            name="rocke_test_dgrad_f32kp",
+            data=ConvDataSpec("fp32", "fp32", "fp32"),
+            tile_m=64,
+            tile_n=32,
+            tile_k=tile_k,
+            warp_m=2,
+            warp_n=1,
+            warp_tile_m=wt,
+            warp_tile_n=wt,
+            warp_tile_k={16: 4, 32: 2}[wt],
+            pipeline="compv4",
+            epilogue="cshuffle" if split_k == 1 else "default",
+            split_k=split_k,
+            tap_outer_k=tap_outer,
+            vector_size_a=2,
+            vector_size_b=2,
+            vector_size_c=2 if split_k == 1 else 1,
+            lds_k_pad=DgradConvSpec.default_lds_k_pad(
+                arch=ARCH, tile_k=tile_k, dtype_a="fp32", dtype_b="fp32"
+            ),
+        )
+        ok, why = is_valid_dgrad_spec(spec, ARCH)
+        self.assertTrue(ok, why)
+        self.assertGreater(_dgrad_f32_k_pack(spec, ARCH), 1)
+        got = _dgrad_run_inprocess(spec, "fp32", poison=True)
+        ref = _dgrad_reference(p, "fp32")
+        self.assertFalse(torch.isnan(got).any(), "dX has unwritten (NaN) elements")
+        err = (got - ref).abs().max().item()
+        scale = ref.abs().max().item()
+        self.assertLess(err / max(scale, 1e-6), 1e-5)
+
+    def test_16x16x4_pack4_tap_outer(self):
+        self._check(wt=16, tile_k=32, tap_outer=True)
+
+    def test_16x16x4_pack2_tilde_stride2(self):
+        self._check(wt=16, tile_k=8, stride=2)
+
+    def test_32x32x2_pack4_tap_outer(self):
+        self._check(wt=32, tile_k=16, tap_outer=True)
+
+    def test_32x32x2_pack4_k_not_tile_aligned(self):
+        # K = 40: the last K tile of the tilde loop runs past real K.
+        self._check(wt=32, tile_k=16, K=40)
+
+    def test_16x16x4_pack4_split_k(self):
+        self._check(wt=16, tile_k=16, split_k=2)
 
 
 @unittest.skipUnless(

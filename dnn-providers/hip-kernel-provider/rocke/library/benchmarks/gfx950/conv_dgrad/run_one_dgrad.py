@@ -238,6 +238,16 @@ def main(argv=None) -> int:
         vector_size_a=vec_a,
         vector_size_b=vec_b,
         vector_size_c=vec_c,
+        # The row pad the AOT cache builds for this configuration.
+        lds_k_pad=DgradConvSpec.default_lds_k_pad(
+            arch=a.arch,
+            tile_k=a.tile_k,
+            dtype_a=a.dtype,
+            dtype_b=a.dtype,
+            lds_k_outer=lds_k_outer,
+            wave_size=tgt.wave_size,
+            pipeline=a.pipeline,
+        ),
     )
     ok, why = is_valid_dgrad_spec(spec, a.arch)
     if not ok:

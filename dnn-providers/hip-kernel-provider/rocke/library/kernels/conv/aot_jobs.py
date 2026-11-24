@@ -1863,6 +1863,17 @@ def _dgrad_jobs(
                 wave_size=wave_size,
                 pipeline=pipeline,
             )
+            # The M-outer row pad of the K-packed fp32 phase; None (the key
+            # omitted) leaves spec and identity at their defaults.
+            k_pad = DgradConvSpec.default_lds_k_pad(
+                arch=arch,
+                tile_k=tile_k,
+                dtype_a=da,
+                dtype_b=db,
+                lds_k_outer=lds_k_outer,
+                wave_size=wave_size,
+                pipeline=pipeline,
+            )
             grouped = caps["grouped"]
             cfg = dict(
                 tile_m=tile_m,
@@ -1880,6 +1891,7 @@ def _dgrad_jobs(
                 vector_size_b=vec_bc,
                 vector_size_c=vec_c,
                 lds_k_outer=lds_k_outer,
+                **({} if k_pad is None else {"lds_k_pad": k_pad}),
                 max_sub_gemms=max_sub_gemms,
                 # A pure function of the binary's own configuration (the
                 # kernel picks between its two K loops from the kernargs), so
