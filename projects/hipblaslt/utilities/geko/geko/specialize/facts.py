@@ -10,7 +10,9 @@ unproven withhold exactly the narrowing they would enable; the call is still
 generated with the stock capability and the withheld fact is reported, unless the
 retained capability is a selection fact the call does not meet (a kept ``UseBias``
 requires bias presence; the writer then refuses the call). Values always come
-from ``CallIdentity.typed``; nothing is defaulted.
+from ``CallIdentity.typed``; nothing is defaulted. Without route facts the route
+facts come from the record and the stock recipe (``trace_route``); route facts,
+when given, only make a fact stricter (``documented_route``).
 """
 
 from __future__ import annotations
@@ -38,6 +40,18 @@ ORDINARY_ROUTE = "ordinary matmul API"
 # Runtime route proven by the run metadata: no TunableOp, tuning override or pinned solution index,
 # so the deployed library's heuristic, which the bespoke solution joins, selects the call's solution.
 HEURISTIC_ROUTE = "hipBLASLt heuristic"
+# Runtime route of a call without route facts: a trace cannot show it, so the logged solution
+# (confirmed by name through the baseline MatchTable) is the recipe. Correctness does not depend on
+# the route: on every route the bespoke solution passes its predicates or its launch guard, or is refused.
+TRACE_ROUTE = "logged solution (trace only)"
+# The trace's own proof of a fact, recorded as evidence of the trace-derived route facts.
+TRACE_EVIDENCE = {
+    "call_route": "mask-128 TensileLite record of function matmul: written only by the hipblasLtMatmul "
+                  "path (grouped and RocRoller records are refused separately)",
+    "bias_axis": "bias_source d and gradient false: the host sizes such a bias by M",
+    "output_amax": "stock recipe: its AmaxDCheck problem predicate equals OutputAmaxD, which the stock "
+                   "check requires to be false",
+}
 ASSERT_KEYS = ("AssertFree0ElementMultiple", "AssertFree1ElementMultiple",
                "AssertSummationElementMultiple")
 # --exclude-controls may name these request facts; AssertSizeEqual never.
@@ -139,15 +153,49 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
     return call
 
 
+def trace_route(identity: CallIdentity) -> Dict[str, Any]:
+    """Route facts of one call derived from its mask-128 record and the stock recipe, used when no
+    route-facts document covers its configuration. A fact the record does not show stays unproven."""
+    function = identity.typed("function")
+    ordinary = function is not UNKNOWN and str(function) == "matmul"
+    source, gradient = identity.typed("bias_source"), identity.typed("gradient")
+    axis = "M" if source is not UNKNOWN and str(source).lower() == "d" and gradient is False else None
+    evidence = {fact: [TRACE_EVIDENCE[fact]] for fact, known in
+                (("call_route", ordinary), ("bias_axis", axis), ("output_amax", True)) if known}
+    return {"call_route": ORDINARY_ROUTE if ordinary else None, "runtime_route": TRACE_ROUTE,
+            "bias_axis": axis, "output_amax": False, "evidence": evidence,
+            "reason": None if ordinary else f"the trace record's function {identity['function']} is not matmul"}
+
+
+def documented_route(entry: Optional[Mapping[str, Any]], identity: CallIdentity) -> Optional[Dict[str, Any]]:
+    """The route-facts entry of one call, made no wider than its trace: a fact the trace leaves
+    unproven (API route, bias axis) is withheld even if the entry proves it, and a document's
+    runtime route must be proven (it never takes the trace-only value). None stays None."""
+    if entry is None:
+        return None
+    derived = trace_route(identity)
+    route = dict(entry, evidence=dict(entry.get("evidence") or {}))
+    if route.get("runtime_route") == TRACE_ROUTE:
+        route["runtime_route"] = None
+    for fact in ("call_route", "bias_axis"):
+        if derived[fact] is None and proven(route, fact):
+            route[fact] = None
+            route["evidence"][fact] = []
+            if fact == "call_route":
+                route["reason"] = derived["reason"]
+    return route
+
+
 def route_facts(route: Optional[Mapping[str, Any]]) -> Any:
     """Check the route facts of one call; returns the proven bias axis (or UNKNOWN).
 
-    Without route facts (``--route-facts`` omitted or no entry with evidence for the call) the
-    route is unknown and the call is refused; a value outside the documented strings is refused
+    A call without route facts (no route-facts document for its configuration) has the
+    trace-derived ones (``trace_route``). A configuration whose document has no entry with
+    evidence for the call refuses it; a value outside the documented strings is refused
     with the accepted values, never read as a default."""
     if not proven(route, "call_route") or route.get("call_route") is None:
-        raise Refused("missing-generation-fact", "missing generation fact: route (no route-facts entry with "
-                      "evidence for this call; the trace alone does not prove the API route, see --route-facts)")
+        why = (route or {}).get("reason") or "no route-facts entry with evidence for this call"
+        raise Refused("missing-generation-fact", f"missing generation fact: route ({why})")
     value = str(route["call_route"])
     if value != ORDINARY_ROUTE:
         low = value.lower()
@@ -160,7 +208,9 @@ def route_facts(route: Optional[Mapping[str, Any]]) -> Any:
             raise Refused("rocroller", f"non-TensileLite route (RocRoller): {value}{accepted}")
         raise Refused("route", f"non-ordinary route ({value}); only the ordinary matmul API is specialized"
                       f"{accepted}")
-    if not proven(route, "runtime_route") or route.get("runtime_route") != HEURISTIC_ROUTE:
+    # Without route facts (TRACE_ROUTE) the logged solution is the recipe.
+    if route.get("runtime_route") != TRACE_ROUTE and (
+            not proven(route, "runtime_route") or route.get("runtime_route") != HEURISTIC_ROUTE):
         raise Refused("runtime-route-unproven", f"runtime route {route.get('runtime_route')!r} is not proven "
                       f"{HEURISTIC_ROUTE!r} (no TunableOp, tuning override or pinned solution index, shown "
                       "by the run metadata of both traces; see geko route-facts)")
@@ -299,7 +349,7 @@ def narrowing(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool,
             if call["bias_on"] is UNKNOWN:
                 withhold("UseBias", "bias_vector not logged; bias stays general")
             else:
-                withhold("BiasDataTypeList", "bias axis not proven by route facts; bias stays general")
+                withhold("BiasDataTypeList", "bias axis not proven (trace or route facts); bias stays general")
     elif bias == "none":
         if stock_pt.get("UseBias", 0) != 0:
             if "UseBias" in excluded:

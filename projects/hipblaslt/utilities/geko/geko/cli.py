@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="GEKO: tune, search, benchmark or specialize a hipBLASLt GEMM workload log.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        epilog="Route facts for --specialize: geko route-facts TRACE --api-log API_TRACE --out JSON "
+        epilog="Optional route facts for --specialize: geko route-facts TRACE --api-log API_TRACE --out JSON "
                "(see 'geko route-facts --help').",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -258,8 +258,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     specialize = parser.add_argument_group("--specialize options")
     specialize.add_argument("--route-facts", dest="route_facts", metavar="PATH", default=None,
-                            help="Route facts JSON per run configuration (a <cfg>.json directory or one file), "
-                            "e.g. from 'geko route-facts'; without it every call's route is unknown and refused")
+                            help="Optional route facts JSON per run configuration (a <cfg>.json directory or one "
+                            "file) from 'geko route-facts'; they prove the runtime route and only make facts "
+                            "stricter. Without them the facts come from the trace and the baseline")
     specialize.add_argument("--logic-root", dest="logic_root", metavar="DIR", default=None,
                             help="Stock logic directory the --hipblaslt library was built from (default: "
                             "params.txt logic=, else the source checkout the MatchTable names)")

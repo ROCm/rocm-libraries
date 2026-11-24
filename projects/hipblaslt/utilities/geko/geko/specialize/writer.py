@@ -605,7 +605,7 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
                              "PYTHONPATH (see the README, Specialize setup)") from None
         build = BaselineBuild(Path(hipblaslt), arch, None, logic_root)
         configs_in = _configurations(Path(workload_log))
-        # Without route facts every call's route is unknown: each call is refused, none assumed.
+        # Route facts are optional: a configuration without a document uses the trace-derived facts.
         routes = _route_documents(Path(route_facts)) if route_facts else {}
     except UsageError as e:
         _error(f"usage: {e}")
@@ -715,8 +715,10 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
             continue
         route_calls = {_identity_key(c.get("identity") or {}): c for c in (cfg.route or {}).get("calls", [])}
         for identity, entry in table.items():
+            route = (F.trace_route(identity) if cfg.route is None else
+                     F.documented_route(route_calls.get(_identity_key(logged_identity(identity))), identity))
             units.append(Unit(cfg, identity, entry.call_count, dict(entry.observations), dict(entry.sources),
-                              route=route_calls.get(_identity_key(logged_identity(identity)))))
+                              route=route))
 
     # Fingerprints, then every observation through the MatchTable.
     recipes_of: Dict[CallIdentity, set] = defaultdict(set)
