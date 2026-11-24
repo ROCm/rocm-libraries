@@ -44,7 +44,7 @@ def test_nonfinite_activation_arguments_aggregate_without_merging_infinity_signs
     {"mode": "startup"}, {"mode": "analysis-api"}, {"mode": "performance"},
     {"mode": "greedy"}, {"mode": None},
 ], ids=["running", "failed", "missing-status", "startup", "mask16-mode", "graphs", "greedy", "missing-mode"])
-def test_model_run_inputs_require_complete_analysis_metadata(form, metadata, tmp_path, monkeypatch):
+def test_run_json_inputs_require_complete_analysis_metadata(form, metadata, tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row(call_count=7)])
     run = logs / "run.json"
@@ -58,7 +58,7 @@ def test_model_run_inputs_require_complete_analysis_metadata(form, metadata, tmp
     workload = {"file": logs / "hipblaslt_101.log", "configuration": logs, "parent": logs.parent}[form]
     out = tmp_path / "out"
     result = outputs(out, invoke(command(tmp_path, workload, facts.parent, out), monkeypatch))
-    assert result["code"] == 1, "non-complete or non-analysis model_run traces must be refused"
+    assert result["code"] == 1, "non-complete or non-analysis trace runs must be refused"
     assert result["logic"] == {}
     assert result["refusals"], "invalid run metadata must produce a recorded refusal"
     reason = json.dumps(result["refusals"]).lower()

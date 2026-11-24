@@ -85,7 +85,7 @@ def test_tensilelite_import_error_is_generic(tmp_path, monkeypatch, capsys):
 # run_configuration. Break: the consumer keys on the directory basename ("out").
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["directory", "file"])
-def test_model_run_out_directory_uses_its_recorded_configuration_name(form, tmp_path, monkeypatch):
+def test_run_json_out_directory_uses_its_recorded_configuration_name(form, tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, _ = input_fixture(tmp_path, [row(call_count=5)], cfg="example-cfg")
     out_dir = tmp_path / "runs/example/out"

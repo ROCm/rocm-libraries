@@ -744,7 +744,7 @@ $HIPBLASLT_SRC/utilities/geko/bin/geko --specialize --workload-log $W/traces --r
   --hipblaslt $BASELINE --arch gfx950 --workdir $W/specialize_out
 ```
 
-`model_run` writes `run.json` itself. Otherwise write it after each run with what was true for that run, as in this example (`$W/traces/my-config/run.json`). **Mandatory** (missing means unknown, and unknown is never proof): `status`, `mode`, `run_configuration`, `env_values` (a mapping), `process_inventory` (every entry with a `pid` and a known `role`) and, for `--specialize`, `library_fp`. Binding keys (`model`, `library_fp`, `fingerprints`, `cache`) must be recorded by the API run whenever the trace run records them. **Checked when recorded** (a recorded bad value is a stop; the log content also shows the mask): `hipblaslt_log_mask`, `engine_exit`, `late_signals`, `reasons`, `env_after_import`, `aiter_switches`. Record them as in the example.
+Write `run.json` after each run (the trace run and the API run) with what was true for that run, as in this example (`$W/traces/my-config/run.json`). **Mandatory** (missing means unknown, and unknown is never proof): `status`, `mode`, `run_configuration`, `env_values` (a mapping), `process_inventory` (every entry with a `pid` and a known `role`) and, for `--specialize`, `library_fp`. Binding keys (`model`, `library_fp`, `fingerprints`, `cache`) must be recorded by the API run whenever the trace run records them. **Checked when recorded** (a recorded bad value is a stop; the log content also shows the mask): `hipblaslt_log_mask`, `engine_exit`, `late_signals`, `reasons`, `env_after_import`, `aiter_switches`. Record them as in the example.
 
 ```json
 {"status": "complete", "mode": "analysis", "hipblaslt_log_mask": 128, "engine_exit": 0,

@@ -45,9 +45,9 @@ LOG_NAME = re.compile(r"^hipblaslt_\d+\.log$")
 # the call is listed with this status and reason, never generated.
 CUSTOM_STATUS = "custom-kernel-recipe-unsupported"
 CUSTOM_REASON = "custom-kernel recipe unsupported"
-# A model_run configuration (one with run.json) is specialization input only when it is a complete
+# A configuration with run.json is specialization input only when its trace run is a complete
 # mask-128 analysis run: startup/greedy/performance, mask-16 API and unfinished runs are refused.
-MODEL_RUN_REQUIRED = (("status", "complete"), ("mode", "analysis"))
+RUN_JSON_REQUIRED = (("status", "complete"), ("mode", "analysis"))
 # calls.csv columns: the call-manifest format (+ extra_outputs, api_path).
 MANIFEST_COLUMNS = [
     "problem_id", "tier", "provenance", "source_path", "source_sha256", "source_lines",
@@ -651,11 +651,11 @@ def _fingerprint_refusal(cfg: Configuration, build: BaselineBuild) -> Refused:
                    f"{cfg.run_json['library_fp']} != {build.fingerprint} of {build.library}")
 
 
-def _model_run_problem(run_path: Optional[Path], run_json: Optional[Dict[str, Any]]) -> Optional[str]:
+def _run_json_problem(run_path: Optional[Path], run_json: Optional[Dict[str, Any]]) -> Optional[str]:
     """Why a configuration with run.json is not specialization input (None if it is, or has no run.json)."""
     if run_json is None:
         return None
-    wrong = [f"{key} {run_json.get(key)!r} (needs {want!r})" for key, want in MODEL_RUN_REQUIRED
+    wrong = [f"{key} {run_json.get(key)!r} (needs {want!r})" for key, want in RUN_JSON_REQUIRED
              if run_json.get(key) != want]
     if not wrong:
         return None
@@ -683,7 +683,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
             cfg.fingerprint = ("missing" if "library_fp" not in run_json
                                else "verified" if run_json["library_fp"] == build.fingerprint else "mismatch")
         configs.append(cfg)
-        incomplete = _model_run_problem(run_path, run_json)
+        incomplete = _run_json_problem(run_path, run_json)
         if incomplete:
             # Its calls are deliberately not read, so their number is unknown (null), never 0.
             errors.append({"run_configuration": name, "call_count": None, "code": "run-incomplete",
@@ -883,8 +883,8 @@ def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, s
         "build": {"root": str(build.root), "matchtable": str(build.matchtable_path),
                   "source_logic": str(build.logic_root), "library": str(build.library),
                   "fingerprint": build.fingerprint,
-                  "fingerprint_algorithm": "model_run.library_fp (sorted walk: rel\\0size\\0sha256\\0, "
-                                           "symlink rel\\0L\\0target\\0)",
+                  "fingerprint_algorithm": "library_fp of the trace run's run.json (sorted walk: "
+                                           "rel\\0size\\0sha256\\0, symlink rel\\0L\\0target\\0)",
                   "trace_fingerprints": {c.name: c.fingerprint for c in configs}},
         "calls": calls,
         "zero_call_configurations": zero,

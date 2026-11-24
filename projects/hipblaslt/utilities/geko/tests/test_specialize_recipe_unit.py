@@ -163,6 +163,7 @@ def test_bad_fingerprint_refuses_only_its_configuration(defect, reason, tmp_path
     assert build["trace_fingerprints"]["verified"] == "verified"
     assert build["trace_fingerprints"]["external"] == "unverified"
     assert build["fingerprint"] == tree_hash(tmp_path / "baseline/Tensile/library/gfx950")
+    assert build["fingerprint_algorithm"].startswith("library_fp of the trace run's run.json (sorted walk: ")
 
 
 # Break: perform the proven-zero early return before the fingerprint decision.

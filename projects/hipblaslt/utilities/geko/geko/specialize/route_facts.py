@@ -12,8 +12,8 @@ bias-gradient epilogue was used. The proof is per configuration: the mask-16 log
 identify full mask-128 call tuples, so every call of the configuration shares it, and its
 weighted mask-128 ``call_count`` total must equal the API ``rocblaslt_matmul`` count.
 
-Run metadata (``run.json``, optionally ``engine.log``, beside each trace, as ``model_run``
-writes them; a minimal hand-written ``run.json`` is documented in the README) proves the
+Run metadata (``run.json``, optionally ``engine.log``, written beside each trace for the trace
+run and the API run; a minimal hand-written ``run.json`` is documented in the README) proves the
 **runtime route**: both runs complete and clean, the right log masks and modes, the API run
 bound to the trace run (same configuration, model, library fingerprint, tool fingerprints and
 model cache), and no runtime setting that bypasses or overrides the hipBLASLt heuristic
@@ -55,14 +55,14 @@ ORDINARY_API = frozenset((
     "rocblaslt_matmul_preference_create", "rocblaslt_matmul_preference_destroy",
     "rocblaslt_matmul_preference_set_attribute", "rocblaslt_matmul_algo_get_heuristic", "rocblaslt_matmul"))
 BIAS_GRADIENT_EPILOGUES = (256, 512)  # HIPBLASLT_EPILOGUE_BGRADA / BGRADB
-ENV_SECTIONS = ("env_values", "env_after_import", "aiter_switches")  # model_run run.json environment records
+ENV_SECTIONS = ("env_values", "env_after_import", "aiter_switches")  # run.json environment records
 RUNTIME_SETTINGS = {"HIPBLASLT_TUNING_OVERRIDE_FILE": "tuning-override", "HIPBLASLT_TUNING_MODE": "tuning-override",
                     "TENSILE_SOLUTION_INDEX": "pinned-index", "AITER_CONFIG_GEMM_BF16": "pinned-index"}
 TUNABLEOP_LOG = re.compile(r"TunableOp.*(?:enabled|tuning|using)|using.*TunableOp", re.I)
 BINDING = ("run_configuration", "model", "library_fp", "fingerprints")
 CACHE_BINDING = ("path", "sha256", "manifest_sha256", "image_id")
 MODEL_WORK = ("engine", "worker")  # process_inventory roles that run the model, so must have a log
-# Roles model_run records: the model-work roles above, plus processes that run no GEMM.
+# Roles the trace run records: the model-work roles above, plus processes that run no GEMM.
 KNOWN_ROLES = MODEL_WORK + ("supervisor", "helper")
 
 
