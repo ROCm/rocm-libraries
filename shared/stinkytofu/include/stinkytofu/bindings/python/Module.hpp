@@ -151,6 +151,7 @@
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
+    X(DsCatchUpSkipWmma, int, 0)          /* catching up skips N gaps after a ds_load gap */       \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(WmmaGapMsbBudget, bool, false)      /* <= 6 insts / 3 MSB switches between WMMAs */          \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \

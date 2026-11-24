@@ -752,6 +752,10 @@ class CDNA5ReadyQueue : public ReadyQueue {
     int dsTotalThisRegion_ = 0;
     int dsIssuedThisRegion_ = 0;
     int wmmaTotalThisRegion_ = 0;
+    // WMMAs of the region issued when its last ds_load issued (the gap it went into); -2 = none.
+    int lastDsGapThisRegion_ = -2;
+    // Whether that ds_load was catching up (DsSpreadPacer::catchingUp).
+    bool lastDsCatchingUp_ = false;
 
     // (A) RAW data-ready gate. Per reg index: remaining modeled latency until a
     // producer's result is safe to consume (e.g. ds_load LDS->VGPR, 56 cyc). Any
@@ -1017,6 +1021,14 @@ class CDNA5ReadyQueue : public ReadyQueue {
     }
     // Hold a second wait-alu ds_load until the next WMMA. With no WMMA queued the
     // ds_load still issues, so a window that cannot advance does not stall.
+    // dsCatchUpSkipWmma: a ds_load skips the N gaps after a gap that issued a ds_load when
+    // either of them is catching up. With no WMMA queued it still issues.
+    bool dsCatchUpGapHeld(const DAGNode* ds) const {
+        const int skip = getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpSkipWmma;
+        const int sinceDs = wmmaIssuedCountThisRegion_ - lastDsGapThisRegion_;
+        if (skip <= 0 || wmmaQueue.empty() || sinceDs < 1 || sinceDs > skip) return false;
+        return lastDsCatchingUp_ || dsSpread_.catchingUp(ds->id, wmmaIssuedCountThisRegion_);
+    }
     bool dsSecondWaitAluHeld(const DAGNode* ds) const {
         if (!windowTookWaitAluDs_ || wmmaQueue.empty()) return false;
         if (!getPassContext().getPassFeatureConfig().dagFeatures.dsOneWaitAluPerWindow)
@@ -1345,6 +1357,8 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     } else if (pickKind == kLocalRead) {
         localReadQueue.erase(node);
         ++dsIssuedThisRegion_;
+        lastDsGapThisRegion_ = wmmaIssuedCountThisRegion_;
+        lastDsCatchingUp_ = dsSpread_.catchingUp(node->id, wmmaIssuedCountThisRegion_);
         dsReadInflight_.push(dsReadCreditLifetime(*node->inst));
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
         // Query before onScheduled commits this ds, so the flag is the wait
@@ -1778,6 +1792,8 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
             if (dsSecondWaitAluHeld(pickedDS)) {
                 // This window already has its one wait-alu ds_load. Credit may
                 // still have room; the next window issues this one.
+            } else if (spread && dsCatchUpGapHeld(pickedDS)) {
+                dsHeldBySpread = true;
             } else if (!spread || dsSpread_.released(pickedDS->id, wmmaIssuedCountThisRegion_)) {
                 consider(pickedDS, kLocalRead, dsCreditWait);
                 memWorkFitsWindow_ = true;
@@ -3297,6 +3313,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     dsTotalThisRegion_ = 0;
     dsIssuedThisRegion_ = 0;
     wmmaTotalThisRegion_ = 0;
+    lastDsGapThisRegion_ = -2;
+    lastDsCatchingUp_ = false;
     hasWMMAInRegion_ = false;
     std::unordered_set<StinkyInstruction*> regionInsts;
     const auto& dagFeatures = getPassContext().getPassFeatureConfig().dagFeatures;

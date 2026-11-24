@@ -3581,6 +3581,52 @@ TEST_F(DAGSchedulerPassTest, DsSpread_KeepsTheWmmasInProgramOrder) {
     EXPECT_EQ(wmmaDests, (std::vector<int>{100, 120, 140}));
 }
 
+// DsCatchUpSkipWmma: the ds_loads read their address from WMMA 4, so the first batches pass
+// without them and the next one catches up with more than the WMMA gap budget (6) holds. Off,
+// the rest spills into the next gap; skipping N gaps leaves at least N + 1 WMMAs between ds_load
+// gaps, and every load still issues.
+TEST_F(DAGSchedulerPassTest, DsCatchUpSkipWmma_LeavesWmmasBetweenCatchUpGaps) {
+    std::string shapes[3];
+    for (int skip = 0; skip < 3; ++skip) {
+        SetUp();
+        for (int i = 0; i < 5; i++) createWmmaF32_16x16x16_bf16(i == 4 ? 700 : 8 * i, 100 + 8 * i);
+        for (int i = 0; i < 16; i++) createMovableDsLoad(600 + i * 4, /*addrReg=*/700, i + 1);
+        for (int i = 5; i < 32; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.wmmaGapMsbBudget = true;
+        pfc.dagFeatures.dsCatchUpPace = 8;
+        pfc.dagFeatures.dsCatchUpSkipWmma = skip;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[skip] = wdShape(mnemonicSequence(*bb));
+        EXPECT_EQ(std::count(shapes[skip].begin(), shapes[skip].end(), 'd'), 16) << shapes[skip];
+        EXPECT_EQ(std::count(shapes[skip].begin(), shapes[skip].end(), 'W'), 32) << shapes[skip];
+    }
+    // The fewest WMMAs between two ds_load gaps.
+    auto minWmmasBetweenDs = [](const std::string& s) {
+        const size_t first = s.find('d'), last = s.rfind('d');
+        size_t best = SIZE_MAX, run = 0;
+        for (size_t i = first; i <= last; ++i) {
+            if (s[i] == 'W') {
+                ++run;
+            } else {
+                if (run > 0) best = std::min(best, run);
+                run = 0;
+            }
+        }
+        return best;
+    };
+    EXPECT_EQ(minWmmasBetweenDs(shapes[0]), 1u) << shapes[0];
+    EXPECT_GE(minWmmasBetweenDs(shapes[1]), 2u) << shapes[1];
+    EXPECT_GE(minWmmasBetweenDs(shapes[2]), 3u) << shapes[2];
+}
+
 // Fixed with batch size 1 is the one-WMMA-at-a-time refill the queue model always had.
 TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
     std::string shapes[2];

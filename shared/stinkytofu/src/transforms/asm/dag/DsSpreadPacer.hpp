@@ -183,6 +183,18 @@ class DsSpreadPacer {
         return std::max(0, evenLine(st, idx) - st.issued);
     }
 
+    // Whether the batch holding `wmmaIssued` in the ds_load's stage began behind the even line, so
+    // it may take more than its quota (the catch-up step).
+    bool catchingUp(unsigned nodeId, int wmmaIssued) const {
+        auto it = stageOf_.find(nodeId);
+        if (!active_ || it == stageOf_.end() || wmmaIssued >= wmmaTotal_) return false;
+        const Stage& st = stages_[it->second];
+        const int idx = batchOf(st, wmmaIssued);
+        if (idx >= st.batches) return false;
+        const int quota = evenLine(st, idx + 1) - evenLine(st, idx);
+        return (st.batchIdx == idx ? st.allow : allowFor(st, idx)) > quota;
+    }
+
     // Whether the ds_load's stage has reached its end with loads left: the last ones are due now.
     bool due(unsigned nodeId, int wmmaIssued) const {
         auto it = stageOf_.find(nodeId);

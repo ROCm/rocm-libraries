@@ -147,6 +147,10 @@ struct PassFeatureConfig {
         /// the batch began behind the even line (a dependency delayed its loads), so the region
         /// closes the gap gradually. 0 = no catching up.
         int dsCatchUpPace = 2;
+        /// A ds_load skips the N WMMA gaps after a gap that issued a ds_load when either of them
+        /// is in a batch that began behind the even line, so catching up leaves at least N + 1
+        /// WMMAs between ds_load gaps. With no WMMA ready the load issues. 0 = off.
+        int dsCatchUpSkipWmma = 0;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
         /// Extra cycles kept between an after-barrier and the before-side

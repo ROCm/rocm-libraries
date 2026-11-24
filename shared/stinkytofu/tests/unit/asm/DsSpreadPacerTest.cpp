@@ -110,6 +110,24 @@ TEST(DsSpreadPacer, CatchingUpStopsOnceTheStageIsOnItsLine) {
     EXPECT_EQ(issueBatch(p, 8, pending), 2);
 }
 
+TEST(DsSpreadPacer, CatchingUpHoldsForTheWholeBatchThatBeganBehind) {
+    // 8 loads, 2 per batch over 16 WMMAs. The first batch is skipped: the second began behind
+    // its line and is catching up for all its loads, the third is on the line again.
+    Loads v;
+    add(v, 8, 0);
+    DsSpreadPacer p;
+    p.plan(v, 16, 4, 2);
+    auto pending = ids(v);
+    EXPECT_FALSE(p.catchingUp(0, 0));
+    EXPECT_TRUE(p.catchingUp(0, 4));
+    p.noteIssue(pending.front(), 4);
+    pending.pop_front();
+    EXPECT_TRUE(p.catchingUp(1, 5));
+    EXPECT_EQ(issueBatch(p, 6, pending), 3);
+    EXPECT_TRUE(p.catchingUp(4, 7));
+    EXPECT_FALSE(p.catchingUp(4, 8));
+}
+
 TEST(DsSpreadPacer, EachStageHasItsOwnWindowAndShare) {
     // Stage A: 8 loads before the barrier at WMMA 40 (10 batches, 1 each). Stage B: 12 loads
     // behind it, in the 24 WMMAs left (6 batches, 2 each), from batch 10 on.

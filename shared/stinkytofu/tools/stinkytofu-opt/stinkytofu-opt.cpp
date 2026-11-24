@@ -203,6 +203,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--wmma-queue-cover-cycles=") || arg == "--wmma-gap-msb-budget" ||
                 arg.starts_with("--wmma-refill-mode=") || arg.starts_with("--wmma-batch-size=") ||
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
+                arg.starts_with("--ds-catch-up-skip-wmma=") ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
                 arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-batch-wmmas=") ||
@@ -627,6 +628,9 @@ int main(int argc, char** argv) {
         } else if (a.starts_with("--ds-catch-up-pace=")) {
             passFeatureConfig.dagFeatures.dsCatchUpPace =
                 std::stoi(a.substr(std::string("--ds-catch-up-pace=").size()));
+        } else if (a.starts_with("--ds-catch-up-skip-wmma=")) {
+            passFeatureConfig.dagFeatures.dsCatchUpSkipWmma =
+                std::stoi(a.substr(std::string("--ds-catch-up-skip-wmma=").size()));
         } else if (a.starts_with("--ds-read-cycles-per-load=")) {
             passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                 std::stoi(a.substr(std::string("--ds-read-cycles-per-load=").size()));
