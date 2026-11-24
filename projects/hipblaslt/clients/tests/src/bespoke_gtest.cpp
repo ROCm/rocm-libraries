@@ -317,8 +317,8 @@ namespace
     TEST_P(BespokeFixture, pre_checkin)
     {
         const auto arch = architecture();
-        if(arch != "gfx950" && arch != "gfx942")
-            GTEST_SKIP() << "Bespoke fixtures target gfx950/gfx942";
+        if(arch != "gfx950")
+            GTEST_SKIP() << "Bespoke fixtures target gfx950";
         // A fresh exec, not fork-only HIP work: the process-global lazy library
         // must never inherit a stock library initialized by an earlier test.
         const std::string executable = hipblaslt_exepath() + "hipblaslt-test";
@@ -406,7 +406,7 @@ namespace
 int hipblaslt_bespoke_child(const char* name)
 {
     const auto arch = architecture();
-    if(arch != "gfx950" && arch != "gfx942")
+    if(arch != "gfx950")
         return 2;
     const std::string root = hipblaslt_exepath() + "bespoke-fixture/" + arch;
     const std::string library = root + (std::string(name) == "bias_stock_shared_carrier"

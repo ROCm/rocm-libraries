@@ -22,28 +22,27 @@ cd hipBLASLt; cd build/release
 ## Bespoke matched-library GPU tests
 
 Configure the normal client/test build with `HIPBLASLT_ENABLE_CLIENT=ON`,
-`HIPBLASLT_BUILD_TESTING=ON`, and `GPU_TARGETS=gfx950` or `gfx942` (both may be
-specified, including feature suffixes such as `gfx942:xnack+`). Building
-`hipblaslt-test` also builds the tiny logic fixtures in
-`data/bespoke/<arch>` through the normal `create_device_library` /
+`HIPBLASLT_BUILD_TESTING=ON`, and `GPU_TARGETS` including `gfx950` (feature
+suffixes such as `gfx950:xnack+` are accepted). Bespoke generation is validated
+on gfx950 only. Building `hipblaslt-test` also builds the tiny logic fixtures in
+`data/bespoke/gfx950` through the normal `create_device_library` /
 `TensileCreateLibrary` CMake path. No downloaded or workstation-specific
 library is required. The fixtures share a general Stream-K recipe and contain
 bespoke beta-off, GELU, exact-size, full-tile edge and fixed-GSU1
 loop solutions, plus small regular/grouped bias-present recipes and their general
-parents: twelve solutions per architecture. gfx950 covers a 160-wide tile; gfx942 uses
-its native MT32x64x128 recipe. These are test-only synthetic boundary recipes,
+parents: twelve solutions, covering a 160-wide tile. These are test-only synthetic boundary recipes,
 not tuned performance cases.
 
-The build writes `clients/bespoke-fixture/<arch>/library/<arch>` and a checked
+The build writes `clients/bespoke-fixture/gfx950/library/gfx950` and a checked
 build-local `indices.txt` mapping. Generation checks preserve narrowed facts,
 distinct general/bespoke kernel identities, removed full-tile edge paths and
 correct 2U loop decrements before the test executable is built. The fixtures
 follow the build's lazy-loading, YAML/msgpack metadata, compression,
 sanitizer and toolchain settings. Test installation includes the library and
-index map in `bin/bespoke-fixture/<arch>` next to `bin/hipblaslt-test`, matching
+index map in `bin/bespoke-fixture/gfx950` next to `bin/hipblaslt-test`, matching
 the normal test executable/data installation layout.
 
-CI runs the following after building the target, on one gfx950/gfx942 device:
+CI runs the following after building the target, on one gfx950 device:
 
 ```shell
 ./clients/hipblaslt-test --gtest_filter='Bespoke/BespokeFixture.*'
@@ -52,7 +51,7 @@ CI runs the following after building the target, on one gfx950/gfx942 device:
 Each case execs a fresh copy of `hipblaslt-test`, sets
 `HIPBLASLT_TENSILE_LIBPATH` internally to its adjacent fixture library **before
 creating a handle**, and leaves the parent's library environment untouched.
-Tests are gated to gfx950/gfx942. Numerical cases pin the generated index,
+Tests are gated to gfx950. Numerical cases pin the generated index,
 check every output against an independent full scalar reference and require
 a finite `norm_error` within the client's `norm_check` tolerance. Each
 refusal runs an independently norm-checked compatible call first, then
