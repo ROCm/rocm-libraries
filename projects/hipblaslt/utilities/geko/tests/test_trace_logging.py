@@ -1,8 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Real hipblaslt-test producers; run under the project's GPU wrapper, -n 0.
+"""Real hipblaslt-test producers (GPU; run with -n 0).
 
---hipblaslt-path points to a build containing clients/hipblaslt-{test,bench}.
+The producers are the TraceLoggingProducer cases of a built hipblaslt-test, found at
+<--hipblaslt-path>/build/release/clients/hipblaslt-test (the repository's default
+build directory) or on PATH; the tests skip when neither exists.
 HIPBLASLT_TENSILE_LIBPATH and LD_LIBRARY_PATH choose the host/device libraries.
 """
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shlex
+import shutil
 import struct
 import subprocess
 
@@ -30,9 +33,11 @@ OLD_KEYS = (
 
 @pytest.fixture(scope="module")
 def producer(request, tmp_path_factory):
-    build = Path(request.config.getoption("--hipblaslt-path") or "")
-    binary = build / "clients" / "hipblaslt-test"
-    assert binary.is_file(), "Supply --hipblaslt-path with the trace producer build"
+    repo = request.config.getoption("--hipblaslt-path")
+    built = Path(repo) / "build" / "release" / "clients" / "hipblaslt-test" if repo else None
+    binary = built if built and built.is_file() else shutil.which("hipblaslt-test")
+    if not binary:
+        pytest.skip("hipblaslt-test not found under --hipblaslt-path/build/release/clients or on PATH")
     directory = tmp_path_factory.mktemp("trace_logging")
     cache = {}
 

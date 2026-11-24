@@ -26,7 +26,7 @@ Configure the normal client/test build with `HIPBLASLT_ENABLE_CLIENT=ON`,
 suffixes such as `gfx950:xnack+` are accepted). Bespoke generation is validated
 on gfx950 only. Building `hipblaslt-test` also builds the tiny logic fixtures in
 `data/bespoke/gfx950` through the normal `create_device_library` /
-`TensileCreateLibrary` CMake path. No downloaded or workstation-specific
+`TensileCreateLibrary` CMake path. No downloaded or prebuilt
 library is required. The fixtures share a general Stream-K recipe and contain
 bespoke beta-off, GELU, exact-size, full-tile edge and fixed-GSU1
 loop solutions, plus small regular/grouped bias-present recipes and their general
@@ -66,7 +66,7 @@ build-local general parent; a bias-present query must select the bespoke
 index. Every case first launches the compatible pinned bespoke index as a
 positive control, and successful launches require an independently computed
 finite `norm_error` within the client's tolerance. These CI cases need no
-external harness, traced call files or prepared workstation artifacts. The
+other program, traced call files or prebuilt artifacts. The
 host predicate behind them (a bespoke solution with nonzero `UseBias` requires
 a bias-present problem; stock solutions get no narrowed-fact guard) is covered
 without a GPU by `BiasPresentDerivedFacts.*` in `tensilelite-tests`.
