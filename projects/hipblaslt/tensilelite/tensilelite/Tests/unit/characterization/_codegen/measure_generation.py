@@ -15,7 +15,7 @@ times.
 Usage::
 
     python -m tensilelite.Tests.unit.characterization._codegen.measure_generation \\
-        --source-root <dir> --rocisa <dir> --logic <dir> --arch gfx950|gfx942 \\
+        --source-root <dir> --rocisa <dir> --logic <dir> --arch gfx950 \\
         --out <dir> --repeat N --json <file>
 
     python -m tensilelite.Tests.unit.characterization._codegen.measure_generation \\
@@ -240,7 +240,7 @@ def _argParser():
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--rocisa", type=Path)
     parser.add_argument("--logic", type=Path)
-    parser.add_argument("--arch", choices=("gfx950", "gfx942"))
+    parser.add_argument("--arch", choices=("gfx950",))
     parser.add_argument("--out", type=Path)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--json", type=Path, required=True)

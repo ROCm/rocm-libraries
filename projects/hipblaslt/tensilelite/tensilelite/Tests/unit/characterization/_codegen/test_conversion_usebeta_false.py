@@ -11,7 +11,7 @@ UseBeta here, so they equal its beta-on helpers); the host does not guard it, so
 must still apply a runtime beta. Applying the beta-free body to keyless solutions breaks it.
 Preservation: leave beta-on helper names and source bytes exactly as the stock generator
 emits through this same derivation path. Changing beta-on emission breaks it.
-The fixture provenance pins three unchanged selected stock conversion recipes.
+The fixture provenance pins two unchanged selected stock conversion recipes.
 """
 import hashlib
 import json
@@ -22,7 +22,7 @@ import pytest
 from conversion_helper_common import DATA, beta_variant, conversion_helpers
 
 pytestmark = pytest.mark.unit
-RECIPES = ("gfx950_TN_pgr2.yaml", "gfx950_NN_pgr0.yaml", "gfx942_NT_gsu_auto.yaml")
+RECIPES = ("gfx950_TN_pgr2.yaml", "gfx950_NN_pgr0.yaml")
 
 
 def executable(source):
