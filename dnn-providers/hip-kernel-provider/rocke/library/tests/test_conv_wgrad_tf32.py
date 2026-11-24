@@ -212,14 +212,24 @@ class TestTf32Rejections(unittest.TestCase):
             spec.validate()
 
     def test_lds_k_outer(self):
-        self._both(_spec(lds_k_outer=True), "gfx950", "lds_k_outer")
+        # gfx950: the K-outer tile reads each fragment in place down k, so
+        # both BF16x3 atoms are admitted; gfx942 has no K-outer tile at all.
+        for atom in _ATOMS:
+            arch = atom[0]
+            with self.subTest(arch=arch, atom=atom[1:3]):
+                if arch == "gfx950":
+                    spec = _spec(atom, lds_k_outer=True)
+                    ok, why = is_valid_wgrad_spec(spec, arch)
+                    self.assertTrue(ok, why)
+                else:
+                    self._rejected(_spec(atom, lds_k_outer=True), arch, "lds_k_outer")
 
     def test_async_dma(self):
         self._both(_spec(async_dma=True), "gfx950", "async_dma")
         self._both(
             _spec(async_dma=True, lds_k_outer=True, pipeline="compv4"),
             "gfx950",
-            "lds_k_outer",
+            "async_dma",
         )
 
     def test_wmma(self):
@@ -293,6 +303,16 @@ class TestTf32KernelName(unittest.TestCase):
                 warp_tile_m=32, warp_tile_n=32,
             )  # fmt: skip
         )
+        # With the atom and the math named, TF32 takes the K-outer tile on
+        # its own atoms only.
+        for (edge, k), want in (((32, 16), True), ((16, 32), True), ((32, 2), False)):
+            self.assertEqual(
+                WgradConvSpec.default_lds_k_outer(
+                    arch="gfx950", dtype_a="fp32", dtype_b="fp32",
+                    warp_tile_m=edge, warp_tile_n=edge, warp_tile_k=k, tf32=True,
+                ),  # fmt: skip
+                want,
+            )
         self.assertIsNone(
             WgradConvSpec.default_lds_k_pad(
                 arch="gfx942", tile_k=32, dtype_a="fp32", dtype_b="fp32"

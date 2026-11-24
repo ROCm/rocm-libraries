@@ -99,6 +99,7 @@ from rocke.core.ir import (
 from rocke.helpers.atoms import MfmaAtom, mfma_atom
 from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
+from rocke.helpers.io import concat_tree
 from rocke.helpers.layouts import LdsLayout
 from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
@@ -126,6 +127,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _TF32_LDS_LOAD_MAX,
     _load_mma_operand,
     _mfma_issues_per_mma,
+    _to_mma_operand,
     _tf32_conv_spec_reason,
     emit_param_block,
     make_a_descriptor,
@@ -950,21 +952,18 @@ class WgradConvSpec:
                 "only has once the tile is stored K-outer"
             )
         if self.lds_k_outer and _kouter_plain_read(self):
-            # fp32 MFMA atoms (16x16x4, 32x32x2) take one element per lane, so
-            # the K-outer fragment is a plain one-element read at (k, free):
-            # no transpose read is involved. wave64 MFMA only.
-            if (
-                self.wave_size != 64
-                or (
-                    self.warp_tile_m,
-                    self.warp_tile_n,
-                    self.warp_tile_k,
-                )
-                not in _KOUTER_FP32_ATOMS
-            ):
+            # fp32 storage reads its K-outer fragments in place down k (one
+            # element per lane for the fp32 atoms, eight for the gfx950 TF32
+            # atoms): no transpose read is involved. wave64 MFMA only.
+            if self.wave_size != 64 or (
+                self.warp_tile_m,
+                self.warp_tile_n,
+                self.warp_tile_k,
+            ) not in (_KOUTER_TF32_ATOMS if self.data.is_tf32 else _KOUTER_FP32_ATOMS):
                 raise ValueError(
-                    "lds_k_outer with fp32 A/B requires a wave64 fp32 MFMA atom "
-                    f"in {sorted(_KOUTER_FP32_ATOMS)}; got "
+                    "lds_k_outer with fp32 A/B requires a wave64 MFMA atom in "
+                    f"{sorted(_KOUTER_FP32_ATOMS)} (fp32) or "
+                    f"{sorted(_KOUTER_TF32_ATOMS)} (tf32); got "
                     f"{self.warp_tile_m}x{self.warp_tile_n}x{self.warp_tile_k} "
                     f"on wave{self.wave_size}"
                 )
@@ -1132,16 +1131,16 @@ class WgradConvSpec:
         own copies.
 
         ``dtype_a`` / ``dtype_b`` are the *storage* dtypes
-        (``spec.data.dtype_a``), not the MMA dtype. A TF32 spec stores fp32,
-        so it gets ``False`` -- which is also the only layout it can build.
+        (``spec.data.dtype_a``), not the MMA dtype; a TF32 caller passes
+        ``"fp32"`` and ``tf32=True``.
 
-        fp32 (``tf32`` False) on gfx950: the fp32 MFMA atoms read one element
-        per lane, so the K-outer tile needs no transpose read at all -- the
-        fragment is read in place -- while the M-outer tile still scatters
-        every global vector into single-dword LDS writes whose row stride
-        bank-conflicts. Same instruction-count argument as above, minus the
-        transpose. Turned on for the fp32 atoms only, which ``warp_tile_k``
-        names; without it the answer for fp32 stays ``False``.
+        fp32 storage on gfx950: the K-outer tile needs no transpose read --
+        each fragment is read in place down ``k``, one element per read (one
+        in all for the fp32 atoms, eight for the TF32 BF16x3 atoms) -- while
+        the M-outer tile scatters every global vector into single-dword LDS
+        writes whose row stride bank-conflicts. Turned on for the atoms of
+        the math in use (``tf32`` picks the TF32 ones), which ``warp_tile_k``
+        names; without it the answer for fp32 storage stays ``False``.
         """
         # Mirrors the validate() gate: a 16-bit wave64 transpose read over a
         # 16- or 32-wide atom edge, which today is gfx950 only.
@@ -1150,10 +1149,10 @@ class WgradConvSpec:
         if wave_size != _LDS_K_OUTER_ARCH_WAVE[arch]:
             return False
         if dtype_a == "fp32" and dtype_b == "fp32":
+            atoms = _KOUTER_TF32_ATOMS if tf32 else _KOUTER_FP32_ATOMS
             return (
                 arch == _LDS_K_OUTER_ARCH
-                and not tf32
-                and (warp_tile_m, warp_tile_n, warp_tile_k) in _KOUTER_FP32_ATOMS
+                and (warp_tile_m, warp_tile_n, warp_tile_k) in atoms
             )
         if dtype_a not in ("bf16", "fp16") or dtype_b not in ("bf16", "fp16"):
             return False
@@ -1342,7 +1341,9 @@ _LDS_B64_CONFLICT_PERIOD_32 = frozenset({"gfx942"})
 def _wgrad_tf32_reason(spec: "WgradConvSpec", arch: Optional[str] = None) -> str:
     """The shared TF32 gate (:func:`_tf32_conv_spec_reason`) for wgrad, whose
     direct global->LDS load (``async_dma``) needs the K-outer tile."""
-    return _tf32_conv_spec_reason(spec, arch, async_needs_k_outer=True)
+    return _tf32_conv_spec_reason(
+        spec, arch, async_needs_k_outer=True, k_outer_plain_read=True
+    )
 
 
 def _prefetch_addr_conflict(spec: "WgradConvSpec") -> str:
@@ -1592,20 +1593,26 @@ def _kouter_pad(spec: "WgradConvSpec") -> int:
 # fp32 MFMA atoms (m, n, k) whose A/B fragment is one element per lane, so a
 # K-outer tile feeds them with a plain read at (k, free).
 _KOUTER_FP32_ATOMS = frozenset({(16, 16, 4), (32, 32, 2)})
+# The gfx950 TF32 (BF16x3) atoms: fp32 fragments of 8 along k, read on a
+# K-outer tile as 8 single-element reads.
+_KOUTER_TF32_ATOMS = frozenset({(32, 32, 16), (16, 16, 32)})
 
 
 def _kouter_plain_read(spec: "WgradConvSpec") -> bool:
     """Whether a K-outer spec reads its fragments without a transpose.
 
-    True for fp32 storage with fp32 MFMA math (not TF32): the fp32 atoms take
-    one element per lane, so the operand at (k, free) is read in place. The
-    16-bit K-outer tile needs the transpose read instead.
+    True for fp32 storage (fp32 or TF32 math): the fragment is read in place
+    down ``k`` at its free-axis column -- one read for the one-element fp32
+    atoms, one per element for the TF32 atoms. The 16-bit K-outer tile needs
+    the transpose read instead.
     """
-    return (
-        spec.data.dtype_a == "fp32"
-        and spec.data.dtype_b == "fp32"
-        and not spec.data.is_tf32
-    )
+    return spec.data.dtype_a == "fp32" and spec.data.dtype_b == "fp32"
+
+
+def _kouter_storage_pad(spec: "WgradConvSpec", tile_mn: int, warp_tile_mn: int) -> int:
+    """Row pad of an fp32-storage K-outer tile: :func:`_kouter_fp32_pad` for
+    fp32 math, 0 for TF32 (its 8-row fragments meet every stride alike)."""
+    return 0 if spec.data.is_tf32 else _kouter_fp32_pad(tile_mn, warp_tile_mn)
 
 
 def _kouter_fp32_pad(tile_mn: int, warp_tile_mn: int) -> int:
@@ -2382,11 +2389,11 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         if _kouter_plain_read(spec):
             _a_shape = (
                 spec.tile_k,
-                spec.tile_m + _kouter_fp32_pad(spec.tile_m, spec.warp_tile_m),
+                spec.tile_m + _kouter_storage_pad(spec, spec.tile_m, spec.warp_tile_m),
             )
             _b_shape = (
                 spec.tile_k,
-                spec.tile_n + _kouter_fp32_pad(spec.tile_n, spec.warp_tile_n),
+                spec.tile_n + _kouter_storage_pad(spec, spec.tile_n, spec.warp_tile_n),
             )
         else:
             _KOUTER_PAD = _kouter_pad(spec)
@@ -2843,8 +2850,12 @@ def build_implicit_gemm_conv_wgrad(
         # row pad, so the async path must use a pad of 0. The transpose read is
         # insensitive to the row stride, so dropping the pad costs nothing here.
         if _kouter_plain_read(spec):
-            a_kouter_stride = block_m + _kouter_fp32_pad(block_m, spec.warp_tile_m)
-            b_kouter_stride = block_n + _kouter_fp32_pad(block_n, spec.warp_tile_n)
+            a_kouter_stride = block_m + _kouter_storage_pad(
+                spec, block_m, spec.warp_tile_m
+            )
+            b_kouter_stride = block_n + _kouter_storage_pad(
+                spec, block_n, spec.warp_tile_n
+            )
         else:
             _KOUTER_PAD = _kouter_pad(spec)
             a_kouter_stride = block_m + _KOUTER_PAD
@@ -3293,6 +3304,26 @@ def build_implicit_gemm_conv_wgrad(
             dtype=_smem_dtype if _smem_dtype is not None else F16,
         )
 
+    def _kouter_operand(smem: Value, k_row: Value, mn_col: Value, n: int) -> Value:
+        """An fp32-storage K-outer fragment: ``n`` elements down ``k`` at
+        column ``mn_col``, one single-element read each (one in all for the
+        fp32 atoms), joined in k order and handed to the MMA."""
+        if n == 1:
+            return _load_mma_operand(
+                b, smem, k_row, mn_col, 1, smem_dtype=_smem_dtype, data=spec.data
+            )
+        parts = [
+            b.smem_load_vN(
+                smem,
+                k_row if i == 0 else b.add(k_row, b.const_i32(i)),
+                mn_col,
+                dtype=F32,
+                n=1,
+            )
+            for i in range(n)
+        ]
+        return _to_mma_operand(b, concat_tree(b, parts), spec.data)
+
     def emit_mfma_phase(
         A_src: Value, B_src: Value, iter_vars: Sequence[Value]
     ) -> List[Value]:
@@ -3318,8 +3349,7 @@ def build_implicit_gemm_conv_wgrad(
                 if spec.lds_k_outer and _kouter_plain_read(spec):
                     # One element per lane, read in place at (k, m).
                     a_rows.append(
-                        _load_mma_operand(
-                            b,
+                        _kouter_operand(
                             A_src,
                             col_base,
                             b.add(
@@ -3327,8 +3357,6 @@ def build_implicit_gemm_conv_wgrad(
                                 b.add(b.const_i32(mi * spec.warp_tile_m), m_in_atom),
                             ),
                             a_per_lane,
-                            smem_dtype=_smem_dtype,
-                            data=spec.data,
                         )
                     )
                     continue
@@ -3366,8 +3394,7 @@ def build_implicit_gemm_conv_wgrad(
             for ni in range(mfmas_n):
                 if spec.lds_k_outer and _kouter_plain_read(spec):
                     b_cols.append(
-                        _load_mma_operand(
-                            b,
+                        _kouter_operand(
                             B_src,
                             col_base,
                             b.add(
@@ -3375,8 +3402,6 @@ def build_implicit_gemm_conv_wgrad(
                                 b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom),
                             ),
                             b_per_lane,
-                            smem_dtype=_smem_dtype,
-                            data=spec.data,
                         )
                     )
                     continue

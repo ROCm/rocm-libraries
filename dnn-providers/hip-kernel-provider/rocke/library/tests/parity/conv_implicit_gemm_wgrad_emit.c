@@ -93,8 +93,8 @@
  *         on the 16x16x4 (109) and 32x32x2 compv4 (110) atoms, the
  *         register-prefetch loop (111), a pointwise 144-wide tile under
  *         prefetch_addr (112), the cshuffle fp32 split-K atomic (113) and an
- *         explicit lds_k_pad, which both engines must reject (114). Must match
- *         the Python _KOUTER_FP32.
+ *         explicit lds_k_pad, which both engines must reject (114), and TF32
+ *         on the 16x16x32 atom (115). Must match the Python _KOUTER_FP32.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -261,7 +261,7 @@ static int make_cfg_tf32(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
         {"gfx942", 32, 4, 2, "mem", "default", 1}, /* 84: stream-K persistent atomic */
         {"gfx950", 32, 16, 2, "basic", "default", 1}, /* 85: lds_k_pad=4 */
         {"gfx942", 16, 8, 2, "compv4", "default", 1}, /* 86: unroll_k */
-        {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 87: lds_k_outer, rejected */
+        {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 87: lds_k_outer */
         {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 88: async_dma, rejected */
     };
     const int i = idx - 73;
@@ -375,6 +375,12 @@ static int
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 4;
         break;
+    case 115:
+        /* TF32 (BF16x3) on the K-outer tile, 16x16x32 atom. */
+        spec->mma_dtype = "tf32";
+        spec->warp_tile_k = 32;
+        spec->tile_k = 32;
+        break;
     default:
         return -1;
     }
@@ -384,7 +390,7 @@ static int
 
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
-    if(idx >= 109 && idx <= 114)
+    if(idx >= 109 && idx <= 115)
         return make_kouter_fp32_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)
         return make_cfg_tf32(idx, spec, arch);

@@ -216,8 +216,9 @@ def test_job_for_identity_rejects_mixed_dtypes():
 
 
 def test_tf32_wgrad_layout_helpers_see_storage_dtype():
-    """The K-outer predicate is a 16-bit path: storage fp32 must turn it off,
-    exactly as for an fp32 grid (passing "tf32" would read as 16-bit)."""
+    """The K-outer predicate takes the storage dtype: TF32 passes fp32 (passing
+    "tf32" would read as 16-bit) and names its math with ``tf32``; without
+    the atom both answer ``False``."""
     from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
 
     for wt in (16, 32):
@@ -226,7 +227,11 @@ def test_tf32_wgrad_layout_helpers_see_storage_dtype():
             dtype_a=ks.storage_dtype("tf32"), dtype_b=ks.storage_dtype("tf32"), **kw
         ) == WgradConvSpec.default_lds_k_outer(dtype_a="fp32", dtype_b="fp32", **kw)
     for job in _tf32_jobs("wgrad"):
-        assert not job.spec_kwargs.get("lds_k_outer", False)
+        i = job.identity
+        tf32_atom = (i.warp_tile_m, i.warp_tile_k) in ((32, 16), (16, 32))
+        assert job.spec_kwargs.get("lds_k_outer", False) == (
+            _ARCH == "gfx950" and tf32_atom
+        )
 
 
 def test_tf32_streamk_load_width_is_fp32():

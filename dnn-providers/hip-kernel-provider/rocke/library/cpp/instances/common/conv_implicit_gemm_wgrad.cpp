@@ -121,8 +121,16 @@ bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* 
 {
     const char* da = s->dtype_a ? s->dtype_a : "fp16";
     const char* db = s->dtype_b ? s->dtype_b : "fp16";
-    return strcmp(da, "fp32") == 0 && strcmp(db, "fp32") == 0
-           && !rocke_conv_data_is_tf32(s->mma_dtype);
+    return strcmp(da, "fp32") == 0 && strcmp(db, "fp32") == 0;
+}
+
+int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                   int tile_mn,
+                                   int warp_tile_mn)
+{
+    return rocke_conv_data_is_tf32(s->mma_dtype)
+               ? 0
+               : rocke_wgrad_kouter_fp32_pad(tile_mn, warp_tile_mn);
 }
 
 int rocke_wgrad_kouter_fp32_pad(int tile_mn, int warp_tile_mn)
@@ -838,7 +846,9 @@ static bool wgrad_tf32_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
     v.warp_tile_m = s->warp_tile_m;
     v.warp_tile_n = s->warp_tile_n;
     v.warp_tile_k = s->warp_tile_k;
-    v.lds_k_outer = s->lds_k_outer;
+    /* Python passes k_outer_plain_read=True: wgrad's fp32-storage K-outer
+     * tile reads its fragments in place, so lds_k_outer is no TF32 refusal. */
+    v.lds_k_outer = false;
     v.async_dma = s->async_dma;
     /* WgradConvSpec.effective_lds_layout() is the forward rule (padded_k on an
      * explicit lds_k_pad, packed_async on async_dma, else the default pad), so
@@ -1421,16 +1431,22 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
      * WgradConvSpec.validate(). */
     if(s->lds_k_outer && rocke_wgrad_kouter_plain_read(s))
     {
+        /* fp32 math: 16x16x4 / 32x32x2; TF32 (gfx950 BF16x3): 32x32x16 /
+         * 16x16x32 (Python _KOUTER_FP32_ATOMS / _KOUTER_TF32_ATOMS). */
+        const bool tf32 = rocke_conv_data_is_tf32(s->mma_dtype);
         const bool atom_ok
-            = (s->warp_tile_m == 16 && s->warp_tile_n == 16 && s->warp_tile_k == 4)
-              || (s->warp_tile_m == 32 && s->warp_tile_n == 32 && s->warp_tile_k == 2);
+            = tf32 ? ((s->warp_tile_m == 32 && s->warp_tile_n == 32 && s->warp_tile_k == 16)
+                      || (s->warp_tile_m == 16 && s->warp_tile_n == 16 && s->warp_tile_k == 32))
+                   : ((s->warp_tile_m == 16 && s->warp_tile_n == 16 && s->warp_tile_k == 4)
+                      || (s->warp_tile_m == 32 && s->warp_tile_n == 32 && s->warp_tile_k == 2));
         if(s->wave_size != 64 || !atom_ok)
         {
             if(reason && reason_cap)
                 snprintf(reason,
                          reason_cap,
-                         "lds_k_outer with fp32 A/B requires a wave64 fp32 MFMA atom "
-                         "in [(16, 16, 4), (32, 32, 2)]; got %dx%dx%d on wave%d",
+                         "lds_k_outer with fp32 A/B requires a wave64 MFMA atom in "
+                         "[(16, 16, 4), (32, 32, 2)] (fp32) or [(16, 16, 32), (32, 32, 16)] "
+                         "(tf32); got %dx%dx%d on wave%d",
                          s->warp_tile_m,
                          s->warp_tile_n,
                          s->warp_tile_k,
@@ -3280,11 +3296,13 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
             const bool plain = rocke_wgrad_kouter_plain_read(spec);
             a_sh[1]
                 = ctx->block_m
-                  + (plain ? rocke_wgrad_kouter_fp32_pad(ctx->block_m, spec->warp_tile_m) : kpad);
+                  + (plain ? rocke_wgrad_kouter_storage_pad(spec, ctx->block_m, spec->warp_tile_m)
+                           : kpad);
             b_sh[0] = ctx->block_k;
             b_sh[1]
                 = ctx->block_n
-                  + (plain ? rocke_wgrad_kouter_fp32_pad(ctx->block_n, spec->warp_tile_n) : kpad);
+                  + (plain ? rocke_wgrad_kouter_storage_pad(spec, ctx->block_n, spec->warp_tile_n)
+                           : kpad);
         }
         /* Element type must follow the operand dtype, exactly as Python does with
          * ir_dtype_a / ir_dtype_b. Hardcoding f16 typed the LDS pool and every

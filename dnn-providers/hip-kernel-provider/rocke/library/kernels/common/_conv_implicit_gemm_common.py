@@ -717,7 +717,11 @@ def _tf32_any_arch_frag_len(spec) -> Optional[int]:
 
 
 def _tf32_conv_spec_reason(
-    spec, arch: Optional[str] = None, *, async_needs_k_outer: bool = False
+    spec,
+    arch: Optional[str] = None,
+    *,
+    async_needs_k_outer: bool = False,
+    k_outer_plain_read: bool = False,
 ) -> str:
     """Why ``spec``'s dtypes cannot build (on ``arch``, if given), or ``""``.
 
@@ -749,7 +753,7 @@ def _tf32_conv_spec_reason(
         return why
     if not data.is_tf32:
         return ""
-    if spec.lds_k_outer:
+    if spec.lds_k_outer and not k_outer_plain_read:
         return (
             "mma_dtype='tf32': lds_k_outer is not supported -- the K-outer "
             "operand fetch is a 16-bit transpose read (ds_read_b64_tr_b16) with "

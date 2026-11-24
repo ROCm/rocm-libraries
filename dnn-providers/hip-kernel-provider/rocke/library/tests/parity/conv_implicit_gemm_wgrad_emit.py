@@ -94,7 +94,8 @@
 #         both atoms of gfx950 (BF16x3) and gfx942 (native XF32): 2-D / 3-D,
 #         mem / compv4 / basic / unroll_k, default / cshuffle, split-K atomic,
 #         two-stage, stream-K (grouped dp_sk, persistent atomic), lds_k_pad,
-#         and the K-outer / async_dma refusals (see _tf32_spec)
+#         the K-outer tile (87, read in place down k) and the async_dma
+#         refusal (see _tf32_spec)
 #   89-100 -- prefetch_global_regs=True on a base config (see _PGR_BASES): the
 #         register-prefetch K loop across mem/compv3/compv4, M-outer and
 #         K-outer, the cshuffle epilogue with split_k = 1 and the packed fp16 /
@@ -120,7 +121,9 @@
 #         under compv4 (110), the register-prefetch loop (111), a pointwise
 #         144-wide tile under prefetch_addr (112: the 16-wide atom's pads of 0
 #         and 16), the cshuffle fp32 split-K atomic (113), and an explicit
-#         lds_k_pad, which both engines must reject (114).
+#         lds_k_pad, which both engines must reject (114); TF32 on the
+#         16x16x32 atom (115, eight single-element reads per fragment; config
+#         87 is the 32x32x16 one).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -136,7 +139,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-114, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-115, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -269,6 +272,13 @@ _KOUTER_FP32 = {
         two_stage=False,
     ),
     114: dict(lds_k_pad=4),
+    # TF32 (gfx950 BF16x3) on the K-outer tile: each 8-element fragment is
+    # eight single-element reads down k.
+    115: dict(
+        data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+        warp_tile_k=32,
+        tile_k=32,
+    ),
 }
 
 
@@ -1170,7 +1180,7 @@ def _spec(idx: int):
 #   84: gfx942 32x32x4, stream-K persistent, atomic reduction
 #   85: gfx950 32x32x16, pipeline="basic", lds_k_pad=4 (16 B row stride)
 #   86: gfx942 16x16x8, compv4 unroll_k
-#   87: gfx950 lds_k_outer: rejected by both engines
+#   87: gfx950 lds_k_outer: the K-outer tile, read in place down k
 #   88: gfx950 async_dma: rejected by both engines
 _TF32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
 _TF32_P2 = ConvProblem(N=2, Hi=12, Wi=12, C=32, K=96, Y=3, X=3, pH=1, pW=1)

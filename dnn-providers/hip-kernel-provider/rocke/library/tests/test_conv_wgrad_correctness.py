@@ -3580,6 +3580,18 @@ class TestConvWgradTf32(unittest.TestCase):
             _tf32_problem(_SHAPES[0]), "unroll_k", pipeline="compv4", unroll_k=True
         )
 
+    def test_lds_k_outer(self):
+        """gfx950: the K-outer tile, each fragment read in place down k."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/kouter", lds_k_outer=True)
+            self._check(
+                p, f"{shape.id}/kouter/two_stage", lds_k_outer=True, split_k=4,
+                two_stage=True, pipeline="compv3",
+            )  # fmt: skip
+
     def test_lds_k_pad_4(self):
         # Row stride tile_k + 4: aligned for the <=4-wide fragment loads but not
         # a multiple of gfx950's 8-wide fragment, so its two halves straddle a

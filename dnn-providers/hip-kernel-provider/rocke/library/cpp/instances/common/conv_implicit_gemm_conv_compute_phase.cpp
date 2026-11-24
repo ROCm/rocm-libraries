@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <string.h> /* strcmp -- operand dtype string -> transpose-read elem type */
 
+#include "rocke/helper_rocke.helpers.io.h" /* rocke_b_concat_tree */
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* rocke_lane_decode_t, rocke_decode_mfma_lanes */
 #include "rocke/instance_conv_implicit_gemm_internal.h"
 #include "rocke/instance_conv_layouts.h" /* rocke_conv_tr_lane_offsets32 */
@@ -319,6 +320,37 @@ void rocke_conv_emit_wmma_phase(rocke_conv_build_ctx_t* ctx,
  * K-atom loop, honours the a_operand_override hook, and emits the compv3/compv4
  * sched_group_barrier hints at each kk step's tail.
  * ====================================================================== */
+/* Python wgrad _kouter_operand: an fp32-storage K-outer fragment of n elements
+ * down k at column mn_col -- one single-element read each, joined in k order
+ * and handed to the MMA. n == 1 (the fp32 atoms) is the ordinary operand load
+ * at (k, mn). */
+static rocke_value_t* conv_kouter_operand(rocke_ir_builder_t* b,
+                                          rocke_value_t* smem,
+                                          rocke_value_t* k_row,
+                                          rocke_value_t* mn_col,
+                                          int n,
+                                          const rocke_type_t* smem_dtype,
+                                          bool is_tf32)
+{
+    if(n == 1)
+        return rocke_conv_load_mma_operand(b, smem, k_row, mn_col, 1, smem_dtype, is_tf32);
+    rocke_value_t* parts[32];
+    if(n > 32)
+        return NULL;
+    for(int i = 0; i < n; ++i)
+    {
+        rocke_value_t* row = k_row;
+        if(i != 0)
+        {
+            rocke_value_t* ci = rocke_b_const_i32(b, i);
+            row = rocke_b_add(b, k_row, ci);
+        }
+        rocke_value_t* idx[2] = {row, mn_col};
+        parts[i] = rocke_b_smem_load_vN(b, smem, idx, 2, rocke_f32(), 1);
+    }
+    return rocke_conv_to_mma_operand(b, rocke_b_concat_tree(b, parts, n), is_tf32);
+}
+
 void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                                 rocke_value_t* A_src,
                                 rocke_value_t* B_src,
@@ -401,8 +433,8 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 rocke_b_add(b, rocke_b_const_i32(b, mi * spec->warp_tile_m), m_in_atom));
             if(ctx->kouter_plain_read)
             {
-                /* fp32 K-outer: one element per lane, read in place at (k, m). */
-                a_rows[mi] = rocke_conv_load_mma_operand(
+                /* fp32-storage K-outer: read in place down k at column m. */
+                a_rows[mi] = conv_kouter_operand(
                     b, A_src, col_base, a_row, ctx->a_per_lane, ctx->smem_dtype, ctx->is_tf32);
             }
             else if(ov != NULL && ov->a_operand_override != NULL)
@@ -449,13 +481,13 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_n_off,
                 rocke_b_add(b, rocke_b_const_i32(b, ni * spec->warp_tile_n), n_in_atom));
-            b_cols[ni] = ctx->kouter_plain_read ? rocke_conv_load_mma_operand(b,
-                                                                              B_src,
-                                                                              col_base,
-                                                                              b_row,
-                                                                              ctx->b_per_lane,
-                                                                              ctx->smem_dtype,
-                                                                              ctx->is_tf32)
+            b_cols[ni] = ctx->kouter_plain_read ? conv_kouter_operand(b,
+                                                                      B_src,
+                                                                      col_base,
+                                                                      b_row,
+                                                                      ctx->b_per_lane,
+                                                                      ctx->smem_dtype,
+                                                                      ctx->is_tf32)
                                                 : rocke_conv_load_mma_operand(b,
                                                                               B_src,
                                                                               b_row,
