@@ -944,18 +944,22 @@ void SBRCTranspose3DNode::TuneDirectRegType()
  *****************************************************/
 void SBRCTransXY_ZNode::SetupGridParam_internal(GridParam& gp)
 {
+    const auto& view = GetKernelView();
+    const auto  lens = view.lengths();
     // sbrcTransType has already been assigned in KernelCheck();
     auto kernel = GetKernel();
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
-    lds         = length[0] * bwd;
+    lds         = lens[0] * bwd;
     SetStockhamGrid(gp);
 }
 
 std::pair<size_t, unsigned int> SBRCTransXY_ZNode::StockhamLaunchSize() const
 {
-    const auto kernel = GetKernel();
-    return {DivRoundingUp<size_t>(length[2], kernel.transforms_per_block) * length[1] * batch,
+    const auto& view   = GetKernelView();
+    const auto  lens   = view.lengths();
+    const auto  kernel = GetKernel();
+    return {DivRoundingUp<size_t>(lens[2], kernel.transforms_per_block) * lens[1] * view.batch,
             kernel.workgroup_size};
 }
 
@@ -965,18 +969,22 @@ std::pair<size_t, unsigned int> SBRCTransXY_ZNode::StockhamLaunchSize() const
  *****************************************************/
 void SBRCTransZ_XYNode::SetupGridParam_internal(GridParam& gp)
 {
+    const auto& view = GetKernelView();
+    const auto  lens = view.lengths();
     // sbrcTransType has already been assigned in KernelCheck();
     auto kernel = GetKernel();
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
-    lds         = length[0] * bwd;
+    lds         = lens[0] * bwd;
     SetStockhamGrid(gp);
 }
 
 std::pair<size_t, unsigned int> SBRCTransZ_XYNode::StockhamLaunchSize() const
 {
-    const auto kernel = GetKernel();
-    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block) * length[2] * batch,
+    const auto& view   = GetKernelView();
+    const auto  lens   = view.lengths();
+    const auto  kernel = GetKernel();
+    return {DivRoundingUp<size_t>(lens[1], kernel.transforms_per_block) * lens[2] * view.batch,
             kernel.workgroup_size};
 }
 
@@ -986,34 +994,23 @@ std::pair<size_t, unsigned int> SBRCTransZ_XYNode::StockhamLaunchSize() const
  *****************************************************/
 void RealCmplxTransZ_XYNode::SetupGridParam_internal(GridParam& gp)
 {
+    const auto& view = GetKernelView();
+    const auto  lens = view.lengths();
     // sbrcTransType has already been assigned in KernelCheck();
     auto kernel = pool.get_kernel(GetKernelKey());
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
     // this kernel always does real-complex processing and needs one
     // extra element per row
-    lds = (length[0] + 1) * bwd;
+    lds = (lens[0] + 1) * bwd;
     SetStockhamGrid(gp);
 }
 
 std::pair<size_t, unsigned int> RealCmplxTransZ_XYNode::StockhamLaunchSize() const
 {
-    const auto kernel = pool.get_kernel(GetKernelKey());
-    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block) * length[2] * batch,
+    const auto& view   = GetKernelView();
+    const auto  lens   = view.lengths();
+    const auto  kernel = pool.get_kernel(GetKernelKey());
+    return {DivRoundingUp<size_t>(lens[1], kernel.transforms_per_block) * lens[2] * view.batch,
             kernel.workgroup_size};
-}
-
-bool RealCmplxTransZ_XYNode::CreateDevKernelArgs()
-{
-    // We have a case where this 3D kernel is shoehorned into a 2D plan.
-    // If so, add a third dimension when creating kernel args.
-    if(length.size() == 2)
-    {
-        length.push_back(1);
-        outputLength.push_back(1);
-        inStride.push_back(inStride.back());
-        // In input-axis order, axis 0 supplies the legacy dummy output stride.
-        outStride.push_back(outStride.front());
-    }
-    return SBRCTranspose3DNode::CreateDevKernelArgs();
 }

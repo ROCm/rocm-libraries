@@ -264,14 +264,16 @@ bool Single2DNode::CreateDeviceResources()
 
 void Single2DNode::SetupGridParam_internal(GridParam& gp)
 {
+    const auto& view   = GetKernelView();
+    const auto  lens   = view.lengths();
     auto kernel = GetKernel();
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
 
     SetStockhamGrid(gp);
 
-    size_t padded_len0 = length[0];
-    size_t padded_len1 = length[1];
+    size_t padded_len0 = lens[0];
+    size_t padded_len1 = lens[1];
 
     if(ebtype != EmbeddedType::NONE)
         padded_len0 += 1;
@@ -284,10 +286,12 @@ void Single2DNode::SetupGridParam_internal(GridParam& gp)
 
 std::pair<size_t, unsigned int> Single2DNode::StockhamLaunchSize() const
 {
-    const auto kernel = GetKernel();
+    const auto& view   = GetKernelView();
+    const auto  lens   = view.lengths();
+    const auto  kernel = GetKernel();
     // if we're doing 3D transform, we need to repeat the 2D
     // transform in the 3rd dimension
-    return {DivRoundingUp<size_t>(batch, kernel.transforms_per_block)
-                * product(length.begin() + 2, length.end()),
+    return {DivRoundingUp<size_t>(view.batch, kernel.transforms_per_block)
+                * product(lens.begin() + 2, lens.end()),
             kernel.workgroup_size};
 }
