@@ -13,13 +13,17 @@ import pytest
 import yaml
 
 from tests.specialize_test_support import (
-    RECIPES, build_fixture, input_fixture, invoke, outputs, row, tree_hash, write_rows,
+    RECIPES, build_fixture, input_fixture, invoke, outputs, row, tensilelite_build_env, tree_hash, write_rows,
 )
 from tests.test_specialize_recipe_unit import command
+
+pytestmark = pytest.mark.usefixtures("tensilelite_sys_path")
 
 
 # Pass: geko's own --build-library output is a usable baseline: the map's value is the
 # SolutionIndex, the recipe records the real in-file position. Break: index by position.
+@pytest.mark.slow
+@pytest.mark.usefixtures("tensilelite_build_env")
 def test_geko_build_output_is_a_working_baseline(tmp_path, monkeypatch):
     from tests.specialize_build_test_support import match_table, subset_fixture
 

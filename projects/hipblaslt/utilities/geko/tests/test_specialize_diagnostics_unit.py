@@ -23,6 +23,7 @@ from tests.test_specialize_runtime_route_unit import edit
 
 # Pass: the shipped generator honours beta-off on the real Stream-K recipe.
 # Break: withhold beta narrowing despite known support in the shipped generator.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_streamk_recipe_narrows_beta_with_shipped_generator(tmp_path, monkeypatch):
     result = specialize(tmp_path, [row("sk")], monkeypatch)
     assert result["code"] == 0 and result["refusals"] == []
@@ -33,6 +34,7 @@ def test_streamk_recipe_narrows_beta_with_shipped_generator(tmp_path, monkeypatc
 
 
 # Pass: every unknown or non-ordinary route string lists the accepted value.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("value", ["grouped-gemm-x", "device-args-x", "rocroller-x", "hipblaslt-ext"])
 def test_nonordinary_route_lists_accepted_value(value, tmp_path, monkeypatch):
     result = specialize(tmp_path, [row(call_count=7)], monkeypatch, route_changes={"call_route": value})
@@ -42,6 +44,7 @@ def test_nonordinary_route_lists_accepted_value(value, tmp_path, monkeypatch):
 
 
 # Pass: a TensileLite error names the stock recipe file, not the scratch file.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_derivation_error_names_the_recipe_source(tmp_path, monkeypatch):
     import tensilelite.LibraryIO as library_io
 
@@ -80,6 +83,7 @@ def test_tensilelite_import_error_is_generic(tmp_path, monkeypatch, capsys):
 
 # Pass: producer and consumer name a model-run out/ directory by its run.json
 # run_configuration. Break: the consumer keys on the directory basename ("out").
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["directory", "file"])
 def test_model_run_out_directory_uses_its_recorded_configuration_name(form, tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
@@ -102,6 +106,7 @@ def test_model_run_out_directory_uses_its_recorded_configuration_name(form, tmp_
 
 # Pass: two directories naming the same run configuration are a usage error naming it.
 # Break: silently merge or shadow one configuration.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_duplicate_configuration_names_are_a_usage_error(tmp_path, monkeypatch, capsys):
     build_fixture(tmp_path / "baseline")
     first, _ = input_fixture(tmp_path, [row(call_count=3)], cfg="a")

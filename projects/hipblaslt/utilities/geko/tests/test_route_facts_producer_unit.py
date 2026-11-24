@@ -42,6 +42,7 @@ def produce(logs, api, out, monkeypatch):
 # Pass: the producer's per-call facts include real file/line/hash evidence, and
 # those facts actually allow generation. Break: return an empty guessed table,
 # omit identity/evidence, or use strings the downstream consumer does not accept.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_public_route_facts_producer_output_drives_real_specialization(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, _ = input_fixture(tmp_path, [row(call_count=5, bias_vector=True)])
@@ -106,6 +107,7 @@ def test_public_route_facts_producer_never_proves_amax_absent_after_attribute_se
 
 # Pass: every unsafe trace/API observation is a reasoned stop, consumed as a
 # refusal by specialization. Break: omit the named whole-trace safety check.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("record_changes,api_line,missing_heuristic,stop", [
     ({"function": "extension_matmul"}, "", False, "nonordinary-trace"),
     ({"function": None}, "", False, "nonordinary-trace"),
@@ -155,6 +157,7 @@ def test_public_route_facts_stops_are_consumed_as_counted_refusals(
 
 # Pass: numeric non-gradient epilogues remain ordinary and usable. Break: stop
 # on every epilogue attribute rather than only unknown/gradient values.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_public_route_facts_accepts_numeric_forward_epilogue(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, _ = input_fixture(tmp_path, [row(call_count=5)])

@@ -60,6 +60,7 @@ def codes(document):
 
 # Pass: complete, bound runs prove the runtime route from run.json and engine.log, and the
 # facts drive real generation. Break: drop the runtime_route fact or its evidence.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_bound_complete_runs_prove_runtime_route_and_generate(tmp_path, monkeypatch):
     logs, api = bound_runs(tmp_path, [row(call_count=5)])
     facts = tmp_path / "facts.json"
@@ -159,6 +160,7 @@ def test_runtime_route_settings_are_stops_without_leaking_values(side, section, 
 
 # Pass: without run metadata the runtime route and the trace/API binding are unproven;
 # the producer says so and the consumer refuses those calls. Break: treat absent metadata as clean.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("missing", ["api", "trace", "both"])
 def test_absent_run_metadata_leaves_runtime_route_unproven(missing, tmp_path, monkeypatch, capsys):
     logs, api = bound_runs(tmp_path, [row(call_count=5)])
@@ -184,6 +186,7 @@ def test_absent_run_metadata_leaves_runtime_route_unproven(missing, tmp_path, mo
 
 # Pass: a route-facts document without the runtime_route fact is unknown, never trusted.
 # Break: require runtime_route only when the field is present.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_route_document_without_runtime_route_is_refused(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row(call_count=7)])
@@ -215,6 +218,7 @@ def test_unreconciled_counts_report_both_numbers(tmp_path, monkeypatch, capsys):
 
 # Pass: a stopped producer document makes --specialize name the stop codes.
 # Break: report only the generic "no route-facts entry".
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_specialize_names_producer_stops(tmp_path, monkeypatch):
     logs, api = bound_runs(tmp_path, [row(call_count=5)], api_count=4)
     facts = tmp_path / "facts.json"
@@ -229,6 +233,7 @@ def test_specialize_names_producer_stops(tmp_path, monkeypatch):
 
 # Pass: an uncounted configuration reports an unknown (null) count and says so.
 # Break: write 0, which reads as a proven zero.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_run_incomplete_count_is_unknown_not_zero(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row(call_count=7)])
@@ -310,6 +315,7 @@ def test_model_work_process_without_log_is_a_stop(side, tmp_path, monkeypatch):
 
 # Pass: a zero-call configuration also needs the proven runtime route.
 # Break: accept zero_verified from a document without runtime-route proof.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("proof", [True, False], ids=["proven", "unproven"])
 def test_zero_call_configuration_requires_runtime_route(proof, tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")

@@ -11,12 +11,14 @@ The writer check here is CPU-only; the native loader needs a visible AMD GPU.
 import gzip
 from pathlib import Path
 
-import msgpack
+import pytest
 import yaml
 
 from geko.specialize.recipe import deriver
 from tests.specialize_test_support import identity, recipe_key, row, specialize
 
+msgpack = pytest.importorskip("msgpack")
+pytestmark = pytest.mark.usefixtures("tensilelite_sys_path")
 CONTRACT = (Path(__file__).resolve().parents[3] / "tensilelite/tests/configs/SolutionLibraries/geko_bias_contract.dat")
 
 

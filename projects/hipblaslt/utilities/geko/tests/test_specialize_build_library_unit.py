@@ -18,11 +18,14 @@ import yaml
 
 from tests.specialize_build_test_support import (
     assert_unchanged_refusal, build, files, library_solutions, match_table, merged_case,
-    seed_work, stock_case, subset_fixture, tree,
+    seed_work, stock_case, subset_fixture, tensilelite_build_env, tree,
 )
 from tests.specialize_test_support import (
     DATA, RECIPES, assert_directories_preserved, held_directories, identity, route_document, write_rows,
 )
+
+# Every test runs the real TensileCreateLibrary.
+pytestmark = [pytest.mark.slow, pytest.mark.usefixtures("tensilelite_build_env")]
 
 
 def build_metadata(case):

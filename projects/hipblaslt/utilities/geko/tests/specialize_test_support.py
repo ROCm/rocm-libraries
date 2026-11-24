@@ -14,6 +14,7 @@ import shutil
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import pytest
 import yaml
 
 from geko import cli
@@ -34,6 +35,23 @@ META = {"call_count", "solution_index", "solution_Name", "kernel_name"}
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@pytest.fixture(scope="module")
+def tensilelite_build_env(request):
+    """``tensilelite_sys_path`` for module-scoped fixtures and subprocesses (the geko CLI,
+    TensileCreateLibrary): TensileLite also goes on PYTHONPATH."""
+    hipblaslt = request.config.getoption("--hipblaslt-path")
+    if not hipblaslt:
+        pytest.skip("Requires --hipblaslt-path")
+    tl = Path(hipblaslt).resolve() / "tensilelite"
+    if not tl.is_dir():
+        pytest.skip(f"tensilelite not found under {hipblaslt}")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.syspath_prepend(str(tl))
+        pytest.importorskip("rocisa", reason=f"rocisa not importable from {tl}; build it (e.g. tox -e integration).")
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(tl), os.environ.get("PYTHONPATH")])))
+        yield
 
 
 def tree_hash(path):

@@ -79,6 +79,7 @@ def test_identity_fact_validator_refuses_invalid_generation_facts(
 
 # Pass: activation-none exclusion preserves general activation and explains why;
 # an unexcluded relu companion still narrows. Break: ignore none-call exclusions.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_activation_none_exclusion_is_scoped_and_records_why_it_stays_general(tmp_path, monkeypatch):
     none = row(call_count=5, activation_type="none")
     relu = row(call_count=3, activation_type="relu")
@@ -103,6 +104,7 @@ def test_activation_none_exclusion_is_scoped_and_records_why_it_stays_general(tm
 
 # Pass: actual derived stock assertions reject the call before bespoke generation.
 # Break: omit multiple, size, stride or unevaluated-AI checks in the pre-filter.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("constraint", [
     {"AssertSummationElementMultiple": 2},
     {"AssertSizeEqual": {0: 64}},
@@ -134,6 +136,7 @@ def test_writer_refuses_call_rejected_by_real_derived_stock(constraint, tmp_path
 # Pass: when real derivation keeps a general optional fact, the writer rolls the
 # request back with a reason; retained bias for a no-bias call is then unreachable.
 # Break: write the discarded request, lose its reason, or skip self-reachability.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field,changes,derived_value,section", [
     ("ActivationType", {"activation_type": "relu"}, "hipblaslt_all", "ProblemType"),
     ("UseBeta", {}, True, "ProblemType"),
@@ -179,6 +182,7 @@ def test_writer_rolls_back_unhonoured_optional_derivation_facts(
 
 # Pass: re-derivation cannot silently change a fact written into deployable logic.
 # Break: omit the writer's final derived-versus-written assertion check.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_writer_refuses_changed_final_bespoke_derivation(tmp_path, monkeypatch):
     accepted, rejected = row(call_count=3), row(N=619, call_count=7)
     real_derive = recipe.Deriver.derive
@@ -199,6 +203,7 @@ def test_writer_refuses_changed_final_bespoke_derivation(tmp_path, monkeypatch):
 
 # Pass: coherent empty or invalid real target derivations are controlled refusals,
 # not usable recipes. Break: accept zero/invalid solutions or leak iterator errors.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("defect", ["empty", "invalid-geometry"])
 def test_recipe_deriver_refuses_no_valid_derived_solution(defect, tmp_path):
     logic = stock_logic()
@@ -217,6 +222,7 @@ def test_recipe_deriver_refuses_no_valid_derived_solution(defect, tmp_path):
 
 # Pass: MatchTable resolution refuses another architecture while keeping its
 # healthy companion. Break: infer architecture from an index/name or skip it.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_recipe_architecture_mismatch_refuses_only_its_call(tmp_path, monkeypatch):
     rejected = row("other_arch", M="64", lda="64", ldc="64", ldd="64", call_count=7)
     result = specialize(tmp_path, [row(call_count=3), rejected], monkeypatch)

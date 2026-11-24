@@ -37,6 +37,7 @@ def test_nonfinite_activation_arguments_aggregate_without_merging_infinity_signs
 # Pass: validate metadata before specializing any named input path, including a
 # single log whose run.json is beside it. Break: bind only library_fp and ignore
 # status/mode, so a SIGTERM dump or startup log appears to be a complete corpus.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["file", "configuration", "parent"])
 @pytest.mark.parametrize("metadata", [
     {"status": "running"}, {"status": "failed"}, {"status": None},
@@ -67,6 +68,7 @@ def test_model_run_inputs_require_complete_analysis_metadata(form, metadata, tmp
 
 # Pass: one bad configuration cannot be hidden by another complete one.
 # Break: check only the first run.json, or mix the bad run's weight into the good.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_every_configuration_is_checked_before_writing_bespoke_logic(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     good, _ = input_fixture(tmp_path, [row(call_count=3)], cfg="a-complete")
@@ -84,6 +86,7 @@ def test_every_configuration_is_checked_before_writing_bespoke_logic(tmp_path, m
 # Pass: convert any target RuntimeError into a per-call refusal with its original
 # text, preserving successful real calls. Break: re-raise all errors except the
 # old assertion-contradiction special case, or catch once around the whole run.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("stage", ["stock", "bespoke"])
 def test_tensile_runtime_error_refuses_only_the_affected_call(stage, tmp_path, monkeypatch):
     import tensilelite.LibraryIO as library_io

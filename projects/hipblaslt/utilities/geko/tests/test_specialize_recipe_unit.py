@@ -17,11 +17,12 @@ import yaml
 
 from tests.specialize_test_support import (
     RECIPES, build_fixture, command, configured, generated, identity, input_fixture, invoke,
-    one_solution, outputs, refusal, row, sha, specialize, tree_hash,
+    one_solution, outputs, refusal, row, sha, specialize, tensilelite_build_env, tree_hash,
 )
 
 
 # Break: keep devices globally required, reject directories, or send specialization to tune.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["file", "configuration_directories", "stock_only"])
 def test_specialize_cli_needs_no_devices(form, tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row()])
@@ -51,6 +52,7 @@ def test_missing_baseline_component_is_usage_error(component, tmp_path, monkeypa
 
 # Break: let a missing source root/file or an incomplete map/params entry escape as an
 # exception instead of exit 2 before any output. A subprocess shows the real exit code.
+@pytest.mark.usefixtures("tensilelite_build_env")
 @pytest.mark.parametrize("missing", ["source_root", "source_file", "matchtable_position", "matchtable_source", "params_logic"])
 def test_missing_baseline_source_entries_are_usage_errors(missing, tmp_path):
     logs, facts = configured(tmp_path, [row()])
@@ -76,6 +78,7 @@ def test_missing_baseline_source_entries_are_usage_errors(missing, tmp_path):
 
 
 # Break: persist only a global index/name or change the stock input as a side effect.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_matchtable_recipe_provenance_is_persisted_without_modifying_stock(tmp_path, monkeypatch):
     result = specialize(tmp_path, [row()], monkeypatch)
     assert result["code"] == 0
@@ -94,6 +97,7 @@ def test_matchtable_recipe_provenance_is_persisted_without_modifying_stock(tmp_p
 
 
 # Break: trust one name, omit map bounds checks, or abort all calls on one refusal.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("change,reason", [
     ({"solution_index": "999999"}, "index not in baseline MatchTable"),
     ({"solution_index": str(RECIPES["dp_other"]["baseline_index"])}, "recipe name mismatch"),
@@ -110,6 +114,7 @@ def test_bad_recipe_observation_refuses_only_its_call(change, reason, tmp_path, 
 
 
 # Break: require global uniqueness of a kernel name although the MatchTable is unambiguous.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_shared_kernel_name_does_not_make_two_resolved_recipes_ambiguous(tmp_path, monkeypatch):
     result = specialize(tmp_path, [row(call_count=2), row("duplicate", N=619, call_count=3)], monkeypatch)
     assert result["code"] == 0
@@ -120,6 +125,7 @@ def test_shared_kernel_name_does_not_make_two_resolved_recipes_ambiguous(tmp_pat
 
 
 # Break: last recipe wins, or recipe fields split the call identity.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_one_identity_with_two_recipes_retains_counts_but_generates_no_logic(tmp_path, monkeypatch):
     first, second = row(call_count=2), row("duplicate", call_count=3)
     assert identity(first) == identity(second)
@@ -134,6 +140,7 @@ def test_one_identity_with_two_recipes_retains_counts_but_generates_no_logic(tmp
 # Each configuration is checked against the selected arch's content tree; run.json
 # without library_fp is not the no-run.json (external, unverified) allowance.
 # Break: compare path/mtime alone, trust a changed build, or treat a missing key as external.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("defect,reason", [("mismatch", "trace/build fingerprint mismatch"),
                                            ("missing", "trace fingerprint missing in run.json")],
                          ids=["mismatch", "missing"])
@@ -159,6 +166,7 @@ def test_bad_fingerprint_refuses_only_its_configuration(defect, reason, tmp_path
 
 
 # Break: perform the proven-zero early return before the fingerprint decision.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("fingerprint", ["missing", "mismatch"])
 @pytest.mark.parametrize("text", ["", "[]\n", "# no matmul records\n"], ids=["empty", "sequence", "comments"])
 def test_proven_zero_configuration_still_requires_its_existing_fingerprint(fingerprint, text, tmp_path, monkeypatch):
@@ -195,6 +203,7 @@ def test_proven_zero_configuration_still_requires_its_existing_fingerprint(finge
 
 
 # Break: fabricate a verified fingerprint or demand run.json for an external log.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_single_external_log_without_run_json_records_unverified(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row()], run=False)
@@ -207,6 +216,7 @@ def test_single_external_log_without_run_json_records_unverified(tmp_path, monke
 
 
 # Break: overwrite the second refusal, lose counts, or drop configuration names.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_refused_identity_across_configurations_retains_total_and_attribution(tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row(solution_index=999999, call_count=2)], cfg="first")
     input_fixture(tmp_path, [row(solution_index=999999, call_count=3)], cfg="second")

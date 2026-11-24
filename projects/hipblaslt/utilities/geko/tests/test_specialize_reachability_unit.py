@@ -7,6 +7,8 @@ import yaml
 from geko.specialize import facts
 from tests.specialize_test_support import identity, one_solution, recipe_key, row, specialize
 
+pytestmark = pytest.mark.usefixtures("tensilelite_sys_path")
+
 
 def assert_refused(result, record):
     assert result["code"] == 1, "unreachable bespoke call must be refused, not generated"

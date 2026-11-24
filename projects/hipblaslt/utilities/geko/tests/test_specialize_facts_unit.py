@@ -40,6 +40,7 @@ def stock_problem_type(**changes):
 
 # Break: omit a bespoke key, use another candidate, mishandle clamp/SAV/beta, or
 # over-narrow a stock constraint (independently recorded expected changes).
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("case", list(ORACLE["host_calls"]))
 @pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
 def test_host_and_boundary_logic_equals_checked_in_oracle(case, keep_beta, tmp_path, monkeypatch):
@@ -59,6 +60,7 @@ def test_host_and_boundary_logic_equals_checked_in_oracle(case, keep_beta, tmp_p
 
 # Beta-off only for typed exact zero and raw host pointer 0. Break: truthiness or
 # string-equality mistakes, dropping negative zero, or narrowing with --keep-beta.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("beta,want_B", [("-0.000000", False), ("0.000000", False), ("1.000000", True)])
 @pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
 def test_beta_policy_preserves_logged_scalar_text(beta, want_B, keep_beta, tmp_path, monkeypatch):
@@ -69,6 +71,7 @@ def test_beta_policy_preserves_logged_scalar_text(beta, want_B, keep_beta, tmp_p
 
 
 # Withhold beta and SAV only for pointer modes 1/4/unknown, not the whole call.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("mode", ["1", "4", "unknown"])
 @pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
 def test_nonhost_and_unknown_pointer_modes_generate_conservatively(mode, keep_beta, tmp_path, monkeypatch):
@@ -91,6 +94,7 @@ def test_nonhost_and_unknown_pointer_modes_generate_conservatively(mode, keep_be
 
 # A non-host call on a recipe without SAV is incompatible (counted refusal), while
 # the SAV-capable companion stays generated and conservative.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("mode", ["1", "4"])
 def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monkeypatch):
     bad = row(pointer_mode=mode, call_count=7)
@@ -116,6 +120,7 @@ def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monk
 
 
 # Break: default a missing dimension/type/route, or drop a column globally.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field", [
     "a_type", "b_type", "c_type", "d_type", "compute_type", "M", "N", "K", "batch_count",
     "transA", "transB", "lda", "ldb", "ldc", "ldd", "stride_a", "stride_b", "stride_c", "stride_d", "route",
@@ -136,6 +141,7 @@ def test_missing_generation_fact_refuses_only_incomplete_call(field, tmp_path, m
 
 
 # No source means no narrowing; generation needs a proven route.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("fact", ["call_route", "bias_axis", "output_amax"])
 def test_route_fact_without_evidence_is_not_treated_as_proven(fact, tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row(bias_vector=True)])
@@ -154,6 +160,7 @@ def test_route_fact_without_evidence_is_not_treated_as_proven(fact, tmp_path, mo
 
 
 # Break: coerce missing beta to 0, missing bias to none, or missing SAV to false.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field,key,want", [
     ("beta", "UseBeta", True), ("pointer_mode", "UseBeta", True),
     ("bias_type", "BiasDataTypeList", [0, 7]),
@@ -197,6 +204,7 @@ def assert_bias_refused_and_companion_generated(result, uncertain, companion):
     assert effective["AssertSizeEqual"] == {0: 32, 1: 618, 2: 1, 3: 120}
 
 
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_unknown_bias_presence_refuses_bias_capable_recipe_and_generates_companion(tmp_path, monkeypatch):
     uncertain = row(call_count=7)
     del uncertain["bias_vector"]
@@ -206,6 +214,7 @@ def test_unknown_bias_presence_refuses_bias_capable_recipe_and_generates_compani
 
 
 # Clamp needs both arguments; other facts still apply.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("missing", ["activation_arg0", "activation_arg1", "both"])
 def test_unknown_clamp_arguments_withhold_single_activation(missing, tmp_path, monkeypatch):
     record = case_record("host_calls", "sk_clamp")
@@ -221,6 +230,7 @@ def test_unknown_clamp_arguments_withhold_single_activation(missing, tmp_path, m
 
 
 # Narrowing evidence is met across every configuration of one logged identity.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("proven_cfg", ["first", "second"])
 def test_repeated_identity_uses_conservative_evidence_meet(proven_cfg, tmp_path, monkeypatch):
     record = row(bias_vector=True, call_count=2)
@@ -270,6 +280,7 @@ def mixed_route_fixture(root, defect):
 
 # Break: merge call_route before eligibility, or let an ineligible configuration's
 # witness into the narrowing meet.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("defect,code", [
     ("missing_entry", "missing-generation-fact"), ("missing_call_route", "missing-generation-fact"),
     ("unproven_call_route", "missing-generation-fact"), ("nonordinary_route", "route"),
@@ -303,6 +314,7 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
 
 
 # Out-of-domain routes and epilogues are counted refusals, never unsafe logic.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("changes,route_changes,reason", [
     ({"gradient": True}, {}, "gradient"), ({"activation_type": "dgelu"}, {}, "gradient"),
     ({"use_e": True}, {}, "aux"), ({"scaleC": 1}, {}, "scaled"), ({"scaleD": 1}, {}, "scaled"),
@@ -348,6 +360,7 @@ def test_keep_beta_on_beta_off_recipe_has_oracle_refusal_code(tmp_path):
 
 
 # Break: stamp bespoke logic for another input type or silently change the recipe.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_trace_type_mismatch_is_refused_in_cli_output(tmp_path, monkeypatch):
     result = specialize(tmp_path, [row(a_type="f16_r", b_type="f16_r")], monkeypatch)
     refusal(result, 2, "type-mismatch")
@@ -355,6 +368,7 @@ def test_trace_type_mismatch_is_refused_in_cli_output(tmp_path, monkeypatch):
 
 
 # Custom-kernel recipes are reported in CSV/manifest but never generated.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_custom_kernel_is_pending_and_retained_in_corpus_outputs(tmp_path, monkeypatch):
     record = row("custom", transA="T", M=16, N=1, K=32, lda=32, ldb=32, ldc=16, ldd=16, beta="1.000000")
     result = specialize(tmp_path, [record], monkeypatch)
@@ -370,6 +384,7 @@ def test_custom_kernel_is_pending_and_retained_in_corpus_outputs(tmp_path, monke
 
 # A TensileLite fatal (SystemExit) in derivation is a counted per-call refusal and the
 # healthy companion is still written. Only the target-tree parse is interposed.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_tensilelite_fatal_is_a_counted_per_call_derivation_refusal(tmp_path, monkeypatch):
     import tensilelite.LibraryIO as library_io
     real_parse = library_io.parseLibraryLogicFile
@@ -389,6 +404,7 @@ def test_tensilelite_fatal_is_a_counted_per_call_derivation_refusal(tmp_path, mo
 
 
 # A derivation that does not honour a mandatory key is refused, never reverted.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("key", ["BespokeNarrowing", "AssertSizeEqual"])
 def test_unhonoured_mandatory_keys_refuse_only_the_affected_call(key, tmp_path, monkeypatch):
     real_derive = recipe.Deriver.derive

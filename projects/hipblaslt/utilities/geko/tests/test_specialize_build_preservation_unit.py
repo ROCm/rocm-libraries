@@ -16,21 +16,23 @@ import yaml
 from geko.specialize import writer
 from tests.specialize_build_test_support import (
     files, library_solutions, match_table, merged_case, run_tcl,
-    subset_fixture, symbols,
+    subset_fixture, symbols, tensilelite_build_env,
 )
 from tests.specialize_test_support import RECIPES, command, identity, invoke, outputs
 
 
 # Flags match the cmake build; arch and output agree.
+@pytest.mark.slow
 def test_tcl_options_and_selected_architecture_are_preserved(merged_case):
     case = merged_case
     assert case["code"] == 0
     metadata = case["manifest"]["build"]["library"]
     argv = metadata["command"]
     assert argv[1:3] == ["-m", "tensilelite.TensileCreateLibrary"]
-    assert set(argv[3:-3]) == {
-        "--architecture=gfx950", "--cxx-compiler=/opt/rocm/bin/amdclang++", "--jobs=1",
-        "--no-compress", "--disable-asm-comments", "--gfx1250v0"}
+    compiler = [arg for arg in argv[3:-3] if arg.startswith("--cxx-compiler=")]
+    assert len(compiler) == 1 and Path(compiler[0].split("=", 1)[1]).name == "amdclang++"
+    assert set(argv[3:-3]) - set(compiler) == {
+        "--architecture=gfx950", "--jobs=1", "--no-compress", "--disable-asm-comments", "--gfx1250v0"}
     assert argv[-2:] == [str(case["destination"]), "HIP"]
     assert metadata["jobs"] == 1 and metadata["exit"] == 0
     directory = case["destination"] / "library" / "gfx950"
@@ -41,6 +43,7 @@ def test_tcl_options_and_selected_architecture_are_preserved(merged_case):
 # Pass: every expected name resolves through actual TCL index remapping to a
 # serialized marked solution and a real ELF kernel descriptor. Break: omit a
 # bespoke solution/marker/code object, or let none/relu share one mapped kernel.
+@pytest.mark.slow
 def test_every_bespoke_identity_has_a_marked_built_kernel(merged_case):
     case = merged_case
     assert case["code"] == 0
@@ -74,6 +77,7 @@ def test_every_bespoke_identity_has_a_marked_built_kernel(merged_case):
 # Break: suppress helper generation or accidentally retain a general epilogue.
 # Literal names are hand-derived: float workspace -> bf16 D (SB), no bias/SAV,
 # activation none or relu, general beta, PostGSU16, vector widths 1/2/4.
+@pytest.mark.slow
 def test_every_bespoke_conversion_helper_is_in_built_code_objects(merged_case):
     directory = merged_case["destination"] / "library/gfx950"
     expected = {
@@ -86,6 +90,7 @@ def test_every_bespoke_conversion_helper_is_in_built_code_objects(merged_case):
 # Pass: general and bespoke names/code/metadata coexist regardless of logic-file
 # insertion order. Break: erase explicit bespoke naming, collapse same-shape
 # epilogues, or overwrite a general lazy-library row while merging bespoke rows.
+@pytest.mark.slow
 @pytest.mark.parametrize("bespoke_first", [False, True], ids=["stock-first", "bespoke-first"])
 def test_general_and_bespoke_kernel_names_never_collide_in_either_order(bespoke_first, merged_case, tmp_path):
     case = merged_case
@@ -116,6 +121,7 @@ def test_general_and_bespoke_kernel_names_never_collide_in_either_order(bespoke_
 # Requested jobs reach TCL unchanged; the default is min(affinity, 64). Only the
 # external compiler process is intercepted; parsing, specialization, argument
 # construction and manifest writes stay real. Break: clamp, ignore or uncap --jobs.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("jobs,expected", [(1, 1), (7, 7), (64, 64), (None, 64)])
 def test_jobs_limit_is_honoured_at_the_tcl_boundary(jobs, expected, tmp_path, monkeypatch):
     baseline, logs, facts, _ = subset_fixture(tmp_path)

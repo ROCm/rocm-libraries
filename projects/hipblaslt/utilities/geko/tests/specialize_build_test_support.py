@@ -12,13 +12,14 @@ import time
 import zlib
 from pathlib import Path
 
-import msgpack
 import pytest
 import yaml
 
 from tests.specialize_test_support import (
-    RECIPES, build_fixture, command, input_fixture, invoke, outputs, row,
+    RECIPES, build_fixture, command, input_fixture, invoke, outputs, row, tensilelite_build_env,
 )
+
+msgpack = pytest.importorskip("msgpack")
 
 
 def files(root):
@@ -131,8 +132,9 @@ def symbols(directory):
 
 def run_tcl(logic, out, arch="gfx950", jobs=1):
     out.mkdir(parents=True)
+    cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
     argv = [sys.executable, "-m", "tensilelite.TensileCreateLibrary", f"--architecture={arch}",
-            "--cxx-compiler=/opt/rocm/bin/amdclang++", f"--jobs={jobs}", "--no-compress",
+            f"--cxx-compiler={cxx}", f"--jobs={jobs}", "--no-compress",
             "--disable-asm-comments", "--gfx1250v0", str(logic.resolve()), str(out.resolve()), "HIP"]
     with (out / "control-tcl.log").open("w") as log:
         result = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, cwd=out)
@@ -141,12 +143,12 @@ def run_tcl(logic, out, arch="gfx950", jobs=1):
 
 
 @pytest.fixture(scope="module")
-def merged_case(tmp_path_factory):
+def merged_case(tensilelite_build_env, tmp_path_factory):
     with pytest.MonkeyPatch.context() as monkeypatch:
         return build_case(tmp_path_factory.mktemp("merged"), monkeypatch)
 
 
 @pytest.fixture(scope="module")
-def stock_case(tmp_path_factory):
+def stock_case(tensilelite_build_env, tmp_path_factory):
     with pytest.MonkeyPatch.context() as monkeypatch:
         return build_case(tmp_path_factory.mktemp("stock"), monkeypatch, stock_only=True)

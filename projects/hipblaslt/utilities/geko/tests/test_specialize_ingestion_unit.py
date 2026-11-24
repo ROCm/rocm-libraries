@@ -15,6 +15,8 @@ from tests.specialize_test_support import (
     CALL_DATA, configured, generated, one_solution, refusal, row, specialize,
 )
 
+pytestmark = pytest.mark.usefixtures("tensilelite_sys_path")
+
 
 @pytest.mark.parametrize("missing", ["solution_Name", "kernel_name", "both"])
 def test_roccroller_missing_names_refuses_only_that_call(missing, tmp_path, monkeypatch):

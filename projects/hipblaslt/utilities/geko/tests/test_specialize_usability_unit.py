@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from tests.specialize_test_support import (
-    RECIPES, build_fixture, input_fixture, invoke, outputs, row, specialize, tree_hash,
+    RECIPES, build_fixture, input_fixture, invoke, outputs, row, specialize, tensilelite_build_env, tree_hash,
 )
 from tests.test_specialize_recipe_unit import command
 
@@ -32,6 +32,7 @@ INTERNAL = re.compile(
 
 # Pass: source checkout discovery or explicit --logic-root replaces params.txt.
 # Break: require our private params.txt, or ignore the explicit root's precedence.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("layout", ["source_checkout", "explicit", "explicit_overrides_params", "install"])
 def test_standard_baseline_finds_logic_without_private_build_metadata(layout, tmp_path, monkeypatch):
     build = build_fixture(tmp_path / "baseline")
@@ -71,6 +72,7 @@ def test_standard_baseline_finds_logic_without_private_build_metadata(layout, tm
 
 # Pass: never substitute a different build's MatchTable; identify the missing map.
 # Break: fall back to an unrelated table or report only missing private params.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_standard_baseline_without_matchtable_names_the_missing_recipe_map(tmp_path, monkeypatch, capsys):
     build = build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row()])
@@ -86,6 +88,7 @@ def test_standard_baseline_without_matchtable_names_the_missing_recipe_map(tmp_p
 
 # Pass: optional facts reach counted refusal; the ordinary trace cannot prove its
 # route/amax absence. Break: require --route-facts syntactically or assume safety.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_omitted_route_facts_refuses_unknown_calls_instead_of_rejecting_cli(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row(call_count=7)], run=False)
@@ -103,6 +106,7 @@ def test_omitted_route_facts_refuses_unknown_calls_instead_of_rejecting_cli(tmp_
 # Pass: distinguish unknown values from supported ones with useful alternatives.
 # Break: silently interpret an arbitrary string as false/default/M, or give no
 # supported value in the diagnostic. No full sentence is pinned.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field,value,accepted", [
     ("call_route", "mystery-route", "ordinary matmul API"),
     ("bias_axis", "mystery-axis", "M"),
@@ -121,6 +125,7 @@ def test_unknown_route_fact_values_are_refused_with_accepted_values(field, value
 
 # Pass: public outputs use descriptive statuses, stage labels and reasons (keep-beta).
 # Break: leak internal milestone/issue identifiers through any serialized output.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("kind", ["keep_beta", "custom_kernel", "invalid_jobs", "excluded_size"])
 def test_user_outputs_do_not_leak_internal_tracking_identifiers(kind, tmp_path, monkeypatch, capsys):
     build_fixture(tmp_path / "baseline")
@@ -165,6 +170,8 @@ def test_readme_is_free_of_internal_tracking_identifiers():
 # Pass: recognize geko's actual build output as a baseline, or identify the real
 # unavailable source prerequisite. Break: report a missing MatchTable/params
 # layout even though geko itself emitted the build-local map and stock logic.
+@pytest.mark.slow
+@pytest.mark.usefixtures("tensilelite_build_env")
 def test_geko_build_output_is_usable_or_names_a_real_missing_prerequisite(tmp_path, monkeypatch, capsys):
     from tests.specialize_build_test_support import match_table, subset_fixture
     from tests.specialize_test_support import write_rows

@@ -26,6 +26,7 @@ def mapping(result):
 
 # Break: argument/beta spellings create redundant identical solutions, IDs depend on
 # first occurrence, or different epilogues share one solution.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_identical_solutions_share_one_file_in_both_insertion_orders(tmp_path, monkeypatch):
     first = row(beta="0.000000", activation_arg0="0", call_count=2)
     second = row(beta="-0.000000", activation_arg0="2.25", call_count=3)
@@ -43,6 +44,7 @@ def test_identical_solutions_share_one_file_in_both_insertion_orders(tmp_path, m
 
 
 # Break: add the source file stem to an otherwise identical logic-content key.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
 def test_equal_bespoke_contents_share_across_source_stems(reverse, tmp_path, monkeypatch):
     records = [row(call_count=2), row("duplicate", beta="-0.000000", call_count=7)]
@@ -61,6 +63,7 @@ def test_equal_bespoke_contents_share_across_source_stems(reverse, tmp_path, mon
 
 
 # Break: merge corpus counts across configurations or bake the configuration into code IDs.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_same_identity_across_configurations_keeps_rows_and_shares_solution(tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row(call_count=2)], cfg="aiter-on")
     input_fixture(tmp_path, [row(call_count=5)], cfg="aiter-off")
@@ -72,6 +75,7 @@ def test_same_identity_across_configurations_keeps_rows_and_shares_solution(tmp_
 
 
 # Break: coerce 6-decimal scalars, lose arguments/strides, or write wrong type names.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_calls_csv_has_raw_identity_and_replay_columns(tmp_path, monkeypatch):
     record = row(activation_type="clamp", activation_arg0="-1.5", activation_arg1="2.25", beta="-0.000000")
     result = specialize(tmp_path, [record], monkeypatch)
@@ -97,6 +101,7 @@ def test_calls_csv_has_raw_identity_and_replay_columns(tmp_path, monkeypatch):
 
 
 # Break: ingest startup/analysis-2/greedy/performance/acceptance or non-process .log files.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_mixed_directory_uses_only_designated_configuration_trace_files(tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row(call_count=2)])
     write_rows(logs / "hipblaslt_202.log", [row(call_count=3)])
@@ -118,6 +123,7 @@ def exclusions(path, *entries):
 
 
 # Break: exclude by shape globally or drop a required exact-size assertion.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("fact", ["UseBeta", "ActivationType", "UseBias", "UseScaleAlphaVec",
                                   "AssertFree0ElementMultiple", "AssertFree1ElementMultiple",
                                   "AssertSummationElementMultiple"])
@@ -182,6 +188,7 @@ def test_assert_size_equal_cannot_be_excluded(tmp_path, monkeypatch):
 
 
 # Break: str() a non-string identity value so it silently fails (or happens) to match.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field,value", [("beta", 0.0), ("alpha", 1.0), ("pointer_mode", 0), ("bias_vector", False), ("M", 32)])
 def test_exclusions_require_exact_logged_string_values(field, value, tmp_path, monkeypatch, capsys):
     record = row()
@@ -200,6 +207,7 @@ def test_exclusions_require_exact_logged_string_values(field, value, tmp_path, m
 
 
 # Break: silently discard an exclusion that matched no call.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_unused_exclusions_are_reported_without_discarding_valid_matches(tmp_path, monkeypatch):
     record = row()
     unused = identity(row(N=619))
@@ -231,6 +239,7 @@ def test_specialize_accepts_only_gfx950(arch, tmp_path, monkeypatch, capsys):
 
 
 # The README's specialize example runs on the portable fixture and writes the corpus.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 def test_readme_specialize_example_runs_on_portable_fixture(tmp_path, monkeypatch):
     logs, facts = configured(tmp_path, [row()])
     out = tmp_path / "out"
@@ -272,6 +281,7 @@ def previous_run(root, monkeypatch):
 
 
 # Break: invalidate before a failed path/jobs check, deleting user or previous geko files.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("usage", ["missing_trace", "missing_routes", "jobs"])
 def test_usage_error_preserves_user_logic_and_previous_specialize_outputs(usage, tmp_path, monkeypatch):
     logs, facts, _ = previous_run(tmp_path, monkeypatch)
@@ -293,6 +303,7 @@ def test_usage_error_preserves_user_logic_and_previous_specialize_outputs(usage,
 
 
 # Break: delete logic wholesale, or leave stale owned logic/current outputs.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("outcome", ["success", "whole_input"])
 def test_invalidation_removes_only_owned_artifacts_under_user_logic(outcome, tmp_path, monkeypatch):
     logs, facts, before = previous_run(tmp_path, monkeypatch)
@@ -342,6 +353,7 @@ def empty_user_workspace(root, monkeypatch, user_arch):
 
 # Break: prune every empty arch directory, or remove/recreate the selected one, when
 # this run removed no owned file from it.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 @pytest.mark.parametrize("outcome", ["success", "whole_input"])
 def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch, tmp_path, monkeypatch):
@@ -370,6 +382,7 @@ def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch,
 
 
 # Break: invalidate before discovering a missing route-facts input.
+@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 def test_usage_error_preserves_unowned_empty_logic_directories(user_arch, tmp_path, monkeypatch):
     logs, facts, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
