@@ -28,8 +28,14 @@ SOFTWARE.
 
 // -------------------- Set 0 - bilateral_filter device helpers --------------------
 
+// Row stride of the shared tile. A wave covers two tile rows; unpadded, they sit an exact multiple
+// of the 128-byte bank cycle apart, so every tap read is a 2-way LDS bank conflict. Four elements
+// of padding shift each row by an odd number of banks for 1-byte types (and keep 16-byte row
+// alignment for float), so the two rows hit different banks.
+#define BILATERAL_SMEM_STRIDE (SMEM_LENGTH_X + 4)
+
 // Filters 8 consecutive output pixels of one channel. srcSmem is window row 0, column 0 of the
-// first pixel; shared memory rows are SMEM_LENGTH_X apart.
+// first pixel; shared memory rows are BILATERAL_SMEM_STRIDE apart.
 template <int kernelSize, typename T>
 __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, float* spatial,
                                                   float rangeMulFactor) {
@@ -37,13 +43,13 @@ __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, 
     // The pixel loop stays rolled: unrolling 8 x kernelSize^2 taps spills registers to scratch
 #pragma unroll 1
     for (int p = 0; p < 8; p++) {
-        float centre = (float)srcSmem[padLength * SMEM_LENGTH_X + padLength + p];
+        float centre = (float)srcSmem[padLength * BILATERAL_SMEM_STRIDE + padLength + p];
         float sum = 0.0f, weightSum = 0.0f;
 #pragma unroll
         for (int i = 0; i < kernelSize; i++) {
 #pragma unroll
             for (int j = 0; j < kernelSize; j++) {
-                float pixel = (float)srcSmem[i * SMEM_LENGTH_X + j + p];
+                float pixel = (float)srcSmem[i * BILATERAL_SMEM_STRIDE + j + p];
                 float diff = pixel - centre;
                 float weight = spatial[i * kernelSize + j] * expf(-(diff * diff) * rangeMulFactor);
                 sum += weight * pixel;
@@ -137,7 +143,7 @@ __global__ void bilateral_filter_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][SMEM_LENGTH_X];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
     SharedType* src_smem_channel[3];
     src_smem_channel[0] = &src_smem[hipThreadIdx_y][hipThreadIdx_x8];
     src_smem_channel[1] = &src_smem[hipThreadIdx_y + 16][hipThreadIdx_x8];
@@ -203,7 +209,7 @@ __global__ void bilateral_filter_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
                           (hipThreadIdx_x < tileSize.x) && (hipThreadIdx_y < tileSize.y);
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_1C][SMEM_LENGTH_X];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_1C][BILATERAL_SMEM_STRIDE];
 
     int srcIdx =
         (id_z * srcStridesNCH.x) + ((id_y_i + roiBeginY) * srcStridesNCH.z) + (id_x_i + roiBeginX);
@@ -266,7 +272,7 @@ __global__ void bilateral_filter_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStride
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][SMEM_LENGTH_X];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
     SharedType* src_smem_channel[3];
     src_smem_channel[0] = &src_smem[hipThreadIdx_y][hipThreadIdx_x8];
     src_smem_channel[1] = &src_smem[hipThreadIdx_y + 16][hipThreadIdx_x8];
@@ -332,7 +338,7 @@ __global__ void bilateral_filter_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStride
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][SMEM_LENGTH_X];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
 
     int srcIdx =
         (id_z * srcStridesNCH.x) + ((id_y_i + roiBeginY) * srcStridesNCH.z) + (id_x_i + roiBeginX);
