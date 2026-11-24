@@ -9,27 +9,34 @@
  * Every IR op (including each arith.constant) is emitted in the order the
  * Python builder emits it; see the byte-identity contract at the top of
  * rocke/instance_conv_direct_wgrad_internal.hpp, which this port reuses (the
- * `Em` helpers: at most one emitting argument per call).
+ * `Em` helpers: at most one emitting argument per call). The smallk spec
+ * routes to conv_direct_nchw_fwd_smallk.cpp.
  */
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 
 #include <string.h>
 
+#include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
+#include "rocke/helper_rocke.helpers.grid.h" /* rocke_chiplet_aware_super_tile_dynamic */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_fwd_internal.hpp" /* rocke_dnf::smallk_* */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
+using rocke_dwg::problem_ho;
 using rocke_dwg::problem_is_bf16;
+using rocke_dwg::problem_wo;
 using rocke_dwg::V;
 
 namespace
@@ -100,11 +107,14 @@ struct Derived
     int lds_h, lds_w;
     int plane_w;
     int lds_row;
+    int wh_lead, wh_slack;
     int c_stride;
+    int row_stride;
     long long lds_x_elems;
     long long lds_w_elems;
     long long lds_bytes;
     long long acc_vgprs;
+    long long workspace_bytes;
 };
 
 Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
@@ -130,14 +140,39 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
     d.lds_h = (s->tile_i - 1) * S + p->KH;
     d.lds_w = d.halo_l + d.body_w + d.halo_r;
     d.plane_w = cdiv(d.lds_w, 2);
+    /* whole_halo: slack before row 0 (left-run garbage) and per row (the
+     * next row's left-run garbage and this row's right-run garbage). */
+    d.wh_lead = (s->whole_halo && d.halo_l) ? kAlign - d.halo_l : 0;
+    d.wh_slack = 0;
+    if(s->whole_halo)
+    {
+        int r_slack = d.halo_r ? kAlign - d.halo_r : 0;
+        d.wh_slack = d.wh_lead > r_slack ? d.wh_lead : r_slack;
+    }
     int w = s->col_split ? 2 * d.plane_w : d.lds_w;
-    d.lds_row = w + s->lds_wpad;
+    d.lds_row = w + s->lds_wpad + d.wh_slack;
     d.c_stride = s->ck + s->lds_pad;
-    d.lds_x_elems = (long long)d.lds_h * d.lds_row * d.c_stride;
+    int y = d.wh_lead + d.lds_row;
+    d.row_stride = y * d.c_stride + cdiv(y, kAlign) * s->commit_skew * kAlign;
+    if(s->commit_skew)
+    {
+        d.lds_x_elems = (long long)d.lds_h * d.row_stride;
+    }
+    else
+    {
+        d.lds_x_elems = ((long long)d.wh_lead + (long long)d.lds_h * d.lds_row) * d.c_stride;
+    }
     d.lds_w_elems = (long long)s->tile_k * p->KH * p->KW * s->ck;
-    d.lds_bytes = 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
-    d.acc_vgprs = (long long)d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave
-                  * d.acc_per_lane;
+    /* + one dump slot per tile for a partial last staging pass. */
+    d.lds_bytes = s->smallk ? rocke_dnf::smallk_lds_bytes(s)
+                            : 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
+    d.acc_vgprs = (long long)d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave * d.acc_per_lane;
+    d.workspace_bytes = 0;
+    if(s->split_c != 1)
+    {
+        d.workspace_bytes = 4LL * s->split_c * p->N * rocke_direct_conv_problem_total_k(p)
+                            * problem_ho(p) * problem_wo(p);
+    }
     return d;
 }
 
@@ -161,6 +196,27 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
+    if(s->smallk)
+    {
+        if(!rocke_dnf::smallk_ok(s, reason, reason_cap))
+        {
+            return false;
+        }
+        if(!problem_dtype_ok(p) || p->groups != 1 || p->dil_h != 1 || p->dil_w != 1)
+        {
+            rocke_spec_set_reason(reason, reason_cap, "smallk: fp16/bf16, groups 1, no dilation");
+            return false;
+        }
+        if(p->cpg % s->ck != 0 || p->W % kAlign != 0)
+        {
+            rocke_spec_set_reason(reason, reason_cap, "smallk: C % ck, W % 8");
+            return false;
+        }
+        /* smallk_ok pinned the atom to 16x16x32. */
+        atom_lookup(s->atom, atom);
+        *derived = derive(s, *atom);
+        return true;
+    }
     if(!problem_dtype_ok(p))
     {
         rocke_spec_set_reasonf(
@@ -219,8 +275,7 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
             reason, reason_cap, "ck must be a multiple of %d and %d", d.atom_k, kAlign);
         return false;
     }
-    if((s->stage_group != 1 && s->stage_group != 2 && s->stage_group != 4
-        && s->stage_group != 8)
+    if((s->stage_group != 1 && s->stage_group != 2 && s->stage_group != 4 && s->stage_group != 8)
        || s->ck % s->stage_group != 0)
     {
         rocke_spec_set_reason(reason, reason_cap, "stage_group must be 1/2/4/8 and divide ck");
@@ -237,6 +292,11 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
         rocke_spec_set_reason(reason, reason_cap, "lds_wpad must be >= 0");
         return false;
     }
+    if(s->whole_halo && s->col_split)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "whole_halo does not support col_split");
+        return false;
+    }
     if(s->col_split && p->stride != 2)
     {
         rocke_spec_set_reason(reason, reason_cap, "col_split needs stride 2");
@@ -247,9 +307,32 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
         rocke_spec_set_reason(reason, reason_cap, "waves_per_eu must be >= 0");
         return false;
     }
+    if(s->commit_skew < 0 || s->load_spread < 0 || s->swizzle_wgm < 1)
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "commit_skew / load_spread >= 0, swizzle_wgm >= 1");
+        return false;
+    }
     if(p->cpg % s->ck != 0)
     {
         rocke_spec_set_reasonf(reason, reason_cap, "C %d not divisible by ck %d", p->cpg, s->ck);
+        return false;
+    }
+    if(s->split_c != 1 && s->split_c != 2 && s->split_c != 4 && s->split_c != 8 && s->split_c != 16)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "split_c must be 1/2/4/8/16");
+        return false;
+    }
+    if((p->cpg / s->ck) % s->split_c != 0)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "C / ck not divisible by split_c %d", s->split_c);
+        return false;
+    }
+    if(d.workspace_bytes > kOobBase)
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "split_c workspace must fit below the masked offset");
         return false;
     }
     if(p->W % kAlign != 0)
@@ -298,7 +381,8 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
     }
     if(big + eb * s->ck * p->H * p->W > kOobBase)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-access offset");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
     }
     return true;
@@ -326,11 +410,21 @@ extern "C" rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void)
     s.col_split = false;
     s.waves_per_eu = 0;
     s.pin_prefetch = false;
+    s.split_c = 1;
+    s.whole_halo = false;
+    s.smallk = false;
+    s.chiplet_swizzle = false;
+    s.swizzle_wgm = 8;
+    s.chiplet_chunk = 64;
+    s.num_xcds = 8;
+    s.commit_skew = 0;
+    s.load_spread = 0;
     return s;
 }
 
-extern "C" rocke_status_t
-    rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* s, char* out, size_t out_cap)
+extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* s,
+                                                            char* out,
+                                                            size_t out_cap)
 {
     if(s == NULL)
     {
@@ -338,6 +432,7 @@ extern "C" rocke_status_t
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
     char f[64], t[64], ck[32], w[32], a[48], g[32], lp[32], wp[32], wpe[32];
+    char sc[32], xg[32], xc[32], ks[32], ls[32];
     snprintf(f, sizeof f, "f%dx%ds%dp%d", p->KH, p->KW, p->stride, p->PAD);
     snprintf(t, sizeof t, "t%dx%dx%d", s->tile_i, s->tile_j, s->tile_k);
     snprintf(ck, sizeof ck, "ck%d", s->ck);
@@ -355,6 +450,27 @@ extern "C" rocke_status_t
     {
         snprintf(wpe, sizeof wpe, "wpe%d", s->waves_per_eu);
     }
+    sc[0] = xg[0] = xc[0] = ks[0] = ls[0] = '\0';
+    if(s->split_c > 1)
+    {
+        snprintf(sc, sizeof sc, "sc%d", s->split_c);
+    }
+    if(s->chiplet_swizzle)
+    {
+        snprintf(xg, sizeof xg, "xg%d", s->swizzle_wgm);
+        if(s->chiplet_chunk != 64)
+        {
+            snprintf(xc, sizeof xc, "xc%d", s->chiplet_chunk);
+        }
+    }
+    if(s->commit_skew)
+    {
+        snprintf(ks, sizeof ks, "ks%d", s->commit_skew);
+    }
+    if(s->load_spread)
+    {
+        snprintf(ls, sizeof ls, "ls%d", s->load_spread);
+    }
     const char* parts[] = {
         f,
         t,
@@ -367,6 +483,13 @@ extern "C" rocke_status_t
         s->col_split ? "cs" : "",
         wpe,
         s->pin_prefetch ? "pin" : "",
+        sc,
+        s->whole_halo ? "wh" : "",
+        s->smallk ? "sk" : "",
+        xg,
+        xc,
+        ks,
+        ls,
         problem_is_bf16(p) ? "bf16" : "",
     };
     return rocke_kernel_name_join(
@@ -418,11 +541,8 @@ extern "C" bool rocke_direct_nchw_fwd_is_valid_spec(const rocke_direct_nchw_fwd_
     }
     if(!rocke_arch_fits_lds(target, d.lds_bytes))
     {
-        rocke_spec_set_reasonf(reason,
-                               reason_cap,
-                               "LDS %lld B exceeds %d B",
-                               d.lds_bytes,
-                               target->lds_capacity_bytes);
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "LDS %lld B exceeds %d B", d.lds_bytes, target->lds_capacity_bytes);
         return false;
     }
     return true;
@@ -448,9 +568,8 @@ struct WSlot
     V lds_idx;
 };
 
-rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
-                                 const rocke_direct_nchw_fwd_spec_t* spec,
-                                 const Derived& d)
+rocke_kernel_def_t*
+    build_kernel(rocke_ir_builder_t* b, const rocke_direct_nchw_fwd_spec_t* spec, const Derived& d)
 {
     Em e{b};
     const rocke_direct_conv_problem_t* p = &spec->problem;
@@ -479,6 +598,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const int BODY = d.body_w;
     const int N_TAPS = KH * KW;
     const bool SPLIT = spec->col_split;
+    const int SC = spec->split_c;
+    const bool WH = spec->whole_halo;
+    const int SKEW = spec->commit_skew;
+    const int LEAD = SKEW ? 0 : d.wh_lead * CSTRIDE;
+    const int RSE = d.row_stride;
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", THREADS);
     if(spec->waves_per_eu)
@@ -532,8 +656,43 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V n_kt_a = e.add(K, e.ci(TK - 1));
     V n_kt = e.div(n_kt_a, e.ci(TK));
     V wgid = rocke_b_block_id_x(b);
-    V k_tile = e.mod(wgid, n_kt);
-    V cell = e.div(wgid, n_kt);
+    V k_tile = NULL;
+    V cell = NULL;
+    V s_idx = NULL;
+    if(spec->chiplet_swizzle)
+    {
+        /* Split-major cell axis: the splits count as more spatial cells. */
+        V n_cells_a = e.mul(n_jt, n_it);
+        V n_cells = e.mul(n_cells_a, params.p_N);
+        V n_cols = SC > 1 ? e.muli(n_cells, SC) : n_cells;
+        rocke_super_tile_swizzle_result_t sw = rocke_chiplet_aware_super_tile_dynamic(
+            b, wgid, n_kt, n_cols, spec->swizzle_wgm, spec->num_xcds, spec->chiplet_chunk);
+        if(sw.row == NULL || sw.col == NULL)
+        {
+            return NULL;
+        }
+        k_tile = sw.row;
+        cell = sw.col;
+        if(SC > 1)
+        {
+            s_idx = e.div(cell, n_cells);
+            cell = e.mod(cell, n_cells);
+        }
+    }
+    else
+    {
+        if(SC > 1)
+        {
+            /* Split index outermost: wgid = s_idx * tiles + tile. */
+            V n_tiles_a = e.mul(n_jt, n_it);
+            V n_tiles_b = e.mul(n_tiles_a, params.p_N);
+            V n_tiles = e.mul(n_tiles_b, n_kt);
+            s_idx = e.div(wgid, n_tiles);
+            wgid = e.mod(wgid, n_tiles);
+        }
+        k_tile = e.mod(wgid, n_kt);
+        cell = e.div(wgid, n_kt);
+    }
     V n_ij = e.mul(n_jt, n_it);
     V n_img = e.div(cell, n_ij);
     V st = e.mod(cell, n_ij);
@@ -592,16 +751,75 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     };
 
     auto pos = [&](V row, V x_const_or_val, V cg) -> V {
+        if(SKEW)
+        {
+            V y = e.addi(x_const_or_val, d.wh_lead);
+            V sk_1 = e.divi(y, kAlign);
+            V sk = e.muli(sk_1, SKEW * kAlign);
+            V d_1 = e.muli(row, RSE);
+            V d_2 = e.muli(y, CSTRIDE);
+            V dd = e.add(d_1, d_2);
+            V t1 = e.add(dd, sk);
+            V t2 = e.muli(cg, G);
+            return e.add(t1, t2);
+        }
         V t1 = e.mul(row, e.ci(LDS_ROW));
         V t2 = e.add(t1, x_const_or_val);
         V t3 = e.mul(t2, e.ci(CSTRIDE));
         V t4 = e.mul(cg, e.ci(G));
-        return e.add(t3, t4);
+        V dd = e.add(t3, t4);
+        return LEAD ? e.addi(dd, LEAD) : dd;
     };
 
     /* Body: window columns [HALO_L, HALO_L + BODY) == input [xcol0, xcol0+BODY). */
     std::vector<XUnit> x_units;
-    for(const auto& up : unit_passes(n_kg * LDS_H * NV))
+    if(WH)
+    {
+        /* Runs v' in [VLO, VHI]: input columns xcol0 + 8*(v'-1); v'=0 / NV+1
+         * are the halo runs, their unused columns fall into the row slack. */
+        const int VLO = HALO_L ? 0 : 1;
+        const int n_runs = NV + (HALO_L ? 1 : 0) + (HALO_R ? 1 : 0);
+        for(const auto& up : unit_passes(n_kg * LDS_H * n_runs))
+        {
+            V u = up.first, in_tile = up.second;
+            V v, row, cg, ok_h, src;
+            row_meta(u, n_runs, &v, &row, &cg, &ok_h, &src);
+            V vk = e.muli(v, kAlign);
+            V w0 = e.add(xcol0, vk);
+            if(VLO == 0)
+            {
+                w0 = e.subi(w0, kAlign);
+            }
+            V v_ge = e.ge(w0, c0);
+            V v_lt = e.lt(w0, p_Wi);
+            V v_in = e.land(v_ge, v_lt);
+            V valid = e.land(ok_h, v_in);
+            if(in_tile != NULL)
+            {
+                valid = e.land(valid, in_tile);
+            }
+            V t1 = e.add(src, w0);
+            V t2 = e.mul(t1, c_eb);
+            V off = e.select(valid, t2, oob);
+            std::vector<int> elems;
+            std::vector<V> dsts;
+            for(int ee = 0; ee < kAlign; ++ee)
+            {
+                int x = HALO_L + kAlign * (VLO - 1) + ee;
+                V cv1 = e.muli(v, kAlign);
+                V colv = e.addi(cv1, x);
+                V dd = pos(row, colv, cg);
+                if(in_tile != NULL)
+                {
+                    dd = e.select(in_tile, dd, x_dump);
+                }
+                elems.push_back(ee);
+                dsts.push_back(dd);
+            }
+            x_units.push_back({off, elems, dsts, kAlign});
+        }
+    }
+    for(const auto& up : unit_passes(WH ? 0 : n_kg * LDS_H * NV))
     {
         V u = up.first, in_tile = up.second;
         V v, row, cg, ok_h, src;
@@ -652,11 +870,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         int h, hv;
     };
     std::vector<HaloSide> halo_sides;
-    if(HALO_L)
+    if(HALO_L && !WH)
     {
         halo_sides.push_back({'l', HALO_L, HV_L});
     }
-    if(HALO_R)
+    if(HALO_R && !WH)
     {
         halo_sides.push_back({'r', HALO_R, HV_R});
     }
@@ -753,29 +971,37 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
     V w_chunk_bytes = e.ci(CK * EB);
 
+    /* load_thunks: the X load of run ee of unit u, the W load of slot ws. */
+    auto load_x = [&](const XUnit& u, int ee, V cx) -> V {
+        V a;
+        if(ee)
+        {
+            V t1 = e.mul(x_c_stride, e.ci(ee * EB));
+            V t2 = e.add(cx, t1);
+            a = e.add(u.off, t2);
+        }
+        else
+        {
+            a = e.add(u.off, cx);
+        }
+        return rocke_dconv_buf_load_vN(b, bf16, x_rsrc, a, c0, u.width / 2);
+    };
+    auto load_w = [&](const WSlot& ws, V cw) -> V {
+        V a = e.add(ws.off, cw);
+        return rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, FRAG / 2);
+    };
+
     auto issue_loads = [&](V cx, V cw, std::vector<V>* xs_out, std::vector<V>* ws_out) {
         for(const XUnit& u : x_units)
         {
             for(int ee = 0; ee < G; ++ee)
             {
-                V a;
-                if(ee)
-                {
-                    V t1 = e.mul(x_c_stride, e.ci(ee * EB));
-                    V t2 = e.add(cx, t1);
-                    a = e.add(u.off, t2);
-                }
-                else
-                {
-                    a = e.add(u.off, cx);
-                }
-                xs_out->push_back(rocke_dconv_buf_load_vN(b, bf16, x_rsrc, a, c0, u.width / 2));
+                xs_out->push_back(load_x(u, ee, cx));
             }
         }
         for(const WSlot& ws : w_meta)
         {
-            V a = e.add(ws.off, cw);
-            ws_out->push_back(rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, FRAG / 2));
+            ws_out->push_back(load_w(ws, cw));
         }
     };
 
@@ -818,6 +1044,10 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V x_base_3 = e.mul(x_base_2, e.ci(CSTRIDE));
     V x_base_4 = e.mul(lane_hi, e.ci(FRAG));
     V x_base = e.add(x_base_3, x_base_4);
+    if(LEAD)
+    {
+        x_base = e.addi(x_base, LEAD);
+    }
     V w_base_1 = e.muli(wave_m, MT_W * KATOMS * WAVE * FRAG);
     V w_base_2 = e.mul(lane, e.ci(FRAG));
     V w_base = e.add(w_base_1, w_base_2);
@@ -836,7 +1066,38 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         return cb * AT * S + s;
     };
 
+    std::map<int, V> skew_bases;
+    auto skew_base = [&](int r) -> V {
+        /* Lane part of window column c' + l (c' = 8q + r): the skew of
+         * c' + l is (q + (r + l) // 8) * SKEW units. */
+        auto it = skew_bases.find(r);
+        if(it != skew_bases.end())
+        {
+            return it->second;
+        }
+        V sk_1 = e.addi(lane_col, r);
+        V sk = e.divi(sk_1, kAlign);
+        V b1 = e.muli(wave_n, ROWS_W * S * RSE);
+        V b2 = e.muli(lane_col, CSTRIDE);
+        V b3 = e.add(b1, b2);
+        V b4 = e.muli(sk, SKEW * kAlign);
+        V b5 = e.muli(lane_hi, FRAG);
+        V b6 = e.add(b4, b5);
+        V base = e.add(b3, b6);
+        skew_bases[r] = base;
+        return base;
+    };
+
     auto read_x = [&](int lrow, int cb, int s, int katom) -> V {
+        if(SKEW)
+        {
+            int cp = col_off(cb, s) + d.wh_lead;
+            int q = cp / kAlign, r = cp % kAlign;
+            int off = lrow * RSE + cp * CSTRIDE + q * SKEW * kAlign + katom * AK;
+            V base = skew_base(r);
+            V idx = e.addi(base, off);
+            return e.smem_load(X_smem, c0, idx, io, FRAG);
+        }
         int off = (lrow * LDS_ROW + col_off(cb, s)) * CSTRIDE + katom * AK;
         V idx = e.addi(x_base, off);
         return e.smem_load(X_smem, c0, idx, io, FRAG);
@@ -876,7 +1137,12 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     }
     int n_acc = (int)acc_idx.size();
 
-    auto emit_mfmas = [&](std::vector<V>& accs) {
+    const int N_MFMA = KATOMS * KW * KH * ROWS_W * NCB * MT_W;
+
+    auto emit_mfmas = [&](std::vector<V>& accs, const std::function<void(int)>& hook) {
+        /* Tap column s outer: the X fragments of one (row, cb, s) are reused
+         * by every r that lands on the same window row. */
+        int n = 0;
         for(int katom = 0; katom < KATOMS; ++katom)
         {
             std::map<std::pair<int, int>, V> wf;
@@ -906,6 +1172,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                             }
                             for(int mt = 0; mt < MT_W; ++mt)
                             {
+                                if(hook)
+                                {
+                                    hook(n);
+                                }
+                                n += 1;
                                 int ix = acc_idx[{row, cb, mt}];
                                 accs[ix] = mfma(xf[key], wf[{tap, mt}], accs[ix]);
                             }
@@ -917,7 +1188,22 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     };
 
     std::vector<V> xs0, ws0;
-    issue_loads(c0, c0, &xs0, &ws0);
+    V n_chunks = NULL;
+    V c_start = NULL;
+    if(SC > 1)
+    {
+        V nc_1 = e.divi(C, CK);
+        V nc_2 = e.smax(nc_1, c1);
+        n_chunks = e.divi(nc_2, SC);
+        c_start = e.mul(s_idx, n_chunks);
+        V cx0 = e.mul(c_start, x_chunk_bytes);
+        V cw0 = e.mul(c_start, w_chunk_bytes);
+        issue_loads(cx0, cw0, &xs0, &ws0);
+    }
+    else
+    {
+        issue_loads(c0, c0, &xs0, &ws0);
+    }
     size_t n_x = xs0.size();
     V zero = rocke_b_zero_vec_f32(b, ACC);
 
@@ -938,8 +1224,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         names.push_back("ws" + std::to_string(i));
         inits.push_back(ws0[i]);
     }
-    V n_chunks_a = e.div(C, e.ci(CK));
-    V n_chunks = e.smax(n_chunks_a, c1);
+    if(SC == 1)
+    {
+        V n_chunks_a = e.div(C, e.ci(CK));
+        n_chunks = e.smax(n_chunks_a, c1);
+    }
 
     std::vector<V> accs_out;
     auto body_fn = [&](V c_iv, const std::vector<V>& carried) -> std::vector<V> {
@@ -949,16 +1238,89 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         rocke_b_sync_fence(b, "workgroup");
         commit(xs, ws);
         rocke_b_sync_fence(b, "workgroup");
-        V c_next = e.add(c_iv, c1);
+        V c_next;
+        if(SC > 1)
+        {
+            V cn_1 = e.add(c_start, c_iv);
+            c_next = e.add(cn_1, c1);
+        }
+        else
+        {
+            c_next = e.add(c_iv, c1);
+        }
         V cx = e.mul(c_next, x_chunk_bytes);
         V cw = e.mul(c_next, w_chunk_bytes);
         std::vector<V> xs_n, ws_n;
-        issue_loads(cx, cw, &xs_n, &ws_n);
-        if(spec->pin_prefetch)
+        if(spec->load_spread)
         {
-            rocke_b_sched_barrier(b, 0);
+            /* W loads first (L2 hits), then X; group g goes in before MFMA
+             * g * N_MFMA / load_spread, pinned by scheduling barriers. */
+            struct Ld
+            {
+                bool is_x;
+                int i;
+                const XUnit* u;
+                int ee;
+                const WSlot* ws;
+            };
+            std::vector<Ld> order;
+            for(size_t i = 0; i < w_meta.size(); ++i)
+            {
+                order.push_back({false, (int)i, NULL, 0, &w_meta[i]});
+            }
+            int xi = 0;
+            for(const XUnit& u : x_units)
+            {
+                for(int ee = 0; ee < G; ++ee)
+                {
+                    order.push_back({true, xi++, &u, ee, NULL});
+                }
+            }
+            const int LS = spec->load_spread < N_MFMA ? spec->load_spread : N_MFMA;
+            const int per = cdiv((int)order.size(), LS);
+            std::map<int, std::pair<int, int>> at; /* MFMA index -> [lo, hi) of order */
+            for(int g = 0; g < LS; ++g)
+            {
+                int lo = g * per < (int)order.size() ? g * per : (int)order.size();
+                int hi = (g + 1) * per < (int)order.size() ? (g + 1) * per : (int)order.size();
+                at[g * N_MFMA / LS] = {lo, hi};
+            }
+            xs_n.assign((size_t)xi, NULL);
+            ws_n.assign(w_meta.size(), NULL);
+            emit_mfmas(accs, [&](int n) {
+                auto it = at.find(n);
+                if(it == at.end() || it->second.first >= it->second.second)
+                {
+                    return;
+                }
+                if(n)
+                {
+                    rocke_b_sched_barrier(b, 0);
+                }
+                for(int k = it->second.first; k < it->second.second; ++k)
+                {
+                    const Ld& ld = order[(size_t)k];
+                    if(ld.is_x)
+                    {
+                        xs_n[(size_t)ld.i] = load_x(*ld.u, ld.ee, cx);
+                    }
+                    else
+                    {
+                        ws_n[(size_t)ld.i] = load_w(*ld.ws, cw);
+                    }
+                }
+                rocke_b_sched_barrier(b, 0);
+            });
         }
-        emit_mfmas(accs);
+        else
+        {
+            issue_loads(cx, cw, &xs_n, &ws_n);
+            if(spec->pin_prefetch)
+            {
+                rocke_b_sched_barrier(b, 0);
+            }
+            emit_mfmas(accs, nullptr);
+        }
         std::vector<V> out = accs;
         out.insert(out.end(), xs_n.begin(), xs_n.end());
         out.insert(out.end(), ws_n.begin(), ws_n.end());
@@ -973,6 +1335,15 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V i_wave_1 = e.muli(wave_n, ROWS_W);
     V i_wave = e.add(i0, i_wave_1);
     V y_img = e.mul(n_img, y_n_stride);
+    V c_f32 = NULL;
+    if(SC > 1)
+    {
+        /* D is the fp32 workspace: slab s_idx of [split_c, N, K, Ho, Wo]. */
+        V slab_1 = e.mul(params.p_N, y_n_stride);
+        V slab = e.mul(s_idx, slab_1);
+        y_img = e.add(y_img, slab);
+        c_f32 = e.ci(4);
+    }
     V lane_j = e.muli(lane_hi, 4);
     for(int mt = 0; mt < MT_W; ++mt)
     {
@@ -991,7 +1362,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
             for(int cb = 0; cb < NCB; ++cb)
             {
                 V acc = accs_out[acc_idx[{row, cb, mt}]];
-                V vals = rocke_dconv_trunc_f32(b, bf16, acc);
+                V vals = SC > 1 ? acc : rocke_dconv_trunc_f32(b, bf16, acc);
                 for(int q = 0; q < QUADS; ++q)
                 {
                     V wo_const = e.ci(cb * AT + q * (AT / 4));
@@ -1002,11 +1373,45 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                     {
                         comps.push_back(rocke_b_vec_extract(b, vals, 4 * q + ee));
                     }
-                    V vec = rocke_b_vec_pack(b, comps.data(), 4, io);
+                    V vec = NULL;
+                    if(SC == 1)
+                    {
+                        vec = rocke_b_vec_pack(b, comps.data(), 4, io);
+                    }
                     V d_el = e.add(row_off, wo);
                     V wo3 = e.addi(wo, 3);
                     V full_lt = e.lt(wo3, p_Wo);
                     V full = e.land(hk_ok, full_lt);
+                    if(SC > 1)
+                    {
+                        rocke_if_else_t bs = rocke_b_scf_if_else(b, full);
+                        if(bs.then_region == NULL || bs.else_region == NULL)
+                        {
+                            return NULL;
+                        }
+                        rocke_b_region_enter(b, bs.then_region);
+                        {
+                            V d_el_b = e.mul(d_el, c_f32);
+                            V packed = rocke_b_vec_pack(b, comps.data(), 4, rocke_f32());
+                            rocke_b_buffer_store_vN_f32(b, y_rsrc, d_el_b, c0, packed, 4);
+                        }
+                        rocke_b_region_leave(b);
+                        rocke_b_region_enter(b, bs.else_region);
+                        {
+                            for(int ee = 0; ee < 4; ++ee)
+                            {
+                                V we = ee ? e.addi(wo, ee) : wo;
+                                V ok_e_lt = e.lt(we, p_Wo);
+                                V ok_e = e.land(hk_ok, ok_e_lt);
+                                V de = ee ? e.addi(d_el, ee) : d_el;
+                                V deb = e.mul(de, c_f32);
+                                V o = e.select(ok_e, deb, oob);
+                                rocke_b_buffer_store_f32(b, y_rsrc, o, c0, comps[ee]);
+                            }
+                        }
+                        rocke_b_region_leave(b);
+                        continue;
+                    }
                     rocke_if_else_t br = rocke_b_scf_if_else(b, full);
                     if(br.then_region == NULL || br.else_region == NULL)
                     {
@@ -1075,13 +1480,15 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_fwd(rocke_ir_builder_t* b
         return NULL;
     }
     (void)atom;
+    if(spec->smallk)
+    {
+        return rocke_dnf::build_smallk(b, spec, arch);
+    }
     return build_kernel(b, spec, d);
 }
 
-extern "C" rocke_kernel_def_t*
-    rocke_build_direct_nchw_fwd_new(rocke_ir_builder_t* b,
-                                    const rocke_direct_nchw_fwd_spec_t* spec,
-                                    const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_fwd_new(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_fwd_spec_t* spec, const char* arch)
 {
     return rocke_dwg::build_new(
         b,

@@ -60,7 +60,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Dict, List, Tuple
 
-from rocke.core.ir import IRBuilder, KernelDef, Value
+from rocke.core.ir import F32, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
@@ -119,6 +119,28 @@ class DirectNchwFwdSpec:
     waves_per_eu: int = 0
     # Scheduling barrier after the next chunk's global loads.
     pin_prefetch: bool = False
+    # Split the channel chunks over this many workgroups per output tile; each
+    # writes an fp32 slab of a packed [split_c, N, K, Ho, Wo] workspace bound
+    # to D, folded into Y by direct_split_reduce (an elementwise sum).
+    split_c: int = 1
+    # Stage the halos as whole aligned 8-column runs in the same unit pass as
+    # the body (NV+2 runs per (cg, row)); the unused halo columns land in
+    # per-row LDS slack instead of separate narrow halo loads.
+    whole_halo: bool = False
+    # Small K: kernels.common.conv_direct_nchw_fwd_smallk (K baked in the caps).
+    smallk: bool = False
+    # XCD-aware workgroup order (chiplet remap + super-tile swizzle over
+    # (k tile, split-major cell)), as conv_direct_nongrouped.
+    chiplet_swizzle: bool = False
+    swizzle_wgm: int = 8
+    chiplet_chunk: int = 64
+    num_xcds: int = 8
+    # Dead 16-byte units inserted after every 8 window columns: spreads the
+    # commit writes (lane stride 8 positions) over the banks.
+    commit_skew: int = 0
+    # Issue the next chunk's loads in this many groups spread through the
+    # MFMA stream (0 = all at the top of the body).
+    load_spread: int = 0
 
     # ---- derived ----------------------------------------------------------
 
@@ -196,7 +218,20 @@ class DirectNchwFwdSpec:
     def lds_row(self) -> int:
         """Positions per LDS row (incl. ``lds_wpad``)."""
         w = 2 * self.plane_w if self.col_split else self.lds_w
-        return w + self.lds_wpad
+        return w + self.lds_wpad + self.wh_slack
+
+    @property
+    def wh_lead(self) -> int:
+        """Slack positions before row 0 (garbage of the left halo run)."""
+        return _ALIGN - self.halo_l if self.whole_halo and self.halo_l else 0
+
+    @property
+    def wh_slack(self) -> int:
+        """Slack positions per row: left-run garbage of the next row and
+        right-run garbage of this row."""
+        if not self.whole_halo:
+            return 0
+        return max(self.wh_lead, _ALIGN - self.halo_r if self.halo_r else 0)
 
     @staticmethod
     def _halo_vec(h: int) -> int:
@@ -210,8 +245,26 @@ class DirectNchwFwdSpec:
         return self.ck + self.lds_pad
 
     @property
+    def row_stride(self) -> int:
+        """LDS elements per window row with ``commit_skew``."""
+        y = self.wh_lead + self.lds_row
+        return y * self.c_stride + ceil_div(y, _ALIGN) * self.commit_skew * _ALIGN
+
+    def x_elem(self, row: int, x: int, ch: int = 0) -> int:
+        """LDS element index of window (row, LDS column x), channel ch."""
+        if not self.commit_skew:
+            e = (self.wh_lead + row * self.lds_row + x) * self.c_stride + ch
+        else:
+            y = x + self.wh_lead
+            skew = (y // _ALIGN) * self.commit_skew * _ALIGN
+            e = row * self.row_stride + y * self.c_stride + skew + ch
+        return e
+
+    @property
     def lds_x_elems(self) -> int:
-        return self.lds_h * self.lds_row * self.c_stride
+        if self.commit_skew:
+            return self.lds_h * self.row_stride
+        return (self.wh_lead + self.lds_h * self.lds_row) * self.c_stride
 
     @property
     def lds_w_elems(self) -> int:
@@ -220,6 +273,10 @@ class DirectNchwFwdSpec:
 
     @property
     def lds_bytes(self) -> int:
+        if self.smallk:
+            from kernels.common.conv_direct_nchw_fwd_smallk import smallk_lds_bytes
+
+            return smallk_lds_bytes(self)
         # + one dump slot per tile for a partial last staging pass.
         return 2 * (self.lds_x_elems + _ALIGN + self.lds_w_elems + self.frag)
 
@@ -246,7 +303,14 @@ class DirectNchwFwdSpec:
             * p.N
             * ceil_div(p.total_k, self.tile_k)
         )
-        return (n, 1, 1)
+        return (n * self.split_c, 1, 1)
+
+    @property
+    def workspace_bytes(self) -> int:
+        if self.split_c == 1:
+            return 0
+        p = self.problem
+        return 4 * self.split_c * p.N * p.total_k * p.Ho * p.Wo
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -265,11 +329,33 @@ class DirectNchwFwdSpec:
             "cs" if self.col_split else "",
             f"wpe{self.waves_per_eu}" if self.waves_per_eu else "",
             "pin" if self.pin_prefetch else "",
+            f"sc{self.split_c}" if self.split_c > 1 else "",
+            "wh" if self.whole_halo else "",
+            "sk" if self.smallk else "",
+            f"xg{self.swizzle_wgm}" if self.chiplet_swizzle else "",
+            (
+                f"xc{self.chiplet_chunk}"
+                if self.chiplet_swizzle and self.chiplet_chunk != 64
+                else ""
+            ),
+            f"ks{self.commit_skew}" if self.commit_skew else "",
+            f"ls{self.load_spread}" if self.load_spread else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.smallk:
+            from kernels.common.conv_direct_nchw_fwd_smallk import smallk_reason
+
+            why = smallk_reason(self)
+            if why:
+                raise ValueError(why)
+            if p.dtype not in _DTYPES or p.groups != 1 or p.is_dilated:
+                raise ValueError("smallk: fp16/bf16, groups 1, no dilation")
+            if p.cpg % self.ck or p.W % _ALIGN:
+                raise ValueError("smallk: C % ck, W % 8")
+            return
         if p.dtype not in _DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
         if p.groups != 1:
@@ -297,12 +383,22 @@ class DirectNchwFwdSpec:
             raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
         if self.lds_wpad < 0:
             raise ValueError("lds_wpad must be >= 0")
+        if self.whole_halo and self.col_split:
+            raise ValueError("whole_halo does not support col_split")
         if self.col_split and self.S != 2:
             raise ValueError("col_split needs stride 2")
         if self.waves_per_eu < 0:
             raise ValueError("waves_per_eu must be >= 0")
+        if self.commit_skew < 0 or self.load_spread < 0 or self.swizzle_wgm < 1:
+            raise ValueError("commit_skew / load_spread >= 0, swizzle_wgm >= 1")
         if p.cpg % self.ck:
             raise ValueError(f"C {p.cpg} not divisible by ck {self.ck}")
+        if self.split_c not in (1, 2, 4, 8, 16):
+            raise ValueError("split_c must be 1/2/4/8/16")
+        if (p.cpg // self.ck) % self.split_c:
+            raise ValueError(f"C / ck not divisible by split_c {self.split_c}")
+        if self.workspace_bytes > _OOB_BASE:
+            raise ValueError("split_c workspace must fit below the masked offset")
         if p.W % _ALIGN:
             raise ValueError(f"W {p.W} must be a multiple of {_ALIGN} (whole X runs)")
         if not (0 <= p.PAD_W <= _ALIGN) or self.halo_r > _ALIGN:
@@ -377,7 +473,7 @@ def x_read_conflict_ways(spec: DirectNchwFwdSpec) -> int:
             for lane in range(spec.wave_size):
                 j = cb * AT + lane % AT
                 col = spec.lds_col(j * S + s)
-                addr = 2 * (col * CS + (lane // AT) * FRAG)
+                addr = 2 * spec.x_elem(0, col, (lane // AT) * FRAG)
                 key = (*_b128_read_phase(lane), addr % 256)
                 groups.setdefault(key, set()).add(addr)
             worst = max(worst, max(len(v) for v in groups.values()))
@@ -412,6 +508,10 @@ def build_direct_conv_nchw_fwd(
     ok, why = is_valid_direct_nchw_fwd_spec(spec, arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwFwdSpec for {arch}: {why}")
+    if spec.smallk:
+        from kernels.common.conv_direct_nchw_fwd_smallk import build_nchw_fwd_smallk
+
+        return build_nchw_fwd_smallk(spec, arch)
 
     p = spec.problem
     dtype = p.dtype
@@ -438,6 +538,11 @@ def build_direct_conv_nchw_fwd(
     BODY = spec.body_w
     N_TAPS = KH * KW
     SPLIT = spec.col_split
+    SC = spec.split_c
+    WH = spec.whole_halo
+    SKEW = spec.commit_skew
+    LEAD = 0 if SKEW else spec.wh_lead * CSTRIDE
+    RSE = spec.row_stride
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -483,8 +588,33 @@ def build_direct_conv_nchw_fwd(
     n_it = b.div(b.add(p_Ho, b.const_i32(TI - 1)), b.const_i32(TI))
     n_kt = b.div(b.add(K, b.const_i32(TK - 1)), b.const_i32(TK))
     wgid = b.block_id_x()
-    k_tile = b.mod(wgid, n_kt)
-    cell = b.div(wgid, n_kt)
+    if spec.chiplet_swizzle:
+        from rocke.helpers.grid import chiplet_aware_super_tile_dynamic
+
+        # Split-major cell axis: the splits count as more spatial cells.
+        n_cells = b.mul(b.mul(n_jt, n_it), params["p_N"])
+        n_cols = b.mul(n_cells, b.const_i32(SC)) if SC > 1 else n_cells
+        sw = chiplet_aware_super_tile_dynamic(
+            b,
+            wgid,
+            num_pid_m=n_kt,
+            num_pid_n=n_cols,
+            wgm=spec.swizzle_wgm,
+            num_xcds=spec.num_xcds,
+            chunk_size=spec.chiplet_chunk,
+        )
+        k_tile, cell = sw.row, sw.col
+        if SC > 1:
+            s_idx = b.div(cell, n_cells)
+            cell = b.mod(cell, n_cells)
+    else:
+        if SC > 1:
+            # Split index outermost: wgid = s_idx * tiles + tile.
+            n_tiles = b.mul(b.mul(b.mul(n_jt, n_it), params["p_N"]), n_kt)
+            s_idx = b.div(wgid, n_tiles)
+            wgid = b.mod(wgid, n_tiles)
+        k_tile = b.mod(wgid, n_kt)
+        cell = b.div(wgid, n_kt)
     n_ij = b.mul(n_jt, n_it)
     n_img = b.div(cell, n_ij)
     st = b.mod(cell, n_ij)
@@ -524,17 +654,45 @@ def build_direct_conv_nchw_fwd(
 
     def _pos(row, x_const_or_val, cg):
         """LDS element index of window (row, column x), channel group cg."""
-        return b.add(
+        if SKEW:
+            y = b.add(x_const_or_val, b.const_i32(spec.wh_lead))
+            sk = b.mul(b.div(y, b.const_i32(_ALIGN)), b.const_i32(SKEW * _ALIGN))
+            d = b.add(b.mul(row, b.const_i32(RSE)), b.mul(y, b.const_i32(CSTRIDE)))
+            return b.add(b.add(d, sk), b.mul(cg, b.const_i32(G)))
+        d = b.add(
             b.mul(
                 b.add(b.mul(row, b.const_i32(LDS_ROW)), x_const_or_val),
                 b.const_i32(CSTRIDE),
             ),
             b.mul(cg, b.const_i32(G)),
         )
+        return b.add(d, b.const_i32(LEAD)) if LEAD else d
 
     # Body: window columns [HALO_L, HALO_L + BODY) == input [xcol0, xcol0+BODY).
     body = []
-    for u, in_tile in _unit_passes(n_kg * LDS_H * NV):
+    if WH:
+        # Runs v' in [VLO, VHI]: input columns xcol0 + 8*(v'-1); v'=0 / NV+1
+        # are the halo runs, their unused columns fall into the row slack.
+        VLO = 0 if HALO_L else 1
+        n_runs = NV + (1 if HALO_L else 0) + (1 if HALO_R else 0)
+        for u, in_tile in _unit_passes(n_kg * LDS_H * n_runs):
+            v, row, cg, ok_h, src = _row_meta(u, n_runs)
+            w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
+            if VLO == 0:
+                w0 = b.sub(w0, b.const_i32(_ALIGN))
+            valid = b.land(ok_h, b.land(b.cmp_ge(w0, c0), b.cmp_lt(w0, p_Wi)))
+            if in_tile is not None:
+                valid = b.land(valid, in_tile)
+            off = b.select(valid, b.mul(b.add(src, w0), c_eb), oob)
+            dsts = []
+            for e in range(_ALIGN):
+                x = HALO_L + _ALIGN * (VLO - 1) + e
+                d = _pos(row, b.add(b.mul(v, b.const_i32(_ALIGN)), b.const_i32(x)), cg)
+                if in_tile is not None:
+                    d = b.select(in_tile, d, x_dump)
+                dsts.append(d)
+            body.append((off, list(range(_ALIGN)), dsts, _ALIGN))
+    for u, in_tile in _unit_passes(0 if WH else n_kg * LDS_H * NV):
         v, row, cg, ok_h, src = _row_meta(u, NV)
         w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
         valid = b.land(ok_h, b.cmp_lt(w0, p_Wi))
@@ -563,7 +721,7 @@ def build_direct_conv_nchw_fwd(
     # adjacent to the body are written.
     halos = []
     for side, h, hv in (("l", HALO_L, HV_L), ("r", HALO_R, HV_R)):
-        if not h:
+        if not h or WH:
             continue
         for u, in_tile in _unit_passes(n_kg * LDS_H):
             _, row, cg, ok_h, src = _row_meta(u, 1)
@@ -621,21 +779,34 @@ def build_direct_conv_nchw_fwd(
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), x_c_stride), c_eb)
     w_chunk_bytes = b.const_i32(CK * EB)
 
-    def issue_loads(cx: Value, cw: Value):
+    def load_thunks(cx: Value, cw: Value):
+        """(x loads, w loads) as deferred emitters, in issue order."""
         xs = []
         for off, _elems, _dsts, width in x_units:
             for e in range(G):
-                a = (
-                    b.add(off, b.add(cx, b.mul(x_c_stride, b.const_i32(e * EB))))
-                    if e
-                    else b.add(off, cx)
-                )
-                xs.append(_buf_load_vN(b, dtype, x_rsrc, a, c0, width // 2))
+
+                def ld(off=off, e=e, width=width):
+                    a = (
+                        b.add(off, b.add(cx, b.mul(x_c_stride, b.const_i32(e * EB))))
+                        if e
+                        else b.add(off, cx)
+                    )
+                    return _buf_load_vN(b, dtype, x_rsrc, a, c0, width // 2)
+
+                xs.append(ld)
         ws = [
-            _buf_load_vN(b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2)
+            (
+                lambda off=off: _buf_load_vN(
+                    b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2
+                )
+            )
             for off, _ in w_meta
         ]
         return xs, ws
+
+    def issue_loads(cx: Value, cw: Value):
+        xt, wt = load_thunks(cx, cw)
+        return [f() for f in xt], [f() for f in wt]
 
     def commit(xs, ws):
         i = 0
@@ -665,6 +836,8 @@ def build_direct_conv_nchw_fwd(
         ),
         b.mul(lane_hi, b.const_i32(FRAG)),
     )
+    if LEAD:
+        x_base = b.add(x_base, b.const_i32(LEAD))
     w_base = b.add(
         b.mul(wave_m, b.const_i32(MT_W * KATOMS * WAVE * FRAG)),
         b.mul(lane, b.const_i32(FRAG)),
@@ -681,7 +854,33 @@ def build_direct_conv_nchw_fwd(
             return (s % 2) * spec.plane_w + cb * AT + s // 2
         return cb * AT * S + s
 
+    skew_bases: Dict[int, Value] = {}
+
+    def _skew_base(r: int) -> Value:
+        # Lane part of window column c' + l (c' = 8q + r): the skew of
+        # c' + l is (q + (r + l) // 8) * SKEW units.
+        if r not in skew_bases:
+            sk = b.div(b.add(lane_col, b.const_i32(r)), b.const_i32(_ALIGN))
+            skew_bases[r] = b.add(
+                b.add(
+                    b.mul(wave_n, b.const_i32(ROWS_W * S * RSE)),
+                    b.mul(lane_col, b.const_i32(CSTRIDE)),
+                ),
+                b.add(
+                    b.mul(sk, b.const_i32(SKEW * _ALIGN)),
+                    b.mul(lane_hi, b.const_i32(FRAG)),
+                ),
+            )
+        return skew_bases[r]
+
     def read_x(lrow: int, cb: int, s: int, katom: int) -> Value:
+        if SKEW:
+            cp = _col_off(cb, s) + spec.wh_lead
+            q, r = divmod(cp, _ALIGN)
+            off = lrow * RSE + cp * CSTRIDE + q * SKEW * _ALIGN + katom * AK
+            return b.smem_load_vN(
+                X_smem, c0, b.add(_skew_base(r), b.const_i32(off)), dtype=io, n=FRAG
+            )
         off = (lrow * LDS_ROW + _col_off(cb, s)) * CSTRIDE + katom * AK
         return b.smem_load_vN(
             X_smem, c0, b.add(x_base, b.const_i32(off)), dtype=io, n=FRAG
@@ -698,9 +897,12 @@ def build_direct_conv_nchw_fwd(
                 acc_idx[(row, cb, mt)] = len(acc_idx)
     n_acc = len(acc_idx)
 
-    def emit_mfmas(accs):
+    N_MFMA = KATOMS * KW * KH * ROWS_W * NCB * MT_W
+
+    def emit_mfmas(accs, hook=None):
         # Tap column s outer: the X fragments of one (row, cb, s) are reused
         # by every r that lands on the same window row.
+        n = 0
         for katom in range(KATOMS):
             wf: Dict[Tuple[int, int], Value] = {}
             for s in range(KW):
@@ -717,16 +919,27 @@ def build_direct_conv_nchw_fwd(
                             if key not in xf:
                                 xf[key] = read_x(lrow, cb, s, katom)
                             for mt in range(MT_W):
+                                if hook is not None:
+                                    hook(n)
+                                n += 1
                                 ix = acc_idx[(row, cb, mt)]
                                 accs[ix] = _mfma(xf[key], wf[(tap, mt)], accs[ix])
 
-    xs0, ws0 = issue_loads(c0, c0)
+    if SC > 1:
+        n_chunks = b.div(b.smax(b.div(C, b.const_i32(CK)), c1), b.const_i32(SC))
+        c_start = b.mul(s_idx, n_chunks)
+        xs0, ws0 = issue_loads(
+            b.mul(c_start, x_chunk_bytes), b.mul(c_start, w_chunk_bytes)
+        )
+    else:
+        xs0, ws0 = issue_loads(c0, c0)
     n_x = len(xs0)
     zero = b.zero_vec_f32(ACC)
     iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
     iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
     iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-    n_chunks = b.smax(b.div(C, b.const_i32(CK)), c1)
+    if SC == 1:
+        n_chunks = b.smax(b.div(C, b.const_i32(CK)), c1)
     loop = b.scf_for_iter(
         c0, n_chunks, c1, iter_args, iv_name="c_iter", elide_trailing_barrier=False
     )
@@ -737,13 +950,40 @@ def build_direct_conv_nchw_fwd(
         b.sync(fence="workgroup")
         commit(xs, ws)
         b.sync(fence="workgroup")
-        c_next = b.add(c_iv, c1)
-        xs_n, ws_n = issue_loads(
-            b.mul(c_next, x_chunk_bytes), b.mul(c_next, w_chunk_bytes)
-        )
-        if spec.pin_prefetch:
-            b.sched_barrier(0)
-        emit_mfmas(accs)
+        c_next = b.add(b.add(c_start, c_iv), c1) if SC > 1 else b.add(c_iv, c1)
+        if spec.load_spread:
+            # W loads first (L2 hits), then X; group g goes in before MFMA
+            # g * N_MFMA / load_spread, pinned by scheduling barriers.
+            xt, wt = load_thunks(
+                b.mul(c_next, x_chunk_bytes), b.mul(c_next, w_chunk_bytes)
+            )
+            order = [("w", i, f) for i, f in enumerate(wt)]
+            order += [("x", i, f) for i, f in enumerate(xt)]
+            LS = min(spec.load_spread, N_MFMA)
+            per = ceil_div(len(order), LS)
+            at = {g * N_MFMA // LS: order[g * per : (g + 1) * per] for g in range(LS)}
+            got: Dict[Tuple[str, int], Value] = {}
+
+            def hook(n: int):
+                grp = at.get(n)
+                if not grp:
+                    return
+                if n:
+                    b.sched_barrier(0)
+                for kind, i, f in grp:
+                    got[(kind, i)] = f()
+                b.sched_barrier(0)
+
+            emit_mfmas(accs, hook)
+            xs_n = [got[("x", i)] for i in range(len(xt))]
+            ws_n = [got[("w", i)] for i in range(len(wt))]
+        else:
+            xs_n, ws_n = issue_loads(
+                b.mul(c_next, x_chunk_bytes), b.mul(c_next, w_chunk_bytes)
+            )
+            if spec.pin_prefetch:
+                b.sched_barrier(0)
+            emit_mfmas(accs)
         b.scf_yield(*accs, *xs_n, *ws_n)
     accs_out = list(loop.results[:n_acc])
 
@@ -751,6 +991,10 @@ def build_direct_conv_nchw_fwd(
     k_wave = b.add(k_base, b.mul(wave_m, b.const_i32(MT_W * AT)))
     i_wave = b.add(i0, b.mul(wave_n, b.const_i32(ROWS_W)))
     y_img = b.mul(n_img, y_n_stride)
+    if SC > 1:
+        # D is the fp32 workspace: slab s_idx of [split_c, N, K, Ho, Wo].
+        y_img = b.add(y_img, b.mul(s_idx, b.mul(params["p_N"], y_n_stride)))
+        c_f32 = b.const_i32(4)
     lane_j = b.mul(lane_hi, b.const_i32(4))
     for mt in range(MT_W):
         k_out = b.add(b.add(k_wave, b.const_i32(mt * AT)), lane_lo)
@@ -761,13 +1005,34 @@ def build_direct_conv_nchw_fwd(
             hk_ok = b.land(k_ok, b.cmp_lt(ho, p_Ho))
             row_off = b.add(k_off, b.mul(ho, p_Wo))
             for cb in range(NCB):
-                vals = _trunc_f32(b, dtype, accs_out[acc_idx[(row, cb, mt)]])
+                acc = accs_out[acc_idx[(row, cb, mt)]]
+                vals = acc if SC > 1 else _trunc_f32(b, dtype, acc)
                 for q in range(QUADS):
                     wo = b.add(j0, b.add(b.const_i32(cb * AT + q * (AT // 4)), lane_j))
                     comps = [b.vec_extract(vals, 4 * q + e) for e in range(4)]
-                    vec = b.vec_pack(comps, io)
+                    if SC == 1:
+                        vec = b.vec_pack(comps, io)
                     d_el = b.add(row_off, wo)
                     full = b.land(hk_ok, b.cmp_lt(b.add(wo, b.const_i32(3)), p_Wo))
+                    if SC > 1:
+                        br = b.scf_if_else(full)
+                        with br as (then_ctx, else_ctx):
+                            with then_ctx:
+                                b.buffer_store_vN_f32(
+                                    y_rsrc,
+                                    b.mul(d_el, c_f32),
+                                    c0,
+                                    b.vec_pack(comps, F32),
+                                    4,
+                                )
+                            with else_ctx:
+                                for e in range(4):
+                                    we = b.add(wo, b.const_i32(e)) if e else wo
+                                    ok_e = b.land(hk_ok, b.cmp_lt(we, p_Wo))
+                                    de = b.add(d_el, b.const_i32(e)) if e else d_el
+                                    o = b.select(ok_e, b.mul(de, c_f32), oob)
+                                    b.buffer_store_f32(y_rsrc, o, c0, comps[e])
+                        continue
                     br = b.scf_if_else(full)
                     with br as (then_ctx, else_ctx):
                         with then_ctx:
@@ -787,10 +1052,263 @@ def build_direct_conv_nchw_fwd(
     return b.kernel
 
 
+# ---------------------------------------------------------------------------
+# AOT geometry table
+# ---------------------------------------------------------------------------
+
+# Searched geometries kept for the AOT grid: (stride, baked K (0 = runtime),
+# atom, tile_i, tile_j, tile_k, ck, waves_m, waves_n, stage_group,
+# waves_per_eu, lds_pad, split_c, chiplet chunk (0 = no chiplet_swizzle),
+# commit_skew, load_spread, flags). Flags: "wh" whole_halo, "cs" col_split,
+# "sk" smallk.
+_AOT_GEOMS = (
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 0, 0, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 4, ""),
+    (1, 0, "16x16x32", 4, 16, 32, 64, 2, 2, 8, 0, 8, 1, 64, 1, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 1, 64, 2, 4, ""),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 64, 1, 4, 4, 0, 8, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 64, 2, 2, 4, 0, 8, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 128, 32, 2, 4, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 1, 0, 0, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 1, 0, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 1, 64, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, ""),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 8, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 64, 1, 4, 8, 2, 8, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 8, 4, 0, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 8, 4, 2, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 0, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 128, 32, 2, 4, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 128, 32, 2, 4, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 0, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 0, 2, 0, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 16, 1, 64, 0, 0, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 0, "wh"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 32, 64, 1, 4, 4, 0, 8, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, ""),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 1, 4, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 2, 2, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 8, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 8, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 2, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 64, 32, 32, 1, 8, 4, 0, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 16, 64, 32, 32, 1, 8, 4, 2, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "32x32x16", 4, 32, 32, 32, 1, 4, 4, 0, 8, 1, 0, 0, 4, ""),
+    (1, 0, "32x32x16", 4, 32, 32, 32, 1, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 4, 64, 32, 32, 1, 4, 4, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 4, 64, 32, 32, 1, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 4, 64, 32, 32, 1, 4, 8, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 8, 32, 32, 32, 1, 4, 4, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 8, 32, 32, 32, 1, 8, 4, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 8, 64, 32, 32, 1, 8, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 8, 64, 32, 32, 1, 8, 8, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 32, 32, 32, 1, 8, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 32, 32, 32, 1, 8, 8, 2, 0, 1, 64, 1, 4, "wh"),
+    (1, 0, "32x32x16", 16, 32, 32, 32, 1, 8, 8, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 32, 64, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 64, 64, 32, 1, 8, 4, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 0, 0, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 0, 0, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 4, 4, 2, 0, 2, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 4, 2, 0, 2, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 32, 64, 2, 2, 4, 2, 8, 2, 64, 3, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 0, 2, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 2, 0, 2, 64, 7, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 2, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 2, 4, 2, 16, 2, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 64, 1, 4, 4, 2, 0, 2, 64, 3, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 32, 64, 2, 2, 4, 2, 8, 2, 64, 1, 8, ""),
+    (1, 0, "16x16x32", 16, 32, 64, 64, 1, 4, 4, 2, 8, 2, 64, 1, 8, ""),
+    (1, 0, "16x16x32", 16, 64, 32, 32, 1, 4, 4, 2, 16, 2, 64, 5, 8, ""),
+    (1, 0, "32x32x16", 4, 64, 32, 64, 1, 4, 4, 2, 16, 2, 64, 1, 8, ""),
+    (1, 0, "32x32x16", 8, 32, 64, 32, 2, 2, 8, 2, 0, 2, 64, 1, 4, "wh"),
+    (1, 0, "32x32x16", 8, 32, 64, 32, 2, 2, 8, 2, 0, 2, 64, 1, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 4, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 0, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 16, 4, 0, 0, 0, ""),
+    (1, 0, "16x16x32", 8, 32, 128, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 4, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 1, 4, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 16, 4, 64, 5, 4, ""),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 16, 32, 32, 64, 1, 4, 4, 2, 8, 4, 64, 3, 8, ""),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 2, 16, 8, 0, 0, 8, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 8, 0, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 4, 2, 0, 8, 64, 2, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 2, 0, 8, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 4, 4, 2, 0, 8, 64, 2, 8, ""),
+    (1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk"),
+    (1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 64, 0, 0, "sk"),
+    (1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 128, 0, 0, "sk"),
+    (1, 3, "16x16x32", 4, 64, 16, 32, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 3, "16x16x32", 8, 64, 16, 32, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 32, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 32, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 0, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 32, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 64, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (1, 4, "16x16x32", 2, 64, 16, 64, 1, 8, 4, 0, 0, 1, 32, 0, 0, "sk"),
+    (1, 4, "16x16x32", 4, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
+    (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 8, 0, 8, 1, 0, 0, 0, "cs"),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 0, 0, 1, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 1, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 8, 1, 64, 5, 0, "cs"),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 2, 2, 4, 2, 0, 1, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 4, 32, 32, 64, 1, 4, 4, 2, 16, 1, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 4, 32, 64, 32, 1, 4, 4, 2, 0, 1, 64, 5, 4, ""),
+    (2, 0, "16x16x32", 4, 32, 64, 32, 2, 2, 4, 2, 0, 1, 64, 5, 4, ""),
+    (2, 0, "16x16x32", 4, 32, 64, 32, 2, 2, 4, 2, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "16x16x32", 4, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "cs"),
+    (2, 0, "16x16x32", 4, 64, 128, 32, 2, 2, 4, 0, 0, 1, 64, 3, 8, "cs"),
+    (2, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 0, 8, 1, 64, 4, 8, ""),
+    (2, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 0, 8, 1, 64, 2, 8, ""),
+    (2, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 0, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 2, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "16x16x32", 8, 32, 64, 32, 1, 8, 4, 0, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "32x32x16", 8, 32, 64, 32, 2, 2, 4, 2, 8, 1, 64, 5, 8, "cs"),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 2, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 5, 8, "wh"),
+    (2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 4, 64, 5, 8, ""),
+    (2, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 8, 4, 64, 5, 8, "cs"),
+)
+
+
+def nchw_fwd_knobs(stride: int, kpg: int = 0):
+    """Knob dicts of the AOT geometry table for a ``stride`` / baked-K caps row."""
+    for row in _AOT_GEOMS:
+        s, kk, atom, ti, tj, tk, ck, wm, wn, sg, wpe, pad, sc, xc, skew, ls, flags = row
+        if s != stride or kk != kpg:
+            continue
+        knobs = dict(
+            atom=atom,
+            tile_i=ti,
+            tile_j=tj,
+            tile_k=tk,
+            ck=ck,
+            waves_m=wm,
+            waves_n=wn,
+            stage_group=sg,
+            waves_per_eu=wpe,
+            lds_pad=pad,
+        )
+        if sc > 1:
+            knobs["split_c"] = sc
+        if xc:
+            knobs["chiplet_swizzle"] = True
+            if xc != 64:
+                knobs["chiplet_chunk"] = xc
+        if skew:
+            knobs["commit_skew"] = skew
+        if ls:
+            knobs["load_spread"] = ls
+        for flag, knob in (("wh", "whole_halo"), ("cs", "col_split"), ("sk", "smallk")):
+            if flag in flags.split("+"):
+                knobs[knob] = True
+        yield knobs
+
+
 __all__: List[str] = [
     "DirectNchwFwdSpec",
     "build_direct_conv_nchw_fwd",
     "is_valid_direct_nchw_fwd_spec",
+    "nchw_fwd_knobs",
     "repack_weights_krsc",
     "with_conflict_free_pad",
     "x_read_conflict_ways",

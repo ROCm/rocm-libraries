@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import json
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from rocke.runtime.hip_module import get_device_arch
 
@@ -39,6 +41,7 @@ from kernels.common.conv_direct_nchw_fwd import (  # noqa: E402
     DirectNchwFwdSpec,
     build_direct_conv_nchw_fwd,
     is_valid_direct_nchw_fwd_spec,
+    nchw_fwd_knobs,
     repack_weights_krsc,
     with_conflict_free_pad,
     x_read_conflict_ways,
@@ -130,7 +133,9 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
     if not ok:
         raise AssertionError(f"invalid spec {spec.kernel_name()}: {why}")
     if artifact is None:
-        artifact = compile_kernel(build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch)
+        artifact = compile_kernel(
+            build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch
+        )
     td, X, W, ref = _data(p)
     out = _launch(
         artifact,
@@ -249,6 +254,209 @@ class TestFwdNchwProtoHost(unittest.TestCase):
             self.assertIn("llvm.amdgcn.mfma", ll)
             self.assertIn("amdgpu-waves-per-eu", ll)
             self.assertIn("llvm.amdgcn.sched.barrier", ll)
+
+
+class _FakeCache:
+    """The two cache lookups ``plan_for`` makes: every entry present."""
+
+    def entry_meta(self, identity):
+        return {"kernel_name": "k_" + identity.algorithm}
+
+    def hsaco_path(self, identity):
+        return Path(identity.algorithm + ".hsaco")
+
+
+class TestFwdNchwKnobsHost(unittest.TestCase):
+    def test_split_c_validation(self):
+        p = _problem(1, 16, 16, 128, 64)  # C / ck = 4
+        for sc in (2, 4):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, split_c=sc))
+            self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, split_c=8))
+        self.assertFalse(ok)
+        self.assertIn("split_c", why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, split_c=3))
+        self.assertFalse(ok)
+        self.assertIn("split_c", why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(_problem(1, 16, 16, 48, 64)))
+        self.assertFalse(ok)
+        self.assertIn("ck", why)
+
+    def test_whole_halo_and_scheduling_knobs(self):
+        p1 = _problem(1, 32, 32, 64, 64)
+        self.assertTrue(is_valid_direct_nchw_fwd_spec(_spec(p1, whole_halo=True))[0])
+        p2 = _problem(1, 32, 64, 64, 64, stride=2)
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            _spec(p2, whole_halo=True, col_split=True)
+        )
+        self.assertFalse(ok)
+        self.assertIn("whole_halo", why)
+        for kw in (
+            dict(chiplet_swizzle=True, chiplet_chunk=32),
+            dict(commit_skew=2),
+            dict(load_spread=4),
+        ):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(p1, **kw))
+            self.assertTrue(ok, f"{kw}: {why}")
+        for kw in (dict(commit_skew=-1), dict(load_spread=-1)):
+            self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(p1, **kw))[0], kw)
+
+    def test_label_pieces(self):
+        p = _problem(1, 32, 32, 128, 64)
+        base = _spec(p).kernel_name()
+        for piece in ("_sc", "_wh", "_sk", "_xg", "_ks", "_ls"):
+            self.assertNotIn(piece, base)
+        name = _spec(
+            p,
+            split_c=2,
+            whole_halo=True,
+            chiplet_swizzle=True,
+            commit_skew=3,
+            load_spread=4,
+        ).kernel_name()
+        for piece in ("sc2", "wh", "xg8", "ks3", "ls4"):
+            self.assertIn(piece, name)
+        self.assertNotIn("xc", name)  # the default chunk is not named
+        self.assertIn(
+            "xc32",
+            _spec(p, chiplet_swizzle=True, chiplet_chunk=32).kernel_name(),
+        )
+        # Every knob that changes the binary changes its name.
+        names = {
+            _spec(p, **kw).kernel_name()
+            for kw in (
+                {},
+                dict(split_c=2),
+                dict(whole_halo=True),
+                dict(chiplet_swizzle=True),
+                dict(commit_skew=2),
+                dict(load_spread=4),
+            )
+        }
+        self.assertEqual(len(names), 6)
+
+    def test_workspace_bytes(self):
+        p = _problem(2, 16, 16, 128, 64)
+        self.assertEqual(_spec(p).workspace_bytes, 0)
+        slab = 4 * p.N * p.total_k * p.Ho * p.Wo
+        self.assertEqual(_spec(p, split_c=2).workspace_bytes, 2 * slab)
+        self.assertEqual(_spec(p, split_c=4).workspace_bytes, 4 * slab)
+        # One workgroup per (output tile, k tile, image, split).
+        self.assertEqual(_spec(p, split_c=4).grid()[0], 4 * _spec(p).grid()[0])
+
+    def test_aot_knob_rows_validate_on_the_probe_problem(self):
+        from kernels.conv.direct_aot_jobs import DirectCaps, probe_problem
+        from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+        seen = 0
+        for stride, kpg in ((1, 0), (2, 0), (1, 3), (1, 4)):
+            caps = DirectCaps(KH=3, PAD=1, stride=stride, cpg=0, kpg=kpg)
+            probe = probe_problem(caps, "fp16", DIRECT_NCHW_FWD)
+            for knobs in nchw_fwd_knobs(stride, kpg):
+                ok, why = is_valid_direct_nchw_fwd_spec(
+                    DirectNchwFwdSpec(problem=probe, **knobs), arch="gfx950"
+                )
+                self.assertTrue(ok, f"{knobs}: {why}")
+                seen += 1
+        self.assertGreater(seen, 0)
+
+    def test_smallk_rows(self):
+        for kpg in (3, 4):
+            rows = list(nchw_fwd_knobs(1, kpg))
+            self.assertTrue(rows)
+            self.assertTrue(all(r.get("smallk") for r in rows), kpg)
+        # The generic rows carry no smallk, and stride 2 has no baked-K rows.
+        self.assertFalse(any(r.get("smallk") for r in nchw_fwd_knobs(1)))
+        self.assertFalse(list(nchw_fwd_knobs(2, 3)))
+        self.assertTrue(any(r.get("split_c", 1) > 1 for r in nchw_fwd_knobs(1)))
+
+    def test_smallk_validation(self):
+        knobs = next(iter(nchw_fwd_knobs(1, 3)))
+        p = _problem(1, 32, 32, 64, 3)
+        self.assertTrue(
+            is_valid_direct_nchw_fwd_spec(DirectNchwFwdSpec(problem=p, **knobs))[0]
+        )
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            DirectNchwFwdSpec(problem=_problem(1, 32, 32, 64, 3, stride=2), **knobs)
+        )
+        self.assertFalse(ok)
+        self.assertIn("smallk", why)
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            DirectNchwFwdSpec(problem=_problem(1, 32, 32, 64, 64), **knobs)
+        )
+        self.assertFalse(ok)
+        self.assertIn("smallk", why)
+
+    def test_split_fold_runs_as_a_flat_problem(self):
+        from benchmarks.common.direct_kernel_sweep import plan_for
+        from kernels.conv.direct_aot_jobs import DirectCaps, _caps_jobs
+        from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+        caps = DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0)
+        _, jobs = _caps_jobs("gfx950", 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")
+        p = _problem(2, 16, 16, 128, 64)
+        planned = 0
+        for _, job in jobs:
+            identity = job.identity
+            knobs = json.loads(identity.knobs)
+            if identity.algorithm != DIRECT_NCHW_FWD or knobs.get("split_c", 1) == 1:
+                continue
+            plan, why = plan_for(
+                _FakeCache(),
+                identity,
+                Path("conv.hsaco"),
+                {"kernel_name": "k"},
+                p,
+                "gfx950",
+            )
+            if plan is None:
+                self.assertIn("split_c", why)
+                continue
+            planned += 1
+            conv, fold = plan.steps
+            sc = knobs["split_c"]
+            self.assertEqual(conv.buffers, ("x", "w", "ws_split"))
+            self.assertEqual(fold.buffers, ("ws_split", "w", "y"))
+            self.assertEqual(
+                plan.workspaces,
+                {"ws_split": 4 * sc * p.N * p.total_k * p.Ho * p.Wo},
+            )
+            # The fold sees one pixel per output element: N = H = W = 1.
+            geom = fold.conv_args.geom
+            self.assertEqual((geom.N, geom.Hi, geom.Wi), (1, 1, 1))
+            self.assertEqual((geom.Y, geom.X, geom.groups), (1, 1, 1))
+            self.assertEqual(geom.K, p.N * p.total_k * p.Ho * p.Wo)
+            self.assertEqual(conv.conv_args.geom.K, p.total_k)
+            self.assertEqual(fold.grid[1:], (1, 1))
+        self.assertGreater(planned, 0)
+
+    def test_plain_plan_is_a_single_step(self):
+        from benchmarks.common.direct_kernel_sweep import plan_for
+        from kernels.conv.direct_aot_jobs import DirectCaps, _caps_jobs
+        from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+        caps = DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0)
+        _, jobs = _caps_jobs("gfx950", 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")
+        p = _problem(2, 16, 16, 128, 64)
+        for _, job in jobs:
+            knobs = json.loads(job.identity.knobs)
+            if job.identity.algorithm != DIRECT_NCHW_FWD or "split_c" in knobs:
+                continue
+            plan, _ = plan_for(
+                _FakeCache(),
+                job.identity,
+                Path("c.hsaco"),
+                {"kernel_name": "k"},
+                p,
+                "gfx950",
+            )
+            if plan is not None:
+                self.assertEqual(len(plan.steps), 1)
+                self.assertEqual(plan.steps[0].buffers, ("x", "w", "y"))
+                self.assertEqual(plan.workspaces, {})
+                break
+        else:
+            self.fail("no plain NCHW plan")
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")

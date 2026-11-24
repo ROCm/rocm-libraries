@@ -14,6 +14,10 @@
  * stride 2, col_split splits the LDS columns into even/odd planes so the MFMA
  * fragment lanes read adjacent positions (bank-conflict free).
  *
+ * smallk routes to the small-K builder of
+ * library/kernels/common/conv_direct_nchw_fwd_smallk.py (K baked, every
+ * output channel in one block; conv_direct_nchw_fwd_smallk.cpp).
+ *
  *   Python (conv_direct_nchw_fwd.py)        C++ (this header)
  *   ------------------------------------    ---------------------------------
  *   @dataclass(frozen) DirectNchwFwdSpec     rocke_direct_nchw_fwd_spec_t
@@ -61,6 +65,15 @@ extern "C" {
  *      col_split: bool = False
  *      waves_per_eu: int = 0
  *      pin_prefetch: bool = False
+ *      split_c: int = 1
+ *      whole_halo: bool = False
+ *      smallk: bool = False
+ *      chiplet_swizzle: bool = False
+ *      swizzle_wgm: int = 8
+ *      chiplet_chunk: int = 64
+ *      num_xcds: int = 8
+ *      commit_skew: int = 0
+ *      load_spread: int = 0
  * ===================================================================== */
 typedef struct rocke_direct_nchw_fwd_spec
 {
@@ -80,6 +93,23 @@ typedef struct rocke_direct_nchw_fwd_spec
     bool col_split; /* default false */
     int waves_per_eu; /* default 0   */
     bool pin_prefetch; /* default false */
+    /* Channel chunks split over this many workgroups per output tile; each
+     * writes an fp32 slab of a packed [split_c, N, K, Ho, Wo] workspace bound
+     * to D. 1/2/4/8/16. */
+    int split_c; /* default 1   */
+    /* Halos staged as whole aligned 8-column runs with the body. */
+    bool whole_halo; /* default false */
+    /* Small-K builder (K baked from problem.kpg). */
+    bool smallk; /* default false */
+    /* XCD-aware workgroup order: chiplet remap + super-tile swizzle. */
+    bool chiplet_swizzle; /* default false */
+    int swizzle_wgm; /* default 8   */
+    int chiplet_chunk; /* default 64  */
+    int num_xcds; /* default 8   */
+    /* Dead 16-byte units after every 8 window columns. */
+    int commit_skew; /* default 0   */
+    /* Next chunk's loads issued in this many groups through the MFMAs. */
+    int load_spread; /* default 0   */
 } rocke_direct_nchw_fwd_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -89,7 +119,10 @@ rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void);
  * f"t{tile_i}x{tile_j}x{tile_k}", f"ck{ck}", f"w{waves_m}x{waves_n}",
  * f"a{atom}", f"g{stage_group}", f"lp{lds_pad}", f"wp{lds_wpad}" (if nonzero),
  * "cs" (if col_split), f"wpe{waves_per_eu}" (if nonzero), "pin" (if
- * pin_prefetch), "bf16" (if bf16)). */
+ * pin_prefetch), f"sc{split_c}" (if > 1), "wh" (if whole_halo), "sk" (if
+ * smallk), f"xg{swizzle_wgm}" (if chiplet_swizzle), f"xc{chiplet_chunk}" (if
+ * chiplet_swizzle and the chunk is not 64), f"ks{commit_skew}" (if nonzero),
+ * f"ls{load_spread}" (if nonzero), "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);
