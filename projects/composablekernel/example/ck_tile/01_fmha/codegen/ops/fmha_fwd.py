@@ -991,9 +991,10 @@ class FmhaFwdKernel:
             ],
             F_progressive_ds_load_k=BOOL_MAP[self.F_pipeline.F_progressive_ds_load_k],
             F_pipeline=PIPELINE_MAP[self.F_pipeline.tag],
-            # Virtual sink: none in qr_tdm_sched, F_sink in qr_tdm_fp8_sched; API checks sink_ptr.
+            # Virtual sink: F_sink in qr_tdm_sched and qr_tdm_fp8_sched; API checks sink_ptr for nsink.
             F_pipeline_extra_args=(
-                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, "
+                + BOOL_MAP[self.F_pipeline.F_sink]
                 if self.F_pipeline.tag == "qr_tdm_sched"
                 else (
                     ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
@@ -2489,30 +2490,38 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                         pipelines.append(FmhaFwdPipeline("qr_tdm_pingpong", "row", "t", "t", "t", "t", logits, bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=mask_constraint))  # fmt: skip
 
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
-                # Finite virtual-sink logits retain the existing qr_tdm fallback.
+                # Sink instances exist for the dense (no-mask) key only: the masked sched sink path spills
+                # its in-loop scores (to be revisited), so masked sink stays on qr_tdm. nsink ones keep
+                # the sink_ptr guard, so a finite virtual-sink logit reaches a sink instance or qr_tdm.
                 sched_seqlen_q = "a.max_seqlen_q >= 128"
                 if (hdim, hdim_v) == (128, 128):
                     sched_seqlen_q += f" && !({GFX125_QR_TDM_PINGPONG_RANGE})"
-                sched_constraint = CppConstraint(
-                    f"a.hdim_q == {hdim} && "
-                    f"a.hdim_v == {hdim_v} && a.sink_ptr == nullptr && "
-                    f"{sched_seqlen_q} && "
-                    f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
-                )
-                if hdim == 128:
-                    # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
-                    sched_constraint &= CppConstraint(
-                        "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
-                        "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
-                        "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
-                        "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
+                sched_constraints = {}
+                for sink in ("f", "t"):
+                    sink_expr = "a.sink_ptr == nullptr && " if sink == "f" else ""
+                    sched_constraints[sink] = CppConstraint(
+                        f"a.hdim_q == {hdim} && "
+                        f"a.hdim_v == {hdim_v} && {sink_expr}"
+                        f"{sched_seqlen_q} && "
+                        f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
                     )
-                for mask, lse in itertools.product(
-                    get_mask_map(mask_impl).keys(), ["t", "f"]
+                    if hdim == 128:
+                        # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
+                        sched_constraints[sink] &= CppConstraint(
+                            "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
+                            "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
+                            "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
+                            "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
+                        )
+                for mask, lse, sink in itertools.product(
+                    get_mask_map(mask_impl).keys(), ["t", "f"], ["f", "t"]
                 ):
+                    if sink == "t" and mask not in ("no", "s_no"):
+                        continue
                     head_pad = "f" if hdim == 64 else "t"
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
+                    sched_constraint = sched_constraints[sink]
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_constraint))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_constraint))  # fmt: skip
 
         elif dtype in cls._DT_FP8_FP8BF16:
             # no need dropout kernels. Alibi is held back: its near-one-hot P leaves a
