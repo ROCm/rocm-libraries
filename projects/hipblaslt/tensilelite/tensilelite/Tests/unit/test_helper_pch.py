@@ -352,6 +352,13 @@ def test_no_pch_under_a_compiler_launcher(fakeDriver, monkeypatch):
     assert _calls(fakeDriver, "") == []
 
 
+def test_no_pch_with_save_temps(fakeDriver):
+    """Clang fails a PCH build from stdin under --save-temps, and leaves a stray file."""
+    compiler = Component.Compiler(str(fakeDriver / "amdclang++"), "sha1", save_temps=True)
+    assert HKP.HelperKernelPch().get(compiler, ["gfx950"]) is None
+    assert _calls(fakeDriver, "") == []
+
+
 def test_failed_pch_build_compiles_without_a_pch(fakeDriver, tmp_path):
     (fakeDriver / "pch_build_fails").touch()
     assert HKP.HelperKernelPch().get(_compiler(fakeDriver), ["gfx950"]) is None

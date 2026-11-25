@@ -352,6 +352,8 @@ class Compiler(Component):
         path to compiler
     launcher : List[str]
         the Tensile_CXX_COMPILER_LAUNCHER command the compiler runs under (empty if none)
+    save_temps : bool
+        whether compiles keep their intermediate files (--save-temps)
 
     Methods
     -------
@@ -369,6 +371,7 @@ class Compiler(Component):
         super(Compiler, self).__init__(compiler_path)
 
         self.launcher = split(environ.get("Tensile_CXX_COMPILER_LAUNCHER", ""))
+        self.save_temps = save_temps
         self.default_args = [
             *self.launcher,
              compiler_path,

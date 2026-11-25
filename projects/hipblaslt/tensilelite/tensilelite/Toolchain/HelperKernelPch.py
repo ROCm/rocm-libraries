@@ -228,10 +228,11 @@ class HelperKernelPch:
         None (compile without a PCH) when disabled, for more than one target (a PCH serves one
         target, and a multi-target compile would give it to every device compile), under a
         compiler launcher (ccache does not cache a compile that uses a PCH unless configured
-        to), when the key or the PCH cannot be computed or built, or once the compiler has
-        rejected this key's PCH twice in this process (see discard).
+        to), with --save-temps (clang cannot name the temporaries of a PCH built from stdin),
+        when the key or the PCH cannot be computed or built, or once the compiler has rejected
+        this key's PCH twice in this process (see discard).
         """
-        if not self.enabled or len(targets) != 1 or compiler.launcher:
+        if not self.enabled or len(targets) != 1 or compiler.launcher or compiler.save_temps:
             return None
         includePath = None if includeDir is None else str(Path(includeDir).absolute())
         # The build-directory path itself need not split entries when it selects the same HIP
