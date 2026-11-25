@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -260,6 +261,22 @@ inline int getWavesPerSimd(GfxArchID archID, int kernelVgprs) {
     // An arch that does not declare a cap keeps the old register-only answer,
     // rather than silently reporting one wave.
     return static_cast<int>(cap == 0 ? byRegisters : std::min(byRegisters, cap));
+}
+
+// Most VGPRs a kernel can use on `archID` and still run `waves` waves per SIMD:
+// the largest granule multiple for which getWavesPerSimd answers `waves` or
+// more. Nothing when the arch has no occupancy data, or cannot run that many
+// waves.
+inline std::optional<int> getMaxVgprsForWaves(GfxArchID archID, int waves) {
+    const uint32_t total = getTotalVgprPerSimd(archID);
+    const uint32_t granule = getVgprAllocGranule(archID);
+    const uint32_t cap = getMaxWavesPerSimd(archID);
+    if (total == 0 || granule == 0 || waves <= 0) return std::nullopt;
+    if (cap != 0 && static_cast<uint32_t>(waves) > cap) return std::nullopt;
+    const uint32_t vgprs =
+        std::min(total / static_cast<uint32_t>(waves) / granule * granule, getMaxVGPR(archID));
+    if (vgprs == 0) return std::nullopt;
+    return static_cast<int>(vgprs);
 }
 
 inline std::string getArchName(GfxArchID archID) {

@@ -1,0 +1,31 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --LiftAsmRegistersToSSAPass=classes=v --RegisterAllocationPass=allocator=greedy-compact,classes=v,report,noRule=ProducerPinMatrix --remarks --print-output 2>&1
+#
+# The allocation report's pressure line: what fills the loop's VGPRs where it
+# peaks, and how far that peak is from one wave more.
+#
+# The WMMA's A and B are 16 units read every trip and its accumulator is 8.
+# v300 is made before the loop and read only after it, a passenger; v301 is
+# read in the loop, an invariant; v302 is made and consumed in the loop. They
+# are all live at once, so the peak is 27. Compaction packs the kernel into 27
+# VGPRs, well under the 96 the tenth wave needs, so no step is left to take.
+#
+# CHECK: greedy-compact shadow:
+# CHECK: pressure[loop]: peak 27 (acc 8, frag 16, scale 0, passengers 1, invariant 1, local 1), 10 waves, at the wave limit
+# CHECK-LABEL: ^loop:
+
+st.func @allocation_pressure_report() {
+^entry:
+  v300 = "st.v_mov_b32"(0)
+  v301 = "st.v_mov_b32"(0)
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[256:263], v[512:519], v[0:7])
+  v302 = "st.v_add_f32"(v301, v301)
+  "st.ds_store_b32"(v301, v302)
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.ds_store_b32"(v300, v300)
+  "st.s_endpgm"()
+}

@@ -934,6 +934,79 @@ TEST_F(RegisterAllocationPassTest, TheReportPredictsVgprMsbSwitchesOnlyWhereBank
     EXPECT_TRUE(contains(withMode, " msb[loop=2->2]")) << withMode;
 }
 
+TEST_F(RegisterAllocationPassTest, TheReportBreaksEachLoopsPeakDownByKind) {
+    // A and B take 16 units, the scales 4, and the accumulator 8 where it is
+    // written. The producer's colouring reaches v519, which runs one wave; the
+    // peak fits the next step, so what stands between the kernel and a second
+    // wave is the colouring, and compaction takes it to the wave limit.
+    BasicBlock* entry = block("entry");
+    BasicBlock* loop = block("loop");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, loop);
+    func->addEdge(loop, loop);
+    func->addEdge(loop, exit);
+    createWmmaScale16(loop, /*dst=*/0, /*a=*/256, /*b=*/512, /*scaleA=*/10, /*scaleB=*/12);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.report = true;
+    LegacyIdentityAllocator legacy;
+    std::string asWritten;
+    ASSERT_TRUE(allocateRegisters(*func, legacy, options, &asWritten).hasValue());
+    EXPECT_TRUE(contains(asWritten,
+                         "\n  pressure[loop]: peak 28 (acc 8, frag 16, scale 4, passengers 0, "
+                         "invariant 0, local 0), 1 wave, 2 waves at 512 VGPRs: fits"))
+        << asWritten;
+
+    // Without gfx1250's table, whose matrix pins would keep the producer's v519.
+    ScopedArchRules noRules{AllocationRules{}};
+    options.allocator = "greedy-compact";
+    CompactingGreedyAllocator compact;
+    std::string compacted;
+    ASSERT_TRUE(allocateRegisters(*func, compact, options, &compacted).hasValue());
+    EXPECT_TRUE(contains(compacted, "\n  pressure[loop]: peak 28 (") &&
+                contains(compacted, "), 10 waves, at the wave limit"))
+        << compacted;
+}
+
+TEST_F(RegisterAllocationPassTest, TheReportSaysHowFarALoopsPeakIsFromTheNextWave) {
+    // The loop reads 520 values defined before it, so no colouring runs two
+    // waves: they would need the peak at 512 or less.
+    BasicBlock* entry = block("entry");
+    BasicBlock* loop = block("loop");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, loop);
+    func->addEdge(loop, loop);
+    func->addEdge(loop, exit);
+    for (int i = 0; i < 520; ++i) vMov(loop, /*dest=*/520, /*src=*/i);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.report = true;
+    LegacyIdentityAllocator allocator;
+    std::string report;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options, &report).hasValue());
+    EXPECT_TRUE(contains(report,
+                         "\n  pressure[loop]: peak 521 (acc 0, frag 0, scale 0, passengers 0, "
+                         "invariant 520, local 1), 1 wave, 2 waves at 512 VGPRs: 9 over"))
+        << report;
+}
+
+TEST_F(RegisterAllocationPassTest, TheReportHasNoPressureLineWithoutALoop) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.report = true;
+    LegacyIdentityAllocator allocator;
+    std::string report;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options, &report).hasValue());
+    EXPECT_FALSE(contains(report, "pressure[")) << report;
+}
+
 // ---------------------------------------------------------------------------
 // Placing matrix operands: matrix=
 // ---------------------------------------------------------------------------
