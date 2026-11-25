@@ -220,7 +220,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
                 arg.starts_with("--war-gate-wmmas=") || arg == "--ds-slot-first" ||
                 arg.starts_with("--vgpr-msb-mode=") || arg == "--vgpr-msb-unused-slots-dont-care" ||
-                arg == "--from-label" || arg == "--to-label" || isKernelConfigArg(arg))
+                arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--from-label" ||
+                arg == "--to-label" || isKernelConfigArg(arg))
                 continue;
             // Two-arg flags: skip both the flag and its value so the value
             // doesn't get mistaken for a pass name and the flag doesn't get
@@ -599,12 +600,15 @@ int main(int argc, char** argv) {
     // Useful when running on a host whose comgr doesn't know the target ISA,
     // so the FileCheck/regression tests can pin the mode explicitly.
     std::optional<stinkytofu::VgprMsbMode> vgprMsbOverride;
-    // --vgpr-msb-unused-slots-dont-care: the bank slots an instruction does not
-    // use are don't-care (VgprMsbUnusedSlotsDontCare).
-    bool vgprMsbUnusedSlotsDontCare = false;
+    // --[no-]vgpr-msb-unused-slots-dont-care: whether the bank slots an
+    // instruction does not use are don't-care (VgprMsbUnusedSlotsDontCare). The
+    // module option's default, so both modes emit setters as the pipeline does.
+    bool vgprMsbUnusedSlotsDontCare =
+        stinkytofu::StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = true;
+        if (a == "--no-vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = false;
         if (a.starts_with("--vgpr-msb-mode=")) {
             std::string val = a.substr(std::string("--vgpr-msb-mode=").size());
             if (val == "none")

@@ -284,12 +284,12 @@ inline uint32_t vgprMsbChangedFields(int word, const VgprMsbRequirement& require
 /// Which bank words serve an instruction.
 enum class VgprMsbPolicy {
     /// Only its own word, every slot compared, with 0 in the slots no operand
-    /// fills. What InsertVgprMsbPass has always emitted.
+    /// fills. What InsertVgprMsbPass emits with VgprMsbUnusedSlotsDontCare off.
     ExactWord,
     /// Any word that agrees on the slots the instruction depends on (its mask);
     /// the others are don't-care. A setter takes the banks a later instruction
     /// needs as long as nothing since it has read the slots that change, so
-    /// within a block the setters are as few as the order allows.
+    /// within a block the setters are as few as the order allows. The default.
     UnusedSlotsDontCare,
 };
 

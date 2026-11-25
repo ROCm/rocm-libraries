@@ -211,8 +211,8 @@ struct AsmCapsConfig {
     /// it uses holds another bank, and a setter nothing has read since takes the
     /// banks a later instruction needs. InsertVgprMsbPass emits by it, the
     /// scheduler's bank tiebreak and the RA's switch prediction follow it.
-    /// Module option `VgprMsbUnusedSlotsDontCare`; off by default.
-    bool vgprMsbUnusedSlotsDontCare = false;
+    /// Set from module option `VgprMsbUnusedSlotsDontCare`. On by default, like the option.
+    bool vgprMsbUnusedSlotsDontCare = true;
 
     /// rocisa archCaps `RequiresXCntForVolatileVMEM`. False on the standalone
     /// path, which has no rocisa to ask.

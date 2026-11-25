@@ -263,9 +263,9 @@ TEST(VgprMsbTrackerTest, UnusedSlotsDontCareAFullMaskIsComparedExactly) {
 
 TEST(VgprMsbTrackerTest, ThePolicyComesFromTheCapabilities) {
     AsmCapsConfig caps;
+    EXPECT_EQ(vgprMsbPolicyOf(caps), VgprMsbPolicy::UnusedSlotsDontCare) << "the default";
+    caps.vgprMsbUnusedSlotsDontCare = false;
     EXPECT_EQ(vgprMsbPolicyOf(caps), VgprMsbPolicy::ExactWord);
-    caps.vgprMsbUnusedSlotsDontCare = true;
-    EXPECT_EQ(vgprMsbPolicyOf(caps), VgprMsbPolicy::UnusedSlotsDontCare);
 }
 
 namespace {

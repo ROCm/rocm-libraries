@@ -44,9 +44,9 @@ class Pass;
 /// inserts an s_nop before s_set_vgpr_msb to satisfy hardware constraints, a
 /// setter already in the stream that directly follows the label included.
 ///
-/// Under AsmCapsConfig::vgprMsbUnusedSlotsDontCare, a setter nothing has read
-/// since takes the banks a later instruction needs instead of that instruction
-/// getting its own (VgprMsbTracker).
+/// Under AsmCapsConfig::vgprMsbUnusedSlotsDontCare, on by default, a setter
+/// nothing has read since takes the banks a later instruction needs instead of
+/// that instruction getting its own (VgprMsbTracker).
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertVgprMsbPass();
 
 /// Replays the s_set_vgpr_msb setters in \p function, block by block, and
