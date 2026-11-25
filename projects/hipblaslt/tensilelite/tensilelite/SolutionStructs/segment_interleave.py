@@ -21,7 +21,8 @@ The ordinary order in one buffer is [A0][A1][B0][B1]. Interleaving uses:
   [1,4]        VWB == WaveTileB        [B0][A whole][B1]
 
 * WaveTileContiguousA assigns one M half per wave, with consecutive A rows
-  across lanes. VWA only needs to divide WaveTileA.
+  across lanes. Solution derives it for gfx1250 non-TDMSplit [2,2] interleave when
+  final VWA < WaveTileA; it is not a tuning input.
 
 For [2,2], B stays whole when splitting it would make a read cross a component
 boundary; an odd WaveTileB can cause this. For [4,1]/[1,4], only the operand
@@ -54,6 +55,8 @@ StreamK and Persistent DataParallel use paired placement when supported and keep
 separate ping/pong blocks otherwise, including when prefetching across persistent
 tiles. Persistent MX kernels with shadow init keep separate blocks to avoid extra
 SGPRs (see persistent_keeps_unpaired()).
+For WTCA, unpaired fallback is rejected in forced mode; auto instead selects
+an ordinary solution with interleave and WTCA off.
 
 Without MXSA M splitting, buffer placement for both MX scales is:
   With supported pairing:

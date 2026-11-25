@@ -661,16 +661,13 @@ def test_contiguous_a_waves_preserve_data_writer_and_choose_native_stores(derive
     assert baseline["Valid"], out
     assert baseline["StoreVectorWidth"] == (width if source_swap else 8 * width)
     assert baseline["VectorWidthMXSA"] == width
-    contiguous_a, out = derive(0, WaveTileContiguousA=True, **overrides)
-    assert contiguous_a["Valid"], out
-    assert _lds_configuration(baseline) == _lds_configuration(contiguous_a)
-    assert contiguous_a["StoreVectorWidth"] == (1 if source_swap else 8)
-    assert baseline["VectorWidthA"] == contiguous_a["VectorWidthA"] == width
-    assert contiguous_a["VectorWidthMXSA"] == width
-    assert contiguous_a["VectorWidthB"] == baseline["VectorWidthB"] == width_b
-    assert contiguous_a["VectorWidthMXSB"] == baseline["VectorWidthMXSB"]
-    interleaved, out = derive(1, WaveTileContiguousA=True, **overrides)
+    interleaved, out = derive(1, **overrides)
     assert interleaved["Valid"], out
+    assert interleaved["WaveTileContiguousA"]
+    assert baseline["VectorWidthA"] == interleaved["VectorWidthA"] == width
+    assert interleaved["VectorWidthMXSA"] == width
+    assert interleaved["VectorWidthB"] == baseline["VectorWidthB"] == width_b
+    assert interleaved["VectorWidthMXSB"] == baseline["VectorWidthMXSB"]
     assert interleaved["StoreVectorWidth"] == (1 if source_swap else 8)
     offsets = interleaved["LDSSegInterleaveOffsets"]
     assert offsets["pairedBuffers"]
@@ -696,7 +693,7 @@ def test_mxsa_split_preserves_128_byte_m_boundary(
 
     params = dict(mi=[16, 16, 128, 1, 1, tile, 2, 2, 2],
                   SourceSwap=source_swap, VectorWidthA=1, VectorWidthB=1,
-                  HalfPLR=0, DepthU=depth_u, WaveTileContiguousA=True,
+                  HalfPLR=0, DepthU=depth_u,
                   LDSSegmentBRotate=1, TDMIterateMode=0,
                   ProblemType={"DataType": dtype, "DestDataType": "S",
                                "MXBlockA": 32, "MXBlockB": 32})
@@ -732,7 +729,7 @@ def test_contiguous_a_auto_padding_matches_row_padded_writer(
         derive, tile, width, half_plr, source_swap, dtype, mx, depth_u, pad):
     overrides = dict(mi=[16, 16, 128, 1, 1, tile, 8, 2, 2],
                      SourceSwap=source_swap, VectorWidthA=width, VectorWidthB=4,
-                     HalfPLR=half_plr, DepthU=depth_u, WaveTileContiguousA=True,
+                     HalfPLR=half_plr, DepthU=depth_u,
                      LDSSegmentBRotate=1, TDMIterateMode=0,
                      ProblemType={"DataType": dtype, "DestDataType": "S",
                                   "MXBlockA": mx, "MXBlockB": mx,
@@ -758,7 +755,7 @@ def test_contiguous_a_auto_padding_matches_row_padded_writer(
 @pytest.mark.parametrize("width", [1, 2])
 def test_original_a_auto_padding_keeps_vector_width_stride(derive, width):
     sol, out = derive(0, mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
-                      VectorWidthA=width, VectorWidthB=4, WaveTileContiguousA=False,
+                      VectorWidthA=width, VectorWidthB=4,
                       TDMIterateMode=0, ProblemType={"MXBlockA": 0, "MXBlockB": 0})
     assert sol["Valid"], out
     assert sol["LdsBlockSizePerPadA"] == 256 * width
@@ -768,22 +765,24 @@ def test_original_a_auto_padding_keeps_vector_width_stride(derive, width):
 @pytest.mark.parametrize("iterate_mode", [-1, 0, 1, 2, 3])
 @pytest.mark.parametrize("tile,width,half_plr", [(6, -1, 1), (6, 1, 1), (6, 2, 1), (7, -1, 2)])
 @pytest.mark.parametrize("source_swap", [False, True])
-def test_contiguous_a_disables_only_a_iterate(derive, iterate_mode, tile, width, half_plr, source_swap):
+def test_contiguous_a_preserves_explicit_iterate(derive, iterate_mode, tile, width, half_plr, source_swap):
     params = dict(mi=[16, 16, 128, 1, 1, tile, 8, 2, 2],
                   VectorWidthA=width, VectorWidthB=4, HalfPLR=half_plr,
-                  SourceSwap=source_swap, WaveTileContiguousA=True,
+                  SourceSwap=source_swap,
                   LDSSegmentBRotate=1, ProblemType={"MXBlockA": 32, "MXBlockB": 32})
-    expected_mode = 2 if iterate_mode in (2, 3) else 0
-    if expected_mode:
+    expected_mode = 0 if iterate_mode == -1 else iterate_mode
+    if expected_mode & 1:
+        params.update(LdsBlockSizePerPadA=2048, LdsPadA=16)
+    if expected_mode & 2:
         params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
     sol, out = derive(1, TDMIterateMode=iterate_mode, **params)
     assert sol["Valid"], out
     assert sol["TDMIterateMode"] == expected_mode
-    assert not sol.get("_TDMIterateModeA", False)
-    assert bool(sol.get("_TDMIterateModeB", False)) == bool(expected_mode)
+    assert bool(sol.get("_TDMIterateModeA", False)) == bool(expected_mode & 1)
+    assert bool(sol.get("_TDMIterateModeB", False)) == bool(expected_mode & 2)
     expected_width = (2 if tile == 6 else 1) if width == -1 else width
     assert sol["VectorWidthA"] == sol["VectorWidthMXSA"] == expected_width
-    assert sol["LdsBlockSizePerPadA"] == 256
+    assert sol["LdsBlockSizePerPadA"] == (2048 if expected_mode & 1 else 256)
     reference, out = derive(1, TDMIterateMode=expected_mode, **params)
     assert reference["Valid"], out
     assert _lds_configuration(sol) == _lds_configuration(reference)
@@ -792,8 +791,8 @@ def test_contiguous_a_disables_only_a_iterate(derive, iterate_mode, tile, width,
 
 @pytest.mark.parametrize("iterate_mode", [-1, 0, 1])
 def test_equal_auto_width_preserves_original_iterate_and_width_fallback(derive, iterate_mode):
-    # Auto first chooses VWA2 == WT2. Non-iterate mode then reduces VWA to 1;
-    # that fallback must not reactivate the contiguous layout.
+    # Interleave off always keeps the ordinary VW/iterate policy, even if
+    # fresh solution input contains stale WTCA metadata.
     params = dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2],
                   VectorWidthA=-1, VectorWidthB=1, DepthU=1024, HalfPLR=0,
                   SourceSwap=False, TDMIterateMode=iterate_mode,
@@ -863,10 +862,10 @@ def test_contiguous_a_retains_legal_widths(derive, tile, width, source_swap, dty
     # Smaller B/DepthU keep the wider inputs inside the LDS budget.
     params = dict(mi=[16, 16, 128, 1, 1, tile, 2, 2, 2],
                   VectorWidthB=1, HalfPLR=0, DepthU=depth_u,
-                  SourceSwap=source_swap, WaveTileContiguousA=True,
+                  SourceSwap=source_swap,
                   ProblemType={"DataType": dtype, "DestDataType": "S",
                                "MXBlockA": mx, "MXBlockB": mx})
-    sol, out = derive(0, VectorWidthA=width, **params)
+    sol, out = derive(1, VectorWidthA=width, **params)
     assert sol["Valid"], out
     assert sol["WaveTileContiguousA"] is True
     expected_width = (2 if tile == 6 else 1) if width == -1 else width
@@ -877,7 +876,7 @@ def test_contiguous_a_retains_legal_widths(derive, tile, width, source_swap, dty
     if mx:
         assert sol["VectorWidthMXSA"] == expected_width
         assert sol["LdsPadMXSA"] == sol["LdsBlockSizePerPadMXSA"] == 0
-    reference, out = derive(0, VectorWidthA=1, **params)
+    reference, out = derive(1, VectorWidthA=1, **params)
     assert reference["Valid"], out
     # Physical placement stays contiguous while the requested grouping remains
     # in the solution and its name.
@@ -887,17 +886,15 @@ def test_contiguous_a_retains_legal_widths(derive, tile, width, source_swap, dty
 
 @pytest.mark.parametrize("tile,width", [(6, 1), (6, 2), (6, 3), (8, 4), (12, 6), (16, 8)])
 @pytest.mark.parametrize("block", [64, 128, 256])
-@pytest.mark.parametrize("mode", [0, 1])
-def test_contiguous_a_scale_padding_checks_effective_scale_groups(derive, tile, width, block, mode):
+def test_contiguous_a_scale_padding_checks_effective_scale_groups(derive, tile, width, block):
     params = dict(mi=[16, 16, 128, 1, 1, tile, 2, 2, 2],
                   VectorWidthA=width, VectorWidthB=1, HalfPLR=0, DepthU=128,
-                  WaveTileContiguousA=True,
                   ProblemType={"MXBlockA": 32, "MXBlockB": 32})
-    unpadded, out = derive(mode, **params)
+    unpadded, out = derive(1, **params)
     assert unpadded["Valid"], out
     assert unpadded["VectorWidthA"] == unpadded["VectorWidthMXSA"] == width
     assert unpadded["LdsPadMXSA"] == unpadded["LdsBlockSizePerPadMXSA"] == 0
-    padded, out = derive(mode, LdsPadMXSA=16, LdsBlockSizePerPadMXSA=block, **params)
+    padded, out = derive(1, LdsPadMXSA=16, LdsBlockSizePerPadMXSA=block, **params)
     assert not padded["Valid"]
     if block == 256:
         # The reader advances two scale tiles (128 B), regardless of raw VW.
@@ -915,7 +912,7 @@ def test_contiguous_a_scale_read_metadata_preserves_vgpr_interleave(derive, asse
 
     sol, out = derive(1, mi=[16, 16, 128, 1, 1, 12, 4, 2, 2],
                       VectorWidthA=6, VectorWidthB=2, HalfPLR=1, DepthU=256,
-                      SourceSwap=True, WaveTileContiguousA=True, LDSSegmentBRotate=1,
+                      SourceSwap=True, LDSSegmentBRotate=1,
                       NumElementsPerBatchStore=16,
                       ProblemType={"DataType": "F4", "DestDataType": "S",
                                    "MXBlockA": 32, "MXBlockB": 32})
@@ -1036,7 +1033,7 @@ def test_contiguous_a_scale_loads_match_wmma_rows(
     monkeypatch.setattr(LocalReadMFMA, "localReadMX", local_read)
     sol, out = derive(1, mi=[32 if rectangular else 16, 16, 128, 1, 1, tile, 1 if rectangular else 2, 2, 2],
                       VectorWidthA=width, VectorWidthB=1, DepthU=depth_u, HalfPLR=0,
-                      SourceSwap=source_swap, WaveTileContiguousA=True,
+                      SourceSwap=source_swap,
                       LDSSegmentBRotate=0 if rectangular else 1, NumElementsPerBatchStore=16,
                       LdsPadMXSA=-1, LdsBlockSizePerPadMXSA=-1,
                       ProblemType={"DataType": dtype, "DestDataType": "S",
@@ -1105,30 +1102,29 @@ def test_contiguous_a_scale_loads_match_wmma_rows(
 @pytest.mark.parametrize("tile,width", [(6, 4), (7, 2), (10, 4)])
 def test_contiguous_a_still_requires_integral_operand_groups(derive, tile, width):
     sol, out = derive(0, mi=[16, 16, 128, 1, 1, tile, 8, 2, 2],
-                      VectorWidthA=width, WaveTileContiguousA=True, HalfPLR=0)
+                      VectorWidthA=width, HalfPLR=0)
     assert not sol["Valid"]
     assert f"MIWaveTile0({tile}) should be multiple of VectorWidthA({width})" in out
 
 
-@pytest.mark.parametrize("contiguous_a", [False, True])
-def test_contiguous_a_keeps_non_iterate_padding_limit(derive, contiguous_a):
-    sol, out = derive(0, mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
+@pytest.mark.parametrize("mode", [0, 1])
+def test_contiguous_a_keeps_non_iterate_padding_limit(derive, mode):
+    sol, out = derive(mode, mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
                       VectorWidthA=2, VectorWidthB=4, HalfPLR=1,
-                      WaveTileContiguousA=contiguous_a, TDMIterateMode=1,
+                      TDMIterateMode=1 if mode == 0 else 0,
                       LdsBlockSizePerPadA=2048, LdsPadA=16)
-    if contiguous_a:
+    if mode == 1:
         assert not sol["Valid"]
         assert sol["TDMIterateMode"] == 0
         assert "LdsBlockSizePerPadA=2048" in out and "pad_interval" in out
-        assert "WaveTileContiguousA disables A iterate" in out
+        assert "Set TDMIterateMode" in out
     else:
         assert sol["Valid"], out
         assert sol["TDMIterateMode"] == 1
         assert sol["_TDMIterateModeA"]
 
 
-@pytest.mark.parametrize("mode", [0, 1])
-def test_contiguous_a_scale_padding_phase_must_match_component_writer(derive, mode):
+def test_contiguous_a_scale_padding_phase_must_match_component_writer(derive):
     # Without splitting, Wave1 starts at byte384 in a 768-byte scale component.
     # M-half splitting removes that base offset, but the 384-byte K step still
     # does not preserve the padding phase required by the reader.
@@ -1139,7 +1135,7 @@ def test_contiguous_a_scale_padding_phase_must_match_component_writer(derive, mo
                      ProblemType={"MXBlockA": 32, "MXBlockB": 32})
     baseline, out = derive(0, **overrides)
     assert baseline["Valid"], out
-    contiguous_a, out = derive(mode, WaveTileContiguousA=True, **overrides)
+    contiguous_a, out = derive(1, **overrides)
     assert not contiguous_a["Valid"]
     assert "WaveTileContiguousA" in out and "padding phase" in out
 
@@ -1150,7 +1146,7 @@ def test_contiguous_a_scale_padding_phase_must_match_component_writer(derive, mo
 def test_contiguous_a_with_original_b_and_rotate(derive, tile, width, half_plr, width_b, rotate, source_swap):
     sol, out = derive(1, mi=[16, 16, 128, 1, 1, tile, 8, 2, 2],
                       SourceSwap=source_swap, VectorWidthA=width, VectorWidthB=width_b,
-                      HalfPLR=half_plr, WaveTileContiguousA=True,
+                      HalfPLR=half_plr,
                       LDSSegmentBRotate=rotate, LdsPadA=16, LdsPadB=16,
                       LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=1024,
                       TDMIterateMode=0, ProblemType={"MXBlockA": 0, "MXBlockB": 0})
@@ -1172,7 +1168,7 @@ def test_contiguous_a_with_original_b_and_rotate(derive, tile, width, half_plr, 
 def test_contiguous_a_store_width_is_explicit_and_lane_local(derive, source_swap, store_width, valid):
     sol, out = derive(1, mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
                       SourceSwap=source_swap, VectorWidthA=2, VectorWidthB=4,
-                      HalfPLR=1, WaveTileContiguousA=True,
+                      HalfPLR=1,
                       StoreVectorWidth=store_width, LDSSegmentBRotate=1,
                       LdsPadA=16, LdsPadB=16,
                       LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=1024,
@@ -1192,7 +1188,7 @@ def test_contiguous_a_preserves_supported_execution_paths(
     params = _make_params(
         gfx1250_iim, mi=[16, 16, 64 if integer else 128, 1, 1, 6, 8, 2, 2],
         GlobalSplitU=1, SourceSwap=source_swap, VectorWidthA=1, VectorWidthB=4,
-        HalfPLR=1, WaveTileContiguousA=True, TDMIterateMode=0,
+        HalfPLR=1, TDMIterateMode=0,
         LDSSegmentInterleave=0 if integer else 1, CompactLoopStore=case == "compact",
         ProblemType={"DataType": "I8" if integer else "F8",
                      "DestDataType": "I" if integer else "F8",
@@ -1202,7 +1198,7 @@ def test_contiguous_a_preserves_supported_execution_paths(
     params.update(TileProcessingStrategy=strategy, WorkAssignment="StaticGrid")
     sol = Solution(params, False, True, False, assembler, gfx1250_iim)
     assert sol["Valid"], capsys.readouterr().out
-    assert sol["WaveTileContiguousA"]
+    assert sol["WaveTileContiguousA"] is not integer
     assert sol["TileProcessingStrategy"] == strategy
     assert sol["CompactLoopStore"] == (case == "compact")
     assert sol["ProblemType"]["ComputeDataType"].isInt32() == integer
@@ -1219,7 +1215,7 @@ def test_contiguous_a_gradient_scalar_e_uses_loaded_half(derive, assembler, cont
 
     sol, out = derive(int(contiguous), mi=[16, 16, 32, 1, 1, 6, 8, 2, 2],
                       DepthU=128, VectorWidthA=1, VectorWidthB=4, HalfPLR=1,
-                      SourceSwap=True, WaveTileContiguousA=contiguous,
+                      SourceSwap=True,
                       NumElementsPerBatchStore=16, GroupLoadStore=False,
                       ProblemType={"DataType": "H", "DestDataType": "H",
                                    "Gradient": True, "UseE": True, "DataTypeE": "H",
@@ -1248,7 +1244,7 @@ def test_contiguous_a_gradient_scalar_e_uses_loaded_half(derive, assembler, cont
 def test_contiguous_a_rejects_unimplemented_combinations(derive, overrides, reason):
     params = dict(mi=[16, 16, 128, 1, 1, 6, 8, 2, 2], SourceSwap=False,
                   VectorWidthA=1, VectorWidthB=4, HalfPLR=1,
-                  WaveTileContiguousA=True, TDMIterateMode=0,
+                  TDMIterateMode=0,
                   LdsPadA=16, LdsPadB=16, LdsBlockSizePerPadA=256,
                   LdsBlockSizePerPadB=1024, ProblemType={"MXBlockA": 0, "MXBlockB": 0})
     params.update(overrides)
@@ -1265,7 +1261,7 @@ def test_contiguous_a_mx_selects_scale_layout_and_preserves_b_rotate(derive, til
                                                                   source_swap, dtype, depth_u, pad):
     overrides = dict(mi=[16, 16, 128, 1, 1, tile, 8, 2, 2],
                      SourceSwap=source_swap, VectorWidthA=width, VectorWidthB=4,
-                     HalfPLR=half_plr, WaveTileContiguousA=True,
+                     HalfPLR=half_plr,
                      LdsPadA=pad, LdsPadB=pad, DepthU=depth_u,
                      LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=1024,
                      TDMIterateMode=0,
@@ -1310,7 +1306,7 @@ def test_mxsa_split_preserves_b_rotate_encoding_across_segment_boundary(derive, 
     sol, out = derive(
         1, mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
         SourceSwap=source_swap, VectorWidthA=1, VectorWidthB=4,
-        HalfPLR=1, DepthU=512, WaveTileContiguousA=True, LDSSegmentBRotate=1,
+        HalfPLR=1, DepthU=512, LDSSegmentBRotate=1,
         LdsPadA=128, LdsPadB=64, LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=1024,
         TDMIterateMode=0,
         ProblemType={"DataType": "F4", "DestDataType": "S", "MXBlockA": 32, "MXBlockB": 32})
@@ -1331,7 +1327,7 @@ def test_mxsa_split_preserves_b_rotate_encoding_across_segment_boundary(derive, 
 def test_contiguous_a_mxsa_split_budget_keeps_auto_fallback_intact(derive, source_swap):
     params = dict(mi=[16, 16, 128, 1, 1, 6, 8, 2, 2],
                   SourceSwap=source_swap, VectorWidthA=1, VectorWidthB=4,
-                  HalfPLR=0, DepthU=128, WaveTileContiguousA=True,
+                  HalfPLR=0, DepthU=128,
                   TDMIterateMode=0,
                   ProblemType={"MXBlockA": 32, "MXBlockB": 32})
     ordinary, out = derive(0, **params)
@@ -1367,7 +1363,7 @@ def test_contiguous_a_mxsa_split_budget_keeps_auto_fallback_intact(derive, sourc
 def test_contiguous_a_rectangular_mxf4_derivation(derive, source_swap, tile, width, depth_u, half_plr, mt, mode, mx_block, scale_type):
     sol, out = derive(mode, mi=[32, 16, 128, 1, 1, *tile, 2, 2],
                       VectorWidthA=width, VectorWidthB=2, DepthU=depth_u, HalfPLR=half_plr,
-                      SourceSwap=source_swap, WaveTileContiguousA=True,
+                      SourceSwap=source_swap,
                       LDSSegmentBRotate=0, ClusterDim=[4, 4], ClusterAIDMapping=-2,
                       ProblemType={"DataType": "F4", "DestDataType": "F8",
                                    "MXBlockA": mx_block, "MXBlockB": mx_block,
@@ -1377,8 +1373,8 @@ def test_contiguous_a_rectangular_mxf4_derivation(derive, source_swap, tile, wid
         assert "exceeds MaxLDS" in out or "bytes of LDS" in out
         return
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"]
+    assert sol["WaveTileContiguousA"] == bool(mode)
     assert sol["LDSSegmentInterleave"] == mode
-    assert sol["StoreVectorWidth"] == (1 if source_swap else 8)
+    assert sol["StoreVectorWidth"] == (1 if source_swap else 8) * (1 if mode else sol["VectorWidthA"])
     assert (sol["MacroTile0"], sol["MacroTile1"]) == mt
     assert sol["LdsNumBytes"] <= sol["MaxLDS"]
