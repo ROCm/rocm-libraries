@@ -103,7 +103,16 @@ void runGpuVsCpuPointwiseBinary(hipdnn_flatbuffers_sdk::data_objects::PointwiseM
     GpuReferencePointwise::pointwiseCompute<DataType, DataType, DataType, ComputeType>(
         operation, outputGpu, input0Tensor, input1Tensor);
 
-    assertAllClose(outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+    // Division can yield infinities through division by zero
+    if(operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV)
+    {
+        assertAllCloseWithSpecialValues(
+            outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+    }
+    else
+    {
+        assertAllClose(outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+    }
 }
 
 // Comparison operations produce a boolean output
@@ -182,6 +191,21 @@ void runGpuVsCpuPointwiseTernary(hipdnn_flatbuffers_sdk::data_objects::Pointwise
         operation, outputGpu, input0Tensor, input1Tensor, maskTensor);
 
     // Selection copies a value, so the result is exact
+    assertAllEqual(outputCpu, outputGpu);
+}
+
+template <typename DataType, typename ComputeType = float>
+void runGpuVsCpuPointwiseGenIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                                  const std::vector<int64_t>& ioDims,
+                                  const int64_t axis = 0)
+{
+    auto outputCpu = Tensor<DataType>(ioDims);
+    auto outputGpu = Tensor<DataType>(ioDims);
+
+    CpuReferencePointwiseImpl<DataType, ComputeType>::pointwiseCompute(operation, outputCpu, axis);
+
+    GpuReferencePointwise::pointwiseCompute<DataType>(operation, outputGpu, axis);
+
     assertAllEqual(outputCpu, outputGpu);
 }
 
@@ -285,6 +309,13 @@ protected:
         SKIP_IF_NO_DEVICES();
         const auto& tc = GetParam();
         runGpuVsCpuPointwiseTernary<DataType>(tc.operation, tc.ioDims);
+    }
+
+    void runPointwiseGenIndexTest()
+    {
+        SKIP_IF_NO_DEVICES();
+        const auto& tc = GetParam();
+        runGpuVsCpuPointwiseGenIndex<DataType>(tc.operation, tc.ioDims);
     }
 };
 
