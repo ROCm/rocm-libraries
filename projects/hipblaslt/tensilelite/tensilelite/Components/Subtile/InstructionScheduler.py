@@ -13,7 +13,7 @@ from typing import List, Tuple, Optional
 from rocisa.code import Label, Module, TextBlock
 from rocisa.instruction import SWaitCnt, SBarrier, MFMAInstruction, MXMFMAInstruction, \
     LocalReadInstruction, LocalWriteInstruction, GlobalReadInstruction, GlobalWriteInstruction, \
-    CommonInstruction, SMemLoadInstruction, VXorB32
+    CommonInstruction, SMemLoadInstruction, SNop, VXorB32
 
 
 class _SlotPlacer:
@@ -691,13 +691,14 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
 
     A prologue write sits before the C0 entry wait, so that wait retires
     it.  Its issue distance is the remaining C1 MFMAs, the three
-    loop-control instructions, and the write.  A write that is one
-    short of that gap can sit after the entry wait and before mfma 0;
-    the wait then counts, and the read gets its own drain.  A later C0
-    shadow uses the same distance as a C1 shadow once the loop edge is
-    included, and it has to stay before the first consumer and before the
-    scale-pointer swap.  A shadow write that the entry wait does not cover
-    gets an lgkmcnt drain immediately before its consumer.
+    loop-control instructions, and the write.  A write short of that gap
+    that mfma 0 reads has no C0 shadow ahead of its use; it still takes
+    the prologue, behind the instructions issued there and an s_nop for
+    whatever distance they leave.  A later C0 shadow uses the same
+    distance as a C1 shadow once the loop edge is included, and it has to
+    stay before the first consumer and before the scale-pointer swap.  A
+    shadow write that the entry wait does not cover gets an lgkmcnt drain
+    immediately before its consumer.
     """
     if not entries:
         return True
@@ -762,20 +763,16 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         loc = region(flat)
         if where[0] == "prologue":
             return loc[0] != "prefix" or loc[1] > waitAt
-        if where[0] == "postwait":
-            # The read is inserted at the end of the prefix, after the
-            # entry wait.  A swap still in the prefix has already
-            # retired, or sits in that same suffix.
-            return loc[0] != "prefix"
         rank = where[1]
         if loc[0] == "prefix":
             return False
         return rank < loc[1]
 
-    def clearsRetain(entry, edge):
-        # The remaining C1 MFMAs, the loop edge, and the write itself.
+    def prologueShortfall(entry):
+        # Retain distance left after the remaining C1 MFMAs, the loop
+        # control, and the write itself.
         later = c1Mfmas - 1 - entry["lastC1Mfma"]
-        return later + edge + 1 >= _SCALE_SOURCE_WAR_MFMA_GAP
+        return _SCALE_SOURCE_WAR_MFMA_GAP - (later + _LOOP_CONTROL_INSTRUCTIONS + 1)
 
     refreshed = {}
 
@@ -791,21 +788,16 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         return read
 
     prologue = []
-    postwait = []
+    padded = []
     shadowAdds = [[] for _ in shadows]
     for entry in sorted(
             entries,
             key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
-        if clearsRetain(entry, _LOOP_CONTROL_INSTRUCTIONS) and beforeSwap(
-                entry, ("prologue",)):
+        if prologueShortfall(entry) <= 0 and beforeSwap(entry, ("prologue",)):
             prologue.append(makeRead(entry, "next C0 prologue"))
             continue
-        # One short of the prologue gap.  The entry wait sits before
-        # this write, so it counts, and the write is still before mfma 0.
-        if (entry["firstC0Mfma"] == 0
-                and clearsRetain(entry, _SOURCE_WAR_LOOP_EDGE)
-                and beforeSwap(entry, ("postwait",))):
-            postwait.append(makeRead(entry, "next C0 before mfma 0"))
+        if entry["firstC0Mfma"] == 0 and beforeSwap(entry, ("prologue",)):
+            padded.append(entry)
             continue
         placed = False
         minimum = _sourceWriteShadow(entry["lastC1Mfma"], c1Mfmas)
@@ -826,10 +818,20 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         if not placed:
             return False
 
+    if padded:
+        # Each instruction issued ahead of a write counts toward its distance.
+        padded.sort(key=prologueShortfall)
+        ahead = _physicalInstructionCount(prefix[:waitAt]) + len(prologue)
+        missing = max(
+            prologueShortfall(entry) - ahead - rank
+            for rank, entry in enumerate(padded))
+        if missing > 0:
+            prologue.append(SNop(
+                waitState=missing - 1,
+                comment="scale-source retain distance for the C0 entry refresh"))
+        prologue += [makeRead(entry, "next C0 prologue") for entry in padded]
     if prologue:
         prefix = prefix[:waitAt] + prologue + prefix[waitAt:]
-    if postwait:
-        prefix = prefix + postwait
     rebuilt = list(prefix)
     for rank, pos in enumerate(mfmaPos):
         rebuilt.append(items[pos])
@@ -1714,7 +1716,7 @@ def readsBehindVmemWait(items, bound, landed=frozenset()) -> bool:
     With loads retiring in order, a wait that leaves at most the bound youngest
     in flight retires every older load, and the barrier extends that to every
     wave's LDS-DMA writes. A read in landed repeats one already made of data
-    that had landed; it may come first, behind nothing but waits.
+    that had landed; it may come first, behind nothing but waits and s_nops.
     """
     waited = False
     leading = True
@@ -1723,7 +1725,7 @@ def readsBehindVmemWait(items, bound, landed=frozenset()) -> bool:
             if leading and _codeText(inst) in landed:
                 continue
             return False
-        if not (_isWaitCnt(inst) or _isComment(inst)):
+        if not (_isWaitCnt(inst) or _isComment(inst) or isinstance(inst, SNop)):
             leading = False
         if isinstance(inst, TextBlock):
             if _isComment(inst):

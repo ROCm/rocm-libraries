@@ -5582,6 +5582,49 @@ class TestMxfp8BodyPasses:
         swap_at = next(index for index, inst in enumerate(spilled) if inst is swap)
         assert refresh_at < wait_at < use_at < swap_at
 
+    def test_short_refresh_for_mfma_0_pads_the_prologue(self):
+        """mfma 0's refresh, one short of the retain distance, issues ahead of
+        the entry wait behind enough instructions; it gets no drain of its own."""
+        from rocisa.code import Module
+        from rocisa.container import DSModifiers, vgpr
+        from rocisa.enum import InstType
+        from rocisa.instruction import (
+            DSLoadB32, MXMFMAInstruction, SNop, SWaitCnt)
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            spillC0ScaleRefreshes)
+
+        def entry(register, last_use):
+            return {
+                "canonicalVgpr": register, "tensor": "SB",
+                "readTemplate": DSLoadB32(
+                    dst=vgpr(register), src=vgpr(1), ds=DSModifiers(offset=0),
+                    comment="SB MT=n tile=0 K=0"),
+                "firstC0Mfma": 0, "lastC1Mfma": last_use,
+            }
+
+        def spill(entries):
+            entry_wait = SWaitCnt(dscnt=0, comment="Wait for LR to complete")
+            c0 = Module("C0")
+            c0.add(entry_wait)
+            c0.add(MXMFMAInstruction(
+                instType=InstType.INST_F32, accType=InstType.INST_F32,
+                variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(4), b=vgpr(5),
+                mxsa=vgpr(18), mxsb=vgpr(19), comment="scaled"))
+            assert spillC0ScaleRefreshes(c0, entries, 16)
+            items = list(c0.flatitems())
+            return items, items.index(entry_wait)
+
+        # M11 of 16 leaves four C1 MFMAs: one issue position short.
+        items, wait_at = spill([entry(19, 11)])
+        assert [type(inst).__name__ for inst in items[:wait_at]] == ["SNop", "DSLoadB32"]
+        assert str(items[0]).split()[:2] == ["s_nop", "0"]
+        assert sum(isinstance(inst, SWaitCnt) for inst in items) == 1
+        # A prologue read that clears the distance on its own issues first.
+        items, wait_at = spill([entry(19, 11), entry(18, 10)])
+        assert [inst.dst.regIdx for inst in items[:wait_at]] == [18, 19]
+        assert not any(isinstance(inst, SNop) for inst in items)
+        assert sum(isinstance(inst, SWaitCnt) for inst in items) == 1
+
     def test_named_sgpr_spans_overlap_by_name(self):
         from rocisa.container import sgpr
         from tensilelite.Components.Subtile.InstructionScheduler import (
@@ -6120,7 +6163,7 @@ class TestMxfp8BodyPasses:
 
     def test_reads_behind_vmem_wait_lets_a_leading_repeat_of_a_landed_read_first(self):
         from rocisa.container import vgpr
-        from rocisa.instruction import SBarrier, SWaitCnt, VMovB32
+        from rocisa.instruction import SBarrier, SNop, SWaitCnt, VMovB32
         from tensilelite.Components.Subtile.InstructionScheduler import (
             _codeText, readsBehindVmemWait)
 
@@ -6129,6 +6172,7 @@ class TestMxfp8BodyPasses:
         landed = frozenset({_codeText(seed)})
         tail = [SWaitCnt(vlcnt=4), SBarrier()]
         assert readsBehindVmemWait([SWaitCnt(dscnt=0), self._read("SB refresh"), *tail], 4, landed)
+        assert readsBehindVmemWait([SNop(waitState=0), self._read("SB refresh"), *tail], 4, landed)
         assert not readsBehindVmemWait([self._read("SB refresh"), *tail], 4)
         moved = VMovB32(dst=vgpr(7), src=0)
         assert not readsBehindVmemWait([moved, self._read("SB refresh"), *tail], 4, landed)
