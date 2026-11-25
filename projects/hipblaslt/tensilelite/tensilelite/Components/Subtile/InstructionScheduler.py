@@ -2945,18 +2945,15 @@ def dropRelaxedFencesThatRetireNothing(bodies):
                 bound += _issuedCounts(inst)[0]
 
 
-def checkMainLoopLdsOverwrites(bodies, origins):
-    """Raise unless every main-loop A/B direct-to-LDS load is ordered after
-    the reads of the bytes it overwrites.
+def _mainLoopLdsSequence(bodies, origins):
+    """Two main-loop iterations back to back, each A/B instruction tagged.
 
     bodies are the loop's (name, module) copies in order. origins maps an
     instruction id to (body name, 'lr' or 'gr', tensor, mtIteration,
-    tiles) of the placement it was emitted for; a load of MT n+2
-    overwrites MT n. Two iterations are laid out back to back, so the
-    back edge counts, and each load of the second is checked: every read
-    of its tiles comes before it, then a wait that retires the read, then
-    an s_barrier. A read moved into the body ahead of its own reads the
-    next MT there. Scale loads are not checked.
+    tiles) of the placement it was emitted for. Each entry is (inst, tag),
+    tag None or (kind, tensor, absolute MT, tiles, iteration, body name):
+    body b of the loop issues MT b + mtIteration, and a read moved into
+    the body ahead of its own reads the next MT there. Scales get no tag.
     """
     seq = []
     for rep in range(2):
@@ -2969,10 +2966,26 @@ def checkMainLoopLdsOverwrites(bodies, origins):
                     continue
                 home, kind, tensor, mt, tiles = origin
                 seq.append((inst, (kind, tensor, at + (home != name) + mt, tiles, rep, name)))
+    return seq
 
-    def overlaps(a, b):
-        return (a.tileId_start < b.tileId_end and b.tileId_start < a.tileId_end
-                and a.subIterK_start < b.subIterK_end and b.subIterK_start < a.subIterK_end)
+
+def _tilesOverlap(a, b):
+    return (a.tileId_start < b.tileId_end and b.tileId_start < a.tileId_end
+            and a.subIterK_start < b.subIterK_end and b.subIterK_start < a.subIterK_end)
+
+
+def checkMainLoopLdsOverwrites(bodies, origins):
+    """Raise unless every main-loop A/B direct-to-LDS load is ordered after
+    the reads of the bytes it overwrites.
+
+    A load of MT n+2 overwrites MT n. Over two iterations laid out back to
+    back (_mainLoopLdsSequence), so the back edge counts, each load of the
+    second is checked: every read of its tiles comes before it, then a
+    wait that retires the read, then an s_barrier. Scale loads are not
+    checked.
+    """
+    seq = _mainLoopLdsSequence(bodies, origins)
+    overlaps = _tilesOverlap
 
     def guarded(read, load):
         later, scalar, retired = 0, False, False
@@ -3004,6 +3017,56 @@ def checkMainLoopLdsOverwrites(bodies, origins):
                     f"LDS that a read of {r[3].fmt_tiles()} in {r[5]} "
                     + ("still reads after it" if read > at else
                        "has not retired behind an s_waitcnt and s_barrier"))
+
+
+def checkMainLoopLdsReads(bodies, origins):
+    """Raise unless every main-loop A/B read of LDS the loop's own
+    direct-to-LDS loads fill comes after those loads have landed.
+
+    Over two iterations laid out back to back (_mainLoopLdsSequence), a
+    read of an MT the loop loads needs at least one load of its tensor,
+    MT and tiles, and each such load comes before it, then a VMEM wait
+    that retires the load, then an s_barrier, so every wave's copy has
+    landed. Loads retire in order. Reads of the MTs the preloop loads are
+    not checked, nor are scales.
+    """
+    seq = _mainLoopLdsSequence(bodies, origins)
+    loads = [(i, o) for i, (inst, o) in enumerate(seq)
+             if o and o[0] == "gr" and _isBufferLoad(inst)]
+    if not loads:
+        return
+    firstLoaded = min(o[2] for _i, o in loads)
+
+    def published(load, read):
+        later, retired = 0, False
+        for inst, _o in seq[load + 1:read]:
+            if not retired:
+                count = _vmCount(inst) if _isWaitCnt(inst) else None
+                if count is not None and later >= count:
+                    retired = True
+                elif count is None:
+                    later += _issuedCounts(inst)[1] or 0
+            elif _isBarrier(inst):
+                return True
+        return False
+
+    for at, (_inst, o) in enumerate(seq):
+        if not (o and o[0] == "lr" and o[2] >= firstLoaded):
+            continue
+        _kind, tensor, mt, tiles, _rep, name = o
+        fills = [(load, l) for load, l in loads
+                 if l[1] == tensor and l[2] == mt and _tilesOverlap(l[3], tiles)]
+        if not fills:
+            raise RuntimeError(
+                f"{name}: {tensor} read {tiles.fmt_tiles()} of an MT the loop "
+                "loads has no load of its tiles")
+        for load, l in fills:
+            if load > at or not published(load, at):
+                raise RuntimeError(
+                    f"{name}: {tensor} read {tiles.fmt_tiles()} reads LDS that a load "
+                    f"of {l[3].fmt_tiles()} in {l[5]} "
+                    + ("issues after it" if load > at else
+                       "fills before an s_waitcnt retires it and an s_barrier"))
 
 
 def _scheduleHalfDisjointHalf(
