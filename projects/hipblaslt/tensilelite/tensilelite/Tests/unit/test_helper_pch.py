@@ -302,6 +302,37 @@ def test_stale_entries_are_evicted(fakeDriver):
     assert not entry.exists()
 
 
+def test_abandoned_temporaries_are_evicted(fakeDriver, tmp_path):
+    """A killed build or removal leaves its .tmp_ directory; one still in progress is kept."""
+    cacheDir = tmp_path / "pch_cache"
+    old = time.time() - HKP._ABANDONED_TEMPORARY_AGE_SECS - 3600
+    abandoned = [cacheDir / f".tmp_{'a' * 64}_1_x", cacheDir / f".tmp_stale_{'b' * 64}_1_2"]
+    for d in abandoned:
+        (d / "hip.pch").parent.mkdir(parents=True)
+        (d / "hip.pch").write_bytes(b"partial")
+        os.utime(d, (old, old))
+    inProgress = cacheDir / f".tmp_{'c' * 64}_2_y"
+    inProgress.mkdir()
+
+    HKP.HelperKernelPch()
+
+    assert [d.exists() for d in abandoned] == [False, False]
+    assert inProgress.is_dir()
+
+
+def test_interrupted_pch_build_leaves_no_temporary(fakeDriver, tmp_path, monkeypatch):
+    compiler = _compiler(fakeDriver)
+
+    def interruptedBuild(targets, source, pchPath, **kwargs):
+        Path(pchPath).write_bytes(b"partial")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compiler, "buildPch", interruptedBuild)
+    with pytest.raises(KeyboardInterrupt):
+        HKP.HelperKernelPch().get(compiler, ["gfx950"])
+    assert _cacheEntries(tmp_path / "pch_cache") == []
+
+
 @pytest.mark.parametrize("disable", ["1", "yes", "ON", "true"])
 def test_disable_switch(fakeDriver, tmp_path, monkeypatch, disable):
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", disable)

@@ -22,6 +22,7 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 from shlex import split
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
@@ -38,6 +39,10 @@ _PCH_HEADERS = ("hip/hip_runtime.h", "hip/hip_ext.h", "hip/hip_fp8.h")
 PCH_SOURCE = "".join(f"#include <{header}>\n" for header in _PCH_HEADERS).encode()
 _PCH_FILE = "hip.pch"
 _PUBLICATION_LOCK_FILE = ".publish.lock"
+# Builds (.tmp_<key>_*) and removals (.tmp_stale_*) run in .tmp_ directories. One older than
+# this was left by a process that was killed; a PCH build takes about a second.
+_TEMPORARY_PREFIX = ".tmp_"
+_ABANDONED_TEMPORARY_AGE_SECS = 24 * 60 * 60
 # How many times this process discarded the PCH of each key after the compiler rejected it. The
 # first rejection rebuilds the PCH (a damaged entry heals that way); a second means the compiler
 # keeps rejecting what is built for that key, so the rest of the process compiles without it.
@@ -171,6 +176,21 @@ def _isUsable(pchPath: Path) -> bool:
         return False
 
 
+def _evictAbandonedTemporaries(cacheDir: Path):
+    """Remove the .tmp_ directories of builds and removals whose process was killed."""
+    if not cacheDir.is_dir():
+        return
+    cutoff = time.time() - _ABANDONED_TEMPORARY_AGE_SECS
+    for entry in cacheDir.iterdir():
+        if not entry.name.startswith(_TEMPORARY_PREFIX):
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            pass
+
+
 class HelperKernelPch:
     """Filesystem cache of the HIP-header PCH used by the helper-kernel compile.
 
@@ -192,6 +212,7 @@ class HelperKernelPch:
         if self.enabled:
             try:
                 _evictStale(self.dir, self._MAX_AGE_DAYS)
+                _evictAbandonedTemporaries(self.dir)
             except OSError as err:
                 self.enabled = False
                 print1(f"# Helper kernel PCH not used, cannot access {self.dir}: {err}")
@@ -249,34 +270,39 @@ class HelperKernelPch:
         winner. A busy lock falls back to compilation without the PCH."""
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            tmpDir = Path(tempfile.mkdtemp(prefix=f".tmp_{key}_{os.getpid()}_", dir=self.dir))
+            tmpDir = Path(
+                tempfile.mkdtemp(prefix=f"{_TEMPORARY_PREFIX}{key}_{os.getpid()}_", dir=self.dir)
+            )
         except OSError as err:
             print1(f"# Helper kernel PCH not used, cannot write {self.dir}: {err}")
             return None
+        # Also on KeyboardInterrupt: a partial PCH is up to about 15 MB.
         try:
-            if includePath is None:
-                compiler.buildPch(targets, PCH_SOURCE, tmpDir / _PCH_FILE)
-            else:
-                compiler.buildPch(targets, PCH_SOURCE, tmpDir / _PCH_FILE, include_path=includePath)
-        except (OSError, RuntimeError) as err:
-            shutil.rmtree(tmpDir, ignore_errors=True)
-            print1(f"# Helper kernel PCH build failed, compiling without it: {err}")
-            return None
-
-        finalDir = self.dir / key
-        pchPath = finalDir / _PCH_FILE
-        try:
-            with FileLock(str(self.dir / _PUBLICATION_LOCK_FILE), timeout=0):
-                if _isUsable(pchPath):
-                    return pchPath
-                if finalDir.is_dir() and not finalDir.is_symlink():
-                    shutil.rmtree(finalDir)
+            try:
+                if includePath is None:
+                    compiler.buildPch(targets, PCH_SOURCE, tmpDir / _PCH_FILE)
                 else:
-                    finalDir.unlink(missing_ok=True)
-                tmpDir.rename(finalDir)
-        except (OSError, Timeout) as err:
-            print1(f"# Helper kernel PCH not used, cannot publish the cache entry: {err}")
-            return None
+                    compiler.buildPch(
+                        targets, PCH_SOURCE, tmpDir / _PCH_FILE, include_path=includePath
+                    )
+            except (OSError, RuntimeError) as err:
+                print1(f"# Helper kernel PCH build failed, compiling without it: {err}")
+                return None
+
+            finalDir = self.dir / key
+            pchPath = finalDir / _PCH_FILE
+            try:
+                with FileLock(str(self.dir / _PUBLICATION_LOCK_FILE), timeout=0):
+                    if _isUsable(pchPath):
+                        return pchPath
+                    if finalDir.is_dir() and not finalDir.is_symlink():
+                        shutil.rmtree(finalDir)
+                    else:
+                        finalDir.unlink(missing_ok=True)
+                    tmpDir.rename(finalDir)
+            except (OSError, Timeout) as err:
+                print1(f"# Helper kernel PCH not used, cannot publish the cache entry: {err}")
+                return None
         finally:
             shutil.rmtree(tmpDir, ignore_errors=True)
         return pchPath if _isUsable(pchPath) else None
@@ -295,7 +321,9 @@ class HelperKernelPch:
                 f"# Helper kernel PCH disabled for this run ({entry.name[:12]}...): the compiler"
                 " rejected it again after it was rebuilt"
             )
-        staleDir = entry.with_name(f".tmp_stale_{entry.name}_{os.getpid()}_{threading.get_ident()}")
+        staleDir = entry.with_name(
+            f"{_TEMPORARY_PREFIX}stale_{entry.name}_{os.getpid()}_{threading.get_ident()}"
+        )
         try:
             with FileLock(str(self.dir / _PUBLICATION_LOCK_FILE), timeout=0):
                 entry.rename(staleDir)
