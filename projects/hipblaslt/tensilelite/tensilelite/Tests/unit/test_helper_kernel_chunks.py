@@ -273,6 +273,7 @@ def stubBuild(tmp_path, monkeypatch):
     build(chunkPaths, archs) -> (one-piece compiles, code object text)."""
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
+    monkeypatch.setattr(Source, "_chunkedCompileFallbackWarned", False)
     kernel = tmp_path / "Kernels.cpp"
     kernel.write_text("// src")
 
@@ -303,18 +304,35 @@ def test_chunks_replace_the_one_piece_compile(stubBuild, monkeypatch):
 
 
 def test_failed_chunked_compile_falls_back_to_one_piece(stubBuild, monkeypatch, capsys):
+    """The fallback is visible: one warning per process, not one per helper compile."""
     def fail(*args):
         raise RuntimeError("chunk 2 does not compile")
 
     monkeypatch.setattr(Source, "compileHelperChunks", fail)
-    assert stubBuild(["Kernels_chunk0.cpp", "Kernels_chunk2.cpp"]) == (
-        ["Kernels.cpp"],
-        ["one piece"],
-    )
-    assert (
+    for _ in range(2):
+        assert stubBuild(["Kernels_chunk0.cpp", "Kernels_chunk2.cpp"]) == (
+            ["Kernels.cpp"],
+            ["one piece"],
+        )
+    out = capsys.readouterr().out
+    assert out.count(
         "# Helper kernel chunked compile failed, compiling in one piece: chunk 2 does not compile"
-        in capsys.readouterr().out
-    )
+    ) == 2
+    assert out.count("Tensile::WARNING: Helper kernels compiled in one piece") == 1
+    assert "(chunk 2 does not compile)" in out
+
+
+def test_source_error_fails_both_compiles_without_a_fallback_warning(
+    stubBuild, monkeypatch, capsys
+):
+    def fail(*args, **kwargs):
+        raise RuntimeError("error: bad kernel")
+
+    monkeypatch.setattr(Source, "compileHelperChunks", fail)
+    monkeypatch.setattr(_StubCompiler, "__call__", fail)
+    with pytest.raises(RuntimeError, match="bad kernel"):
+        stubBuild(["Kernels_chunk0.cpp", "Kernels_chunk2.cpp"])
+    assert "WARNING" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -29,13 +29,17 @@ from pathlib import Path
 from timeit import default_timer as timer
 from typing import List, NamedTuple, Sequence, Union
 
-from ..Common import print1, ensurePath
+from ..Common import print1, printWarning, ensurePath
 from ..Common.TimingInstrumentation import timing_context
 
 from .Component import Compiler, Bundler
 from .HelperKernelCache import HelperKernelCache
 from .HelperKernelChunks import compileHelperChunks, supportsChunkedCompile
 from .HelperKernelPch import HelperKernelPch
+
+# Whether this process has warned that a chunked helper compile failed where the one-piece
+# compile of the same source succeeded (see _warnChunkedCompileFallback).
+_chunkedCompileFallbackWarned = False
 
 class SourceToolchain(NamedTuple):
    compiler: Compiler
@@ -137,22 +141,37 @@ def _compileHelperChunks(
         cmdlineArchs: List[str],
         chunkPaths: Sequence[Union[Path, str]],
         objPath: str,
-    ) -> bool:
+    ) -> Union[Exception, None]:
     """Compiles the chunks of the helper-kernel source (see HelperKernelChunks) into objPath.
 
-    Returns False if that fails in any way (a compile error, a stale PCH, a driver whose jobs
-    are not the expected ones): the caller then compiles the whole source in one piece, which
-    reports a real error in it as before.
+    Returns the error if that fails in any way (a compile error, a stale PCH, a driver whose
+    jobs are not the expected ones), else None: the caller then compiles the whole source in one
+    piece, which reports a real error in it as before.
     """
     try:
         compileHelperChunks(
             compiler, includeDir, cmdlineArchs[0], chunkPaths, objPath,
             None if pchPath is None else str(pchPath)
         )
-        return True
+        return None
     except Exception as err:
         print1(f"# Helper kernel chunked compile failed, compiling in one piece: {err}")
-        return False
+        return err
+
+
+def _warnChunkedCompileFallback(err: Exception):
+    """Warn, once per process, that the chunked compile failed where the one-piece compile of
+    the same source succeeded: the chunked path itself is broken (e.g. a driver whose `-###`
+    jobs changed shape), and every helper compile now runs in one piece. A real error in the
+    source fails both compiles, and the one-piece compile reports it."""
+    global _chunkedCompileFallbackWarned
+    if _chunkedCompileFallbackWarned:
+        return
+    _chunkedCompileFallbackWarned = True
+    printWarning(
+        "Helper kernels compiled in one piece: the chunked compile failed where the one-piece"
+        f" compile succeeded ({err}). Later fallbacks in this process are not reported."
+    )
 
 
 def buildSourceCodeObjectFiles(
@@ -211,12 +230,17 @@ def buildSourceCodeObjectFiles(
         pchPath = pch.get(compiler, cmdlineArchs, includeDir)
     with timing_context("python_kernel_build_src_co.compile"):
         chunked = len(chunkPaths) >= 2 and supportsChunkedCompile(compiler, cmdlineArchs)
-        if not chunked or not _compileHelperChunks(
-            compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
-        ):
+        chunkError = None
+        if chunked:
+            chunkError = _compileHelperChunks(
+                compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
+            )
+        if not chunked or chunkError is not None:
             _compileHelperSource(
                 compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
             )
+        if chunkError is not None:
+            _warnChunkedCompileFallback(chunkError)
 
     with timing_context("python_kernel_build_src_co.unbundle"):
         for target in bundler.targets(objPath):
