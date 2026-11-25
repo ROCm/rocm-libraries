@@ -1420,24 +1420,27 @@ class LogicalScheduler:
         return module
 
     @classmethod
-    def _insertScaleShadowSeed(cls, preloop, plan):
-        """Insert entry scales before the NLL/NGLL preloop dispatch."""
-        items = list(preloop.flatitems())
-        nllBranch = next(
-            (
-                index for index, inst in enumerate(items)
-                if getattr(inst, "comment", "") == "skip to NLL"
-                or getattr(inst, "comment", "") == "skip to NLL (long)"
-            ),
-            None,
-        )
-        assert nllBranch is not None and nllBranch > 0, \
+    def _insertScaleShadowSeed(cls, preloop, emitted3d, plan):
+        """Insert entry scales before the NLL/NGLL preloop dispatch.
+
+        emitted3d is what preloop was emitted from; its skip to NLL marks
+        the dispatch.
+        """
+        guards = [
+            em.instructions[0]
+            for partition in emitted3d for slot in partition for em in slot
+            if em.opType == "skip" and em.source.target == "NLL"
+            and not em.source.rawLabel and em.instructions]
+        assert len(guards) == 1, \
             "scale shadowing could not find the preloop NLL dispatch"
-        compare = items[nllBranch - 1]
-        assert getattr(compare, "comment", "") == "LoopCounter LE 1?", \
-            "scale shadowing found an unexpected preloop NLL dispatch shape"
+        items = list(preloop.flatitems())
+        at = next(
+            (index for index, inst in enumerate(items) if inst is guards[0]),
+            None)
+        assert at is not None, \
+            "scale shadowing could not find the preloop NLL dispatch"
         seed = list(cls._makeScaleShadowSeed(plan).flatitems())
-        items[nllBranch - 1:nllBranch - 1] = seed
+        items[at:at] = seed
         preloop.setItems(items)
         return preloop
 
@@ -6199,7 +6202,9 @@ class LogicalScheduler:
         if (self._scaleShadowPlan and label == "MAINLOOP_C1"
                 and self.config.dualPeriodScale
                 and self._mainloopC0Schedule is not None):
-            retireScaleLoadsBeforeShadowReads(self._mainloopC0Schedule, module)
+            retireScaleLoadsBeforeShadowReads(
+                self._mainloopC0Schedule, module,
+                {entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]})
         # SCHED_MODE 2: guard the LR offset-swap -> ds_read RAW hazard once, against
         # the final post-schedule order (no-op on other archs).
         module = insertLRSwapRawWaitAlu(module, writer, kernel)
@@ -8241,7 +8246,7 @@ class LogicalScheduler:
             # Seed before the short-loop dispatch so mainloop, NLL, and NGLL
             # entries all reach their first scaled MFMA with initialized data.
             self._insertScaleShadowSeed(
-                preloop, self._scaleShadowPlan["entry"])
+                preloop, preloop_emitted, self._scaleShadowPlan["entry"])
         self._preloopSchedule = preloop
         module.add(preloop)
         return module
