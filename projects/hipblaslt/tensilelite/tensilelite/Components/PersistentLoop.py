@@ -147,9 +147,10 @@ class PersistentKernelState:
       stay in flight into the store). The classic preloop syncs right before its
       first DirectToLds load (globalReadDo, nextTilePrefetch); the Subtile preloop
       does not, so its back edge does instead. PAP issues the next tile's loads
-      behind its own barrier.
+      behind its own barrier. Only dual-period MXFP8 kernels take it.
       """
       return bool(kernel.get("UseSubtileImpl")) and isPersistent(kernel) \
+          and bool(kernel.get("_DualPeriodMXFP8")) \
           and bool(kernel["DirectToLdsA"] or kernel["DirectToLdsB"]) \
           and not self.isPrefetchAcrossPersistentEnabled(kernel)
 

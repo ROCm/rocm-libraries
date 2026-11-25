@@ -50,11 +50,12 @@ def _emit_dual_period_kernel(plr=1, mi=_MI_8X4):
     return src
 
 
-def _codegen_kernel(plr=1, mx=True, mi=_MI_8X4, extra=None, debug=None):
+def _codegen_kernel(plr=1, mx=True, mi=_MI_8X4, extra=None, debug=None, dual=None):
     """Run codegen on the dual-period geometry, or a plain-FP8 kernel when not mx.
 
     ``extra`` overrides solution parameters, e.g. to make the kernel persistent;
-    ``debug`` sets DebugConfig fields, e.g. enableAsserts."""
+    ``debug`` sets DebugConfig fields, e.g. enableAsserts; ``dual`` is the
+    expected dual-period selection, mx by default."""
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Common.Capabilities import makeIsaInfoMap
     from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
@@ -100,7 +101,8 @@ def _codegen_kernel(plr=1, mx=True, mi=_MI_8X4, extra=None, debug=None):
         mi, isa, 64, pt, params["WorkGroup"], iim))
     sol = Solution(params, False, True, False, asm, iim)
     assert sol.get("Valid"), "solution did not validate"
-    assert bool(sol.get("_DualPeriodMXFP8")) == mx, "unexpected dual-period selection"
+    assert bool(sol.get("_DualPeriodMXFP8")) == (mx if dual is None else dual), \
+        "unexpected dual-period selection"
 
     from tensilelite.create_library.run import (
         generateKernelObjectsFromSolutions, processKernelSource)
@@ -201,6 +203,16 @@ def _mfma_gaps(body):
 
 def _is_valu(op):
     return op.startswith("v_") and not op.startswith("v_mfma")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _half_disjoint_base():
+    """Build on the half-disjoint base whatever the environment selects; the
+    uniform-epoch fixtures set it themselves."""
+    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(MXFP8_HALF_DISJOINT_ENV, "1")
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -308,6 +320,146 @@ def test_partial_lgkm_waits_each_retire_a_read(any_src):
     waits = _partial_lgkm_waits(any_src)
     assert waits
     assert [(n, bound) for n, bound in waits if bound is not None and bound <= n] == []
+
+
+_VGPR = re.compile(r"\bv\[([^\]:]+)(?::([^\]]+))?\]|\bv(\d+)\b")
+
+
+def _vgprs(operands, symbols):
+    """VGPR numbers named in operand text; unresolved symbols name none."""
+    def value(expr):
+        total = 0
+        for term in expr.replace(" ", "").split("+"):
+            if term.isdigit():
+                total += int(term)
+            elif term in symbols:
+                total += symbols[term]
+            else:
+                return None
+        return total
+    regs = set()
+    for m in _VGPR.finditer(operands):
+        if m[3] is not None:
+            regs.add(int(m[3]))
+            continue
+        lo = value(m[1])
+        hi = lo if m[2] is None else value(m[2])
+        if lo is not None and hi is not None:
+            regs.update(range(lo, hi + 1))
+    return regs
+
+
+def _join_lgkm(a, b):
+    if a is None or b is None:
+        return b if a is None else a
+    out = dict(a)
+    for op, (regs, age) in b.items():
+        out[op] = (regs, min(age, out[op][1])) if op in out else (regs, age)
+    return out
+
+
+def _lgkm_hazards(src):
+    """Uses of a VGPR an LDS op may still be writing, on any path.
+
+    Each LDS op in flight carries the number of LDS ops issued after it. They
+    return in order, so lgkmcnt(N) retires those with N or more behind them;
+    scalar loads return in any order and retire none. Nothing is assumed about
+    the counter stopping issue at its maximum, so lgkmcnt(15) retires nothing.
+    Paths join at labels, keeping each op's smallest count, until the states
+    reaching the labels stop changing."""
+    symbols = {m[1]: int(m[2]) for m in re.finditer(
+        r"^\.set (vgpr\w+), (\d+)$", src, re.M)}
+    program, inMacro = [], False
+    for n, ln in enumerate(src.splitlines()):
+        code = ln.split("//")[0].strip()
+        if code.startswith(".macro"):
+            inMacro = True
+        if inMacro:
+            inMacro = not code.startswith(".endm")
+            continue
+        if code and not code.startswith(("/*", ".")):
+            program.append((n, code, ln))
+    atLabel = {}
+    for _ in range(50):
+        hazards, changed, state = set(), False, {}
+        for n, code, ln in program:
+            if code.endswith(":"):
+                state = _join_lgkm(state, atLabel.get(code[:-1]))
+                continue
+            if state is None:
+                continue
+            op, _, operands = code.partition(" ")
+            if op == "s_waitcnt":
+                count = re.search(r"lgkmcnt\((\d+)\)", operands)
+                if count or not re.search(r"cnt\(", operands):
+                    keep = int(count[1]) if count else 0
+                    if keep < 15:
+                        state = {k: v for k, v in state.items() if v[1] < keep}
+                continue
+            if op.startswith(("s_branch", "s_cbranch", "s_setpc")):
+                if op.startswith("s_setpc"):
+                    target = re.search(r"branch to (label_\w+)", ln)
+                    assert target, ln
+                    target = target[1]
+                else:
+                    target = operands.split()[0]
+                joined = _join_lgkm(atLabel.get(target), state)
+                if joined != atLabel.get(target):
+                    atLabel[target], changed = joined, True
+                if not op.startswith("s_cbranch"):
+                    state = None
+                continue
+            if op == "s_endpgm":
+                state = None
+                continue
+            writes = op.startswith(("ds_read", "ds_load", "ds_bpermute", "ds_permute",
+                                    "ds_swizzle")) or "_rtn" in op
+            dst, _, rest = operands.partition(",") if writes else ("", "", operands)
+            busy = set().union(*(regs for regs, _ in state.values()))
+            used = busy & _vgprs(rest if writes else operands, symbols)
+            if used:
+                hazards.add((n, min(used), code))
+            if op.startswith("ds_"):
+                state = {k: (regs, age + 1) for k, (regs, age) in state.items()}
+                state[n] = (_vgprs(dst, symbols), 0)
+        if not changed:
+            return sorted(hazards)
+    raise AssertionError("lgkm states at the labels did not settle")
+
+
+@pytest.fixture(scope="module", params=[
+    "dual_src", "uniform_src", "balanced_8x10", "unbalanced_8x10_src", "spill_6x4_src",
+    "persistent_src", "tight_tail_4x2_src"])
+def every_src(request):
+    src = request.getfixturevalue(request.param)
+    return src[0] if isinstance(src, tuple) else src
+
+
+def test_no_vgpr_is_used_while_an_lds_read_may_still_write_it(every_src):
+    assert _lgkm_hazards(every_src) == []
+
+
+def test_lgkm_hazard_check_assumes_no_counter_stall():
+    reads = "\n".join(f"ds_read_b32 v{10 + n}, v1 offset:{4 * n}" for n in range(17))
+    use = "v_mov_b32 v40, v10"
+    assert _lgkm_hazards(f"{reads}\ns_waitcnt lgkmcnt(15)\n{use}")
+    assert _lgkm_hazards(f"{reads}\n{use}")
+    assert not _lgkm_hazards(f"{reads}\ns_waitcnt lgkmcnt(14)\n{use}")
+    assert _lgkm_hazards(f"{reads}\ns_waitcnt lgkmcnt(14)\nv_mov_b32 v40, v13")
+    three = "\n".join(f"ds_read_b32 v{10 + n}, v1 offset:{4 * n}" for n in range(3))
+    assert _lgkm_hazards(f"{three}\ns_waitcnt lgkmcnt(5)\n{use}")
+
+
+def test_lgkm_hazard_check_follows_every_path():
+    read, use = "ds_read_b32 v10, v1 offset:0", "v_mov_b32 v40, v10"
+    assert _lgkm_hazards(f"{read}\ns_branch label_X\ns_waitcnt lgkmcnt(0)\nlabel_X:\n{use}")
+    assert _lgkm_hazards(f"{read}\ns_cbranch_scc1 label_X\ns_waitcnt lgkmcnt(0)\n"
+                         f"label_X:\n{use}")
+    assert not _lgkm_hazards(f"{read}\ns_waitcnt lgkmcnt(0)\ns_cbranch_scc1 label_X\n"
+                             f"label_X:\n{use}")
+    assert _lgkm_hazards(f"label_L:\n{use}\n{read}\ns_cbranch_scc0 label_L")
+    assert _lgkm_hazards(f"{read}\ns_setpc_b64 s[2:3] // branch to label_X\n"
+                         f"s_waitcnt lgkmcnt(0)\nlabel_X:\n{use}")
 
 
 # Library sols 30 (MIWT 4x14 MIWG 2x2) and 58 (MIWT 8x6 MIWG 1x4): partition 1
@@ -748,12 +900,25 @@ def test_odd_phase_tail_shifts_every_scale_dword_to_phase_one(base_src):
     assert all("op_sel_hi:[0,0]" in c for c in mfmas), mfmas
 
 
-def test_tail_scale_writes_clear_the_mfma_read_hazard(base_src):
+@pytest.fixture(scope="module")
+def tight_tail_4x2_src():
+    """MT128x64, MIWT 4x2: the tail's first MFMA reads the scale vgpr written
+    last, so its s_nop is all that separates them."""
+    return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 4, 2, 2, 2))
+
+
+@pytest.fixture(scope="module", params=["half-disjoint", "uniform-epoch", "4x2"])
+def tail_src(request, uniform_src, dual_src, tight_tail_4x2_src):
+    return {"half-disjoint": dual_src, "uniform-epoch": uniform_src,
+            "4x2": tight_tail_4x2_src}[request.param]
+
+
+def test_tail_scale_writes_clear_the_mfma_read_hazard(tail_src):
     """A VALU write needs two wait states before an MFMA reads the vgpr, scale
     operands included. The tail masks (and on odd counts shifts) every scale
     vgpr right before its first MFMAs, on both parity paths."""
     checked = 0
-    for parity, path in _tail_paths(base_src).items():
+    for parity, path in _tail_paths(tail_src).items():
         for i, c in enumerate(path):
             if not c.startswith("v_mfma"):
                 continue
@@ -764,6 +929,33 @@ def test_tail_scale_writes_clear_the_mfma_read_hazard(base_src):
                     checked += 1
                     gap = _wait_states(path[writes[-1] + 1:i])
                     assert gap >= 2, (parity, reg, path[writes[-1]:i + 1])
+    assert checked
+
+
+def test_single_period_mxfp8_keeps_its_comments_and_clears_the_tail_hazard():
+    """The MT/tile comment tags belong to dual-period kernels; a single-period
+    MX subtile kernel keeps develop's. Its tail masks the scale vgprs too, so
+    the first MFMAs still need two wait states after those writes."""
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 4, 2, 2, 2), extra={"DepthU": 256}, dual=False)
+    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
+    src = res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+    loads = [ln for ln in src.splitlines() if ln.startswith(("ds_read", "buffer_load"))]
+    assert loads and not [ln for ln in loads if "MT=" in ln]
+    assert re.search(r"^ds_read_b32 .*scaleMXS[AB]\[group\d+,K=\d+\]", src, re.M)
+
+    lines = src.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "TAILLOOP start" in ln)
+    path = [c for c in (_code(ln) for ln in lines[start:]) if c]
+    first = next(i for i, c in enumerate(path) if c.startswith("v_mfma"))
+    end = next(i for i in range(first, len(path)) if not path[i].startswith("v_mfma"))
+    checked = 0
+    for i in range(first, end):
+        for reg in _mfma_scale_regs(path[i]):
+            writes = [j for j in range(i) if _is_valu(path[j].split()[0])
+                      and path[j].split()[1].rstrip(",") == reg]
+            if writes:
+                checked += 1
+                assert _wait_states(path[writes[-1] + 1:i]) >= 2, path[writes[-1]:i + 1]
     assert checked
 
 
@@ -918,6 +1110,16 @@ def test_preloop_leaves_the_loads_its_reads_skip_in_flight(any_src):
         assert "s_barrier" in body[vm:first_read], region
 
 
+def test_preloop_drains_mt0_when_an_entry_reads_before_its_wait(monkeypatch):
+    """When MAINLOOP_C0 or the NGLL could read ahead of the wait for the
+    deferred loads, the MT1 arm waits for every MT0 load again."""
+    from tensilelite.Components.Subtile import InstructionScheduler
+    monkeypatch.setattr(InstructionScheduler, "readsBehindVmemWait", lambda *a, **k: False)
+    src = _emit_dual_period_kernel()
+    _mt0, mt1, wait, _reads = _preloop_mt1_arm(src)
+    assert wait == mt1
+
+
 def test_uniform_epoch_preloop_drains_mt0_when_c0_reads_first(uniform_src):
     """On the uniform-epoch base MAINLOOP_C0 reads partition 1's tiles before
     its first wait, so the preloop's MT1 arm keeps waiting for every MT0 load."""
@@ -945,11 +1147,15 @@ def test_8x10_balanced_reads_follow_their_opening_barrier(balanced_8x10):
 
 def test_8x10_balanced_reads_have_one_covering_wait(balanced_8x10):
     """Between each balanced read and its first consumer MFMA exactly one
-    lgkm wait retires it: none is missing and none is redundant. lgkmcnt holds
-    at most 15 ops, so a read with 15 issued behind it has returned unwaited."""
+    lgkm wait retires it: none is missing and none is redundant."""
+    from rocisa.instruction import SWaitCnt
     from tensilelite.Components.Subtile.InstructionScheduler import (
-        _incrementsLgkm, _instructionRegisterSpans, _isMfma, _isWaitCnt,
-        _lgkmCovers, _readsSpans)
+        _incrementsLgkm, _instructionRegisterSpans, _isMfma, _readsSpans)
+
+    def lgkm(wait):
+        counts = [c for c in (wait.dscnt, wait.kmcnt) if c >= 0]
+        return min(counts) if counts else (0 if getattr(wait, "waitAll", False) else None)
+
     for body, reads, _applied in balanced_8x10[1]:
         items = list(body.flatitems())
         for read in reads:
@@ -957,14 +1163,16 @@ def test_8x10_balanced_reads_have_one_covering_wait(balanced_8x10):
             dests = [span for role, span in _instructionRegisterSpans(read) if role == "dst"]
             consumer = next(k for k in range(at + 1, len(items))
                             if _isMfma(items[k]) and _readsSpans(items[k], dests))
-            covering, issued = 0, 0
+            covering, issued, scalar = 0, 0, False
             for inst in items[at + 1:consumer]:
-                if _isWaitCnt(inst) and _lgkmCovers(inst, issued):
+                count = lgkm(inst) if isinstance(inst, SWaitCnt) else None
+                if count is not None and count < 15 and issued >= count and (
+                        count == 0 or not scalar):
                     covering += 1
                 if _incrementsLgkm(inst):
                     issued += 1
-            assert covering == 1 or (covering == 0 and issued >= 15), \
-                (body.name, read.comment, covering, issued)
+                    scalar = scalar or not type(inst).__name__.startswith("DS")
+            assert covering == 1, (body.name, read.comment, covering, issued)
 
 
 def _vmcnt_sequence(src):
@@ -1076,16 +1284,17 @@ def test_nonpersistent_kernel_has_no_back_edge_sync(dual_src):
     ({"DirectToLdsA": False}, True),
     ({"DirectToLdsA": False, "DirectToLdsB": False}, False),
     ({"UseSubtileImpl": False}, False),
+    ({"_DualPeriodMXFP8": False}, False),
     ({"TileProcessingStrategy": "None"}, False),
     ({"_PrefetchAcrossPersistentEnabled": True}, False),
     ({"WorkAssignment": "DynamicWorkQueue"}, True),
 ])
 def test_back_edge_sync_gate(override, gated):
-    """Only persistent Subtile kernels with DirectToLds and no PAP: the classic
-    preloop already syncs before its first DirectToLds load, and PAP issues the
-    next tile's loads behind its own barrier."""
+    """Only persistent dual-period MXFP8 Subtile kernels with DirectToLds and no
+    PAP: the classic preloop already syncs before its first DirectToLds load,
+    and PAP issues the next tile's loads behind its own barrier."""
     from tensilelite.Components.PersistentLoop import PersistentKernelState
-    kernel = {"UseSubtileImpl": True, "TileProcessingStrategy": "StreamK",
+    kernel = {"UseSubtileImpl": True, "_DualPeriodMXFP8": True, "TileProcessingStrategy": "StreamK",
               "WorkAssignment": "StaticGrid", "DirectToLdsA": True, "DirectToLdsB": True,
               "PrefetchAcrossPersistent": 0}
     kernel.update(override)

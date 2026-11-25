@@ -1860,8 +1860,7 @@ def guardExitOverwriteReread(schedule, dests):
         if not dests & set(_vgprIndices(_dsReadDstAddr(inst)[0])):
             continue
         already = any(
-            _isWaitCnt(items[earlier]) and (
-                items[earlier].kmcnt == 0 or getattr(items[earlier], "waitAll", False))
+            _isFullLgkmDrain(items[earlier]) or getattr(items[earlier], "waitAll", False)
             for earlier in range(index))
         if already:
             return schedule
@@ -2080,13 +2079,6 @@ def _vmemSourceSpans(setup, load):
             if role == "src":
                 spans.append(span)
     return spans
-
-
-def _instructionDestSpans(inst):
-    return [
-        span for role, span in _instructionRegisterSpans(inst)
-        if role == "dst"
-    ]
 
 
 def _readsSpans(inst, spans) -> bool:
@@ -2668,10 +2660,8 @@ def dropDominatedLgkmWaits(module):
     full drain is redundant until one of those issues again. A wait that
     also carries vmcnt keeps that half. Nothing is known at the start of
     module, at a label (another path may join there) or after a branch.
-    A wait that is the m0 wait state of an LDS-DMA load stays.
     """
     state = {"zero": False}
-    spacers = _m0WaitStateIds(module)
 
     def walk(container) -> None:
         kept = []
@@ -2681,7 +2671,7 @@ def dropDominatedLgkmWaits(module):
                 kept.append(inst)
                 continue
             if _isFullLgkmDrain(inst):
-                if getattr(inst, "waitAll", False) or id(inst) in spacers:
+                if getattr(inst, "waitAll", False):
                     state["zero"] = True
                     kept.append(inst)
                     continue
@@ -2703,13 +2693,6 @@ def dropDominatedLgkmWaits(module):
 
     walk(module)
     return module
-
-
-def _m0WaitStateIds(module):
-    """ids of each lone instruction between an m0 write and the LDS-DMA load reading it."""
-    code = [inst for _c, inst in _bodyLeaves(module) if not _isComment(inst)]
-    return {id(middle) for writer, middle, load in zip(code, code[1:], code[2:])
-            if _isM0Update(writer) and _isDirectToLdsLoad(load)}
 
 
 def _bodyLeaves(module):
@@ -2793,10 +2776,10 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
     Edits module.items()[firstExit:], the NGLL/NLL exits after the main loop;
     the items ahead are only read. Each counter carries an upper bound on its
     ops in flight: a wait for N leaves at most N and each op issued adds what
-    it can. The hardware holds at most 15 lgkm and 63 VMEM ops, so a wait at
-    that count never stalls. The half of a wait whose count reaches the bound
-    goes, and the wait with it when nothing is left. A wait for all, one that
-    counts stores (vscnt) and the m0 wait state of an LDS-DMA load stay.
+    it can. A wait for 15 lgkm or 63 VMEM ops, the counters' maximum, never
+    stalls. The half of a wait whose count reaches the bound
+    goes, and the wait with it when nothing is left. A wait for all and one
+    that counts stores (vscnt) stay.
 
     A barrier orders every wave's LDS accesses before it against the others'
     after it, which matters only when one side writes. One goes when the
@@ -2821,7 +2804,6 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
             leaves.append((module, item))
     if firstExitLeaf is None:
         return
-    spacers = _m0WaitStateIds(module)
     branchesIn = {name: 0 for name in drainedJoins}
     for _container, inst in leaves:
         target = getattr(inst, "labelName", None)
@@ -2860,8 +2842,7 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
                 state, quiet = _ExitSyncState(), False
             continue
         if _isWaitCnt(inst):
-            if (mutable and not getattr(inst, "waitAll", False) and inst.vscnt < 0
-                    and id(inst) not in spacers):
+            if mutable and not getattr(inst, "waitAll", False) and inst.vscnt < 0:
                 lgkm, vm = _lgkmCount(inst), _vmCount(inst)
                 if lgkm is not None and (lgkm >= _MAX_LGKM_COUNT or (
                         state.lgkm is not None and lgkm >= state.lgkm)):
@@ -2899,7 +2880,7 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
 
 
 def loadsAfterBranch(module, labelName):
-    """The buffer loads between the branch to labelName and the next s_waitcnt.
+    """The buffer loads between the branch to labelName and the next VMEM wait.
 
     -> (load count, that s_waitcnt)
     """
@@ -2909,10 +2890,11 @@ def loadsAfterBranch(module, labelName):
     assert start is not None, f"no branch to {labelName}"
     count = 0
     for inst in items[start + 1:]:
-        if _isWaitCnt(inst):
+        if _isWaitCnt(inst) and _vmCount(inst) is not None:
             return count, inst
+        assert not isinstance(inst, Label), f"no VMEM wait after the branch to {labelName}"
         count += _isBufferLoad(inst)
-    raise AssertionError(f"no s_waitcnt after the branch to {labelName}")
+    raise AssertionError(f"no VMEM wait after the branch to {labelName}")
 
 
 def _codeText(inst) -> str:
@@ -3497,11 +3479,9 @@ def barrierAloneInGap(module, maxInstructions=_MXFP8_FOLLOWER_SLOTS):
     moves up into the nearest earlier empty gap: every wave still reaches
     it after the same LDS ops and waits, so it guards the same stores.
     A barrier behind its own wait stays, and the VALUs after it in its gap
-    move back to the earlier gap where they cost least (_pullBackValus).
-    The m0 writes are spaced from their loads later, with the rest of the
-    loop (spaceMainLoopM0Writes), and the barrier is the filler of an m0
-    write right before a load in its gap. Without it the m0 moves into
-    the gap ahead, so the barrier stays when that gap is full.
+    move back to the earlier gap where they cost least (_pullBackValus),
+    leaving one slot of that gap free. A barrier also stays when its gap
+    holds an m0 write right before its load and the gap ahead is full.
     """
     def raiseTarget(leaves, gaps, mfmaAt, gapIndex, barrier):
         """The MFMA the barrier moves in front of, or None when it stays."""
@@ -3546,7 +3526,6 @@ def barrierAloneInGap(module, maxInstructions=_MXFP8_FOLLOWER_SLOTS):
                         if not _isVALU(leaves[index][1]):
                             break
                         run.append(index)
-                    # One slot stays free for an m0 write the spacer moves in.
                     if run:
                         _pullBackValus(leaves, gaps, mfmaAt, gapIndex, run,
                                        maxInstructions - 1, mayOpen=True)
@@ -4491,6 +4470,9 @@ def _crossCellReadFloors(readPath, mfmas, start, end, openGap):
 
 
 _MAX_LGKM_COUNT = 15
+# More lgkm ops than this may be in flight; lgkmcnt(15) never waits, so a wait
+# that must retire one of them uses at most 14.
+_MAX_LGKM_WAIT = _MAX_LGKM_COUNT - 1
 
 
 def _relaxCrossedFences(sequence, cellOf, fenceCell):
@@ -4515,7 +4497,7 @@ def _relaxCrossedFences(sequence, cellOf, fenceCell):
             last = max((i for i, (k, _) in enumerate(issued) if k < c), default=-1)
             tail = issued[last + 1:]
             if tail and not any(isinstance(op, SMemLoadInstruction) for _, op in tail):
-                count = min(len(tail), _MAX_LGKM_COUNT)
+                count = min(len(tail), _MAX_LGKM_WAIT)
                 inst.dscnt = count
                 _relaxedFenceIds.add(id(inst))
                 issued = issued[-count:]
@@ -4532,17 +4514,15 @@ def dropRelaxedFencesThatRetireNothing(bodies):
     In flight is bounded only after a full drain in the same body: at
     most the lgkm ops issued since, or N' after a later lgkmcnt(N').
     Body entry, a label, a branch or raw text leaves it unbounded. A
-    wait that also carries vmcnt keeps that half; one that is the m0
-    wait state of an LDS-DMA load stays.
+    wait that also carries vmcnt keeps that half.
     """
     for body in bodies:
         bound = None
-        spacers = _m0WaitStateIds(body)
         for container, inst in _bodyLeaves(body):
             if id(inst) in _relaxedFenceIds and _isWaitCnt(inst) and (
                     bound is not None and inst.kmcnt < 0
                     and 0 < inst.dscnt and bound <= inst.dscnt):
-                if inst.vlcnt >= 0 or inst.vscnt >= 0 or id(inst) in spacers:
+                if inst.vlcnt >= 0 or inst.vscnt >= 0:
                     inst.dscnt = -1
                 else:
                     container.removeItem(inst)
@@ -4552,10 +4532,11 @@ def dropRelaxedFencesThatRetireNothing(bodies):
             elif _isWaitCnt(inst) and _lgkmCount(inst) is not None:
                 if bound is not None:
                     bound = min(bound, _lgkmCount(inst))
-            elif _isControlFlow(inst):
+            elif _isControlFlow(inst) or (
+                    isinstance(inst, TextBlock) and not _isComment(inst)):
                 bound = None
             elif _mayIncrementLgkm(inst) and bound is not None:
-                bound += 1
+                bound += _issuedCounts(inst)[0]
 
 
 def checkMainLoopLdsOverwrites(bodies, origins):
@@ -4592,7 +4573,8 @@ def checkMainLoopLdsOverwrites(bodies, origins):
         for inst, _o in seq[read + 1:load]:
             if not retired:
                 count = _lgkmCount(inst) if _isWaitCnt(inst) else None
-                if count is not None and (count == 0 or (not scalar and later >= count)):
+                if count is not None and (count == 0 or (
+                        not scalar and count <= _MAX_LGKM_WAIT and later >= count)):
                     retired = True
                 elif type(inst).__name__.startswith("DS"):
                     later += 1
@@ -5471,7 +5453,7 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module):
     issued = sum(
         1 for inst in c0[scaleLoads[-1] + 1:]
         if _isBufferLoad(inst) or _isBufferStore(inst))
-    wait = None
+    wait, synced = None, False
     for inst in c1Module.flatitems():
         if _isDsRead(inst) and "refresh next C0 entry scale" in (
                 getattr(inst, "comment", "") or ""):
@@ -5479,8 +5461,12 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module):
         if _isBufferLoad(inst) or _isBufferStore(inst):
             issued += 1
         elif _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
-            wait = (inst, issued)
+            wait, synced = (inst, issued), False
+        elif _isBarrier(inst):
+            synced = True
     assert wait is not None, "no VMEM wait ahead of the C1 scale refreshes"
+    # The scale loads write LDS directly; other waves' bytes need the barrier too.
+    assert synced, "no barrier between the last VMEM wait and the C1 scale refreshes"
     inst, limit = wait
     if inst.vlcnt <= limit:
         return None
@@ -5539,14 +5525,14 @@ def relaxWaitGrForOutstandingStores(module):
 def _lgkmCovers(wait, issuedAfter) -> bool:
     """Whether wait retires an LDS op with issuedAfter LDS/scalar ops behind it."""
     count = _lgkmCount(wait)
-    return count is not None and issuedAfter >= count
+    return count is not None and count <= _MAX_LGKM_WAIT and issuedAfter >= count
 
 
 def _blocksBalancedRead(inst, read) -> bool:
     """Whether a balanced current-cell read may not issue after inst."""
     if _isBarrier(inst) or isinstance(inst, LocalWriteInstruction):
         return True
-    readSpans = _instructionRegisterSpans(read)
+    readSpans = list(_instructionRegisterSpans(read))
     sources = [span for role, span in readSpans if role == "src"]
     dests = [span for role, span in readSpans if role == "dst"]
     for role, span in _instructionRegisterSpans(inst):
@@ -5585,8 +5571,8 @@ def deferBalancedCurrentCellWait(
     for a read (_gapOpenForRead), while staying ahead of any write to its registers, of the
     next barrier, and minGapDsReadToWait MFMAs ahead of its consumer (else the first slot
     behind the barrier). One lgkm wait goes
-    right before the first MFMA reading their destinations, unless an earlier wait retires
-    them. Returns False, leaving the module alone, when the body does not have that shape,
+    right before the first instruction touching their destinations, unless an earlier wait
+    retires them. Returns False, leaving the module alone, when the body does not have that shape,
     or when the barrier would move behind a buffer_load or m0 write that then issues
     ahead of it.
     """
@@ -5666,13 +5652,11 @@ def deferBalancedCurrentCellWait(
             break
         if _isWaitCnt(inst) and _isFullLgkmDrain(inst):
             break
-        if _isMfma(inst) and _readsSpans(inst, dests):
-            # lgkmcnt holds at most 15 ops: with 15 issued after the reads they
-            # have returned, and lgkmcnt(15) would never stall.
-            if scalar or issuedAfter < _MAX_LGKM_COUNT:
-                out.insert(k, SWaitCnt(
-                    dscnt=0 if scalar else issuedAfter,
-                    comment="Wait for balanced current-cell LR"))
+        if any(_spansOverlap(span, x) for _role, span in _instructionRegisterSpans(inst)
+               for x in dests):
+            out.insert(k, SWaitCnt(
+                dscnt=0 if scalar else min(issuedAfter, _MAX_LGKM_WAIT),
+                comment="Wait for balanced current-cell LR"))
             break
         scalar = scalar or isinstance(inst, SMemLoadInstruction)
         if _incrementsLgkm(inst):
