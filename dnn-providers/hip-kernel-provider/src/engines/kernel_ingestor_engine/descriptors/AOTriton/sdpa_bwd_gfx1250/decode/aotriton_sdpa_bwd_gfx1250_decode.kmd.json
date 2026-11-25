@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "2b1ada0d-9072-5ce2-b60c-271a3e1f24bb",
+  "name": "AOTriton gfx1250 SDPA backward decode variant fields",
+  "fields": [
+    {"name": "heads_q", "type": "int"},
+    {"name": "heads_kv", "type": "int"},
+    {"name": "keys", "type": "int"},
+    {"name": "head_width", "type": "int"},
+    {"name": "grouped_shared_bytes", "type": "int"},
+    {"name": "reduce_shared_bytes", "type": "int"}
+  ]
+}

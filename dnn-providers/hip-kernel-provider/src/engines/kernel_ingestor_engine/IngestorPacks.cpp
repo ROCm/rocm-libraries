@@ -26,6 +26,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:aotriton_sdpa_bwd_gfx1250",
          &registerAotritonSdpaBwdGfx1250Symbols,
          &resetAotritonSdpaBwdGfx1250ModuleCache},
+        {AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME,
+         &registerAotritonSdpaBwdGfx1250DecodeSymbols,
+         &resetAotritonSdpaBwdGfx1250DecodeModuleCache},
 #endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's

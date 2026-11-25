@@ -124,11 +124,40 @@ off and does not require DVC artifacts for these two engines.
   reports exact caller workspace, including the queried rocBLAS scratch.
   If no existing affine layout fits, the planner also tries 64- and
   32-query tiles before using the general fallback.
+  A zero-workspace BF16 path serves packed single-query top-left causal
+  backward with D576 Q/K, D512 V/O, and one shared K/V head across 2–128
+  query heads. It uses the saved O and FP32 LSE, reads only key/value token
+  zero in each batch, and writes exact zeros to all invisible dK/dV tokens.
+  It requires a static dense graph without bias, ALiBi, padding, ragged
+  offsets, dropout, a finite left window, or a scale tensor.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general
 backward tier behind the eligible split packs. Explicit engine selection
 and workspace caps remain available for qualification.
+On gfx1250, when the FlyDSL prefill engine is applicable, it ranks ahead of
+hosted AOTriton and general FlyDSL for packed BSHD BF16 MHA with D192 Q/K,
+D128 V/O, equal query and KV lengths in [2048, 32768] divisible by 128, no
+mask, and no Stats. Unmasked BF16 BSHD D256 MHA decode at H16 and
+Q1/KV2048 uses eight native split-KV slices at B8 and four at B16 when the
+workspace cap permits, with smaller split counts under tighter caps.
+When the concrete FlyDSL decode pack is installed, dense unmasked BF16 Q1
+with equal D128 or D256 heads can use `hipkernel:flydsl_sdpa_rdna_decode`.
+It shares each KV tile across the query group and merges partials only
+when more than one split is used. The native split-KV engine remains
+available for its wider feature set and explicit selection.
+
+Within the FlyDSL prefill engine, the single-KV-tile objects serve dense
+top-left causal attention with no finite left window: BF16/FP16 D128 and
+FP16 D64 MHA with Q up to 128, and BF16 D256 GQA8 with Q equal to 1.
+They skip the streaming pipeline when only one KV tile can be visible,
+regardless of the physical KV length. Other inputs retain the streaming objects.
+
+The general FlyDSL engine uses FP32 WMMA for both attention products on
+dense, unmasked FP32 forward graphs with exact equal Q/K and V widths of
+16, 32, 64, or 128. Masked, head-padded, and other unsupported cases retain
+the existing FP32 kernels.
+
 See [gfx1250 forward/backward pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
 for the training coverage and the 16-bit forward-only combinations.
 
@@ -144,12 +173,21 @@ strided LSE, and either causal diagonal. Enable the FlyDSL companion for
 other supported layouts and features such as bias, dropout, sinks, ragged
 inputs and wider heads.
 
+The optional `hipkernel:aotriton_sdpa_gfx1250_direct_tail` pack selects
+offline-compiled direct-tail kernels for measured dense FP16/BF16 inference
+geometries. It reads odd head widths without padding copies and uses the
+original tensor layout. The ordinary AOTriton and FlyDSL paths remain
+available for other geometries and features.
+
 The same flag enables `hipkernel:aotriton_sdpa_bwd_gfx1250` when its separate
-backward catalog is generated. The dense split backward uses three launches:
-pack Stats and compute Delta, compute dK/dV, then compute dQ. It consumes
-natural-log FP32 Stats and covers dense FP16, BF16 and FP32 with independent
-Q/K and V widths up to 256, shared K/V head mapping, and either causal diagonal.
-It declines bias, dropout, varlen and sliding windows.
+backward catalog is generated. Split backward uses three launches: pack Stats
+and compute Delta, compute dK/dV, then compute dQ. It consumes natural-log FP32
+Stats and covers dense FP16, BF16 and FP32 with independent Q/K and V widths up
+to 256, shared K/V head mapping, and either causal diagonal. FP16 and BF16 also
+support padded sequences with per-batch lengths; gradient rows outside those
+lengths are zeroed. Packed odd head widths use the original strides and do not
+require tensor padding or copies. Bias, dropout, ragged layouts and sliding
+windows are not supported.
 Causal stages bound the tile loops by the selected diagonal, mask partial
 tiles, and still write zero gradients for wholly invisible output tiles.
 The hosted FP16 contraction falls back to FP32 for tiles where narrowing
@@ -159,6 +197,21 @@ the backward catalog adds AOTriton 0.15b gradient stages with independent
 32-key dK/dV and 64-query dQ tiles. The provider uses this route ahead of
 FlyDSL split when the specialized objects and source-built ordering are
 enabled; other shapes and feature combinations keep their existing routes.
+For unmasked FP32 packed BSHD with B64, Hq=Hkv=8, S64, and D128,
+the catalog keeps the existing Stats/Delta stage and uses compact 32-bit
+operand addressing in both gradient stages. The dQ tile covers 32 rows.
+The catalog also uses compact addressing for unmasked FP32 packed BSHD
+with B64 and Sq=Sk=512: Hq=Hkv=8 at D128 uses 16-row tiles in both
+dimensions; Hq=Hkv=16 at D32 uses 32 output rows and 64 reduction rows
+per tile. Other layouts and geometries retain the general schedules.
+
+The optional `hipkernel:aotriton_sdpa_bwd_gfx1250_decode` pack accelerates
+measured unmasked, packed BSHD BF16 shapes with batch 1, one query token,
+and equal Q/K and V widths of 128 or 256. Each workgroup computes dK/dV and partial dQ
+for all query heads sharing a KV head; a second launch reduces the FP32
+partials to dQ. The workspace limit can exclude this engine without excluding
+either general backward engine. Generate its offline objects with
+[`aotriton/backward/decode/generate.py`](aotriton/backward/decode/generate.py).
 
 The generation commands, compiler and source pins are recorded for
 [forward](src/engines/kernel_ingestor_engine/descriptors/AOTriton/sdpa_gfx1250/gfx1250.SOURCE.md)

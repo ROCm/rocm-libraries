@@ -77,6 +77,8 @@ enum Operand : size_t
     O,
     DO,
     STATS,
+    Q_LENGTH,
+    KV_LENGTH,
     DQ,
     DK,
     DV,
@@ -84,6 +86,7 @@ enum Operand : size_t
 };
 using Uids = std::array<int64_t, OPERAND_COUNT>;
 using Pointers = std::array<void*, OPERAND_COUNT>;
+using OperandBytes = std::array<size_t, OPERAND_COUNT>;
 
 struct Workspace
 {
@@ -143,26 +146,34 @@ bool addressFits(const bwd::Strides& s, int64_t batch, int64_t heads, int64_t ro
     return true;
 }
 
-struct Problem
+struct BwdBinding
 {
     SdpaBwdProblem bwd;
     Uids uids;
+};
+
+struct Problem : BwdBinding
+{
     Workspace workspace;
     int64_t widthTile;
     int64_t causalType;
 };
 
-std::optional<Problem> reject(std::string_view cause, std::string_view detail, bool log)
+std::nullopt_t reject(std::string_view cause,
+                      std::string_view detail,
+                      bool log,
+                      std::string_view engine = ENGINE)
 {
     if(log)
     {
-        const sdpa_graph::DeclinedBy declined{ENGINE, cause};
+        const sdpa_graph::DeclinedBy declined{engine, cause};
         HIPDNN_PLUGIN_LOG_INFO(declined << detail);
     }
     return std::nullopt;
 }
 
-std::optional<Problem> matchProblem(const MatchContext& context, bool log = false)
+std::optional<BwdBinding>
+    matchBwdBinding(const MatchContext& context, bool log, std::string_view engine = ENGINE)
 {
     const auto& device = context.deviceProperties;
     if(hipdnn_plugin_sdk::stripArchFeatures(device.gcnArchName) != "gfx1250"
@@ -173,30 +184,52 @@ std::optional<Problem> matchProblem(const MatchContext& context, bool log = fals
 
     bwd::MatchOptions options;
     options.acceptFloat = true;
+    options.acceptUnalignedDataStrides = true;
     const auto matched = bwd::matchSdpaBackward(context, options);
     if(const auto* failure = std::get_if<bwd::Decline>(&matched))
     {
-        return reject(failure->cause, failure->detail, log);
+        return reject(failure->cause, failure->detail, log, engine);
     }
     const auto& p = std::get<SdpaBwdProblem>(matched);
     const auto& a
         = context.graph.getNodeWrapper(0).attributesAs<bwd::data_objects::SdpaBackwardAttributes>();
 
-    // The prebuilt path is dense SDPA only. The common matcher already rejects ALiBi,
-    // override shapes, device scales, mixed tensor dtypes and independent K/V head counts.
-    if(p.paddingMask || p.ragged.any())
+    // Padding lengths are supported for dense storage, not packed/ragged offsets.
+    // The common matcher rejects ALiBi, override shapes and mixed operand dtypes.
+    if(p.ragged.any() || (p.paddingMask && p.dtype == DataType::FLOAT))
     {
-        return reject(
-            "varlen", "padding masks, length tensors and ragged layouts are unsupported", log);
+        return reject("varlen", "ragged layouts and padded FP32 are unsupported", log, engine);
     }
     if(p.biasUid != bwd::NO_UID || p.dbiasUid != bwd::NO_UID)
     {
-        return reject("bias", "additive bias and bias gradients are unsupported", log);
+        return reject("bias", "additive bias and bias gradients are unsupported", log, engine);
     }
     if(p.dropoutP != 0.0F || a.seed_tensor_uid().has_value() || a.offset_tensor_uid().has_value())
     {
-        return reject("dropout", "dropout and its RNG operands are unsupported", log);
+        return reject("dropout", "dropout and its RNG operands are unsupported", log, engine);
     }
+    return BwdBinding{p,
+                      {a.q_tensor_uid(),
+                       a.k_tensor_uid(),
+                       a.v_tensor_uid(),
+                       a.o_tensor_uid(),
+                       a.do_tensor_uid(),
+                       a.stats_tensor_uid(),
+                       p.seqLenQUid,
+                       p.seqLenKvUid,
+                       a.dq_tensor_uid(),
+                       a.dk_tensor_uid(),
+                       a.dv_tensor_uid()}};
+}
+
+std::optional<Problem> matchProblem(const MatchContext& context, bool log = false)
+{
+    auto binding = matchBwdBinding(context, log);
+    if(!binding)
+    {
+        return std::nullopt;
+    }
+    const auto& p = binding->bwd;
     if(p.windowLeft != bwd::NO_WINDOW || (p.masked && p.windowRight != 0))
     {
         return reject("mask", "only unmasked and simple causal attention are supported", log);
@@ -239,19 +272,7 @@ std::optional<Problem> matchProblem(const MatchContext& context, bool log = fals
     {
         return reject("workspace", "L and Delta workspace size overflows", log);
     }
-    return Problem{p,
-                   {a.q_tensor_uid(),
-                    a.k_tensor_uid(),
-                    a.v_tensor_uid(),
-                    a.o_tensor_uid(),
-                    a.do_tensor_uid(),
-                    a.stats_tensor_uid(),
-                    a.dq_tensor_uid(),
-                    a.dk_tensor_uid(),
-                    a.dv_tensor_uid()},
-                   *workspace,
-                   *width,
-                   causalType};
+    return Problem{std::move(*binding), *workspace, *width, causalType};
 }
 
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -285,43 +306,29 @@ const T* metadata(const KernelDefinition& kernel, const char* field)
     return found == kernel.metadata.end() ? nullptr : std::get_if<T>(&found->second);
 }
 
-using SharedBytes = std::array<unsigned int, STAGE_COUNT>;
-
-bool shortDenseShape(const Problem& problem)
+bool intMetadataEquals(const KernelDefinition& kernel, const char* field, int64_t expected)
 {
-    const auto& p = problem.bwd;
-    const auto packed = [](const auto& stride) { return stride.seq == 64 && stride.head == 8192; };
-    return p.dtype == DataType::BFLOAT16 && problem.causalType == 0
-           && p.batch == 1 && p.numHeads == 4 && p.numKvHeads == 2
-           && p.seqLenQ == 128 && p.seqLenKv == 128 && p.headDimQk == 64 && p.headDimV == 64
-           && packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
-           && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+    const auto* value = metadata<int64_t>(kernel, field);
+    return value != nullptr && *value == expected;
 }
 
-std::optional<SharedBytes>
-    matchKernel(const MatchContext& context, const Problem& problem, const KernelDefinition& kernel)
+template <size_t N>
+std::optional<std::array<unsigned int, N>>
+    matchKpackStages(const MatchContext& context,
+                     const KernelDefinition& kernel,
+                     const std::array<const char*, N>& launchNames,
+                     const std::array<const char*, N>& sharedFields)
 {
-    const auto intEquals = [&](const char* key, int64_t expected) {
-        const auto* value = metadata<int64_t>(kernel, key);
-        return value != nullptr && *value == expected;
-    };
-    const auto* dtype = metadata<std::string>(kernel, "dtype");
-    const auto tile = gradientTile(problem.widthTile, problem.bwd.dtype);
-    if(dtype == nullptr || *dtype != dtypeName(problem.bwd.dtype)
-       || !intEquals("head_dim_max", problem.widthTile)
-       || !intEquals("causal_type", problem.causalType)
-       || !(intEquals("block_m", tile) || (shortDenseShape(problem) && intEquals("block_m", 64)))
-       || !intEquals("block_n", tile) || !intEquals("block_size", BLOCK_THREADS)
-       || kernel.sources.size() != STAGE_COUNT)
+    if(kernel.sources.size() != N)
     {
         return std::nullopt;
     }
     const auto ldsLimit = context.deviceProperties.sharedMemPerBlock;
-    SharedBytes result{};
-    for(size_t i = 0; i < STAGE_COUNT; ++i)
+    std::array<unsigned int, N> result{};
+    for(size_t i = 0; i < N; ++i)
     {
-        const auto source = kernel.sources.find(LAUNCH_NAMES[i]);
-        const auto* bytes = metadata<int64_t>(kernel, SHARED_FIELDS[i]);
+        const auto source = kernel.sources.find(launchNames[i]);
+        const auto* bytes = metadata<int64_t>(kernel, sharedFields[i]);
         if(source == kernel.sources.end() || source->second.kind != KernelSourceKind::KPACK
            || bytes == nullptr || *bytes < 0 || *bytes > std::numeric_limits<unsigned int>::max()
            || (ldsLimit != 0 && static_cast<size_t>(*bytes) > ldsLimit))
@@ -331,6 +338,122 @@ std::optional<SharedBytes>
         result[i] = static_cast<unsigned int>(*bytes);
     }
     return result;
+}
+
+using SharedBytes = std::array<unsigned int, STAGE_COUNT>;
+
+bool shortDenseShape(const Problem& problem)
+{
+    const auto& p = problem.bwd;
+    const auto packed = [](const auto& stride) { return stride.seq == 64 && stride.head == 8192; };
+    return !p.paddingMask && p.dtype == DataType::BFLOAT16 && problem.causalType == 0
+           && p.batch == 1 && p.numHeads == 4 && p.numKvHeads == 2
+           && p.seqLenQ == 128 && p.seqLenKv == 128 && p.headDimQk == 64 && p.headDimV == 64
+           && packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
+           && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+}
+
+bool compactFp32Shape(const Problem& problem)
+{
+    const auto& p = problem.bwd;
+    const auto packed = [](const auto& s) {
+        return s.batch == 65536 && s.head == 128 && s.seq == 1024;
+    };
+    return !p.paddingMask && p.dtype == DataType::FLOAT && problem.causalType == 0
+           && p.batch == 64 && p.numHeads == 8 && p.numKvHeads == 8
+           && p.seqLenQ == 64 && p.seqLenKv == 64 && p.headDimQk == 128 && p.headDimV == 128
+           && packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
+           && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+}
+
+bool compactFp32CaseMatches(const Problem& problem, int64_t compactCase)
+{
+    constexpr int64_t SEQUENCE = 512;
+    const auto& p = problem.bwd;
+    if(p.paddingMask || p.dtype != DataType::FLOAT || problem.causalType != 0
+       || p.batch != 64 || p.seqLenQ != SEQUENCE || p.seqLenKv != SEQUENCE)
+    {
+        return false;
+    }
+
+    int64_t heads;
+    int64_t width;
+    switch(compactCase)
+    {
+    case 1:
+        heads = 8;
+        width = 128;
+        break;
+    case 2:
+        heads = 16;
+        width = 32;
+        break;
+    default:
+        return false;
+    }
+    if(p.numHeads != heads || p.numKvHeads != heads || p.numVHeads != heads
+       || p.headDimQk != width || p.headDimV != width)
+    {
+        return false;
+    }
+
+    // The shared matcher proves each operand's logical shape and unit D stride.
+    // The compact gradients hardcode BSHD addressing for these seven tensors.
+    // Prep still reads O and Stats with their runtime strides.
+    const int64_t rowStride = heads * width;
+    const int64_t batchStride = SEQUENCE * rowStride;
+    const auto packed = [&](const bwd::Strides& s) {
+        return s.batch == batchStride && s.head == width && s.seq == rowStride;
+    };
+    return packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
+           && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+}
+
+std::optional<SharedBytes>
+    matchKernel(const MatchContext& context, const Problem& problem, const KernelDefinition& kernel)
+{
+    const auto intEquals
+        = [&](const char* key, int64_t expected) { return intMetadataEquals(kernel, key, expected); };
+    const auto* dtype = metadata<std::string>(kernel, "dtype");
+    const auto* blockM = metadata<int64_t>(kernel, "block_m");
+    const auto tile = gradientTile(problem.widthTile, problem.bwd.dtype);
+    if(dtype == nullptr || *dtype != dtypeName(problem.bwd.dtype) || blockM == nullptr
+       || !intEquals("head_dim_max", problem.widthTile)
+       || !intEquals("causal_type", problem.causalType)
+       || !intEquals("padded", static_cast<int64_t>(problem.bwd.paddingMask))
+       || !intEquals("block_n", tile) || !intEquals("block_size", BLOCK_THREADS))
+    {
+        return std::nullopt;
+    }
+
+    // The new variants share the generic outer tile sizes, so validate the case
+    // before allowing a kernel through the legacy/generic block_m match.
+    static const std::string s_compactCaseField = "compact_fp32_case";
+    const auto compact = kernel.metadata.find(s_compactCaseField);
+    int64_t compactCase = 0;
+    if(compact != kernel.metadata.end())
+    {
+        const auto* value = std::get_if<int64_t>(&compact->second);
+        if(value == nullptr)
+        {
+            return std::nullopt;
+        }
+        compactCase = *value;
+    }
+
+    if(compactCase != 0)
+    {
+        if(*blockM != tile || !compactFp32CaseMatches(problem, compactCase))
+        {
+            return std::nullopt;
+        }
+    }
+    else if(*blockM != tile && !(*blockM == 64 && shortDenseShape(problem))
+            && !(*blockM == 32 && compactFp32Shape(problem)))
+    {
+        return std::nullopt;
+    }
+    return matchKpackStages(context, kernel, LAUNCH_NAMES, SHARED_FIELDS);
 }
 
 bool kernelMatches(const MatchContext& context, const BoundTokens&, const KernelDefinition& kernel)
@@ -344,19 +467,34 @@ double score(const MatchContext&, const BoundTokens&, const KernelDefinition& ke
     return static_cast<double>(kernel.priority);
 }
 
+KernelArgument pointerArg()
+{
+    return {"global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, ""};
+}
+
+template <typename T>
+KernelArgument valueArg()
+{
+    return {"by_value", sizeof(T), 0, ""};
+}
+
 // Triton emits two trailing explicit scratch pointers even when the object needs neither.
 // Its ELF argument entries may be unnamed, so check the recorded kinds and sizes.
-std::vector<KernelArgument> signatureFor(Stage stage)
+std::vector<KernelArgument> signatureFor(Stage stage, bool padded)
 {
-    const KernelArgument ptr{"global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, ""};
-    const KernelArgument i64{"by_value", sizeof(int64_t), 0, ""};
-    const KernelArgument i32{"by_value", sizeof(int32_t), 0, ""};
-    const KernelArgument f32{"by_value", sizeof(float), 0, ""};
+    const auto ptr = pointerArg();
+    const auto i64 = valueArg<int64_t>();
+    const auto i32 = valueArg<int32_t>();
+    const auto f32 = valueArg<float>();
     if(stage == PREP)
     {
         std::vector<KernelArgument> signature(5, ptr); // O, dO, Stats, L, Delta
         signature.insert(signature.end(), 9, i64);
         signature.insert(signature.end(), 2, i32);
+        if(padded)
+        {
+            signature.push_back(ptr); // query lengths
+        }
         signature.insert(signature.end(), 2, ptr);
         return signature;
     }
@@ -365,6 +503,10 @@ std::vector<KernelArgument> signatureFor(Stage stage)
     signature.insert(signature.end(), kv ? 5 : 4, ptr); // dO, output(s), L, Delta
     signature.insert(signature.end(), kv ? 18 : 15, i64);
     signature.insert(signature.end(), 6, i32);
+    if(padded)
+    {
+        signature.insert(signature.end(), 2, ptr); // query and KV lengths
+    }
     signature.insert(signature.end(), 2, ptr);
     return signature;
 }
@@ -382,10 +524,102 @@ struct Prepared final : PreparedDispatch
     std::optional<hipdnn_plugin_sdk::ScalarOperand> scale;
 };
 
-[[noreturn]] void badParam(const char* message)
+[[noreturn]] void badParam(const char* message, std::string_view engine = ENGINE)
 {
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                                                   std::string(ENGINE) + ": " + message);
+                                                   std::string(engine) + ": " + message);
+}
+
+Pointers resolvePointers(const BwdBinding& binding,
+                         const hipdnnPluginDeviceBuffer_t* buffers,
+                         uint32_t count,
+                         void* workspace,
+                         size_t workspaceBytes,
+                         const char* workspaceError,
+                         std::string_view engine = ENGINE,
+                         const OperandBytes* operandBytes = nullptr)
+{
+    const auto base = reinterpret_cast<uintptr_t>(workspace);
+    if(workspace == nullptr || base % OPERAND_ALIGNMENT != 0
+       || workspaceBytes > std::numeric_limits<uintptr_t>::max() - base)
+    {
+        badParam(workspaceError, engine);
+    }
+    const auto workspaceEnd = base + workspaceBytes;
+
+    Pointers ptr{};
+    for(size_t i = 0; i < ptr.size(); ++i)
+    {
+        const bool length = i == Q_LENGTH || i == KV_LENGTH;
+        if(length && !binding.bwd.paddingMask)
+        {
+            continue;
+        }
+        auto* operand = hipdnn_plugin_sdk::findDeviceBuffer(binding.uids[i], buffers, count).ptr;
+        const auto address = reinterpret_cast<uintptr_t>(operand);
+        if(operand == nullptr || address % (length ? alignof(int32_t) : OPERAND_ALIGNMENT) != 0)
+        {
+            badParam("null or misaligned device operand", engine);
+        }
+        // The regular engine checks base-pointer aliases. Decode's packed layouts also
+        // give us exact contiguous extents to catch overlap from offset pointers.
+        const auto bytes = operandBytes == nullptr ? size_t{1} : (*operandBytes)[i];
+        if(bytes > std::numeric_limits<uintptr_t>::max() - address)
+        {
+            badParam("device operand address range overflows", engine);
+        }
+        const auto end = address + bytes;
+        if(address < workspaceEnd && base < end)
+        {
+            badParam("device operand aliases the workspace", engine);
+        }
+        if(i >= DQ)
+        {
+            // All read-only device operands precede the outputs in Operand.
+            for(size_t j = 0; j < i; ++j)
+            {
+                const auto prior = reinterpret_cast<uintptr_t>(ptr[j]);
+                const bool aliases = operandBytes == nullptr
+                                         ? prior == address
+                                         : prior < end && address < prior + (*operandBytes)[j];
+                if(aliases)
+                {
+                    badParam("aliased gradient output", engine);
+                }
+            }
+        }
+        ptr[i] = operand;
+    }
+    return ptr;
+}
+
+std::optional<hipdnn_plugin_sdk::ScalarOperand> prepareScale(const MatchContext& context,
+                                                           const SdpaBwdProblem& p)
+{
+    if(p.scaleSource == bwd::ScaleSource::TENSOR)
+    {
+        return hipdnn_plugin_sdk::makeScalarOperand(context.graph.getTensorMap(), p.scaleUid, "scale");
+    }
+    return std::nullopt;
+}
+
+float resolveScale(const SdpaBwdProblem& p,
+                   const std::optional<hipdnn_plugin_sdk::ScalarOperand>& operand,
+                   const hipdnnPluginDeviceBuffer_t* buffers,
+                   uint32_t count,
+                   std::string_view engine = ENGINE)
+{
+    double scale = static_cast<double>(p.scaleValue);
+    if(operand)
+    {
+        scale = hipdnn_plugin_sdk::toDouble(
+            hipdnn_plugin_sdk::resolveScalarOperand(*operand, buffers, count));
+    }
+    if(!std::isfinite(scale) || std::fabs(scale) > sdpa_graph::MAX_SOFTMAX_SCALE)
+    {
+        badParam("scale must be finite and at most 2^20 in magnitude", engine);
+    }
+    return static_cast<float>(scale);
 }
 
 class DispatchHandler final : public IKernelDispatchHandler<Handle>
@@ -427,7 +661,7 @@ public:
             auto code = buildIngestorKernelCode(_loader,
                                                 context,
                                                 launchKernelDefinition(kernel, LAUNCH_NAMES[stage]),
-                                                signatureFor(stage));
+                                                signatureFor(stage, problem->bwd.paddingMask));
             const auto& p = problem->bwd;
             const bool kv = stage == DKDV;
             const auto tile = stage == PREP ? PREP_ROWS
@@ -444,12 +678,7 @@ public:
         std::array<IngestorKernelCode, STAGE_COUNT> stages{
             makeStage(PREP), makeStage(DKDV), makeStage(DQ_STAGE)};
         auto prepared = std::make_unique<Prepared>(std::move(*problem), std::move(stages));
-        const auto& p = prepared->problem.bwd;
-        if(p.scaleSource == bwd::ScaleSource::TENSOR)
-        {
-            prepared->scale = hipdnn_plugin_sdk::makeScalarOperand(
-                context.graph.getTensorMap(), p.scaleUid, "scale");
-        }
+        prepared->scale = prepareScale(context, prepared->problem.bwd);
         return prepared;
     }
 
@@ -462,44 +691,13 @@ public:
         const auto& prepared = dynamic_cast<const Prepared&>(dispatch);
         const auto& problem = prepared.problem;
         const auto& p = problem.bwd;
-        const auto base = reinterpret_cast<uintptr_t>(workspace);
-        if(workspace == nullptr || base % OPERAND_ALIGNMENT != 0
-           || problem.workspace.bytes > std::numeric_limits<uintptr_t>::max() - base)
-        {
-            badParam("a separate, aligned L and Delta workspace is required");
-        }
-        Pointers ptr{};
-        for(size_t i = 0; i < ptr.size(); ++i)
-        {
-            auto* operand
-                = hipdnn_plugin_sdk::findDeviceBuffer(problem.uids[i], buffers, count).ptr;
-            const auto address = reinterpret_cast<uintptr_t>(operand);
-            if(operand == nullptr || address % OPERAND_ALIGNMENT != 0)
-            {
-                badParam("null or misaligned device operand");
-            }
-            if(address >= base && address - base < problem.workspace.bytes)
-            {
-                badParam("device operand aliases the workspace");
-            }
-            if(i >= DQ && std::find(ptr.begin(), ptr.end(), operand) != ptr.end())
-            {
-                badParam("aliased gradient output");
-            }
-            ptr[i] = operand;
-        }
-
-        double scale = static_cast<double>(p.scaleValue);
-        if(prepared.scale)
-        {
-            scale = hipdnn_plugin_sdk::toDouble(
-                hipdnn_plugin_sdk::resolveScalarOperand(*prepared.scale, buffers, count));
-        }
-        if(!std::isfinite(scale) || std::fabs(scale) > sdpa_graph::MAX_SOFTMAX_SCALE)
-        {
-            badParam("scale must be finite and at most 2^20 in magnitude");
-        }
-        const auto scaleF32 = static_cast<float>(scale);
+        const auto ptr = resolvePointers(problem,
+                                         buffers,
+                                         count,
+                                         workspace,
+                                         problem.workspace.bytes,
+                                         "a separate, aligned L and Delta workspace is required");
+        const auto scaleF32 = resolveScale(p, prepared.scale, buffers, count);
         const auto hq = static_cast<int32_t>(p.numHeads);
         const auto hkv = static_cast<int32_t>(p.numKvHeads);
         const auto sq = static_cast<int32_t>(p.seqLenQ);
@@ -514,68 +712,37 @@ public:
         const auto& prep = prepared.stages[PREP].kernelForStream(stream);
         const auto& dkdv = prepared.stages[DKDV].kernelForStream(stream);
         const auto& dqKernel = prepared.stages[DQ_STAGE].kernelForStream(stream);
-        prep.launch(stream,
-                    ptr[O],
-                    ptr[DO],
-                    ptr[STATS],
-                    workspace,
-                    delta,
-                    p.o.batch,
-                    p.o.head,
-                    p.o.seq,
-                    p.dO.batch,
-                    p.dO.head,
-                    p.dO.seq,
-                    p.stats.batch,
-                    p.stats.head,
-                    p.stats.seq,
-                    sq,
-                    dv,
-                    scratch,
-                    scratch);
-        dkdv.launch(stream,
-                    ptr[Q],
-                    ptr[K],
-                    ptr[V],
-                    scaleF32,
-                    ptr[DO],
-                    ptr[DK],
-                    ptr[DV],
-                    workspace,
-                    delta,
-                    p.q.batch,
-                    p.q.head,
-                    p.q.seq,
-                    p.k.batch,
-                    p.k.head,
-                    p.k.seq,
-                    p.v.batch,
-                    p.v.head,
-                    p.v.seq,
-                    p.dO.batch,
-                    p.dO.head,
-                    p.dO.seq,
-                    p.dK.batch,
-                    p.dK.head,
-                    p.dK.seq,
-                    p.dV.batch,
-                    p.dV.head,
-                    p.dV.seq,
-                    hq,
-                    hkv,
-                    sq,
-                    sk,
-                    dq,
-                    dv,
-                    scratch,
-                    scratch);
-        dqKernel.launch(stream,
+        const auto launchPrep = [&](auto... lengths) {
+            prep.launch(stream,
+                        ptr[O],
+                        ptr[DO],
+                        ptr[STATS],
+                        workspace,
+                        delta,
+                        p.o.batch,
+                        p.o.head,
+                        p.o.seq,
+                        p.dO.batch,
+                        p.dO.head,
+                        p.dO.seq,
+                        p.stats.batch,
+                        p.stats.head,
+                        p.stats.seq,
+                        sq,
+                        dv,
+                        lengths...,
+                        scratch,
+                        scratch);
+        };
+        const auto launchDkdv = [&](auto... lengths) {
+            dkdv.launch(stream,
                         ptr[Q],
                         ptr[K],
                         ptr[V],
                         scaleF32,
                         ptr[DO],
-                        ptr[DQ],
+                        ptr[DK],
+                        ptr[DV],
                         workspace,
                         delta,
                         p.q.batch,
@@ -590,17 +757,69 @@ public:
                         p.dO.batch,
                         p.dO.head,
                         p.dO.seq,
-                        p.dQ.batch,
-                        p.dQ.head,
-                        p.dQ.seq,
+                        p.dK.batch,
+                        p.dK.head,
+                        p.dK.seq,
+                        p.dV.batch,
+                        p.dV.head,
+                        p.dV.seq,
                         hq,
                         hkv,
                         sq,
                         sk,
                         dq,
                         dv,
+                        lengths...,
                         scratch,
                         scratch);
+        };
+        const auto launchDq = [&](auto... lengths) {
+            dqKernel.launch(stream,
+                            ptr[Q],
+                            ptr[K],
+                            ptr[V],
+                            scaleF32,
+                            ptr[DO],
+                            ptr[DQ],
+                            workspace,
+                            delta,
+                            p.q.batch,
+                            p.q.head,
+                            p.q.seq,
+                            p.k.batch,
+                            p.k.head,
+                            p.k.seq,
+                            p.v.batch,
+                            p.v.head,
+                            p.v.seq,
+                            p.dO.batch,
+                            p.dO.head,
+                            p.dO.seq,
+                            p.dQ.batch,
+                            p.dQ.head,
+                            p.dQ.seq,
+                            hq,
+                            hkv,
+                            sq,
+                            sk,
+                            dq,
+                            dv,
+                            lengths...,
+                            scratch,
+                            scratch);
+        };
+        if(p.paddingMask)
+        {
+            launchPrep(ptr[Q_LENGTH]);
+            launchDkdv(ptr[Q_LENGTH], ptr[KV_LENGTH]);
+            launchDq(ptr[Q_LENGTH], ptr[KV_LENGTH]);
+        }
+        else
+        {
+            launchPrep();
+            launchDkdv();
+            launchDq();
+        }
     }
 
 private:
@@ -608,6 +827,310 @@ private:
 };
 
 compilation::KpackModuleCache& moduleCache()
+{
+    static compilation::KpackModuleCache s_cache;
+    return s_cache;
+}
+
+constexpr auto DECODE_ENGINE = AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME;
+constexpr int64_t DECODE_HEAD_TILE = 16;
+constexpr int64_t DECODE_REDUCE_WIDTH = 16;
+constexpr std::array<int64_t, 6> DECODE_KEY_COUNTS{512, 1024, 2048, 4096, 16384, 32768};
+
+constexpr int64_t decodeKvTile(int64_t width)
+{
+    return width == 256 ? 16 : 32;
+}
+
+enum DecodeStage : size_t
+{
+    GROUPED,
+    REDUCE,
+    DECODE_STAGE_COUNT
+};
+constexpr std::array<const char*, DECODE_STAGE_COUNT> DECODE_LAUNCH_NAMES{"grouped", "reduce"};
+constexpr std::array<const char*, DECODE_STAGE_COUNT> DECODE_SHARED_FIELDS{
+    "grouped_shared_bytes", "reduce_shared_bytes"};
+using DecodeSharedBytes = std::array<unsigned int, DECODE_STAGE_COUNT>;
+
+struct DecodeProblem : BwdBinding
+{
+    size_t workspaceBytes;
+    OperandBytes operandBytes;
+};
+
+std::optional<DecodeProblem> matchDecodeProblem(const MatchContext& context, bool log = false)
+{
+    if(context.deviceProperties.warpSize != 32)
+    {
+        return std::nullopt;
+    }
+    auto binding = matchBwdBinding(context, log, DECODE_ENGINE);
+    if(!binding)
+    {
+        return std::nullopt;
+    }
+
+    const auto& p = binding->bwd;
+    if(p.paddingMask || p.masked)
+    {
+        return reject("mask", "decode requires dense, unmasked attention", log, DECODE_ENGINE);
+    }
+    const auto group = p.numHeads / p.numKvHeads;
+    const auto width = p.headDimQk;
+    if(p.dtype != DataType::BFLOAT16 || p.batch != 1 || p.seqLenQ != 1
+       || (width != 128 && width != 256) || p.headDimV != width
+       || (group != 4 && group != 8 && group != DECODE_HEAD_TILE && !(width == 256 && group == 1))
+       || p.numKvHeads > GRID_YZ_LIMIT
+       || std::find(DECODE_KEY_COUNTS.begin(), DECODE_KEY_COUNTS.end(), p.seqLenKv)
+              == DECODE_KEY_COUNTS.end())
+    {
+        return reject("shape", "outside the BF16 grouped decode cohort", log, DECODE_ENGINE);
+    }
+
+    // Triton computes the element offsets in i32, including masked head lanes.
+    // Full tiles are guaranteed by DECODE_KEY_COUNTS.
+    const auto tiles = p.seqLenKv / decodeKvTile(width);
+    const auto partialElements = checkedProduct({p.numHeads, tiles, width});
+    const auto maskedElements = checkedProduct({p.numHeads + DECODE_HEAD_TILE - group, tiles, width});
+    const auto kvElements = checkedProduct({p.numKvHeads, p.seqLenKv, width});
+    if(!partialElements || !maskedElements || !kvElements
+       || *maskedElements > sdpa_graph::INT32_LIMIT || *kvElements > sdpa_graph::INT32_LIMIT)
+    {
+        return reject("shape", "decode offsets exceed signed i32", log, DECODE_ENGINE);
+    }
+    const auto workspaceBytes = checkedProduct({*partialElements, sizeof(float)});
+    const auto kvBytes = checkedProduct({*kvElements, p.elementBytes});
+    constexpr auto LIMIT = static_cast<uint64_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    if(!workspaceBytes || !kvBytes || static_cast<uint64_t>(*workspaceBytes) > LIMIT
+       || static_cast<uint64_t>(*kvBytes) > LIMIT)
+    {
+        return reject("workspace", "decode buffer sizes overflow", log, DECODE_ENGINE);
+    }
+
+    // Both launches hardcode packed indexing. Check the authored layout, including
+    // singleton strides that the shared backward matcher normalizes away.
+    const auto qElements = p.numHeads * width;
+    const std::array<int64_t, 4> queryStrides{qElements, width, qElements, 1};
+    const std::array<int64_t, 4> kvStrides{*kvElements, width, p.numKvHeads * width, 1};
+    const std::array<int64_t, 4> statsStrides{p.numHeads, 1, 1, 1};
+    const auto packed = [&](Operand operand, const std::array<int64_t, 4>& expected) {
+        const auto* tensor = sdpa_graph::findTensor(context, binding->uids[operand]);
+        const auto* strides = tensor == nullptr ? nullptr : tensor->strides();
+        return strides != nullptr
+               && std::equal(strides->begin(), strides->end(), expected.begin(), expected.end());
+    };
+    OperandBytes operandBytes{};
+    for(const auto operand : {Q, O, DO, DQ})
+    {
+        if(!packed(operand, queryStrides))
+        {
+            return reject("layout", "Q/O/dO/dQ must be packed BSHD", log, DECODE_ENGINE);
+        }
+        operandBytes[operand] = static_cast<size_t>(qElements * p.elementBytes);
+    }
+    for(const auto operand : {K, V, DK, DV})
+    {
+        if(!packed(operand, kvStrides))
+        {
+            return reject("layout", "K/V/dK/dV must be packed BSHD", log, DECODE_ENGINE);
+        }
+        operandBytes[operand] = static_cast<size_t>(*kvBytes);
+    }
+    if(!packed(STATS, statsStrides))
+    {
+        return reject("layout", "Stats must be packed FP32", log, DECODE_ENGINE);
+    }
+    operandBytes[STATS] = static_cast<size_t>(p.numHeads * bwd::detail::STATS_BYTES_PER_ELEMENT);
+    return DecodeProblem{std::move(*binding), static_cast<size_t>(*workspaceBytes), operandBytes};
+}
+
+std::optional<DecodeSharedBytes> matchDecodeKernel(const MatchContext& context,
+                                                 const DecodeProblem& problem,
+                                                 const KernelDefinition& kernel)
+{
+    const auto& p = problem.bwd;
+    // Every pair is compiled for one exact tuple. The installed catalog, not the graph
+    // predicate, decides which tuples within the cohort are actually available.
+    const bool widthMatches = kernel.metadata.find("head_width") == kernel.metadata.end()
+                                  ? p.headDimQk == 128
+                                  : intMetadataEquals(kernel, "head_width", p.headDimQk);
+    if(!intMetadataEquals(kernel, "heads_q", p.numHeads)
+       || !intMetadataEquals(kernel, "heads_kv", p.numKvHeads)
+       || !intMetadataEquals(kernel, "keys", p.seqLenKv) || !widthMatches)
+    {
+        return std::nullopt;
+    }
+    return matchKpackStages(context, kernel, DECODE_LAUNCH_NAMES, DECODE_SHARED_FIELDS);
+}
+
+std::optional<BoundTokens> decodeGraphMatches(const MatchContext& context)
+{
+    if(!matchDecodeProblem(context, true))
+    {
+        return std::nullopt;
+    }
+    return BoundTokens{};
+}
+
+bool decodeKernelMatches(const MatchContext& context,
+                         const BoundTokens&,
+                         const KernelDefinition& kernel)
+{
+    const auto problem = matchDecodeProblem(context);
+    return problem && matchDecodeKernel(context, *problem, kernel).has_value();
+}
+
+std::vector<KernelArgument> decodeSignatureFor(DecodeStage stage)
+{
+    const auto ptr = pointerArg();
+    if(stage == GROUPED)
+    {
+        std::vector<KernelArgument> signature(9, ptr); // Q, K, V, O, dO, Stats, dK, dV, Partial
+        signature.insert(signature.end(), {valueArg<float>(), ptr, ptr});
+        return signature;
+    }
+    return {ptr, ptr, ptr, ptr}; // Partial, dQ, Triton's two scratch pointers
+}
+
+struct DecodePrepared final : PreparedDispatch
+{
+    DecodePrepared(DecodeProblem problemIn,
+                   DeviceId deviceIdIn,
+                   std::array<IngestorKernelCode, DECODE_STAGE_COUNT> stagesIn,
+                   std::optional<hipdnn_plugin_sdk::ScalarOperand> scaleIn)
+        : problem(std::move(problemIn))
+        , deviceId(deviceIdIn)
+        , stages(std::move(stagesIn))
+        , scale(std::move(scaleIn))
+        , grouped(stages[GROUPED].kernelFor(deviceId))
+        , reduce(stages[REDUCE].kernelFor(deviceId))
+    {
+    }
+
+    DecodeProblem problem;
+    DeviceId deviceId;
+    std::array<IngestorKernelCode, DECODE_STAGE_COUNT> stages;
+    std::optional<hipdnn_plugin_sdk::ScalarOperand> scale;
+    // Owned by stages, resolved here rather than on enqueue so no module can be loaded
+    // while submitting an execution.
+    const compilation::IRunnableKernel& grouped;
+    const compilation::IRunnableKernel& reduce;
+};
+
+class DecodeDispatchHandler final : public IKernelDispatchHandler<Handle>
+{
+public:
+    explicit DecodeDispatchHandler(compilation::KpackModuleCache& cache)
+        : _loader(cache)
+    {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return {DECODE_LAUNCH_NAMES.begin(), DECODE_LAUNCH_NAMES.end()};
+    }
+
+    size_t workspaceBytes(const MatchContext& context,
+                          const BoundTokens&,
+                          const KernelDefinition& kernel) const override
+    {
+        const auto problem = matchDecodeProblem(context);
+        if(!problem || !matchDecodeKernel(context, *problem, kernel))
+        {
+            badParam("incompatible graph or kernel candidate", DECODE_ENGINE);
+        }
+        return problem->workspaceBytes;
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens&,
+                                              const KernelDefinition& kernel) const override
+    {
+        auto problem = matchDecodeProblem(context);
+        const auto shared = problem ? matchDecodeKernel(context, *problem, kernel) : std::nullopt;
+        if(!shared)
+        {
+            badParam("incompatible graph or kernel candidate", DECODE_ENGINE);
+        }
+        auto scale = prepareScale(context, problem->bwd);
+        const auto makeStage = [&](DecodeStage stage, unsigned int gridX, unsigned int gridY) {
+            auto code = buildIngestorKernelCode(
+                _loader,
+                context,
+                launchKernelDefinition(kernel, DECODE_LAUNCH_NAMES[stage]),
+                decodeSignatureFor(stage));
+            code.setBlockSize(BLOCK_THREADS, 1, 1);
+            code.setGridSize(gridX, gridY, 1);
+            code.setSharedMemBytes((*shared)[stage]);
+            return code;
+        };
+        const auto& p = problem->bwd;
+        std::array<IngestorKernelCode, DECODE_STAGE_COUNT> stages{
+            makeStage(GROUPED,
+                      static_cast<unsigned int>(p.seqLenKv / decodeKvTile(p.headDimQk)),
+                      static_cast<unsigned int>(p.numKvHeads)),
+            makeStage(REDUCE,
+                      static_cast<unsigned int>(p.numHeads),
+                      static_cast<unsigned int>(p.headDimQk / DECODE_REDUCE_WIDTH))};
+        return std::make_unique<DecodePrepared>(
+            std::move(*problem), context.deviceId, std::move(stages), std::move(scale));
+    }
+
+    void launch(const Handle& handle,
+                const PreparedDispatch& dispatch,
+                const hipdnnPluginDeviceBuffer_t* buffers,
+                uint32_t count,
+                void* workspace) const override
+    {
+        const auto& prepared = dynamic_cast<const DecodePrepared&>(dispatch);
+        const auto& problem = prepared.problem;
+        if(buffers == nullptr)
+        {
+            badParam("device buffer array is required", DECODE_ENGINE);
+        }
+        const auto ptr = resolvePointers(problem,
+                                         buffers,
+                                         count,
+                                         workspace,
+                                         problem.workspaceBytes,
+                                         "a separate, aligned partial dQ workspace is required",
+                                         DECODE_ENGINE,
+                                         &problem.operandBytes);
+        const auto scale = resolveScale(problem.bwd, prepared.scale, buffers, count, DECODE_ENGINE);
+
+        const auto stream = handle.getStream();
+        // Do not take the lazy module-loading path on enqueue. Both kernels are resident
+        // on the prepare device; a different stream on that device may reuse the plan.
+        if(launchDeviceOrdinal(stream) != prepared.deviceId)
+        {
+            badParam("decode dispatch must run on the device it was prepared for", DECODE_ENGINE);
+        }
+        void* const scratch = nullptr;
+        // Keep both argument lists in sync with decodeSignatureFor().
+        prepared.grouped.launch(stream,
+                                ptr[Q],
+                                ptr[K],
+                                ptr[V],
+                                ptr[O],
+                                ptr[DO],
+                                ptr[STATS],
+                                ptr[DK],
+                                ptr[DV],
+                                workspace,
+                                scale,
+                                scratch,
+                                scratch);
+        // Grouped overwrites all Partial elements consumed by reduce. Same-stream order
+        // is sufficient; no workspace allocation, initial clear or synchronization.
+        prepared.reduce.launch(stream, workspace, ptr[DQ], scratch, scratch);
+    }
+
+private:
+    compilation::KpackKernelLoader _loader;
+};
+
+compilation::KpackModuleCache& decodeModuleCache()
 {
     static compilation::KpackModuleCache s_cache;
     return s_cache;
@@ -659,6 +1182,20 @@ void registerAotritonSdpaBwdGfx1250Symbols(SymbolScope<Handle>& scope)
 void resetAotritonSdpaBwdGfx1250ModuleCache()
 {
     moduleCache().clear();
+}
+
+void registerAotritonSdpaBwdGfx1250DecodeSymbols(SymbolScope<Handle>& scope)
+{
+    static const DecodeDispatchHandler s_handler(decodeModuleCache());
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_decode.graph_match", &decodeGraphMatches);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_decode.kernel_match", &decodeKernelMatches);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_decode.score", &score);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_decode.dispatch", &s_handler);
+}
+
+void resetAotritonSdpaBwdGfx1250DecodeModuleCache()
+{
+    decodeModuleCache().clear();
 }
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

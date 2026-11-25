@@ -48,6 +48,10 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t SEQUENCE_LIMIT = INT32_LIMIT / 4;
 constexpr int64_t WAVE_SIZE = 32;
 constexpr std::string_view ARCH = "gfx1250";
+constexpr unsigned int DIRECT_TAIL_ALIGNMENT = 16;
+constexpr int64_t DIRECT_TAIL_KERNARG_BYTES = 72;
+constexpr std::string_view DIRECT_TAIL_ABI = "direct_tail_v1";
+constexpr std::string_view DIRECT_TAIL_SYMBOL = "attn_fwd_direct_tail";
 
 using Strides = std::array<int64_t, 3>; // batch, head, sequence in elements
 
@@ -255,6 +259,7 @@ struct Launch
     bool padded;
     bool persistent;
     bool vectorAligned = false;
+    bool directTail = false;
 };
 
 std::optional<Launch> launchFor(const DeviceProperties& device,
@@ -351,6 +356,98 @@ const Tensor& tensorFor(const MatchContext& context, int64_t uid)
     return flydsl_sdpa::requireSdpaTensor(context, uid, "aotriton_sdpa_gfx1250");
 }
 
+// Direct-tail pitches are computed from the geometry in the kernel. Accept only
+// the corresponding compact layout and promise 16-byte base (not row) alignment.
+bool directTailLayout(const Tensor& t, std::string_view layout)
+{
+    const auto& d = *t.dims();
+    const auto& s = *t.strides();
+    const auto h = d.Get(HEAD_AXIS);
+    const auto seq = d.Get(SEQ_AXIS);
+    const auto width = d.Get(HEAD_SIZE_AXIS);
+    const auto batchPitch = checkedProduct({h, seq, width});
+    const auto extentBytes = checkedProduct({d.Get(BATCH_AXIS), h, seq, width, 2});
+    if(!batchPitch || !extentBytes || *extentBytes > INT32_LIMIT
+       || !declaresAlignment(t, DIRECT_TAIL_ALIGNMENT) || s.Get(BATCH_AXIS) != *batchPitch)
+    {
+        return false;
+    }
+    if(layout == "bshd")
+    {
+        return s.Get(HEAD_AXIS) == width && s.Get(SEQ_AXIS) == *batchPitch / seq;
+    }
+    return layout == "bhsd" && s.Get(HEAD_AXIS) == *batchPitch / h && s.Get(SEQ_AXIS) == width;
+}
+
+std::optional<Launch> directTailLaunch(const MatchContext& context,
+                                      const data_objects::SdpaAttributes& a,
+                                      const KernelDefinition& kernel,
+                                      const Problem& problem,
+                                      const std::array<const Tensor*, 4>& operands)
+{
+    const auto& p = problem.shape;
+    const auto mask = problem.mask;
+    const auto blockM = integerMetadata(kernel, "block_m").value_or(0);
+    const auto blockN = integerMetadata(kernel, "block_n").value_or(0);
+    const auto threads = integerMetadata(kernel, "block_size").value_or(0);
+    const auto shared = integerMetadata(kernel, "shared_bytes").value_or(-1);
+    const auto layout = stringMetadata(kernel, "layout");
+    const auto cap = mask == 1 ? std::min(p.seqLenQ, p.seqLenKv) : p.seqLenKv;
+    const auto singleTile = integerMetadata(kernel, "single_tile");
+    const auto inWindow = [](int64_t x, std::optional<int64_t> min, std::optional<int64_t> max) {
+        return min && max && *min <= x && x <= *max;
+    };
+    // graphMatches already verifies the common dense inference features and both KV head
+    // counts. The measured path does not implement stats, scale tensors or a forced MMA mode.
+    if(a.stats_tensor_uid().has_value() || a.scale_tensor_uid().has_value()
+       || a.mma_core_mode() != DataType::UNSET || p.dataType == DataType::FLOAT
+       || (mask == 2 && p.seqLenKv < p.seqLenQ) || problem.valueWidth != p.headSize
+       || kernel.source.kind != KernelSourceKind::KPACK || kernel.source.symbol != DIRECT_TAIL_SYMBOL
+       || integerMetadata(kernel, "kernarg_size") != DIRECT_TAIL_KERNARG_BYTES
+       || stringMetadata(kernel, "dtype") != dtypeName(p.dataType)
+       || p.batch > integerMetadata(kernel, "max_batch").value_or(0)
+       || integerMetadata(kernel, "heads_q") != p.numQueryHeads
+       || integerMetadata(kernel, "group") != p.numQueryHeads / p.numKvHeads
+       || !inWindow(p.seqLenQ,
+                    integerMetadata(kernel, "min_seq_q"),
+                    integerMetadata(kernel, "max_seq_q"))
+       || !inWindow(p.seqLenKv,
+                    integerMetadata(kernel, "min_seq_kv"),
+                    integerMetadata(kernel, "max_seq_kv"))
+       || integerMetadata(kernel, "head_dim") != p.headSize
+       || integerMetadata(kernel, "causal_type") != mask
+       || !singleTile || (*singleTile != 0 && (*singleTile != 1 || cap > blockN)) || !layout
+       || !std::all_of(operands.begin(),
+                       operands.end(),
+                       [&](const Tensor* t) { return directTailLayout(*t, *layout); })
+       || (blockM != 16 && blockM != 64) || (blockN != 32 && blockN != 64 && blockN != 128)
+       || (threads != WAVE_SIZE && threads != 2 * WAVE_SIZE && threads != 4 * WAVE_SIZE)
+       || shared < 0 || shared > std::numeric_limits<unsigned int>::max()
+       || (context.deviceProperties.sharedMemPerBlock != 0
+           && static_cast<size_t>(shared) > context.deviceProperties.sharedMemPerBlock))
+    {
+        return std::nullopt;
+    }
+
+    // Linear workgroup order is head, then batch, then query tile as in the prototype.
+    const auto queryTiles = (p.seqLenQ - 1) / blockM + 1;
+    const auto batchHeads = checkedProduct({p.batch, p.numQueryHeads});
+    if(!batchHeads || *batchHeads > std::numeric_limits<unsigned int>::max() / threads
+       || queryTiles > GRID_YZ_LIMIT)
+    {
+        return std::nullopt;
+    }
+    return Launch{{static_cast<unsigned int>(*batchHeads),
+                   static_cast<unsigned int>(queryTiles),
+                   1},
+                  static_cast<unsigned int>(shared),
+                  static_cast<unsigned int>(threads),
+                  false,
+                  false,
+                  true,
+                  true};
+}
+
 std::optional<Launch> matchCandidate(const MatchContext& context, const KernelDefinition& kernel)
 {
     const auto* a = sdpaNode(context);
@@ -367,9 +464,17 @@ std::optional<Launch> matchCandidate(const MatchContext& context, const KernelDe
     {
         return std::nullopt;
     }
-    auto launch = launchFor(context.deviceProperties,
-                            Problem{problemFor(q, k), v.dims()->Get(HEAD_SIZE_AXIS), *mask},
-                            kernel);
+    const auto problem = Problem{problemFor(q, k), v.dims()->Get(HEAD_SIZE_AXIS), *mask};
+    if(kernel.tryGetMetadata("abi"))
+    {
+        if(stringMetadata(kernel, "abi") != DIRECT_TAIL_ABI)
+        {
+            return std::nullopt;
+        }
+        const auto& o = tensorFor(context, a->o_tensor_uid());
+        return directTailLaunch(context, *a, kernel, problem, {&q, &k, &v, &o});
+    }
+    auto launch = launchFor(context.deviceProperties, problem, kernel);
     if(!launch || (alignment != 0 && alignment != 1))
     {
         return std::nullopt;
@@ -413,9 +518,14 @@ double score(const MatchContext& /*context*/,
 std::vector<KernelArgument> signatureFor(const Launch& launch)
 {
     const KernelArgument pointer{"global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, ""};
+    const KernelArgument f32{"by_value", sizeof(float), 0, ""};
     const KernelArgument i32{"by_value", sizeof(int32_t), 0, ""};
     const KernelArgument i64{"by_value", sizeof(int64_t), 0, ""};
-    const KernelArgument f32{"by_value", sizeof(float), 0, ""};
+    if(launch.directTail)
+    {
+        // Q, K, V, O, Hq, Hkv, Sq, Sk, scale, and two unused scratch pointers.
+        return {pointer, pointer, pointer, pointer, i32, i32, i32, i32, f32, pointer, pointer};
+    }
     std::vector<KernelArgument> signature{pointer, pointer, pointer, f32, pointer, pointer};
     signature.insert(signature.end(), 12, i64);
     signature.insert(signature.end(), launch.padded ? 6 : 4, i32);
@@ -452,6 +562,7 @@ struct Prepared final : PreparedDispatch
     bool padded = false;
     bool persistent = false;
     bool vectorAligned = false;
+    bool directTail = false;
 };
 
 [[noreturn]] void invalid(const char* message)
@@ -471,7 +582,9 @@ public:
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
-        return integerMetadata(kernel, "persistent_type") == 2 ? sizeof(int32_t) : 0;
+        return !kernel.tryGetMetadata("abi") && integerMetadata(kernel, "persistent_type") == 2
+                   ? sizeof(int32_t)
+                   : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -491,20 +604,26 @@ public:
         const auto& a = *sdpaNode(context);
         auto prepared = std::make_unique<Prepared>(std::move(code));
         prepared->stats = a.stats_tensor_uid().has_value();
+        prepared->directTail = launch->directTail;
         prepared->uids = {a.q_tensor_uid(),
                           a.k_tensor_uid(),
                           a.v_tensor_uid(),
                           a.o_tensor_uid(),
                           a.stats_tensor_uid().value_or(0)};
+        prepared->shape = problemFor(tensorFor(context, a.q_tensor_uid()),
+                                     tensorFor(context, a.k_tensor_uid()));
+        prepared->defaultScale = a.attn_scale_value().value_or(1.0F);
+        prepared->vectorAligned = launch->vectorAligned;
+        if(prepared->directTail)
+        {
+            return prepared;
+        }
         for(size_t i = 0; i < (prepared->stats ? NUM_OPERANDS : index(Operand::LSE)); ++i)
         {
             prepared->strides[i] = stridesOf(tensorFor(context, prepared->uids[i]));
         }
-        prepared->shape = problemFor(tensorFor(context, a.q_tensor_uid()),
-                                     tensorFor(context, a.k_tensor_uid()));
         prepared->valueWidth = static_cast<int32_t>(
             tensorFor(context, a.v_tensor_uid()).dims()->Get(HEAD_SIZE_AXIS));
-        prepared->defaultScale = a.attn_scale_value().value_or(1.0F);
         if(a.scale_tensor_uid().has_value())
         {
             prepared->scalar = hipdnn_plugin_sdk::makeScalarOperand(
@@ -512,7 +631,6 @@ public:
         }
         prepared->padded = launch->padded;
         prepared->persistent = launch->persistent;
-        prepared->vectorAligned = launch->vectorAligned;
         return prepared;
     }
 
@@ -529,8 +647,9 @@ public:
         for(size_t i = 0; i < (p.stats ? NUM_OPERANDS : index(Operand::LSE)); ++i)
         {
             auto* ptr = hipdnn_plugin_sdk::findDeviceBuffer(p.uids[i], buffers, count).ptr;
-            const size_t alignment
-                = p.vectorAligned ? 16 : (i == index(Operand::LSE) ? sizeof(float) : elementBytes);
+            const size_t alignment = p.vectorAligned ? DIRECT_TAIL_ALIGNMENT
+                                     : i == index(Operand::LSE) ? sizeof(float)
+                                                               : elementBytes;
             if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % alignment != 0)
             {
                 invalid("aotriton_sdpa_gfx1250: null or misaligned device operand");
@@ -541,6 +660,24 @@ public:
                 invalid("aotriton_sdpa_gfx1250: aliased output");
             }
             pointers[i] = ptr;
+        }
+        if(p.directTail)
+        {
+            const auto stream = handle.getStream();
+            void* scratch = nullptr;
+            p.code.kernelForStream(stream).launch(stream,
+                                                  pointers[index(Operand::Q)],
+                                                  pointers[index(Operand::K)],
+                                                  pointers[index(Operand::V)],
+                                                  pointers[index(Operand::O)],
+                                                  static_cast<int32_t>(shape.numQueryHeads),
+                                                  static_cast<int32_t>(shape.numKvHeads),
+                                                  static_cast<int32_t>(shape.seqLenQ),
+                                                  static_cast<int32_t>(shape.seqLenKv),
+                                                  p.defaultScale,
+                                                  scratch,
+                                                  scratch);
+            return;
         }
         const auto scale
             = p.scalar.has_value()

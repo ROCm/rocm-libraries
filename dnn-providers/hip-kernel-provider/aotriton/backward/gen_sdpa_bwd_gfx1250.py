@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile or audit the dense, three-stage AOTriton gfx1250 backward pack offline."""
+"""Compile or audit the dense and padded AOTriton gfx1250 backward pack offline."""
 
 from __future__ import annotations
 
@@ -44,6 +44,10 @@ class Variant:
     head_dim_max: int
     causal_type: int
     short_dense: bool = False
+    padded: bool = False
+    compact_fp32: bool = False
+    # Exact packed BSHD S512 cohorts: 1 = H8/D128, 2 = H16/D32.
+    compact_fp32_case: int = 0
 
     @property
     def block(self) -> int:
@@ -55,12 +59,21 @@ class Variant:
     def stage_block(self, stage: str) -> int:
         # The small BF16 cohort has few Q and KV CTAs. Keep the 32-key
         # dK/dV schedule, but reuse K/V over 64 query rows in dQ.
+        if self.compact_fp32 and stage == "dq":
+            return 32
+        # S512 keeps the generic CTA tile; D32 widens only the inner reduction.
         return 64 if self.short_dense and stage == "dq" else self.block
 
     @property
     def name(self) -> str:
         stem = f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
-        return stem + ("_short_dense" if self.short_dense else "")
+        if self.short_dense:
+            return stem + "_short_dense"
+        if self.compact_fp32:
+            return stem + "_compact_fp32"
+        if self.compact_fp32_case:
+            return stem + "_compact_fp32_s512"
+        return stem + ("_padded" if self.padded else "")
 
     def filename(self, stage: str) -> str:
         # Preprocessing is identical for all three causal modes.
@@ -69,14 +82,32 @@ class Variant:
             if stage == "prep" and not self.short_dense
             else self.name
         )
+        if stage == "prep" and self.padded:
+            stem += "_padded"
         return f"{stem}_{stage}.hsaco"
+
+    def symbol(self, stage: str) -> str:
+        if stage != "prep":
+            if self.compact_fp32:
+                return SYMBOLS[stage] + "_compact_fp32"
+            if self.compact_fp32_case:
+                return SYMBOLS[stage] + "_compact_fp32_s512"
+        return SYMBOLS[stage]
 
 
 def variants() -> list[Variant]:
-    return [
-        Variant(*args)
-        for args in product(("bf16", "fp16", "fp32"), (32, 64, 128, 256), range(3))
-    ] + [Variant("bf16", 64, 0, short_dense=True)]
+    lowp = ("bf16", "fp16")
+    widths = (32, 64, 128, 256)
+    dense = [Variant(*args) for args in product((*lowp, "fp32"), widths, range(3))]
+    padded = [
+        Variant(*args, padded=True) for args in product(lowp, widths, range(3))
+    ]
+    return dense + [
+        Variant("bf16", 64, 0, short_dense=True),
+        Variant("fp32", 128, 0, compact_fp32=True),
+        Variant("fp32", 128, 0, compact_fp32_case=1),
+        Variant("fp32", 32, 0, compact_fp32_case=2),
+    ] + padded
 
 
 def _params(row: Variant, stage: str) -> dict[str, str]:
@@ -90,6 +121,7 @@ def _params(row: Variant, stage: str) -> dict[str, str]:
                 for axis in "zhm"
             }
             | dict.fromkeys(("Sq", "Dv"), "i32")
+            | ({"QLengths": "*i32"} if row.padded else {})
         )
     outputs = ("DK", "DV") if stage == "dkdv" else ("DQ",)
     return (
@@ -102,12 +134,13 @@ def _params(row: Variant, stage: str) -> dict[str, str]:
             for axis in "zhm"
         }
         | dict.fromkeys(("Hq", "Hkv", "Sq", "Sk", "Dq", "Dv"), "i32")
+        | ({"QLengths": "*i32", "KvLengths": "*i32"} if row.padded else {})
     )
 
 
 def _inspect(row: Variant, stage: str, blob: bytes, shared: int, scratch: dict) -> dict:
     file = row.filename(stage)
-    symbol = SYMBOLS[stage]
+    symbol = row.symbol(stage)
     elf = common.elf_metadata.amdgcn_object(blob, file)
     machine = struct.unpack_from("<H", elf, 18)[0]
     flags = struct.unpack_from("<I", elf, 48)[0]
@@ -253,7 +286,7 @@ def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
             import bwd_kernel
     finally:
         sys.path.pop(0)
-    entry = getattr(bwd_kernel, SYMBOLS[stage])
+    entry = getattr(bwd_kernel, row.symbol(stage))
     params = _params(row, stage)
     constants = {"HEAD_DIM_MAX": row.head_dim_max}
     if stage == "prep":
@@ -261,6 +294,10 @@ def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
     else:
         constants["CAUSAL_TYPE"] = row.causal_type
         constants["BLOCK"] = row.stage_block(stage)
+    # Dense variants specialize away the optional lengths, retaining their ABI.
+    for name in ("QLengths", "KvLengths"):
+        if name in entry.arg_names and not row.padded:
+            constants[name] = None
     signature = {name: params.get(name, "constexpr") for name in entry.arg_names}
     if (
         tuple(n for n in signature if n in params) != tuple(params)
@@ -295,7 +332,8 @@ def _jobs(rows: list[Variant]) -> list[tuple[Variant, str]]:
         (row, stage)
         for row in rows
         for stage in SYMBOLS
-        if stage != "prep" or row.causal_type == 0
+        if stage != "prep"
+        or (row.causal_type == 0 and not (row.compact_fp32 or row.compact_fp32_case))
     ]
 
 
@@ -322,15 +360,22 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                     "dtype": row.dtype,
                     "head_dim_max": row.head_dim_max,
                     "causal_type": row.causal_type,
+                    "padded": int(row.padded),
                     "block_m": row.stage_block("dq"),
                     "block_n": row.stage_block("dkdv"),
                     "block_size": THREADS,
+                    **(
+                        {"compact_fp32_case": row.compact_fp32_case}
+                        if row.compact_fp32_case
+                        else {}
+                    ),
                     **{
                         f"{stage}_shared_bytes": rec["shared_bytes"]
                         for stage, rec in records.items()
                     },
                 },
-                "priority": 512 - row.head_dim_max + int(row.short_dense),
+                "priority": 512 - row.head_dim_max
+                + int(bool(row.short_dense or row.compact_fp32 or row.compact_fp32_case)),
             }
         )
     return {
@@ -349,7 +394,10 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                         "engine_id": _id("engine"),
                         "kmd_id": _id("kmd"),
                         "metadata_fields": [],
-                        "matcher_only_fields": list(descriptors[0]["metadata"]),
+                        "matcher_only_fields": [
+                            *descriptors[0]["metadata"],
+                            "compact_fp32_case",
+                        ],
                         "bindings": {},
                         "vocabulary": {},
                     }

@@ -237,6 +237,19 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
     {
         return false;
     }
+    const auto fp32Wmma = integerMetadata(kernel, "fp32_wmma").value_or(0);
+    if(fp32Wmma != 0)
+    {
+        const auto binding = flydslSdpaRdnaBinding(bound);
+        if(fp32Wmma != 1 || problem.dataType != data_objects::DataType::FLOAT
+           || binding.padded() || binding.packed() || binding.dropsOut()
+           || binding.bias != NO_BIAS || binding.sink != NO_SINK
+           || binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED
+           || problem.headDim != problem.headDimV || problem.numKvHeads != problem.numVHeads)
+        {
+            return false;
+        }
+    }
     namespace local = flydsl_sdpa_local_schedule;
     if(const auto* shape = local::shapeOf(kernel))
     {
@@ -382,6 +395,18 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
     const auto headDim = *integerMetadata(kernel, HEAD_DIM_FIELD);
     const auto bakedV = *integerMetadata(kernel, HEAD_DIM_V_FIELD);
     const auto headDimMax = *integerMetadata(kernel, HEAD_DIM_MAX_FIELD);
+    if(problem.dataType == data_objects::DataType::BFLOAT16 && headDimMax == 256
+       && tile->dvSplit == 1 && integerMetadata(kernel, "q_resident") == 1)
+    {
+        const auto binding = flydslSdpaRdnaBinding(bound);
+        if(problem.headDim != 256 || problem.headDimV != 256 || problem.numKvHeads != problem.numVHeads
+           || problem.seqLenQ < 1024 || binding.packed() || binding.padded() || binding.dropsOut()
+           || binding.bias != NO_BIAS || binding.sink != NO_SINK || binding.leftBound != UNBOUNDED
+           || binding.rightBound != 0)
+        {
+            return false;
+        }
+    }
     if(problem.dataType == data_objects::DataType::FLOAT && headDimMax > 256)
     {
         // Only the new runtime-pair tier covers wide FLOAT, and the small
@@ -900,8 +925,10 @@ bool matchOriginalOrPaddedGraph(const MatchContext& context,
                                 const BoundTokens& bound,
                                 const KernelDefinition& kernel)
 {
-    // The local schedule is measured on the original graph, not on temporary padded copies.
-    if(flydsl_sdpa_local_schedule::shapeOf(kernel) && flydsl_sdpa::needsHeadPad(context))
+    // These schedules were measured on original operands, not padded copies.
+    if((flydsl_sdpa_local_schedule::shapeOf(kernel)
+        || integerMetadata(kernel, "fp32_wmma").value_or(0) != 0)
+       && flydsl_sdpa::needsHeadPad(context))
     {
         return false;
     }

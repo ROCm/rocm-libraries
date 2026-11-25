@@ -7595,6 +7595,16 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
                                 },
                             )
                         )
+    # D256 causal prefill: keep Q resident and compute the full V width once
+    # rather than repeating QK and softmax in two output-column workgroups.
+    instances.extend(
+        replace(row, priority=row.priority + 1, knobs=row.knobs | {"dv_split": 1, "q_resident": 1})
+        for row in tuple(instances)
+        if row.dtype == "bf16"
+        and row.knobs["head_dim_max"] == 256
+        and row.knobs["causal"]
+        and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+    )
     for width in SDPA_RDNA_F32_TIERS:
         for causal in SDPA_CAUSAL:
             for has_bias in SDPA_HAS_BIAS:
@@ -7622,6 +7632,37 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
                             },
                         )
                     )
+    # Unmasked FP32 with exact widths uses true K=4 WMMA for both products.
+    for capacity, block_m, block_n in (
+        (16, 32, 64),
+        (32, 32, 64),
+        (64, 16, 32),
+        (128, 16, 32),
+    ):
+        instances.append(
+            Instance(
+                "sdpa_gfx1250",
+                "f32",
+                PRIORITY_SPECIALIZED,
+                {
+                    "head_dim": capacity,
+                    "causal": 0,
+                    "block_m": block_m,
+                    "block_n": block_n,
+                    "dv_split": 1,
+                    "has_bias": 0,
+                    "head_dim_max": capacity,
+                    "hd_pair": 0,
+                    "bias_q": 0,
+                    "head_dim_v": capacity,
+                    "has_sink": 0,
+                    "has_dropout": 0,
+                    "v_mask": 0,
+                    "q_resident": 0,
+                    "fp32_wmma": 1,
+                },
+            )
+        )
     # Dense, unbiased FP32 only. Stream K to LDS and stage one 64-column V tile.
     for causal in SDPA_CAUSAL:
         instances.append(
@@ -7694,6 +7735,37 @@ def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
         if row.knobs["head_dim"] == 256
         and row.knobs["gqa_ratio"] == 4
         and row.knobs["causal"]
+    )
+    # A short dense top-left prefix can fit in one KV tile even when physical
+    # KV is much longer. Keep the proven D128 family and the measured D64/D256 cohorts.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs | {"query_tiles": 1, "block_m": 128, "single_kv_tile": 1},
+        )
+        for row in tuple(instances)
+        if row.knobs["causal"]
+        and not row.knobs.get("aligned_causal")
+        and not row.knobs["has_sink"]
+        and (
+            row.knobs["head_dim"] == 128
+            or (row.knobs["head_dim"], row.knobs["gqa_ratio"], row.dtype)
+            in ((64, 1, "f16"), (256, 8, "bf16"))
+        )
+    )
+    # A smaller streaming tile reduces register pressure for dense D128 causal prefill.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs | {"query_tiles": 1, "block_m": 128, "block_n": 64},
+        )
+        for row in tuple(instances)
+        if row.knobs["head_dim"] == 128
+        and row.knobs["causal"]
+        and not row.knobs["has_sink"]
+        and not row.knobs.get("single_kv_tile")
     )
     _assert_unique(instances)
     return instances

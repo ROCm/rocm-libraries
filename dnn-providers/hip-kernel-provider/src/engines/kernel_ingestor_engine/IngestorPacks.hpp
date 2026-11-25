@@ -43,9 +43,8 @@ struct IngestorPack
 /// Every pack this provider ships. **Adding an engine edits this table.**
 const std::vector<IngestorPack>& ingestorPacks();
 
-/// One function per pack, one per file: each pack's matchers, scorer, and dispatch handler
-/// are internal to its native file, reachable only through the registry, so there's no
-/// per-pack header.
+/// Each pack registers its matchers, scorer and dispatch handler from its native file,
+/// so they need no per-pack header.
 
 /// @see packs/PointwiseNative.cpp
 void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -63,6 +62,13 @@ void resetAotritonSdpaGfx1250ModuleCache();
 void registerAotritonSdpaBwdGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetAotritonSdpaBwdGfx1250ModuleCache();
 bool shouldPreferShortDenseAotritonBwd(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+
+/// Shares the backward native TU, but is advertised only when its own descriptors are installed.
+inline constexpr std::string_view AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME
+    = "hipkernel:aotriton_sdpa_bwd_gfx1250_decode";
+void registerAotritonSdpaBwdGfx1250DecodeSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetAotritonSdpaBwdGfx1250DecodeModuleCache();
 
 /// The engine name gfx950_attention_dense.ued.json declares. The pack table, the pack's
 /// own log lines and the descriptor census (which looks the loaded set up by this name)
@@ -100,6 +106,8 @@ void registerFlydslSdpaGfx1250PrefillSymbols(
 void resetFlydslSdpaGfx1250PrefillModuleCache();
 /// Graph-only eligibility; callers must separately require an installed aligned object.
 bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+/// Ranking preference for the measured dense, unmasked BF16 BSHD prefill cohort.
+bool shouldPreferDenseGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

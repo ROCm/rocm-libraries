@@ -40,6 +40,8 @@ head ratio, masks and sink presence must equal the compiled knobs.
 The aligned causal mode additionally requires dense, equal Q/K lengths in
 whole 32-token query tiles, with top-left causal masking and no sink. Lengths
 are runtime arguments even in this mode.
+The single-KV-tile mode requires dense, top-left causal attention without a
+sink or sliding window, with Q length at most N; physical KV may be longer.
 """
 
 import functools
@@ -83,6 +85,7 @@ def build_prefill(
     return_lse: bool = True,
     n_block: int | None = None,
     aligned_causal: bool = False,
+    single_kv_tile: bool = False,
 ):
     """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
     if dtype not in core.SUPPORTED_DTYPES:
@@ -111,6 +114,14 @@ def build_prefill(
         or has_sink
     ):
         raise ValueError("aligned causal prefill requires masked D256/GQA4/M128/N64 without sink")
+    if single_kv_tile and (
+        (qk_hdim, v_hdim, num_q_tiles_per_wave, n_block)
+        not in ((64, 64, 1, 128), (128, 128, 1, 128), (256, 256, 1, 64))
+        or not masked
+        or has_sink
+        or aligned_causal
+    ):
+        raise ValueError("unsupported single-KV-tile prefill configuration")
     block_m = 128 * num_q_tiles_per_wave
 
     @flyc.kernel(known_block_size=[256, 1, 1])
@@ -167,15 +178,14 @@ def build_prefill(
         lse_stride_s: fx.Int64,
     ):
         batch = fx.Int32(gpu.block_id("z"))
-        # In the aligned branch the native matcher guarantees dense,
-        # equal-length Q/K; no varlen pointer is read.
+        # Both specializations are dense; neither reads a varlen pointer.
         q_start = fx.Int32(0)
         kv_start = fx.Int32(0)
         q_len = max_seqlen_q
         kv_len = max_seqlen_k
         q_batch = fx.Int64(batch)
         k_batch = fx.Int64(batch)
-        if not aligned_causal:
+        if not (aligned_causal or single_kv_tile):
             q_side = varlen_bits & fx.Int32(0xFF)
             k_side = (varlen_bits >> fx.Int32(8)) & fx.Int32(0xFF)
             if q_side == fx.Int32(0x0B):
@@ -230,9 +240,13 @@ def build_prefill(
             + fx.Int64(num_head_q - fx.Int32(1)) * lse_stride_h
             + fx.Int64(1)
         ) * fx.Int64(4)
-        wl = fx.Int32(0)  # Unused when the aligned specialization elides the left mask.
+        wl = fx.Int32(0)  # Unused when a specialization elides the left mask.
         wr = fx.Int32(0)
-        if not aligned_causal:
+        if single_kv_tile:
+            # Core bounds are bottom-right relative. The native matcher proves
+            # top-left causality, so the visible prefix ends at most at q_len.
+            wr = q_len - kv_len
+        elif not aligned_causal:
             offset = kv_len - q_len
             aligned_offset = (
                 (varlen_bits & fx.Int32(ALIGN_BOTTOM_RIGHT)) != fx.Int32(0)
@@ -261,7 +275,7 @@ def build_prefill(
                     "qk_hdim": qk_hdim,
                     "v_hdim": v_hdim,
                     "n_block": n_block,
-                    "mask_left": masked and not aligned_causal,
+                    "mask_left": masked and not (aligned_causal or single_kv_tile),
                     "mask_right": masked,
                     "return_lse": return_lse,
                     "has_sink": has_sink,
@@ -298,36 +312,41 @@ def build_prefill(
                 }
                 lds_base = core._alloc_lds()
                 warp_idx = core._warp_id()
-                prologue = core._attention_prologue(
-                    warp_idx=warp_idx,
-                    lds_base=lds_base,
-                    aligned_causal=aligned_causal,
-                    **{key: state_kwargs[key] for key in core._PROLOGUE_KEYS},
-                )
                 epi_state = core._epi_state_zeros(
                     num_q_tiles_per_wave=num_q_tiles_per_wave, v_hdim=v_hdim
                 )
-                if warp_idx // fx.Int32(4) == fx.Int32(0):
-                    epi_state = core._attention_core_multi_kv_tiles(
-                        warp_idx=warp_idx,
-                        warp_type=core.WarpType.LO,
-                        lds_base=lds_base,
-                        aligned_causal=aligned_causal,
-                        prologue=prologue,
-                        **state_kwargs,
+                if single_kv_tile:
+                    epi_state = core._attention_core_one_kv_tile(
+                        warp_idx=warp_idx, lds_base=lds_base, **state_kwargs
                     )
                 else:
-                    epi_state = core._attention_core_multi_kv_tiles(
+                    prologue = core._attention_prologue(
                         warp_idx=warp_idx,
-                        warp_type=core.WarpType.HI,
                         lds_base=lds_base,
                         aligned_causal=aligned_causal,
-                        prologue=prologue,
-                        **state_kwargs,
+                        **{key: state_kwargs[key] for key in core._PROLOGUE_KEYS},
                     )
+                    if warp_idx // fx.Int32(4) == fx.Int32(0):
+                        epi_state = core._attention_core_multi_kv_tiles(
+                            warp_idx=warp_idx,
+                            warp_type=core.WarpType.LO,
+                            lds_base=lds_base,
+                            aligned_causal=aligned_causal,
+                            prologue=prologue,
+                            **state_kwargs,
+                        )
+                    else:
+                        epi_state = core._attention_core_multi_kv_tiles(
+                            warp_idx=warp_idx,
+                            warp_type=core.WarpType.HI,
+                            lds_base=lds_base,
+                            aligned_causal=aligned_causal,
+                            prologue=prologue,
+                            **state_kwargs,
+                        )
                 core._attention_epilogue(
                     epi_state=epi_state,
-                    rendezvous=True,
+                    rendezvous=not single_kv_tile,
                     warp_idx=warp_idx,
                     **{key: state_kwargs[key] for key in core._EPILOGUE_KEYS},
                 )

@@ -274,6 +274,7 @@ def build_flash_attn_func_module(
     has_sink=False,
     has_dropout=False,
     v_mask=False,
+    fp32_wmma=False,
 ):
     """Build the gfx1250 Flash Attention launcher.
 
@@ -401,14 +402,20 @@ def build_flash_attn_func_module(
     PV_K_STEPS = K_SUB_N // PV_K_STEP
 
     assert BLOCK_M % NUM_WAVES == 0
-    assert head_dim % 32 == 0
-    assert head_dim >= 64
+    F32_WMMA = bool(fp32_wmma)
+    assert head_dim % 32 == 0 or (F32_WMMA and head_dim == 16)
+    assert head_dim >= 64 or F32_WMMA
     assert dtype_str in ("f16", "bf16", "f32")
-    # Exact f32 (modification 34): both products as f32 FMAs on the VALU.
+    # Keep the VALU route for masks: PV cannot ignore a masked NaN per row
+    # when the same V fragment also serves other rows in that instruction.
     F32 = dtype_str == "f32"
     assert not F32 or not (
         HD_PAIR or MLA or HAS_SINK or BIAS_Q
     ), "an f32 build has no head-dim pairs, V head_dim of its own, sink or 16-bit bias"
+    assert not F32_WMMA or (
+        F32 and not causal and not HAS_BIAS and not HAS_DROPOUT and not GENERIC_D
+        and head_dim in (16, 32, 64, 128)
+    )
     if F32:
         Q_RESIDENT = False
     # The wide VALU schedule cannot carry full K/V tiles in registers. Only
@@ -600,6 +607,21 @@ def build_flash_attn_func_module(
             b_frag.store(Vec(b_v16))
             c_frag.store(Vec(c_v8))
             fx.gemm(wmma_atom, c_frag, a_frag, b_frag, c_frag)
+            return Vec(c_frag.load())
+
+        if const_expr(F32_WMMA):
+            f32_atom = fx.make_mma_atom(
+                fx.rocdl.WMMA(WMMA_M, WMMA_N, 4, fx.Float32, fx.Float32)
+            )
+
+        def f32_wmma_acc(a, b, c):
+            a_frag = fx.make_rmem_tensor(2, fx.Float32)
+            b_frag = fx.make_rmem_tensor(2, fx.Float32)
+            c_frag = fx.make_rmem_tensor(8, fx.Float32)
+            a_frag.store(a)
+            b_frag.store(b)
+            c_frag.store(Vec(c))
+            fx.gemm(f32_atom, c_frag, a_frag, b_frag, c_frag)
             return Vec(c_frag.load())
 
         seq_q_v = fx.Int64(seq_len_q)
@@ -1091,6 +1113,51 @@ def build_flash_attn_func_module(
             # Key of element r of accumulator acc, past the lane's own offset.
             return acc * 16 + r
 
+        def qk_wmma_f32(k_base):
+            scores = [Vec.filled(8, 0.0, fx.Float32) for _ in range(NUM_S_ACCS)]
+            for step in range_constexpr(HEAD_DIM // 4):
+                col = fx.Int64(4 * step) + klane * fx.Int64(2)
+                query = Vec.filled(2, 0.0, fx.Float32)
+                if q_load_ok:
+                    query = _load_global_half_vec(q_buf_ptr, q_row_off + col, 2)
+                for acc in range_constexpr(NUM_S_ACCS):
+                    key = k_base + (lane16 + fx.Int64(16 * acc)) * K_STRIDE
+                    scores[acc] = f32_wmma_acc(
+                        Vec(lds_load(key + col, 2)), query, scores[acc]
+                    )
+            return scores
+
+        def pv_wmma_f32(outs, probs, v_base):
+            accum = list(outs)
+            for step in range_constexpr(BLOCK_N // 4):
+                # For QK's transposed accumulator, each query lane owns eight
+                # keys. Move the appropriate pair to each of PV's K=4 halves.
+                key = 4 * step
+                index = (key // 16) * 8 + key % 8
+                owner = (key // 8) % 2
+                p = Vec.from_elements(
+                    [
+                        (klane == fx.Int64(owner)).select(
+                            probs[index + j + 2 * owner],
+                            reduction_peer(probs[index + j + 2 * (1 - owner)]),
+                        )
+                        for j in range(2)
+                    ],
+                    fx.Float32,
+                )
+                row = v_base + (fx.Int64(key) + klane * fx.Int64(2)) * V_STRIDE
+                for dc in range_constexpr(O_CHUNKS):
+                    col = dv_col_base + fx.Int64(dc * D_CHUNK) + lane16
+                    value = Vec.from_elements(
+                        [
+                            fx.ptr_load(lds_kv + fx.Int32(row + col)),
+                            fx.ptr_load(lds_kv + fx.Int32(row + col + V_STRIDE)),
+                        ],
+                        fx.Float32,
+                    )
+                    accum[dc] = f32_wmma_acc(value, p, accum[dc])
+            return accum
+
         def qk_f32(k_base):
             """The scores this lane's WMMA accumulators would hold (modification 34): per
             score, a head_dim-long f32 FMA chain over the Q row and a K row in LDS. Q is
@@ -1336,7 +1403,9 @@ def build_flash_attn_func_module(
                         bias_vals.append(value)
 
             if wave_needs_kv_tile:
-                if const_expr(F32):
+                if const_expr(F32_WMMA):
+                    s_accs = qk_wmma_f32(k_base)
+                elif const_expr(F32):
                     s_accs = qk_f32(k_base)
                 else:
                     if const_expr(not Q_RESIDENT):
@@ -1436,7 +1505,7 @@ def build_flash_attn_func_module(
                 + fx.Int32(klane) * fx.Int32(8)
                 - q_kv_first_i32
             )
-            if const_expr(F32):
+            if const_expr(F32 and not F32_WMMA):
                 pv_keep_bits = fx.Int32(0)
             s_raw = []
             for st in range_constexpr(NUM_S_ACCS):
@@ -1449,7 +1518,7 @@ def build_flash_attn_func_module(
                     _kv = st * 16 + r
                     kv_rel_u32 = fx.Uint32(kv_rel_base_i32 + fx.Int32(_kv))
                     visible = kv_rel_u32 < q_kv_span_u32
-                    if const_expr(F32):
+                    if const_expr(F32 and not F32_WMMA):
                         pv_keep_bits = pv_keep_bits | visible.select(
                             fx.Int32(1 << (st * 8 + r)), fx.Int32(0)
                         )
@@ -1568,7 +1637,9 @@ def build_flash_attn_func_module(
                 return Vec.from_elements(v_elems, elem_dtype)
 
             if wave_needs_kv_tile:
-                if const_expr(F32):
+                if const_expr(F32_WMMA):
+                    o_accs = pv_wmma_f32(o_accs, p_vals, v_base)
+                elif const_expr(F32):
                     o_accs = pv_f32(o_accs, p_vals, v_base, pv_keep_bits)
                 else:
                     o_tmp = list(o_accs)

@@ -640,6 +640,27 @@ $PY gen_descriptors.py --arch gfx1250
 $PY gen_descriptors.py --arch gfx1250 --check
 ```
 
+The two concrete split-KV decode objects use the same toolchain, but reuse the
+`hipkernel:flydsl_sdpa_rdna_decode` engine and its existing 312/128-byte main/merge
+ABI. To regenerate just this pack and check its descriptor, use a temporary
+content root so that unrelated packs are not rewritten:
+
+```bash
+DECODE_OUT=$(mktemp -d)
+$PY -m generators.gen_sdpa_rdna_decode_gfx1250 --arch gfx1250 --out-dir "$DECODE_OUT"
+$PY gen_descriptors.py --arch gfx1250 --content-dir "$DECODE_OUT"
+$PY gen_descriptors.py --arch gfx1250 --content-dir "$DECODE_OUT" --check
+```
+
+Use `sdpa_rdna_decode/gfx1250/` from this output (and its sibling `gfx1250.SOURCE.md`)
+with the existing decode engine descriptors. On the 10.3.0 SDK above the generated
+objects match the measured d128/d256 objects byte for byte. The host restricts
+this pack to plain dense BF16 decode (`Sq=1`, equal widths of 128 or 256, one
+GQA group of at most 16 query heads per KV head, and 512–32768 keys in multiples of
+128). The receipt-derived split policy counts batch/head/column workgroups and
+chooses 1–32 power-of-two splits under a 64 MiB cap. A single split launches no
+merge and needs no scratch.
+
 The main objects retain the canonical RDNA47 (328-byte) and fast50
 (352-byte) argument layouts. The performance kernel derives reverse-grid
 geometry and head bounds from explicit arguments, avoiding trailing implicit

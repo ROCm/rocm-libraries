@@ -71,6 +71,7 @@ KernelDefinition fastCandidate(const SdpaGraphSpec& spec)
     kernel.metadata["block_m"] = 128 * tiles;
     kernel.metadata["block_n"] = spec.headDim <= 128 && v <= 128 ? int64_t{128} : int64_t{64};
     kernel.metadata["block_threads"] = int64_t{256};
+    kernel.metadata["aligned_causal"] = int64_t{0};
     kernel.metadata["causal"]
         = spec.mask != SdpaMask::NONE || spec.leftBound.has_value() || spec.rightBound.has_value()
               ? int64_t{1}
@@ -97,6 +98,31 @@ TEST(TestFlydslSdpaGfx1250Graph, TargetsOnlyConcreteGfx1250)
         const GraphFixture graph(buildFlydslSdpaRdnaGraph(), devicePropertiesFor("gfx1250:xnack-"));
         EXPECT_TRUE(matchesGraph(*engine, graph.context()).has_value());
     }
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, Fp32WmmaDeclinesRowDependentMaskAndHeadPadding)
+{
+    SdpaGraphSpec spec;
+    spec.dataType = DataType::FLOAT;
+    spec.headDim = 32;
+    spec.mask = SdpaMask::NONE;
+    auto kernel = generalCandidate(spec);
+    kernel.metadata["head_dim"] = spec.headDim;
+    kernel.metadata["head_dim_v"] = spec.headDim;
+    kernel.metadata["head_dim_max"] = spec.headDim;
+    kernel.metadata["v_mask"] = int64_t{0};
+    kernel.metadata["dv_split"] = int64_t{1};
+    kernel.metadata["fp32_wmma"] = int64_t{1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
+
+    // A left-only window still uses the noncausal object family.
+    spec.leftBound = 31;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+
+    spec.leftBound.reset();
+    spec.headDim = 31;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, IndependentHeadsAndAllRuntimeHeadPairsRemainSupported)
@@ -253,6 +279,92 @@ TEST(TestFlydslSdpaGfx1250Graph, PerformanceHonorsIndependentStridesAndMasksWith
     spec.keySequenceStride.reset();
     spec.outputBatchStride = std::numeric_limits<int64_t>::max();
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, StreamingD128KeepsWindowedAndShortGraphsOnExistingTiles)
+{
+    SdpaGraphSpec spec;
+    spec.headDim = 128;
+    spec.seqLenQ = 256;
+    spec.seqLenKv = 512;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    auto candidate = fastCandidate(spec);
+    candidate.metadata["query_tiles"] = int64_t{1};
+    candidate.metadata["block_m"] = int64_t{128};
+    candidate.metadata["block_n"] = int64_t{64};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
+    spec.seqLenQ = 255;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+    spec.seqLenQ = 256;
+    spec.leftBound = 63;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, ResidentD256RetainsOriginalTileForUnequalValueWidth)
+{
+    SdpaGraphSpec spec;
+    spec.dataType = DataType::BFLOAT16;
+    spec.headDim = 256;
+    spec.seqLenQ = spec.seqLenKv = 1024;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    auto candidate = generalCandidate(spec);
+    candidate.metadata["head_dim_max"] = int64_t{256};
+    candidate.metadata["dv_split"] = int64_t{1};
+    candidate.metadata["q_resident"] = int64_t{1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, candidate));
+    spec.valueHeadDim = 128;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, candidate));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, SingleKvTileRequiresDenseTopLeftPrefixWithinN128)
+{
+    for(const auto width : {64, 128})
+    {
+        SCOPED_TRACE(width);
+        SdpaGraphSpec spec;
+        spec.heads = 8;
+        spec.kvHeads = width == 64 ? 8 : 1;
+        spec.headDim = width;
+        spec.dataType = width == 64 ? DataType::HALF : DataType::BFLOAT16;
+        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        spec.seqLenKv = 131072;
+        spec.seqLenQ = 1;
+        auto kernel = fastCandidate(spec);
+        kernel.metadata["query_tiles"] = int64_t{1};
+        kernel.metadata["block_m"] = int64_t{128};
+        kernel.metadata["single_kv_tile"] = int64_t{1};
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+        spec.seqLenQ = 128;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+        spec.seqLenQ = 129;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+        spec.seqLenQ = 128;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        spec.leftBound = 31;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+    }
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, WideSingleKvTileRequiresSingleQuery)
+{
+    SdpaGraphSpec spec;
+    spec.heads = 8;
+    spec.kvHeads = 1;
+    spec.headDim = 256;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.seqLenKv = 131072;
+    spec.seqLenQ = 1;
+    auto kernel = fastCandidate(spec);
+    kernel.metadata["single_kv_tile"] = int64_t{1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+    spec.seqLenQ = 2;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, CompactBottomRightBandsMatchButSchemaOnlyFeaturesDecline)

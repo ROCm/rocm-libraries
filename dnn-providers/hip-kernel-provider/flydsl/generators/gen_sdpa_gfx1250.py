@@ -186,6 +186,7 @@ def _build_one(
         has_dropout=bool(knobs["has_dropout"]),
         v_mask=bool(knobs["v_mask"]),
         q_resident=bool(knobs["q_resident"]),
+        fp32_wmma=bool(knobs.get("fp32_wmma", 0)),
     )
     if launch.dv_split != knobs["dv_split"]:
         raise GeneratorError(

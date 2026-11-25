@@ -67,6 +67,16 @@ namespace
 
 using namespace flydsl_sdpa_rdna;
 
+// Per-device restrictions for the concrete WMMA K32 cohort.
+constexpr std::string_view GFX1250_ARCH = "gfx1250";
+constexpr int64_t GFX1250_WORKSPACE_CAP = 64 * 1024 * 1024;
+
+bool isGfx1250DecodeDevice(const MatchContext& context)
+{
+    const std::string_view arch = context.deviceProperties.gcnArchName;
+    return arch.substr(0, arch.find(':')) == GFX1250_ARCH;
+}
+
 // The contract with the installed descriptor files, which restate these same strings.
 constexpr std::string_view GRAPH_MATCHER_SYMBOL = "hipkernel.flydsl_sdpa_rdna_decode.graph_match";
 constexpr std::string_view KERNEL_MATCHER_SYMBOL = "hipkernel.flydsl_sdpa_rdna_decode.kernel_match";
@@ -143,6 +153,41 @@ int64_t decodeSplits(const SdpaProblem& problem, int64_t rowTiles, int computeUn
     const int64_t byWork = std::max<int64_t>(1, tiles / (DECODE_WAVES * DECODE_MIN_TILES_PER_WAVE));
     const int64_t byDevice = std::max<int64_t>(1, units / groups);
     return std::min({byWork, byDevice, DECODE_MAX_SPLITS});
+}
+
+/// Raw gfx1250 receipts favored powers of two: 4/8 splits for 512/1024 keys at
+/// low occupancy, 16 for a lightly loaded 2K cache, and 32 for sparse 16K–32K
+/// caches. Saturated 2K shapes were best at 1–2. Count column tiles as workgroups:
+/// at D=256 with 8/16 batches of 16 KV heads the winners were 4/2 splits.
+int64_t gfx1250DecodeSplits(const SdpaProblem& problem, int64_t rowTiles, int64_t dvSplit)
+{
+    const auto groups = problem.batch * problem.numKvHeads * rowTiles * dvSplit;
+    const int64_t targetGroups = problem.headDim == 256 ? 1024 : 256;
+    const auto byDevice = std::max<int64_t>(2, targetGroups / groups);
+    const auto keysPerSplit
+        = problem.seqLenKv <= 1024 || (problem.headDim == 256 && groups <= 8) ? 128 : 256;
+    const auto byWork = problem.seqLenKv / keysPerSplit;
+    const auto bytesPerSplit = problem.batch * problem.numHeads
+                               * (problem.headDimV + DECODE_SPLIT_STATS)
+                               * static_cast<int64_t>(sizeof(float));
+    const auto byWorkspace = GFX1250_WORKSPACE_CAP / bytesPerSplit;
+    const auto limit = std::min({int64_t{32}, byWork, byDevice, byWorkspace});
+    int64_t splits = 1;
+    while(splits * 2 <= limit)
+    {
+        splits *= 2;
+    }
+    return splits;
+}
+
+int64_t decodeSplitsFor(const MatchContext& context,
+                        int64_t dvSplit,
+                        const SdpaProblem& problem,
+                        int64_t rowTiles)
+{
+    return isGfx1250DecodeDevice(context)
+               ? gfx1250DecodeSplits(problem, rowTiles, dvSplit)
+               : decodeSplits(problem, rowTiles, context.deviceProperties.multiProcessorCount);
 }
 
 /// The split workspace: a normalized f32 partial O and its row's max and sum per (batch,
@@ -254,6 +299,103 @@ bool decodeServes(const SdpaProblem& problem, bool rowTiled)
                     : (problem.numHeads / problem.numKvHeads) * problem.seqLenQ <= DECODE_ROWS;
 }
 
+/// Dense BHSD or BSHD. Ignore strides on singleton axes, which are never indexed.
+bool gfx1250DenseOperand(const data_objects::TensorAttributes& tensor)
+{
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    for(const auto order : {std::array{HEAD_DIM_AXIS, SEQ_AXIS, HEAD_AXIS, BATCH_AXIS},
+                            std::array{HEAD_DIM_AXIS, HEAD_AXIS, SEQ_AXIS, BATCH_AXIS}})
+    {
+        int64_t extent = 1;
+        bool dense = true;
+        for(const auto axis : order)
+        {
+            const auto dim = dims->Get(axis);
+            const auto next = checkedProduct({extent, dim});
+            if((dim > 1 && strides->Get(axis) != extent) || !next.has_value())
+            {
+                dense = false;
+                break;
+            }
+            extent = *next;
+        }
+        if(dense && checkedProduct({extent, BYTES_PER_ELEMENT}).has_value())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool gfx1250DecodeMatches(const MatchContext& context,
+                          const BoundTokens& bound,
+                          const KernelDefinition& kernel,
+                          const SdpaProblem& problem,
+                          int64_t dvSplit)
+{
+    // This is the measured plain, dense decode path, not a new generic RDNA tier.
+    if(problem.dataType != data_objects::DataType::BFLOAT16 || problem.seqLenQ != 1
+       || (problem.headDim != 128 && problem.headDim != 256)
+       || problem.headDimV != problem.headDim || dvSplit != problem.headDim / 128
+       || problem.seqLenKv < 512 || problem.seqLenKv > 32768
+       || problem.seqLenKv % (DECODE_TILE * DECODE_WAVES) != 0
+       || problem.numHeads / problem.numKvHeads > DECODE_ROWS
+       || integerMetadata(kernel, HEAD_DIM_FIELD) != problem.headDim
+       || integerMetadata(kernel, HEAD_DIM_V_FIELD) != problem.headDim
+       || integerMetadata(kernel, BLOCK_N_FIELD) != DECODE_TILE
+       || integerMetadata(kernel, HAS_BIAS_FIELD) != 0
+       || integerMetadata(kernel, HAS_SINK_FIELD) != 0
+       || integerMetadata(kernel, HAS_DROPOUT_FIELD).value_or(0) != 0)
+    {
+        return false;
+    }
+    const auto binding = flydslSdpaRdnaBinding(bound);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr || binding.rightBound != UNBOUNDED
+       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0
+       || binding.stats != NO_STATS || binding.bias != NO_BIAS || binding.zeroBias
+       || binding.sink != NO_SINK || binding.seqLenQ != NO_SEQ_LEN
+       || binding.seqLenKv != NO_SEQ_LEN || binding.raggedOffsetQ != NO_SEQ_LEN
+       || binding.raggedOffsetKv != NO_SEQ_LEN || binding.rngDump != NO_RNG_DUMP
+       || binding.scaleSource != ScaleSource::BAKED || binding.q == binding.o
+       || attributes->padding_mask() || attributes->dropout_probability().has_value())
+    {
+        return false;
+    }
+    for(const auto uid : {binding.q, binding.k, binding.v, binding.o})
+    {
+        const auto* tensor = findTensor(context, uid);
+        if(tensor == nullptr || !gfx1250DenseOperand(*tensor))
+        {
+            return false;
+        }
+    }
+    const auto splits = gfx1250DecodeSplits(problem, 1, dvSplit);
+    // Inactive waves still issue bounded V loads in the last chunk. Keep their
+    // byte offsets representable before the hardware checks the slice bounds.
+    const auto tiles = problem.seqLenKv / DECODE_TILE;
+    const auto chunk = (tiles + splits - 1) / splits;
+    const auto roundedChunk = (chunk + DECODE_WAVES - 1) / DECODE_WAVES * DECODE_WAVES;
+    const auto lastKey = ((splits - 1) * chunk + roundedChunk) * DECODE_TILE - 1;
+    for(const auto uid : {binding.k, binding.v})
+    {
+        const auto stride = requireTensor(context, uid).strides()->Get(SEQ_AXIS);
+        const auto lastRow = checkedProduct({lastKey, stride, BYTES_PER_ELEMENT});
+        if(!lastRow || *lastRow > KV_SLICE_BYTE_LIMIT - problem.headDim * BYTES_PER_ELEMENT)
+        {
+            return false;
+        }
+    }
+    const auto bytes = decodeWorkspaceBytes(problem, splits);
+    const auto mainGrid = checkedProduct({problem.batch, problem.numKvHeads, splits, dvSplit});
+    // HIP also limits gridDim.x * blockDim.x to UINT32_MAX.
+    return bytes && *bytes <= static_cast<size_t>(GFX1250_WORKSPACE_CAP) && mainGrid
+           && *mainGrid <= UINT32_MAX / (DECODE_WAVES * WAVE_SIZE)
+           && problem.batch * problem.numHeads <= UINT32_MAX / DECODE_MERGE_THREADS
+           && decodeMergeReaches(context, bound, problem, splits);
+}
+
 /**
  * @brief Kernel-scoped applicability: does THIS candidate's baked metadata fit the graph?
  *
@@ -265,6 +407,11 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
                                        const BoundTokens& bound,
                                        const KernelDefinition& kernel)
 {
+    const bool gfx1250Object = kernel.arch.size() == 1 && kernel.arch.front() == GFX1250_ARCH;
+    if(gfx1250Object != isGfx1250DecodeDevice(context))
+    {
+        return false;
+    }
     SdpaProblem problem;
     if(!familyMatches(context, bound, kernel, problem))
     {
@@ -284,6 +431,10 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
        || stringMetadata(kernel, MERGE_SYMBOL_FIELD).value_or("").empty())
     {
         return false;
+    }
+    if(gfx1250Object)
+    {
+        return gfx1250DecodeMatches(context, bound, kernel, problem, *dvSplit);
     }
     const auto splits = decodeSplits(problem,
                                      decodeRowTiles(problem, decodeRowTiled(kernel)),
@@ -516,12 +667,20 @@ public:
         auto problem
             = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
         problem.headDimV = requireTensor(context, binding.v).dims()->Get(HEAD_DIM_AXIS);
-        const auto bytes
-            = decodeWorkspaceBytes(problem,
-                                   decodeSplits(problem,
-                                                decodeRowTiles(problem, decodeRowTiled(kernel)),
-                                                context.deviceProperties.multiProcessorCount));
-        if(!bytes.has_value())
+        const auto dvSplit = decodeColumnSplit(kernel);
+        if(!dvSplit.has_value()
+           || (isGfx1250DecodeDevice(context)
+               && !flydslSdpaRdnaDecodeKernelMatches(context, bound, kernel)))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_rdna_decode: invalid workspace geometry");
+        }
+        const auto rowTiles = decodeRowTiles(problem, decodeRowTiled(kernel));
+        const auto bytes = decodeWorkspaceBytes(
+            problem, decodeSplitsFor(context, *dvSplit, problem, rowTiles));
+        if(!bytes.has_value()
+           || (isGfx1250DecodeDevice(context)
+               && *bytes > static_cast<size_t>(GFX1250_WORKSPACE_CAP)))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_rdna_decode: workspace overflows");
@@ -542,6 +701,12 @@ public:
         // kernel_match declines a candidate without a usable column split, so this is
         // defence in depth.
         const auto dvSplit = decodeColumnSplit(kernel);
+        if(isGfx1250DecodeDevice(context)
+           && !flydslSdpaRdnaDecodeKernelMatches(context, bound, kernel))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_rdna_decode: invalid gfx1250 launch");
+        }
         if(!dvSplit.has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -575,8 +740,7 @@ public:
         // DECODE_WAVES waves per (batch, KV head, split, output-column tile), by 16-row
         // tile along y; the merge, one workgroup per (batch, query head, position).
         const auto rowTiles = decodeRowTiles(problem, decodeRowTiled(kernel));
-        const int64_t splits
-            = decodeSplits(problem, rowTiles, context.deviceProperties.multiProcessorCount);
+        const int64_t splits = decodeSplitsFor(context, *dvSplit, problem, rowTiles);
         const auto mergeSymbol = stringMetadata(kernel, MERGE_SYMBOL_FIELD);
         const auto mainGrid = checkedProduct({problem.batch, problem.numKvHeads, splits, *dvSplit});
         const auto mergeGrid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
@@ -700,6 +864,11 @@ public:
         const auto& b = preparedSdpa.biasStrides();
 
         const auto splits = preparedSdpa.splits();
+        if(splits > 1 && workspace == nullptr)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_rdna_decode: missing split workspace");
+        }
         // The workspace is the partial O (f32, head_dim per row and split) followed by
         // each split row's (max, sum) pair, DECODE_SPLIT_STATS f32s; unused with one split.
         void* wsO = splits > 1 ? workspace : nullptr;

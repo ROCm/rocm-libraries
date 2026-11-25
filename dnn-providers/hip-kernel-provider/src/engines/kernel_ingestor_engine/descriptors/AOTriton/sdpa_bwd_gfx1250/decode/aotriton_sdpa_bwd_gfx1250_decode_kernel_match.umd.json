@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "cfb4ae81-fab2-53d9-b9c9-d6fe93b013f6",
+  "name": "AOTriton gfx1250 SDPA backward decode: exact geometry match",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250_decode.kernel_match"
+}

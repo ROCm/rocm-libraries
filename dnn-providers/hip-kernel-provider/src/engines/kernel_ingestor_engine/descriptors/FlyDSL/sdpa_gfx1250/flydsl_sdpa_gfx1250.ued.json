@@ -15,7 +15,8 @@
     "block_n",
     "dv_split",
     "hd_pair",
-    "q_resident"
+    "q_resident",
+    "fp32_wmma"
   ],
   "behavior_notes": [
     "supports_graph_capture"

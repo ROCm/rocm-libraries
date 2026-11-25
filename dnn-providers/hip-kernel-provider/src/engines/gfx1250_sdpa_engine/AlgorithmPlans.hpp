@@ -21,7 +21,7 @@ std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap);
 
-enum class BackwardTier { Grouped, RowDelta, Scalar };
+enum class BackwardTier { Grouped, RowDelta, Scalar, SingleVisibleKey };
 // A rocBLAS-free preview. Grouped is a preference, not a guarantee that
 // rocBLAS's exact scratch requirement will fit the cap.
 struct BackwardPreview

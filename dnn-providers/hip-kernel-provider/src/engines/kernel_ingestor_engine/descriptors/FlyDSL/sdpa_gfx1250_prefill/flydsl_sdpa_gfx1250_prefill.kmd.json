@@ -64,6 +64,11 @@
       "name": "aligned_causal",
       "type": "int",
       "default_value": 0
+    },
+    {
+      "name": "single_kv_tile",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

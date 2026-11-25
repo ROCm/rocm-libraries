@@ -9,6 +9,9 @@
 #if defined(HIPDNN_ENGINE_FLYDSL) || defined(HIPDNN_ENGINE_AOTRITON_BWD)
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #endif
+#ifdef HIPDNN_ENGINE_FLYDSL
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -159,6 +162,128 @@ private:
 };
 } // namespace
 
+#ifdef HIPDNN_ENGINE_FLYDSL
+namespace
+{
+enum class ForwardPreference
+{
+    Unchanged,
+    General,
+    Prefill,
+};
+
+ForwardPreference
+    preferDenseLowPrecisionForward(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
+{
+    using namespace kernel_ingestor_engine::flydsl_sdpa_rdna;
+    namespace gfx = kernel_ingestor_engine::flydsl_sdpa_gfx1250;
+    namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+    const auto bound = gfx::graphMatches(context, false);
+    if(!bound)
+    {
+        return ForwardPreference::Unchanged;
+    }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    if(binding.packed() || binding.padded() || binding.stats != NO_STATS
+       || binding.bias != NO_BIAS || binding.sink != NO_SINK || binding.dropsOut()
+       || binding.leftBound != UNBOUNDED || binding.scaleSource != ScaleSource::BAKED)
+    {
+        return ForwardPreference::Unchanged;
+    }
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    const auto& o = requireTensor(context, binding.o);
+    const auto p = problemFor(q, k);
+    for(const auto* t : {&q, &k, &v, &o})
+    {
+        const auto width = t->dims()->Get(HEAD_DIM_AXIS);
+        const auto heads = t->dims()->Get(HEAD_AXIS);
+        const auto rows = t->dims()->Get(SEQ_AXIS);
+        const auto pitch = checkedProduct({width, heads});
+        const auto span = checkedProduct({width, heads, rows});
+        const auto headPitch = checkedProduct({width, rows});
+        const auto& strides = *t->strides();
+        const bool bshd = pitch && (heads == 1 || strides.Get(HEAD_AXIS) == width)
+                          && (rows == 1 || strides.Get(SEQ_AXIS) == *pitch);
+        const bool bhsd = p.headDim == 128 && p.seqLenQ >= 1024 && p.seqLenKv >= 1024
+                          && binding.rightBound == UNBOUNDED && headPitch
+                          && (heads == 1 || strides.Get(HEAD_AXIS) == *headPitch)
+                          && (rows == 1 || strides.Get(SEQ_AXIS) == width);
+        if(width != p.headDim || !span || strides.Get(HEAD_DIM_AXIS) != 1 || (!bshd && !bhsd)
+           || (p.batch > 1 && strides.Get(BATCH_AXIS) != *span))
+        {
+            return ForwardPreference::Unchanged;
+        }
+    }
+    if(v.dims()->Get(HEAD_AXIS) != p.numKvHeads)
+    {
+        return ForwardPreference::Unchanged;
+    }
+    const auto group = p.numHeads / p.numKvHeads;
+    const auto masked = binding.rightBound == 0;
+    const auto unmasked = binding.rightBound == UNBOUNDED;
+    if((p.headDim == 59 || p.headDim == 64) && p.dataType == fb::DataType::HALF
+       && masked && binding.alignBottomRight == 0 && group == 1 && p.seqLenQ <= 128)
+    {
+        return ForwardPreference::Prefill;
+    }
+    if(p.headDim == 256 && p.dataType == fb::DataType::BFLOAT16 && masked
+       && p.seqLenQ >= 1024)
+    {
+        return ForwardPreference::General;
+    }
+    if(p.headDim == 64)
+    {
+        if(masked && p.seqLenQ >= 512)
+        {
+            return ForwardPreference::General;
+        }
+        if(unmasked && p.dataType == fb::DataType::BFLOAT16 && p.seqLenQ == 1
+           && group == 1 && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048)
+        {
+            return ForwardPreference::Prefill;
+        }
+    }
+    if(p.headDim != 128 || (group != 1 && group != 4 && group != 8))
+    {
+        return ForwardPreference::Unchanged;
+    }
+    if(unmasked && p.seqLenQ >= 1024 && p.seqLenKv >= 1024)
+    {
+        return ForwardPreference::Prefill;
+    }
+    if(unmasked && group == 1 && p.seqLenQ <= 128 && p.seqLenKv <= 256
+       && p.batch * p.numHeads >= 256)
+    {
+        return ForwardPreference::General;
+    }
+    if(!masked)
+    {
+        return ForwardPreference::Unchanged;
+    }
+    if(binding.alignBottomRight == 0 && p.seqLenQ <= 128)
+    {
+        return ForwardPreference::Prefill;
+    }
+    if(p.seqLenQ < 256)
+    {
+        return ForwardPreference::Unchanged;
+    }
+    // Short top-left prefixes and high-grid, medium MHA favor the smaller
+    // general workgroups; the prefill tile wins with enough keys to pipeline.
+    if((binding.alignBottomRight == 0 && p.seqLenQ <= 256 && p.seqLenKv >= 4096)
+       || (group == 1 && p.seqLenQ == p.seqLenKv
+           && ((p.numHeads >= 40 && p.seqLenQ >= 1024 && p.seqLenQ <= 2048)
+               || (p.dataType == fb::DataType::HALF && p.seqLenQ <= 512))))
+    {
+        return ForwardPreference::General;
+    }
+    return ForwardPreference::Prefill;
+}
+} // namespace
+#endif
+
 void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<int64_t>& ids)
 {
     using hipdnn_data_sdk::utilities::engineNameToId;
@@ -170,7 +295,10 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     const auto fwd = engineNameToId("hipkernel:flydsl_sdpa_gfx1250");
     const auto prefill = engineNameToId("hipkernel:flydsl_sdpa_gfx1250_prefill");
     const auto aot = engineNameToId("hipkernel:aotriton_sdpa_gfx1250");
+    const auto flyDecode = engineNameToId("hipkernel:flydsl_sdpa_rdna_decode");
+    const auto directTail = engineNameToId("hipkernel:aotriton_sdpa_gfx1250_direct_tail");
     const auto aotBwd = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250");
+    const auto aotBwdDecode = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250_decode");
     const auto flyBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
     const auto available = [&](int64_t id) { return std::find(ids.begin(), ids.end(), id); };
     const auto prefer = [&](int64_t first, int64_t second) {
@@ -183,7 +311,10 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     };
     if(ids.size() < 2 || graph.nodeCount() != 1
        || (available(split) == ids.end() && available(prefill) == ids.end()
+           && available(flyDecode) == ids.end() && available(directTail) == ids.end()
+           && (available(fwd) == ids.end() || available(aot) == ids.end())
            && available(grouped) == ids.end()
+           && available(aotBwdDecode) == ids.end()
            && (available(aotBwd) == ids.end() || available(flyBwd) == ids.end())))
     {
         return;
@@ -204,7 +335,13 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             prefer(split, other);
         }
 #ifdef HIPDNN_ENGINE_FLYDSL
-        if(available(prefill) != ids.end() && ingestor::shouldPreferAlignedGfx1250Prefill(context))
+        if(available(prefill) != ids.end() && ingestor::shouldPreferDenseGfx1250Prefill(context))
+        {
+            prefer(prefill, fwd);
+            prefer(prefill, aot);
+        }
+        else if(available(prefill) != ids.end()
+                && ingestor::shouldPreferAlignedGfx1250Prefill(context))
         {
             // Applicability alone may have come from the generic prefill objects.
             static const bool hasAligned = [] {
@@ -236,7 +373,32 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
                 prefer(prefill, aot);
             }
         }
+        else
+        {
+            switch(preferDenseLowPrecisionForward(context))
+            {
+            case ForwardPreference::General:
+                prefer(fwd, prefill);
+                prefer(fwd, aot);
+                break;
+            case ForwardPreference::Prefill:
+                prefer(prefill, fwd);
+                prefer(prefill, aot);
+                break;
+            case ForwardPreference::Unchanged:
+            default:
+                break;
+            }
+        }
+        for(const auto other : {split, fwd, prefill, aot})
+        {
+            prefer(flyDecode, other);
+        }
 #endif
+        for(const auto other : {flyDecode, split, fwd, prefill, aot})
+        {
+            prefer(directTail, other);
+        }
     }
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
     else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
@@ -296,6 +458,22 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
                 prefer(aotBwd, grouped);
                 prefer(aotBwd, flyBwd);
             }
+        }
+    }
+    else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes)
+    {
+        // Keep the split fallback ahead of hosted AOTriton when both apply.
+        // Descriptor discovery order can change as optional packs are added.
+        prefer(flyBwd, aotBwd);
+    }
+    if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+       && available(aotBwdDecode) != ids.end())
+    {
+        // The decode catalog admits only measured, packed single-query graphs.
+        // Rank it without changing the relative order of the fallback engines.
+        for(const auto other : {grouped, aotBwd, flyBwd})
+        {
+            prefer(aotBwdDecode, other);
         }
     }
 }

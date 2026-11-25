@@ -312,6 +312,7 @@ GRAPH_DETERMINED_FIELDS = {
     "grid",
     "gqa_ratio",
     "aligned_causal",
+    "single_kv_tile",
     "head_pad_op",
     "dropout_mask_op",
 }
@@ -349,6 +350,7 @@ TUNING_FIELDS = {
     "num_stream_buffers",
     "vec_tail",
     "q_resident",
+    "fp32_wmma",
     "query_tiles",
 }
 
@@ -382,7 +384,8 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # gfx90a rows, so the rows of every other arch (and the unset rows) do not carry it.
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_prep": {"vec_tail": -1},
-    "sdpa_gfx1250_prefill": {"aligned_causal": 0},
+    "sdpa_gfx1250": {"fp32_wmma": 0},
+    "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0},
 }
 
 
@@ -517,6 +520,10 @@ GFX1250_OPS = frozenset(
 GFX1250_BWD_OPS = frozenset(SPLIT_SLOT_OPS)
 
 
+def is_gfx1250_decode(op: str, arch: str) -> bool:
+    return arch == "gfx1250" and op == "sdpa_rdna_decode"
+
+
 def is_gfx1250_bwd(op: str, arch: str) -> bool:
     return arch == "gfx1250" and op in GFX1250_BWD_OPS
 
@@ -533,7 +540,7 @@ def validate_toolchain(op: str, arch: str, toolchain: dict, where: str) -> None:
     from generators import _flydsl_env, _gfx1250_env
 
     backward = is_gfx1250_bwd(op, arch)
-    concrete = backward or op in GFX1250_OPS
+    concrete = backward or op in GFX1250_OPS or is_gfx1250_decode(op, arch)
     expected = _gfx1250_env if concrete else _flydsl_env
     if toolchain.get("flydsl_version") != expected.FLYDSL_VERSION:
         raise ValueError(
@@ -585,10 +592,17 @@ def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
     from generators._instances import instances_for
 
     op = manifest["op"]
-    backward = is_gfx1250_bwd(op, manifest["arch"])
-    if op not in GFX1250_OPS and not backward:
+    arch = manifest["arch"]
+    backward = is_gfx1250_bwd(op, arch)
+    if is_gfx1250_decode(op, arch):
+        from generators import gen_sdpa_rdna_decode_gfx1250 as decode
+
+        rows = decode.instances()
+    elif op in GFX1250_OPS or backward:
+        rows = instances_for(op, arch)
+    else:
         return
-    expected = [row.to_record() for row in instances_for(op, manifest["arch"])]
+    expected = [row.to_record() for row in rows]
     actual = [
         {
             key: record.get(key)
@@ -702,6 +716,10 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             from generators import gen_sdpa_gfx1250_bwd as bwd
 
             current = bwd.cohort_digest(op)
+        elif is_gfx1250_decode(op, arch):
+            from generators import gen_sdpa_rdna_decode_gfx1250 as decode
+
+            current = decode.cohort_digest()
         else:
             current = inputs_digest(op, arch)
         if recorded != current:
@@ -780,6 +798,10 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                     raise ValueError(
                         f"{where}: manifest wave/workgroup facts disagree with ELF"
                     )
+            if is_gfx1250_decode(op, arch):
+                fields = decode.abi_fields(data, record["knobs"]["merge_symbol"], where)
+                if any(record.get(key) != value for key, value in fields.items()):
+                    raise ValueError(f"{where}: gfx1250 decode manifest disagrees with ELF")
             if backward:
                 bwd.verify_record(op.removeprefix("sdpa_bwd_"), record, data, described, where)
             verify_generic(data, arch, where)

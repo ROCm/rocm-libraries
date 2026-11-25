@@ -52,7 +52,7 @@ enum Operand : size_t
 
 struct Schedule
 {
-    int b, h, hk, sq, sk;
+    int b, h, hk, sq, sk, dim;
     bool bshd;
     int bfSplits, f16Splits;
     bool allowIntermediateSplits = false;
@@ -61,10 +61,14 @@ struct Schedule
 // Four waves throughout. Keep Q32 GQA single-pass: integrated replay did
 // not recover the cost of the merge or justify its 2 MiB scratch.
 constexpr Schedule SCHEDULES[] = {
-    {1, 32, 8, 1, 2048, true, 16, 16, true},
-    {4, 32, 8, 1, 4096, false, 8, 16},
-    {1, 16, 1, 16, 4096, true, 8, 8},
-    {2, 32, 8, 32, 1024, true, 1, 1},
+    {1, 32, 8, 1, 2048, D, true, 16, 16, true},
+    {4, 32, 8, 1, 4096, D, false, 8, 16},
+    {1, 16, 1, 16, 4096, D, true, 8, 8},
+    {2, 32, 8, 32, 1024, D, true, 1, 1},
+    // BF16 MHA has one live query row per CTA. Split the K/V scan to
+    // populate the device at B8 without over-splitting the B16 wave grid.
+    {8, 16, 16, 1, 2048, 256, true, 8, 1, true},
+    {16, 16, 16, 1, 2048, 256, true, 4, 1, true},
 };
 
 struct Match
@@ -329,12 +333,12 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
                                       1, MAX_PAGED_SPLITS);
     bool exact = false;
     bool allowIntermediateSplits = false;
-    if(d == D && args.left < 0 && args.right < 0)
+    if(args.left < 0 && args.right < 0)
     {
         for(const auto& s : SCHEDULES)
         {
-            if(b == s.b && h == s.h && hk == s.hk && sq == s.sq && sk == s.sk
-               && layout[s.bshd])
+            if(d == s.dim && b == s.b && h == s.h && hk == s.hk && sq == s.sq
+               && sk == s.sk && layout[s.bshd])
             {
                 splits = m.bf16 ? s.bfSplits : s.f16Splits;
                 exact = true;

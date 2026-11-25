@@ -47,6 +47,7 @@ constexpr int64_t ALIGNED_CAUSAL_MAX_SEQUENCE = 1024;
 constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
 constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
 constexpr std::string_view ALIGNED_CAUSAL_FIELD = "aligned_causal";
+constexpr std::string_view SINGLE_KV_TILE_FIELD = "single_kv_tile";
 
 // The m32x8 performance family serves dense and compact ragged sequences.
 // Padding/used lengths need a tail fill absent from this algorithm; the broad
@@ -226,6 +227,32 @@ bool kernelMatches(const MatchContext& context,
        || (*alignedCausal != 0
            && (*alignedCausal != 1 || *tiles != 1 || integerMetadata(kernel, BLOCK_N_FIELD) != 64
                || !matchesAlignedCausalGraph(binding, q, k, v, o))))
+    {
+        return false;
+    }
+    const auto singleKvTile = integerMetadata(kernel, SINGLE_KV_TILE_FIELD).value_or(0);
+    if(singleKvTile != 0)
+    {
+        const bool wide = problem.headDim == 256;
+        const int64_t blockN = wide ? 64 : 128;
+        // The wide schedule is qualified for single-query decode only.
+        const int64_t maxQuery = wide ? 1 : blockN;
+        if(singleKvTile != 1 || *alignedCausal != 0 || *tiles != 1
+           || integerMetadata(kernel, BLOCK_N_FIELD) != blockN
+           || (!wide && problem.headDim != 64 && problem.headDim != 128)
+           || problem.headDim != problem.headDimV || binding.packed() || binding.sink != NO_SINK
+           || binding.leftBound != UNBOUNDED || binding.rightBound != 0
+           || binding.alignBottomRight != 0 || problem.seqLenQ > maxQuery)
+        {
+            return false;
+        }
+    }
+    // The smaller streaming tile is tuned for dense, multi-tile causal prefill.
+    // Leave windows, compact sequences and short prefixes on the existing tiers.
+    if(problem.headDim == 128 && problem.headDimV == 128 && *tiles == 1
+       && integerMetadata(kernel, BLOCK_N_FIELD) == 64 && singleKvTile == 0
+       && (binding.packed() || binding.sink != NO_SINK || binding.leftBound != UNBOUNDED
+           || binding.rightBound != 0 || problem.seqLenQ < 256))
     {
         return false;
     }
@@ -457,6 +484,51 @@ bool shouldPreferAlignedGfx1250Prefill(const MatchContext& context)
                                      requireTensor(context, binding.v),
                                      requireTensor(context, binding.o))
            && statsSpanFits(context, binding);
+}
+
+bool shouldPreferDenseGfx1250Prefill(const MatchContext& context)
+{
+    const auto bound = graphMatches(context);
+    if(!bound)
+    {
+        return false;
+    }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    if(binding.packed() || binding.stats != NO_STATS || binding.sink != NO_SINK
+       || binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED
+       || binding.scaleSource != ScaleSource::BAKED)
+    {
+        return false;
+    }
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    const auto& o = requireTensor(context, binding.o);
+    const auto p = problemFor(q, k);
+    // Both engines already accept the graph. Promote only the measured
+    // unequal-width, unmasked prefill family, not short/decode or masked rows.
+    if(p.dataType != data_objects::DataType::BFLOAT16 || p.headDim != 192
+       || p.seqLenQ != p.seqLenKv
+       || p.seqLenQ < 2048 || p.seqLenQ > 32768 || p.seqLenQ % 128 != 0
+       || p.numHeads != p.numKvHeads || v.dims()->Get(HEAD_DIM_AXIS) != 128
+       || o.dims()->Get(HEAD_DIM_AXIS) != 128)
+    {
+        return false;
+    }
+    for(const auto* t : {&q, &k, &v, &o})
+    {
+        const auto width = t->dims()->Get(HEAD_DIM_AXIS);
+        const auto row = checkedProduct({p.numHeads, width});
+        const auto batch = checkedProduct({p.seqLenQ, p.numHeads, width});
+        if(!row || !batch || t->dims()->Get(HEAD_AXIS) != p.numHeads
+           || t->strides()->Get(HEAD_DIM_AXIS) != 1 || t->strides()->Get(HEAD_AXIS) != width
+           || t->strides()->Get(SEQ_AXIS) != *row
+           || (p.batch > 1 && t->strides()->Get(BATCH_AXIS) != *batch))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 void registerFlydslSdpaGfx1250PrefillSymbols(SymbolScope<Handle>& scope)

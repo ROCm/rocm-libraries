@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "id": "27ab21d4-ad39-592b-9104-031e9e4f5da3",
+  "name": "AOTriton gfx1250 direct-tail SDPA variant fields",
+  "fields": [
+    {"name": "abi", "type": "string"},
+    {"name": "dtype", "type": "string"},
+    {"name": "layout", "type": "string"},
+    {"name": "head_dim", "type": "int"},
+    {"name": "group", "type": "int"},
+    {"name": "causal_type", "type": "int"},
+    {"name": "heads_q", "type": "int"},
+    {"name": "max_batch", "type": "int"},
+    {"name": "min_seq_q", "type": "int"},
+    {"name": "max_seq_q", "type": "int"},
+    {"name": "min_seq_kv", "type": "int"},
+    {"name": "max_seq_kv", "type": "int"},
+    {"name": "single_tile", "type": "int"},
+    {"name": "block_m", "type": "int"},
+    {"name": "block_n", "type": "int"},
+    {"name": "block_size", "type": "int"},
+    {"name": "shared_bytes", "type": "int"},
+    {"name": "kernarg_size", "type": "int"}
+  ]
+}

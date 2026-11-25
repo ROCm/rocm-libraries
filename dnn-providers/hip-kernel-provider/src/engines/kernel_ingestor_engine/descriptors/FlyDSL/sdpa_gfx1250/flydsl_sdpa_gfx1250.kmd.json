@@ -70,6 +70,11 @@
     {
       "name": "dropout_mask_op",
       "type": "string"
+    },
+    {
+      "name": "fp32_wmma",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

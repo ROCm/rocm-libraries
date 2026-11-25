@@ -134,6 +134,9 @@ struct MatchOptions
     bool acceptValueHeads = false;
     /// The device resolves finite bottom-right windows from the actual lengths.
     bool acceptPerSequenceBottomRightWindow = false;
+    /// Allow unaligned row, head and batch strides for element-masked data loads/stores.
+    /// Bias, Stats, runtime lengths and declared base alignment keep their own checks.
+    bool acceptUnalignedDataStrides = false;
 };
 
 /// What the split engine opts into: every option.
@@ -846,8 +849,8 @@ private:
     /// more than one row has a non-zero stride on every operand (padding rows read zero through
     /// the row bound, and an aliased row would feed them data). DT-8: a head dim that is not a
     /// multiple of 8 (4 for FLOAT) needs a smallest stride of at least ceil8(D) (ceil4(D)).
-    /// DT-9: the per-head slab,
-    /// padding rows included, fits. LY-5: output elements do not overlap.
+    /// DT-9: the per-head slab, padding rows included, fits. LY-5: output elements do not overlap.
+    /// Engines with element masks can opt out of vector stride and storage padding rules.
     Verdict checkTensorLayout(
         const Operand& operand, int64_t headDim, bool isOutput, bool ragged, bool queryAxis)
     {
@@ -872,7 +875,7 @@ private:
                 continue;
             }
             const int64_t stride = strides.Get(axis);
-            if(stride < 0 || stride % vectorElements() != 0)
+            if(stride < 0 || (!_options.acceptUnalignedDataStrides && stride % vectorElements() != 0))
             {
                 return Decline{"layout",
                                describe(operand) + " stride " + std::to_string(stride) + " on axis "
@@ -893,8 +896,9 @@ private:
                 smallest = std::min(smallest, stride);
             }
         }
-        const int64_t padded = ceilToVector(headDim, vectorElements());
-        if(headDim % vectorElements() != 0
+        const int64_t padded
+            = _options.acceptUnalignedDataStrides ? headDim : ceilToVector(headDim, vectorElements());
+        if(!_options.acceptUnalignedDataStrides && headDim % vectorElements() != 0
            && (smallest == std::numeric_limits<int64_t>::max() || smallest < padded))
         {
             return Decline{"layout",
