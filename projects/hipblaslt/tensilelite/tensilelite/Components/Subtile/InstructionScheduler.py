@@ -387,15 +387,13 @@ def selectScaleShadowPlan(
     """
     c0Reads = {}
     tensorByRegister = {}
+    scaleTensors = _scaleOperandTensors(c0Instructions)
     for inst in c0Instructions:
         if not isinstance(inst, LocalReadInstruction):
             continue
         destination = _registerIndex(getattr(inst, "dst", None))
-        comment = getattr(inst, "comment", "")
-        tensor = next(
-            (name for name in ("SA", "SB") if comment.startswith(name + " ")),
-            None)
-        if destination is None or tensor is None:
+        tensor = scaleTensors.get(destination)
+        if tensor is None:
             continue
         c0Reads.setdefault(destination, copy.deepcopy(inst))
         tensorByRegister[destination] = tensor
@@ -492,9 +490,7 @@ def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
         elif _isBarrier(inst) and issued >= firstHalfMfmas:
             break
         elif _isDsRead(inst):
-            comment = getattr(inst, "comment", "") or ""
-            if comment.startswith(("SA ", "SB ")):
-                pending.discard(_registerIndex(getattr(inst, "dst", None)))
+            pending.discard(_registerIndex(getattr(inst, "dst", None)))
     return not pending
 
 
@@ -516,17 +512,17 @@ def dropEntryScaleReads(emitted3d, entryRegisters):
                 instructions = emitted.instructions
                 metadata = emitted.instructionMetadata
                 aligned = len(metadata) == len(instructions)
+                scaleModule = (
+                    emitted.opType == "lr"
+                    and emitted.source.tensor in ("SA", "SB"))
                 kept = []
                 keptMeta = []
                 for index, inst in enumerate(instructions):
                     destination = _registerIndex(getattr(inst, "dst", None))
-                    comment = getattr(inst, "comment", "") or ""
                     scaleRead = (
-                        isinstance(inst, LocalReadInstruction)
+                        scaleModule
+                        and isinstance(inst, LocalReadInstruction)
                         and destination is not None
-                        and (
-                            comment.startswith("SA ")
-                            or comment.startswith("SB "))
                     )
                     if scaleRead and (
                             destination in entryRegisters
@@ -721,15 +717,6 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
             or getattr(inst, "kmcnt", -1) == 0
         )
 
-    def instText(inst):
-        return " ".join(
-            part for part in (
-                getattr(inst, "comment", "") or "",
-                getattr(inst, "text", "") or "",
-                getattr(inst, "name", "") or "",
-            )
-            if part)
-
     prefix = items[:mfmaPos[0]]
     waitAt = next(
         (
@@ -744,24 +731,18 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         end = mfmaPos[rank + 1] if rank + 1 < len(mfmaPos) else len(items)
         shadows.append(items[pos + 1:end])
 
-    def swapFlat(tensor):
-        needle = f"swap MX{tensor} LR"
-        index = next(
+    def swapFlat(entry):
+        # The LR swap xors the read's address VGPR to the other buffer half.
+        address = _registerIndex(_dsReadDstAddr(entry["readTemplate"])[1])
+        if address is None:
+            return None
+        return next(
             (
                 found for found, inst in enumerate(items)
-                if needle in instText(inst)
+                if isinstance(inst, VXorB32)
+                and _registerIndex(inst.dst) == address
             ),
             None)
-        if index is None:
-            return None
-        # The banner can be scheduled just after the xor it describes.
-        # The xor is the pointer change.
-        cursor = index - 1
-        while cursor >= 0 and type(items[cursor]).__name__ == "TextBlock":
-            cursor -= 1
-        if cursor >= 0 and type(items[cursor]).__name__ == "VXorB32":
-            return cursor
-        return index
 
     def region(flatIndex):
         if flatIndex < mfmaPos[0]:
@@ -774,8 +755,8 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
                 return ("shadow", rank)
         return None
 
-    def beforeSwap(tensor, where):
-        flat = swapFlat(tensor)
+    def beforeSwap(entry, where):
+        flat = swapFlat(entry)
         if flat is None:
             return True
         loc = region(flat)
@@ -796,6 +777,8 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         later = c1Mfmas - 1 - entry["lastC1Mfma"]
         return later + edge + 1 >= _SCALE_SOURCE_WAR_MFMA_GAP
 
+    refreshed = {}
+
     def makeRead(entry, where):
         read = copy.deepcopy(entry["readTemplate"])
         read.comment = (
@@ -804,6 +787,7 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
             f"{entry['tensor']} canonical=v{entry['canonicalVgpr']} "
             f"last-use=M{entry['lastC1Mfma']}"
         )
+        refreshed[id(read)] = entry["canonicalVgpr"]
         return read
 
     prologue = []
@@ -813,14 +797,14 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
             entries,
             key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
         if clearsRetain(entry, _LOOP_CONTROL_INSTRUCTIONS) and beforeSwap(
-                entry["tensor"], ("prologue",)):
+                entry, ("prologue",)):
             prologue.append(makeRead(entry, "next C0 prologue"))
             continue
         # One short of the prologue gap.  The entry wait sits before
         # this write, so it counts, and the write is still before mfma 0.
         if (entry["firstC0Mfma"] == 0
                 and clearsRetain(entry, _SOURCE_WAR_LOOP_EDGE)
-                and beforeSwap(entry["tensor"], ("postwait",))):
+                and beforeSwap(entry, ("postwait",))):
             postwait.append(makeRead(entry, "next C0 before mfma 0"))
             continue
         placed = False
@@ -828,7 +812,7 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         for target in range(minimum, entry["firstC0Mfma"]):
             if target >= len(shadows):
                 break
-            if not beforeSwap(entry["tensor"], ("shadow", target)):
+            if not beforeSwap(entry, ("shadow", target)):
                 break
             occupied = (
                 _physicalInstructionCount(shadows[target])
@@ -852,16 +836,6 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
         rebuilt.extend(shadows[rank])
         rebuilt.extend(shadowAdds[rank])
 
-    def canonical(inst):
-        comment = getattr(inst, "comment", "") or ""
-        marker = "canonical=v"
-        if marker not in comment or "refresh next C0 entry scale in " not in comment:
-            return None
-        if "prior C1 shadow" in comment:
-            return None
-        text = comment.split(marker, 1)[1].split(" ", 1)[0]
-        return int(text) if text.isdigit() else None
-
     def usesRegister(inst, vgpr):
         if not isinstance(inst, MXMFMAInstruction):
             return False
@@ -871,7 +845,7 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
 
     waited = []
     for index, inst in enumerate(rebuilt):
-        vgpr = canonical(inst)
+        vgpr = refreshed.get(id(inst))
         if vgpr is None:
             continue
         consumer = next(
@@ -899,6 +873,26 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
 
 _isDsRead = lambda x: isinstance(x, LocalReadInstruction)
 _isMfma = lambda x: isinstance(x, (MFMAInstruction, MXMFMAInstruction))
+_SCALE_SRDS = ("SrdMXSA", "SrdMXSB")
+
+
+def _isScaleLoad(inst) -> bool:
+    """A buffer load through the MXSA or MXSB SRD."""
+    return _isBufferLoad(inst) and any(
+        getattr(getattr(param, "regName", None), "name", None) in _SCALE_SRDS
+        for param in inst.getParams())
+
+
+def _scaleOperandTensors(instructions):
+    """VGPR index -> 'SA' or 'SB' for each scale operand of the scaled MFMAs."""
+    tensors = {}
+    for inst in instructions:
+        if isinstance(inst, MXMFMAInstruction):
+            for tensor, register in (("SA", inst.mxsa), ("SB", inst.mxsb)):
+                index = _registerIndex(register)
+                if index is not None:
+                    tensors[index] = tensor
+    return tensors
 # Waits _relaxCrossedFences turned into lgkmcnt(N). Instruction objects cannot
 # carry a Python attribute, so they are recorded by id. emitMainAndExitLoops
 # clears the set around each kernel.
@@ -2845,16 +2839,16 @@ def _halfCellOrderSafe(sequence, cellOf, pathOrders, modules):
     return True
 
 
-def _crossCellReadFloors(readPath, mfmas, start, end, openGap):
+def _crossCellReadFloors(readPath, mfmas, start, end, openGap, scaleModules=frozenset()):
     """Earliest gap for each item of a later cell's read path in its half.
 
     A ds_read may leave its cell for an earlier one once its LDS data is
     there, which is from openGap, the half's barrier, on. It still issues
     an MFMA after every MFMA ahead of its cell that reads its destination.
-    A scale read stays in its cell: its last reader can sit in the half
-    before, within the scale-source retain distance. So does a read whose
-    destination an MFMA of its own cell reads. Floors never decrease
-    along the path.
+    A scale read (scaleModules holds their module ids) stays in its cell:
+    its last reader can sit in the half before, within the scale-source
+    retain distance. So does a read whose destination an MFMA of its own
+    cell reads. Floors never decrease along the path.
     """
     operands = [
         (set().union(*(_vgprIndices(getattr(m, name, None)) for name in ("a", "b"))),
@@ -2862,10 +2856,10 @@ def _crossCellReadFloors(readPath, mfmas, start, end, openGap):
         for m in mfmas]
     scales = set().union(*(scale for _data, scale in operands))
     floor, floors = openGap, []
-    for _mid, inst in readPath:
+    for mid, inst in readPath:
         if _isDsRead(inst):
             dest = set(_vgprIndices(_dsReadDstAddr(inst)[0]))
-            if (dest & scales or (inst.comment or "").startswith(("SA ", "SB "))
+            if (dest & scales or mid in scaleModules
                     or any(dest & (data | scale) for data, scale in operands[start:end])):
                 floor = max(floor, start)
             for j, (data, _scale) in enumerate(operands[:start]):
@@ -3275,10 +3269,14 @@ def _scheduleHalfDisjointHalf(
     # equal floor, which keep their path order.
     floors = [[-(-cellOpen[c] // spi)] * len(readPaths[c]) for c in range(len(cells))]
     if crossCellReads:
+        scaleModules = {
+            mid for mid, module in enumerate(modules)
+            if module.opType == "lr" and module.source.tensor in ("SA", "SB")}
         for c in range(1, len(cells)):
             floors[c] = [
                 max(floor, -(-opened // spi)) for floor in _crossCellReadFloors(
-                    readPaths[c], mfmas, starts[c], ends[c], firstInterval)]
+                    readPaths[c], mfmas, starts[c], ends[c], firstInterval,
+                    scaleModules)]
     nearFence = {
         gap for fence in seams if crossCellReads
         for gap in range(fence - minGapDsReadToWait + 1, fence)}
@@ -3887,7 +3885,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
     return scheduled
 
 
-def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module):
+def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module, entryRegisters):
     """Make the wait ahead of the C1 scale refreshes retire the scale loads.
 
     Under a dual period the preloop seeds one scale epoch, so the load C0
@@ -3895,16 +3893,13 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module):
     the next C0 prologue ahead of the entry wait.  vmcnt is one in-order
     counter, so the last VMEM wait before the first of those reads covers
     the scale loads only if its count is at most the number of VMEM ops
-    issued after the last scale load.  Cap it there.
+    issued after the last scale load.  Cap it there.  The refreshes are
+    the ds_reads into entryRegisters, the C0-entry scale VGPRs.
 
     Returns the (old, new) count when a wait was tightened, else None.
     """
-    def isScaleLoad(inst):
-        comment = getattr(inst, "comment", "") or ""
-        return _isBufferLoad(inst) and comment.startswith(("SA ", "SB "))
-
     c0 = list(c0Schedule.flatitems())
-    scaleLoads = [i for i, inst in enumerate(c0) if isScaleLoad(inst)]
+    scaleLoads = [i for i, inst in enumerate(c0) if _isScaleLoad(inst)]
     if not scaleLoads:
         return None
     issued = sum(
@@ -3912,8 +3907,8 @@ def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module):
         if _isBufferLoad(inst) or _isBufferStore(inst))
     wait, synced = None, False
     for inst in c1Module.flatitems():
-        if _isDsRead(inst) and "refresh next C0 entry scale" in (
-                getattr(inst, "comment", "") or ""):
+        if _isDsRead(inst) and _registerIndex(
+                _dsReadDstAddr(inst)[0]) in entryRegisters:
             break
         if _isBufferLoad(inst) or _isBufferStore(inst):
             issued += 1

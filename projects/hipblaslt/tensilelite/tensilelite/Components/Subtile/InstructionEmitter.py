@@ -292,8 +292,8 @@ class InstructionEmitter:
         return list(module.flatitems())
 
     def _commentMt(self, placement):
-        """The MT iteration named in LR/GR comments, which the dual-period
-        passes parse; None keeps every other kernel's comments."""
+        """The MT iteration named in dual-period LR/GR comments, for readers of
+        the asm and its tests; None keeps every other kernel's comments."""
         if getattr(self.config, 'dualPeriodScale', False):
             return placement.mtIteration
         return None
