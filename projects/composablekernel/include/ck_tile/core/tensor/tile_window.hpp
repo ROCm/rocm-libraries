@@ -1580,6 +1580,11 @@ struct tile_window_with_static_distribution
                 }
             });
         });
+#if CK_TILE_HAS_ASYNCMARK
+        // the copies above as one asyncmark: s_wait_asynccnt (wait_asyncmark) waits for marks,
+        // and without one it waited for none of them
+        asyncmark();
+#endif
 #else
         ignore = lds_tile;
 #endif

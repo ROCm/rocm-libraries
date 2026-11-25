@@ -2546,7 +2546,8 @@ QR_TDM_LSE_LOG2_PIPELINES = (
 # workgroup). The Python API's batch mode (gdpa_func) runs on it with equal-length batches.
 GFX125_GDPA_HDIMS = ((128, 128),)
 # The tile owner (FmhaFwdTileSize.F_pipeline_tag) of GDPA's tile: qr_tdm_pingpong's 128-row tile
-# with 32-key tiles, which leave room for a third K buffer in a workgroup's third of the LDS
+# with 32-key tiles, which leave room for four K and three V buffers in a workgroup's third of
+# the LDS
 # (gfx1250, TCX 768 x 12288 queries x 256 keys: 2.93 ms, the 64-key tile 3.01 ms).
 GFX125_GDPA_TILE_OWNER = "gdpa"
 

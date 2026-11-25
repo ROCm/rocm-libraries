@@ -12,8 +12,8 @@ namespace ck_tile {
 namespace detail {
 
 // qr_tdm_pingpong's arena (K0, K1, S, V0, V1) with Q in a region of its own, so the next Q
-// tile's transfer runs under the current tile's gemms, O staged in Q's region, and a third K
-// buffer.
+// tile's transfer runs under the current tile's gemms, O staged in Q's region, a third and a
+// fourth K buffer and a third V buffer.
 template <typename Problem, typename QPadding, typename KPadding, typename VPadding>
 struct QrTdmGdpaQLoopLdsArenaLayout
 {
@@ -48,10 +48,15 @@ struct QrTdmGdpaQLoopLdsArenaLayout
     static constexpr index_t kOBytes =
         Shape::kM0 * kORowStride * static_cast<index_t>(sizeof(typename Problem::ODataType));
     static constexpr index_t kOOffset = kQOffset;
-    // a third K buffer (K issued two trips ahead) after the Q / O region
+    // K is issued three trips ahead and V two: two more K buffers and a third V buffer after
+    // the Q / O region
     static constexpr index_t kK2Offset =
         integer_least_multiple(kQOffset + max(kQBytes, kOBytes), PingPong::kKAlignment);
-    static constexpr index_t kArenaBytes = integer_least_multiple(kK2Offset + kKBytes, 1024);
+    static constexpr index_t kK3Offset =
+        integer_least_multiple(kK2Offset + kKBytes, PingPong::kKAlignment);
+    static constexpr index_t kV2Offset =
+        integer_least_multiple(kK3Offset + kKBytes, kRegionAlignment);
+    static constexpr index_t kArenaBytes = integer_least_multiple(kV2Offset + kVBytes, 1024);
     // three resident workgroups per WGP (the pipeline's kBlockPerCu)
     static_assert(kArenaBytes <= 320 * 1024 / 3);
 };
@@ -109,8 +114,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // the kernel's launch bound holds the registers to three waves per SIMD (at the default
     // two the compiler took 338 VGPRs, two waves, +12% at 256 keys)
     static constexpr index_t kBlockPerCu = 3;
-    // the next Q is issued this many trips before a query tile's last
-    static constexpr index_t kQIssueAhead = 2;
+    // the next Q is issued this many trips before a query tile's last (a trip head waits for
+    // the transfers of two heads before it, so at three the Q has landed by the last trip's)
+    static constexpr index_t kQIssueAhead = 3;
     // how many WMMAs ahead of its WMMA a B-operand read is issued, QK and PV gemm (measured
     // on gfx1250 at TCX's 256 keys)
     static constexpr index_t kQkReadAheadWmma = 8;
@@ -201,11 +207,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
 
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
-    // barrier, every wave done with the last trip's buffers) waits for its V and K and issues
-    // V of the next trip, K two trips ahead (three K buffers, so the next trip's K has landed
-    // by this head too: its first slice is read under this trip's PV gemm and the next QK
-    // starts on registers) and, kQIssueAhead trips before a query tile's last, the next Q
-    // (ahead of them).
+    // barrier, every wave done with the last trip's buffers) waits for the transfers issued
+    // before the last head (its V and K, and the next trip's K: its first slice is read under
+    // this trip's PV gemm and the next QK starts on registers) and issues V two trips ahead and
+    // K three (three V and four K buffers, rotating), then, kQIssueAhead trips before a query
+    // tile's last, the next Q. Waiting for every transfer instead (V and K a trip ahead and two)
+    // GDPA took 2.2% longer at TCX's 256 keys.
     // store_o(o_acc, i_tile, o_lds) stores query tile i_tile (of this workgroup) from o_acc
     // through o_lds, Q's region: the next Q is read into registers first, and the copy is
     // waited for before that region takes the Q after it.
@@ -259,15 +266,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             make_tile_window(k_dram_block_window_tmp,
                              {0, 0},
                              Policy::template MakeKDramTileDistribution<Problem, true>());
-        KDataType* const k_buf0 = reinterpret_cast<KDataType*>(arena + Layout::kK0Offset);
-        KDataType* const k_buf1 = reinterpret_cast<KDataType*>(arena + Layout::kK1Offset);
-        KDataType* const k_buf2 = reinterpret_cast<KDataType*>(arena + Layout::kK2Offset);
-        // buffers picked with ?: (as qr_tdm_pingpong): an array indexed at run time would lose
-        // the LDS address space, and the K reads would go out as flat loads
-        const auto k_buf = [&](index_t slot) {
-            return slot == 0 ? k_buf0 : (slot == 1 ? k_buf1 : k_buf2);
-        };
-        auto k_lds_view = make_tensor_view<address_space_enum::lds>(
+        // the K buffers of this trip, the next two and a free one (the last trip's), rotated
+        // at the end of a trip: no buffer arithmetic at a trip head
+        KDataType* k_buf0 = reinterpret_cast<KDataType*>(arena + Layout::kK0Offset);
+        KDataType* k_buf1 = reinterpret_cast<KDataType*>(arena + Layout::kK1Offset);
+        KDataType* k_buf2 = reinterpret_cast<KDataType*>(arena + Layout::kK2Offset);
+        KDataType* k_buf3 = reinterpret_cast<KDataType*>(arena + Layout::kK3Offset);
+        auto k_lds_view   = make_tensor_view<address_space_enum::lds>(
             k_buf0, Policy::template MakeKLdsBlockDescriptor<Problem>());
         auto k_lds_write_window = make_tile_window(
             k_lds_view, Policy::template MakeKLdsBlockDescriptor<Problem>().get_lengths(), {0, 0});
@@ -281,9 +286,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             make_tile_window(v_dram_block_window_tmp,
                              PingPong::VSeqOffset(0),
                              Policy::template MakeVDramTileDistribution<Problem>());
-        VDataType* const v_buf0 = reinterpret_cast<VDataType*>(arena + Layout::kV0Offset);
-        VDataType* const v_buf1 = reinterpret_cast<VDataType*>(arena + Layout::kV1Offset);
-        auto v_lds_view         = make_tensor_view<address_space_enum::lds>(
+        // the V buffers of this trip, the next one and a free one, rotated as K's
+        VDataType* v_buf0 = reinterpret_cast<VDataType*>(arena + Layout::kV0Offset);
+        VDataType* v_buf1 = reinterpret_cast<VDataType*>(arena + Layout::kV1Offset);
+        VDataType* v_buf2 = reinterpret_cast<VDataType*>(arena + Layout::kV2Offset);
+        auto v_lds_view   = make_tensor_view<address_space_enum::lds>(
             v_buf0, Policy::template MakeVLdsBlockDescriptor<Problem>());
         auto v_lds_write_window = make_tile_window(
             v_lds_view, Policy::template MakeVLdsBlockDescriptor<Problem>().get_lengths(), {0, 0});
@@ -313,52 +320,51 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             return;
         }
 
-        // K / V of key tile `tile` into a slot. The windows walk the key tiles in order, back to
-        // the first after the last, so they stand at `tile` and only its wrap is needed.
-        const auto issue_k = [&](index_t tile, index_t slot) {
-            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_buf(slot));
+        // K / V of the next key tile into a buffer: the key tiles in order, round and round (the
+        // windows walk them and go back to the first after the last). Past the last trip they go
+        // on into free buffers, unread: a branch at every trip head cost more than these few
+        // tiles. Each is one TDM instruction per wave (a window has one coordinate).
+        index_t k_tile_next = 0;
+        index_t v_tile_next = 0;
+        const auto issue_k  = [&](KDataType* buf) {
+            k_lds_write_window.set_bottom_tensor_view_data_ptr(buf);
             load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
-            move_tile_window(k_dram_window, {tile + 1 == nk ? -(nk - 1) * kN0 : kN0, 0});
+            const bool wrap = ++k_tile_next == nk;
+            move_tile_window(k_dram_window, {wrap ? -(nk - 1) * kN0 : kN0, 0});
+            k_tile_next = wrap ? 0 : k_tile_next;
         };
-        const auto issue_v = [&](index_t tile, index_t slot) {
-            v_lds_write_window.set_bottom_tensor_view_data_ptr(slot ? v_buf1 : v_buf0);
+        const auto issue_v = [&](VDataType* buf) {
+            v_lds_write_window.set_bottom_tensor_view_data_ptr(buf);
             load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-            move_tile_window(v_dram_window,
-                             PingPong::VSeqOffset(tile + 1 == nk ? -(nk - 1) * kN0 : kN0));
-        };
-        // the key tile `ahead` (1 or 2) after key tile i_k
-        const auto tile_after = [&](index_t i_k, index_t ahead) {
-            index_t t = i_k + ahead;
-            t -= t >= nk ? nk : 0;
-            return t >= nk ? t - nk : t; // nk == 1
+            const bool wrap = ++v_tile_next == nk;
+            move_tile_window(v_dram_window, PingPong::VSeqOffset(wrap ? -(nk - 1) * kN0 : kN0));
+            v_tile_next = wrap ? 0 : v_tile_next;
         };
         // a trip's first kK0 slice of K, read ahead of its QK
         using KTile           = decltype(load_tile(k_lds_read_window));
         auto k_tiles          = generate_tuple([](auto) { return KTile{}; }, number<k0_loops>{});
-        const auto prefetch_k = [&](index_t slot) {
-            k_lds_read_window.set_bottom_tensor_view_data_ptr(k_buf(slot));
+        const auto prefetch_k = [&](KDataType* buf) {
+            k_lds_read_window.set_bottom_tensor_view_data_ptr(buf);
             k_tiles(I0) = load_tile(k_lds_read_window);
             if constexpr(k0_loops > 1)
                 move_tile_window(k_lds_read_window, {0, kK0});
         };
 
-        // prologue: Q_0, V_0, K_0, K_1; every transfer landed
+        // prologue: Q_0, V of the first two trips, K of the first three; every transfer landed
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         move_tile_window(q_dram_window, {kM0, 0});
-        issue_v(0, 0);
-        issue_k(0, 0);
-        if(num_total > 1)
-            issue_k(tile_after(0, 1), 1);
+        issue_v(v_buf0);
+        issue_v(v_buf1);
+        issue_k(k_buf0);
+        issue_k(k_buf1);
+        issue_k(k_buf2);
         s_wait_tensorcnt_barrier<0>();
         auto q_tile = load_tile(q_lds_read_window);
-        prefetch_k(0);
+        prefetch_k(k_buf0);
 
         clear_tile(o_acc);
         index_t i_k     = 0;     // key tile of this trip
         index_t i_q     = 0;     // query tile of this trip
-        index_t k_slot  = 0;     // the K slot of this trip
-        index_t v_slot  = 0;     // the V slot of this trip
-        bool q_pending  = false; // a Q was issued at this trip's head
         bool o_pending  = false; // the last query tile's O copy may be in flight
         index_t i_total = 0;
         do
@@ -369,22 +375,19 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 s_wait_asynccnt<0>();
                 o_pending = false;
             }
-            // V, K (and a Q) of this trip landed (the next trip's K, issued a trip earlier,
-            // retired before them); every wave is done with the last trip's buffers. The Q goes
-            // out ahead of the head's V and K: behind them (the next head waiting for all but
-            // the Q) GDPA at TCX's 256 keys took 1.6% longer.
-            s_wait_tensorcnt_barrier<0, 0>();
-            const index_t next_slot = k_slot == 2 ? 0 : k_slot + 1;
-            q_pending               = i_k == q_issue_trip && i_q + 1 < num_q_tiles;
-            if(q_pending)
+            // every transfer but the last head's V and K landed (they retire in issue order;
+            // a Q issued after them is waited for with its V): this trip's V and K and the next
+            // trip's K; every wave is done with the last trip's buffers, which take V two trips
+            // ahead and K three
+            s_wait_tensorcnt<2>();
+            block_sync_lds<0>();
+            issue_v(v_buf2);
+            issue_k(k_buf3);
+            if(i_k == q_issue_trip && i_q + 1 < num_q_tiles)
             {
                 load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
                 move_tile_window(q_dram_window, {kM0, 0});
             }
-            if(i_total + 1 < num_total)
-                issue_v(tile_after(i_k, 1), v_slot ^ 1);
-            if(i_total + 2 < num_total)
-                issue_k(tile_after(i_k, 2), next_slot == 2 ? 0 : next_slot + 1);
 
             {
                 // S = Q K^T: the first slice already in registers
@@ -426,12 +429,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 [[maybe_unused]] int32_t p_scale = 0;
                 auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
 
-                // the next trip's first K slice, under this trip's PV gemm
-                if(i_total + 1 < num_total)
-                    prefetch_k(next_slot);
+                // the next trip's first K slice, under this trip's PV gemm (past the last trip:
+                // a landed tile, unused)
+                prefetch_k(k_buf1);
 
                 // O += P V_i
-                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_slot ? v_buf1 : v_buf0);
+                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_buf0);
                 auto v_tile = PingPong::LoadVTile(v_lds_read_window);
                 static_for<0, k1_loops, 1>{}([&](auto i_k1) {
                     auto p_slice = get_slice_tile(
@@ -456,9 +459,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             {
                 if(i_q + 1 < num_q_tiles)
                 {
-                    // the next Q into registers, once it (not the transfers behind it) landed
-                    // the next Q into registers (issued at an earlier head, or at this one)
-                    if(q_pending)
+                    // the next Q into registers: a head has waited for it two heads after its
+                    // issue, else it is waited for here
+                    if(i_k < q_issue_trip + 2)
                         s_wait_tensorcnt_barrier<0>();
                     q_tile = load_tile(q_lds_read_window);
                     block_sync_lds<0>(); // every wave read Q: its region takes the O shuffle
@@ -473,11 +476,21 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 clear_tile(o_acc);
                 ++i_q;
             }
-            i_k    = i_k + 1 == nk ? 0 : i_k + 1;
-            k_slot = next_slot;
-            v_slot ^= 1;
+            i_k = i_k + 1 == nk ? 0 : i_k + 1;
+            // the buffers move down a trip, this trip's becoming the free ones
+            KDataType* const k_done = k_buf0;
+            k_buf0                  = k_buf1;
+            k_buf1                  = k_buf2;
+            k_buf2                  = k_buf3;
+            k_buf3                  = k_done;
+            VDataType* const v_done = v_buf0;
+            v_buf0                  = v_buf1;
+            v_buf1                  = v_buf2;
+            v_buf2                  = v_done;
         } while(++i_total < num_total);
 
+        // the transfers past the last trip, before the workgroup's LDS goes to another
+        s_wait_tensorcnt<0>();
         s_wait_asynccnt<0>();
     }
 };
