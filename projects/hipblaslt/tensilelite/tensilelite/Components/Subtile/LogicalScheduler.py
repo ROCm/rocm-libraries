@@ -8557,10 +8557,11 @@ class LogicalScheduler:
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         if self.halfDisjoint:
-            from .InstructionScheduler import checkMainLoopLdsOverwrites
-            checkMainLoopLdsOverwrites(
-                [(body.name, body) for body in self._mainLoopBodies(mainloop)],
-                self._mainLoopOrigins)
+            from .InstructionScheduler import (
+                checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
+            bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
+            checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins)
+            checkMainLoopLdsReads(bodies, self._mainLoopOrigins)
         self._mainLoopOrigins = {}
 
         return module
