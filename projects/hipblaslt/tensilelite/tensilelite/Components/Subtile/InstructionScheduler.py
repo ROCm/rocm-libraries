@@ -351,7 +351,8 @@ _MXFP8_MAX_DTL_RUN = 5
 # itself issues after the target MFMA, so the earliest shadow is one less
 # than the remaining retain distance.
 _SCALE_SOURCE_WAR_MFMA_GAP = 9
-_SOURCE_WAR_LOOP_EDGE = 3 + 1
+_LOOP_CONTROL_INSTRUCTIONS = 3
+_SOURCE_WAR_LOOP_EDGE = _LOOP_CONTROL_INSTRUCTIONS + 1
 
 def _physicalInstructionCount(items):
     """Count emitted instructions while ignoring comments/text markers."""
@@ -698,10 +699,9 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
     short of that gap can sit after the entry wait and before mfma 0;
     the wait then counts, and the read gets its own drain.  A later C0
     shadow uses the same distance as a C1 shadow once the loop edge is
-    included, and
-    it has to stay before the first consumer and before the scale-pointer
-    swap.  A shadow write that the entry wait does not cover gets an
-    lgkmcnt drain immediately before its consumer.
+    included, and it has to stay before the first consumer and before the
+    scale-pointer swap.  A shadow write that the entry wait does not cover
+    gets an lgkmcnt drain immediately before its consumer.
     """
     if not entries:
         return True
@@ -791,8 +791,10 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
             return False
         return rank < loc[1]
 
-    def later(entry):
-        return c1Mfmas - 1 - entry["lastC1Mfma"]
+    def clearsRetain(entry, edge):
+        # The remaining C1 MFMAs, the loop edge, and the write itself.
+        later = c1Mfmas - 1 - entry["lastC1Mfma"]
+        return later + edge + 1 >= _SCALE_SOURCE_WAR_MFMA_GAP
 
     def makeRead(entry, where):
         read = copy.deepcopy(entry["readTemplate"])
@@ -810,20 +812,19 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
     for entry in sorted(
             entries,
             key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
-        if later(entry) + 3 + 1 >= 9 and beforeSwap(
+        if clearsRetain(entry, _LOOP_CONTROL_INSTRUCTIONS) and beforeSwap(
                 entry["tensor"], ("prologue",)):
             prologue.append(makeRead(entry, "next C0 prologue"))
             continue
         # One short of the prologue gap.  The entry wait sits before
         # this write, so it counts, and the write is still before mfma 0.
         if (entry["firstC0Mfma"] == 0
-                and later(entry) + _SOURCE_WAR_LOOP_EDGE + 1 >= 9
+                and clearsRetain(entry, _SOURCE_WAR_LOOP_EDGE)
                 and beforeSwap(entry["tensor"], ("postwait",))):
             postwait.append(makeRead(entry, "next C0 before mfma 0"))
             continue
         placed = False
-        minimum = max(
-            0, 9 - 1 - _SOURCE_WAR_LOOP_EDGE - later(entry))
+        minimum = _sourceWriteShadow(entry["lastC1Mfma"], c1Mfmas)
         for target in range(minimum, entry["firstC0Mfma"]):
             if target >= len(shadows):
                 break
