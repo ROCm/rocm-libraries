@@ -4951,88 +4951,6 @@ def _rank_placement(cfg, tensor, tile_id, partition, mt_iteration):
     )
 
 
-class TestUniformEpochLoadCohorts:
-    """Uniform epoch cohorts are sized in buffer loads, not in atoms.
-
-    An atom is never split, so a cohort closes on the first atom that
-    reaches the configured load count.
-    """
-
-    @staticmethod
-    def _cfg_6x8(loads):
-        return SchedulerConfig(
-            numMFMATilesM=6, numMFMATilesN=8, numSubIterK=1,
-            lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
-            grA=ReadGranularity(1, 1), grB=ReadGranularity(2, 1),
-            lrSA=ReadGranularity(2, 1), lrSB=ReadGranularity(2, 1),
-            grSA=ReadGranularity(6, 2), grSB=ReadGranularity(8, 2),
-            partitionSizeM=4, partitionSizeN=4,
-            pgr=2, plr=0, doubleBufferTensors=("A", "B"),
-            prefetchNextPartition=True, partitionOrder="n-major",
-            uniformPgrEpoch=True, scaleReuse=2, grLoadsPerAtom=loads,
-        )
-
-    @staticmethod
-    def _epoch_grs(parts):
-        return [
-            [(gr.tensor, gr.tiles.tileId_start, gr.tiles.tileId_end)
-             for slot in slots for gr in slot.grs
-             if gr.mtIteration == 2 and gr.tensor in ("A", "B")]
-            for slots in parts
-        ]
-
-    def test_one_load_atoms_keep_five_atom_cohorts(self):
-        cfg = self._cfg_6x8({})
-        assert cfg.uniform_epoch_cohorts(["A"] * 6 + ["B"] * 4) == \
-            [0] * 5 + [1] * 5
-
-    def test_two_load_atoms_round_up_to_six_loads(self):
-        cfg = self._cfg_6x8({"A": 2})
-        assert cfg.uniform_epoch_cohorts(["A"] * 6 + ["B"] * 4) == \
-            [0, 0, 0, 1, 1, 1, 2, 2, 2, 2]
-
-    def test_cap_closes_a_cohort_before_it_overflows(self):
-        cfg = self._cfg_6x8({"A": 2})
-        assert cfg.uniform_epoch_cohorts(["A"] * 6, cap=4) == \
-            [0, 0, 1, 1, 2, 2]
-
-    def test_cap_below_one_atom_still_places_the_atom(self):
-        cfg = self._cfg_6x8({"A": 2})
-        assert cfg.uniform_epoch_cohorts(["A"] * 2, cap=1) == [0, 1]
-
-    def test_one_load_atoms_place_the_epoch_unchanged(self):
-        parts = LogicalScheduler(self._cfg_6x8({})).build(stop_after=Pass.GR)
-        assert self._epoch_grs(parts) == [
-            [("A", 0, 5)],
-            [("A", 5, 6), ("B", 0, 8)],
-            [],
-            [],
-        ]
-
-    def test_two_load_atoms_spread_the_epoch_over_three_partitions(self):
-        parts = LogicalScheduler(
-            self._cfg_6x8({"A": 2})).build(stop_after=Pass.GR)
-        assert self._epoch_grs(parts) == [
-            [("A", 0, 3)],
-            [("A", 3, 6)],
-            [("B", 0, 8)],
-            [],
-        ]
-
-    def test_partition_zero_hoists_only_its_own_cohort(self):
-        def hoisted(loads):
-            parts = LogicalScheduler(
-                self._cfg_6x8(loads)).build(stop_after=Pass.GR)
-            return [
-                (lr.tensor, lr.tiles.tileId_start, lr.tiles.tileId_end)
-                for slot in parts[0] for lr in slot.lrs
-                if getattr(lr, "mustPrecedeP0Overwrite", False)
-            ]
-
-        assert hoisted({}) == [("A", 4, 5)]
-        assert hoisted({"A": 2}) == []
-
-
 class TestHalfDisjointLds:
     """Each half loads only the tiles the other half reads.
 
@@ -5043,7 +4961,7 @@ class TestHalfDisjointLds:
     """
 
     @staticmethod
-    def _cfg(m, n, grB, grSA, half_disjoint=True, size_m=None, size_n=None):
+    def _cfg(m, n, grB, grSA, size_m=None, size_n=None):
         return SchedulerConfig(
             numMFMATilesM=m, numMFMATilesN=n, numSubIterK=1,
             lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
@@ -5054,7 +4972,6 @@ class TestHalfDisjointLds:
             pgr=2, plr=0, doubleBufferTensors=("A", "B"),
             prefetchNextPartition=True, partitionOrder="n-major",
             uniformPgrEpoch=True, scaleReuse=2,
-            halfDisjointLds=half_disjoint,
         )
 
     @staticmethod
@@ -5082,9 +4999,6 @@ class TestHalfDisjointLds:
             [("SA", 0, 8), ("SB", 0, 8), ("A", 4, 7)],
             [("A", 7, 8), ("B", 4, 8)],
         ]
-        assert not any(
-            lr.mustPrecedeP0Overwrite for slots in parts
-            for slot in slots for lr in slot.lrs)
 
     def test_4x8_two_tile_b_atoms(self):
         s = LogicalScheduler(self._cfg(4, 8, grB=2, grSA=4))
@@ -5131,43 +5045,6 @@ class TestHalfDisjointLds:
         s.build_ngll()
         s.build_nll()
 
-    @staticmethod
-    def _alloc_late_scales(s):
-        from types import SimpleNamespace
-        from rocisa.enum import RegisterType
-        from rocisa.register import RegisterPool
-        s.vgprTilesSA = [[200 + i] for i in range(s.tile_peaks['SA'])]
-        s.vgprTilesSB = [[220 + i] for i in range(s.tile_peaks['SB'])]
-        # 241 + 4 staging VGPRs stay inside the 248 block, so staging fits.
-        pool = RegisterPool(0, RegisterType.Vgpr, False)
-        pool.checkOut(241)
-        s._alloc_late_scale_prefetch(SimpleNamespace(vgprPool=pool))
-        return pool.size()
-
-    def test_late_scales_read_directly(self):
-        s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8))
-        s.build()
-        assert s.halfDisjoint
-        assert s._late_scale_groups()
-        assert self._alloc_late_scales(s) == 241
-        assert s._lateScaleExtra == {}
-        assert s._lateScaleExtraTiles == []
-        assert s._lateScalePrefetch == []
-
-    def test_flag_off_keeps_late_scale_staging(self):
-        s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8, half_disjoint=False))
-        s.build()
-        assert not s.halfDisjoint
-        assert self._alloc_late_scales(s) == 245
-        assert sorted(s._lateScaleExtra) == [202, 203, 222, 223]
-        assert sorted(s._lateScaleExtra.values()) == [241, 242, 243, 244]
-
-    def test_flag_off_keeps_uniform_epoch(self):
-        s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8, half_disjoint=False))
-        parts = s.build(stop_after=Pass.GR)
-        assert not s.halfDisjoint
-        assert any(lr.mustPrecedeP0Overwrite for lr in parts[0][0].lrs)
-
     def test_read_in_second_half_is_refused(self):
         # Four partitions along N: partition 2 reads partition 3's B in the
         # second half of its own iteration, so no load half exists for it.
@@ -5177,20 +5054,14 @@ class TestHalfDisjointLds:
 
     def test_refused_gate_names_the_missing_terms(self):
         cfg = self._cfg(8, 8, grB=1, grSA=8)
-        cfg.uniformPgrEpoch = False
-        with pytest.raises(HalfDisjointPlanRefused, match="config lacks uniformPgrEpoch$"):
+        cfg.grPlacement = GRPlacementStrategy.BUNCHED
+        with pytest.raises(HalfDisjointPlanRefused, match="config lacks SPREAD GR placement$"):
             LogicalScheduler(cfg).build(stop_after=Pass.LR)
-
-    def test_flag_off_keeps_a_refused_layout_on_the_uniform_epoch(self):
-        s = LogicalScheduler(self._cfg(2, 8, grB=1, grSA=2, size_m=2, size_n=2,
-                                       half_disjoint=False))
-        s.build(stop_after=Pass.LR)
-        assert not s.halfDisjoint
 
     def test_non_dual_period_schedule_is_not_gated(self):
         # Same geometry with a single scale period and no partition prefetch:
-        # halfDisjointLds stays off, as Kernel.mainLoop leaves it for every
-        # kernel that is not dual-period MXFP8.
+        # no uniform epoch, as Kernel.mainLoop leaves it for every kernel that
+        # is not dual-period MXFP8, so a refused layout is not an error.
         cfg = SchedulerConfig(
             numMFMATilesM=2, numMFMATilesN=8, numSubIterK=2,
             lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
@@ -5199,7 +5070,7 @@ class TestHalfDisjointLds:
             grSA=ReadGranularity(2, 2), grSB=ReadGranularity(8, 2),
             partitionSizeM=2, partitionSizeN=2, pgr=2)
         s = LogicalScheduler(cfg)
-        assert not cfg.halfDisjointLds
+        assert not cfg.uniformPgrEpoch
         assert s.build() is not None
         assert not s.halfDisjoint
 
@@ -5284,12 +5155,6 @@ class TestHalfDisjointBalance:
         parts = s.build(stop_after=Pass.LR)
         assert not any(flag for row in self._lrs(parts) for *_, flag in row)
 
-    def test_flag_off_leaves_the_wrap_prefetch(self):
-        s = LogicalScheduler(TestHalfDisjointLds._cfg(
-            8, 10, grB=1, grSA=8, size_n=6, half_disjoint=False))
-        parts = s.build(stop_after=Pass.LR)
-        assert not any(flag for row in self._lrs(parts) for *_, flag in row)
-
     def test_8x10_full_pipeline_emits(self):
         s = LogicalScheduler(TestHalfDisjointLds._cfg(8, 10, grB=1, grSA=8, size_n=6))
         assert s.build() is not None
@@ -5297,41 +5162,12 @@ class TestHalfDisjointBalance:
         s.build_ngll()
         s.build_nll()
 
-    @staticmethod
-    def _unbalanced_8x10(monkeypatch):
-        """8x10 LR layout before balancing, with the load plan stubbed out."""
-        monkeypatch.setattr(LogicalScheduler, "_plan_half_disjoint_loads",
-                            lambda self, parts: {})
-        monkeypatch.setattr(LogicalScheduler, "_balance_half_disjoint_reads",
-                            lambda self, parts: None)
-        s = LogicalScheduler(TestHalfDisjointLds._cfg(8, 10, grB=1, grSA=8, size_n=6))
-        return s, s.build(stop_after=Pass.LR)
-
     def test_refused_plan_after_balancing_is_rejected(self, monkeypatch):
         monkeypatch.setattr(LogicalScheduler, "_plan_half_disjoint_loads",
                             lambda self, parts: None)
         s = LogicalScheduler(TestHalfDisjointLds._cfg(8, 10, grB=1, grSA=8, size_n=6))
         with pytest.raises(HalfDisjointPlanRefused, match="outside one half"):
             s.build(stop_after=Pass.LR)
-        assert s._balancedRead is not None
-
-    def test_unbalance_restores_a_wrap_read_outside_the_last_partition(self, monkeypatch):
-        s, parts = self._unbalanced_8x10(monkeypatch)
-        monkeypatch.undo()
-        wrap = next(lr for slot in parts[-1] for lr in slot.lrs
-                    if lr.tensor == "A" and lr.mtIteration == 1)
-        donor = next(pi for pi in range(len(parts) // 2, len(parts) - 1) if parts[pi])
-        for slot in parts[-1]:
-            slot.lrs[:] = [lr for lr in slot.lrs if lr is not wrap]
-        parts[donor][0].lrs.append(wrap)
-        before = self._lrs(parts)
-        s._balance_half_disjoint_reads(parts)
-        assert s._balancedRead is not None and s._balancedRead[0] is wrap
-        assert self._lrs(parts) != before
-        s._unbalance_half_disjoint_reads(parts)
-        assert self._lrs(parts) == before
-        assert s._balancedRead is None
-
 
 class TestDeferBalancedCurrentCellWait:
     """Balanced current-cell reads leave the partition-0 prefix and wait at their consumer."""
@@ -5504,20 +5340,6 @@ class TestDeferBalancedCurrentCellWait:
             "M7", [read(128 + 4 * n, 7, f"filler {n}") for n in range(16)])
         assert len(waits) == 1 and waits[0].dscnt == 14
 
-    def test_exit_reread_guard_sees_an_lds_drain(self):
-        from rocisa.code import Module
-        from tensilelite.Components.Subtile.InstructionScheduler import guardExitOverwriteReread
-        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
-        for wait, guarded in ((SWaitCnt(dscnt=0, comment="lr drain"), False),
-                              (SWaitCnt(kmcnt=0, dscnt=2, comment="partial"), True)):
-            module = Module("NGLL_C1")
-            for inst in [wait, read(108, 2, "re-read"), mfma(108, "M0")]:
-                module.add(inst)
-            guardExitOverwriteReread(module, [108])
-            added = [x for x in module.flatitems()
-                     if "prior-iteration overwrite" in (getattr(x, "comment", "") or "")]
-            assert bool(added) == guarded, wait.comment
-
     def test_a_wait_for_fifteen_covers_nothing(self):
         from rocisa.instruction import SWaitCnt
         from tensilelite.Components.Subtile.InstructionScheduler import _lgkmCovers
@@ -5607,12 +5429,8 @@ class TestFirstConsumerRank:
         assert meta == [(0, 2), (0, 2)]
 
 
-class TestPartitionZeroIssueOrder:
-    """Partition-zero issue order follows the first-consumer rank.
-
-    The helpers leave a path alone when the rank is missing, which is how
-    schedules outside the dual-period epoch stay in their original order.
-    """
+class TestMxfp8BodyPasses:
+    """Slot rules and post-passes of the dual-period MXFP8 bodies."""
 
     @staticmethod
     def _read(comment):
@@ -5621,260 +5439,6 @@ class TestPartitionZeroIssueOrder:
         return DSLoadB128(
             dst=vgpr(8, 4), src=vgpr(1),
             ds=DSModifiers(offset=0), comment=comment)
-
-    def test_local_reads_issue_in_consumer_order(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _orderLocalReadsByFirstConsumer,
-            _splitAfterFirstConsumerCohort,
-        )
-        late = self._read("late")
-        early = self._read("early")
-        same = self._read("same")
-        modules = [
-            EmittedModule(moduleId=0, instructions=[late], instructionMetadata=[(5, 1)]),
-            EmittedModule(moduleId=1, instructions=[early, same],
-                          instructionMetadata=[(1, 2), (1, 2)]),
-        ]
-        ordered = _orderLocalReadsByFirstConsumer(
-            [(0, late), (1, early), (1, same)], modules)
-        assert [inst.comment for _, inst in ordered] == ["early", "same", "late"]
-        first, rest = _splitAfterFirstConsumerCohort(ordered, modules)
-        assert [inst.comment for _, inst in first] == ["early", "same"]
-        assert [inst.comment for _, inst in rest] == ["late"]
-
-    def test_missing_rank_keeps_the_original_read_order(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _orderLocalReadsByFirstConsumer,
-        )
-        read = self._read("unread")
-        modules = [EmittedModule(moduleId=0, instructions=[read], instructionMetadata=[])]
-        assert _orderLocalReadsByFirstConsumer([(0, read)], modules) is None
-
-    def test_global_read_bundles_sort_and_keep_their_tail(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _orderGlobalReadBundlesByFirstConsumer,
-        )
-        late = [self._read("late-m0"), self._read("late-load")]
-        early = [self._read("early-m0"), self._read("early-load")]
-        tail = self._read("srd")
-        modules = [
-            EmittedModule(
-                moduleId=0, instructions=late,
-                instructionMetadata=[(4, 2), (4, 2)],
-                source=GRPlacement(
-                    tensor="A", mtIteration=1, tiles=MFMATileRange(0, 1, 0, 1),
-                    subIterK_slot=0)),
-            EmittedModule(
-                moduleId=1, instructions=early,
-                instructionMetadata=[(1, 2), (1, 2)],
-                source=GRPlacement(
-                    tensor="B", mtIteration=1, tiles=MFMATileRange(0, 1, 0, 1),
-                    subIterK_slot=0)),
-            EmittedModule(
-                moduleId=2, instructions=[tail],
-                source=type("Inc", (), {"kind": "gr_inc"})()),
-        ]
-        ordered = _orderGlobalReadBundlesByFirstConsumer(
-            [[(0, late[0]), (0, late[1])],
-             [(1, early[0]), (1, early[1]), (2, tail)]],
-            modules)
-        assert [inst.comment for _, inst in ordered] == [
-            "early-m0", "early-load", "late-m0", "late-load", "srd"]
-
-    def test_current_cell_reads_stay_ahead_of_the_wait(self):
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _splitPartitionZeroPrefetch,
-        )
-        from tensilelite.Components.Subtile.LogicalScheduler import SyncOp, WaitLROp
-
-        def lr(tensor, target):
-            return LRPlacement(
-                tensor=tensor, mtIteration=0,
-                tiles=MFMATileRange(0, 1, 0, 1),
-                subIterK_slot=0, partition=0, targetPartition=target)
-
-        scale = self._read("SA tile 0")
-        current = self._read("A current")
-        prefetch = self._read("A next")
-        wait = SWaitCnt(dscnt=-1, comment="Wait for LR to complete")
-        barrier = SBarrier(comment="Barrier")
-        modules = [
-            EmittedModule(moduleId=0, instructions=[scale], source=lr("SA", 0),
-                          instructionMetadata=[(0, 1)]),
-            EmittedModule(moduleId=1, instructions=[current], source=lr("A", 0),
-                          instructionMetadata=[(0, 1)]),
-            EmittedModule(moduleId=2, instructions=[prefetch], source=lr("A", 1),
-                          instructionMetadata=[(1, 1)]),
-            EmittedModule(moduleId=3, instructions=[wait], source=WaitLROp()),
-            EmittedModule(moduleId=4, instructions=[barrier], source=SyncOp()),
-        ]
-        split = _splitPartitionZeroPrefetch([list(range(5))], modules)
-        assert split is not None
-        _order, prefix, payload_order, payload, _sync = split
-        assert [inst.comment for _, inst in prefix] == [
-            "SA tile 0", "A current", "Wait for current-cell LR before p0 MFMA", "Barrier"]
-        assert wait.dscnt == 0
-        assert payload_order == [2]
-        assert [inst.comment for _, inst in payload] == ["A next"]
-
-        retained = _splitPartitionZeroPrefetch(
-            [list(range(5))], modules, retainAllLocalReads=True)
-        assert [inst.comment for _, inst in retained[1]] == [
-            "SA tile 0", "A current", "A next",
-            "Wait for current-cell LR before p0 MFMA", "Barrier"]
-        assert retained[2] == []
-
-    def test_hoisted_overwrite_reads_stay_ahead_of_the_wait(self):
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _splitPartitionZeroPrefetch,
-        )
-        from tensilelite.Components.Subtile.LogicalScheduler import SyncOp, WaitLROp
-
-        def lr(tensor, target, protect=False):
-            placement = LRPlacement(
-                tensor=tensor, mtIteration=0,
-                tiles=MFMATileRange(0, 1, 2, 4),
-                subIterK_slot=0, partition=0, targetPartition=target)
-            placement.mustPrecedeP0Overwrite = protect
-            return placement
-
-        hoisted = self._read("A tile 3")
-        prefetch = self._read("A later")
-        wait = SWaitCnt(dscnt=-1, comment="Wait for LR to complete")
-        barrier = SBarrier(comment="Barrier")
-        modules = [
-            EmittedModule(moduleId=0, instructions=[hoisted], source=lr("A", 1, True),
-                          instructionMetadata=[(2, 1)]),
-            EmittedModule(moduleId=1, instructions=[prefetch], source=lr("A", 1),
-                          instructionMetadata=[(4, 1)]),
-            EmittedModule(moduleId=2, instructions=[wait], source=WaitLROp()),
-            EmittedModule(moduleId=3, instructions=[barrier], source=SyncOp()),
-        ]
-        split = _splitPartitionZeroPrefetch([list(range(4))], modules)
-        assert split is not None
-        _order, prefix, payload_order, payload, _sync = split
-        assert [inst.comment for _, inst in prefix] == [
-            "A tile 3", "Wait for current-cell LR before p0 MFMA", "Barrier"]
-        assert payload_order == [1]
-        assert [inst.comment for _, inst in payload] == ["A later"]
-
-    def test_overwrite_reads_move_to_the_previous_k_when_vgprs_are_free(self):
-        """A mustPrecede ds_read leaves the prefix once its dest is dead.
-
-        The previous copy has to have flipped the LDS pointer, and four
-        MFMAs have to have issued after the last reader. The first copy
-        is also seeded after the preloop barrier. A dest that is still
-        live stays in front of the entry wait.
-        """
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import (
-            DSLoadB128, MXMFMAInstruction, SBarrier, SWaitCnt, VXorB32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _p0OverwriteReadIds,
-            clearPartitionZeroOverwriteMarks,
-            guardExitOverwriteReread,
-            relocatePartitionZeroOverwriteReads,
-        )
-
-        def mfma(start, comment):
-            return MXMFMAInstruction(
-                instType=InstType.INST_F32, accType=InstType.INST_F32,
-                variant=[16, 16, 128], acc=vgpr(0, 4),
-                a=vgpr(start, 8), b=vgpr(84, 8),
-                mxsa=vgpr(17), mxsb=vgpr(18), comment=comment)
-
-        def other_read(comment):
-            return DSLoadB128(
-                dst=vgpr(20, 4), src=vgpr(7),
-                ds=DSModifiers(offset=0), comment=comment)
-
-        def overwrite(dst, comment):
-            return DSLoadB128(
-                dst=vgpr(dst, 4), src=vgpr(2 if dst == 52 else 4),
-                ds=DSModifiers(offset=8192), comment=comment)
-
-        def tail():
-            body = [
-                VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="swap A"),
-                VXorB32(dst=vgpr(4), src0=vgpr(4), src1=vgpr(5), comment="swap A high"),
-                mfma(52, "last use"),
-            ]
-            for index in range(4):
-                body.append(mfma(60, f"gap {index}"))
-            body.append(other_read("pack 0"))
-            body.append(other_read("pack 1"))
-            body.append(mfma(60, "cover 0"))
-            body.append(other_read("pack 2"))
-            body.append(other_read("pack 3"))
-            body.append(mfma(60, "cover 1"))
-            return body
-
-        def marked_prefix(tag):
-            low = overwrite(52, f"{tag} low")
-            high = overwrite(56, f"{tag} high")
-            _p0OverwriteReadIds.add(id(low))
-            _p0OverwriteReadIds.add(id(high))
-            return [low, high, SWaitCnt(kmcnt=0, comment=f"{tag} wait"), mfma(20, f"{tag} mfma")]
-
-        clearPartitionZeroOverwriteMarks()
-        c0 = Module("C0")
-        for inst in marked_prefix("c0") + tail():
-            c0.add(inst)
-        c1 = Module("C1")
-        for inst in marked_prefix("c1") + tail():
-            c1.add(inst)
-        preloop = Module("PRELOOP")
-        preloop.add(SBarrier(comment="Barrier"))
-        preloop.add(other_read("preloop A0"))
-
-        moved = relocatePartitionZeroOverwriteReads([c0, c1], preloop, gap=4)
-        assert moved == set(range(52, 60))
-
-        def comments(module):
-            return [getattr(inst, "comment", "") for inst in module.flatitems()]
-
-        c0_comments = comments(c0)
-        c1_comments = comments(c1)
-        assert c0_comments[0] == "c0 wait"
-        assert c1_comments[0] == "c1 wait"
-        assert "c1 low; issued in the previous K iteration" in c0_comments
-        assert "c0 high; issued in the previous K iteration" in c1_comments
-        assert c0_comments.index("c1 low; issued in the previous K iteration") > c0_comments.index("gap 3")
-        assert c0_comments.index("c1 low; issued in the previous K iteration") > c0_comments.index("swap A high")
-        pre_comments = comments(preloop)
-        assert pre_comments[:3] == [
-            "Barrier", "c0 low; issued in the preloop", "c0 high; issued in the preloop"]
-
-        exit_path = Module("NGLL")
-        exit_path.add(overwrite(52, "ngll low"))
-        exit_path.add(overwrite(56, "ngll high"))
-        exit_path.add(mfma(20, "ngll mfma"))
-        guardExitOverwriteReread(exit_path, moved)
-        assert comments(exit_path)[0] == (
-            "retire the prior-iteration overwrite read before re-reading it")
-
-        clearPartitionZeroOverwriteMarks()
-        live = Module("LIVE")
-        held = overwrite(52, "still live")
-        _p0OverwriteReadIds.add(id(held))
-        live.add(held)
-        live.add(SWaitCnt(kmcnt=0, comment="live wait"))
-        live.add(mfma(20, "live mfma"))
-        # The previous copy still reads v[52:55] and has only one MFMA after that.
-        still = Module("STILL")
-        still.add(VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="swap late"))
-        still.add(mfma(52, "holds the vgpr"))
-        still.add(mfma(60, "only one later"))
-        fresh = Module("PRELOOP2")
-        fresh.add(SBarrier(comment="Barrier"))
-        stayed = relocatePartitionZeroOverwriteReads([live, still], fresh, gap=4)
-        assert stayed == set()
-        assert comments(live)[0] == "still live"
-        assert comments(fresh) == ["Barrier"]
 
     def test_reads_across_a_wait_require_the_mxfp8_exception(self):
         from rocisa.instruction import SWaitCnt
@@ -5933,63 +5497,6 @@ class TestPartitionZeroIssueOrder:
         assert legacy_rules.oneDsReadPerInterval(legacy, 0, read)
         legacy._placed[0].append((0, read))
         assert not legacy_rules.oneDsReadPerInterval(legacy, 1, read)
-
-    def test_direct_to_lds_bundle_uses_the_latest_shadow(self):
-        from rocisa.container import mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SBarrier, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _MXFP8_FOLLOWER_SLOTS, _SchedulingRules, _SlotPlacer,
-            _rightAlignM0AndVmem)
-
-        def bundle(tag):
-            setup = SMovB32(dst=mgpr(0), src=0, comment=f"m0-{tag}")
-            load = BufferLoadB128(
-                dst=vgpr(8, 4), vaddr=vgpr(1), saddr=sgpr(1), soffset=0,
-                comment=f"gr-{tag}")
-            return setup, load
-
-        def positions(placer):
-            found = {}
-            for pos, slot in enumerate(placer._placed):
-                for _mid, inst in slot:
-                    found[inst.comment] = pos
-            return found
-
-        width = _MXFP8_FOLLOWER_SLOTS
-        rules = _SchedulingRules(totalSlots=3 * width)
-        placer = _SlotPlacer(
-            intervals=3, numModules=1, pathOrders=[],
-            validators=[
-                rules.oneDtlLoadPerInterval,
-                rules.noDsReadOrValuInFirstSlot,
-            ],
-            slotsPerInterval=width, maxPerSlot=1,
-            maxInstructionsPerInterval=width)
-        setup, load = bundle(0)
-        placer.place(0, (0, setup))
-        placer.place(1, (0, load))
-        _rightAlignM0AndVmem(placer)
-        found = positions(placer)
-        assert found["m0-0"] == 2 * width
-        assert found["gr-0"] == 2 * width + 1
-
-        blocked = _SlotPlacer(
-            intervals=3, numModules=1, pathOrders=[],
-            validators=[
-                rules.oneDtlLoadPerInterval,
-                rules.noDsReadOrValuInFirstSlot,
-            ],
-            slotsPerInterval=width, maxPerSlot=1,
-            maxInstructionsPerInterval=width)
-        setup, load = bundle(1)
-        blocked.place(0, (0, setup))
-        blocked.place(1, (0, load))
-        blocked.place(2 * width, (0, SBarrier(comment="stop")))
-        _rightAlignM0AndVmem(blocked)
-        found = positions(blocked)
-        assert found["m0-1"] == width
-        assert found["gr-1"] == width + 1
-        assert found["stop"] == 2 * width
 
     def test_short_c1_tail_spills_scale_refresh_into_c0(self):
         """A short final partition keeps a full shadow and spills the rest.
@@ -6073,253 +5580,6 @@ class TestPartitionZeroIssueOrder:
         swap_at = comment_at("swap MXSA LR")
         assert refresh_at < wait_at < use_at < swap_at
 
-    def test_right_align_places_m0_and_vmem_from_the_back(self):
-        import shutil
-        from rocisa import rocIsa
-        from rocisa.container import MUBUFModifiers, mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SAddU32, SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _SlotPlacer, _rightAlignM0AndVmem)
-
-        ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
-        ri.init((9, 5, 0), asm)
-        ri.setKernel((9, 5, 0), 64)
-
-        dtl = MUBUFModifiers(offen=True, lds=True)
-        extra = SAddU32(
-            dst=mgpr(0), src0=sgpr(20), src1=2048, comment="m0-extra")
-        setups = [
-            SAddU32(
-                dst=mgpr(0), src0=sgpr(20), src1=offset,
-                comment=f"m0-{index}")
-            for index, offset in enumerate((4096, 6144))
-        ]
-        loads = [
-            BufferLoadB128(
-                dst=None, vaddr=vgpr(0), saddr=sgpr(24, 4),
-                soffset=0, mubuf=dtl, comment=f"gr-{index}")
-            for index in range(2)
-        ]
-        barrier = SBarrier(comment="stop")
-        placer = _SlotPlacer(
-            4, 1, [[0]], slotsPerInterval=5, maxPerSlot=1,
-            maxInstructionsPerInterval=5)
-        placer._placed[0] = [(0, extra)]
-        placer._placed[1] = [(0, setups[0])]
-        placer._placed[2] = [(0, loads[0])]
-        placer._placed[3] = [(0, setups[1])]
-        placer._placed[4] = [(0, loads[1])]
-        placer._placed[18] = [(0, barrier)]
-
-        _rightAlignM0AndVmem(placer)
-
-        located = {
-            item[1].comment: pos
-            for pos, slot in enumerate(placer._placed)
-            for item in slot
-        }
-        assert [located[name] for name in (
-            "m0-extra", "m0-0", "gr-0", "m0-1", "gr-1", "stop"
-        )] == [9, 10, 11, 15, 16, 18]
-        assert located["m0-0"] % 5 == 0
-        assert located["gr-0"] == located["m0-0"] + 1
-        assert located["m0-1"] % 5 == 0
-        assert located["gr-1"] == located["m0-1"] + 1
-
-    def test_right_align_keeps_gr_address_updates_with_their_loads(self):
-        import shutil
-        from rocisa import rocIsa
-        from rocisa.container import MUBUFModifiers, mgpr, sgpr, vgpr
-        from rocisa.instruction import (
-            BufferLoadB128, SAddCU32, SAddU32, SBarrier, SXorB32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _SlotPlacer, _rightAlignM0AndVmem)
-
-        ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
-        ri.init((9, 5, 0), asm)
-        ri.setKernel((9, 5, 0), 64)
-
-        dtl = MUBUFModifiers(offen=True, lds=True)
-        setups = [
-            SAddU32(
-                dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrA"), src1=offset,
-                comment=f"m0-{index}")
-            for index, offset in enumerate((0, 2048))
-        ]
-        loads = [
-            BufferLoadB128(
-                dst=None, vaddr=vgpr(0), saddr=sgpr("SrdA", 4),
-                soffset=0, mubuf=dtl, comment=f"gr-{index}")
-            for index in range(2)
-        ]
-        address = [
-            SAddU32(
-                dst=sgpr("SrdB"), src0=sgpr("SrdB"), src1=128,
-                comment="srd"),
-            SAddCU32(
-                dst=sgpr("SrdB+1"), src0=sgpr("SrdB+1"), src1=0,
-                comment="carry"),
-            SXorB32(
-                dst=sgpr("LocalWriteBaseAddrB"),
-                src0=sgpr("LocalWriteBaseAddrB"), src1=sgpr("SwapB"),
-                comment="swap"),
-        ]
-        barrier = SBarrier(comment="stop")
-        placer = _SlotPlacer(
-            4, 1, [[0]], slotsPerInterval=5, maxPerSlot=1,
-            maxInstructionsPerInterval=5)
-        placed = [setups[0], loads[0], *address, setups[1], loads[1]]
-        for slot, inst in enumerate(placed):
-            placer._placed[slot] = [(0, inst)]
-        placer._placed[18] = [(0, barrier)]
-
-        _rightAlignM0AndVmem(placer)
-
-        located = {
-            item[1].comment: pos
-            for pos, slot in enumerate(placer._placed)
-            for item in slot
-        }
-        assert [located[name] for name in (
-            "m0-0", "gr-0", "srd", "carry", "swap", "m0-1", "gr-1", "stop"
-        )] == [10, 11, 12, 13, 14, 15, 16, 18]
-
-    def test_right_align_uses_an_empty_slot0_and_slot4(self):
-        from rocisa.container import DSModifiers, mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, DSLoadB128, SBarrier, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _SchedulingRules, _SlotPlacer, _rightAlignM0AndVmem)
-
-        width = 5
-        rules = _SchedulingRules(totalSlots=3 * width)
-        placer = _SlotPlacer(
-            intervals=3, numModules=1, pathOrders=[],
-            validators=[
-                rules.oneDtlLoadPerInterval,
-                rules.noDsReadOrValuInFirstSlot,
-                rules.oneDsReadPerInterval,
-            ],
-            slotsPerInterval=width, maxPerSlot=1,
-            dataDsReadCap=(2, 3),
-            maxInstructionsPerInterval=width)
-        setup = SMovB32(dst=mgpr(0), src=0, comment="m0-0")
-        load = BufferLoadB128(
-            dst=vgpr(4, 4), vaddr=vgpr(1), saddr=sgpr(1), soffset=0,
-            comment="gr-0")
-        read = DSLoadB128(
-            dst=vgpr(20, 4), src=vgpr(2),
-            ds=DSModifiers(offset=0), comment="ds")
-        # Slot 0 and slot 4 of the second shadow are empty. The ds_read
-        # in slot 1 has to move down so the bundle can take slots 0 and 1.
-        placer.place(0, (0, setup))
-        placer.place(1, (0, load))
-        placer.place(width + 1, (0, read))
-        placer.place(width + 2, (0, SMovB32(dst=sgpr(3), src=0, comment="mid-a")))
-        placer.place(width + 3, (0, SMovB32(dst=sgpr(4), src=0, comment="mid-b")))
-        placer.place(2 * width, (0, SBarrier(comment="stop")))
-
-        _rightAlignM0AndVmem(placer)
-
-        located = {
-            item[1].comment: pos
-            for pos, slot in enumerate(placer._placed)
-            for item in slot
-        }
-        assert located["m0-0"] == width
-        assert located["gr-0"] == width + 1
-        assert located["ds"] == width + 2
-        assert located["mid-a"] == width + 3
-        assert located["mid-b"] == width + 4
-        assert located["stop"] == 2 * width
-
-    def _end_slot_placer(self, intervals=4):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _SchedulingRules, _SlotPlacer)
-        width = 5
-        rules = _SchedulingRules(totalSlots=intervals * width)
-        return _SlotPlacer(
-            intervals=intervals, numModules=1, pathOrders=[],
-            validators=[
-                rules.oneDtlLoadPerInterval,
-                rules.noDsReadOrValuInFirstSlot,
-            ],
-            slotsPerInterval=width, maxPerSlot=1,
-            maxInstructionsPerInterval=width)
-
-    @staticmethod
-    def _located(placer):
-        return {
-            item[1].comment: pos
-            for pos, slot in enumerate(placer._placed)
-            for item in slot
-        }
-
-    def test_right_align_end_slot_moves_the_stream_ahead_of_the_forward_pass(self):
-        from rocisa.container import mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SBarrier, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _rightAlignM0AndVmem)
-
-        placer = self._end_slot_placer()
-        placer.place(2, (0, SBarrier(comment="stop")))
-        placer.place(15, (0, SMovB32(dst=mgpr(0), src=0, comment="m0")))
-        placer.place(16, (0, BufferLoadB128(
-            dst=vgpr(4, 4), vaddr=vgpr(1), saddr=sgpr(1), soffset=0,
-            comment="gr")))
-
-        assert _rightAlignM0AndVmem(placer, endSlot=10)
-        located = self._located(placer)
-        assert (located["stop"], located["m0"], located["gr"]) == (2, 5, 6)
-
-    def test_right_align_end_slot_reports_a_stream_that_cannot_fit(self):
-        from rocisa.container import mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SBarrier, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _rightAlignM0AndVmem)
-
-        placer = self._end_slot_placer()
-        placer.place(12, (0, SBarrier(comment="stop")))
-        placer.place(15, (0, SMovB32(dst=mgpr(0), src=0, comment="m0")))
-        placer.place(16, (0, BufferLoadB128(
-            dst=vgpr(4, 4), vaddr=vgpr(1), saddr=sgpr(1), soffset=0,
-            comment="gr")))
-
-        assert not _rightAlignM0AndVmem(placer, endSlot=10)
-
-    def test_right_align_end_slot_keeps_a_carry_next_to_its_producer(self):
-        from rocisa.container import sgpr
-        from rocisa.instruction import SAddCU32, SAddU32, SXorB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _rightAlignM0AndVmem)
-
-        self._gfx950()
-        placer = self._end_slot_placer()
-        placer.place(8, (0, SXorB32(
-            dst=sgpr("LocalReadAddrA"), src0=sgpr("LocalReadAddrA"),
-            src1=sgpr("SwapA"), comment="swap lr")))
-        placer.place(15, (0, SAddU32(
-            dst=sgpr("SrdA"), src0=sgpr("SrdA"), src1=128, comment="srd")))
-        placer.place(16, (0, SAddCU32(
-            dst=sgpr("SrdA+1"), src0=sgpr("SrdA+1"), src1=0,
-            comment="carry")))
-
-        assert not _rightAlignM0AndVmem(placer, endSlot=10)
-
-        aligned = self._end_slot_placer()
-        aligned.place(8, (0, SXorB32(
-            dst=sgpr("LocalReadAddrA"), src0=sgpr("LocalReadAddrA"),
-            src1=sgpr("SwapA"), comment="swap lr")))
-        aligned.place(15, (0, SAddU32(
-            dst=sgpr("SrdA"), src0=sgpr("SrdA"), src1=128, comment="srd")))
-        aligned.place(16, (0, SAddCU32(
-            dst=sgpr("SrdA+1"), src0=sgpr("SrdA+1"), src1=0,
-            comment="carry")))
-        assert _rightAlignM0AndVmem(aligned, endSlot=8)
-        located = self._located(aligned)
-        assert located["carry"] == located["srd"] + 1 < located["swap lr"]
-
     def test_named_sgpr_spans_overlap_by_name(self):
         from rocisa.container import sgpr
         from tensilelite.Components.Subtile.InstructionScheduler import (
@@ -6337,31 +5597,6 @@ class TestPartitionZeroIssueOrder:
             _registerSpan(sgpr("LocalWriteBaseAddrA")),
             _registerSpan(sgpr("LocalWriteBaseAddrB")))
 
-    @pytest.mark.parametrize("reader", ["m0", "load"])
-    def test_right_align_end_slot_keeps_a_bundle_behind_a_named_sgpr_write(
-            self, reader):
-        from rocisa.container import mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SAddU32, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _rightAlignM0AndVmem)
-
-        self._gfx950()
-        placer = self._end_slot_placer()
-        placer.place(7, (0, SMovB32(
-            dst=sgpr("OffsetA"), src=0, comment="write")))
-        placer.place(15, (0, SAddU32(
-            dst=mgpr(0),
-            src0=sgpr("OffsetA" if reader == "m0" else "LocalWriteBaseAddrA"),
-            src1=0, comment="m0")))
-        placer.place(16, (0, BufferLoadB128(
-            dst=vgpr(4, 4), vaddr=vgpr(1), saddr=sgpr("SrdA", 4),
-            soffset=sgpr("OffsetA") if reader == "load" else 0,
-            comment="gr")))
-
-        assert not _rightAlignM0AndVmem(placer, endSlot=10)
-        located = self._located(placer)
-        assert located["write"] < min(located["m0"], located["gr"])
-
     def _gfx950(self):
         import shutil
         from rocisa import rocIsa
@@ -6369,119 +5604,6 @@ class TestPartitionZeroIssueOrder:
         asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
-
-    def test_overwrite_barrier_slides_to_the_first_store(self):
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, MUBUFModifiers, mgpr, sgpr, vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import (
-            BufferLoadB128, DSLoadB128, MXMFMAInstruction, SAddU32, SBarrier,
-            SWaitCnt, VXorB32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _slideOverwriteBarriersToVmem)
-
-        self._gfx950()
-        dtl = MUBUFModifiers(offen=True, lds=True)
-
-        def mfma(comment):
-            return MXMFMAInstruction(
-                instType=InstType.INST_F32, accType=InstType.INST_F32,
-                variant=[16, 16, 128], acc=vgpr(0, 4),
-                a=vgpr(8, 8), b=vgpr(84, 8),
-                mxsa=vgpr(17), mxsb=vgpr(18), comment=comment)
-
-        def bread(tile):
-            return DSLoadB128(
-                dst=vgpr(20, 4), src=vgpr(7),
-                ds=DSModifiers(offset=0),
-                comment=f"B MT=n tile={tile} K=0 read=0")
-
-        body = Module()
-        body.add(SWaitCnt(dscnt=0, comment="drain"))
-        body.add(mfma("m0"))
-        body.add(bread(4))
-        body.add(SBarrier(comment="barrier"))
-        body.add(mfma("m1"))
-        body.add(bread(5))
-        body.add(VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="scale"))
-        body.add(SAddU32(
-            dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrA"), src1=0,
-            comment="m0-setup"))
-        body.add(BufferLoadB128(
-            dst=None, vaddr=vgpr(0), saddr=sgpr("SrdA", 4),
-            soffset=0, mubuf=dtl, comment="A MT=n+2 tile=0 K=0 i=0"))
-
-        _slideOverwriteBarriersToVmem(body)
-
-        assert [inst.comment for inst in body.items()] == [
-            "drain", "m0", "B MT=n tile=4 K=0 read=0",
-            "m1", "B MT=n tile=5 K=0 read=0", "scale",
-            "barrier", "m0-setup", "A MT=n+2 tile=0 K=0 i=0",
-        ]
-
-    def test_publish_barrier_stays_on_the_vmcnt(self):
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, MUBUFModifiers, mgpr, sgpr, vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import (
-            BufferLoadB128, DSLoadB128, MXMFMAInstruction, SAddU32, SBarrier,
-            SWaitCnt, VXorB32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _slideOverwriteBarriersToVmem)
-
-        self._gfx950()
-        body = Module()
-        body.add(SWaitCnt(vlcnt=15, comment="vmcnt"))
-        body.add(MXMFMAInstruction(
-            instType=InstType.INST_F32, accType=InstType.INST_F32,
-            variant=[16, 16, 128], acc=vgpr(0, 4),
-            a=vgpr(8, 8), b=vgpr(84, 8),
-            mxsa=vgpr(17), mxsb=vgpr(18), comment="mfma"))
-        body.add(SBarrier(comment="barrier"))
-        body.add(VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="xor"))
-        body.add(DSLoadB128(
-            dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0),
-            comment="A MT=n+1 tile=0 K=0 read=0"))
-        body.add(SAddU32(
-            dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrB"), src1=0,
-            comment="m0-setup"))
-        body.add(BufferLoadB128(
-            dst=None, vaddr=vgpr(0), saddr=sgpr("SrdB", 4), soffset=0,
-            mubuf=MUBUFModifiers(offen=True, lds=True),
-            comment="B MT=n+2 tile=5 K=0 i=0"))
-
-        _slideOverwriteBarriersToVmem(body)
-
-        assert [inst.comment for inst in body.items()] == [
-            "vmcnt", "mfma", "barrier", "xor",
-            "A MT=n+1 tile=0 K=0 read=0", "m0-setup",
-            "B MT=n+2 tile=5 K=0 i=0",
-        ]
-
-    def test_same_tensor_read_blocks_the_barrier_slide(self):
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, MUBUFModifiers, mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, DSLoadB128, SAddU32, SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _slideOverwriteBarriersToVmem)
-
-        self._gfx950()
-        body = Module()
-        body.add(SBarrier(comment="barrier"))
-        body.add(DSLoadB128(
-            dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0),
-            comment="A MT=n tile=6 K=0 read=0"))
-        body.add(SAddU32(
-            dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrA"), src1=0,
-            comment="m0-setup"))
-        body.add(BufferLoadB128(
-            dst=None, vaddr=vgpr(0), saddr=sgpr("SrdA", 4), soffset=0,
-            mubuf=MUBUFModifiers(offen=True, lds=True),
-            comment="A MT=n+2 tile=6 K=0 i=0"))
-
-        _slideOverwriteBarriersToVmem(body)
-
-        assert [inst.comment for inst in body.items()][0] == "barrier"
 
     def test_dominated_lgkmcnt_is_dropped(self):
         from rocisa.code import Module
@@ -6583,7 +5705,7 @@ class TestPartitionZeroIssueOrder:
         from rocisa.instruction import SLoadB64, SWaitCnt
         from tensilelite.Components.Subtile import InstructionScheduler
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            clearPartitionZeroOverwriteMarks, dropRelaxedFencesThatRetireNothing)
+            clearRelaxedFenceMarks, dropRelaxedFencesThatRetireNothing)
 
         self._gfx950()
 
@@ -6619,7 +5741,7 @@ class TestPartitionZeroIssueOrder:
         try:
             dropRelaxedFencesThatRetireNothing([body])
         finally:
-            clearPartitionZeroOverwriteMarks()
+            clearRelaxedFenceMarks()
 
         assert [inst.comment for inst in body.flatitems()
                 if isinstance(inst, SWaitCnt)] == [
@@ -6629,7 +5751,7 @@ class TestPartitionZeroIssueOrder:
     def test_relaxed_fence_counts_at_most_fourteen(self):
         from rocisa.instruction import SWaitCnt
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            _relaxCrossedFences, clearPartitionZeroOverwriteMarks)
+            _relaxCrossedFences, clearRelaxedFenceMarks)
 
         self._gfx950()
         fence = SWaitCnt(dscnt=0, comment="cell 2 drain")
@@ -6639,7 +5761,7 @@ class TestPartitionZeroIssueOrder:
         try:
             _relaxCrossedFences(sequence, {0: 0, 2: 2}, {id(fence): 2})
         finally:
-            clearPartitionZeroOverwriteMarks()
+            clearRelaxedFenceMarks()
         assert fence.dscnt == 14
 
     def test_relaxed_fence_after_raw_text_stays(self):
@@ -6647,7 +5769,7 @@ class TestPartitionZeroIssueOrder:
         from rocisa.instruction import SWaitCnt
         from tensilelite.Components.Subtile import InstructionScheduler
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            clearPartitionZeroOverwriteMarks, dropRelaxedFencesThatRetireNothing)
+            clearRelaxedFenceMarks, dropRelaxedFencesThatRetireNothing)
 
         self._gfx950()
         fence = SWaitCnt(dscnt=2, comment="after-text")
@@ -6659,7 +5781,7 @@ class TestPartitionZeroIssueOrder:
         try:
             dropRelaxedFencesThatRetireNothing([body])
         finally:
-            clearPartitionZeroOverwriteMarks()
+            clearRelaxedFenceMarks()
         assert "after-text" in [getattr(inst, "comment", "") for inst in body.flatitems()]
 
     def test_scale_refreshes_need_a_barrier_behind_the_capped_wait(self):
@@ -7030,392 +6152,6 @@ class TestPartitionZeroIssueOrder:
         label = "label_SubtilePreloopWaitDone"
         assert readsAfterBarrier(preloop([]), label) == {_codeText(self._read("SB seed"))}
         assert readsAfterBarrier(preloop([VMovB32(dst=vgpr(7), src=0)]), label) == frozenset()
-
-
-class TestUniformEpochOverwriteSync:
-    """Each uniform-epoch A/B load waits out the reads of the LDS it overwrites."""
-
-    @staticmethod
-    def _cfg(m, n, grA, grSA, grSB, pm, pn, loads):
-        return SchedulerConfig(
-            numMFMATilesM=m, numMFMATilesN=n, numSubIterK=1,
-            lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
-            grA=ReadGranularity(*grA), grB=ReadGranularity(1, 1),
-            lrSA=ReadGranularity(2, 2), lrSB=ReadGranularity(2, 2),
-            grSA=ReadGranularity(*grSA), grSB=ReadGranularity(*grSB),
-            partitionSizeM=pm, partitionSizeN=pn,
-            pgr=2, plr=0, doubleBufferTensors=("A", "B"),
-            prefetchNextPartition=True, partitionOrder="n-major",
-            uniformPgrEpoch=True, uniformEpochVmemCohortSize=5,
-            halfDisjointLds=False, scaleReuse=2, grLoadsPerAtom=loads,
-        )
-
-    @staticmethod
-    def _epoch_syncs(parts):
-        return [
-            [(gr.tensor, gr.tiles.tileId_start, gr.tiles.tileId_end,
-              any(isinstance(op, WaitLROp) and op.has_sync for op in gr.preOps))
-             for slot in slots for gr in slot.grs
-             if gr.mtIteration == 2 and gr.tensor in ("A", "B")]
-            for slots in parts
-        ]
-
-    # MIWT 4x14 MIWG 2x2 (library sol 30) and MIWT 8x6 MIWG 1x4 (sol 58):
-    # partition 1 has no reads of its own, so its sync cannot cover the
-    # partition-0 reads that partition 2's loads overwrite.
-    def test_sol30_partition_two_loads_keep_their_overwrite_sync(self):
-        cfg = self._cfg(4, 14, (1, 1), (4, 2), (14, 2), 2, 8, {"A": 1, "B": 1})
-        parts = LogicalScheduler(cfg).build(stop_after=Pass.REMOVE_DEPS)
-        assert self._epoch_syncs(parts) == [
-            [("A", 0, 4, True), ("B", 0, 1, True)],
-            [("B", 1, 6, False)],
-            [("B", 6, 11, True)],
-            [("B", 11, 14, False)],
-        ]
-
-    def test_sol58_partition_two_loads_keep_their_overwrite_sync(self):
-        cfg = self._cfg(8, 6, (2, 1), (8, 2), (6, 2), 4, 4, {"A": 1, "B": 2})
-        parts = LogicalScheduler(cfg).build(stop_after=Pass.REMOVE_DEPS)
-        assert self._epoch_syncs(parts) == [
-            [("A", 0, 8, True), ("B", 0, 1, True)],
-            [("B", 1, 4, False)],
-            [("B", 4, 6, True)],
-            [],
-        ]
-
-    @staticmethod
-    def _gfx950():
-        import shutil
-        from rocisa import rocIsa
-        ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
-        ri.init((9, 5, 0), asm)
-        ri.setKernel((9, 5, 0), 64)
-
-    def _check(self, c0, c1):
-        """Run checkMainLoopLdsOverwrites on two bodies of (op, mt, tile) or instructions."""
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, MUBUFModifiers, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, DSLoadB128
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsOverwrites)
-
-        self._gfx950()
-        origins, bodies = {}, []
-        for name, items in (("MAINLOOP_C0", c0), ("MAINLOOP_C1", c1)):
-            body = Module(name)
-            for item in items:
-                if not isinstance(item, tuple):
-                    body.add(item)
-                    continue
-                op, mt, tile, home = (item + (name,))[:4]
-                if op == "lr":
-                    inst = DSLoadB128(dst=vgpr(20, 4), src=vgpr(7),
-                                      ds=DSModifiers(offset=0), comment="read")
-                else:
-                    inst = BufferLoadB128(
-                        dst=None, vaddr=vgpr(0), saddr=sgpr("SrdB", 4), soffset=0,
-                        mubuf=MUBUFModifiers(offen=True, lds=True), comment="load")
-                origins[id(inst)] = (home, op, "B", mt, MFMATileRange(0, 1, tile, tile + 1))
-                body.add(inst)
-            bodies.append((name, body))
-        checkMainLoopLdsOverwrites(bodies, origins)
-
-    @staticmethod
-    def _wait(count=0):
-        from rocisa.instruction import SWaitCnt
-        return SWaitCnt(dscnt=count, comment="wait")
-
-    @staticmethod
-    def _barrier():
-        from rocisa.instruction import SBarrier
-        return SBarrier(comment="barrier")
-
-    def test_load_behind_a_retiring_wait_and_barrier_passes(self):
-        self._check([("lr", 0, 9), self._wait(), self._barrier(), ("gr", 2, 9)],
-                    [("lr", 0, 9), self._wait(), self._barrier(), ("gr", 2, 9)])
-
-    def test_partial_wait_counts_younger_reads(self):
-        self._check(
-            [("lr", 0, 9), ("lr", 0, 3), self._wait(1), self._barrier(), ("gr", 2, 9)],
-            [])
-        with pytest.raises(RuntimeError, match="has not retired"):
-            self._check(
-                [("lr", 0, 9), ("lr", 0, 3), self._wait(2), self._barrier(), ("gr", 2, 9)],
-                [])
-
-    def test_a_wait_for_fifteen_retires_nothing(self):
-        younger = [("lr", 0, 3)] * 16
-        self._check([("lr", 0, 9)] + younger + [self._wait(14), self._barrier(), ("gr", 2, 9)], [])
-        with pytest.raises(RuntimeError, match="has not retired"):
-            self._check([("lr", 0, 9)] + younger + [self._wait(15), self._barrier(), ("gr", 2, 9)],
-                        [])
-
-    def test_barrier_without_a_wait_raises(self):
-        with pytest.raises(RuntimeError, match="has not retired"):
-            self._check([("lr", 0, 9), self._barrier(), ("gr", 2, 9)], [])
-
-    def test_read_after_the_overwrite_raises(self):
-        with pytest.raises(RuntimeError, match="still reads after it"):
-            self._check([self._wait(), self._barrier(), ("gr", 2, 9), ("lr", 0, 9)], [])
-
-    def test_back_edge_read_needs_the_next_body_barrier(self):
-        # C1 reads its MT n+1, which C0 of the next iteration overwrites.
-        with pytest.raises(RuntimeError, match="in MAINLOOP_C1"):
-            self._check([("gr", 2, 9), self._wait(), self._barrier()], [("lr", 1, 9)])
-        self._check([self._wait(), self._barrier(), ("gr", 2, 9)], [("lr", 1, 9)])
-
-    def test_read_moved_into_the_previous_body_reads_the_next_mt(self):
-        # A C0 read of MT n hoisted to the end of C1 still guards C0's load.
-        with pytest.raises(RuntimeError, match="has not retired"):
-            self._check([("gr", 2, 9)], [("lr", 0, 9, "MAINLOOP_C0")])
-        self._check([self._wait(), self._barrier(), ("gr", 2, 9)],
-                    [("lr", 0, 9, "MAINLOOP_C0")])
-
-
-class TestUniformEpochBodyPasses:
-    """Post-passes of a uniform-epoch dual-period body, on hand-built bodies."""
-
-    def _gfx950(self):
-        import shutil
-        from rocisa import rocIsa
-        ri = rocIsa.getInstance()
-        asm = shutil.which("amdclang++") or "/usr/bin/amdclang++"
-        ri.init((9, 5, 0), asm)
-        ri.setKernel((9, 5, 0), 64)
-
-    @staticmethod
-    def _mfma(comment):
-        from rocisa.container import vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import MXMFMAInstruction
-        return MXMFMAInstruction(
-            instType=InstType.INST_F32, accType=InstType.INST_F32,
-            variant=[16, 16, 128], acc=vgpr(200, 4), a=vgpr(8, 8), b=vgpr(84, 8),
-            mxsa=vgpr(17), mxsb=vgpr(18), comment=comment)
-
-    @staticmethod
-    def _m0(comment):
-        from rocisa.container import mgpr, sgpr
-        from rocisa.instruction import SAddU32
-        return SAddU32(dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrA"), src1=0,
-                       comment=comment)
-
-    @staticmethod
-    def _load(comment):
-        from rocisa.container import MUBUFModifiers, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128
-        return BufferLoadB128(dst=None, vaddr=vgpr(1), saddr=sgpr("SrdA", 4), soffset=0,
-                              mubuf=MUBUFModifiers(offen=True, lds=True), comment=comment)
-
-    @staticmethod
-    def _salu(comment):
-        from rocisa.container import sgpr
-        from rocisa.instruction import SAddU32
-        return SAddU32(dst=sgpr("SrdA"), src0=sgpr("SrdA"), src1=128, comment=comment)
-
-    @staticmethod
-    def _body(*items):
-        from rocisa.code import Module
-        body = Module()
-        for item in items:
-            body.add(item)
-        return body
-
-    def test_barrier_moves_up_into_an_empty_gap(self):
-        from rocisa.instruction import SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import barrierAloneInGap
-
-        self._gfx950()
-        body = self._body(self._mfma("M0"), self._mfma("M1"), self._salu("srd"),
-                          self._mfma("M2"), self._m0("m0"), SBarrier(comment="barrier"),
-                          self._load("load"), self._mfma("M3"))
-
-        barrierAloneInGap(body)
-
-        assert [inst.comment for inst in body.items()] == [
-            "M0", "barrier", "M1", "srd", "M2", "m0", "load", "M3"]
-
-    def test_barrier_between_m0_and_its_load_stays_when_the_gap_ahead_is_full(self):
-        from rocisa.instruction import SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import barrierAloneInGap
-
-        self._gfx950()
-        full = [self._salu(f"s{i}") for i in range(5)]
-        body = self._body(self._mfma("M0"), self._mfma("M1"), *full, self._mfma("M2"),
-                          self._m0("m0"), SBarrier(comment="barrier"), self._load("load"),
-                          self._mfma("M3"))
-        before = [inst.comment for inst in body.items()]
-
-        barrierAloneInGap(body)
-
-        assert [inst.comment for inst in body.items()] == before
-
-    def test_barrier_never_rises_past_a_wait_or_an_lds_op(self):
-        from rocisa.container import DSModifiers, sgpr, vgpr
-        from rocisa.instruction import DSLoadB128, SBarrier, SLoadB32, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import barrierAloneInGap
-
-        self._gfx950()
-        blockers = [
-            SWaitCnt(vlcnt=4, comment="blocker"),
-            SWaitCnt(dscnt=0, comment="blocker"),
-            DSLoadB128(dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0), comment="blocker"),
-            self._load("blocker"),
-            SLoadB32(dst=sgpr(12), base=sgpr(0, 2), soffset=16, comment="blocker"),
-        ]
-        for blocker in blockers:
-            body = self._body(self._mfma("M0"), self._mfma("M1"), blocker, self._mfma("M2"),
-                              SBarrier(comment="barrier"), self._salu("srd"), self._mfma("M3"))
-            before = [inst.comment for inst in body.items()]
-
-            barrierAloneInGap(body)
-
-            assert [inst.comment for inst in body.items()] == before, type(blocker).__name__
-
-    def test_valu_behind_a_waiting_barrier_moves_back(self):
-        from rocisa.container import vgpr
-        from rocisa.instruction import SBarrier, SWaitCnt, VXorB32
-        from tensilelite.Components.Subtile.InstructionScheduler import barrierAloneInGap
-
-        self._gfx950()
-        body = self._body(self._mfma("M0"), self._salu("srd"), self._mfma("M1"),
-                          SWaitCnt(vlcnt=0, comment="vmcnt"), self._mfma("M2"),
-                          SBarrier(comment="barrier"),
-                          VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="swap"),
-                          self._mfma("M3"))
-
-        barrierAloneInGap(body)
-
-        assert [inst.comment for inst in body.items()] == [
-            "M0", "srd", "swap", "M1", "vmcnt", "M2", "barrier", "M3"]
-
-
-class TestLateScalePrefetch:
-    """Staging VGPRs for scales that partition zero does not consume."""
-
-    def test_prefetch_stays_inside_the_rounded_block(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            scale_prefetch_fits)
-        assert scale_prefetch_fits(249, 4)
-        assert scale_prefetch_fits(250, 6)
-        assert scale_prefetch_fits(252, 4)
-        assert not scale_prefetch_fits(253, 4)
-        assert not scale_prefetch_fits(256, 1)
-        assert not scale_prefetch_fits(249, 0)
-
-    def test_prefetch_plan_retargets_the_staging_register(self):
-        from rocisa.container import DSModifiers, vgpr
-        from rocisa.instruction import DSLoadB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            selectLateScalePrefetch)
-
-        template = DSLoadB32(
-            dst=vgpr(19), src=vgpr(1), ds=DSModifiers(offset=512),
-            comment="SA MT=n tile=4 K=0")
-        deferred = [{
-            "canonicalVgpr": 19,
-            "tensor": "SA",
-            "readTemplate": template,
-            "firstC0Mfma": 16,
-            "lastC1Mfma": 63,
-        }]
-        plan = selectLateScalePrefetch(deferred, {19: 252}, {19: 4})
-        assert len(plan) == 1
-        assert plan[0]["extraVgpr"] == 252
-        assert plan[0]["readTemplate"].dst.regIdx == 252
-        assert plan[0]["canonicalRead"].dst.regIdx == 19
-        assert template.dst.regIdx == 19
-        assert plan[0]["minShadow"] == 4
-        early = dict(deferred[0])
-        early["firstC0Mfma"] = 4
-        assert selectLateScalePrefetch(
-            [early], {19: 252}, {19: 4}) == []
-        assert selectLateScalePrefetch(deferred, {}, {19: 4}) == []
-
-    def test_copy_waits_for_the_source_window(self):
-        from rocisa.code import Module
-        from rocisa.container import vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import MXMFMAInstruction, SWaitCnt, VMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            insertPrefetchedScaleCopies)
-
-        def mfma():
-            return MXMFMAInstruction(
-                instType=InstType.INST_F32, accType=InstType.INST_F32,
-                variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(4), b=vgpr(5),
-                mxsa=vgpr(19), mxsb=vgpr(151), comment="scaled")
-
-        schedule = Module("C0")
-        schedule.add(SWaitCnt(
-            dscnt=0, comment="Wait for current-cell LR before p0 MFMA"))
-        for _ in range(20):
-            schedule.add(mfma())
-            schedule.add(VMovB32(dst=vgpr(1), src=vgpr(2), comment="keep"))
-        assert insertPrefetchedScaleCopies(schedule, [{
-            "canonicalVgpr": 19,
-            "extraVgpr": 252,
-            "tensor": "SA",
-            "firstC0Mfma": 16,
-            "minShadow": 4,
-        }]) == []
-        items = list(schedule.flatitems())
-        copy_at = next(
-            index for index, inst in enumerate(items)
-            if isinstance(inst, VMovB32)
-            and getattr(inst, "comment", "").startswith("copy prefetched"))
-        issued = sum(
-            isinstance(inst, MXMFMAInstruction) for inst in items[:copy_at])
-        assert issued == 5
-        assert any(
-            isinstance(inst, MXMFMAInstruction)
-            and inst.mxsa.regIdx == 19
-            for inst in items[copy_at:])
-
-    def test_empty_window_keeps_the_c0_read(self):
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            insertPrefetchedScaleCopies, restoreCanonicalScaleReads)
-
-        def mfma():
-            return MXMFMAInstruction(
-                instType=InstType.INST_F32, accType=InstType.INST_F32,
-                variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(4), b=vgpr(5),
-                mxsa=vgpr(19), mxsb=vgpr(151), comment="scaled")
-
-        schedule = Module("C0")
-        schedule.add(SWaitCnt(
-            dscnt=0, comment="Wait for current-cell LR before p0 MFMA"))
-        for _ in range(8):
-            schedule.add(mfma())
-        move = {
-            "canonicalVgpr": 19,
-            "extraVgpr": 252,
-            "tensor": "SA",
-            "firstC0Mfma": 8,
-            "minShadow": 4,
-            "canonicalRead": DSLoadB32(
-                dst=vgpr(19), src=vgpr(1), ds=DSModifiers(offset=512),
-                comment="SA MT=n tile=4 K=0"),
-        }
-        assert insertPrefetchedScaleCopies(schedule, [move]) == [move]
-        assert not any(
-            getattr(inst, "comment", "").startswith("copy prefetched")
-            for inst in schedule.flatitems())
-        restoreCanonicalScaleReads(schedule, [move])
-        items = list(schedule.flatitems())
-        read_at = next(
-            index for index, inst in enumerate(items)
-            if isinstance(inst, DSLoadB32))
-        wait_at = next(
-            index for index, inst in enumerate(items)
-            if isinstance(inst, SWaitCnt) and getattr(inst, "dscnt", -1) == 0)
-        assert read_at < wait_at
-        assert "keep C0 scale read" in items[read_at].comment
 
 
 class TestC1ScaleShadowReads:
