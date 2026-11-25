@@ -145,27 +145,6 @@ def test_plain_fp8_kernel_ignores_the_half_disjoint_plan(monkeypatch):
     assert _codegen_kernel(mx=False, mi=(16, 16, 128, 1, 1, 4, 4, 2, 2)).err == 0
 
 
-def test_half_disjoint_env_selects_the_base_schedule(monkeypatch):
-    from tensilelite.Components.Subtile.Kernel import (
-        MXFP8_HALF_DISJOINT_ENV, mxfp8HalfDisjointLds)
-    monkeypatch.delenv(MXFP8_HALF_DISJOINT_ENV, raising=False)
-    assert mxfp8HalfDisjointLds()
-    for value, expected in (("1", True), ("0", False), (" 0 ", False)):
-        monkeypatch.setenv(MXFP8_HALF_DISJOINT_ENV, value)
-        assert mxfp8HalfDisjointLds() is expected, value
-    for value in ("", "2", "yes", "off"):
-        monkeypatch.setenv(MXFP8_HALF_DISJOINT_ENV, value)
-        with pytest.raises(ValueError, match=MXFP8_HALF_DISJOINT_ENV):
-            mxfp8HalfDisjointLds()
-
-
-def test_uniform_epoch_build_ignores_a_refused_half_disjoint_plan(monkeypatch):
-    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
-    monkeypatch.setenv(MXFP8_HALF_DISJOINT_ENV, "0")
-    _refuse_half_disjoint_plans(monkeypatch)
-    assert _codegen_kernel().err == 0
-
-
 def _mainloop_lines(src):
     """Return the steady-state mainloop body (label_LoopBeginL .. back-branch)."""
     lines = src.splitlines()
@@ -205,34 +184,9 @@ def _is_valu(op):
     return op.startswith("v_") and not op.startswith("v_mfma")
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _half_disjoint_base():
-    """Build on the half-disjoint base whatever the environment selects; the
-    uniform-epoch fixtures set it themselves."""
-    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(MXFP8_HALF_DISJOINT_ENV, "1")
-        yield
-
-
 @pytest.fixture(scope="module")
 def dual_src():
     return _emit_dual_period_kernel()
-
-
-@pytest.fixture(scope="module")
-def uniform_src():
-    """The 8x4 kernel built on the uniform-epoch base schedule."""
-    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(MXFP8_HALF_DISJOINT_ENV, "0")
-        return _emit_dual_period_kernel()
-
-
-@pytest.fixture(scope="module", params=["half-disjoint", "uniform-epoch"])
-def base_src(request, dual_src, uniform_src):
-    """The 8x4 kernel on each base schedule."""
-    return dual_src if request.param == "half-disjoint" else uniform_src
 
 
 @pytest.fixture(scope="module")
@@ -285,10 +239,6 @@ def _body_sync(src):
 
 def test_half_disjoint_bodies_open_each_half_with_a_vmem_wait_and_barrier(dual_src):
     assert _body_sync(dual_src) == [(2, 2), (2, 2)]
-
-
-def test_uniform_epoch_bodies_keep_one_vmem_wait_and_three_barriers(uniform_src):
-    assert _body_sync(uniform_src) == [(3, 1), (3, 1)]
 
 
 def _partial_lgkm_waits(src):
@@ -428,7 +378,7 @@ def _lgkm_hazards(src):
 
 
 @pytest.fixture(scope="module", params=[
-    "dual_src", "uniform_src", "balanced_8x10", "unbalanced_8x10_src", "spill_6x4_src",
+    "dual_src", "balanced_8x10", "unbalanced_8x10_src", "spill_6x4_src",
     "persistent_src", "tight_tail_4x2_src"])
 def every_src(request):
     src = request.getfixturevalue(request.param)
@@ -462,58 +412,8 @@ def test_lgkm_hazard_check_follows_every_path():
                          f"s_waitcnt lgkmcnt(0)\nlabel_X:\n{use}")
 
 
-# Library sols 30 (MIWT 4x14 MIWG 2x2) and 58 (MIWT 8x6 MIWG 1x4): partition 1
-# has no reads of its own, which once left partition 2's B loads with no barrier.
-@pytest.fixture(scope="module", params=[(16, 16, 128, 1, 1, 4, 14, 2, 2),
-                                        (16, 16, 128, 1, 1, 8, 6, 1, 4)],
-                ids=["sol30", "sol58"])
-def uniform_idle_partition_src(request):
-    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(MXFP8_HALF_DISJOINT_ENV, "0")
-        return _emit_dual_period_kernel(mi=request.param)
-
-
-def test_uniform_epoch_idle_partition_keeps_three_barriers(uniform_idle_partition_src):
-    assert _body_sync(uniform_idle_partition_src) == [(3, 1), (3, 1)]
-
-
-def test_uniform_epoch_loads_follow_a_drain_and_barrier_after_their_reads(
-        uniform_idle_partition_src):
-    """Each B MT=n+2 load comes after lgkmcnt(0) and s_barrier, in that order,
-    behind every read in its body of the MT n tile it overwrites."""
-    bodies = _mainloop_lines(uniform_idle_partition_src)
-    checked = 0
-    for cell in ("C0", "C1"):
-        start = next(i for i, ln in enumerate(bodies) if f"MAINLOOP_{cell} start" in ln)
-        end = next(i for i, ln in enumerate(bodies) if f"MAINLOOP_{cell} end" in ln)
-        lastRead, drained, synced = {}, set(), set()
-        for ln in bodies[start:end]:
-            code = ln.split("//")[0].strip()
-            read = re.search(r"// B MT=n tile=(\d+) ", ln)
-            load = re.search(r"// B MT=n\+2 tile=(\d+) ", ln)
-            if code.startswith("ds_read") and read:
-                lastRead[read.group(1)] = True
-                drained.discard(read.group(1))
-                synced.discard(read.group(1))
-            elif code.startswith("s_waitcnt lgkmcnt(0)"):
-                drained |= set(lastRead)
-            elif code.startswith("s_barrier"):
-                synced |= drained
-            elif code.startswith("buffer_load") and load and load.group(1) in lastRead:
-                assert load.group(1) in synced, f"{cell}: {ln.strip()}"
-                checked += 1
-    assert checked
-
-
-def test_uniform_epoch_barriers_have_no_valu_behind_them(uniform_src):
-    for gap in _mfma_gaps(_mainloop_lines(uniform_src)):
-        if "s_barrier" in gap:
-            assert not any(_is_valu(op) for op in gap[gap.index("s_barrier"):]), gap
-
-
-def test_six_scale_reads_per_epoch(base_src):
-    body = _mainloop_lines(base_src)
+def test_six_scale_reads_per_epoch(dual_src):
+    body = _mainloop_lines(dual_src)
     reads = [ln for ln in body if "ds_read" in ln and re.search(r"// S[AB] MT=", ln)]
     assert len(reads) == 6, (
         "expected exactly six scale ds_reads per 256-K epoch, got %d:\n%s"
@@ -528,8 +428,8 @@ def test_six_scale_reads_per_epoch(base_src):
     assert all("MT=" in r for r in reads)
 
 
-def test_both_scale_phases_consumed(base_src):
-    body = _mainloop_lines(base_src)
+def test_both_scale_phases_consumed(dual_src):
+    body = _mainloop_lines(dual_src)
     mfmas = [ln for ln in body if "v_mfma_scale" in ln]
     phases = {}
     for ln in mfmas:
@@ -545,8 +445,8 @@ def test_both_scale_phases_consumed(base_src):
             assert "op_sel_hi:[1,1]" in ln, "phase-1 MFMA missing hi byte-sel: %s" % ln
 
 
-def test_scale_cadence_once_per_epoch(base_src):
-    body = "\n".join(_mainloop_lines(base_src))
+def test_scale_cadence_once_per_epoch(dual_src):
+    body = "\n".join(_mainloop_lines(dual_src))
     # One SRD advance, one DTL load, one GR write-half swap and one LR read-half
     # swap for EACH of the two scale tensors (MXSA, MXSB) per 256-K epoch.
     assert body.count("Scale SRD update") == 2
@@ -717,15 +617,15 @@ def test_loads_share_a_gap_with_reads_only_when_no_free_gap_is_left(any_src):
         assert not shared or len(free) < sum(loaded), (c, shared, free, gaps)
 
 
-def test_vgpr_within_two_wave_slot_budget(base_src):
-    m = re.search(r"\.vgpr_count:\s*(\d+)", base_src)
+def test_vgpr_within_two_wave_slot_budget(dual_src):
+    m = re.search(r"\.vgpr_count:\s*(\d+)", dual_src)
     assert m, "could not find .vgpr_count in emitted assembly"
     vgpr = int(m.group(1))
     assert vgpr <= 128, (
         "architectural VGPR %d exceeds the two-wave-slot budget (128)" % vgpr)
 
 
-def test_odd_phase_tail_swaps_scale_write_half(base_src):
+def test_odd_phase_tail_swaps_scale_write_half(dual_src):
     """An odd residual re-enters mid-epoch, so the write half needs a step.
 
     The scale SRDs are already where the tail wants them -- the kernel seeds
@@ -733,14 +633,14 @@ def test_odd_phase_tail_swaps_scale_write_half(base_src):
     only thing out of phase is which LDS half the tail's own scale load lands
     in.  Nothing here may touch Srd+0/+1/+2.
     """
-    align_start = base_src.index(
+    align_start = dual_src.index(
         "dual-period tail: test completed-DepthU parity for scale LDS")
-    align_end = base_src.index("label_SubtileTailScalePhased:", align_start)
-    tail_start = base_src.index("/* TAILLOOP */", align_end)
-    alignment = base_src[align_start:align_end]
+    align_end = dual_src.index("label_SubtileTailScalePhased:", align_start)
+    tail_start = dual_src.index("/* TAILLOOP */", align_end)
+    alignment = dual_src[align_start:align_end]
 
     parity_test = next(
-        ln for ln in base_src.splitlines()
+        ln for ln in dual_src.splitlines()
         if "dual-period tail: test completed-DepthU parity for scale LDS" in ln)
     assert parity_test.lstrip().startswith("s_bitcmp1_b32")
     assert re.search(r",\s*7(?:\s|//)", parity_test), parity_test
@@ -758,7 +658,7 @@ def test_odd_phase_tail_swaps_scale_write_half(base_src):
     assert align_start < align_end < tail_start
 
 
-def test_preloop_seeds_one_scale_epoch(base_src):
+def test_preloop_seeds_one_scale_epoch(dual_src):
     """PGR2 seeds two data iterations but only the one epoch that covers them.
 
     A second scale prefetch would cover data the preloop never fetched, and
@@ -768,7 +668,7 @@ def test_preloop_seeds_one_scale_epoch(base_src):
     advance-swap-load cadence from there.
     """
     preloop = []
-    for ln in base_src.splitlines():
+    for ln in dual_src.splitlines():
         if ln.strip() == "label_LoopBeginL:":
             break
         preloop.append(ln)
@@ -787,17 +687,14 @@ def test_preloop_seeds_one_scale_epoch(base_src):
         % wait)
 
 
-@pytest.fixture(scope="module", params=["half-disjoint", "uniform-epoch"])
-def streamk_kernel(request):
-    """The 8x4 kernel with StreamK on each base schedule, ready to simulate.
+@pytest.fixture(scope="module")
+def streamk_kernel():
+    """The 8x4 kernel with StreamK, ready to simulate.
 
     StreamK lets a workgroup start part-way into K, so its completed-DepthU
     count and the global K parity can differ."""
     from mxfp8_scale_provenance import Kernel
-    from tensilelite.Components.Subtile.Kernel import MXFP8_HALF_DISJOINT_ENV
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(MXFP8_HALF_DISJOINT_ENV, "1" if request.param == "half-disjoint" else "0")
-        res = _codegen_kernel(extra={"StreamK": 3})
+    res = _codegen_kernel(extra={"StreamK": 3})
     assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
     src = res.src
     if isinstance(src, (bytes, bytearray)):
@@ -874,11 +771,11 @@ def _wait_states(codes):
     return n
 
 
-def test_odd_phase_tail_shifts_every_scale_dword_to_phase_one(base_src):
+def test_odd_phase_tail_shifts_every_scale_dword_to_phase_one(dual_src):
     """The tail MFMAs encode phase 0 of each scale dword. After an odd
     completed-DepthU count the tail's DU is phase 1 of its epoch, so every scale
     vgpr the tail consumes moves down one phase on that path, and only there."""
-    raw, branch, label = _tail_entry(base_src)
+    raw, branch, label = _tail_entry(dual_src)
     code = [_code(ln) for ln in raw]
     parity = code[branch - 1]
     assert parity.startswith("s_bitcmp1_b32") and "SizesSum+0" in parity, parity
@@ -907,10 +804,9 @@ def tight_tail_4x2_src():
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 4, 2, 2, 2))
 
 
-@pytest.fixture(scope="module", params=["half-disjoint", "uniform-epoch", "4x2"])
-def tail_src(request, uniform_src, dual_src, tight_tail_4x2_src):
-    return {"half-disjoint": dual_src, "uniform-epoch": uniform_src,
-            "4x2": tight_tail_4x2_src}[request.param]
+@pytest.fixture(scope="module", params=["8x4", "4x2"])
+def tail_src(request, dual_src, tight_tail_4x2_src):
+    return {"8x4": dual_src, "4x2": tight_tail_4x2_src}[request.param]
 
 
 def test_tail_scale_writes_clear_the_mfma_read_hazard(tail_src):
@@ -959,7 +855,7 @@ def test_single_period_mxfp8_keeps_its_comments_and_clears_the_tail_hazard():
     assert checked
 
 
-def test_no_scale_local_read_in_preloop(base_src):
+def test_no_scale_local_read_in_preloop(dual_src):
     """The pre-loop prefetches data operands but not scales.
 
     Scale local reads are epoch-granular: the mainloop, NLL, NGLL and tail
@@ -968,7 +864,7 @@ def test_no_scale_local_read_in_preloop(base_src):
     partition-granular and must still be there, feeding partition 0's MFMAs.
     """
     preloop = []
-    for ln in base_src.splitlines():
+    for ln in dual_src.splitlines():
         if ln.strip() == "label_LoopBeginL:":
             break
         preloop.append(ln)
@@ -980,14 +876,14 @@ def test_no_scale_local_read_in_preloop(base_src):
     assert data_lr, "pre-loop lost its data operand prefetch"
 
 
-def test_loads_name_their_macro_tile(base_src):
+def test_loads_name_their_macro_tile(dual_src):
     """A, B, and scale loads name the macro-tile epoch they fill.
 
     PGR2 issues the current tile, the next tile, and the tile two ahead.
     The comment is the identity later physical passes use to tell those
     loads apart.  Opcodes and addresses are unchanged.
     """
-    src = base_src
+    src = dual_src
     assert re.search(r"// A MT=n ", src)
     assert re.search(r"// B MT=n ", src)
     assert re.search(r"// A MT=n\+1 ", src) or re.search(r"// B MT=n\+1 ", src)
@@ -1117,16 +1013,6 @@ def test_preloop_drains_mt0_when_an_entry_reads_before_its_wait(monkeypatch):
     monkeypatch.setattr(InstructionScheduler, "readsBehindVmemWait", lambda *a, **k: False)
     src = _emit_dual_period_kernel()
     _mt0, mt1, wait, _reads = _preloop_mt1_arm(src)
-    assert wait == mt1
-
-
-def test_uniform_epoch_preloop_drains_mt0_when_c0_reads_first(uniform_src):
-    """On the uniform-epoch base MAINLOOP_C0 reads partition 1's tiles before
-    its first wait, so the preloop's MT1 arm keeps waiting for every MT0 load."""
-    body = _region_lines(uniform_src, "MAINLOOP_C0")
-    assert next(k for k, c in enumerate(body) if c.startswith("ds_read")) < \
-        next(k for k, c in enumerate(body) if "vmcnt" in c)
-    _mt0, mt1, wait, _reads = _preloop_mt1_arm(uniform_src)
     assert wait == mt1
 
 

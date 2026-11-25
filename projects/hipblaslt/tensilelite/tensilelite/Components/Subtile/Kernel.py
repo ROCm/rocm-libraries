@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 import math
-import os
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from copy import deepcopy
@@ -1404,23 +1403,6 @@ def _emitDualPeriodTailScalePhase(writer, kernel, unrollIdx, scaleTiA, scaleTiB)
   return module
 
 
-MXFP8_HALF_DISJOINT_ENV = "TENSILE_MXFP8_HALF_DISJOINT"
-
-
-def mxfp8HalfDisjointLds() -> bool:
-  """Base schedule of every dual-period MXFP8 main loop in this build.
-
-  TENSILE_MXFP8_HALF_DISJOINT=1 (the default) splits each body into
-  half-disjoint LDS read/write halves; 0 keeps the uniform PGR2 epoch cohorts.
-  It is read at codegen time and does not enter the kernel name, so one
-  library holds one strategy.
-  """
-  value = os.environ.get(MXFP8_HALF_DISJOINT_ENV, "1").strip()
-  if value not in ("0", "1"):
-    raise ValueError("%s must be 0 or 1, got %r" % (MXFP8_HALF_DISJOINT_ENV, value))
-  return value == "1"
-
-
 def mainLoop(writer, kernel):
   module = Module()
   tensorParametersA = writer.tPA
@@ -1505,7 +1487,7 @@ def mainLoop(writer, kernel):
                          MFMASchedulerConfig._even_split_size(N, mnN))
 
   # A wave group stacked along one axis splits each atom on that axis over
-  # several cooperative buffer loads.  Uniform epoch cohorts count those loads.
+  # several cooperative buffer loads.  The half-disjoint plan balances those loads.
   grLoadsPerAtom = {}
   if schedulerPartitionPrefetch:
     for tc, ti, gran, tiles in (('A', tiA, grAGran, M), ('B', tiB, grBGran, N)):
@@ -1559,7 +1541,6 @@ def mainLoop(writer, kernel):
       tailPartitionSizeM = 0
   if wider and not tailOwnTiles:
       candidates = wider
-  schedulerHalfDisjoint = schedulerPartitionPrefetch and mxfp8HalfDisjointLds()
   scheduler = None
   refusals = []
   for partSizeM, partSizeN in candidates:
@@ -1585,8 +1566,6 @@ def mainLoop(writer, kernel):
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,
           uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
-          uniformEpochVmemCohortSize=5,
-          halfDisjointLds=schedulerHalfDisjoint,
           grLoadsPerAtom=grLoadsPerAtom,
           partitionOrder=schedulerPartitionOrder,
           grPlacement=grPlacement,
