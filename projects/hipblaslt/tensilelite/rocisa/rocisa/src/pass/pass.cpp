@@ -39,14 +39,12 @@ namespace rocisa
 
         macroToInstruction(kernel->body);
         compositeToInstruction(kernel->body);
-        // Convert text variables to registers
-        convertTextVariablesToRegisters(kernel->body);
 
         if(option.doOpt())
         {
             auto vgprMax = kernel->totalVgprs;
             auto sgprMax = kernel->totalSgprs;
-            auto graph   = buildGraph(kernel->body, vgprMax, sgprMax);
+            auto graph   = resolveRegistersAndBuildGraph(kernel->body, vgprMax, sgprMax);
             if(option.removeDupAssign)
             {
                 removeDuplicateAssignment(graph);
@@ -60,6 +58,7 @@ namespace rocisa
         }
         else
         {
+            convertTextVariablesToRegisters(kernel->body);
             // doOpt() is false (e.g. ActivationType=="all"): the graph is not
             // built, so conservatively return the pool estimate.  Python will
             // see max_vgpr == vgprPool.size() and skip the update.

@@ -26,72 +26,123 @@
 #include "instruction/mem.hpp"
 #include "pass.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <typeinfo>
+#include <unordered_map>
+#include <vector>
 
 namespace rocisa
 {
-    // Find ".set AAAAA 0" and convert "s[AAAAA]" into "s0"
-    std::vector<int> _setName2RegNum(RegisterContainer*                    gpr,
-                                     std::unordered_map<std::string, int>& assignmentDict)
+    struct RegBinding
     {
-        if(gpr->regIdx == -1 && gpr->regName)
+        int             nativeIdx = 0;
+        const ValueSet* directive = nullptr;
+    };
+
+    using RegBindings = std::unordered_map<std::string, RegBinding>;
+
+    struct LeafSgprWrite
+    {
+        std::optional<int64_t> start;
+        int                    count = 0;
+    };
+
+    // Both walks visit leaves in the same order. Store a write per occurrence,
+    // since the same leaf can see different .set bindings at different positions.
+    using LeafSgprWrites = std::vector<LeafSgprWrite>;
+    std::shared_ptr<RegisterContainer> _dstSgpr(const std::vector<InstructionInput>& params);
+
+    LeafSgprWrite _getLeafSgprWrite(const LogicalLeaf& leaf, const RegBindings& bindings)
+    {
+        if(!leaf.rocisaInst)
+            return {};
+        auto dst = _dstSgpr(leaf.rocisaInst->getParams());
+        if(!dst || dst->isOff || dst->regNum <= 0)
+            return {};
+        if(!dst->regName)
+            return {dst->regIdx, dst->regNum};
+
+        // Follow structured .set references at the use, like logical lowering.
+        // A base can be rebound after an alias was defined. Missing, cyclic, or
+        // unrecognised references are not evidence of a write to nativeIdx (s0
+        // by default); they become an unknown clobber instead.
+        auto    binding = bindings.find(dst->getRegNameWithType());
+        int64_t offset  = dst->regName->getTotalOffsets();
+        for(size_t depth = 0; binding != bindings.end() && depth < bindings.size(); ++depth)
         {
-            std::string name = gpr->getRegNameWithType();
-            int         num  = assignmentDict[name] + gpr->regName->getTotalOffsets();
-            gpr->regIdx      = num;
+            const auto* directive = binding->second.directive;
+            if(!directive || directive->format < -1 || directive->format > 1)
+                break;
+            if(directive->format != -1)
+                offset += directive->offset;
+            if(!directive->ref)
+            {
+                if(directive->value)
+                    return {*directive->value + offset, dst->regNum};
+                break;
+            }
+            binding = bindings.find(*directive->ref);
         }
-        std::vector<int> RegNumList;
-        for(int i = 0; i < gpr->regNum; ++i)
-        {
-            RegNumList.push_back(i + gpr->regIdx);
-        }
-        return std::move(RegNumList);
+        return {std::nullopt, dst->regNum};
     }
 
-    void _convertTextVariablesToRegisters(std::shared_ptr<Module>               module,
-                                          std::unordered_map<std::string, int>& assignmentDict)
+    // Find ".set AAAAA 0" and convert "s[AAAAA]" into "s0"
+    void _setName2RegNum(RegisterContainer& gpr, RegBindings& assignmentDict)
     {
-        for(auto item : module->items())
+        if(gpr.regIdx == -1 && gpr.regName)
+            gpr.regIdx = assignmentDict[gpr.getRegNameWithType()].nativeIdx
+                         + gpr.regName->getTotalOffsets();
+    }
+
+    void _convertTextVariablesToRegisters(const std::shared_ptr<Module>& module,
+                                          RegBindings&                  assignmentDict,
+                                          LeafSgprWrites*               leafSgprWrites)
+    {
+        for(const auto& item : module->items())
         {
             if(auto subModule = std::dynamic_pointer_cast<Module>(item))
             {
-                _convertTextVariablesToRegisters(subModule, assignmentDict);
+                _convertTextVariablesToRegisters(subModule, assignmentDict, leafSgprWrites);
             }
             else if(auto inst = std::dynamic_pointer_cast<Instruction>(item))
             {
                 auto params = inst->getParams();
-                for(auto p : params)
+                for(const auto& p : params)
                 {
                     if(auto pptr = std::get_if<std::shared_ptr<Container>>(&p))
                     {
                         if(auto regContainer = std::dynamic_pointer_cast<RegisterContainer>(*pptr))
-                        {
-                            _setName2RegNum(regContainer.get(), assignmentDict);
-                        }
+                            _setName2RegNum(*regContainer, assignmentDict);
                     }
                 }
             }
-            else if(auto regSet = std::dynamic_pointer_cast<RegSet>(item))
+            else if(const auto* regSet = dynamic_cast<const RegSet*>(item.get()))
             {
-                int num = 0;
-                if(regSet->ref)
+                // Keep the native path's existing numeric conversion. Leaf
+                // analysis needs the directive itself, not the cached number.
+                const int num = regSet->ref ? assignmentDict[*regSet->ref].nativeIdx + regSet->offset
+                                            : static_cast<int>(*regSet->value);
+                assignmentDict[regSet->name] = {num, regSet};
+            }
+            else if(leafSgprWrites)
+            {
+                if(const auto* leaf = dynamic_cast<const LogicalLeaf*>(item.get()))
+                    leafSgprWrites->push_back(_getLeafSgprWrite(*leaf, assignmentDict));
+                else if(const auto* valueSet = dynamic_cast<const ValueSet*>(item.get()))
                 {
-                    num = assignmentDict[*regSet->ref] + regSet->offset;
+                    // A non-RegSet can supersede a register binding, e.g.
+                    // undefineSgpr emits ".set sgprNAME, UNDEF".
+                    assignmentDict[valueSet->name].directive = valueSet;
                 }
-                else
-                {
-                    num = *regSet->value;
-                }
-                assignmentDict[regSet->name] = num;
             }
         }
     }
 
     void convertTextVariablesToRegisters(std::shared_ptr<Module> module)
     {
-        std::unordered_map<std::string, int> assignmentDict;
-        _convertTextVariablesToRegisters(module, assignmentDict);
+        RegBindings assignmentDict;
+        _convertTextVariablesToRegisters(module, assignmentDict, nullptr);
     }
 
     // Classification used by _removeDuplicateAssignmentGPR, in its check order.
@@ -214,13 +265,16 @@ namespace rocisa
         }
     }
 
-    void _recordGraph(std::shared_ptr<Module> module, Graph& graph)
+    void _recordGraph(const std::shared_ptr<Module>& module,
+                      Graph&                         graph,
+                      const LeafSgprWrites&          leafSgprWrites,
+                      size_t&                        nextLeaf)
     {
         for(const auto& item : module->items())
         {
             if(auto subModule = std::dynamic_pointer_cast<Module>(item))
             {
-                _recordGraph(subModule, graph);
+                _recordGraph(subModule, graph, leafSgprWrites, nextLeaf);
             }
             else if(std::dynamic_pointer_cast<CommonInstruction>(item)
                     || std::dynamic_pointer_cast<ReadWriteInstruction>(item)
@@ -258,16 +312,41 @@ namespace rocisa
                 graph.barrierSeq++;
                 graph.resetsBefore.push_back(graph.resetsBefore.back() + (reset ? 1 : 0));
             }
+            else if(dynamic_cast<LogicalLeaf*>(item.get()))
+            {
+                const auto& write = leafSgprWrites.at(nextLeaf++);
+                if(write.count == 0)
+                    continue;
+                if(!write.start || *write.start < 0)
+                {
+                    // Unknown clobber: keep moves across this leaf.
+                    ++graph.barrierSeq;
+                    graph.resetsBefore.push_back(graph.resetsBefore.back() + 1);
+                    continue;
+                }
+
+                // Invalidate only the written lanes. Record the leaf as a
+                // clobber, never its wrapped instruction as a removable move.
+                for(auto i = *write.start;
+                    static_cast<size_t>(i) < graph.sgpr.size() && i - *write.start < write.count;
+                    ++i)
+                    graph.sgpr[i].push_back({item, graph.barrierSeq, Graph::Kind::Instr, false, true});
+            }
         }
     }
 
-    Graph buildGraph(std::shared_ptr<Module> module, int vgprMax, int sgprMax)
+    Graph resolveRegistersAndBuildGraph(std::shared_ptr<Module> module, int vgprMax, int sgprMax)
     {
+        RegBindings    assignmentDict;
+        LeafSgprWrites leafSgprWrites;
+        _convertTextVariablesToRegisters(module, assignmentDict, &leafSgprWrites);
+
         Graph graph;
         graph.vgprSize = vgprMax;
         graph.sgpr     = std::vector<std::vector<Graph::Entry>>(sgprMax);
         graph.mgprSize = 1;
-        _recordGraph(module, graph);
+        size_t nextLeaf = 0;
+        _recordGraph(module, graph, leafSgprWrites, nextLeaf);
         return graph;
     }
 

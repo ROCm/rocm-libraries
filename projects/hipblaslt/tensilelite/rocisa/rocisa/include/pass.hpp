@@ -97,10 +97,7 @@ namespace rocisa
     void macroToInstruction(std::shared_ptr<Module>& module);
     void compositeToInstruction(std::shared_ptr<Module>& module);
     void convertTextVariablesToRegisters(std::shared_ptr<Module> module);
-    Graph buildGraph(
-        std::shared_ptr<Module>               module,
-        int                                   vgprMax,
-        int                                   sgprMax); // Return value is std::move()d
+    Graph resolveRegistersAndBuildGraph(std::shared_ptr<Module> module, int vgprMax, int sgprMax);
     void removeDuplicateAssignment(Graph& graph);
 
     int getCycles(std::shared_ptr<Module> module, int numWaves);

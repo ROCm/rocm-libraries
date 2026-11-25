@@ -3,8 +3,9 @@
 
 import pytest
 
+import rocisa
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
-from rocisa.code import KernelBody, Label, Module, TextBlock
+from rocisa.code import KernelBody, Label, LogicalLeaf, Module, RegSet, TextBlock, ValueSet
 from rocisa.container import mgpr, sgpr, vgpr
 from rocisa.instruction import (
     SAddU32,
@@ -170,3 +171,93 @@ def test_max_vgpr_is_one_past_the_highest_vgpr_used():
 def test_no_vgpr_reference_keeps_the_pool_estimate(totalVgprs):
     _, result = _run(SMovB32(sgpr(4), 7), totalVgprs=totalVgprs)
     assert result.maxVgpr == totalVgprs
+
+
+# --- F3 regression (logical-IR migration): leaf writes must be visible to dedup ---
+
+_F3_ISA = (12, 5, 0)
+
+
+@pytest.fixture
+def _gfx1250_isa(use_isa):
+    if not rocisa.isSupportedByStinkyTofu(_F3_ISA):
+        pytest.skip("gfx1250 backend unavailable")
+    use_isa(_F3_ISA, wave=32)
+
+
+def _make_leaf(inst):
+    leaf = rocisa.makeLogicalLeaf(inst, _F3_ISA, "")
+    assert isinstance(leaf, LogicalLeaf)
+    return leaf
+
+
+def test_sgpr_write_by_a_logical_leaf_keeps_the_repeated_move(_gfx1250_isa):
+    # F3: removeDuplicateAssignment's register graph must see a LogicalLeaf's sgpr
+    # WRITE. A leaf that clobbers s4 between two identical `s_mov_b32 s4, 7` makes
+    # the second move NOT redundant. Before the graph.cpp fix the leaf fell through
+    # every _recordGraph branch, its write was invisible, and the second native
+    # move was wrongly deleted (len 2). This is the leaf analogue of
+    # test_write_to_the_sgpr_keeps_the_repeated_move (native SAddU32 writer).
+    leaf = _make_leaf(SAddU32(sgpr(4), sgpr(4), 1))
+    body, _ = _run(SMovB32(sgpr(4), 7), leaf, SMovB32(sgpr(4), 7))
+    # All three survive, in order: the leaf clobbered s4, so the second mov is
+    # load-bearing. (Pre-fix this collapsed to ["SMovB32", "LogicalLeaf"].)
+    assert _names(body) == ["SMovB32", "LogicalLeaf", "SMovB32"]
+
+
+def test_named_sgpr_write_by_a_logical_leaf_only_clobbers_its_register(_gfx1250_isa):
+    binding = RegSet("s", "sgprTmp", 8)
+    leaf = _make_leaf(SAddU32(sgpr("Tmp"), sgpr("Tmp"), 1))
+    first_s8, first_s9 = SMovB32(sgpr(8), 1), SMovB32(sgpr(9), 1)
+    restore_s8 = SMovB32(sgpr(8), 1)
+
+    body, _ = _run(binding, first_s8, first_s9, leaf, restore_s8, SMovB32(sgpr(9), 1))
+
+    assert body.items() == [binding, first_s8, first_s9, leaf, restore_s8]
+    assert leaf.rocisaInst.dst.regIdx == -1
+
+
+def test_aliased_sgpr_range_written_by_a_leaf_uses_current_binding(_gfx1250_isa):
+    # Keep the alias unchanged and rebind its base. Include offsets on the base,
+    # alias and operand: the same leaf writes s[8:9], then s[10:11].
+    base = RegSet("s", "sgprBase", 5, 1)
+    alias = RegSet("s", "sgprTmp", "sgprBase", 1)
+    rebound = RegSet("s", "sgprBase", 7, 1)
+    leaf = _make_leaf(SMovB64(sgpr("Tmp+1", 2), 0))
+    initial = [SMovB32(sgpr(i), 1) for i in range(8, 12)]
+    first_restores = [SMovB32(sgpr(i), 1) for i in range(8, 12)]
+    second_restores = [SMovB32(sgpr(i), 1) for i in range(8, 12)]
+
+    body, _ = _run(base, alias, *initial, leaf, *first_restores, rebound, leaf, *second_restores)
+
+    assert body.items() == [
+        base,
+        alias,
+        *initial,
+        leaf,
+        *first_restores[:2],
+        rebound,
+        leaf,
+        *second_restores[2:],
+    ]
+
+
+@pytest.mark.parametrize("released", [False, True], ids=["missing-alias", "undef"])
+def test_unresolved_sgpr_write_by_a_logical_leaf_resets_tracking(_gfx1250_isa, released):
+    if released:
+        bindings = [RegSet("s", "sgprTmp", 8), ValueSet("sgprTmp", "UNDEF", format=-1)]
+    else:
+        bindings = [RegSet("s", "sgprTmp", "sgprMissing")]
+    leaf = _make_leaf(SAddU32(sgpr("Tmp"), sgpr("Tmp"), 1))
+    items = [
+        *bindings,
+        SMovB32(sgpr(8), 1),
+        SMovB32(sgpr(9), 1),
+        leaf,
+        SMovB32(sgpr(8), 1),
+        SMovB32(sgpr(9), 1),
+    ]
+
+    body, _ = _run(*items)
+
+    assert body.items() == items
