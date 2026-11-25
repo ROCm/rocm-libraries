@@ -307,6 +307,13 @@ class InstructionEmitter:
                 comment=f"MFMA C[{a},{b}] += A[{a},K={scalePhase}] * B[{b},K={scalePhase}]"))
         return list(module.flatitems())
 
+    def _commentMt(self, placement):
+        """The MT iteration named in LR/GR comments, which the dual-period
+        passes parse; None keeps every other kernel's comments."""
+        if getattr(self.config, 'dualPeriodScale', False):
+            return placement.mtIteration
+        return None
+
     def emit_lr(self, placement, unroll_iter=0, emitted_module=None):
         """Emit LR (ds_read) instructions from LRPlacement."""
         module = Module()
@@ -334,6 +341,7 @@ class InstructionEmitter:
             # dim (K extent 1) while TLU=0 stacks along K, and NN / TT pair one
             # of each in the same kernel.
             subtileShapeK = int(ti.subtileShape[1])
+            mt = self._commentMt(placement)
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, lrGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, lrGran.k):
                     local_k = (k % per_uid_k) if per_uid_k is not None else k
@@ -343,7 +351,7 @@ class InstructionEmitter:
                     swizzled = self.writer.states.subtileLdsSwizzle
                     reads = emitSingleDsRead(
                         ti, tileId, subtileK, subIterK_within, dstTile, swizzled=swizzled,
-                        mt=placement.mtIteration, k_index=k)
+                        mt=mt, k_index=None if mt is None else k)
                     # Asm annotation only. The scheduler finds these reads through
                     # placement.balancedCurrentCell, not through this comment.
                     if placement.balancedCurrentCell:
@@ -373,6 +381,7 @@ class InstructionEmitter:
             # past its end. Multi-DU proper leaves the scales at numUnroll == 1
             # — there the region really does span every k — so only the
             # four-deep tail takes this branch.
+            mt = self._commentMt(placement)
             nUnroll = self.config.numUnroll.get(tensor, 1)
             k_start = placement.tiles.subIterK_start
             if nUnroll > 1:
@@ -402,15 +411,21 @@ class InstructionEmitter:
                     what = f"group{scaleGroupIdx}"
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
+                if mt is None:
+                    comment = "scale%s[%s,K=%u]: load 4B from LDS" % (
+                        'MXSA' if tensor == 'SA' else 'MXSB', what,
+                        placement.tiles.subIterK_start)
+                else:
+                    comment = "%s MT=%s tile=%u K=%u" % (
+                        tensor, "n" if mt == 0 else "n+%d" % mt,
+                        tileId, placement.tiles.subIterK_start)
+                    if what == "modtile":
+                        comment += " (modtile)"
                 read = DSLoadB32(
                     dst=vgpr(vdst),
                     src=vgpr(srcReg),
                     ds=DSModifiers(offset=dsOffset),
-                    comment="%s MT=%s tile=%u K=%u%s" % (
-                        tensor,
-                        "n" if placement.mtIteration == 0 else "n+%d" % placement.mtIteration,
-                        tileId, placement.tiles.subIterK_start,
-                        " (modtile)" if what == "modtile" else ""))
+                    comment=comment)
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, tileId))
@@ -427,14 +442,19 @@ class InstructionEmitter:
                 nextGroupIdx = pieceEnd // SCALE_SUBTILES_PER_GROUP
                 dsOffset = int(ti.lrSubtileSize) * (nextGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[pieceEnd - 1]]))
+                if mt is None:
+                    comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (
+                        'MXSA' if tensor == 'SA' else 'MXSB', nextGroupIdx,
+                        placement.tiles.subIterK_start)
+                else:
+                    comment = "%s MT=%s tile=%u K=%u" % (
+                        tensor, "n" if mt == 0 else "n+%d" % mt,
+                        pieceEnd - 1, placement.tiles.subIterK_start)
                 read = DSLoadB32(
                     dst=vgpr(vdst),
                     src=vgpr(ti.sharedVgprLROffset[0]),
                     ds=DSModifiers(offset=dsOffset),
-                    comment="%s MT=%s tile=%u K=%u (group %u behind this piece, for a start mid-group)" % (
-                        tensor,
-                        "n" if placement.mtIteration == 0 else "n+%d" % placement.mtIteration,
-                        pieceEnd - 1, placement.tiles.subIterK_start, nextGroupIdx))
+                    comment=comment + " (the group behind this piece, for a start mid-group)")
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, pieceEnd - 1))
@@ -488,7 +508,7 @@ class InstructionEmitter:
                     subtileK = (k - uid_k_base) // subtileShapeK
                     request = emitSingleBufferLoad(
                         ti, self.kernel, tileId, subtileK,
-                        writer=self.writer, mt=placement.mtIteration)
+                        writer=self.writer, mt=self._commentMt(placement))
                     request_instructions = list(request.flatitems())
                     first_consumer = self._first_consumer_rank(
                         placement, tileId)
@@ -505,7 +525,7 @@ class InstructionEmitter:
                 return []
             tc = 'MXSA' if tensor == 'SA' else 'MXSB'
             request = globalReadDoScaleSubtile(
-                tc, self.writer, self.kernel, mt=placement.mtIteration)
+                tc, self.writer, self.kernel, mt=self._commentMt(placement))
             request_instructions = list(request.flatitems())
             first_consumer = self._first_consumer_rank(
                 placement, placement.tiles.tileId_start)

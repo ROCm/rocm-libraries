@@ -5452,6 +5452,79 @@ class TestDeferBalancedCurrentCellWait:
         labels = _labels(rebuilt)
         assert labels.index("A tile 3 low") < labels.index("swap A")
 
+    def _deferWith(self, before, extra):
+        """Defer the balanced reads of _body with the extra instructions inserted
+        ahead of the one labelled before. -> labels, waits for the balanced reads"""
+        from rocisa.code import Module
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            deferBalancedCurrentCellWait)
+        module, balanced = self._body()
+        items = list(module.flatitems())
+        at = _labels(module).index(before)
+        items[at:at] = extra
+        rebuilt = Module("MAINLOOP")
+        for inst in items:
+            rebuilt.add(inst)
+        assert deferBalancedCurrentCellWait(rebuilt, balanced)
+        waits = [x for x in rebuilt.flatitems()
+                 if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
+        return _labels(rebuilt), waits
+
+    def test_a_scalar_load_after_the_reads_makes_the_wait_drain(self):
+        from rocisa.container import sgpr
+        from rocisa.instruction import SLoadB32
+        labels, waits = self._deferWith("M6", [SLoadB32(
+            dst=sgpr(12), base=sgpr(0, 2), soffset=16, comment="scalar load")])
+        assert len(waits) == 1 and waits[0].dscnt == 0
+        assert labels.index("scalar load") < labels.index("Wait for balanced current-cell LR")
+
+    def test_reads_stay_ahead_of_a_later_barrier(self):
+        from rocisa.instruction import SBarrier
+        labels, _ = self._deferWith("M3", [SBarrier(comment="mid barrier")])
+        assert labels.index("A tile 3 high") < labels.index("mid barrier")
+
+    def test_reads_stay_ahead_of_a_use_of_their_destination(self):
+        from rocisa.container import vgpr
+        from rocisa.instruction import VMovB32
+        labels, waits = self._deferWith("M2", [VMovB32(
+            dst=vgpr(250), src=vgpr(110), comment="uses low")])
+        assert labels.index("A tile 3 low") < labels.index("uses low")
+        assert len(waits) == 1
+        assert labels.index("Wait for balanced current-cell LR") == labels.index("uses low") - 1
+
+    def test_reads_skip_a_gap_holding_a_wait(self):
+        from rocisa.instruction import SWaitCnt
+        labels, _ = self._deferWith("M3", [SWaitCnt(dscnt=2, comment="gap wait")])
+        gap = labels[labels.index("M2") + 1:labels.index("gap wait")]
+        assert "A tile 3 low" not in gap and "A tile 3 high" not in gap
+
+    def test_the_wait_never_counts_past_fourteen(self):
+        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
+        labels, waits = self._deferWith(
+            "M7", [read(128 + 4 * n, 7, f"filler {n}") for n in range(16)])
+        assert len(waits) == 1 and waits[0].dscnt == 14
+
+    def test_exit_reread_guard_sees_an_lds_drain(self):
+        from rocisa.code import Module
+        from tensilelite.Components.Subtile.InstructionScheduler import guardExitOverwriteReread
+        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
+        for wait, guarded in ((SWaitCnt(dscnt=0, comment="lr drain"), False),
+                              (SWaitCnt(kmcnt=0, dscnt=2, comment="partial"), True)):
+            module = Module("NGLL_C1")
+            for inst in [wait, read(108, 2, "re-read"), mfma(108, "M0")]:
+                module.add(inst)
+            guardExitOverwriteReread(module, [108])
+            added = [x for x in module.flatitems()
+                     if "prior-iteration overwrite" in (getattr(x, "comment", "") or "")]
+            assert bool(added) == guarded, wait.comment
+
+    def test_a_wait_for_fifteen_covers_nothing(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import _lgkmCovers
+        assert _lgkmCovers(SWaitCnt(dscnt=14), 14)
+        assert not _lgkmCovers(SWaitCnt(dscnt=14), 13)
+        assert not _lgkmCovers(SWaitCnt(dscnt=15), 20)
+
 
 class TestFirstConsumerRank:
     """The emit-identity rank is the MFMA ordinal of the next consumer.
@@ -6506,8 +6579,8 @@ class TestPartitionZeroIssueOrder:
 
     def test_relaxed_fence_that_retires_nothing_is_dropped(self):
         from rocisa.code import Label, Module
-        from rocisa.container import mgpr, sgpr, vgpr, MUBUFModifiers
-        from rocisa.instruction import BufferLoadB128, SAddU32, SWaitCnt
+        from rocisa.container import sgpr
+        from rocisa.instruction import SLoadB64, SWaitCnt
         from tensilelite.Components.Subtile import InstructionScheduler
         from tensilelite.Components.Subtile.InstructionScheduler import (
             clearPartitionZeroOverwriteMarks, dropRelaxedFencesThatRetireNothing)
@@ -6530,12 +6603,13 @@ class TestPartitionZeroIssueOrder:
         body.add(self._read("A MT=n+1 tile=2 K=0 read=0"))
         body.add(fence(2, "real"))
         body.add(SWaitCnt(dscnt=0, comment="drain-again"))
-        body.add(SAddU32(dst=mgpr(0), src0=sgpr("LocalWriteBaseAddrB"), src1=0,
-                         comment="m0"))
-        body.add(fence(4, "m0-wait-state"))
-        body.add(BufferLoadB128(
-            dst=None, vaddr=vgpr(0), saddr=sgpr("SrdB", 4), soffset=0,
-            mubuf=MUBUFModifiers(offen=True, lds=True), comment="load"))
+        for n in range(3):
+            body.add(self._read(f"B MT=n+1 tile={n} K=0 read=0"))
+        body.add(fence(2, "one-over"))
+        body.add(SWaitCnt(dscnt=0, comment="drain-scalar"))
+        body.add(SLoadB64(dst=sgpr(12, 2), base=sgpr(0, 2), soffset=16, comment="two dwords"))
+        body.add(self._read("B MT=n+1 tile=3 K=0 read=0"))
+        body.add(fence(2, "behind-scalar"))
         body.add(Label("Join", ""))
         body.add(fence(4, "after-label"))
         unmarked = SWaitCnt(dscnt=0, comment="drain-unmarked")
@@ -6549,8 +6623,68 @@ class TestPartitionZeroIssueOrder:
 
         assert [inst.comment for inst in body.flatitems()
                 if isinstance(inst, SWaitCnt)] == [
-            "at-entry", "drain", "real", "drain-again", "m0-wait-state",
-            "after-label", "drain-unmarked", "not-relaxed"]
+            "at-entry", "drain", "real", "drain-again", "one-over", "drain-scalar",
+            "behind-scalar", "after-label", "drain-unmarked", "not-relaxed"]
+
+    def test_relaxed_fence_counts_at_most_fourteen(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            _relaxCrossedFences, clearPartitionZeroOverwriteMarks)
+
+        self._gfx950()
+        fence = SWaitCnt(dscnt=0, comment="cell 2 drain")
+        sequence = [(0, self._read("A MT=n tile=0 K=0 read=0"))]
+        sequence += [(2, self._read(f"A MT=n tile={n} K=0 read=0")) for n in range(1, 17)]
+        sequence.append((2, fence))
+        try:
+            _relaxCrossedFences(sequence, {0: 0, 2: 2}, {id(fence): 2})
+        finally:
+            clearPartitionZeroOverwriteMarks()
+        assert fence.dscnt == 14
+
+    def test_relaxed_fence_after_raw_text_stays(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile import InstructionScheduler
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            clearPartitionZeroOverwriteMarks, dropRelaxedFencesThatRetireNothing)
+
+        self._gfx950()
+        fence = SWaitCnt(dscnt=2, comment="after-text")
+        InstructionScheduler._relaxedFenceIds.add(id(fence))
+        body = Module("MAINLOOP_C0")
+        body.add(SWaitCnt(dscnt=0, comment="drain"))
+        body.add(TextBlock("ds_read_b32 v1, v2\nds_read_b32 v3, v2\nds_read_b32 v4, v2\n"))
+        body.add(fence)
+        try:
+            dropRelaxedFencesThatRetireNothing([body])
+        finally:
+            clearPartitionZeroOverwriteMarks()
+        assert "after-text" in [getattr(inst, "comment", "") for inst in body.flatitems()]
+
+    def test_scale_refreshes_need_a_barrier_behind_the_capped_wait(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            retireScaleLoadsBeforeShadowReads)
+
+        self._gfx950()
+        for barrier in ("after", "before", None):
+            c0 = Module("MAINLOOP_C0")
+            c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0"))
+            c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
+            c1 = Module("MAINLOOP_C1")
+            if barrier == "before":
+                c1.add(SBarrier(comment="barrier"))
+            c1.add(SWaitCnt(vlcnt=3, comment="wait"))
+            if barrier == "after":
+                c1.add(SBarrier(comment="barrier"))
+            c1.add(self._read("SA MT=n tile=0 K=0; refresh next C0 entry scale in C1 tail"))
+            if barrier == "after":
+                assert retireScaleLoadsBeforeShadowReads(c0, c1) == (3, 1)
+            else:
+                with pytest.raises(AssertionError, match="no barrier"):
+                    retireScaleLoadsBeforeShadowReads(c0, c1)
 
     @staticmethod
     def _dmaLoad(comment):
@@ -6701,6 +6835,143 @@ class TestPartitionZeroIssueOrder:
         count, wait = loadsAfterBranch(preloop, "label_SubtilePreloopNoMT1")
         assert (count, wait.comment) == (2, "mt1-arm")
 
+    def test_loads_after_branch_passes_an_lgkm_only_wait(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SCBranchSCC1, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import loadsAfterBranch
+
+        self._gfx950()
+        preloop = Module("PRELOOP")
+        preloop.add(SCBranchSCC1(labelName="label_SubtilePreloopNoMT1", comment="skip MT1"))
+        preloop.add(self._dmaLoad("A MT=n+1 tile=0 K=0 i=0"))
+        preloop.add(SWaitCnt(dscnt=0, comment="lgkm-only"))
+        preloop.add(self._dmaLoad("B MT=n+1 tile=0 K=0 i=0"))
+        preloop.add(SWaitCnt(vlcnt=2, comment="mt1-arm"))
+
+        count, wait = loadsAfterBranch(preloop, "label_SubtilePreloopNoMT1")
+        assert (count, wait.comment) == (2, "mt1-arm")
+
+    def test_loads_after_branch_stops_at_a_label(self):
+        from rocisa.code import Label, Module
+        from rocisa.instruction import SCBranchSCC1, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import loadsAfterBranch
+
+        self._gfx950()
+        preloop = Module("PRELOOP")
+        preloop.add(SCBranchSCC1(labelName="label_SubtilePreloopNoMT1", comment="skip MT1"))
+        preloop.add(self._dmaLoad("A MT=n+1 tile=0 K=0 i=0"))
+        preloop.add(Label("SubtilePreloopNoMT1", ""))
+        preloop.add(SWaitCnt(vlcnt=0, comment="other arm"))
+        with pytest.raises(AssertionError, match="no VMEM wait"):
+            loadsAfterBranch(preloop, "label_SubtilePreloopNoMT1")
+
+    def _barriers(self, module):
+        from rocisa.instruction import SBarrier
+        return [inst.comment for inst in module.flatitems() if isinstance(inst, SBarrier)]
+
+    def test_exit_syncs_keep_a_barrier_behind_a_partial_vmem_wait(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+
+        self._gfx950()
+        for left, expected in ((1, ["b1", "b2", "b3"]), (0, ["b1", "b3"])):
+            body = Module("NLL_C1")
+            body.add(SWaitCnt(vlcnt=0, comment="drain"))
+            body.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
+            body.add(SWaitCnt(vlcnt=left, comment="partial"))
+            body.add(SBarrier(comment="b1"))
+            body.add(self._read("A MT=n tile=0 K=0 read=0"))
+            body.add(SBarrier(comment="b2"))
+            body.add(self._read("A MT=n tile=0 K=0 read=1"))
+            body.add(SBarrier(comment="b3"))
+            outer = Module()
+            outer.add(body)
+            dropRedundantExitSyncs(outer, 0)
+            assert self._barriers(body) == expected, left
+
+    def test_exit_syncs_keep_the_last_barrier(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+
+        self._gfx950()
+        body = Module("NLL_C1")
+        body.add(SWaitCnt(vlcnt=0, comment="drain"))
+        body.add(SBarrier(comment="b1"))
+        body.add(self._read("A MT=n tile=0 K=0 read=0"))
+        body.add(SBarrier(comment="b2"))
+        outer = Module()
+        outer.add(body)
+        dropRedundantExitSyncs(outer, 0)
+        assert self._barriers(body) == ["b1", "b2"]
+
+    def test_exit_syncs_keep_a_barrier_ahead_of_a_branch(self):
+        """The code after a branch is another path's; a barrier there does not
+        stand in for one ahead of the branch."""
+        from rocisa.code import Label, Module
+        from rocisa.instruction import SBarrier, SBranch, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+
+        self._gfx950()
+        body = Module("NLL_C1")
+        body.add(SWaitCnt(vlcnt=0, comment="drain"))
+        body.add(SBarrier(comment="b1"))
+        body.add(self._read("A MT=n tile=0 K=0 read=0"))
+        body.add(SBarrier(comment="b2"))
+        body.add(SBranch(labelName="label_SkipToEnd", comment="skip other exit paths"))
+        body.add(Label("ExitC0", ""))
+        body.add(SBarrier(comment="b3"))
+        outer = Module()
+        outer.add(body)
+        dropRedundantExitSyncs(outer, 0)
+        assert self._barriers(body) == ["b1", "b2", "b3"]
+
+    def test_exit_syncs_need_every_branch_into_a_join_quiet(self):
+        from rocisa.code import Label, Module
+        from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+
+        self._gfx950()
+        for loud, kept in ((True, True), (False, False)):
+            preloop = Module("PRELOOP")
+            preloop.add(SWaitCnt(vlcnt=0, comment="preloop-drain"))
+            preloop.add(SBarrier(comment="preloop-barrier"))
+            preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="quiet skip"))
+            if loud:
+                preloop.add(self._dmaLoad("A MT=1 tile=0 K=0 i=0"))
+            preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="second skip"))
+            preloop.add(SWaitCnt(vlcnt=0, comment="fall-through-drain"))
+            preloop.add(SBarrier(comment="fall-through-barrier"))
+            outer = Module()
+            outer.add(preloop)
+            outer.add(Label("SkipToNLL", ""))
+            nll = self._nll("NLL_C0")
+            outer.add(nll)
+            dropRedundantExitSyncs(outer, 1, {"label_SkipToNLL"})
+            comments = [inst.comment for inst in nll.flatitems()]
+            assert ("nll-open" in comments) == kept, loud
+
+    def test_exit_syncs_join_a_fall_through_with_a_load_in_flight(self):
+        from rocisa.code import Label, Module
+        from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+
+        self._gfx950()
+        preloop = Module("PRELOOP")
+        preloop.add(SWaitCnt(vlcnt=0, comment="preloop-drain"))
+        preloop.add(SBarrier(comment="preloop-barrier"))
+        preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="quiet skip"))
+        preloop.add(self._dmaLoad("A MT=1 tile=0 K=0 i=0"))
+        outer = Module()
+        outer.add(preloop)
+        outer.add(Label("SkipToNLL", ""))
+        nll = self._nll("NLL_C0")
+        outer.add(nll)
+        dropRedundantExitSyncs(outer, 1, {"label_SkipToNLL"})
+        comments = [inst.comment for inst in nll.flatitems()]
+        assert "nll-vm" in comments and "nll-open" in comments
+
     def test_reads_behind_vmem_wait_needs_a_bounded_wait_then_a_barrier(self):
         from rocisa.code import Label
         from rocisa.instruction import SBarrier, SWaitCnt
@@ -6711,6 +6982,7 @@ class TestPartitionZeroIssueOrder:
         cases = {
             "wait-barrier-read": ([SWaitCnt(dscnt=0), SWaitCnt(vlcnt=4), SBarrier(), read], True),
             "loose-wait": ([SWaitCnt(vlcnt=6), SBarrier(), read], False),
+            "one-over": ([SWaitCnt(vlcnt=5), SBarrier(), read], False),
             "barrier-first": ([SBarrier(), SWaitCnt(vlcnt=4), read], False),
             "read-first": ([read, SWaitCnt(vlcnt=0), SBarrier()], False),
             "label-first": ([Label("Join", ""), SWaitCnt(vlcnt=0), SBarrier(), read], False),
@@ -6872,6 +7144,13 @@ class TestUniformEpochOverwriteSync:
                 [("lr", 0, 9), ("lr", 0, 3), self._wait(2), self._barrier(), ("gr", 2, 9)],
                 [])
 
+    def test_a_wait_for_fifteen_retires_nothing(self):
+        younger = [("lr", 0, 3)] * 16
+        self._check([("lr", 0, 9)] + younger + [self._wait(14), self._barrier(), ("gr", 2, 9)], [])
+        with pytest.raises(RuntimeError, match="has not retired"):
+            self._check([("lr", 0, 9)] + younger + [self._wait(15), self._barrier(), ("gr", 2, 9)],
+                        [])
+
     def test_barrier_without_a_wait_raises(self):
         with pytest.raises(RuntimeError, match="has not retired"):
             self._check([("lr", 0, 9), self._barrier(), ("gr", 2, 9)], [])
@@ -6971,6 +7250,28 @@ class TestUniformEpochBodyPasses:
         barrierAloneInGap(body)
 
         assert [inst.comment for inst in body.items()] == before
+
+    def test_barrier_never_rises_past_a_wait_or_an_lds_op(self):
+        from rocisa.container import DSModifiers, sgpr, vgpr
+        from rocisa.instruction import DSLoadB128, SBarrier, SLoadB32, SWaitCnt
+        from tensilelite.Components.Subtile.InstructionScheduler import barrierAloneInGap
+
+        self._gfx950()
+        blockers = [
+            SWaitCnt(vlcnt=4, comment="blocker"),
+            SWaitCnt(dscnt=0, comment="blocker"),
+            DSLoadB128(dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0), comment="blocker"),
+            self._load("blocker"),
+            SLoadB32(dst=sgpr(12), base=sgpr(0, 2), soffset=16, comment="blocker"),
+        ]
+        for blocker in blockers:
+            body = self._body(self._mfma("M0"), self._mfma("M1"), blocker, self._mfma("M2"),
+                              SBarrier(comment="barrier"), self._salu("srd"), self._mfma("M3"))
+            before = [inst.comment for inst in body.items()]
+
+            barrierAloneInGap(body)
+
+            assert [inst.comment for inst in body.items()] == before, type(blocker).__name__
 
     def test_valu_behind_a_waiting_barrier_moves_back(self):
         from rocisa.container import vgpr
@@ -8493,3 +8794,73 @@ class TestHalfDisjointClumping:
             scheduled = self._scheduledFirstHalf(comments)
             return [[inst.comment for inst in g] for g in self._gaps(scheduled)]
         assert code(True) == code(False)
+
+
+class TestPreloopMt0Deferral:
+    """The preloop leaves the MT0 loads its reads do not use in flight."""
+
+    def test_order_splits_atoms_by_overlap_with_the_preloop_reads(self):
+        from types import SimpleNamespace
+        cfg = SimpleNamespace(grA=ReadGranularity(mn=2, k=2), grB=ReadGranularity(mn=4, k=4),
+                              grSA=ReadGranularity(mn=1, k=4), grSB=ReadGranularity(mn=1, k=4))
+        fake = SimpleNamespace(config=cfg)
+        fake._gr_granularity = lambda tensor: LogicalScheduler._gr_granularity(fake, tensor)
+        grs = [GRPlacement(tensor="A", mtIteration=0, tiles=MFMATileRange(0, 4, 0, 6),
+                           subIterK_slot=0),
+               GRPlacement(tensor="SA", mtIteration=0, tiles=MFMATileRange(0, 4, 0, 1),
+                           subIterK_slot=0),
+               GRPlacement(tensor="B", mtIteration=0, tiles=MFMATileRange(0, 4, 0, 4),
+                           subIterK_slot=0)]
+        # A's reads cover tiles 1-2 of K 0-0: they touch the atoms at tiles 0-1 and 2-3,
+        # each only in part, and none at K 2-3. B is not read.
+        lr_tiles = {"A": MFMATileRange(0, 1, 1, 3)}
+        first, rest = LogicalScheduler._order_preloop_mt0_by_first_reads(fake, grs, lr_tiles)
+        atoms = lambda xs: [(x.tensor, x.tiles.tileId_start, x.tiles.subIterK_start)
+                            for x in xs]
+        assert atoms(first) == [("A", 0, 0), ("A", 2, 0), ("SA", 0, 0), ("B", 0, 0)]
+        assert atoms(rest) == [("A", 0, 2), ("A", 2, 2), ("A", 4, 0), ("A", 4, 2)]
+        assert all(x.tiles.tileId_end - x.tiles.tileId_start == 2
+                   and x.tiles.subIterK_end - x.tiles.subIterK_start == 2
+                   for x in first + rest if x.tensor == "A")
+
+    @staticmethod
+    def _chain(*sources):
+        """Emitted modules in issue order, each after the one before it."""
+        from types import SimpleNamespace
+        ems = []
+        for n, source in enumerate(sources):
+            ems.append(SimpleNamespace(moduleId=n, before=n - 1 if n else None,
+                                       opType=source.kind, source=source))
+        return ems
+
+    @staticmethod
+    def _wait(**counts):
+        from types import SimpleNamespace
+        force = counts.pop("force_drain", False)
+        return SimpleNamespace(kind="wait_gr", force_drain=force,
+                               wait_gr_counts_by_unroll=None,
+                               wait_gr_counts=WaitGRCounts(**counts))
+
+    def _behind(self, *sources):
+        from types import SimpleNamespace
+        fake = SimpleNamespace(_emitted=[[self._chain(*sources)]])
+        return LogicalScheduler._c0ReadsBehindMt1Wait(
+            fake, WaitGRCounts(A=4, B=2, SA=1, SB=1))
+
+    def test_c0_reads_must_follow_a_barrier_behind_a_bounded_wait(self):
+        from types import SimpleNamespace
+        sync = SimpleNamespace(kind="sync")
+        read = SimpleNamespace(kind="lr", mtIteration=0)
+        nextRead = SimpleNamespace(kind="lr", mtIteration=1)
+        cases = {
+            "at-bound": ((self._wait(A=4, B=2, SA=1, SB=1), sync, read), True),
+            "one-over": ((self._wait(A=4, B=3, SA=1, SB=1), sync, read), False),
+            "force-drain": ((self._wait(A=9, force_drain=True), sync, read), True),
+            "atom-counts": ((self._wait(use_gr_placement_counts=True), sync, read), False),
+            "total-counts": ((self._wait(use_num_gr_total=True), sync, read), False),
+            "no-barrier": ((self._wait(), read), False),
+            "barrier-first": ((sync, self._wait(), read), False),
+            "no-mt0-read": ((self._wait(), sync, nextRead), False),
+        }
+        for name, (sources, expected) in cases.items():
+            assert self._behind(*sources) == expected, name
