@@ -112,8 +112,8 @@ def _compileHelperSource(
     ):
     """Compiles the helper-kernel source, with pchPath (from pch.get) unless it is None.
 
-    If the compile with the PCH fails, compiles without it: a stale PCH (e.g. HIP headers
-    reinstalled since it was built) must never fail a build. If that compile succeeds, the PCH
+    If the compile with the PCH fails, compiles without it: a PCH the compiler rejects (e.g. a
+    damaged cache entry) must never fail a build. If that compile succeeds, the PCH
     was the problem and is discarded, so the next compile builds a new one (once: a second
     rejection turns the PCH off for the rest of the process, see HelperKernelPch.discard); if it
     fails too, its error is raised.

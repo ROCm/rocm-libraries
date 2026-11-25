@@ -248,8 +248,6 @@ def test_pch_is_built_with_the_compile_arguments(fakeDriver, monkeypatch):
         "--offload-arch=gfx950",
         "-include-pch",
         "/c/hip.pch",
-        "-Xclang",
-        "-fmodules-validate-system-headers",
         "Kernels.cpp",
         "-c",
         "-o",
@@ -438,8 +436,8 @@ def _pchBuilds(driverDir):
 
 
 def test_a_pch_rejected_after_its_rebuild_is_not_used_again(fakeDriver, tmp_path, capsys):
-    """A compiler that rejects every PCH (e.g. hosts sharing the cache whose HIP headers differ
-    only in mtime) costs one rebuild, not a PCH build and a failed compile per helper compile."""
+    """A compiler that rejects every PCH of a key costs one rebuild, not a PCH build and a
+    failed compile per helper compile."""
     compiler = _compiler(fakeDriver)
     (fakeDriver / "stale_pch").touch()
 
@@ -641,10 +639,12 @@ def test_real_compiler_uses_new_header_search_paths(tmp_path, monkeypatch, envir
 
 
 @pytest.mark.skipif(not REAL_COMPILER.exists(), reason="needs a ROCm amdclang++")
-def test_real_compiler_rejects_a_pch_whose_hip_header_was_touched(tmp_path, monkeypatch):
-    """Clang does not check the system headers a PCH was built from unless told to; the
-    compile does (-fmodules-validate-system-headers), so a header changed after the PCH was
-    built (a ROCm reinstall) fails the compile with the PCH, and the build falls back."""
+def test_real_compiler_keeps_the_pch_across_a_header_touch_and_rekeys_on_an_edit(
+    tmp_path, monkeypatch
+):
+    """The key covers the preprocessed HIP headers, so the PCH survives a change of header
+    mtime alone (a reinstall of identical headers, hosts sharing the cache), and an edit to a
+    header selects a new PCH built from the edited header."""
     rocm = REAL_COMPILER.resolve().parents[3]  # <rocm>/lib/llvm/bin/clang++
     hip = tmp_path / "hip"
     shutil.copytree(rocm / "include" / "hip", hip / "include" / "hip")
@@ -672,11 +672,18 @@ def test_real_compiler_rejects_a_pch_whose_hip_header_was_touched(tmp_path, monk
     header = hip / "include" / "hip" / "hip_runtime.h"
     mtime = header.stat().st_mtime + 60
     os.utime(header, (mtime, mtime))
-    with pytest.raises(RuntimeError, match="modified since the precompiled header"):
-        compiler(*args, pch_path=str(pchPath))
-
-    _compileHelperSource(compiler, pch, pchPath, *args)
-    assert (tmp_path / "k.o").stat().st_size > 0
-    assert not pchPath.exists()
     assert HKP.HelperKernelPch().get(compiler, ["gfx950"]) == pchPath
+    # Compile directly: a rejected PCH must fail the test, not pass via the retry fallback.
     compiler(*args, pch_path=str(pchPath))
+
+    with header.open("a") as f:
+        f.write("\n#define TENSILE_HELPER_PCH_TEST_EDIT 1\n")
+    editedPath = HKP.HelperKernelPch().get(compiler, ["gfx950"])
+    assert editedPath is not None and editedPath != pchPath
+    # hip_runtime.h's include guard comes from the PCH, so the macro can only come from it too.
+    (tmp_path / "Kernels.cpp").write_text(
+        "#include <hip/hip_runtime.h>\n"
+        "static_assert(TENSILE_HELPER_PCH_TEST_EDIT == 1);\n"
+        "__global__ void k(int* p) { *p = 1; }\n"
+    )
+    compiler(*args, pch_path=str(editedPath))

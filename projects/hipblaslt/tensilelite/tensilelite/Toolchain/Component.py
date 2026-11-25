@@ -442,14 +442,12 @@ class Compiler(Component):
             sercPath: The path to the source file.
             destPath: Path to the object file output during compilation.
             pch_path: A precompiled header from buildPch for the same target_list to compile
-                with, or None. Clang then checks every header in it (including system headers)
-                and fails if one changed since it was built.
+                with, or None. Clang does not check the modification times of the system
+                headers in it: HelperKernelPch keys the PCH on their preprocessed contents.
         Raises:
             RuntimeError: If the compilation command fails.
         """
-        pchFlags = [] if pch_path is None else [
-            "-include-pch", str(pch_path), "-Xclang", "-fmodules-validate-system-headers"
-        ]
+        pchFlags = [] if pch_path is None else ["-include-pch", str(pch_path)]
         args = [
             *(self.default_args), "-I", include_path, *self._targetArgs(target_list), *pchFlags,
             srcPath, "-c", "-o", destPath

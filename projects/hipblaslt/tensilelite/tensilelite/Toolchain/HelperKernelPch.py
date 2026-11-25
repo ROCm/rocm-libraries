@@ -39,9 +39,8 @@ PCH_SOURCE = "".join(f"#include <{header}>\n" for header in _PCH_HEADERS).encode
 _PCH_FILE = "hip.pch"
 _PUBLICATION_LOCK_FILE = ".publish.lock"
 # How many times this process discarded the PCH of each key after the compiler rejected it. The
-# first rejection rebuilds the PCH (a ROCm reinstall heals that way); a second means the compiler
-# keeps rejecting what is built for that key (e.g. two hosts sharing the cache whose HIP headers
-# differ only in mtime), so the rest of the process compiles without it.
+# first rejection rebuilds the PCH (a damaged entry heals that way); a second means the compiler
+# keeps rejecting what is built for that key, so the rest of the process compiles without it.
 _REJECTIONS_BEFORE_DISABLING = 2
 _rejections = {}
 _rejectionsLock = threading.Lock()
@@ -283,8 +282,8 @@ class HelperKernelPch:
         return pchPath if _isUsable(pchPath) else None
 
     def discard(self, pchPath: Path):
-        """Remove an entry the compiler rejected (e.g. HIP headers changed since it was built), so
-        that the next compile builds it again. Renamed away first, so no other build sees it
+        """Remove an entry the compiler rejected (e.g. a damaged PCH file), so that the next
+        compile builds it again. Renamed away first, so no other build sees it
         half removed. The second rejection of a key in this process stops get() from returning
         a PCH for it for the rest of the process."""
         entry = Path(pchPath).parent
