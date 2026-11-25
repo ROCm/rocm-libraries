@@ -6134,6 +6134,94 @@ class TestMxfp8BodyPasses:
         assert readsAfterBarrier(preloop([VMovB32(dst=vgpr(7), src=0)]), label) == frozenset()
 
 
+class TestMainLoopLdsReads:
+    """checkMainLoopLdsReads: reads of LDS the loop loads wait for the load
+    to land, then an s_barrier."""
+
+    @staticmethod
+    def _load(comment):
+        from rocisa.container import sgpr, vgpr
+        from rocisa.instruction import BufferLoadB128
+        return BufferLoadB128(
+            dst=vgpr(8, 4), vaddr=vgpr(1), saddr=sgpr(1), soffset=0,
+            comment=comment)
+
+    @staticmethod
+    def _read(comment):
+        from rocisa.container import DSModifiers, vgpr
+        from rocisa.instruction import DSLoadB128
+        return DSLoadB128(
+            dst=vgpr(8, 4), src=vgpr(1), ds=DSModifiers(offset=0),
+            comment=comment)
+
+    def _loop(self, c0, c1):
+        """Bodies C0 and C1 from (inst, origin) lists. origin is None or
+        (kind, tensor, mtIteration, tileId_start, tileId_end)."""
+        bodies, origins = [], {}
+        for name, items in (("C0", c0), ("C1", c1)):
+            body = Module(name)
+            for inst, origin in items:
+                body.add(inst)
+                if origin is not None:
+                    kind, tensor, mt, start, end = origin
+                    origins[id(inst)] = (
+                        name, kind, tensor, mt, MFMATileRange(0, 1, start, end))
+            bodies.append((name, body))
+        return bodies, origins
+
+    def _check(self, c0, c1):
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            checkMainLoopLdsReads)
+        checkMainLoopLdsReads(*self._loop(c0, c1))
+
+    def _published(self, wait):
+        """C0 loads A of MT n+2; C1 reads it as its MT n+1 behind wait."""
+        from rocisa.instruction import SBarrier
+        c0 = [(self._load("A n+2"), ("gr", "A", 2, 0, 2))]
+        c1 = [(wait, None), (SBarrier(), None),
+              (self._read("A n+1"), ("lr", "A", 1, 0, 2))]
+        return c0, c1
+
+    def test_read_behind_a_retiring_wait_and_barrier_passes(self):
+        from rocisa.instruction import SWaitCnt
+        self._check(*self._published(SWaitCnt(vlcnt=0)))
+
+    def test_read_without_a_barrier_raises(self):
+        from rocisa.instruction import SWaitCnt
+        c0, c1 = self._published(SWaitCnt(vlcnt=0))
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it and an s_barrier"):
+            self._check(c0, [c1[0], c1[2]])
+
+    def test_vmcnt_retires_only_loads_older_than_the_count(self):
+        from rocisa.instruction import SWaitCnt
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it"):
+            self._check(*self._published(SWaitCnt(vlcnt=1)))
+        c0, c1 = self._published(SWaitCnt(vlcnt=1))
+        c0.append((self._load("B n+2"), ("gr", "B", 2, 0, 1)))
+        self._check(c0, c1)
+
+    def test_read_issued_before_its_load_raises(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        c0 = [(SWaitCnt(vlcnt=0), None), (SBarrier(), None),
+              (self._read("A n+2 too early"), ("lr", "A", 2, 0, 2)),
+              (self._load("A n+2"), ("gr", "A", 2, 0, 2))]
+        with pytest.raises(RuntimeError, match="issues after it"):
+            self._check(c0, [])
+
+    def test_read_of_a_loaded_mt_needs_a_load_of_its_tiles(self):
+        from rocisa.instruction import SWaitCnt
+        c0, c1 = self._published(SWaitCnt(vlcnt=0))
+        c1.append((self._read("A n+1 tile 2"), ("lr", "A", 1, 2, 3)))
+        with pytest.raises(RuntimeError, match="has no load of its tiles"):
+            self._check(c0, c1)
+
+    def test_reads_of_preloop_mts_are_not_checked(self):
+        from rocisa.instruction import SWaitCnt
+        c0, c1 = self._published(SWaitCnt(vlcnt=0))
+        c0.insert(0, (self._read("A n"), ("lr", "A", 0, 0, 2)))
+        self._check(c0, c1)
+
+
 class TestC1ScaleShadowReads:
     """Where appendC1ScaleShadowReads puts the next C0's entry scales."""
 
