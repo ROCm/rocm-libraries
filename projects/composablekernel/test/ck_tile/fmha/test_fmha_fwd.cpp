@@ -3995,7 +3995,7 @@ TEST_P(SplitKVPaged5D, DataTypeConfig)
     if(c.kv.diff_linear)
     {
         EXPECT_NE(out.find("_npagedkv_nsink_pertensor, "), std::string::npos) << out;
-        // equal up to the last place: the paged instance sums a row's P in another order
+        // equal, or up to the rounding of P: the paged instances take a main loop of their own
         EXPECT_TRUE(out.find("vec5d_diff:same") != std::string::npos ||
                     out.find("vec5d_diff:close") != std::string::npos)
             << out;
