@@ -696,6 +696,7 @@ std::vector<at::Tensor> mha_varlen_fwd(
             };
             args.uniform_seqlens = near_mean(max_seqlen_k, k.size(0)) &&
                                    (broadcast_q || near_mean(max_seqlen_q, q.size(0)));
+            args.max_seqlen_k = max_seqlen_k; // (GDPA with K and V resident: short batches)
             if(is_fp8 && qscale_type != quant_scale_enum::no_scale)
             {
                 args.q_descale_ptr = q_descale_.value().data_ptr();

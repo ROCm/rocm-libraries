@@ -1784,6 +1784,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         return 8 * longest * static_cast<int64_t>(lens.size()) <= 9 * total;
                     };
                     args.uniform_seqlens = near_mean(seqlen_qs) && near_mean(seqlen_ks);
+                    args.max_seqlen_k    = *std::max_element(seqlen_ks.begin(), seqlen_ks.end());
                 }
                 else // mode == mode_enum::batch
                 {

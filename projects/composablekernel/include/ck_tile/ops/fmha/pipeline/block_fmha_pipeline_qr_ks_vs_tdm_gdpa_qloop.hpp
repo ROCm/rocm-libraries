@@ -57,14 +57,61 @@ struct QrTdmGdpaQLoopLdsArenaLayout
     static constexpr index_t kV2Offset =
         integer_least_multiple(kK3Offset + kKBytes, kRegionAlignment);
     static constexpr index_t kArenaBytes = integer_least_multiple(kV2Offset + kVBytes, 1024);
-    // three resident workgroups per WGP (the pipeline's kBlockPerCu)
-    static_assert(kArenaBytes <= 320 * 1024 / 3);
+    // three workgroups on a WGP (the pipeline's kBlockPerCu): a third of its LDS each, which
+    // the pipeline checks (QrTdmGdpaResidentLdsArenaLayout derives from this one)
+    static constexpr index_t kStreamArenaBudget = 320 * 1024 / 3;
+};
+
+// The resident-K/V arena: one workgroup of kTeams teams (4 waves each) takes a WGP's whole LDS.
+// Every key tile of a batch of up to kKSlots * kN0 keys is staged once ([K tiles][V tiles]) and
+// read by every team; behind them each team has a Q / O region.
+template <typename Problem, typename QPadding, typename KPadding, typename VPadding>
+struct QrTdmGdpaResidentLdsArenaLayout
+    : QrTdmGdpaQLoopLdsArenaLayout<Problem, QPadding, KPadding, VPadding>
+{
+    using Stream   = QrTdmGdpaQLoopLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
+    using PingPong = typename Stream::PingPong;
+    using Shape    = typename Stream::Shape;
+
+    static constexpr index_t kTeams   = 3;
+    static constexpr index_t kKSlots  = 384 / Shape::kN0; // key tiles of a batch
+    static constexpr index_t kKStride =
+        integer_least_multiple(Stream::kKBytes, PingPong::kKAlignment);
+    static constexpr index_t kVStride =
+        integer_least_multiple(Stream::kVBytes, Stream::kRegionAlignment);
+    static constexpr index_t kKResOffset = 0;
+    static constexpr index_t kVResOffset =
+        integer_least_multiple(kKSlots * kKStride, Stream::kRegionAlignment);
+    // O staged at Q's row stride (Q's rows with QPadding's pad): a wave stages its O rows over
+    // the Q rows it read (the QK and the PV gemm give a wave the same rows), so no wave writes
+    // a row another has yet to read and a team needs no barrier
+    static constexpr index_t kORowStride =
+        (Stream::kORowBytes + (QPadding::kEnabled ? QPadding::kPadBytes : 0)) /
+        static_cast<index_t>(sizeof(typename Problem::ODataType));
+    static constexpr index_t kOBytes =
+        Shape::kM0 * kORowStride * static_cast<index_t>(sizeof(typename Problem::ODataType));
+    // (Q's LDS rows: kM0 - 1 strides and a row)
+    static_assert(Stream::kQBytes ==
+                      ((Shape::kM0 - 1) * kORowStride + Shape::kN1) *
+                          static_cast<index_t>(sizeof(typename Problem::ODataType)),
+                  "O is staged over Q's rows");
+    static constexpr index_t kTeamOffset =
+        integer_least_multiple(kVResOffset + kKSlots * kVStride, Stream::kRegionAlignment);
+    static constexpr index_t kTeamBytes =
+        integer_least_multiple(max(Stream::kQBytes, kOBytes), Stream::kRegionAlignment);
+    static constexpr index_t kArenaBudget = 320 * 1024; // a WGP's LDS
+    static constexpr index_t kArenaBytes =
+        integer_least_multiple(kTeamOffset + kTeams * kTeamBytes, 1024);
+    static_assert(kArenaBytes <= kArenaBudget);
 };
 
 } // namespace detail
 
 struct BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
+    // teams of a workgroup (see BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy)
+    static constexpr index_t kTeams = 1;
+
     template <typename Problem,
               typename QPadding = LdsPaddingConfigQ<Problem>,
               typename KPadding = LdsPaddingConfigK<Problem>,
@@ -73,11 +120,35 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy : BlockFmhaPipelineQRKSVSTdmPin
         detail::QrTdmGdpaQLoopLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
 };
 
+// BlockFmhaPipelineQRKSVSTdmGdpaQLoop with K and V resident (batches of up to
+// LdsArenaLayout::kKSlots key tiles): a workgroup is kTeams teams of the tile's 4 waves, the
+// kernel's translation unit defines CK_TILE_WARP_TEAM_SIZE (get_warp_id is then the wave's index
+// in its team).
+struct BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
+{
+    static constexpr index_t kTeams = 3;
+
+    template <typename Problem,
+              typename QPadding = LdsPaddingConfigQ<Problem>,
+              typename KPadding = LdsPaddingConfigK<Problem>,
+              typename VPadding = LdsPaddingConfigV<Problem>>
+    using LdsArenaLayout =
+        detail::QrTdmGdpaResidentLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
+};
+
 // GDPA (P = act(scale_s S), no softmax) over several query tiles per workgroup: one software
 // pipeline walks the (query tile, key tile) pairs, so the K/V transfers run on across query
 // tiles, the next Q tile is staged under the current tile's gemms, and each tile's O is
 // stored as its last key tile completes. With few keys per batch (TCX: 256)
 // a workgroup per query tile spends a third of its time starting and finishing a tile.
+//
+// With BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy (kTeams > 1) a workgroup is kTeams teams of
+// the tile's 4 waves on a WGP of its own, and K and V are resident: every key tile of the batch
+// is staged once and read by every team, so a trip issues and waits for nothing and has no
+// barrier (the K / V transfers of every trip cost 11% at TCX's 256 keys, the gfx1250 at its
+// power limit). Each team runs kTeamQTiles query tiles; a wave transfers the Q rows it reads
+// and stages its O over them. gfx1250, TCX7/8 (768 x 12288 queries x 256 keys): -6% against
+// the streaming q-loop.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -107,12 +178,29 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     using PingPong::kQKHeaddim;
     using PingPong::kSubQKHeaddim;
 
+    // teams of 4 waves in a workgroup, each with query tiles of its own (resident K / V), or 1
+    static constexpr index_t kTeams = Policy::kTeams;
+    static constexpr bool kResident = kTeams > 1;
+    // the workgroup's threads (FmhaFwdKernel launches kBlockSize)
+    static constexpr index_t kBlockSize = PingPong::kBlockSize * kTeams;
     // query tiles a workgroup takes (FmhaFwdKernel sizes the grid by kM0 * kQTilesPerBlock)
     static constexpr bool kQTileLoop         = true;
-    static constexpr index_t kQTilesPerBlock = 8;
-    // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each:
-    // the kernel's launch bound holds the registers to three waves per SIMD (at the default
-    // two the compiler took 338 VGPRs, two waves, +12% at 256 keys)
+    // (resident: 32, a (batch, head) of TCX7/8's 12288 queries a workgroup, K and V staged
+    // once for it; TCX6/7/8 at 4 .. 32: the more the faster)
+    static constexpr index_t kTeamQTiles     = kResident ? 32 : 8;
+    static constexpr index_t kQTilesPerBlock = kTeamQTiles * kTeams;
+    // the keys per batch the resident K / V hold: FmhaFwdKernel is not to be launched on more
+    // (the host knows the batches' longest; a longer batch traps)
+    static constexpr index_t kMaxResidentKeys = [] {
+        if constexpr(kResident)
+            return Policy::template LdsArenaLayout<Problem>::kKSlots * kN0;
+        else
+            return index_t{0};
+    }();
+    // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each
+    // (resident: one workgroup of three teams): the kernel's launch bound holds the registers
+    // to three waves per SIMD (at the default two the compiler took 338 VGPRs, two waves, +12%
+    // at 256 keys)
     static constexpr index_t kBlockPerCu = 3;
     // the next Q is issued this many trips before a query tile's last (a trip head waits for
     // the transfers of two heads before it, so at three the Q has landed by the last trip's)
@@ -123,6 +211,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     static constexpr index_t kPvReadAheadWmma = 12;
 
     static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa_qloop: GDPA only");
+    static_assert(kResident || Policy::template LdsArenaLayout<Problem>::kArenaBytes <=
+                                   Policy::template LdsArenaLayout<Problem>::kStreamArenaBudget,
+                  "qr_tdm_gdpa_qloop: three workgroups on a WGP");
     // its own main loop: of qr_tdm_pingpong's schedule only the two V buffers carry over
     static_assert(PingPong::kDoubleV && kNWarp == 1,
                   "qr_tdm_gdpa_qloop: the double-V 128-row tile");
@@ -205,6 +296,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // tile, instead of on every score; P is then 2 / scale_s times larger, which a bf16 P holds
     // (fp16 would overflow at much smaller scores, so it takes the factor on P).
     static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
+    // Resident K / V are scaled as they are staged, once a workgroup: K by
+    // attention_activation_prescale (the activation then takes a packed operation less a pair
+    // of scores) and V by the output factor (no pass over O at a query tile's end). Each is
+    // rounded to its type once more.
+    static constexpr bool kPrescaleKV = kResident && kActFactorOnO;
 
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
     // barrier, every wave done with the last trip's buffers) waits for the transfers issued
@@ -224,7 +320,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                   const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                   const VDramBlockWindowTmp& v_dram_block_window_tmp,
                                   FmhaMask mask,
-                                  index_t num_q_tiles,
+                                  index_t num_block_q_tiles,
                                   index_t seqlen_k,
                                   float scale_s,
                                   void* smem_arena,
@@ -248,11 +344,28 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             detail::make_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         char* const arena = static_cast<char*>(smem_arena);
+        // this wave's team: its query tiles of the workgroup's and its Q / O region
+        // (the workgroup's tiles split evenly, the first teams one more: a batch's last
+        // workgroup keeps every team busy)
+        const index_t team         = kResident ? get_warp_team_id() : 0;
+        const index_t team_share   = num_block_q_tiles / kTeams;
+        const index_t team_extra   = num_block_q_tiles - team_share * kTeams;
+        const index_t first_q_tile = team * team_share + min(team, team_extra);
+        const index_t num_q_tiles  =
+            kResident ? team_share + (team < team_extra ? 1 : 0) : num_block_q_tiles;
+        char* const q_region = [&]() {
+            if constexpr(kResident)
+                return arena + Layout::kTeamOffset + team * Layout::kTeamBytes;
+            else
+                return arena + Layout::kQOffset;
+        }();
 
         auto q_dram_window = make_tile_window(
             q_dram_block_window_tmp, Policy::template MakeQDramTileDistribution<Problem>());
+        if constexpr(kResident)
+            move_tile_window(q_dram_window, {first_q_tile * kM0, 0});
         auto q_lds_view = make_tensor_view<address_space_enum::lds>(
-            reinterpret_cast<QDataType*>(arena + Layout::kQOffset),
+            reinterpret_cast<QDataType*>(q_region),
             Policy::template MakeQLdsBlockDescriptor<Problem>());
         auto q_lds_store_window = make_tile_window(
             q_lds_view, Policy::template MakeQLdsBlockDescriptor<Problem>().get_lengths(), {0, 0});
@@ -267,11 +380,37 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                              {0, 0},
                              Policy::template MakeKDramTileDistribution<Problem, true>());
         // the K buffers of this trip, the next two and a free one (the last trip's), rotated
-        // at the end of a trip: no buffer arithmetic at a trip head
-        KDataType* k_buf0 = reinterpret_cast<KDataType*>(arena + Layout::kK0Offset);
-        KDataType* k_buf1 = reinterpret_cast<KDataType*>(arena + Layout::kK1Offset);
-        KDataType* k_buf2 = reinterpret_cast<KDataType*>(arena + Layout::kK2Offset);
-        KDataType* k_buf3 = reinterpret_cast<KDataType*>(arena + Layout::kK3Offset);
+        // at the end of a trip: no buffer arithmetic at a trip head. Resident: this trip's key
+        // tile and the next trip's (k_buf2 and k_buf3 unused), walking the staged tiles.
+        constexpr auto kBufOffsets = [] {
+            if constexpr(kResident)
+                return array<index_t, 7>{Layout::kKResOffset,
+                                         Layout::kKResOffset,
+                                         Layout::kKResOffset,
+                                         Layout::kKResOffset,
+                                         Layout::kVResOffset,
+                                         Layout::kVResOffset,
+                                         Layout::kVResOffset};
+            else
+                return array<index_t, 7>{Layout::kK0Offset,
+                                         Layout::kK1Offset,
+                                         Layout::kK2Offset,
+                                         Layout::kK3Offset,
+                                         Layout::kV0Offset,
+                                         Layout::kV1Offset,
+                                         Layout::kV2Offset};
+        }();
+        // a resident key tile's bytes, K and V
+        constexpr auto kResStrides = [] {
+            if constexpr(kResident)
+                return array<index_t, 2>{Layout::kKStride, Layout::kVStride};
+            else
+                return array<index_t, 2>{0, 0};
+        }();
+        KDataType* k_buf0 = reinterpret_cast<KDataType*>(arena + kBufOffsets[0]);
+        KDataType* k_buf1 = reinterpret_cast<KDataType*>(arena + kBufOffsets[1]);
+        KDataType* k_buf2 = reinterpret_cast<KDataType*>(arena + kBufOffsets[2]);
+        KDataType* k_buf3 = reinterpret_cast<KDataType*>(arena + kBufOffsets[3]);
         auto k_lds_view   = make_tensor_view<address_space_enum::lds>(
             k_buf0, Policy::template MakeKLdsBlockDescriptor<Problem>());
         auto k_lds_write_window = make_tile_window(
@@ -287,9 +426,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                              PingPong::VSeqOffset(0),
                              Policy::template MakeVDramTileDistribution<Problem>());
         // the V buffers of this trip, the next one and a free one, rotated as K's
-        VDataType* v_buf0 = reinterpret_cast<VDataType*>(arena + Layout::kV0Offset);
-        VDataType* v_buf1 = reinterpret_cast<VDataType*>(arena + Layout::kV1Offset);
-        VDataType* v_buf2 = reinterpret_cast<VDataType*>(arena + Layout::kV2Offset);
+        VDataType* v_buf0 = reinterpret_cast<VDataType*>(arena + kBufOffsets[4]);
+        VDataType* v_buf1 = reinterpret_cast<VDataType*>(arena + kBufOffsets[5]);
+        VDataType* v_buf2 = reinterpret_cast<VDataType*>(arena + kBufOffsets[6]);
         auto v_lds_view   = make_tensor_view<address_space_enum::lds>(
             v_buf0, Policy::template MakeVLdsBlockDescriptor<Problem>());
         auto v_lds_write_window = make_tile_window(
@@ -306,7 +445,22 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         const index_t num_total    = nk * num_q_tiles;
         constexpr index_t k0_loops = kQKHeaddim / kK0;
         constexpr index_t k1_loops = kN0 / kK1;
-        char* const o_stage        = arena + Layout::kOOffset;
+        char* const o_stage        = q_region;
+        // the staged key tiles (resident)
+        char* const k_res     = arena + kBufOffsets[0];
+        char* const v_res     = arena + kBufOffsets[4];
+        char* const k_res_end = k_res + nk * kResStrides[0];
+        char* const v_res_end = v_res + nk * kResStrides[1];
+        if constexpr(kResident)
+        {
+            if(nk * kN0 > kMaxResidentKeys)
+                __builtin_trap(); // not this kernel's batch (kMaxResidentKeys)
+            k_buf1 = reinterpret_cast<KDataType*>(nk > 1 ? k_res + kResStrides[0] : k_res);
+        }
+        // query tile i_q of this team, of the workgroup's
+        const auto store_o_tile = [&](const auto& o_tile, index_t i_q) {
+            store_o(o_tile, i_q + first_q_tile, static_cast<void*>(o_stage));
+        };
 
         // no keys (a batch's empty key set): O is 0
         if(nk == 0)
@@ -314,7 +468,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             clear_tile(o_acc);
             for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
             {
-                store_o(o_acc, i_q, static_cast<void*>(o_stage));
+                store_o_tile(o_acc, i_q);
                 s_wait_asynccnt<0>(); // the next tile stages in the same region
             }
             return;
@@ -350,43 +504,154 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 move_tile_window(k_lds_read_window, {0, kK0});
         };
 
-        // prologue: Q_0, V of the first two trips, K of the first three; every transfer landed
-        load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
-        move_tile_window(q_dram_window, {kM0, 0});
-        issue_v(v_buf0);
-        issue_v(v_buf1);
-        issue_k(k_buf0);
-        issue_k(k_buf1);
-        issue_k(k_buf2);
-        s_wait_tensorcnt_barrier<0>();
+        // The next query tile's Q. Resident: each wave the rows it reads (the QK gemm's: its
+        // rows of each M iteration, one box an iteration), so a wave waits for its own
+        // transfers only and its team needs no barrier.
+        using QkGemm              = remove_cvref_t<decltype(gemm_0)>;
+        constexpr index_t kQBands = QkGemm::MIterPerWarp;
+        constexpr index_t kQBand  = kM0 / kQBands; // an M iteration's rows
+        constexpr index_t kWaves  = Problem::kBlockSize / get_warp_size();
+        auto q_band_window        = make_tile_window(
+            q_dram_window.get_bottom_tensor_view(),
+            make_tuple(number<kQBand>{}, number<kSubQKHeaddim>{}),
+            q_dram_window.get_window_origin(),
+            make_static_tile_distribution(
+                tile_distribution_encoding<sequence<>,
+                                           tuple<sequence<kWaves, kQBand / kWaves>,
+                                                 sequence<kSubQKHeaddim>>,
+                                           tuple<sequence<1>>,
+                                           tuple<sequence<0>>,
+                                           sequence<1, 2>,
+                                           sequence<1, 0>>{},
+                bool_constant<true>{}));
+        const auto issue_q = [&]() {
+            if constexpr(kResident)
+            {
+                static_for<0, kQBands, 1>{}([&](auto m) {
+                    auto q_band_lds =
+                        make_tile_window(q_lds_view,
+                                         make_tuple(number<kQBand>{}, number<kSubQKHeaddim>{}),
+                                         {m * kQBand, 0});
+                    load_tile_tdm(tdm_config_q, q_band_lds, q_band_window);
+                    move_tile_window(q_band_window, {kQBand, 0});
+                });
+            }
+            else
+            {
+                load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
+                move_tile_window(q_dram_window, {kM0, 0});
+            }
+        };
+
+        if constexpr(kResident)
+        {
+            // prologue: the first team stages every key tile, each team its Q_0; every transfer
+            // landed (the workgroup's only barrier). A team past the batch's last query tile
+            // is done.
+            static_assert(sizeof(QDataType) == sizeof(typename Problem::ODataType) &&
+                              kSubQKHeaddim == kN1,
+                          "O is staged over the Q rows");
+            if(team == 0)
+            {
+                for(index_t t = 0; t < nk; ++t)
+                {
+                    issue_k(reinterpret_cast<KDataType*>(k_res + t * kResStrides[0]));
+                    issue_v(reinterpret_cast<VDataType*>(v_res + t * kResStrides[1]));
+                }
+            }
+            if(num_q_tiles > 0)
+                issue_q();
+            s_wait_tensorcnt_barrier<0>();
+            if constexpr(kPrescaleKV)
+            {
+                // the first team scales the staged tiles in place (its waves a tile's rows,
+                // the lanes a row's columns), then every wave may read them
+                if(team == 0)
+                {
+                    const auto scale_tiles = [&](auto& lds_view,
+                                                 char* tiles,
+                                                 index_t stride,
+                                                 float factor,
+                                                 auto cols) {
+                        constexpr index_t kCols  = decltype(cols)::value;
+                        constexpr index_t kLanes = get_warp_size();
+                        static_assert(kN0 % kWaves == 0 && kCols % kLanes == 0);
+                        auto window = make_tile_window(
+                            lds_view,
+                            make_tuple(number<kN0>{}, number<kCols>{}),
+                            {0, 0},
+                            make_static_tile_distribution(tile_distribution_encoding<
+                                                          sequence<>,
+                                                          tuple<sequence<kWaves, kN0 / kWaves>,
+                                                                sequence<kLanes, kCols / kLanes>>,
+                                                          tuple<sequence<1>, sequence<2>>,
+                                                          tuple<sequence<0>, sequence<0>>,
+                                                          sequence<1, 2>,
+                                                          sequence<1, 1>>{}));
+                        using DataType = remove_cvref_t<typename decltype(window)::DataType>;
+                        for(index_t t = 0; t < nk; ++t)
+                        {
+                            window.set_bottom_tensor_view_data_ptr(
+                                reinterpret_cast<DataType*>(tiles + t * stride));
+                            auto rows = cast_tile<float>(load_tile(window));
+                            tile_elementwise_inout([&](auto& x) { x *= factor; }, rows);
+                            store_tile(window, cast_tile<DataType>(rows));
+                        }
+                    };
+                    scale_tiles(k_lds_view,
+                                k_res,
+                                kResStrides[0],
+                                attention_activation_prescale<Base::Activation>(scale_s),
+                                number<kSubQKHeaddim>{});
+                    scale_tiles(v_lds_view,
+                                v_res,
+                                kResStrides[1],
+                                attention_activation_prescaled_out_factor<Base::Activation>(),
+                                number<kN1>{});
+                }
+                block_sync_lds<0>();
+            }
+            if(num_q_tiles <= 0)
+                return;
+        }
+        else
+        {
+            // prologue: Q_0, V of the first two trips, K of the first three; every transfer
+            // landed
+            issue_q();
+            issue_v(v_buf0);
+            issue_v(v_buf1);
+            issue_k(k_buf0);
+            issue_k(k_buf1);
+            issue_k(k_buf2);
+            s_wait_tensorcnt_barrier<0>();
+        }
         auto q_tile = load_tile(q_lds_read_window);
         prefetch_k(k_buf0);
 
         clear_tile(o_acc);
         index_t i_k     = 0;     // key tile of this trip
         index_t i_q     = 0;     // query tile of this trip
-        bool o_pending  = false; // the last query tile's O copy may be in flight
         index_t i_total = 0;
         do
         {
-            // Q's region takes the next Q at this head: the last O copy out of it done
-            if(o_pending && i_k == q_issue_trip)
+            if constexpr(!kResident)
             {
-                s_wait_asynccnt<0>();
-                o_pending = false;
+                // every transfer but the last head's V and K landed (they retire in issue
+                // order; a Q issued after them is waited for with its V): this trip's V and K
+                // and the next trip's K; every wave is done with the last trip's buffers, which
+                // take V two trips ahead and K three
+                s_wait_tensorcnt<2>();
+                block_sync_lds<0>();
+                issue_v(v_buf2);
+                issue_k(k_buf3);
             }
-            // every transfer but the last head's V and K landed (they retire in issue order;
-            // a Q issued after them is waited for with its V): this trip's V and K and the next
-            // trip's K; every wave is done with the last trip's buffers, which take V two trips
-            // ahead and K three
-            s_wait_tensorcnt<2>();
-            block_sync_lds<0>();
-            issue_v(v_buf2);
-            issue_k(k_buf3);
-            if(i_k == q_issue_trip && i_q + 1 < num_q_tiles)
+            if(i_k == q_issue_trip)
             {
-                load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
-                move_tile_window(q_dram_window, {kM0, 0});
+                // Q's region takes the next Q: the last O copy out of it done
+                s_wait_asynccnt<0>();
+                if(i_q + 1 < num_q_tiles)
+                    issue_q();
             }
 
             {
@@ -424,8 +689,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 // P = act(scale_s S), without its constant factor where O takes it
                 auto p_compute = make_static_distributed_tensor<SMPLComputeDataType>(
                     s_acc.get_tile_distribution());
-                attention_activation_x2<Base::Activation, kActFactorOnO>(
-                    s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+                if constexpr(kPrescaleKV)
+                    attention_activation_prescaled_x2<Base::Activation>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
+                else
+                    attention_activation_x2<Base::Activation, kActFactorOnO>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
                 [[maybe_unused]] int32_t p_scale = 0;
                 auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
 
@@ -459,34 +728,55 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             {
                 if(i_q + 1 < num_q_tiles)
                 {
-                    // the next Q into registers: a head has waited for it two heads after its
-                    // issue, else it is waited for here
-                    if(i_k < q_issue_trip + 2)
-                        s_wait_tensorcnt_barrier<0>();
-                    q_tile = load_tile(q_lds_read_window);
-                    block_sync_lds<0>(); // every wave read Q: its region takes the O shuffle
+                    if constexpr(kResident)
+                    {
+                        // the next Q into registers: the wave's own rows, which then take its O
+                        s_wait_tensorcnt<0>();
+                        q_tile = load_tile(q_lds_read_window);
+                        s_wait_dscnt<0>();
+                    }
+                    else
+                    {
+                        // the next Q into registers: a head has waited for it two heads after
+                        // its issue, else it is waited for here
+                        if(i_k < q_issue_trip + 2)
+                            s_wait_tensorcnt_barrier<0>();
+                        q_tile = load_tile(q_lds_read_window);
+                        block_sync_lds<0>(); // every wave read Q: its region takes the O shuffle
+                    }
                 }
-                if constexpr(kActFactorOnO)
+                if constexpr(kActFactorOnO && !kPrescaleKV)
                 {
                     const float f = attention_activation_out_factor<Base::Activation>(scale_s);
                     tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
                 }
-                store_o(o_acc, i_q, static_cast<void*>(o_stage));
-                o_pending = true;
+                store_o_tile(o_acc, i_q);
                 clear_tile(o_acc);
                 ++i_q;
             }
             i_k = i_k + 1 == nk ? 0 : i_k + 1;
-            // the buffers move down a trip, this trip's becoming the free ones
-            KDataType* const k_done = k_buf0;
-            k_buf0                  = k_buf1;
-            k_buf1                  = k_buf2;
-            k_buf2                  = k_buf3;
-            k_buf3                  = k_done;
-            VDataType* const v_done = v_buf0;
-            v_buf0                  = v_buf1;
-            v_buf1                  = v_buf2;
-            v_buf2                  = v_done;
+            if constexpr(kResident)
+            {
+                // on to the next key tile, the first after the last
+                k_buf0              = k_buf1;
+                char* const k_after = reinterpret_cast<char*>(k_buf1) + kResStrides[0];
+                k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
+                char* const v_after = reinterpret_cast<char*>(v_buf0) + kResStrides[1];
+                v_buf0 = reinterpret_cast<VDataType*>(v_after == v_res_end ? v_res : v_after);
+            }
+            else
+            {
+                // the buffers move down a trip, this trip's becoming the free ones
+                KDataType* const k_done = k_buf0;
+                k_buf0                  = k_buf1;
+                k_buf1                  = k_buf2;
+                k_buf2                  = k_buf3;
+                k_buf3                  = k_done;
+                VDataType* const v_done = v_buf0;
+                v_buf0                  = v_buf1;
+                v_buf1                  = v_buf2;
+                v_buf2                  = v_done;
+            }
         } while(++i_total < num_total);
 
         // the transfers past the last trip, before the workgroup's LDS goes to another

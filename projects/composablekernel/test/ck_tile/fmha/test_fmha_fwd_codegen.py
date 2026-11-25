@@ -206,6 +206,7 @@ struct fmha_fwd_traits {
 };
 struct fmha_fwd_args {
     int hdim_q = 192, hdim_v = 128, seqlen_q = 128, max_seqlen_q = 128, seqlen_k = 128;
+    int max_seqlen_k = 0;
     int stride_q = 192, nhead_stride_q = 24576;
     int window_size_left = -1, window_size_right = -1;
     int batch = 2, nhead_q = 8, nhead_k = 2;
@@ -2040,7 +2041,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
         for dtype in _GFX125_DTYPES:
             with self.subTest(dtype=dtype):
                 fp16_bf16 = dtype in ("fp16", "bf16")
-                # fp16/bf16: qr_tdm_kvshared's tiles first, GDPA's own tile behind pingpong's
+                # fp16/bf16: qr_tdm_kvshared's tiles first, GDPA's own tiles behind pingpong's
+                # (K and V resident, one workgroup a WGP, then the streaming q-loop's)
                 expected = (
                     [t.name for t in factory._kvshared_tiles()[(128, 128)] if fp16_bf16]
                     + [
@@ -2052,7 +2054,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         )
                     ]
                     + (
-                        ["b128x32x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32"]
+                        [
+                            "b128x32x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1",
+                            "b128x32x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32",
+                        ]
                         if fp16_bf16
                         else []
                     )
@@ -3543,6 +3548,33 @@ class TestGfx125GdpaCodegen(unittest.TestCase):
                 self.assertIn("fast_gelu", kernel.name)
                 self.assertIn("fast_gelu", kernel.api_trait().name)
                 self.assertNotIn(kernel.name, softmax_names)
+
+    def test_resident_instances(self):
+        # Each GDPA instance comes twice: with K and V resident on the one-workgroup-a-WGP tile
+        # (teams of the tile's waves: its translation unit defines CK_TILE_WARP_TEAM_SIZE ahead
+        # of every include), dispatched on the batches' longest keys and the grid, and the
+        # streaming q-loop for the rest.
+        _, kernels = get_fwd_blobs(["gfx1250"], "*bf16*", 0, [128], "simplified")
+        gdpa = [k for k in kernels if k.F_pipeline.F_activation != "softmax"]
+        resident = [k for k in gdpa if k.F_tile.F_occupancy == 1]
+        stream = [k for k in gdpa if k.F_tile.F_occupancy == -1]
+        self.assertTrue(resident)
+        self.assertEqual(len(resident) + len(stream), len(gdpa))
+        self.assertEqual(
+            sorted(k.name.replace("_o1_", "_") for k in resident),
+            sorted(k.name for k in stream),
+        )
+        for kernel in resident:
+            with self.subTest(kernel=kernel.name):
+                body = kernel.render()
+                self.assertTrue(body.startswith("#define CK_TILE_WARP_TEAM_SIZE 4\n"))
+                self.assertIn("ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy", body)
+                self.assertIn("a.max_seqlen_k <= 384", str(kernel.F_tile.F_constraint))
+        for kernel in stream:
+            with self.subTest(kernel=kernel.name):
+                body = kernel.render()
+                self.assertNotIn("CK_TILE_WARP_TEAM_SIZE", body)
+                self.assertIn("ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy", body)
 
 
 class TestCompiledGfx125GdpaDispatch(unittest.TestCase):

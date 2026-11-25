@@ -1369,11 +1369,26 @@ class FmhaFwdKernel:
             and self.F_pipeline.F_activation != "softmax"
         )
 
+    # ... with K and V resident (BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy) on GDPA's
+    # one-workgroup-a-WGP tile: a workgroup of teams of the tile's waves, so the kernel's
+    # translation unit defines CK_TILE_WARP_TEAM_SIZE (ck_tile::get_warp_id)
+    def _gdpa_resident(self):
+        return (
+            self._gdpa_q_loop()
+            and self.F_tile.F_occupancy == GFX125_GDPA_RESIDENT_OCCUPANCY
+        )
+
     def render(self) -> str:
         is_packgqa = self.F_pipeline.F_packgqa == "t"
-        body = type(self)._get_kernel_header(self.F_pipeline.tag) + type(
-            self
-        )._KERNEL_BODY_TEMPLATE.format(
+        body = (
+            (
+                f"#define CK_TILE_WARP_TEAM_SIZE {self.F_tile.F_rm0}\n"
+                if self._gdpa_resident()
+                else ""
+            )
+            + type(self)._get_kernel_header(self.F_pipeline.tag)
+            + type(self)._KERNEL_BODY_TEMPLATE
+        ).format(
             F_kname=self.name,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,
@@ -1444,7 +1459,9 @@ class FmhaFwdKernel:
                 if self.F_pipeline.tag == "qr_tdm_sched"
                 else (
                     (
-                        ", ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy, "
+                        ", ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy, "
+                        if self._gdpa_resident()
+                        else ", ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy, "
                         if self._gdpa_q_loop()
                         else ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy, "
                     )
@@ -2550,6 +2567,20 @@ GFX125_GDPA_HDIMS = ((128, 128),)
 # the LDS
 # (gfx1250, TCX 768 x 12288 queries x 256 keys: 2.93 ms, the 64-key tile 3.01 ms).
 GFX125_GDPA_TILE_OWNER = "gdpa"
+# GDPA with K and V resident (BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy): the same tile with
+# one workgroup a WGP (FmhaFwdTileSize.F_occupancy), three teams of the tile's waves on 96 query
+# tiles, every key tile of a batch staged once. For batches of up to 384 keys (the WGP's LDS)
+# and at least two workgroups a WGP (a workgroup takes a WGP whole); the streaming q-loop
+# otherwise. gfx1250, 768 batches x 256 keys, at the power limit: 12288 queries a batch (TCX7/8)
+# 2.86 -> 2.53 ms, 5252 (TCX6) 1.26 -> 1.11 ms.
+GFX125_GDPA_RESIDENT_OCCUPANCY = 1
+GFX125_GDPA_RESIDENT_MAX_KEYS = 384
+GFX125_GDPA_RESIDENT_ROWS = 128 * 96
+GFX125_GDPA_RESIDENT = (
+    f"a.max_seqlen_k > 0 && a.max_seqlen_k <= {GFX125_GDPA_RESIDENT_MAX_KEYS} && "
+    f"1LL * a.batch * a.nhead_q * ((a.max_seqlen_q + {GFX125_GDPA_RESIDENT_ROWS - 1}) / "
+    f"{GFX125_GDPA_RESIDENT_ROWS}) >= 2LL * num_cus"
+)
 
 
 # O layouts the d128 async O stores (qr_tdm_sched's kUseAsyncLdsOStore, the GDPA q-loop's) can
@@ -2950,6 +2981,31 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # GDPA's own tile (GFX125_GDPA_TILE_OWNER) joins d128's
                 for h, kv_tiles in cls._kvshared_tiles().items():
                     tiles[h] = kv_tiles + tiles[h]
+                tiles[(128, 128)].append(
+                    FmhaFwdTileSize(
+                        128,
+                        32,
+                        32,
+                        128,
+                        32,
+                        128,
+                        4,
+                        1,
+                        1,
+                        4,
+                        1,
+                        1,
+                        16,
+                        16,
+                        32,
+                        16,
+                        16,
+                        32,
+                        GFX125_GDPA_RESIDENT_OCCUPANCY,
+                        CppConstraint(GFX125_GDPA_RESIDENT),
+                        GFX125_GDPA_TILE_OWNER,
+                    )  # fmt: skip
+                )
                 tiles[(128, 128)].append(
                     FmhaFwdTileSize(
                         128,
