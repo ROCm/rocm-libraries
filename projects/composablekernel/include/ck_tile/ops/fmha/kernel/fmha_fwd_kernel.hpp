@@ -7,6 +7,7 @@
 #include "ck_tile/ops/common.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_fmha_packed_gqa_sink.hpp"
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
@@ -259,6 +260,16 @@ struct FmhaFwdKernel
     using AttentionVariant = ck_tile::remove_cvref_t<typename FmhaPipeline::AttentionVariant>;
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
     static constexpr bool kHasMask = FmhaMask::IsMasking;
+
+    // Host-packed GQA with a sink (FmhaPackedGqaSink): dense fp16/bf16 batch kernels of the TDM
+    // prefill pipelines. Every other kernel keeps its kargs and its scalar sink logit.
+    static constexpr bool kPackedGqaSink =
+        kHasSink && !kHasMask && BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kIsGroupMode &&
+        !kMergeNumHeadGroupsSeqLenQ &&
+        (std::is_same_v<QDataType, ck_tile::fp16_t> ||
+         std::is_same_v<QDataType, ck_tile::bf16_t>) &&
+        (kPipelineName == "qr_tdm" || kPipelineName == "qr_tdm_pingpong" ||
+         kPipelineName == "qr_tdm_sched");
 
     // Cache hint for the K/V tensor views. qr_tdm moves K/V straight from HBM into
     // LDS through the TDM and never reads them back through the vector path, so
@@ -530,6 +541,12 @@ struct FmhaFwdKernel
         ck_tile::index_t min_seqlen_q = 0;
     };
 
+    struct FmhaFwdPackedGqaSinkKargs
+    {
+        // seqlen_q of one Q head when the host packed the GQA heads into the rows, else 0
+        ck_tile::index_t sink_pack_seqlen_q = 0;
+    };
+
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
           std::conditional_t<BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS,
@@ -552,7 +569,8 @@ struct FmhaFwdKernel
                                          FmhaFwdCommonPerHeadKargs,
                                          FmhaFwdEmptyKargs<3>>>>>,
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
-          std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>
+          std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
+          std::conditional_t<kPackedGqaSink, FmhaFwdPackedGqaSinkKargs, FmhaFwdEmptyKargs<7>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -668,11 +686,12 @@ struct FmhaFwdKernel
                       drop_seed_offset,
                   ck_tile::index_t block_scale_size_q,
                   ck_tile::index_t block_scale_size_kv,
-                  const void* cu_seqlen_q_ptr       = nullptr,
-                  const void* cu_seqlen_k_ptr       = nullptr,
-                  const void* sink_ptr              = nullptr,
-                  ck_tile::index_t num_head_q_total = 0,
-                  ck_tile::index_t head_start       = 0)
+                  const void* cu_seqlen_q_ptr         = nullptr,
+                  const void* cu_seqlen_k_ptr         = nullptr,
+                  const void* sink_ptr                = nullptr,
+                  ck_tile::index_t num_head_q_total   = 0,
+                  ck_tile::index_t head_start         = 0,
+                  ck_tile::index_t sink_pack_seqlen_q = 0)
     {
         Kargs kargs{{q_ptr,
                      k_ptr,
@@ -706,12 +725,15 @@ struct FmhaFwdKernel
                     {},               // placeholder for qscale
                     {},               // placeholder for dropout
                     {},               // placeholder for logits_soft_cap
+                    {},               // placeholder for the packed-GQA sink
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
                     batch_stride_o};
         kargs.num_head_q_total = num_head_q_total;
         kargs.head_start       = head_start;
+        if constexpr(kPackedGqaSink)
+            kargs.sink_pack_seqlen_q = sink_pack_seqlen_q;
 
         if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
         {
@@ -883,11 +905,12 @@ struct FmhaFwdKernel
               const std::tuple<uint64_t, uint64_t>& drop_seed_offset,
               ck_tile::index_t block_scale_size_q,
               ck_tile::index_t block_scale_size_kv,
-              const void* cu_seqlen_q_ptr       = nullptr,
-              const void* cu_seqlen_k_ptr       = nullptr,
-              const void* sink_ptr              = nullptr,
-              ck_tile::index_t num_head_q_total = 0,
-              ck_tile::index_t head_start       = 0)
+              const void* cu_seqlen_q_ptr         = nullptr,
+              const void* cu_seqlen_k_ptr         = nullptr,
+              const void* sink_ptr                = nullptr,
+              ck_tile::index_t num_head_q_total   = 0,
+              ck_tile::index_t head_start         = 0,
+              ck_tile::index_t sink_pack_seqlen_q = 0)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -950,7 +973,8 @@ struct FmhaFwdKernel
             cu_seqlen_k_ptr,
             sink_ptr,
             num_head_q_total,
-            head_start);
+            head_start,
+            sink_pack_seqlen_q);
     }
 
     // std::variant<> can't take in a list initializer, overload for backward compatibility
@@ -1012,11 +1036,12 @@ struct FmhaFwdKernel
               const std::tuple<const void*, const void*>& drop_seed_offset,
               ck_tile::index_t block_scale_size_q,
               ck_tile::index_t block_scale_size_kv,
-              const void* cu_seqlen_q_ptr       = nullptr,
-              const void* cu_seqlen_k_ptr       = nullptr,
-              const void* sink_ptr              = nullptr,
-              ck_tile::index_t num_head_q_total = 0,
-              ck_tile::index_t head_start       = 0)
+              const void* cu_seqlen_q_ptr         = nullptr,
+              const void* cu_seqlen_k_ptr         = nullptr,
+              const void* sink_ptr                = nullptr,
+              ck_tile::index_t num_head_q_total   = 0,
+              ck_tile::index_t head_start         = 0,
+              ck_tile::index_t sink_pack_seqlen_q = 0)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -1079,7 +1104,8 @@ struct FmhaFwdKernel
             cu_seqlen_k_ptr,
             sink_ptr,
             num_head_q_total,
-            head_start);
+            head_start,
+            sink_pack_seqlen_q);
     }
 
     template <bool Cond = kIsGroupMode>
@@ -3543,6 +3569,26 @@ struct FmhaFwdKernel
                            : (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / scale_s)
                     : -numeric<float>::infinity();
 
+            // Host-packed GQA: the rows of this workgroup hold R = seqlen_q / S Q heads of one K
+            // head, one sink each. Unpacked (S == 0) it is the scalar sink logit of the head.
+            const auto sink_arg = [&]() {
+                if constexpr(kPackedGqaSink)
+                {
+                    const index_t pack_seqlen_q = kargs.sink_pack_seqlen_q;
+                    const index_t num_heads =
+                        pack_seqlen_q > 0 ? kargs.seqlen_q / pack_seqlen_q : 1;
+                    return FmhaPackedGqaSink{kargs.sink_ptr != nullptr
+                                                 ? static_cast<const float*>(kargs.sink_ptr) +
+                                                       i_nhead * num_heads
+                                                 : nullptr,
+                                             pack_seqlen_q,
+                                             num_heads,
+                                             scale_s};
+                }
+                else
+                    return sink_value;
+            }();
+
             auto invoke_fmha_pipeline = [&,
                                          i_batch_   = i_batch,
                                          i_nhead_   = i_nhead,
@@ -3729,7 +3775,7 @@ struct FmhaFwdKernel
                                                     mask,
                                                     position_encoding,
                                                     scale_s,
-                                                    sink_value,
+                                                    sink_arg,
                                                     smem_arena + Policy::GetLdsOffsetK0(),
                                                     smem_arena + Policy::GetLdsOffsetK1(),
                                                     smem_arena + Policy::GetLdsOffsetV0(),
@@ -3745,7 +3791,7 @@ struct FmhaFwdKernel
                                                     mask,
                                                     position_encoding,
                                                     scale_s,
-                                                    sink_value,
+                                                    sink_arg,
                                                     smem_ptr);
                     }
                     else
@@ -3771,7 +3817,7 @@ struct FmhaFwdKernel
                                                     mask,
                                                     position_encoding,
                                                     scale_s,
-                                                    sink_value,
+                                                    sink_arg,
                                                     smem_ptrk0,
                                                     smem_ptrk1,
                                                     smem_ptrv0,
@@ -3791,7 +3837,7 @@ struct FmhaFwdKernel
                                                 position_encoding,
                                                 scale_s,
                                                 smem_ptr,
-                                                sink_value);
+                                                sink_arg);
                 }
             }();
 

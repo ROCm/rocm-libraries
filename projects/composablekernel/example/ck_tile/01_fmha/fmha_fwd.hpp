@@ -352,6 +352,12 @@ struct fmha_fwd_args
 
     ck_tile::index_t block_scale_size_q;
     ck_tile::index_t block_scale_size_kv;
+
+    // Batch mode, dense fp16/bf16 qr_tdm* with a sink: the caller packed the GQA heads into
+    // seqlen_q (nhead_q = nhead_k, seqlen_q = R * S for R Q heads per K head); this is the
+    // original seqlen_q S, and a row reads the sink of its own Q head k * R + row / S. 0: not
+    // packed, one sink per head.
+    ck_tile::index_t sink_pack_seqlen_q = 0;
 };
 
 struct fmha_fwd_pagedkv_args
@@ -871,7 +877,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.sink_pack_seqlen_q);
         }
     }();
 
