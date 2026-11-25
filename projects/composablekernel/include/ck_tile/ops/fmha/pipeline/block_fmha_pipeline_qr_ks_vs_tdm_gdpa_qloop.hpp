@@ -207,8 +207,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     static constexpr index_t kQIssueAhead = 3;
     // how many WMMAs ahead of its WMMA a B-operand read is issued, QK and PV gemm (measured
     // on gfx1250 at TCX's 256 keys)
-    static constexpr index_t kQkReadAheadWmma = 8;
-    static constexpr index_t kPvReadAheadWmma = 12;
+    // (resident: every read of a gemm ahead of its WMMAs, -1.3% / -1.9% at TCX7/8 / TCX6)
+    static constexpr index_t kQkReadAheadWmma = kResident ? 16 : 8;
+    static constexpr index_t kPvReadAheadWmma = kResident ? 16 : 12;
 
     static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa_qloop: GDPA only");
     static_assert(kResident || Policy::template LdsArenaLayout<Problem>::kArenaBytes <=
