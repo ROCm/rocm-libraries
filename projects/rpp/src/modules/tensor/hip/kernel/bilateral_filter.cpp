@@ -29,39 +29,56 @@ SOFTWARE.
 // -------------------- Set 0 - bilateral_filter device helpers --------------------
 
 // Row stride of the shared tile. A wave covers two tile rows; unpadded, they sit an exact multiple
-// of the 128-byte bank cycle apart, so every tap read is a 2-way LDS bank conflict. Four elements
-// of padding shift each row by an odd number of banks for 1-byte types (and keep 16-byte row
-// alignment for float), so the two rows hit different banks.
-#define BILATERAL_SMEM_STRIDE (SMEM_LENGTH_X + 4)
+// of the 128-byte bank cycle apart, so their reads hit the same LDS banks. For the float tile
+// (F16/F32) that conflict makes the kernel LDS-bound, and 4 floats of padding (16 bytes, keeping
+// row alignment) moves the second row onto different banks. U8/I8 tiles stay unpadded: their
+// kernels are VALU-bound, so removing the conflict does not change their time.
+template <typename SharedType>
+constexpr int kBilateralSmemStride =
+    SMEM_LENGTH_X + (std::is_same<SharedType, float>::value ? 4 : 0);
 
 // Filters 8 consecutive output pixels of one channel. srcSmem is window row 0, column 0 of the
-// first pixel; shared memory rows are BILATERAL_SMEM_STRIDE apart.
+// first pixel; shared memory rows are kBilateralSmemStride<T> apart.
 template <int kernelSize, typename T>
 __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, float* spatial,
                                                   float rangeMulFactor) {
     constexpr int padLength = kernelSize / 2;
-    // The pixel loop stays rolled: unrolling 8 x kernelSize^2 taps spills registers to scratch
-#pragma unroll 1
-    for (int p = 0; p < 8; p++) {
-        float centre = (float)srcSmem[padLength * BILATERAL_SMEM_STRIDE + padLength + p];
-        float sum = 0.0f, weightSum = 0.0f;
+    constexpr int rowLength = 8 + kernelSize - 1;  // window columns shared by the 8 pixels
+    constexpr int stride = kBilateralSmemStride<T>;
+
+    float centre[8], sum[8], weightSum[8];
 #pragma unroll
-        for (int i = 0; i < kernelSize; i++) {
+    for (int p = 0; p < 8; p++) {
+        centre[p] = (float)srcSmem[padLength * stride + padLength + p];
+        sum[p] = 0.0f;
+        weightSum[p] = 0.0f;
+    }
+
+    // Each window row is read from LDS and converted once, then reused by all 8 pixels, instead
+    // of re-reading it for every tap. Per pixel the taps still accumulate in (i, j) order. The
+    // row loop stays rolled to bound register use.
+#pragma unroll 1
+    for (int i = 0; i < kernelSize; i++) {
+        float row[rowLength];
+#pragma unroll
+        for (int c = 0; c < rowLength; c++) row[c] = (float)srcSmem[i * stride + c];
+#pragma unroll
+        for (int p = 0; p < 8; p++) {
 #pragma unroll
             for (int j = 0; j < kernelSize; j++) {
-                float pixel = (float)srcSmem[i * BILATERAL_SMEM_STRIDE + j + p];
-                float diff = pixel - centre;
-                float weight = spatial[i * kernelSize + j] * expf(-(diff * diff) * rangeMulFactor);
-                sum += weight * pixel;
-                weightSum += weight;
+                float pixel = row[j + p];
+                float diff = pixel - centre[p];
+                // rangeMulFactor carries log2(e), so one hardware exp2 replaces the ~12-instruction
+                // expf expansion; the argument is never positive, so it cannot overflow
+                float weight = spatial[i * kernelSize + j] *
+                               __builtin_amdgcn_exp2f(-(diff * diff) * rangeMulFactor);
+                sum[p] += weight * pixel;
+                weightSum[p] += weight;
             }
         }
-        // Constant indices keep dst_f8 in registers
-        float result = sum / weightSum;
-#pragma unroll
-        for (int q = 0; q < 8; q++)
-            if (q == p) dst_f8->f1[q] = result;
     }
+#pragma unroll
+    for (int p = 0; p < 8; p++) dst_f8->f1[p] = sum[p] / weightSum[p];
 }
 
 // U8/I8 round to nearest and F16/F32 clamp to [0, 1], as on HOST
@@ -132,7 +149,7 @@ __global__ void bilateral_filter_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T
     int hipThreadIdx_x8 = hipThreadIdx_x << 3;
     int id_x_o = (hipBlockIdx_x * tileSize.x * 8) + hipThreadIdx_x8;
     int id_y_o = hipBlockIdx_y * tileSize.y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+    int id_z = hipBlockIdx_z;  // block-uniform (LOCAL_THREADS_Z == 1): ROI and weights load once
 
     int id_x_i = id_x_o - padLength;
     int id_y_i = id_y_o - padLength;
@@ -143,7 +160,7 @@ __global__ void bilateral_filter_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][kBilateralSmemStride<SharedType>];
     SharedType* src_smem_channel[3];
     src_smem_channel[0] = &src_smem[hipThreadIdx_y][hipThreadIdx_x8];
     src_smem_channel[1] = &src_smem[hipThreadIdx_y + 16][hipThreadIdx_x8];
@@ -196,7 +213,7 @@ __global__ void bilateral_filter_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
     int hipThreadIdx_x8 = hipThreadIdx_x << 3;
     int id_x_o = (hipBlockIdx_x * tileSize.x * 8) + hipThreadIdx_x8;
     int id_y_o = hipBlockIdx_y * tileSize.y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+    int id_z = hipBlockIdx_z;  // block-uniform (LOCAL_THREADS_Z == 1): ROI and weights load once
 
     int id_x_i = id_x_o - padLength;
     int id_y_i = id_y_o - padLength;
@@ -209,7 +226,7 @@ __global__ void bilateral_filter_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
                           (hipThreadIdx_x < tileSize.x) && (hipThreadIdx_y < tileSize.y);
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_1C][BILATERAL_SMEM_STRIDE];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_1C][kBilateralSmemStride<SharedType>];
 
     int srcIdx =
         (id_z * srcStridesNCH.x) + ((id_y_i + roiBeginY) * srcStridesNCH.z) + (id_x_i + roiBeginX);
@@ -261,7 +278,7 @@ __global__ void bilateral_filter_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStride
     int hipThreadIdx_x8 = hipThreadIdx_x << 3;
     int id_x_o = (hipBlockIdx_x * tileSize.x * 8) + hipThreadIdx_x8;
     int id_y_o = hipBlockIdx_y * tileSize.y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+    int id_z = hipBlockIdx_z;  // block-uniform (LOCAL_THREADS_Z == 1): ROI and weights load once
 
     int id_x_i = id_x_o - padLength;
     int id_y_i = id_y_o - padLength;
@@ -272,7 +289,7 @@ __global__ void bilateral_filter_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStride
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][kBilateralSmemStride<SharedType>];
     SharedType* src_smem_channel[3];
     src_smem_channel[0] = &src_smem[hipThreadIdx_y][hipThreadIdx_x8];
     src_smem_channel[1] = &src_smem[hipThreadIdx_y + 16][hipThreadIdx_x8];
@@ -327,7 +344,7 @@ __global__ void bilateral_filter_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStride
     int hipThreadIdx_x8 = hipThreadIdx_x << 3;
     int id_x_o = (hipBlockIdx_x * tileSize.x * 8) + hipThreadIdx_x8;
     int id_y_o = hipBlockIdx_y * tileSize.y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
+    int id_z = hipBlockIdx_z;  // block-uniform (LOCAL_THREADS_Z == 1): ROI and weights load once
 
     int id_x_i = id_x_o - padLength;
     int id_y_i = id_y_o - padLength;
@@ -338,7 +355,7 @@ __global__ void bilateral_filter_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStride
     int clampedY = roiBeginY + max(0, min(id_y_i, (roiHeight - 1)));
 
     using SharedType = typename FilterDispatch<T>::SharedType;
-    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][BILATERAL_SMEM_STRIDE];
+    __shared__ SharedType src_smem[SMEM_LENGTH_Y_3C][kBilateralSmemStride<SharedType>];
 
     int srcIdx =
         (id_z * srcStridesNCH.x) + ((id_y_i + roiBeginY) * srcStridesNCH.z) + (id_x_i + roiBeginX);
@@ -380,25 +397,31 @@ __global__ void bilateral_filter_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStride
 
 // -------------------- Set 5 - Kernel Executors --------------------
 
-// The range factor is capped at FLT_MAX, as on HOST: for tiny sigma it overflows float, and the
-// centre tap's 0 * inf would be NaN instead of a weight of 1.
+// The range factor is stored pre-multiplied by log2(e), so the filter kernels evaluate the range
+// weight as exp2 instead of exp. It is capped at FLT_MAX, as on HOST: for tiny sigma it overflows
+// float, and the centre tap's 0 * inf would be NaN instead of a weight of 1.
 __global__ void bilateral_filter_weights_tensor(float* spatialTensor, float* rangeMulFactorTensor,
                                                 float* stdDevSpaceTensor, float* stdDevRangeTensor,
-                                                int kernelSize, int batchSize) {
-    int id_x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;  // one thread per image
-    if (id_x >= batchSize) return;
-
+                                                int kernelSize) {
+    // One block per image, one thread per tap; each tap evaluates the same FP64 expression the
+    // former single-thread loop did, so the weights are unchanged
+    int id_z = hipBlockIdx_x;
+    int tap = hipThreadIdx_x;
     int padLength = kernelSize / 2;
-    double spaceStdDev = stdDevSpaceTensor[id_x];
-    double spaceMulFactor = 1.0 / (2.0 * spaceStdDev * spaceStdDev);
-    float* spatial = &spatialTensor[id_x * kernelSize * kernelSize];
-    for (int i = -padLength; i <= padLength; i++)
-        for (int j = -padLength; j <= padLength; j++)
-            spatial[(i + padLength) * kernelSize + (j + padLength)] =
-                exp(-(i * i + j * j) * spaceMulFactor);
-
-    double rangeStdDev = stdDevRangeTensor[id_x];
-    rangeMulFactorTensor[id_x] = fmin(1.0 / (2.0 * rangeStdDev * rangeStdDev), (double)FLT_MAX);
+    if (tap < kernelSize * kernelSize) {
+        int i = tap / kernelSize - padLength;
+        int j = tap % kernelSize - padLength;
+        double spaceStdDev = stdDevSpaceTensor[id_z];
+        double spaceMulFactor = 1.0 / (2.0 * spaceStdDev * spaceStdDev);
+        spatialTensor[id_z * kernelSize * kernelSize + tap] =
+            exp(-(i * i + j * j) * spaceMulFactor);
+    }
+    if (tap == 0) {
+        double rangeStdDev = stdDevRangeTensor[id_z];
+        constexpr double log2e = 1.4426950408889634;
+        rangeMulFactorTensor[id_z] =
+            fmin(log2e / (2.0 * rangeStdDev * rangeStdDev), (double)FLT_MAX);
+    }
 }
 
 template <typename T, int kernelSize>
@@ -410,7 +433,10 @@ static RppStatus hip_exec_bilateral_filter_layout(T* srcPtr, RpptDescPtr srcDesc
     uint padLength = kernelSize / 2;
     uint2 tileSize;
     tileSize.x = (SMEM_LENGTH_X - 2 * padLength) / 8;
-    tileSize.y = 16 - 2 * padLength;
+    // 8 output rows for every kernel size (the 16-row block loads 8 + 2 * padLength <= 16 rows).
+    // With 16 - 2 * padLength output rows, k3-k7 had 5-7 computing waves per block, so one SIMD
+    // got two of them while k9's 4 spread evenly; that made k7 as slow as k9.
+    tileSize.y = 8;
 
     int globalThreads_x = (dstDescPtr->w + 7) >> 3;
     int globalThreads_y = dstDescPtr->h;
@@ -467,10 +493,10 @@ RppStatus hip_exec_bilateral_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T*
 
     float* spatialTensor = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
     float* rangeMulFactorTensor = spatialTensor + batchSize * kernelSize * kernelSize;
-    hipLaunchKernelGGL(
-        bilateral_filter_weights_tensor, dim3(ceil((float)batchSize / LOCAL_THREADS_X_1DIM)),
-        dim3(LOCAL_THREADS_X_1DIM), 0, handle.GetStream(), spatialTensor, rangeMulFactorTensor,
-        stdDevSpaceTensor, stdDevRangeTensor, (int)kernelSize, batchSize);
+    // kernelSize <= 9, so one 96-thread block (3 wave32s) covers an image's taps
+    hipLaunchKernelGGL(bilateral_filter_weights_tensor, dim3(batchSize), dim3(96), 0,
+                       handle.GetStream(), spatialTensor, rangeMulFactorTensor, stdDevSpaceTensor,
+                       stdDevRangeTensor, (int)kernelSize);
     HIP_CHECK_LAUNCH_RETURN();
 
     switch (kernelSize) {
