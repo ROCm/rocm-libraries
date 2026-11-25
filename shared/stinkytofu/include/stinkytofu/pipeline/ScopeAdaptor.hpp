@@ -329,6 +329,7 @@ class ScopeAdaptor : public Pass {
         // Propagate config from outer PassContext to inner PM
         innerPM.setGemmTileConfig(outerCtx.getGemmTileConfig());
         innerPM.setAsmCapsConfig(outerCtx.getAsmCapsConfig());
+        innerPM.getPassContext().setRemarksEnabled(outerCtx.getRemarksEnabled());
         // innerPM.setPassFeatureConfig(outerCtx.getPassFeatureConfig());
 
         if (groupNames.empty()) {
