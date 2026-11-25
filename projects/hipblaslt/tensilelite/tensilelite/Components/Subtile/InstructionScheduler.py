@@ -72,14 +72,6 @@ class _SlotPlacer:
     def _prefers(self, pos: int, inst) -> bool:
         return all(p(self, pos, inst) for p in self._preferences)
 
-    def _intervalInstructionCount(self, pos: int) -> int:
-        begin = (pos // self.slotsPerInterval) * self.slotsPerInterval
-        end = min(self.totalSlots, begin + self.slotsPerInterval)
-        return sum(
-            not isinstance(item[1], TextBlock)
-            for slot in range(begin, end)
-            for item in self._placed[slot])
-
     def _intervalHasDtlLoad(self, pos: int) -> bool:
         begin = (pos // self.slotsPerInterval) * self.slotsPerInterval
         end = min(self.totalSlots, begin + self.slotsPerInterval)
@@ -229,8 +221,7 @@ class _SlotPlacer:
 
     def placePath(self, pathInsts: List[Tuple[int, object]], reverse: bool = False,
                   multiDU: bool = False, startLimit: Optional[int] = None,
-                  overflowToTail: bool = False, atomicDtl: bool = False,
-                  mfmaBetweenWaitAndBarrier: bool = False):
+                  atomicDtl: bool = False):
         """Place a sequence of (moduleId, instruction) items into slots.
 
         Walks pathInsts in order, applying adjusters (forward only) and
@@ -242,11 +233,10 @@ class _SlotPlacer:
         placed as an atomic pair in the same slot so other paths cannot
         insert m0 setup between them.
 
-        The extra arguments are the dual-period partition-zero phase placer.
+        The extra arguments are the dual-period half-disjoint phase placer.
         Default calls keep the original walk.
         """
-        phase = (startLimit is not None or overflowToTail or atomicDtl
-                 or mfmaBetweenWaitAndBarrier)
+        phase = startLimit is not None or atomicDtl
         limit = (self.totalSlots - 1) if reverse else 0
         if phase and not reverse and not multiDU:
             limit = 0 if startLimit is None else startLimit
@@ -254,29 +244,6 @@ class _SlotPlacer:
             while idx < len(pathInsts):
                 item = pathInsts[idx]
                 mid, inst = item
-                if (mfmaBetweenWaitAndBarrier
-                        and idx + 1 < len(pathInsts)
-                        and _isWaitGr(inst)
-                        and _isBarrier(pathInsts[idx + 1][1])):
-                    limit = self.adjustLimit(limit, inst)
-                    waitPos = self.findSlot(mid, inst, limit)
-                    if waitPos is None:
-                        waitPos = self._forceSlot(mid, limit, False)
-                    nextInterval = (
-                        waitPos // self.slotsPerInterval + 1
-                    ) * self.slotsPerInterval
-                    if nextInterval < self.totalSlots:
-                        self.place(waitPos, item)
-                        barrierItem = pathInsts[idx + 1]
-                        barrierPos = self.findSlot(
-                            barrierItem[0], barrierItem[1], nextInterval)
-                        if barrierPos is None:
-                            barrierPos = self._forceSlot(
-                                barrierItem[0], nextInterval, False)
-                        self.place(barrierPos, barrierItem)
-                        limit = barrierPos + 1
-                        idx += 2
-                        continue
                 if (atomicDtl and idx + 1 < len(pathInsts)
                         and _isM0Update(inst)
                         and _isDtlLoad(pathInsts[idx + 1][1])):
@@ -292,9 +259,6 @@ class _SlotPlacer:
                 limit = self.adjustLimit(limit, inst)
                 pos = self.findSlot(mid, inst, limit, reverse=False)
                 if pos is None:
-                    if overflowToTail:
-                        self.leftovers.extend(pathInsts[idx:])
-                        return
                     pos = self._forceSlot(mid, limit, False)
                 self.place(pos, item, reverse=False)
                 limit = pos + 1
@@ -410,22 +374,6 @@ def _sourceWriteShadow(lastUse, totalMfmas):
         _SCALE_SOURCE_WAR_MFMA_GAP - later - _SOURCE_WAR_LOOP_EDGE - 1)
 
 
-def scale_prefetch_fits(pool_size, count):
-    """True when ``count`` more VGPRs stay in the current 8-register block.
-
-    The accumulator block starts at that rounded boundary. A checkout that
-    stays under it does not change occupancy. A checkout that crosses it
-    moves the block and can drop a wave.
-    """
-    if count <= 0:
-        return False
-
-    def rounded(size):
-        return int(math.ceil(size / 8.0)) * 8
-
-    return rounded(pool_size + count) == rounded(pool_size)
-
-
 def selectScaleShadowPlan(
         c0Instructions, c1Instructions, firstPartitionMfmas,
         expectedScaleReads):
@@ -527,42 +475,6 @@ def selectScaleShadowPlan(
     }
 
 
-def selectLateScalePrefetch(deferred, extraByCanonical, writeFloor):
-    """Point the next-epoch copy of a late scale at its staging VGPR.
-
-    ``deferred`` entries are the scale groups whose first consumer is not
-    in partition zero. Their canonical VGPR is still a source of the last
-    C1 MFMAs, so the next epoch is read into ``extraByCanonical`` instead.
-    The MFMA keeps naming the canonical register; a later copy moves the
-    staged dword across once that source is free.
-    """
-    plan = []
-    for entry in deferred:
-        canonical = entry["canonicalVgpr"]
-        extra = extraByCanonical.get(canonical)
-        if extra is None:
-            continue
-        minimum = writeFloor.get(canonical, 0)
-        # The copy has to sit after the source is free and before the
-        # first consumer. A scale with no such shadow keeps its C0 read.
-        if entry["firstC0Mfma"] <= minimum:
-            continue
-        read = copy.deepcopy(entry["readTemplate"])
-        from rocisa.container import vgpr
-        read.dst = vgpr(extra)
-        plan.append({
-            "canonicalVgpr": canonical,
-            "extraVgpr": extra,
-            "tensor": entry["tensor"],
-            "readTemplate": read,
-            "canonicalRead": copy.deepcopy(entry["readTemplate"]),
-            "firstC0Mfma": entry["firstC0Mfma"],
-            "lastC1Mfma": entry["lastC1Mfma"],
-            "minShadow": minimum,
-        })
-    return plan
-
-
 def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
     """Whether every scale read of ``registers`` issues before the barrier
     that opens the second half.
@@ -653,7 +565,7 @@ def placeScaleShadowReads(
         entries, gaps, start, base=0, backEdge=None,
         tiers=_SCALE_SHADOW_TIERS,
         warGap=_SCALE_SOURCE_WAR_MFMA_GAP,
-        ignoreSourceWar=False, avoid=(), taken=()):
+        avoid=(), taken=()):
     """Choose the C1 MFMA gap of each C0-entry scale refresh.
 
     ``gaps[i]`` holds the instructions after body MFMA ``base + i``, and
@@ -702,10 +614,7 @@ def placeScaleShadowReads(
                 entry["firstC0Mfma"],
                 0 if entry["tensor"] == "SA" else 1,
                 entry["canonicalVgpr"])):
-        # A staging VGPR is not a source of the in-flight MFMAs, so the
-        # read only has to follow the LDS barrier.
-        earliest = start if ignoreSourceWar else max(
-            start, entry["lastC1Mfma"] + warGap - 1 - base)
+        earliest = max(start, entry["lastC1Mfma"] + warGap - 1 - base)
         target = next(
             (index for tier in tiers
              for index in range(earliest, len(gaps)) if fits(tier, index)),
@@ -720,8 +629,7 @@ def placeScaleShadowReads(
 
 def appendC1ScaleShadowReads(
         schedule, plan, finalPartitionMfmas,
-        warGap=_SCALE_SOURCE_WAR_MFMA_GAP,
-        ignoreSourceWar=False):
+        warGap=_SCALE_SOURCE_WAR_MFMA_GAP):
     """Refresh C0-entry scales in dependency-safe C1 tail MFMA shadows.
 
     The tail is the last ``finalPartitionMfmas`` MFMAs, from their last
@@ -763,7 +671,7 @@ def appendC1ScaleShadowReads(
         return None
     placements, leftovers = placeScaleShadowReads(
         plan, followers, barrierShadows[-1], backEdge=len(followers) - 1,
-        warGap=warGap, ignoreSourceWar=ignoreSourceWar)
+        warGap=warGap)
     for target, entry in placements:
         read = copy.deepcopy(entry["readTemplate"])
         read.comment = (
@@ -988,216 +896,19 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
     return True
 
 
-def placeLateScalePrefetchSpills(schedule, leftovers):
-    """Issue a staging read that missed the C1 tail after the C0 entry wait.
-
-    The prologue wait has to stay clear of these reads. A read placed
-    before it would hold the first MFMA on the scale latency this prefetch
-    exists to move. The read lands in the earliest shadow that still has
-    a follower slot, before the scale's first consumer.
-    """
-    if not leftovers:
-        return []
-    items = list(schedule.flatitems())
-    mfmaPos = [
-        index for index, inst in enumerate(items)
-        if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))
-    ]
-    if not mfmaPos:
-        return list(leftovers)
-    shadows = []
-    for rank, pos in enumerate(mfmaPos):
-        end = mfmaPos[rank + 1] if rank + 1 < len(mfmaPos) else len(items)
-        shadows.append(list(items[pos + 1:end]))
-    adds = [[] for _ in shadows]
-    unplaced = []
-    for entry in sorted(leftovers, key=lambda item: item["firstC0Mfma"]):
-        placed = False
-        for target in range(0, entry["firstC0Mfma"]):
-            if target >= len(shadows):
-                break
-            occupied = (
-                _physicalInstructionCount(shadows[target])
-                + len(adds[target]))
-            if occupied == 0 or occupied >= _MXFP8_FOLLOWER_SLOTS:
-                continue
-            read = copy.deepcopy(entry["readTemplate"])
-            read.comment = (
-                f"{getattr(read, 'comment', '')}; "
-                "prefetch next scale epoch into staging VGPR; "
-                f"{entry['tensor']} staged=v{entry['extraVgpr']} "
-                f"canonical=v{entry['canonicalVgpr']}"
-            )
-            adds[target].append(read)
-            placed = True
-            break
-        if not placed:
-            unplaced.append(entry)
-    if not any(adds):
-        return unplaced
-    rebuilt = list(items[:mfmaPos[0]])
-    for rank, pos in enumerate(mfmaPos):
-        rebuilt.append(items[pos])
-        rebuilt.extend(shadows[rank])
-        rebuilt.extend(adds[rank])
-    schedule.setItems(rebuilt)
-    return unplaced
-
-
-def insertPrefetchedScaleCopies(schedule, moves):
-    """Copy a staged scale into the VGPR its MFMAs already name.
-
-    The copy waits until ``minShadow``, which is the source write-after-read
-    floor of the canonical register, and until after a staging read that
-    landed in this C0. A read issued in the previous C1 is retired by the
-    C0 entry wait. A read issued in this C0 gets its own LDS wait beside
-    the copy.
-    """
-    if not moves:
-        return []
-    from rocisa.container import vgpr
-    from rocisa.instruction import VMovB32
-
-    items = list(schedule.flatitems())
-    mfmaPos = [
-        index for index, inst in enumerate(items)
-        if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))
-    ]
-    if not mfmaPos:
-        return list(moves)
-
-    def drains(inst):
-        return isinstance(inst, SWaitCnt) and (
-            getattr(inst, "waitAll", False)
-            or getattr(inst, "dscnt", -1) == 0
-            or getattr(inst, "kmcnt", -1) == 0
-        )
-
-    shadows = []
-    for rank, pos in enumerate(mfmaPos):
-        end = mfmaPos[rank + 1] if rank + 1 < len(mfmaPos) else len(items)
-        shadows.append(list(items[pos + 1:end]))
-    adds = [[] for _ in shadows]
-    unplaced = []
-    prefix = list(items[:mfmaPos[0]])
-
-    def readShadow(extra):
-        for index, inst in enumerate(prefix):
-            if (_registerIndex(getattr(inst, "dst", None)) == extra
-                    and isinstance(inst, LocalReadInstruction)):
-                return ("prefix", index)
-        for rank, group in enumerate(shadows):
-            if any(
-                    _registerIndex(getattr(inst, "dst", None)) == extra
-                    and isinstance(inst, LocalReadInstruction)
-                    for inst in group):
-                return ("shadow", rank)
-        return None
-
-    for move in sorted(moves, key=lambda item: item["firstC0Mfma"]):
-        extra = move["extraVgpr"]
-        located = readShadow(extra)
-        minimum = move.get("minShadow", 0)
-        needsWait = False
-        if located is not None and located[0] == "shadow":
-            minimum = max(minimum, located[1] + 1)
-            needsWait = True
-        elif located is not None:
-            waited = any(drains(inst) for inst in prefix[located[1] + 1:])
-            needsWait = not waited
-        placed = False
-        for target in range(minimum, move["firstC0Mfma"]):
-            if target >= len(shadows):
-                break
-            occupied = (
-                _physicalInstructionCount(shadows[target]) + len(adds[target]))
-            if occupied == 0:
-                continue
-            if needsWait:
-                adds[target].append(SWaitCnt(
-                    dscnt=0,
-                    comment=(
-                        "Wait prefetched scale before copying "
-                        f"v{extra}")))
-            adds[target].append(VMovB32(
-                dst=vgpr(move["canonicalVgpr"]),
-                src=vgpr(extra),
-                comment=(
-                    f"copy prefetched {move['tensor']} scale "
-                    f"v{extra} into v{move['canonicalVgpr']}")))
-            placed = True
-            break
-        if not placed:
-            unplaced.append(move)
-            continue
-    if not any(adds):
-        return unplaced
-    rebuilt = list(prefix)
-    for rank, pos in enumerate(mfmaPos):
-        rebuilt.append(items[pos])
-        rebuilt.extend(shadows[rank])
-        rebuilt.extend(adds[rank])
-    schedule.setItems(rebuilt)
-    return unplaced
-
-
-def restoreCanonicalScaleReads(schedule, entries):
-    """Put a scale's original C0 read back ahead of the entry wait.
-
-    The staging copy had no legal shadow, so the prefix read that was
-    removed for the prefetch has to come back. The entry wait retires it
-    before the first MFMA, which is the schedule this scale had before
-    staging.
-    """
-    if not entries:
-        return
-    items = list(schedule.flatitems())
-    mfmaPos = next(
-        (index for index, inst in enumerate(items)
-         if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))),
-        None)
-    if mfmaPos is None:
-        prefix, tail = items, []
-    else:
-        prefix, tail = items[:mfmaPos], items[mfmaPos:]
-    waitAt = None
-    for index in range(len(prefix) - 1, -1, -1):
-        inst = prefix[index]
-        if isinstance(inst, SWaitCnt) and (
-                getattr(inst, "waitAll", False)
-                or getattr(inst, "dscnt", -1) == 0
-                or getattr(inst, "kmcnt", -1) == 0):
-            waitAt = index
-            break
-    reads = []
-    for entry in entries:
-        read = copy.deepcopy(entry["canonicalRead"])
-        read.comment = (
-            f"{getattr(read, 'comment', '')}; "
-            "keep C0 scale read; no shadow for the staging copy; "
-            f"{entry['tensor']} canonical=v{entry['canonicalVgpr']}"
-        )
-        reads.append(read)
-    if waitAt is None:
-        prefix = reads + prefix
-    else:
-        prefix = prefix[:waitAt] + reads + prefix[waitAt:]
-    schedule.setItems(prefix + tail)
-
-
 _isDsRead = lambda x: isinstance(x, LocalReadInstruction)
 _isMfma = lambda x: isinstance(x, (MFMAInstruction, MXMFMAInstruction))
-# Instruction objects cannot carry a Python attribute, so the prefix pin
-# records ids here. emitMainAndExitLoops clears the set around each kernel.
-_p0OverwriteReadIds = set()
-# Waits _relaxCrossedFences turned into lgkmcnt(N), by id for the same reason.
+# Waits _relaxCrossedFences turned into lgkmcnt(N). Instruction objects cannot
+# carry a Python attribute, so they are recorded by id. emitMainAndExitLoops
+# clears the set around each kernel.
 _relaxedFenceIds = set()
 
 
-def clearPartitionZeroOverwriteMarks():
-    """Drop overwrite-read and relaxed-fence marks left by the previous kernel."""
-    _p0OverwriteReadIds.clear()
+def clearRelaxedFenceMarks():
+    """Drop relaxed-fence marks left by the previous kernel."""
     _relaxedFenceIds.clear()
+
+
 _isBufferLoad = lambda x: isinstance(x, GlobalReadInstruction)
 _isBufferStore = lambda x: isinstance(x, GlobalWriteInstruction)
 _isWaitCnt = lambda x: isinstance(x, SWaitCnt)
@@ -1231,9 +942,6 @@ class _SchedulingRules:
         self.maxDsReadAfterWaitGr = -1
         self.minGap = minGapDsReadToWait
         self.allowReadsAcrossWait = allowReadsAcrossWait
-        self.p0OverwritePrerequisiteIds = set()
-        self.youngerP0OverwriteIds = set()
-        self.partialP0OverwriteWaitIds = set()
         self.earliestWriteShadow = {}
         self.mfmaBase = 0
         self.dtlDsReadLimit: Optional[int] = None
@@ -1505,126 +1213,6 @@ def _flattenPath(order, emittedModules, reverse=False):
     return pathInsts
 
 
-def _instructionMetadata(emittedModules, mid, inst):
-    """Return ``(rank, span)`` for one emitted instruction, or None."""
-    instructions = emittedModules[mid].instructions
-    instruction_index = next(
-        (index for index, candidate in enumerate(instructions) if candidate is inst),
-        -1)
-    metadata = emittedModules[mid].instructionMetadata
-    if instruction_index < 0 or instruction_index >= len(metadata):
-        return None
-    return metadata[instruction_index]
-
-
-def _isWrapPrefetchPath(order, emittedModules):
-    """A wait path whose local reads feed the next macro-tile."""
-    return any(
-        emittedModules[mid].opType == "lr"
-        and getattr(emittedModules[mid].source, "mtIteration", 0) > 0
-        for mid in order
-    )
-
-
-def _findPartitionZeroPrefetchOrder(preMfmaOrders, emittedModules):
-    """Find partition 0's prefetch path from placement metadata.
-
-    The invariant is an A/B local read in partition 0 whose consumer is the
-    next partition of this macro-tile. Wait and barrier ops are not part of
-    the signature: the uniform epoch keeps those at the frontier.
-    """
-    for order in preMfmaOrders:
-        readModules = [
-            emittedModules[mid] for mid in order
-            if emittedModules[mid].opType == "lr"
-        ]
-        if not readModules:
-            continue
-        partitions = {
-            getattr(em.source, "partition", None) for em in readModules
-        }
-        if partitions != {0}:
-            continue
-        hasNextPartitionData = any(
-            getattr(em.source, "tensor", None) in ("A", "B")
-            and getattr(em.source, "targetPartition", 0) == 1
-            and getattr(em.source, "mtIteration", 0) == 0
-            for em in readModules
-        )
-        readCount = sum(
-            _isDsRead(inst)
-            for em in readModules
-            for inst in em.instructions
-        )
-        if hasNextPartitionData and readCount:
-            return order
-    return None
-
-
-def _localReadStaysAheadOfWait(em, retainAllLocalReads=False) -> bool:
-    """A local read the partition-zero wait has to cover.
-
-    Scale reads and the current cell's A/B reads carry the issuing
-    partition as their target. A hoisted read overlaps LDS the barrier
-    is about to release. When one tile axis is a single partition, every
-    local read on this path shares that LDS with the other waves, so the
-    whole path stays ahead of the wait.
-    """
-    if em.opType != "lr":
-        return False
-    if retainAllLocalReads:
-        return True
-    source = em.source
-    if getattr(source, "mustPrecedeP0Overwrite", False):
-        return True
-    return getattr(source, "targetPartition", None) == getattr(source, "partition", None)
-
-
-def _splitPartitionZeroPrefetch(preMfmaOrders, emittedModules,
-                                retainAllLocalReads=False):
-    """Split partition 0's prefetch into a pre-MFMA prefix and its reads.
-
-    Reads this cell consumes stay in the prefix, ahead of the local-read
-    wait, as do hoisted reads of LDS the following barrier will release.
-    A hoisted read is marked so a later pass can move it into the preloop
-    or the previous K iteration once its VGPRs are free. A single-partition
-    axis keeps every local read on the path here too: the other waves
-    overwrite that LDS after the barrier, and those reads are not marked.
-    The returned sync list is the barrier the phase scheduler may move to
-    after the first MFMA, once the epoch wait owns the ordering.
-    """
-    order = _findPartitionZeroPrefetchOrder(preMfmaOrders, emittedModules)
-    if order is None:
-        return None
-
-    prefixInsts = []
-    syncInsts = []
-    payloadOrder = []
-    for mid in order:
-        em = emittedModules[mid]
-        if _localReadStaysAheadOfWait(em, retainAllLocalReads):
-            protect = (not retainAllLocalReads
-                       and getattr(em.source, "mustPrecedeP0Overwrite", False))
-            for inst in em.instructions:
-                if protect and _isDsRead(inst):
-                    _p0OverwriteReadIds.add(id(inst))
-                prefixInsts.append((mid, inst))
-            continue
-        if em.opType in ("wait_gr", "sync", "wait_lr"):
-            for inst in em.instructions:
-                if em.opType == "wait_lr" and _isWaitCnt(inst):
-                    inst.dscnt = 0
-                    inst.comment = "Wait for current-cell LR before p0 MFMA"
-                item = (mid, inst)
-                prefixInsts.append(item)
-                if em.opType == "sync":
-                    syncInsts.append(item)
-            continue
-        payloadOrder.append(mid)
-    return (order, prefixInsts, payloadOrder,
-            _flattenPath(payloadOrder, emittedModules), syncInsts)
-
-
 def _vgprIndices(register):
     """Concrete VGPR indices one operand covers, or empty."""
     span = _registerSpan(register)
@@ -1655,343 +1243,6 @@ def _dsReadDstAddr(inst):
     dst = params[0] if params else None
     addr = params[1] if len(params) > 1 else None
     return dst, addr
-
-
-def _appendComment(inst, note):
-    comment = inst.comment or ""
-    if note not in comment:
-        inst.comment = f"{comment}; {note}" if comment else note
-
-
-def _takePrefixOverwriteReads(schedule):
-    """Remove marked ds_reads that sit ahead of the first MFMA.
-
-    Returns those reads and the prefix index they occupied, so a read
-    that cannot move can go back in front of the entry wait.
-    """
-    items = list(schedule.flatitems())
-    firstMfma = next((index for index, inst in enumerate(items) if _isMfma(inst)), None)
-    if firstMfma is None:
-        return [], 0
-    taken = []
-    kept = []
-    insertAt = None
-    for index, inst in enumerate(items):
-        if (index < firstMfma
-                and id(inst) in _p0OverwriteReadIds
-                and _isDsRead(inst)):
-            if insertAt is None:
-                insertAt = len(kept)
-            taken.append(inst)
-            _p0OverwriteReadIds.discard(id(inst))
-            continue
-        kept.append(inst)
-    if taken:
-        schedule.setItems(kept)
-    return taken, (insertAt if insertAt is not None else 0)
-
-
-def _restorePrefixReads(schedule, reads, insertAt):
-    items = list(schedule.flatitems())
-    at = min(insertAt, len(items))
-    items[at:at] = list(reads)
-    schedule.setItems(items)
-
-
-def _removeInstructions(schedule, reads):
-    targets = {id(inst) for inst in reads}
-    schedule.setItems(
-        [inst for inst in schedule.flatitems() if id(inst) not in targets])
-
-
-def _placeOverwriteReadsInPrior(prior, reads, gap):
-    """Issue reads after their dests die and the LDS pointer has flipped.
-
-    The source gap is the same MFMA distance a ds_read needs before a
-    wait. Each read lands in the earliest later MFMA shadow that still
-    has room under the three-read overflow, so the next copy's entry
-    wait is not the instruction that issues it. Returns False without
-    changing the prior when no such shadow exists.
-    """
-    items = list(prior.flatitems())
-    dest = set()
-    addrs = set()
-    for read in reads:
-        dst, addr = _dsReadDstAddr(read)
-        dest.update(_vgprIndices(dst))
-        addrs.update(_vgprIndices(addr))
-    if not dest or not addrs:
-        return False
-
-    lastTouch = None
-    xorAt = None
-    xorCovered = set()
-    mfmas = []
-    for index, inst in enumerate(items):
-        if dest & _instructionVgprs(inst):
-            lastTouch = index
-        if isinstance(inst, VXorB32):
-            written = set(_vgprIndices(inst.dst)) & addrs
-            if written:
-                xorCovered |= written
-                if addrs <= xorCovered:
-                    xorAt = index
-        if _isMfma(inst):
-            mfmas.append(index)
-    if lastTouch is None or xorAt is None:
-        return False
-    after = [index for index in mfmas if index > lastTouch]
-    if len(after) < gap:
-        return False
-
-    earliest = max(after[gap - 1], xorAt)
-    remaining = list(reads)
-    assignments = {}
-    previous = earliest
-    for mfmaIndex in mfmas:
-        if mfmaIndex <= earliest or not remaining:
-            continue
-        used = sum(_isDsRead(inst) for inst in items[previous + 1:mfmaIndex])
-        room = _MXFP8_DATA_DS_READ_OVERFLOW - used
-        if room > 0:
-            assignments[mfmaIndex] = remaining[:room]
-            remaining = remaining[room:]
-        previous = mfmaIndex
-    if remaining:
-        return False
-
-    for read in reads:
-        _appendComment(read, "issued in the previous K iteration")
-    for mfmaIndex in sorted(assignments, reverse=True):
-        items[mfmaIndex:mfmaIndex] = assignments[mfmaIndex]
-    prior.setItems(items)
-    return True
-
-
-def _seedOverwriteReadsInPreloop(preloop, reads, comments):
-    """Copy the first C0's reads to just after the preloop barrier.
-
-    The first trip has no previous K iteration. The address registers
-    still name the same buffer the C0 entry would have read. Later
-    preloop ds_reads cover the issue. Returns False without changing
-    the preloop when the barrier is missing or the dests are live.
-    """
-    if preloop is None:
-        return False
-    items = list(preloop.flatitems())
-    barrier = None
-    for index, inst in enumerate(items):
-        if isinstance(inst, SBarrier):
-            barrier = index
-    if barrier is None:
-        return False
-    dest = set()
-    for read in reads:
-        dest.update(_vgprIndices(_dsReadDstAddr(read)[0]))
-    if any(dest & _instructionVgprs(inst) for inst in items[barrier + 1:]):
-        return False
-    seeded = []
-    for read, comment in zip(reads, comments):
-        clone = copy.deepcopy(read)
-        note = "issued in the preloop"
-        clone.comment = f"{comment}; {note}" if comment else note
-        seeded.append(clone)
-    items[barrier + 1:barrier + 1] = seeded
-    preloop.setItems(items)
-    return True
-
-
-def relocatePartitionZeroOverwriteReads(copies, preloop=None, gap=None):
-    """Move marked prefix ds_reads to the previous K iteration.
-
-    ``copies`` is the mainloop bodies in issue order. Copy 0 also needs
-    a preloop seed, because nothing has run the previous iteration yet.
-    A read stays in its prefix when the dest VGPRs are still live, the
-    LDS-pointer xor has not happened, or no later shadow can take it.
-    Returns the dest VGPR indices that did move, so an exit path that
-    issues the same read can wait for the one already in flight.
-    """
-    if gap is None:
-        gap = _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT
-    extracted = [_takePrefixOverwriteReads(copy) for copy in copies]
-    moved = set()
-    for index, (reads, insertAt) in enumerate(extracted):
-        if not reads:
-            continue
-        saved = [read.comment for read in reads]
-        if len(copies) == 1:
-            prior = copies[0]
-        else:
-            prior = copies[(index - 1) % len(copies)]
-        placed = _placeOverwriteReadsInPrior(prior, reads, gap)
-        # The first copy has no previous iteration. Seeding the preloop
-        # is required together with the previous-copy slot; either one
-        # alone would issue the read twice or skip the first trip.
-        seeded = True
-        if placed and index == 0:
-            seeded = _seedOverwriteReadsInPreloop(preloop, reads, saved)
-        if placed and seeded:
-            for read in reads:
-                moved.update(_vgprIndices(_dsReadDstAddr(read)[0]))
-            continue
-        if placed:
-            _removeInstructions(prior, reads)
-            for read, comment in zip(reads, saved):
-                read.comment = comment
-        _restorePrefixReads(copies[index], reads, insertAt)
-    return moved
-
-
-def guardExitOverwriteReread(schedule, dests):
-    """Wait before an exit path re-reads VGPRs a prior iteration just wrote.
-
-    The hot loop retires that read at the next entry wait. NGLL and NLL
-    issue the same ds_read on the way out, and two ds_reads in flight to
-    one dest are a WAW. A wait only on that path leaves the loop alone.
-    """
-    if not dests:
-        return schedule
-    dests = set(dests)
-    items = list(schedule.flatitems())
-    firstMfma = next((index for index, inst in enumerate(items) if _isMfma(inst)), len(items))
-    for index, inst in enumerate(items[:firstMfma]):
-        if not _isDsRead(inst):
-            continue
-        if not dests & set(_vgprIndices(_dsReadDstAddr(inst)[0])):
-            continue
-        already = any(
-            _isFullLgkmDrain(items[earlier]) or getattr(items[earlier], "waitAll", False)
-            for earlier in range(index))
-        if already:
-            return schedule
-        items.insert(index, SWaitCnt(
-            kmcnt=0,
-            comment="retire the prior-iteration overwrite read before re-reading it"))
-        schedule.setItems(items)
-        return schedule
-    return schedule
-
-
-def _orderLocalReadsByFirstConsumer(pathInsts, emittedModules):
-    """Sort complete local-read groups by their next MFMA consumer.
-
-    A shorter group wins a tie, so one scale read issues before a
-    two-instruction data read of the same MFMA. Pointer updates stay after
-    the reads. Return None when a read has no rank, leaving that schedule
-    in its original order.
-    """
-    reads = []
-    nonReads = []
-    for original_index, item in enumerate(pathInsts):
-        mid, inst = item
-        if not _isDsRead(inst):
-            nonReads.append(item)
-            continue
-        metadata = _instructionMetadata(emittedModules, mid, inst)
-        if metadata is None:
-            return None
-        rank, span = metadata
-        rank = rank if rank is not None else float("inf")
-        reads.append((rank, span, original_index, item))
-    if not reads:
-        return None
-    reads.sort(key=lambda entry: entry[:3])
-    return [item for _, _, _, item in reads] + nonReads
-
-
-def _splitAfterFirstConsumerCohort(pathInsts, emittedModules):
-    """Keep the earliest consumer's reads together and return the remainder.
-
-    Address setup before the first read stays with that cohort. Reads that
-    share a rank stay in one group, so the split does not cut an atom.
-    """
-    first_rank = None
-    split = None
-    saw_first_cohort = False
-    for index, (mid, inst) in enumerate(pathInsts):
-        if not _isDsRead(inst):
-            continue
-        metadata = _instructionMetadata(emittedModules, mid, inst)
-        if metadata is None:
-            return [], pathInsts
-        rank, _span = metadata
-        if rank is None:
-            if saw_first_cohort:
-                split = index
-                break
-            continue
-        if first_rank is None:
-            first_rank = rank
-            saw_first_cohort = True
-        elif rank != first_rank:
-            split = index
-            break
-    if not saw_first_cohort:
-        return [], pathInsts
-    if split is None:
-        split = len(pathInsts)
-    return pathInsts[:split], pathInsts[split:]
-
-
-def _orderGlobalReadBundlesByFirstConsumer(grPaths, emittedModules):
-    """Order whole global-read bundles by their next MFMA consumer.
-
-    A bundle is the address setup, m0, and load that share one metadata
-    span. An SRD update or other tail stays after every bundle. Incomplete
-    metadata returns the original order.
-    """
-    original = [item for path in grPaths for item in path]
-    bundles = []
-    tails = []
-    original_index = 0
-    saw_rank = False
-    for path in grPaths:
-        module_groups = []
-        for item in path:
-            if not module_groups or module_groups[-1][0] != item[0]:
-                module_groups.append((item[0], [item]))
-            else:
-                module_groups[-1][1].append(item)
-        in_tail = False
-        path_tail = []
-        for mid, module_items in module_groups:
-            em = emittedModules[mid]
-            if em.opType != "gr":
-                in_tail = True
-                path_tail.extend(module_items)
-                continue
-            if in_tail:
-                return original
-            metadata = em.instructionMetadata
-            if len(metadata) != len(module_items):
-                return original
-            offset = 0
-            while offset < len(module_items):
-                rank, span = metadata[offset]
-                if not isinstance(span, int) or span <= 0:
-                    return original
-                end = offset + span
-                if end > len(module_items):
-                    return original
-                if any(metadata[index] != (rank, span) for index in range(offset, end)):
-                    return original
-                saw_rank = saw_rank or rank is not None
-                bundles.append((
-                    rank if rank is not None else float("inf"),
-                    original_index,
-                    module_items[offset:end],
-                ))
-                original_index += 1
-                offset = end
-        tails.extend(path_tail)
-    if not saw_rank:
-        return original
-    bundles.sort(key=lambda entry: entry[:2])
-    return [
-        item
-        for _rank, _index, bundle in bundles
-        for item in bundle
-    ] + tails
 
 
 def _nextPlacementSlot(placer):
@@ -2072,15 +1323,6 @@ def _instructionRegisterSpans(inst):
             yield "src", span
 
 
-def _vmemSourceSpans(setup, load):
-    spans = []
-    for inst in (setup, load):
-        for role, span in _instructionRegisterSpans(inst):
-            if role == "src":
-                spans.append(span)
-    return spans
-
-
 def _readsSpans(inst, spans) -> bool:
     if not spans:
         return False
@@ -2089,138 +1331,6 @@ def _readsSpans(inst, spans) -> bool:
                 _spansOverlap(span, wanted) for wanted in spans):
             return True
     return False
-
-
-def _vmemSlideBlocker(inst, sourceSpans) -> bool:
-    """Whether moving a VMEM bundle past inst would break the bundle."""
-    if isinstance(inst, TextBlock):
-        return False
-    if _isBarrier(inst) or _isM0Update(inst) or _isBufferLoad(inst):
-        return True
-    if _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
-        return True
-    for role, span in _instructionRegisterSpans(inst):
-        if role == "dst" and any(
-                _spansOverlap(span, source) for source in sourceSpans):
-            return True
-    return False
-
-
-def _liftPlaced(placer, sequence):
-    """Remove each captured item from the slot it currently occupies."""
-    for pos, item in sequence:
-        slot = placer._placed[pos]
-        for index, candidate in enumerate(slot):
-            if candidate is item:
-                del slot[index]
-                break
-
-
-def _insertBefore(placer, cursor, items) -> int:
-    """Insert items immediately before an instruction already on the schedule."""
-    for pos, slot in enumerate(placer._placed):
-        for index, candidate in enumerate(slot):
-            if candidate is cursor:
-                for offset, item in enumerate(items):
-                    slot.insert(index + offset, item)
-                return pos
-    raise RuntimeError("right-align cursor is not on the schedule")
-
-
-def _firstScheduleBlocker(placer, start: int, sourceSpans) -> int:
-    """Return the first slot at or after start that this instruction must not pass."""
-    for pos in range(max(0, start), placer.totalSlots):
-        if any(
-                _vmemSlideBlocker(inst, sourceSpans)
-                for _mid, inst in placer._placed[pos]):
-            return pos
-    return placer.totalSlots
-
-
-_GR_ADDRESS_NAMES = frozenset((
-    "SrdA", "SrdB", "SrdMXSA", "SrdMXSB",
-    "LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
-    "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
-))
-
-
-def _scalarDestName(inst) -> str:
-    """Return the base name of a scalar destination, without a lane offset."""
-    dst = getattr(inst, "dst", None)
-    if dst is None or getattr(dst, "regType", None) != "s":
-        return ""
-    holder = getattr(dst, "holderName", None)
-    if isinstance(holder, str) and holder:
-        return holder.split("+", 1)[0]
-    regName = getattr(dst, "regName", None)
-    name = getattr(regName, "name", None)
-    if isinstance(name, str) and name:
-        return name
-    if isinstance(regName, str) and regName:
-        return regName.split("+", 1)[0]
-    return ""
-
-
-def _isGrAddressUpdate(inst) -> bool:
-    """Whether inst writes a global-read base or a direct-to-LDS base.
-
-    The SRD advance (and the scale num_records shrink) decides which
-    global address a later buffer_load uses. The LocalWriteBaseAddr xor
-    decides which LDS half a later m0 names. The scale local-read pointer
-    swap writes a VGPR and stays out of this list.
-    """
-    return _scalarDestName(inst) in _GR_ADDRESS_NAMES
-
-
-def _bundleEarliestSlot(setupPos: int, width: int) -> int:
-    """Keep an m0 from moving into an earlier slot of its own interval."""
-    earliest = (setupPos // width) * width
-    if earliest < setupPos:
-        earliest = (setupPos // width + 1) * width
-    return earliest
-
-
-def _blocksEarlierVmem(inst, sources, dests, registers=True) -> bool:
-    """Whether a VMEM-stream instruction must stay after inst.
-
-    LDS readers of the buffer a load overwrites all sit before its
-    overwrite barrier, so the barrier is the only LDS fence needed.
-    With registers False only these fences count, not register overlap.
-    """
-    if isinstance(inst, TextBlock):
-        return False
-    if _isBarrier(inst) or _isM0Update(inst) or _isBufferLoad(inst):
-        return True
-    if _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
-        return True
-    if not registers:
-        return False
-    for role, span in _instructionRegisterSpans(inst):
-        if role == "dst" and any(
-                _spansOverlap(span, wanted) for wanted in sources + dests):
-            return True
-        if role == "src" and any(
-                _spansOverlap(span, wanted) for wanted in dests):
-            return True
-    return False
-
-
-def _earliestVmemSlot(placer, pos, insts, stream=frozenset()) -> int:
-    """Return the first slot a VMEM-stream instruction may move back to.
-
-    stream holds the ids of stream instructions that stay after insts, so
-    sharing a register with them is no reason to stop.
-    """
-    sources = []
-    dests = []
-    for inst in insts:
-        for role, span in _instructionRegisterSpans(inst):
-            (sources if role == "src" else dests).append(span)
-    for slot in range(min(pos, placer.totalSlots) - 1, -1, -1):
-        if any(_blocksEarlierVmem(inst, sources, dests, id(inst) not in stream)
-               for _mid, inst in placer._placed[slot]):
-            return slot + 1
-    return 0
 
 
 _SCC_NEUTRAL_PREFIXES = (
@@ -2237,221 +1347,6 @@ def _writesScc(inst) -> bool:
 
 def _readsScc(inst) -> bool:
     return type(inst).__name__.startswith(_SCC_READERS)
-
-
-def _streamCarriesIntact(placer, streamIds) -> bool:
-    """Whether every SCC read in the stream still sees its stream producer."""
-    lastWriter = None
-    for slot in placer._placed:
-        for _mid, inst in slot:
-            if _readsScc(inst) and id(inst) in streamIds:
-                if lastWriter is None or id(lastWriter) not in streamIds:
-                    return False
-            if _writesScc(inst):
-                lastWriter = inst
-    return True
-
-
-def _rightAlignM0AndVmem(placer, endSlot=None):
-    """Place the direct-to-LDS stream from the back of that list.
-
-    The stream ends before endSlot when given, otherwise at the last slot.
-    Returns False when some instruction found no legal slot and was stacked
-    onto the one behind it.
-
-    The stream is every m0, every direct-to-LDS load, and every SALU that
-    writes a global-read SRD or a LocalWriteBaseAddr. Local reads and waits
-    stay where the forward pass put them. The list is filled from its last
-    instruction toward its first, and each instruction lands strictly before
-    the one already placed behind it, so an m0 cannot pass another m0 and a
-    load cannot pass the address update that belongs on its other side. A
-    load and the m0 directly before it occupy slot 0 and slot 1 of one
-    interval. The m0 is SALU, so it may use slot 0. When slot 0 is empty
-    and a later slot in that shadow is empty, every instruction below the
-    hole slides down by one slot, in order, and the bundle takes the two
-    slots that opens at the front. Any other instruction in the list takes
-    one slot under the
-    same interval cap. A placement stays at or after the forward pass
-    unless every such slot is already taken, in which case the instruction
-    is inserted immediately before the one behind it. Nothing crosses a
-    barrier, a VMEM wait, or a write of a register it reads.
-    """
-    width = placer.slotsPerInterval
-    if width < 2 or placer.maxPerSlot != 1 or placer.totalSlots < 2:
-        return True
-    sequence = []
-    for pos in range(placer.totalSlots):
-        for item in placer._placed[pos]:
-            if isinstance(item[1], TextBlock):
-                continue
-            if (_isM0Update(item[1]) or _isDtlLoad(item[1])
-                    or _isGrAddressUpdate(item[1])):
-                sequence.append((pos, item))
-    if not sequence:
-        return True
-    _liftPlaced(placer, sequence)
-    stacked = False
-    streamIds = frozenset(id(item[1]) for _pos, item in sequence)
-
-    def floor(pos, insts):
-        # Toward a memory boundary the stream may also move ahead of the
-        # forward pass, down to the nearest instruction it must not cross.
-        # The stream already placed is behind insts and stays behind them.
-        if endSlot is None:
-            return pos
-        return _earliestVmemSlot(placer, pos, insts, streamIds)
-
-    def place_single(pos, item, limit):
-        inst = item[1]
-        sources = _vmemSourceSpans(inst, inst)
-        hardLimit = min(limit, _firstScheduleBlocker(placer, pos + 1, sources))
-        lowest = floor(pos, [inst])
-        for slot in range(hardLimit - 1, lowest - 1, -1):
-            if placer._canPlace(slot, inst):
-                placer.place(slot, item)
-                return slot, item
-        return None
-
-    def place_bundle(setupPos, setupItem, loadPos, loadItem, limit):
-        setup = setupItem[1]
-        load = loadItem[1]
-        sources = _vmemSourceSpans(setup, load)
-        hardLimit = min(
-            limit, _firstScheduleBlocker(placer, setupPos + 1, sources))
-        earliest = _bundleEarliestSlot(floor(setupPos, [setup, load]), width)
-        latest = (hardLimit - 2) // width if hardLimit >= 2 else -1
-
-        def take(slot, item):
-            held = placer._placed[slot]
-            for index, candidate in enumerate(held):
-                if candidate is item:
-                    del held[index]
-                    return
-            raise RuntimeError("pushed instruction is not in its slot")
-
-        def undo(records):
-            for origin, dest_slot, moved_item in reversed(records):
-                take(dest_slot, moved_item)
-                placer._placed[origin].append(moved_item)
-
-        def physical(slot):
-            return [
-                item for item in placer._placed[slot]
-                if not isinstance(item[1], TextBlock)
-            ]
-
-        def slide_open(base, end):
-            """Slide this shadow down by one slot into its last hole.
-
-            Slot 0 has to be empty. Every instruction below the hole moves
-            to the next slot, from the hole backward, so order is kept and
-            the slide opens slot 1 as well as slot 0.
-            """
-            if physical(base):
-                return None
-            hole = None
-            for pos in range(end - 1, base, -1):
-                if not physical(pos):
-                    hole = pos
-                    break
-            if hole is None:
-                return None
-            movers = []
-            for pos in range(base + 1, hole):
-                held = physical(pos)
-                if not held:
-                    continue
-                if len(held) != 1:
-                    return None
-                inst = held[0][1]
-                if (_isBarrier(inst) or _isWaitCnt(inst)
-                        or _isM0Update(inst) or _isBufferLoad(inst)):
-                    return None
-                movers.append((pos, held[0]))
-            moved = []
-            for pos, item in reversed(movers):
-                inst = item[1]
-                take(pos, item)
-                dest = pos + 1
-                if not placer._canPlace(dest, inst):
-                    placer._placed[pos].append(item)
-                    undo(moved)
-                    return None
-                placer._placed[dest].append(item)
-                moved.append((pos, dest, item))
-            if physical(base) or physical(base + 1):
-                undo(moved)
-                return None
-            return moved
-
-        for interval in range(latest, earliest // width - 1, -1):
-            # The m0 is SALU and may use the interval's first slot.
-            # The load takes the slot directly after it.
-            setupSlot = interval * width
-            loadSlot = setupSlot + 1
-            end = min(setupSlot + width, hardLimit)
-            if setupSlot < earliest or loadSlot >= end:
-                continue
-            moved = slide_open(setupSlot, end)
-            if moved is None:
-                continue
-            fits = (
-                (placer.maxInstructionsPerInterval is None
-                 or placer._intervalInstructionCount(setupSlot) + 2
-                 <= placer.maxInstructionsPerInterval)
-                and placer._canPlace(setupSlot, setup)
-                and placer._canPlace(loadSlot, load))
-            if fits:
-                placer.place(setupSlot, setupItem)
-                placer.place(loadSlot, loadItem)
-                return setupSlot, setupItem
-            undo(moved)
-        if (setupPos < hardLimit and loadPos < hardLimit
-                and setupPos < loadPos
-                and placer._canPlace(setupPos, setup)
-                and placer._canPlace(loadPos, load)):
-            placer.place(setupPos, setupItem)
-            placer.place(loadPos, loadItem)
-            return setupPos, setupItem
-        return None
-
-    def attach(items):
-        nonlocal stacked
-        stacked = True
-        if cursor is None:
-            slot = max(0, limit - 1)
-            for item in items:
-                placer.place(slot, item)
-            return slot, items[0]
-        return _insertBefore(placer, cursor, items), items[0]
-
-    cursor = None
-    limit = placer.totalSlots
-    if endSlot is not None:
-        limit = max(1, min(limit, endSlot))
-    index = len(sequence) - 1
-    while index >= 0:
-        pos, item = sequence[index]
-        if (index > 0
-                and _isDtlLoad(item[1])
-                and _isM0Update(sequence[index - 1][1][1])):
-            setupPos, setupItem = sequence[index - 1]
-            placed = place_bundle(setupPos, setupItem, pos, item, limit)
-            if placed is None:
-                placed = attach([setupItem, item])
-            limit, cursor = placed
-            index -= 2
-            continue
-        placed = place_single(pos, item, limit)
-        if placed is None:
-            placed = attach([item])
-        limit, cursor = placed
-        index -= 1
-    if stacked:
-        return False
-    if endSlot is not None:
-        return _streamCarriesIntact(placer, streamIds)
-    return True
 
 
 def _orderReadsAroundLiveSourceWrites(pathInsts, earliestWriteShadow, mfmaBase):
@@ -2497,25 +1392,6 @@ def _orderReadsAroundLiveSourceWrites(pathInsts, earliestWriteShadow, mfmaBase):
     return prefix + unconstrained + deferred + tail
 
 
-_DATA_TENSORS = ("A", "B")
-
-
-def _commentTensor(inst):
-    """Operand tensor named by a local-read or direct-to-LDS comment."""
-    comment = (getattr(inst, "comment", "") or "").lstrip()
-    for marker in ("TrSubtile", "Subtile"):
-        if comment.startswith(marker):
-            rest = comment[len(marker):]
-            for tensor in ("MXSA", "MXSB", "SA", "SB", "A", "B"):
-                if rest.startswith(tensor):
-                    return tensor
-            return None
-    token = comment.split(" ", 1)[0]
-    if token in ("MXSA", "MXSB", "SA", "SB", "A", "B"):
-        return token
-    return None
-
-
 def _isScalarAlu(inst) -> bool:
     """Scalar ALU that does not touch LDS, VMEM, or a wait."""
     if (isinstance(inst, TextBlock) or _isMfma(inst) or _isVALU(inst)
@@ -2527,98 +1403,8 @@ def _isScalarAlu(inst) -> bool:
     return isinstance(inst, CommonInstruction)
 
 
-def _precededByVmemWait(items, index: int) -> bool:
-    """Whether this barrier publishes LDS a vmcnt just made visible.
-
-    The overwrite handshake is preceded by an lgkmcnt or a local read.
-    The publish barrier sits on the vmcnt that retires the stores the
-    following ds_reads consume, with only math between the two.
-    """
-    for cursor in range(index - 1, -1, -1):
-        inst = items[cursor]
-        if (isinstance(inst, TextBlock) or _isMfma(inst)
-                or _isVALU(inst) or _isScalarAlu(inst)):
-            continue
-        return _isWaitCnt(inst) and inst.vlcnt >= 0
-    return False
-
-
-def _canCrossBeforeStore(inst, storeTensor) -> bool:
-    """Whether inst may issue before the barrier that guards a store."""
-    if isinstance(inst, TextBlock) or _isMfma(inst) or _isVALU(inst) or _isScalarAlu(inst):
-        return True
-    if _isDsRead(inst):
-        readTensor = _commentTensor(inst)
-        return (readTensor is not None and storeTensor is not None
-                and readTensor != storeTensor)
-    return False
-
-
-def _storeInsertSlot(items, barrierIndex: int):
-    """Slot of the m0 that feeds the first A/B store after this barrier.
-
-    Returns None when the barrier publishes a completed store, or when a
-    same-tensor local read, another barrier, or a vmcnt sits in front of
-    that store.
-    """
-    loadIndex = None
-    storeTensor = None
-    for cursor in range(barrierIndex + 1, len(items)):
-        inst = items[cursor]
-        if isinstance(inst, TextBlock):
-            continue
-        if _isBufferLoad(inst) and _commentTensor(inst) in _DATA_TENSORS:
-            loadIndex = cursor
-            storeTensor = _commentTensor(inst)
-            break
-        if _isBarrier(inst) or (_isWaitCnt(inst) and inst.vlcnt >= 0):
-            return None
-    if loadIndex is None:
-        return None
-    insertAt = loadIndex
-    if loadIndex > 0 and _isM0Update(items[loadIndex - 1]):
-        insertAt = loadIndex - 1
-    for cursor in range(barrierIndex + 1, insertAt):
-        if not _canCrossBeforeStore(items[cursor], storeTensor):
-            return None
-    return insertAt
-
-
 def _isCodeModule(inst) -> bool:
     return hasattr(inst, "setItems") and hasattr(inst, "flatitems")
-
-
-def _slideOverwriteBarriersToVmem(module) -> None:
-    """Move an overwrite barrier to the store it guards.
-
-    The barrier stalls a wave until the others arrive. Math and local
-    reads of the other tensor do not depend on that handshake, so they
-    stay in front and cover the skew. The direct-to-LDS store issues on
-    the first cycle after every wave is in. A barrier that publishes
-    LDS for the reads after a vmcnt stays where it is.
-    """
-    items = list(module.items())
-    index = 0
-    changed = False
-    while index < len(items):
-        inst = items[index]
-        if _isCodeModule(inst):
-            _slideOverwriteBarriersToVmem(inst)
-            index += 1
-            continue
-        if not _isBarrier(inst) or _precededByVmemWait(items, index):
-            index += 1
-            continue
-        dest = _storeInsertSlot(items, index)
-        if dest is None or dest <= index + 1:
-            index += 1
-            continue
-        barrier = items.pop(index)
-        items.insert(dest - 1, barrier)
-        changed = True
-        index = dest
-    if changed:
-        module.setItems(items)
 
 
 def _lgkmCount(wait):
@@ -3458,387 +2244,6 @@ def readInOpeningBarrierGap(module, dataReads):
     _moveLeaves(leaves, _withComments(leaves, range(last + 1, read), read), mfma,
                 before=True)
     return module
-
-
-def _isLdsOp(inst) -> bool:
-    return isinstance(inst, (LocalReadInstruction, LocalWriteInstruction)) or _isBufferLoad(inst)
-
-
-def _isFreeOfBarrier(inst) -> bool:
-    """An instruction a barrier may move across: register-only SALU, VALU or MFMA work."""
-    if isinstance(inst, TextBlock):
-        return _isComment(inst)
-    return not (_isOrderFence(inst) or _isLdsOp(inst)
-                or isinstance(inst, SMemLoadInstruction))
-
-
-def barrierAloneInGap(module, maxInstructions=_MXFP8_FOLLOWER_SLOTS):
-    """Give each barrier of a uniform-epoch body an MFMA gap of its own.
-
-    A barrier that crosses only register-only SALU, VALU and MFMA work
-    moves up into the nearest earlier empty gap: every wave still reaches
-    it after the same LDS ops and waits, so it guards the same stores.
-    A barrier behind its own wait stays, and the VALUs after it in its gap
-    move back to the earlier gap where they cost least (_pullBackValus),
-    leaving one slot of that gap free. A barrier also stays when its gap
-    holds an m0 write right before its load and the gap ahead is full.
-    """
-    def raiseTarget(leaves, gaps, mfmaAt, gapIndex, barrier):
-        """The MFMA the barrier moves in front of, or None when it stays."""
-        rest = [leaves[i][1] for i in _code(leaves, gaps[gapIndex]) if i != barrier]
-        if (any(_isM0Update(a) and _isBufferLoad(b) for a, b in zip(rest, rest[1:]))
-                and (gapIndex == 0 or len(_code(leaves, gaps[gapIndex - 1]))
-                     >= maxInstructions)):
-            return None
-        for index in range(barrier - 1, mfmaAt[0], -1):
-            inst = leaves[index][1]
-            if _isMfma(inst):
-                earlier = mfmaAt.index(index) - 1
-                if earlier >= 0 and not _code(leaves, gaps[earlier]):
-                    return index
-                continue
-            if not _isFreeOfBarrier(inst):
-                return None
-        return None
-
-    # The VALUs move first, so a raised barrier sees the gaps they fill.
-    for raising in (False, True):
-        done = set()
-        while True:
-            leaves = _bodyLeaves(module)
-            gaps = _mfmaGaps(leaves)
-            mfmaAt = [i for i, (_c, inst) in enumerate(leaves) if _isMfma(inst)]
-            for gapIndex, gap in enumerate(gaps):
-                code = _code(leaves, gap)
-                barrier = next((i for i in code if _isBarrier(leaves[i][1])
-                                and id(leaves[i][1]) not in done), None)
-                if barrier is None:
-                    continue
-                done.add(id(leaves[barrier][1]))
-                if len(code) == 1:
-                    break
-                target = raiseTarget(leaves, gaps, mfmaAt, gapIndex, barrier)
-                if raising and target is not None:
-                    _moveLeaves(leaves, [barrier], target, before=True)
-                elif not raising and target is None:
-                    run = []
-                    for index in code[code.index(barrier) + 1:]:
-                        if not _isVALU(leaves[index][1]):
-                            break
-                        run.append(index)
-                    if run:
-                        _pullBackValus(leaves, gaps, mfmaAt, gapIndex, run,
-                                       maxInstructions - 1, mayOpen=True)
-                break
-            else:
-                break
-    return module
-
-
-def _schedulePartitionZeroIssueOrder(
-        emittedModules, pathOrders, preMfmaOrders, mfmas,
-        minGapDsReadToWait, uniformPgrEpoch,
-        earliestWriteShadow=None, mfmaBase=0,
-        retainAllLocalReads=False, vmemBoundary=None):
-    """Issue partition-zero reads by consumer in five follower slots.
-
-    Local reads and global-read bundles are ordered by first-consumer rank.
-    The earliest cohort issues before the rest.     The partition barrier moves
-    out of the pre-MFMA prefix when this epoch's wait owns the ordering.
-    The direct-to-LDS stream is right-aligned to vmemBoundary, the local
-    MFMA it must issue before, or to the end of the partition.
-    An overwrite barrier then slides to the first A/B direct-to-LDS store.
-    Each slot holds one instruction. A ds_read or VALU stays out of the
-    first slot, and an interval holds at most one direct-to-LDS load and
-    two ds_reads. Local-read spreading stays off.
-    """
-    n = len(emittedModules)
-    p0Split = _splitPartitionZeroPrefetch(
-        preMfmaOrders, emittedModules, retainAllLocalReads)
-    p0Payload = p0Split[3] if p0Split is not None else None
-    p0Sync = p0Split[4] if p0Split is not None else []
-    p0PayloadReordered = False
-    if p0Split is not None:
-        reordered = _orderLocalReadsByFirstConsumer(p0Payload, emittedModules)
-        if reordered is not None:
-            p0Payload = reordered
-            p0PayloadReordered = True
-        p0Payload = _orderReadsAroundLiveSourceWrites(
-            p0Payload, earliestWriteShadow or {}, mfmaBase)
-
-    placementPathOrders = list(pathOrders)
-    if p0Split is not None and not p0PayloadReordered:
-        placementPathOrders.append(p0Split[2])
-
-    def _emitPreMfma(result, deferSync=False):
-        deferredSyncIds = {id(inst) for _, inst in p0Sync} if deferSync else set()
-        for order in preMfmaOrders:
-            if p0Split is not None and order == p0Split[0]:
-                for _, inst in p0Split[1]:
-                    if id(inst) not in deferredSyncIds:
-                        result.add(inst)
-                continue
-            for mid in order:
-                for inst in emittedModules[mid].instructions:
-                    result.add(inst)
-
-    if len(mfmas) < 2:
-        result = Module()
-        _emitPreMfma(result)
-        for mfma in mfmas:
-            result.add(mfma)
-        if p0Split is not None:
-            for _, inst in p0Payload:
-                result.add(inst)
-        for order in pathOrders:
-            for mid in order:
-                for inst in emittedModules[mid].instructions:
-                    result.add(inst)
-        return result
-
-    paths = _classifyPaths(pathOrders, emittedModules)
-    uniformEpochFrontier = uniformPgrEpoch and any(hasWait for _, hasWait in paths)
-    wrapUniformEpochFrontier = uniformEpochFrontier and any(
-        _isWrapPrefetchPath(order, emittedModules)
-        for order, _hasWait in paths
-    )
-    phasePathInsts = []
-    canUseThreePhase = True
-    for order, _hasWait in paths:
-        pathInsts = _orderReadsAroundLiveSourceWrites(
-            _flattenPath(order, emittedModules),
-            earliestWriteShadow or {}, mfmaBase)
-        hasLR = any(_isDsRead(inst) for _, inst in pathInsts)
-        hasGR = any(_isBufferLoad(inst) for _, inst in pathInsts)
-        if hasLR and hasGR:
-            canUseThreePhase = False
-        phasePathInsts.append((order, pathInsts, hasLR, hasGR))
-    if canUseThreePhase:
-        placementPathOrders = []
-
-    slotsPerInterval = _MXFP8_FOLLOWER_SLOTS
-    rules = _SchedulingRules(
-        totalSlots=(len(mfmas) - 1) * slotsPerInterval,
-        minGapDsReadToWait=minGapDsReadToWait,
-        allowReadsAcrossWait=True)
-    rules.earliestWriteShadow = earliestWriteShadow or {}
-    rules.mfmaBase = mfmaBase
-    adjusters = [rules.spreadBufferLoads]
-    if rules.earliestWriteShadow:
-        adjusters.insert(0, rules.deferLiveSourceWrite)
-    placer = _SlotPlacer(
-        len(mfmas) - 1, n, placementPathOrders,
-        validators=[
-            rules.oneDsReadPerInterval, rules.oneDtlLoadPerInterval,
-            rules.noDsReadOrValuInFirstSlot, rules.minGapDsReadBeforeWait,
-            rules.minGapDsReadToWait, rules.noM0WithBufferLoad,
-        ],
-        adjusters=adjusters,
-        onPlace=rules.trackPlacement,
-        slotsPerInterval=slotsPerInterval,
-        maxPerSlot=1,
-        dataDsReadCap=(
-            _MXFP8_DATA_DS_READS, _MXFP8_DATA_DS_READ_OVERFLOW),
-        maxInstructionsPerInterval=slotsPerInterval)
-
-    def _placeRegularPaths():
-        for order, hasWaitGR in paths:
-            if not order:
-                continue
-            if hasWaitGR and _isWrapPrefetchPath(order, emittedModules):
-                pathInsts = _flattenPath(order, emittedModules)
-                syncEnd = next(
-                    (idx + 1 for idx, (_, inst) in enumerate(pathInsts)
-                     if _isBarrier(inst)),
-                    0)
-                if syncEnd:
-                    rules.resetPath()
-                    placer.placePath(pathInsts[:syncEnd], multiDU=True)
-                    placer.placePath(
-                        pathInsts[syncEnd:], startLimit=slotsPerInterval,
-                        overflowToTail=True)
-                    continue
-            reverse = hasWaitGR
-            pathInsts = _flattenPath(order, emittedModules, reverse=reverse)
-            rules.resetPath()
-            if not hasWaitGR:
-                rules.setupBufLoadSpreading(placer, pathInsts, order)
-            placer.placePath(pathInsts, reverse=reverse)
-    if canUseThreePhase:
-        leading = []
-        trailing = []
-        grPaths = []
-        otherPaths = []
-        for _order, pathInsts, hasLR, hasGR in phasePathInsts:
-            if hasLR:
-                first, rest = _splitAfterFirstConsumerCohort(pathInsts, emittedModules)
-                leading.extend(first)
-                trailing.extend(rest)
-            elif hasGR:
-                grPaths.append(pathInsts)
-            else:
-                otherPaths.append(pathInsts)
-        orderedGrItems = _orderGlobalReadBundlesByFirstConsumer(grPaths, emittedModules)
-
-        overwriteReads = []
-        if p0Split is not None:
-            overwriteReads = [
-                item for item in p0Payload
-                if getattr(emittedModules[item[0]].source, "mustPrecedeP0Overwrite", False)
-            ]
-            regularP0Payload = [
-                item for item in p0Payload
-                if not getattr(emittedModules[item[0]].source, "mustPrecedeP0Overwrite", False)
-            ]
-            first, rest = _splitAfterFirstConsumerCohort(regularP0Payload, emittedModules)
-            leading.extend(first)
-            leading.extend(overwriteReads)
-            trailing.extend(rest)
-            for _, inst in overwriteReads:
-                if _isDsRead(inst):
-                    rules.p0OverwritePrerequisiteIds.add(id(inst))
-
-        phaseLimit = 0
-
-        def _placePhase(pathInsts, atomicDtl=False, mfmaBetweenWaitAndBarrier=False,
-                        startOverride=None, overflowToTail=False):
-            nonlocal phaseLimit
-            if not pathInsts:
-                return
-            rules.resetPath()
-            placer.placePath(
-                pathInsts,
-                startLimit=phaseLimit if startOverride is None else startOverride,
-                overflowToTail=overflowToTail,
-                atomicDtl=atomicDtl,
-                mfmaBetweenWaitAndBarrier=mfmaBetweenWaitAndBarrier)
-            phaseLimit = max(phaseLimit, _nextPlacementSlot(placer))
-
-        _placePhase(p0Sync)
-        if leading:
-            if uniformEpochFrontier:
-                if wrapUniformEpochFrontier:
-                    _placePhase(leading + trailing, mfmaBetweenWaitAndBarrier=True)
-                    _placePhase(orderedGrItems, atomicDtl=True)
-                else:
-                    _placePhase(orderedGrItems, atomicDtl=True)
-                    _placePhase(leading + trailing, mfmaBetweenWaitAndBarrier=True)
-            else:
-                _placePhase(leading, mfmaBetweenWaitAndBarrier=True)
-                if overwriteReads and trailing and orderedGrItems:
-                    budget = max(
-                        0, (rules.minGap - 1) * _MXFP8_DATA_DS_READS)
-                    preWaitTail = []
-                    postWaitTail = []
-                    used = 0
-                    index = 0
-                    while index < len(trailing):
-                        moduleId = trailing[index][0]
-                        inst = trailing[index][1]
-                        metadata = _instructionMetadata(emittedModules, moduleId, inst)
-                        atomRank = metadata[0] if metadata is not None else None
-                        end = index + 1
-                        while end < len(trailing) and trailing[end][0] == moduleId:
-                            nextMeta = _instructionMetadata(
-                                emittedModules, moduleId, trailing[end][1])
-                            nextRank = nextMeta[0] if nextMeta is not None else None
-                            if nextRank != atomRank:
-                                break
-                            end += 1
-                        group = trailing[index:end]
-                        if (all(_isDsRead(item[1]) for item in group)
-                                and used + len(group) <= budget):
-                            preWaitTail.extend(group)
-                            used += len(group)
-                        else:
-                            postWaitTail.extend(group)
-                        index = end
-                    for _, inst in preWaitTail:
-                        if _isDsRead(inst):
-                            rules.youngerP0OverwriteIds.add(id(inst))
-                    for _, inst in orderedGrItems:
-                        if _isWaitCnt(inst) and inst.dscnt >= 0:
-                            rules.partialP0OverwriteWaitIds.add(id(inst))
-                            break
-                    _placePhase(preWaitTail)
-                    trailing = postWaitTail
-                _placePhase(orderedGrItems, atomicDtl=True)
-                if overwriteReads and trailing:
-                    grSlots = [
-                        pos for pos, slot in enumerate(placer._placed)
-                        if any(_isBufferLoad(inst) for _, inst in slot)
-                    ]
-                    _placePhase(
-                        trailing,
-                        startOverride=min(grSlots) if grSlots else None,
-                        overflowToTail=True)
-                else:
-                    _placePhase(trailing)
-            for pathInsts in otherPaths:
-                _placePhase(pathInsts)
-        else:
-            _placePhase(trailing)
-            for pathInsts in otherPaths:
-                _placePhase(pathInsts)
-            _placePhase(orderedGrItems, atomicDtl=True)
-    else:
-        _placeRegularPaths()
-        if p0Split is not None:
-            rules.resetPath()
-            placer.placePath(p0Payload)
-
-    # Right-align m0, direct-to-LDS loads, and the SALU that writes their
-    # global or LDS address. A load and the m0 directly before it take
-    # slot 0 and slot 1 of one shadow. The instructions already in that
-    # shadow slide down by one slot into its last hole. With a memory
-    # boundary inside the partition, the stream ends at the first MFMA
-    # from the boundary on that it fits before.
-    aligned = False
-    if vmemBoundary is not None and 0 < vmemBoundary < len(mfmas):
-        snapshot = (placer._placed, placer._firstPos, placer._lastPos)
-        for boundary in range(vmemBoundary, len(mfmas)):
-            placer._placed = [list(slot) for slot in snapshot[0]]
-            placer._firstPos = list(snapshot[1])
-            placer._lastPos = list(snapshot[2])
-            if _rightAlignM0AndVmem(
-                    placer, endSlot=boundary * slotsPerInterval):
-                aligned = True
-                break
-        if not aligned:
-            placer._placed, placer._firstPos, placer._lastPos = snapshot
-    if not aligned:
-        _rightAlignM0AndVmem(placer)
-
-    scheduled = Module()
-    _emitPreMfma(scheduled, deferSync=canUseThreePhase)
-    body = placer.assemble(mfmas)
-    _slideOverwriteBarriersToVmem(body)
-    scheduled.add(body)
-
-    bufLoadCount = 0
-    sawOverwritePrerequisite = False
-    youngerOverwriteReads = 0
-    for inst in scheduled.flatitems():
-        if id(inst) in rules.p0OverwritePrerequisiteIds:
-            sawOverwritePrerequisite = True
-            youngerOverwriteReads = 0
-        elif (sawOverwritePrerequisite
-              and id(inst) in rules.youngerP0OverwriteIds
-              and _isDsRead(inst)):
-            youngerOverwriteReads += 1
-        elif id(inst) in rules.partialP0OverwriteWaitIds:
-            inst.dscnt = youngerOverwriteReads
-            inst.comment = (
-                "Wait for p0 overwrite prerequisite; "
-                f"leave {youngerOverwriteReads} younger LR requests in flight")
-            sawOverwritePrerequisite = False
-            youngerOverwriteReads = 0
-        if _isBufferLoad(inst):
-            bufLoadCount += 1
-        elif _isWaitCnt(inst) and inst.vlcnt >= 0:
-            if getattr(inst, "adjustVmcnt", True):
-                inst.vlcnt += bufLoadCount
-    return scheduled
 
 
 def _feedsCell(em, cellSources) -> bool:
@@ -5317,11 +3722,8 @@ def instructionScheduleHalf(
 def instructionSchedule(emittedModules, multiDU: bool = False,
                       minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
                       partitionPrefetch: bool = False,
-                      uniformPgrEpoch: bool = False,
                       earliestWriteShadow=None,
                       mfmaBase: int = 0,
-                      retainAllLocalReads: bool = False,
-                      vmemBoundary: Optional[int] = None,
                       halfDisjoint: bool = False,
                       scaleShadows=None):
     """Interleave non-MFMA instructions between MFMAs using 2 slots/interval.
@@ -5358,15 +3760,6 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         return _scheduleHalfDisjointCell(
             emittedModules, pathOrders, preMfmaOrders, mfmas,
             minGapDsReadToWait, earliestWriteShadow, mfmaBase, scaleShadows)
-    # Only the dual-period uniform epoch reorders partition zero. Every other
-    # caller keeps the placer below, including MXFP4 and single-partition MXFP8.
-    if (uniformPgrEpoch and partitionPrefetch and not multiDU
-            and _isMx8Schedule(mfmas)):
-        return _schedulePartitionZeroIssueOrder(
-            emittedModules, pathOrders, preMfmaOrders, mfmas,
-            minGapDsReadToWait, uniformPgrEpoch,
-            earliestWriteShadow, mfmaBase, retainAllLocalReads,
-            vmemBoundary)
 
     def _emitPreMfma(result):
         for order in preMfmaOrders:
