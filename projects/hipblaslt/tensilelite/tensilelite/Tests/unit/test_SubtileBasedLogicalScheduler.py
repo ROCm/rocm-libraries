@@ -5484,10 +5484,11 @@ class TestMxfp8BodyPasses:
         The spill issues in the next C0, before that VGPR is read and
         before the scale-pointer swap.
         """
-        from rocisa.code import Module, TextBlock
+        from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
         from rocisa.enum import InstType
-        from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SBarrier, SWaitCnt
+        from rocisa.instruction import (
+            DSLoadB32, MXMFMAInstruction, SBarrier, SWaitCnt, VXorB32)
         from tensilelite.Components.Subtile.InstructionScheduler import (
             appendC1ScaleShadowReads, spillC0ScaleRefreshes)
 
@@ -5540,7 +5541,8 @@ class TestMxfp8BodyPasses:
         c0.add(SWaitCnt(
             dscnt=0, comment="Wait for current-cell LR before p0 MFMA"))
         c0.add(mfma())
-        c0.add(TextBlock("// swap MXSA LR\n"))
+        swap = VXorB32(dst=vgpr(1), src0=vgpr(1), src1=vgpr(2), comment="swap MXSA LR")
+        c0.add(swap)
         assert spillC0ScaleRefreshes(c0, missed[0], 16)
         spilled = items(c0)
 
@@ -5557,7 +5559,7 @@ class TestMxfp8BodyPasses:
         use_at = next(
             index for index, inst in enumerate(spilled)
             if isinstance(inst, MXMFMAInstruction))
-        swap_at = comment_at("swap MXSA LR")
+        swap_at = next(index for index, inst in enumerate(spilled) if inst is swap)
         assert refresh_at < wait_at < use_at < swap_at
 
     def test_named_sgpr_spans_overlap_by_name(self):
@@ -5773,7 +5775,7 @@ class TestMxfp8BodyPasses:
         self._gfx950()
         for barrier in ("after", "before", None):
             c0 = Module("MAINLOOP_C0")
-            c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0"))
+            c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0", srd="SrdMXSA"))
             c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
             c1 = Module("MAINLOOP_C1")
             if barrier == "before":
@@ -5781,18 +5783,21 @@ class TestMxfp8BodyPasses:
             c1.add(SWaitCnt(vlcnt=3, comment="wait"))
             if barrier == "after":
                 c1.add(SBarrier(comment="barrier"))
-            c1.add(self._read("SA MT=n tile=0 K=0; refresh next C0 entry scale in C1 tail"))
+            refresh = self._read("SA MT=n tile=0 K=0")
+            c1.add(refresh)
+            c1.add(SWaitCnt(vlcnt=0, comment="behind the refresh"))
+            entry = {refresh.dst.regIdx}
             if barrier == "after":
-                assert retireScaleLoadsBeforeShadowReads(c0, c1) == (3, 1)
+                assert retireScaleLoadsBeforeShadowReads(c0, c1, entry) == (3, 1)
             else:
                 with pytest.raises(AssertionError, match="no barrier"):
-                    retireScaleLoadsBeforeShadowReads(c0, c1)
+                    retireScaleLoadsBeforeShadowReads(c0, c1, entry)
 
     @staticmethod
-    def _dmaLoad(comment):
+    def _dmaLoad(comment, srd="SrdA"):
         from rocisa.container import MUBUFModifiers, sgpr, vgpr
         from rocisa.instruction import BufferLoadB128
-        return BufferLoadB128(dst=None, vaddr=vgpr(0), saddr=sgpr("SrdA", 4), soffset=0,
+        return BufferLoadB128(dst=None, vaddr=vgpr(0), saddr=sgpr(srd, 4), soffset=0,
                               mubuf=MUBUFModifiers(offen=True, lds=True), comment=comment)
 
     def _ngllTail(self):
@@ -6991,9 +6996,10 @@ class TestHalfDisjointHalf:
         assert _crossCellReadFloors([afterTwo, free], mfmas, 4, 8, 1) == [3, 3]
         # Its own cell reads it, or it is a scale: it stays in its cell.
         ownCell = (None, self._read_into(84, "own cell"))
-        scale = (None, self._read_into(212, "SA tile=0"))
+        scale = (7, self._read_into(212, "SA tile=0"))
         assert _crossCellReadFloors([ownCell], mfmas, 4, 8, 1) == [4]
-        assert _crossCellReadFloors([scale], mfmas, 4, 8, 1) == [4]
+        assert _crossCellReadFloors([scale], mfmas, 4, 8, 1) == [1]
+        assert _crossCellReadFloors([scale], mfmas, 4, 8, 1, {7}) == [4]
 
     def test_cross_cell_reads_take_earlier_gaps_ahead_of_the_fence(self):
         scheduled = self._half(self._twoCells(reads=2, loads=1), crossCellReads=True)
