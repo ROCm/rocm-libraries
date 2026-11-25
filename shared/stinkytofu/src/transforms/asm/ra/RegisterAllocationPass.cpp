@@ -34,6 +34,7 @@
 #include "stinkytofu/transforms/asm/ra/AllocationVerifier.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/LegacyColoring.hpp"
+#include "stinkytofu/transforms/asm/ra/LoopPressure.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationConfig.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterSymbolSync.hpp"
 #include "stinkytofu/transforms/asm/ra/VgprMsbPrediction.hpp"
@@ -236,6 +237,44 @@ std::string switchCountText(const std::optional<uint32_t>& switches) {
     return switches.has_value() ? std::to_string(*switches) : "n/a";
 }
 
+/// A line per loop: what fills its VGPRs where it peaks, then the waves \p vgprs
+/// registers run and how far that peak is from one wave more.
+///
+/// No colouring goes below a loop's peak, so the kinds say which values a lower
+/// register count would have to lose; see
+/// docs/developer/register-allocation.md section 12.1.
+std::string loopPressureLines(const Function& function, const SSALiveIntervals& intervals,
+                              const std::vector<Loop>& loops, GfxArchID arch, uint32_t vgprs) {
+    const int waves = getWavesPerSimd(arch, static_cast<int>(vgprs));
+    const bool occupancy = waves != std::numeric_limits<int>::max();
+    const std::optional<int> next =
+        occupancy ? getMaxVgprsForWaves(arch, waves + 1) : std::optional<int>();
+    std::string text;
+    for (const LoopPressure& loop : measureLoopPressure(function, intervals, loops)) {
+        // Named as msb[...] names a loop, without the caret, so the line cannot
+        // pass for the block's label in a test that looks for one.
+        text += "\n  pressure[" + loop.loop->headerBB->getLabel() + "]: peak " +
+                std::to_string(loop.peak) + " (";
+        for (size_t kind = 0; kind < kPressureKindCount; ++kind) {
+            if (kind != 0) text += ", ";
+            text += std::string(pressureKindName(static_cast<PressureKind>(kind))) + " " +
+                    std::to_string(loop.byKind[kind]);
+        }
+        text += ")";
+        if (!occupancy) continue;
+        text += ", " + std::to_string(waves) + (waves == 1 ? " wave" : " waves");
+        if (!next.has_value()) {
+            text += ", at the wave limit";
+            continue;
+        }
+        const uint32_t limit = static_cast<uint32_t>(*next);
+        text +=
+            ", " + std::to_string(waves + 1) + " waves at " + std::to_string(limit) +
+            " VGPRs: " + (loop.peak > limit ? std::to_string(loop.peak - limit) + " over" : "fits");
+    }
+    return text;
+}
+
 /// One line per kernel comparing a colouring against the producer's: what it
 /// would cost, next to the pressure floor it could not go below.
 std::string shadowReport(const Function& function, const AllocationResult& coloured,
@@ -420,6 +459,10 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
             "\n  held them because the allocate attempt was refused: " + unbankable.allocateRefusal;
     if (!plan.dropped.empty())
         text += "\n  coloured without the bank plan, which was refused: " + plan.dropped;
+    // Last, so every line above reads as it did before.
+    if (function.ssaArena().liftedClasses().contains(RegType::V))
+        text += loopPressureLines(function, intervals, loops, arch,
+                                  highestIndex(coloured, RegType::V) + 1);
     return text;
 }
 
