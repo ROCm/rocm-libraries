@@ -40,6 +40,7 @@
 #include <unistd.h>
 #endif
 #include <utility>
+#include <vector>
 
 // forward declare hipblaslt handle
 typedef void* hipblasLtHandle_t;
@@ -616,6 +617,21 @@ private:
     // hipBLASLt handle is created at handle creation time and remains in effect for the life of the handle.
     std::shared_ptr<hipblasLtHandle_t> hipblasLtHandle;
     int                                hipblasltEnvVar = -1;
+
+public:
+    // Cache of hipBLASLt matmul descriptors reused across GEMM calls on this handle.
+    // Creating a descriptor builds a full default TensileLite problem, which dominated the per-call
+    // host cost of small GEMMs. A descriptor is fully determined by the key (compute type, scale type,
+    // transA, transB); per-call state is refreshed by the heuristic/matmul calls. Owned by this handle
+    // (handles are not copyable) and destroyed in ~_rocblas_handle.
+    struct hipblaslt_matmul_desc_cache_entry
+    {
+        uint64_t key;
+        void*    desc; // hipblasLtMatmulDesc_t
+    };
+    std::vector<hipblaslt_matmul_desc_cache_entry> hipblasltMatmulDescCache;
+
+private:
 
     // used in constructor initialization list
     int       getActiveDevice();

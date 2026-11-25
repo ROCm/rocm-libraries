@@ -261,6 +261,12 @@ _rocblas_handle::~_rocblas_handle()
     }
 
 #ifdef BUILD_WITH_HIPBLASLT
+    for(auto& e : hipblasltMatmulDescCache)
+    {
+        if(e.desc)
+            hipblasLtMatmulDescDestroy(static_cast<hipblasLtMatmulDesc_t>(e.desc));
+    }
+    hipblasltMatmulDescCache.clear();
     if(hipblasLtHandle.use_count() == 1)
     {
         hipblasStatus_t hipblas_status = hipblasLtDestroy(*hipblasLtHandle);

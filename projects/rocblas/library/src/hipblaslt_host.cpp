@@ -603,6 +603,7 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
     hipblasOperation_t          transA = (hipblasOperation_t)prob.trans_a;
     hipblasOperation_t          transB = (hipblasOperation_t)prob.trans_b;
     hipblasLtMatmulDesc_t       matmulDesc{};
+    bool                        matmulDescCached = false; // owned by the handle's cache: do not destroy
     hipblasLtMatmulPreference_t pref{};
     size_t                      workspaceSize = 0;
     rocblas_status              status        = rocblas_status_success;
@@ -721,12 +722,42 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
                     matD, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset_d, sizeof(offset_d)));
             }
         }
-        THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(
-            &matmulDesc, hipblaslt_compute_type_for<Ti, Tc>(prob.handle), hipblaslt_scaletype<Ti>));
-        THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
-        THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t)));
+        {
+            // Reuse a per-handle matmul descriptor (see _rocblas_handle::hipblasltMatmulDescCache).
+            const auto     computeType = hipblaslt_compute_type_for<Ti, Tc>(prob.handle);
+            const auto     scaleType   = hipblaslt_scaletype<Ti>;
+            const uint64_t key         = (uint64_t(uint32_t(computeType)) << 32)
+                                 | (uint64_t(uint16_t(scaleType)) << 16)
+                                 | (uint64_t(uint8_t(transA)) << 8) | uint64_t(uint8_t(transB));
+            auto& cache = prob.handle->hipblasltMatmulDescCache;
+            for(auto& e : cache)
+            {
+                if(e.key == key)
+                {
+                    matmulDesc = static_cast<hipblasLtMatmulDesc_t>(e.desc);
+                    break;
+                }
+            }
+            if(!matmulDesc)
+            {
+                hipblasLtMatmulDesc_t newDesc{};
+                THROW_IF_HIPBLASLT_ERROR(
+                    hipblasLtMatmulDescCreate(&newDesc, computeType, scaleType));
+                hipblasStatus_t st = hipblasLtMatmulDescSetAttribute(
+                    newDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t));
+                if(st == HIPBLAS_STATUS_SUCCESS)
+                    st = hipblasLtMatmulDescSetAttribute(
+                        newDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t));
+                if(st != HIPBLAS_STATUS_SUCCESS)
+                {
+                    hipblasLtMatmulDescDestroy(newDesc);
+                    THROW_IF_HIPBLASLT_ERROR(st);
+                }
+                cache.push_back({key, newDesc});
+                matmulDesc = newDesc;
+            }
+            matmulDescCached = true;
+        }
 
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));
         THROW_IF_HIPBLASLT_ERROR(
@@ -861,7 +892,7 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
     }
     if(pref)
         HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceDestroy(pref), status);
-    if(matmulDesc)
+    if(matmulDesc && !matmulDescCached)
         HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmulDesc), status);
     if(matD)
         HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matD), status);
