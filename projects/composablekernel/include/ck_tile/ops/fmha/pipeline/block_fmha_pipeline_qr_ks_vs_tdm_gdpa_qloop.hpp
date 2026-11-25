@@ -189,8 +189,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // once for it; TCX6/7/8 at 4 .. 32: the more the faster)
     static constexpr index_t kTeamQTiles     = kResident ? 32 : 8;
     static constexpr index_t kQTilesPerBlock = kTeamQTiles * kTeams;
-    // the keys per batch the resident K / V hold: FmhaFwdKernel is not to be launched on more
-    // (the host knows the batches' longest; a longer batch traps)
+    // the keys per batch the resident K / V hold at once: a longer batch is staged a chunk at a
+    // time, every query tile again (dispatch takes the streaming q-loop for long keys)
     static constexpr index_t kMaxResidentKeys = [] {
         if constexpr(kResident)
             return Policy::template LdsArenaLayout<Problem>::kKSlots * kN0;
@@ -450,14 +450,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // the staged key tiles (resident)
         char* const k_res     = arena + kBufOffsets[0];
         char* const v_res     = arena + kBufOffsets[4];
-        char* const k_res_end = k_res + nk * kResStrides[0];
-        char* const v_res_end = v_res + nk * kResStrides[1];
+        char* k_res_end = k_res + nk * kResStrides[0];
+        char* v_res_end = v_res + nk * kResStrides[1];
         if constexpr(kResident)
-        {
-            if(nk * kN0 > kMaxResidentKeys)
-                __builtin_trap(); // not this kernel's batch (kMaxResidentKeys)
             k_buf1 = reinterpret_cast<KDataType*>(nk > 1 ? k_res + kResStrides[0] : k_res);
-        }
         // query tile i_q of this team, of the workgroup's
         const auto store_o_tile = [&](const auto& o_tile, index_t i_q) {
             store_o(o_tile, i_q + first_q_tile, static_cast<void*>(o_stage));
@@ -544,33 +540,108 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             }
         };
 
-        if constexpr(kResident)
-        {
-            // prologue: the first team stages every key tile, each team its Q_0; every transfer
-            // landed (the workgroup's only barrier). A team past the batch's last query tile
-            // is done.
-            static_assert(sizeof(QDataType) == sizeof(typename Problem::ODataType) &&
-                              kSubQKHeaddim == kN1,
-                          "O is staged over the Q rows");
+        // A trip: S = Q K_i^T, P = act(S), O += P V_i, the next trip's first K slice read under
+        // the PV gemm. Resident: then on to the next staged key tile, the first after the last.
+        auto q_tile = decltype(load_tile(q_lds_read_window)){};
+        index_t i_k = 0; // key tile of this trip
+        const auto trip = [&]() {
+            // S = Q K^T: the first slice already in registers
+            clear_tile(s_acc);
+            static_for<0, k0_loops, 1>{}([&](auto i_k0) {
+                if constexpr(i_k0 + 1 < k0_loops)
+                {
+                    k_tiles(number<i_k0 + 1>{}) = load_tile(k_lds_read_window);
+                    if constexpr(i_k0 + 2 < k0_loops)
+                        move_tile_window(k_lds_read_window, {0, kK0});
+                }
+                gemm_0(s_acc,
+                       get_slice_tile(q_tile,
+                                      sequence<0, i_k0 * kK0>{},
+                                      sequence<kM0, (i_k0 + 1) * kK0>{}),
+                       k_tiles[i_k0]);
+            });
+            PingPong::template SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
+                                                     Gemm0T::MIterPerWarp *
+                                                         Gemm0T::NIterPerWarp * k0_loops,
+                                                     kQkReadAheadWmma>();
+            move_tile_window(k_lds_read_window, {0, -kK0 * (k0_loops - 1)});
+
+            const index_t k_start = i_k * kN0;
+            if(mask.IsEdgeTile(q_origin.at(I0), k_start, number<kM0>{}, number<kN0>{}))
+            {
+                set_tile_if(
+                    s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
+                        return mask.IsOutOfBound(q_origin.at(I0) + tile_idx.at(I0),
+                                                 k_start + tile_idx.at(I1));
+                    });
+            }
+
+            // P = act(scale_s S), without its constant factor where O takes it
+            auto p_compute = make_static_distributed_tensor<SMPLComputeDataType>(
+                s_acc.get_tile_distribution());
+            if constexpr(kPrescaleKV)
+                attention_activation_prescaled_x2<Base::Activation>(
+                    s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
+            else
+                attention_activation_x2<Base::Activation, kActFactorOnO>(
+                    s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+            [[maybe_unused]] int32_t p_scale = 0;
+            auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
+
+            // the next trip's first K slice, under this trip's PV gemm (past the last trip:
+            // a landed tile, unused)
+            prefetch_k(k_buf1);
+
+            // O += P V_i
+            v_lds_read_window.set_bottom_tensor_view_data_ptr(v_buf0);
+            auto v_tile = PingPong::LoadVTile(v_lds_read_window);
+            static_for<0, k1_loops, 1>{}([&](auto i_k1) {
+                auto p_slice = get_slice_tile(
+                    p_tile, sequence<0, i_k1 * kK1>{}, sequence<kM0, (i_k1 + 1) * kK1>{});
+                if constexpr(i_k1 + 1 < k1_loops)
+                {
+                    gemm_1(o_acc, p_slice, v_tile);
+                    move_tile_window(v_lds_read_window, PingPong::VSeqOffset(kK1));
+                    v_tile = PingPong::LoadVTile(v_lds_read_window);
+                }
+                else
+                    gemm_1(o_acc, p_slice, v_tile);
+            });
+            move_tile_window(v_lds_read_window, PingPong::VSeqOffset(-kK1 * (k1_loops - 1)));
+            PingPong::template SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
+                                                     Gemm1T::MIterPerWarp *
+                                                         Gemm1T::NIterPerWarp * k1_loops,
+                                                     kPvReadAheadWmma>();
+            if constexpr(kResident)
+            {
+                k_buf0              = k_buf1;
+                char* const k_after = reinterpret_cast<char*>(k_buf1) + kResStrides[0];
+                k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
+                char* const v_after = reinterpret_cast<char*>(v_buf0) + kResStrides[1];
+                v_buf0 = reinterpret_cast<VDataType*>(v_after == v_res_end ? v_res : v_after);
+            }
+        };
+
+        // Resident: the first team stages `tiles` key tiles (the next ones of the batch, round
+        // and round) and, once they landed and every wave is past a barrier, scales them in place
+        // (its waves a tile's rows, the lanes a row's columns: kPrescaleKV).
+        const auto stage_tiles = [&](index_t tiles) {
             if(team == 0)
             {
-                for(index_t t = 0; t < nk; ++t)
+                for(index_t t = 0; t < tiles; ++t)
                 {
                     issue_k(reinterpret_cast<KDataType*>(k_res + t * kResStrides[0]));
                     issue_v(reinterpret_cast<VDataType*>(v_res + t * kResStrides[1]));
                 }
             }
-            if(num_q_tiles > 0)
-                issue_q();
-            s_wait_tensorcnt_barrier<0>();
+        };
+        const auto prescale_tiles = [&](index_t tiles) {
             if constexpr(kPrescaleKV)
             {
-                // the first team scales the staged tiles in place (its waves a tile's rows,
-                // the lanes a row's columns), then every wave may read them
                 if(team == 0)
                 {
                     const auto scale_tiles = [&](auto& lds_view,
-                                                 char* tiles,
+                                                 char* base,
                                                  index_t stride,
                                                  float factor,
                                                  auto cols) {
@@ -590,10 +661,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                                           sequence<1, 2>,
                                                           sequence<1, 1>>{}));
                         using DataType = remove_cvref_t<typename decltype(window)::DataType>;
-                        for(index_t t = 0; t < nk; ++t)
+                        for(index_t t = 0; t < tiles; ++t)
                         {
                             window.set_bottom_tensor_view_data_ptr(
-                                reinterpret_cast<DataType*>(tiles + t * stride));
+                                reinterpret_cast<DataType*>(base + t * stride));
                             auto rows = cast_tile<float>(load_tile(window));
                             tile_elementwise_inout([&](auto& x) { x *= factor; }, rows);
                             store_tile(window, cast_tile<DataType>(rows));
@@ -610,6 +681,100 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                 attention_activation_prescaled_out_factor<Base::Activation>(),
                                 number<kN1>{});
                 }
+            }
+            else
+                ignore = tiles;
+        };
+        // the staged tiles the trips walk
+        const auto walk_tiles = [&](index_t tiles) {
+            k_res_end = k_res + tiles * kResStrides[0];
+            v_res_end = v_res + tiles * kResStrides[1];
+            k_buf0    = reinterpret_cast<KDataType*>(k_res);
+            k_buf1    = reinterpret_cast<KDataType*>(tiles > 1 ? k_res + kResStrides[0] : k_res);
+            v_buf0    = reinterpret_cast<VDataType*>(v_res);
+        };
+
+        if constexpr(kResident)
+        {
+            static_assert(sizeof(QDataType) == sizeof(typename Problem::ODataType) &&
+                              kSubQKHeaddim == kN1,
+                          "O is staged over the Q rows");
+            if(nk > Layout::kKSlots)
+            {
+                // More key tiles than the LDS holds: a query tile takes them a chunk of kKSlots at
+                // a time, each staged for every team at once. The teams stay in step (three
+                // barriers a chunk: every wave done with the last chunk, the chunk landed, the
+                // chunk scaled), a team past its last query tile only keeping the barriers.
+                const index_t steps = team_share + (team_extra > 0 ? 1 : 0);
+                bool k_slice_read   = false;
+                for(index_t i_q = 0; i_q < steps; ++i_q)
+                {
+                    const bool mine = i_q < num_q_tiles;
+                    if(mine)
+                    {
+                        s_wait_asynccnt<0>(); // the last O copy out of this wave's Q rows
+                        issue_q();
+                        clear_tile(o_acc);
+                    }
+                    for(index_t t0 = 0; t0 < nk; t0 += Layout::kKSlots)
+                    {
+                        const index_t tiles = min(index_t{Layout::kKSlots}, nk - t0);
+                        block_sync_lds<0>();
+                        stage_tiles(tiles);
+                        s_wait_tensorcnt_barrier<0>();
+                        prescale_tiles(tiles);
+                        block_sync_lds<0>();
+                        if(mine)
+                        {
+                            if(t0 == 0)
+                                q_tile = load_tile(q_lds_read_window);
+                            walk_tiles(tiles);
+                            // (the last trip read the first slice of a tile since restaged, and
+                            // left the read window a slice on)
+                            if constexpr(k0_loops > 1)
+                            {
+                                if(k_slice_read)
+                                    move_tile_window(k_lds_read_window, {0, -kK0});
+                            }
+                            k_slice_read = true;
+                            prefetch_k(k_buf0);
+                            for(index_t t = 0; t < tiles; ++t)
+                            {
+                                i_k = t0 + t;
+                                trip();
+                            }
+                        }
+                    }
+                    if(mine)
+                    {
+                        if constexpr(kActFactorOnO && !kPrescaleKV)
+                        {
+                            const float f =
+                                attention_activation_out_factor<Base::Activation>(scale_s);
+                            tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
+                        }
+                        s_wait_dscnt<0>(); // Q read: its rows take this wave's O
+                        store_o_tile(o_acc, i_q);
+                    }
+                }
+                s_wait_tensorcnt<0>();
+                s_wait_asynccnt<0>();
+                return;
+            }
+        }
+
+        if constexpr(kResident)
+        {
+            // prologue: the first team stages every key tile, each team its Q_0; every transfer
+            // landed (the workgroup's only barrier). A team past the batch's last query tile
+            // is done.
+            stage_tiles(nk);
+            if(num_q_tiles > 0)
+                issue_q();
+            s_wait_tensorcnt_barrier<0>();
+            if constexpr(kPrescaleKV)
+            {
+                prescale_tiles(nk);
                 block_sync_lds<0>();
             }
             if(num_q_tiles <= 0)
@@ -627,12 +792,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             issue_k(k_buf2);
             s_wait_tensorcnt_barrier<0>();
         }
-        auto q_tile = load_tile(q_lds_read_window);
+        q_tile = load_tile(q_lds_read_window);
         prefetch_k(k_buf0);
 
         clear_tile(o_acc);
-        index_t i_k     = 0;     // key tile of this trip
-        index_t i_q     = 0;     // query tile of this trip
+        index_t i_q     = 0; // query tile of this trip
         index_t i_total = 0;
         do
         {
@@ -655,75 +819,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_q();
             }
 
-            {
-                // S = Q K^T: the first slice already in registers
-                clear_tile(s_acc);
-                static_for<0, k0_loops, 1>{}([&](auto i_k0) {
-                    if constexpr(i_k0 + 1 < k0_loops)
-                    {
-                        k_tiles(number<i_k0 + 1>{}) = load_tile(k_lds_read_window);
-                        if constexpr(i_k0 + 2 < k0_loops)
-                            move_tile_window(k_lds_read_window, {0, kK0});
-                    }
-                    gemm_0(s_acc,
-                           get_slice_tile(q_tile,
-                                          sequence<0, i_k0 * kK0>{},
-                                          sequence<kM0, (i_k0 + 1) * kK0>{}),
-                           k_tiles[i_k0]);
-                });
-                PingPong::template SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
-                                                         Gemm0T::MIterPerWarp *
-                                                             Gemm0T::NIterPerWarp * k0_loops,
-                                                         kQkReadAheadWmma>();
-                move_tile_window(k_lds_read_window, {0, -kK0 * (k0_loops - 1)});
-
-                const index_t k_start = i_k * kN0;
-                if(mask.IsEdgeTile(q_origin.at(I0), k_start, number<kM0>{}, number<kN0>{}))
-                {
-                    set_tile_if(
-                        s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
-                            return mask.IsOutOfBound(q_origin.at(I0) + tile_idx.at(I0),
-                                                     k_start + tile_idx.at(I1));
-                        });
-                }
-
-                // P = act(scale_s S), without its constant factor where O takes it
-                auto p_compute = make_static_distributed_tensor<SMPLComputeDataType>(
-                    s_acc.get_tile_distribution());
-                if constexpr(kPrescaleKV)
-                    attention_activation_prescaled_x2<Base::Activation>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
-                else
-                    attention_activation_x2<Base::Activation, kActFactorOnO>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
-                [[maybe_unused]] int32_t p_scale = 0;
-                auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
-
-                // the next trip's first K slice, under this trip's PV gemm (past the last trip:
-                // a landed tile, unused)
-                prefetch_k(k_buf1);
-
-                // O += P V_i
-                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_buf0);
-                auto v_tile = PingPong::LoadVTile(v_lds_read_window);
-                static_for<0, k1_loops, 1>{}([&](auto i_k1) {
-                    auto p_slice = get_slice_tile(
-                        p_tile, sequence<0, i_k1 * kK1>{}, sequence<kM0, (i_k1 + 1) * kK1>{});
-                    if constexpr(i_k1 + 1 < k1_loops)
-                    {
-                        gemm_1(o_acc, p_slice, v_tile);
-                        move_tile_window(v_lds_read_window, PingPong::VSeqOffset(kK1));
-                        v_tile = PingPong::LoadVTile(v_lds_read_window);
-                    }
-                    else
-                        gemm_1(o_acc, p_slice, v_tile);
-                });
-                move_tile_window(v_lds_read_window, PingPong::VSeqOffset(-kK1 * (k1_loops - 1)));
-                PingPong::template SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
-                                                         Gemm1T::MIterPerWarp *
-                                                             Gemm1T::NIterPerWarp * k1_loops,
-                                                         kPvReadAheadWmma>();
-            }
+            trip();
 
             if(i_k + 1 == nk)
             {
@@ -756,16 +852,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 ++i_q;
             }
             i_k = i_k + 1 == nk ? 0 : i_k + 1;
-            if constexpr(kResident)
-            {
-                // on to the next key tile, the first after the last
-                k_buf0              = k_buf1;
-                char* const k_after = reinterpret_cast<char*>(k_buf1) + kResStrides[0];
-                k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
-                char* const v_after = reinterpret_cast<char*>(v_buf0) + kResStrides[1];
-                v_buf0 = reinterpret_cast<VDataType*>(v_after == v_res_end ? v_res : v_after);
-            }
-            else
+            if constexpr(!kResident)
             {
                 // the buffers move down a trip, this trip's becoming the free ones
                 KDataType* const k_done = k_buf0;

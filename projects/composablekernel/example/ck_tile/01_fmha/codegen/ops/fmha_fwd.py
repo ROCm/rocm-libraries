@@ -2569,9 +2569,9 @@ GFX125_GDPA_HDIMS = ((128, 128),)
 GFX125_GDPA_TILE_OWNER = "gdpa"
 # GDPA with K and V resident (BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy): the same tile with
 # one workgroup a WGP (FmhaFwdTileSize.F_occupancy), three teams of the tile's waves on 96 query
-# tiles, every key tile of a batch staged once. For batches of up to 384 keys (the WGP's LDS)
-# and at least two workgroups a WGP (a workgroup takes a WGP whole); the streaming q-loop
-# otherwise. gfx1250, 768 batches x 256 keys, at the power limit: 12288 queries a batch (TCX7/8)
+# tiles, every key tile of a batch staged once. For batches of up to 384 keys (the WGP's LDS;
+# fmha_fwd_args::max_seqlen_k, a hint: the kernel stages a longer batch a chunk at a time) and
+# at least two workgroups a WGP (a workgroup takes a WGP whole); the streaming q-loop otherwise. gfx1250, 768 batches x 256 keys, at the power limit: 12288 queries a batch (TCX7/8)
 # 2.86 -> 2.53 ms, 5252 (TCX6) 1.26 -> 1.11 ms.
 GFX125_GDPA_RESIDENT_OCCUPANCY = 1
 GFX125_GDPA_RESIDENT_MAX_KEYS = 384

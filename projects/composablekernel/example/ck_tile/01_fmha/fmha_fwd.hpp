@@ -368,8 +368,9 @@ struct fmha_fwd_args
     // segments would leave the XCDs unbalanced. Performance only: any value gives the same
     // results.
     bool uniform_seqlens = false;
-    // Group mode: the longest batch's keys, or 0 if not known. The GDPA kernel with K and V
-    // resident takes batches of up to its LDS's keys only, so dispatch picks it on this.
+    // Group mode: the longest batch's keys, or 0 if not known: a hint for dispatch (the GDPA
+    // kernel with K and V resident is the fast one for batches of up to its LDS's keys; a longer
+    // batch it stages a chunk at a time, so a wrong hint costs time only).
     ck_tile::index_t max_seqlen_k = 0;
 };
 
