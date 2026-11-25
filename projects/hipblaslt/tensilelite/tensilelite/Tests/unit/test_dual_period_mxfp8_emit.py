@@ -1006,6 +1006,19 @@ def test_preloop_leaves_the_loads_its_reads_skip_in_flight(any_src):
         assert "s_barrier" in body[vm:first_read], region
 
 
+def test_spilled_refresh_for_mfma_0_issues_ahead_of_the_entry_wait(spill_6x4_src):
+    """A refresh C1's tail cannot take, read by mfma 0, issues ahead of the C0
+    entry wait behind an s_nop for its retain distance, so mfma 0 waits on one
+    LDS drain. The preloop still defers MT0 loads past that repeated read."""
+    for region in ("MAINLOOP_C0", "NGLL_C1"):
+        body = [c for c in _region_lines(spill_6x4_src, region) if c and not c.startswith("/*")]
+        first = next(k for k, c in enumerate(body) if c.startswith("v_mfma"))
+        assert body[0].startswith("s_nop") and body[1].startswith("ds_read"), region
+        assert sum("lgkmcnt" in c for c in body[:first]) == 1, region
+    _mt0, mt1, wait, _reads = _preloop_mt1_arm(spill_6x4_src)
+    assert wait > mt1
+
+
 def test_preloop_drains_mt0_when_an_entry_reads_before_its_wait(monkeypatch):
     """When MAINLOOP_C0 or the NGLL could read ahead of the wait for the
     deferred loads, the MT1 arm waits for every MT0 load again."""
