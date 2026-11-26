@@ -3,8 +3,8 @@
 
 """The benchmark path compiles the helper kernels (Kernels.cpp) of a step in a background thread
 (prepareSolutionsAndKernels) while the assembly kernels are generated (generateBenchmarkKernels),
-assembled and linked (finishSolutionsAndKernels). The compile takes helperCompileJobs slots of the
-pool budget (one per chunk it is split into), and its failure still fails the step. Every pool of
+assembled and linked (finishSolutionsAndKernels). The compile takes one slot of the pool budget
+(its other chunk processes oversubscribe it), and its failure still fails the step. Every pool of
 the benchmark run has the same size (benchmarkPoolSize), so joblib never resizes its worker pool."""
 
 import threading
@@ -105,10 +105,11 @@ def test_helper_compile_takes_one_slot_of_the_pool_budget(tmp_path, builders):
 @pytest.mark.parametrize(
     "budget, generateSourcesAndExit, expected",
     [
-        (64, False, 60),
-        (24, False, 20),
+        # One slot for the helper compile, however many chunk processes it runs.
+        (64, False, 63),
+        (24, False, 23),
         (24, True, 24),
-        (12, False, 10),
+        (12, False, 11),
         (8, False, 7),
         (2, False, 1),
         (8, True, 8),
@@ -166,7 +167,8 @@ def test_helper_compile_gets_one_chunk_per_compile_job(tmp_path, builders):
     _write(tmp_path, srcToolchain=_chunkingToolchain(), kernelHelperObjs=HELPERS)
 
     assert seen == [{f"Kernels_chunk{i}.cpp": True for i in range(4)}]
-    assert builders.poolProcs == [20, 20]
+    # 4 chunk processes, 1 slot: the other 3 oversubscribe the budget while the compile runs.
+    assert builders.poolProcs == [23, 23]
 
 
 @pytest.mark.parametrize(
