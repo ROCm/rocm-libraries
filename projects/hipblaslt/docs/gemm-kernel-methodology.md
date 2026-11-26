@@ -88,27 +88,32 @@ gfx1151.
 These follow from section 2. No timing of a GEMM kernel is needed to state them.
 
 1. **Waves per workgroup in {4, 8, 16}**: a multiple of the SIMDs of a WGP.
-2. **At least 2 waves resident per SIMD**: `occupancy x waves >= 8` per WGP. Then loads, LDS
+2. **At least 4 waves resident per SIMD**: `occupancy x waves >= 16` per WGP. Then loads, LDS
    traffic, scalar code and waits cost no SIMD time.
 3. **Vector ALU in the K loop near zero.** Each one costs 1.3 ns against 16.1 ns for a WMMA.
-4. **A wave must not read more from LDS than its WMMAs take.** The K loop is the maximum of two
-   pipelines, the WMMAs and the LDS reads. Per 16 of K a wave runs `a b` WMMAs and issues
+4. **The LDS layout must not make the lanes of a load conflict.** The K loop is the maximum of
+   two pipelines, the WMMAs and the LDS reads. Per 16 of K a wave runs `a b` WMMAs and issues
    `2 (a + b)` LDS loads of 16 B per lane (`a x b`: the 16x16 blocks of the tile the wave holds).
-   With `PrefetchLocalRead 0` a WGP reads LDS at 130 GB/s, so LDS time / WMMA time
-   `= 1.96 (a + b) / (a b)`: 0.98 for a 4x4 block, 1.14 for 4x3, 1.30 for 3x3, 1.47 for 4x2. Only
-   the 4x4 block is balanced; the others lose that ratio. `PrefetchLocalRead 1` reads at about
-   twice the rate.
-5. **One LDS buffer.** Two buffers halve the workgroups a WGP holds for the same tile.
+   Each lane of a load reads the same offset of a different row of the LDS buffer; when the rows
+   land on the same LDS banks the load is serialized. The same kernel (MT128x64x64, 4x2 block)
+   runs its K loop at 102% of the WMMA rate with `LdsPad 8` and `LdsBlockSizePerPad 512/256`, and
+   at 18% with `LdsPad 16` and `LdsBlockSizePerPad 128/128`. TensileLite's automatic padding
+   (16) gives 54% in the median. The layout is checked with the micro-benchmark `ub_ldsl_*`,
+   which reproduces the lane addresses of a layout.
+5. **One LDS buffer.** Two buffers halve the workgroups a WGP holds for the same tile; below 4
+   waves per SIMD the loads of a kernel are no longer hidden.
 6. **All WGPs must hold work for the whole kernel, in whole rounds.** The first round spreads the
    workgroups over the WGPs. A later partial round fills WGPs to their occupancy and leaves the
    others idle: 1.5 rounds take the time of 2. A problem whose tiles are not a multiple of the
    resident slots (`WGPs x occupancy`) loses the difference unless K is split over a grid of
    that size (Stream-K).
+7. **A wave alone on its SIMD runs its two pipelines in turn.** One workgroup of 4 waves per WGP
+   takes about twice its WMMA time. A problem needs at least 4 waves per SIMD.
 
-Measured on gfx1151 (K-loop rate against the WMMA-only rate, whole rounds): 4x4 block 98.5%,
-4x3 84 to 91%, 3x3 78 to 81%, 4x2 62 to 72%, for 4, 8 and 16 waves alike. Workgroups of 16 waves
-are not better than 4. The same kernel with 240, 100 and 180 tiles on 120 slots: 98.5%, 98.8%,
-74.5%.
+Measured on gfx1151 with the automatic LDS padding (K-loop rate against the WMMA-only rate, whole
+rounds): 4x4 block 98.5%, 4x3 84 to 91%, 3x3 78 to 81%, 4x2 62 to 72%. With the padding of rule 4
+the 4x2 block reaches 102%. Workgroups of 16 waves are not better than 4. The same kernel with
+240, 100 and 180 tiles on 120 slots: 98.5%, 98.8%, 74.5%. `PrefetchLocalRead 1` does not help.
 
 ## 5. Legal macro tiles
 
@@ -121,7 +126,7 @@ Bounds:
   operands, `(a g0 + b g1) DepthU / (4 g0 g1)` for the staging of the global loads, about 12 more.
 - **LDS** (64 KB per workgroup): at least `2 DepthU (MT_M + MT_N)` bytes per buffer.
 - **Waves**: rule 1 of section 4.
-- **Per-wave block**: rule 4 of section 4.
+- **LDS layout**: rule 4 of section 4.
 - **Occupancy**: rule 2 of section 4, with `occupancy = min(131072 / LDS bytes, VGPR file)`.
 
 TensileLite generates per-wave blocks up to `a b = 12` with `PrefetchLocalRead 1` and up to 16
@@ -180,7 +185,7 @@ count times a constant of section 2.
 | Edge | WMMAs of whole tiles over the matrix and of K rounded up to DepthU |
 | Residency | `ceil(tiles / WGPs) x WGPs / tiles` on the tile WMMAs |
 | Wave alone | the memory-op groups when fewer than 8 waves per WGP are resident |
-| LDS reads | LDS loads a wave's WMMAs do not hide x the memory-op group time (rule 4) |
+| LDS reads | the wave's LDS loads x the load time of its LDS layout (rule 4) |
 | Rounds | first round spread over the WGPs, a later partial round as long as a full one (rule 6) |
 | Load path | requested operand bytes at the cache-resident load rate (1.0 TB/s) |
 | Power-of-two stride | bytes of an operand whose row stride is a power of two (2048 B and up) at 43 to 103 GB/s |
@@ -212,7 +217,7 @@ Against 1018 measured (shape, kernel) points of 52 generated kernels: model / me
 | Best generated kernel, MT128x128x32 (4 waves, 4x4 per wave), compute-ideal shape, K 8256 | 90.2 |
 | The same at K 2112 (the epilogue is 42 us of 463) | 83.4 |
 | Baseline library on 197 real prefill shapes, median | 69.1 |
-| Generated kernels without Stream-K, Origami pick, same shapes, median | 64.4 |
+| 52 generated kernels without Stream-K, Origami pick, same shapes, median (three model states) | 64.4, 67.6, 68.1 |
 
 The roofline of 43.0 TFLOPS cannot be reached by any kernel. On a compute-ideal shape the best
 generated kernel is at 95% of the measured ceiling at large K; at short K the epilogue bounds it.
@@ -225,6 +230,7 @@ On real shapes the generated set is still slower than the baseline library: see 
 - Stream-K in the counted model (grid equal to the resident slots, counted fixup). Measured
   gain of a fixed grid near the slots: 10 to 20% where the tiles are not whole rounds.
 - The epilogue: 27 ns of SIMD time per accumulator register today.
-- `PrefetchLocalRead 1` with a 4x4 block does not fit 256 VGPRs.
+- The LDS load time as a function of the layout (bank structure of gfx115x not documented;
+  micro-benchmark `ub_ldsl_*` in progress), and its plumbing from the kernel to the model.
 - A sporadic slow mode at large K (single points 2 to 4 times slower, decided per process).
 - gfx1150: the same procedure with its own micro-benchmarks.
