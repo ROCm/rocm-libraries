@@ -70,7 +70,13 @@ bool validate_stamps(const ensemble_t&       m,
     return mismatch("arch", m.head_string("arch"), target.arch);
   if (m.head_string("dtype") != target.dtype)
     return mismatch("dtype", m.head_string("dtype"), target.dtype);
-  if (m.head_string("feature_schema_hash") != identity.feature_schema_hash)
+  // A schema v5 model names a subset of the compiled schema's columns (checked by name in
+  // validate_columns), so a build of that schema accepts it too.
+  const bool v5_model_on_this_schema =
+      m.head_string("feature_schema_hash") == features::v5_feature_names_hash &&
+      identity.feature_schema_hash == features::feature_names_hash;
+  if (m.head_string("feature_schema_hash") != identity.feature_schema_hash &&
+      !v5_model_on_this_schema)
     return mismatch("feature schema", m.head_string("feature_schema_hash"),
                     identity.feature_schema_hash);
   if (m.head_string("origami_source_hash") != identity.origami_source_hash)

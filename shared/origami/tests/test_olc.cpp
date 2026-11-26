@@ -198,7 +198,7 @@ TEST_CASE("OLC: model file loads", "[nn][olc]") {
   require_data();
   const auto m = fixture("olc_model_bf16.orr");
   REQUIRE(m->num_trees() == 300);
-  REQUIRE(m->features().size() == features::schema().columns.size());
+  REQUIRE(m->features().size() == features::v5_num_columns);  // a schema v5 model
   for (std::size_t j = 0; j < m->features().size(); ++j)
     REQUIRE(m->features()[j].name == features::schema().columns[j]);
   REQUIRE(m->head_string("arch") == "gfx950");
@@ -473,9 +473,9 @@ TEST_CASE("OLC: compatibility checks", "[nn][olc]") {
   SECTION("build identity carries the compiled schema") {
     const auto b = build_identity();
     REQUIRE(b.feature_schema_hash ==
-            "sha256:c2eb5fa5276cb5926ce9c8d7a76e8ab12e0b5a165bb446ec668ff7436653f0f3");
+            "sha256:6806e39b1dd4d533f408a9296d214183831b3318686b3c48f6e6131864d43b33");
     REQUIRE(b.feature_schema_hash == features::schema().hash);
-    REQUIRE(features::schema().columns.size() == 159);
+    REQUIRE(features::schema().columns.size() == 163);
     REQUIRE(features::schema().columns == features::slot_names());
     REQUIRE(b.origami_source_hash.rfind("sha256:", 0) == 0);
   }
@@ -940,8 +940,12 @@ TEST_CASE("OLC: Stream-K launch columns (schema v5)", "[nn][olc]") {
     REQUIRE(i >= 0);
     return static_cast<std::size_t>(i);
   };
-  REQUIRE(features::slot_names().size() == 159);
-  REQUIRE(features::schema().columns.back() == "l_resident_timesteps");
+  REQUIRE(features::slot_names().size() == 163);
+  REQUIRE(features::schema().columns[158] == "l_resident_timesteps");
+  REQUIRE(features::schema().columns[159] == "p_k_mod2");
+  REQUIRE(features::schema().columns[160] == "p_k_mod4");
+  REQUIRE(features::schema().columns[161] == "g1_cluster_m");
+  REQUIRE(features::schema().columns.back() == "g1_cluster_n");
   for (const auto& n : features::slot_names()) REQUIRE(n.rfind("sk_", 0) != 0);
   int split = 0, not_streamk = 0;
   for (const auto& p : {make_problem(1000, 3000, 4096, transpose_t::N, transpose_t::T, 2),
@@ -996,7 +1000,9 @@ TEST_CASE("OLC: features match the training feature builder", "[nn][olc]") {
   const auto               hw = hardware_from_table(t);
   const std::size_t        f0 = t.col("f_active_cus");
   std::vector<std::string> names(t.header.begin() + static_cast<std::ptrdiff_t>(f0), t.header.end());
-  REQUIRE(names == features::schema().columns);
+  // The references are schema v5: the first 159 columns of the compiled schema.
+  REQUIRE(names.size() == features::v5_num_columns);
+  REQUIRE(std::equal(names.begin(), names.end(), features::schema().columns.begin()));
 
   std::vector<double> max_rel(names.size(), 0.0);
   std::vector<bool>   integral(names.size(), true);
@@ -1304,7 +1310,8 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
       CHECK(m->head_string("arch") == arch);
       CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8"));
       CHECK(name == "origami_olc_" + arch + "_" + dtype + ".orr");
-      if (m->head_string("feature_schema_hash") != build.feature_schema_hash)
+      if (m->head_string("feature_schema_hash") != build.feature_schema_hash &&
+          m->head_string("feature_schema_hash") != features::v5_feature_names_hash)
         FAIL_CHECK("trained on feature schema " << m->head_string("feature_schema_hash")
                    << ", this build computes " << build.feature_schema_hash
                    << " (features/gemm_olc): the model must be retrained");
