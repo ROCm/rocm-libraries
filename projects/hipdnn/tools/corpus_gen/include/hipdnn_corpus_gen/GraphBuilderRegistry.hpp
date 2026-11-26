@@ -703,17 +703,24 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              {
                  return {{}, "convolutionBiasActivation needs the convolutionForward arguments"};
              }
-             auto activation = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-             builders::PointwiseScalars unused;
-             std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, activation, unused, error))
+             // `fusion` names the graph's shape: conv -> bias -> activation, conv ->
+             // activation, or conv -> bias. Only a fusion with a bias reads the bias tensor,
+             // and only one with an activation reads `mode`.
+             const auto fusion = detail::enumName(resolved, "fusion");
+             std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode> activation;
+             if(fusion != "bias")
              {
-                 return {{}, error};
+                 auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
+                 builders::PointwiseScalars unused;
+                 std::string error;
+                 if(!detail::pointwiseModeAndScalars(resolved, mode, unused, error))
+                 {
+                     return {{}, error};
+                 }
+                 activation = mode;
              }
-             // `fusion` names the graph's shape: conv -> bias -> activation, or conv ->
-             // activation. Only the first reads the bias tensor.
              std::optional<builders::TensorSpec> bias;
-             if(detail::enumName(resolved, "fusion") != "activation")
+             if(fusion != "activation")
              {
                  bias = detail::tensorRole(resolved, 3, "bias", *type);
                  if(!bias.has_value())

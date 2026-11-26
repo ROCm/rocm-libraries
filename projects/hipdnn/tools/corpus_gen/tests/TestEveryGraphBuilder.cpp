@@ -139,6 +139,16 @@ std::vector<BuilderCase> everyBuilder()
          6,
          {"conv_out", "bias_out"},
          3},
+        {"convolutionBiasActivation",
+         {"x", "w", "bias", "y"},
+         [] {
+             auto extra = convGeometry();
+             extra.push_back(scalar("fusion", "bias"));
+             return extra;
+         }(),
+         5,
+         {"conv_out"},
+         2},
         {"matmul", {"a", "b", "c"}, {}, 3, {}},
         {"matmulEpilogue",
          {"a", "b", "c", "bias"},
