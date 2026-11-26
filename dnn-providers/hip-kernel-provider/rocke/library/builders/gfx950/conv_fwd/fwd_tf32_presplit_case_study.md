@@ -1,0 +1,99 @@
+<!--
+Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+SPDX-License-Identifier: MIT
+-->
+
+# TF32 implicit-GEMM forward: pre-split LDS tiles — gfx950 case study
+
+Measured numbers are deliberately absent — see `platform/AGENTS.md` §Compliance.
+
+Scope: TF32 compute (fp32 storage, `mma_dtype="tf32"`) of the forward
+implicit-GEMM kernel on gfx950, where each TF32 MMA is emulated by three BF16
+MFMAs ([`xf32_bf16x3_emulation.md`](../../../../platform/dsl_docs/architecture/xf32_bf16x3_emulation.md)).
+Companion to the fp32 study [`fwd_fp32_k_pack_case_study.md`](fwd_fp32_k_pack_case_study.md).
+
+## Symptom
+
+On the forward layers where the reference library led, the best TF32 kernels
+issued their MFMAs at a small fraction of the rate the BF16 atoms sustain. A
+conflict-free LDS row pad for the `32x32x16` fragment read (the lever that
+helped fp32) changed nothing.
+
+## Root cause: the BF16x3 split is VALU work done once per fragment read
+
+`rocprofv3` (`SQ_VALU_MFMA_BUSY_CYCLES`, `SQ_ACTIVE_INST_VALU`) and the ISA of
+the cached binaries: inside the K loop the VALU instructions outnumbered the
+MFMAs by more than an order of magnitude. The emulated MMA splits each fp32
+operand into a bf16 `big` and `small` part in its lowering, i.e. on every
+fragment read: an element of the A tile is split again by every wave of the
+warp row that reads it, and the same for B. Two levers follow:
+
+1. Make each split cheaper. The BF16x3 lowering now keeps the narrowing and the
+   saturation on packed instructions (a separate platform change, bit-for-bit
+   the same values).
+2. Split each element once. That is this change.
+
+A probe that replaced the split by a cheaper, non-equivalent one confirmed the
+diagnosis before either change: the kernels sped up in proportion to the VALU
+removed.
+
+## The change: pre-split tiles
+
+`_tf32_presplit_applies` (builder) / `rocke_conv_tf32_presplit_applies` (C++):
+TF32 compute on a BF16x3-emulated atom, the register-staged loads (not async
+DMA, not wavelet, no A override), an unswizzled layout whose fp32 row stride
+`S` is a multiple of 8. Then:
+
+- The A and B tiles are bf16 tiles of the fp32 tiles' bytes, `(rows, 2 S)`:
+  `big` at columns `[0, S)`, `small` at `[S, 2 S)`.
+- The load phase issues every global read of the tile first
+  (`CoalescedTileLoader.load_global`), then splits each element once and
+  stores both halves (`_tf32_presplit_store`). The split computes the
+  lowering's values: round to nearest even, then the saturation as two clamps
+  on the widened word (unsigned at `0xff7f0000`, signed at `0x7f7f0000`), equal
+  to the lowering's sign-carrying cap on every bf16 pattern.
+- The MFMA phase reads the two 8-element bf16 fragments (one `ds_read_b128`
+  each, the same bytes as the two fp32 reads it replaces) and issues the three
+  physical BF16 MFMAs in the lowering's order (`small*big`, `big*small`,
+  `big*big`), so the result is bit-for-bit the emulated kernel's.
+
+A pure function of the configuration: cached names are unchanged. Per K tile a
+thread now splits `(tile_m + tile_n) * tile_k / threads` elements instead of
+`(warp tile m + warp tile n) * tile_k / 64`, half as many on the common 2x2
+warp grids.
+
+## Correctness
+
+* `TestConvFwdTf32Presplit` (`tests/test_conv_fwd_tf32.py`, CPU): the clamps
+  against the lowering's cap on all 2^16 bf16 patterns; which configurations
+  take the pre-split tiles. `TestConvFwdTf32Build` checks the pre-split kernels
+  issue only physical BF16 MFMAs, three per logical MMA, from bf16 LDS reads.
+* `TestConvFwdFp32Tf32Correctness` (GPU) runs every pipeline, 2-D and 3-D,
+  against an fp64 reference of the TF32-rounded inputs.
+* Byte identity: the gfx950 TF32 parity configs (54, 55, 58, 62, 82) take the
+  pre-split path; configs 92-94 add unroll_k, 1-wide loads and a row stride
+  that keeps the emulated path. The conv representative IR golden's gfx950
+  TF32 case is re-blessed.
+* Every timed kernel passed the sweep's `--verify`.
+
+## Not taken
+
+- A row pad of 4 (conflict-free `32x32x16` fragment reads): no gain.
+- Async DMA kernels keep the emulated path: the tile lands in LDS without a
+  register stop to split it in.
+
+## Replay
+
+From `library/` with `PYTHONPATH=$(pwd)/../platform/python:$(pwd)`:
+
+```bash
+python3 -m benchmarks.common.benchmark_implicit_gemm_conv --compile-all \
+    --directions fwd --dtype tf32 --cache-dir <cache> --jobs 0
+python3 -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache <cache> \
+    --arch gfx950 --dtype tf32 --miopen-file <cases.txt> --fast-rank --verify --timing staged
+rocprofv3 --pmc SQ_VALU_MFMA_BUSY_CYCLES SQ_ACTIVE_INST_VALU SQ_WAVE_CYCLES -d prof -o run -- \
+    python3 -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache <cache> \
+    --arch gfx950 --dtype tf32 --miopen-file one_case.txt --kernels-file one_kernel.txt
+python3 -m pytest tests/test_conv_fwd_tf32.py
+cd ../platform && python3 tools/check_byte_identity.py --only conv_implicit_gemm
+```

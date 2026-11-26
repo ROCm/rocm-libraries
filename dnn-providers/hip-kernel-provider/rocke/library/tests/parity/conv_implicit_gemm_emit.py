@@ -612,6 +612,8 @@ def _spec_raw(idx: int):
         return _tf32_split_k_spec(idx)
     if 86 <= idx <= 91:
         return _fp32_k_pack_spec(idx)
+    if 92 <= idx <= 94:
+        return _tf32_presplit_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -966,6 +968,25 @@ def _fp32_k_pack_spec(idx: int):
     if idx == 91:
         kw.update(pipeline="compv4", unroll_k=True)
     return replace(spec, **kw), arch
+
+
+# Pre-split TF32 tiles on gfx950 (``_tf32_presplit_applies``): the TF32
+# configs above that are not async already take it (54, 55, 58, 62, 82); these
+# cover the remaining loader and K-loop shapes. Keep in lockstep with
+# make_cfg_tf32_presplit() in conv_implicit_gemm_emit.c.
+#   92: config 55 (32x32x16, compv4) with unroll_k: both buffers pre-split
+#   93: config 54 (16x16x32) with 1-wide loads: the scalar split store
+#   94: config 54 with lds_k_pad=4 (row stride 36): not pre-split
+
+
+def _tf32_presplit_spec(idx: int):
+    if idx == 92:
+        spec, arch = _tf32_spec(55)
+        return replace(spec, unroll_k=True), arch
+    spec, arch = _tf32_spec(54)
+    if idx == 93:
+        return replace(spec, vector_size_a=1, vector_size_b=1), arch
+    return replace(spec, lds_k_pad=4), arch
 
 
 def main() -> int:

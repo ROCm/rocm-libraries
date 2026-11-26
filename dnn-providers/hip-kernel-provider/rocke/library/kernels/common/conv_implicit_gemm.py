@@ -59,6 +59,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
+    BF16,
     F32,
     I32,
     IRBuilder,
@@ -99,9 +100,13 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _ir_dtype,
     _smem_dtype_for,
     _TF32_LDS_LOAD_MAX,
+    _emit_tf32_presplit_mma,
     _f32_k_pack_applies,
     _f32_k_pack_degree,
     _load_mma_operand,
+    _tf32_presplit_applies,
+    _tf32_presplit_frag,
+    _tf32_presplit_store,
     _mfma_issues_per_mma,
     _tf32_mfma_reason,
     _build_wavelet_loaders,
@@ -1662,12 +1667,31 @@ def _build_implicit_gemm_conv_impl(
     lds_layout = spec.effective_lds_layout()
     if spec.async_dma:
         lds_layout.validate_for_async()
-    A_smem = b.smem_alloc(
-        ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem"
+    # Pre-split TF32 tiles (``_tf32_presplit_applies``): each fp32 element is
+    # split into its BF16x3 halves once, on the LDS store, instead of in every
+    # wave's fragment read. A bf16 tile of the fp32 tile's bytes, ``big`` at
+    # columns [0, S) and ``small`` at [S, 2 S). The register-staged loads only:
+    # async DMA writes LDS without a register stop, and the A overrides own
+    # their tile.
+    presplit = (
+        _tf32_presplit_applies(op, spec.data, lds_layout)
+        and not spec.async_dma
+        and spec.pipeline != "wavelet"
+        and a_load_override is None
+        and a_operand_override is None
     )
-    B_smem = b.smem_alloc(
-        ir_dtype_b, lds_layout.storage_shape(block_n), name_hint="B_smem"
-    )
+    presplit_col = lds_layout.row_stride
+    if presplit:
+        smem_dtype_a = smem_dtype_b = BF16
+
+        def _smem_shape(rows: int):
+            return (rows, 2 * lds_layout.row_stride)
+
+    else:
+        smem_dtype_a, smem_dtype_b = ir_dtype_a, ir_dtype_b
+        _smem_shape = lds_layout.storage_shape
+    A_smem = b.smem_alloc(smem_dtype_a, _smem_shape(block_m), name_hint="A_smem")
+    B_smem = b.smem_alloc(smem_dtype_b, _smem_shape(block_n), name_hint="B_smem")
     # Async DMA only buys overlap when there is a second buffer to
     # write into while the MFMA phase reads from the first. Force
     # double-buffering whenever the pipeline opts into async DMA,
@@ -1677,12 +1701,8 @@ def _build_implicit_gemm_conv_impl(
     # dead allocation that the LDS pool then stripped anyway.
     double_buffer = spec.async_dma or spec.unroll_k
     if double_buffer:
-        A_smem2 = b.smem_alloc(
-            ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem2"
-        )
-        B_smem2 = b.smem_alloc(
-            ir_dtype_b, lds_layout.storage_shape(block_n), name_hint="B_smem2"
-        )
+        A_smem2 = b.smem_alloc(smem_dtype_a, _smem_shape(block_m), name_hint="A_smem2")
+        B_smem2 = b.smem_alloc(smem_dtype_b, _smem_shape(block_n), name_hint="B_smem2")
     else:
         A_smem2 = A_smem
         B_smem2 = B_smem
@@ -2086,6 +2106,18 @@ def _build_implicit_gemm_conv_impl(
         # returns the global element offset + validity predicate, so
         # the conv-coord-transform DAG drives the address arithmetic
         # while the loader owns the thread distribution.
+        if presplit:
+            # Every global read first, then the split stores.
+            for loader, dst, desc, rsrc_ in (
+                (a_sync_loader, A_dst, a_descriptor, a_rsrc),
+                (b_sync_loader, B_dst, b_descriptor, b_rsrc),
+            ):
+                staged = loader.load_global(b, tid=tid, descriptor=desc, rsrc=rsrc_)
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b, dst, row, col, v, loader.load_vec, presplit_col
+                    )
+            return
         if a_load_override is not None:
             a_load_override(b, spec, k_off, A_dst, grid, input_cache_context)
         else:
@@ -2203,7 +2235,13 @@ def _build_implicit_gemm_conv_impl(
                 a_row = b.add(
                     warp_m_off, b.add(b.const_i32(mi * spec.warp_tile_m), m_in_atom)
                 )
-                if a_operand_override is not None:
+                if presplit:
+                    a_rows.append(
+                        _tf32_presplit_frag(
+                            b, A_src, a_row, col_base, a_per_lane, presplit_col
+                        )
+                    )
+                elif a_operand_override is not None:
                     a_rows.append(
                         a_operand_override(
                             b,
@@ -2234,6 +2272,13 @@ def _build_implicit_gemm_conv_impl(
                 b_row = b.add(
                     warp_n_off, b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom)
                 )
+                if presplit:
+                    b_cols.append(
+                        _tf32_presplit_frag(
+                            b, B_src, b_row, col_base, b_per_lane, presplit_col
+                        )
+                    )
+                    continue
                 b_cols.append(
                     _load_mma_operand(
                         b,
@@ -2251,6 +2296,12 @@ def _build_implicit_gemm_conv_impl(
                 for mi in range(mfmas_m):
                     for ni in range(mfmas_n):
                         a_op, b_op = a_rows[mi], b_cols[ni]
+                        if presplit:
+                            new_accs[flat] = _emit_tf32_presplit_mma(
+                                b, op, a_op, b_op, new_accs[flat]
+                            )
+                            flat += 1
+                            continue
                         if k_pack > 1:
                             a_op = b.vec_extract(a_op, j)
                             b_op = b.vec_extract(b_op, j)

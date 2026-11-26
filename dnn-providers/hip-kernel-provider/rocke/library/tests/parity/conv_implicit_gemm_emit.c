@@ -831,6 +831,32 @@ static int make_cfg_fp32_k_pack(int idx, rocke_implicit_gemm_conv_spec_t* spec, 
     return 0;
 }
 
+/* Pre-split TF32 tiles on gfx950. Mirrors _tf32_presplit_spec() in
+ * conv_implicit_gemm_emit.py.
+ *   92: config 55 (32x32x16, compv4) with unroll_k: both buffers pre-split
+ *   93: config 54 (16x16x32) with 1-wide loads: the scalar split store
+ *   94: config 54 with lds_k_pad=4 (row stride 36): not pre-split */
+static int make_cfg_tf32_presplit(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_tf32(idx == 92 ? 55 : 54, spec, arch) != 0)
+        return -1;
+    if(idx == 92)
+        spec->unroll_k = true;
+    else if(idx == 93)
+    {
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = 1;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 1;
+    }
+    else
+    {
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+    }
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -866,6 +892,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 86 && idx <= 91)
     {
         if(make_cfg_fp32_k_pack(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 92 && idx <= 94)
+    {
+        if(make_cfg_tf32_presplit(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

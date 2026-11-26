@@ -336,6 +336,107 @@ int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_at
     return k_pack;
 }
 
+/* Python _PRESPLIT_NEG_CAP / _PRESPLIT_POS_CAP: the split's saturation as two
+ * clamps on the fp32 word of the widened bf16 (0xff7f0000 unsigned, then
+ * 0x7f7f0000 signed). */
+#define ROCKE_CONV_PRESPLIT_NEG_CAP (-0x00810000)
+#define ROCKE_CONV_PRESPLIT_POS_CAP 0x7F7F0000
+
+bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
+                                      bool is_wmma,
+                                      bool is_tf32,
+                                      const rocke_conv_lds_layout_t* layout)
+{
+    return is_tf32 && !is_wmma && op != NULL && !rocke_arch_mma_op_is_native(op)
+           && op->emulation_recipe == ROCKE_MMA_EMULATION_BF16X3 && layout->swizzle == NULL
+           && (layout->row_stride % 8) == 0;
+}
+
+/* Python _tf32_presplit_elem: (big, small) bf16 halves of the fp32 scalar x. */
+static void conv_tf32_presplit_elem(rocke_ir_builder_t* b,
+                                    rocke_value_t* x,
+                                    rocke_value_t** out_big,
+                                    rocke_value_t** out_small)
+{
+    rocke_value_t* rounded = rocke_b_trunc_f32_to_bf16(b, x);
+    rocke_value_t* widened = rocke_b_cast_to_f32(b, rounded);
+    rocke_value_t* bits = rocke_b_bitcast(b, widened, rocke_i32());
+    rocke_value_t* neg_cap = rocke_b_const_i32(b, ROCKE_CONV_PRESPLIT_NEG_CAP);
+    rocke_value_t* below = rocke_b_cmp_ult(b, bits, neg_cap);
+    rocke_value_t* neg = rocke_b_select(b, below, bits, neg_cap);
+    rocke_value_t* pos_cap = rocke_b_const_i32(b, ROCKE_CONV_PRESPLIT_POS_CAP);
+    rocke_value_t* sat = rocke_b_smin(b, neg, pos_cap);
+    rocke_value_t* c16 = rocke_b_const_i32(b, 16);
+    rocke_value_t* hi = rocke_b_lshr(b, sat, c16);
+    rocke_value_t* hi16 = rocke_b_trunc(b, hi, rocke_i16());
+    *out_big = rocke_b_bitcast(b, hi16, rocke_bf16());
+    rocke_value_t* sat_f32 = rocke_b_bitcast(b, sat, rocke_f32());
+    rocke_value_t* rest = rocke_b_fsub(b, x, sat_f32);
+    *out_small = rocke_b_trunc_f32_to_bf16(b, rest);
+}
+
+void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
+                                    rocke_value_t* smem,
+                                    rocke_value_t* row,
+                                    rocke_value_t* col,
+                                    rocke_value_t* v,
+                                    int n,
+                                    int small_col)
+{
+    rocke_value_t* big = NULL;
+    rocke_value_t* small = NULL;
+    if(n == 1)
+        conv_tf32_presplit_elem(b, v, &big, &small);
+    else
+    {
+        big = rocke_b_undef_vec(b, rocke_bf16(), n);
+        small = rocke_b_undef_vec(b, rocke_bf16(), n);
+        for(int i = 0; i < n; ++i)
+        {
+            rocke_value_t* hi = NULL;
+            rocke_value_t* lo = NULL;
+            conv_tf32_presplit_elem(b, rocke_b_vec_extract(b, v, i), &hi, &lo);
+            big = rocke_b_vec_insert(b, big, hi, i);
+            small = rocke_b_vec_insert(b, small, lo, i);
+        }
+    }
+    rocke_value_t* big_idx[2] = {row, col};
+    rocke_b_smem_store_vN(b, smem, big_idx, 2, big, n);
+    rocke_value_t* c_small = rocke_b_const_i32(b, small_col);
+    rocke_value_t* small_idx[2] = {row, rocke_b_add(b, col, c_small)};
+    rocke_b_smem_store_vN(b, smem, small_idx, 2, small, n);
+}
+
+void rocke_conv_tf32_presplit_frag(rocke_ir_builder_t* b,
+                                   rocke_value_t* smem,
+                                   rocke_value_t* row,
+                                   rocke_value_t* col,
+                                   int n,
+                                   int small_col,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small)
+{
+    rocke_value_t* big_idx[2] = {row, col};
+    *out_big = rocke_b_smem_load_vN(b, smem, big_idx, 2, rocke_bf16(), n);
+    rocke_value_t* c_small = rocke_b_const_i32(b, small_col);
+    rocke_value_t* small_idx[2] = {row, rocke_b_add(b, col, c_small)};
+    *out_small = rocke_b_smem_load_vN(b, smem, small_idx, 2, rocke_bf16(), n);
+}
+
+rocke_value_t* rocke_conv_emit_tf32_presplit_mma(rocke_ir_builder_t* b,
+                                                 const rocke_mmaop_t* op,
+                                                 rocke_value_t* a_big,
+                                                 rocke_value_t* a_small,
+                                                 rocke_value_t* b_big,
+                                                 rocke_value_t* b_small,
+                                                 rocke_value_t* c)
+{
+    const char* physical = op->emulation_physical_op_id;
+    rocke_value_t* acc = rocke_b_mma(b, physical, a_small, b_big, c, NULL, 0);
+    acc = rocke_b_mma(b, physical, a_big, b_small, acc, NULL, 0);
+    return rocke_b_mma(b, physical, a_big, b_big, acc, NULL, 0);
+}
+
 /* ====================================================================== *
  * emit_mfma_phase(A_src, B_src, iter_vars) -> new_accs  (py 1164-1255)
  *
@@ -408,6 +509,9 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
 
     rocke_value_t* a_rows[ROCKE_CONV_MAX_ACCS];
     rocke_value_t* b_cols[ROCKE_CONV_MAX_ACCS];
+    /* Pre-split TF32: the small halves next to a_rows / b_cols (the big ones). */
+    rocke_value_t* a_small[ROCKE_CONV_MAX_ACCS];
+    rocke_value_t* b_small[ROCKE_CONV_MAX_ACCS];
 
     /* a_operand_override hook + its opaque user (Python `a_operand_override`). */
     const rocke_conv_build_overrides_t* ov = ctx->ov;
@@ -460,7 +564,18 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_m_off,
                 rocke_b_add(b, rocke_b_const_i32(b, mi * spec->warp_tile_m), m_in_atom));
-            if(ctx->kouter_plain_read)
+            if(ctx->tf32_presplit)
+            {
+                rocke_conv_tf32_presplit_frag(b,
+                                              A_src,
+                                              a_row,
+                                              col_base,
+                                              ctx->a_per_lane,
+                                              ctx->presplit_col,
+                                              &a_rows[mi],
+                                              &a_small[mi]);
+            }
+            else if(ctx->kouter_plain_read)
             {
                 /* fp32-storage K-outer: read in place down k at column m. */
                 a_rows[mi] = conv_kouter_operand(
@@ -515,6 +630,18 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_n_off,
                 rocke_b_add(b, rocke_b_const_i32(b, ni * spec->warp_tile_n), n_in_atom));
+            if(ctx->tf32_presplit)
+            {
+                rocke_conv_tf32_presplit_frag(b,
+                                              B_src,
+                                              b_row,
+                                              col_base,
+                                              ctx->b_per_lane,
+                                              ctx->presplit_col,
+                                              &b_cols[ni],
+                                              &b_small[ni]);
+                continue;
+            }
             b_cols[ni] = ctx->kouter_plain_read
                              ? conv_kouter_operand(b,
                                                    B_src,
@@ -541,6 +668,13 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 {
                     rocke_value_t* a_op = a_rows[mi];
                     rocke_value_t* b_op = b_cols[ni];
+                    if(ctx->tf32_presplit)
+                    {
+                        out_accs[flat] = rocke_conv_emit_tf32_presplit_mma(
+                            b, ctx->op, a_op, a_small[mi], b_op, b_small[ni], out_accs[flat]);
+                        ++flat;
+                        continue;
+                    }
                     if(k_pack > 1)
                     {
                         a_op = rocke_b_vec_extract(b, a_op, j);

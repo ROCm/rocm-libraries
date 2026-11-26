@@ -143,6 +143,45 @@ bool rocke_conv_f32_k_pack_applies(const char* arch,
                                    const char* pipeline);
 int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_atoms);
 
+/* Pre-split TF32 tiles (Python _tf32_presplit_applies / _tf32_presplit_elem /
+ * _tf32_presplit_store / _tf32_presplit_frag / _emit_tf32_presplit_mma in the
+ * shared conv helpers). The split values equal the BF16x3 lowering's, and the
+ * three physical BF16 MMAs follow its term order, so a pre-split kernel's
+ * result is bit-for-bit the emulated one.
+ *
+ *   ..._applies : TF32 compute on an MFMA atom emulated by BF16x3, an
+ *                 unswizzled layout whose row stride is a multiple of 8.
+ *   ..._store   : split the fp32 chunk v (n elements; a scalar when n == 1)
+ *                 and store big at [row, col], small at [row, col + small_col].
+ *   ..._frag    : read the n-element big and small fragments at [row, col].
+ *   ..._mma     : small*big, big*small, big*big on the physical atom. */
+bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
+                                      bool is_wmma,
+                                      bool is_tf32,
+                                      const rocke_conv_lds_layout_t* layout);
+void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
+                                    rocke_value_t* smem,
+                                    rocke_value_t* row,
+                                    rocke_value_t* col,
+                                    rocke_value_t* v,
+                                    int n,
+                                    int small_col);
+void rocke_conv_tf32_presplit_frag(rocke_ir_builder_t* b,
+                                   rocke_value_t* smem,
+                                   rocke_value_t* row,
+                                   rocke_value_t* col,
+                                   int n,
+                                   int small_col,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small);
+rocke_value_t* rocke_conv_emit_tf32_presplit_mma(rocke_ir_builder_t* b,
+                                                 const rocke_mmaop_t* op,
+                                                 rocke_value_t* a_big,
+                                                 rocke_value_t* a_small,
+                                                 rocke_value_t* b_big,
+                                                 rocke_value_t* b_small,
+                                                 rocke_value_t* c);
+
 /* ============================================================ *
  * BufferResource (value-type slice)
  * ============================================================ *
@@ -415,6 +454,11 @@ typedef struct rocke_conv_build_ctx
     /* Atoms per packed K step of the fp32 MFMA phase (Python k_pack); 0 and 1
      * both mean one atom per step (the plain phase). */
     int f32_k_pack;
+    /* Pre-split TF32 tiles (Python presplit / presplit_col): each fp32 element
+     * is split into its BF16x3 halves once on the LDS store, into a bf16 tile
+     * of the fp32 tile's bytes with big at [0, S) and small at [S, 2 S). */
+    bool tf32_presplit;
+    int presplit_col; /* S, the fp32 row stride */
 
     /* ---- accumulators ---- */
     rocke_value_t* acc_init; /* zero_vec_f32(op->srcs[2].frag_len) */

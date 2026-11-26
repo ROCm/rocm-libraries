@@ -36,6 +36,7 @@ from rocke.core.ir import (
     BF16,
     F16,
     F32,
+    I16,
     I32,
     TF32,
     IRBuilder,
@@ -708,6 +709,112 @@ def _f32_k_pack_degree(layout, k_atoms: int) -> int:
     while k_pack > 1 and (k_atoms % k_pack or layout.row_stride % k_pack):
         k_pack //= 2
     return k_pack
+
+
+# ---------------------------------------------------------------------
+# Pre-split TF32 tiles (BF16x3 emulation, split once on the LDS store)
+# ---------------------------------------------------------------------
+#
+# An emulated TF32 MMA (gfx950 BF16x3) splits each fp32 operand into a bf16
+# ``big`` and ``small`` part inside its lowering, i.e. once per *fragment read*:
+# every wave that reads an LDS element splits it again, and the split is VALU
+# work that the MFMA pipe waits on. The pre-split tile does the same split once
+# per element, on the way into LDS, and stores the two bf16 halves side by side
+# in one tile of the fp32 tile's bytes: row ``r`` holds ``big`` at columns
+# ``[0, S)`` and ``small`` at ``[S, 2 S)``, ``S`` being the fp32 row stride in
+# elements. The MFMA phase then reads both bf16 fragments and issues the three
+# physical BF16 MMAs itself, in the order the emulated lowering does, so the
+# result is bit-for-bit the emulated one.
+
+# The split's saturation as two clamps on the fp32 word of the widened bf16:
+# unsigned against the largest finite negative bf16 (catches -inf and negative
+# NaN), then signed against the largest finite positive one (+inf, positive
+# NaN). Together they equal the BF16x3 lowering's sign-carrying cap on every
+# bf16 pattern.
+_PRESPLIT_NEG_CAP = -0x00810000  # 0xff7f0000
+_PRESPLIT_POS_CAP = 0x7F7F0000
+
+
+def _tf32_presplit_elem(b: IRBuilder, x: Value) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 halves of the fp32 scalar ``x``.
+
+    The same values the BF16x3 lowering (``_split_f32_to_bf16``) produces:
+    ``big`` is ``x`` rounded to bf16 (nearest even) and capped at the largest
+    finite bf16 of its sign whenever the rounding is not finite; ``small`` is
+    ``x - big`` rounded to bf16. The cap works on the rounded value widened back
+    to fp32 (exact), whose top half is then ``big``'s bit pattern.
+    """
+    bits = b.bitcast(b.cast_to_f32(b.trunc_f32_to_bf16(x)), I32)
+    neg_cap = b.const_i32(_PRESPLIT_NEG_CAP)
+    neg = b.select(b.cmp_ult(bits, neg_cap), bits, neg_cap)
+    sat = b.smin(neg, b.const_i32(_PRESPLIT_POS_CAP))
+    big = b.bitcast(b.trunc(b.lshr(sat, b.const_i32(16)), I16), BF16)
+    small = b.trunc_f32_to_bf16(b.fsub(x, b.bitcast(sat, F32)))
+    return big, small
+
+
+def _tf32_presplit_store(
+    b: IRBuilder,
+    smem: Value,
+    row: Value,
+    col: Value,
+    v: Value,
+    n: int,
+    small_col: int,
+) -> None:
+    """Split the fp32 chunk ``v`` (``n`` elements, a scalar when ``n == 1``)
+    and store its bf16 ``big`` at ``[row, col]`` and ``small`` at
+    ``[row, col + small_col]`` of the pre-split tile ``smem``."""
+    if n == 1:
+        big, small = _tf32_presplit_elem(b, v)
+    else:
+        big = b.undef_vec(BF16, n)
+        small = b.undef_vec(BF16, n)
+        for i in range(n):
+            hi, lo = _tf32_presplit_elem(b, b.vec_extract(v, i))
+            big = b.vec_insert(big, hi, i)
+            small = b.vec_insert(small, lo, i)
+    b.smem_store_vN(smem, [row, col], big, n)
+    b.smem_store_vN(smem, [row, b.add(col, b.const_i32(small_col))], small, n)
+
+
+def _tf32_presplit_frag(
+    b: IRBuilder, smem: Value, row: Value, col: Value, n: int, small_col: int
+) -> Tuple[Value, Value]:
+    """The ``(big, small)`` bf16 fragments of ``n`` elements at ``[row, col]``
+    of the pre-split tile ``smem`` (one ``ds_read_b128`` each for ``n == 8``)."""
+    big = b.smem_load_vN(smem, row, col, dtype=BF16, n=n)
+    small = b.smem_load_vN(
+        smem, row, b.add(col, b.const_i32(small_col)), dtype=BF16, n=n
+    )
+    return big, small
+
+
+def _emit_tf32_presplit_mma(
+    b: IRBuilder, op, a: Tuple[Value, Value], bv: Tuple[Value, Value], c: Value
+) -> Value:
+    """One emulated TF32 MMA on pre-split operands: the three physical BF16
+    MMAs of the BF16x3 recipe, ``small*big``, ``big*small``, ``big*big``, in the
+    order (and with the accumulator threading) of the emulated lowering."""
+    physical = op.emulation.physical_op_id
+    (a_big, a_small), (b_big, b_small) = a, bv
+    acc = b.mma(physical, a_small, b_big, c)
+    acc = b.mma(physical, a_big, b_small, acc)
+    return b.mma(physical, a_big, b_big, acc)
+
+
+def _tf32_presplit_applies(op, data: ConvDataSpec, layout) -> bool:
+    """Whether a TF32 kernel on the emulated BF16x3 atom ``op`` can stage its
+    tiles pre-split: an unswizzled layout whose fp32 row stride keeps the
+    small half of every 8-element bf16 fragment 16-byte aligned."""
+    return (
+        data.is_tf32
+        and op.family == "mma"
+        and op.emulation is not None
+        and op.emulation.recipe.value == "bf16x3"
+        and layout.swizzle is None
+        and layout.row_stride % 8 == 0
+    )
 
 
 def _tf32_reason(spec, target, family: str, arch: str) -> Optional[str]:

@@ -694,6 +694,33 @@ void rocke_conv_emit_load_phase(rocke_conv_build_ctx_t* ctx,
      * gets (row, col) inside the tile-local frame and returns the global element
      * offset + validity, so the conv-coord-transform DAG drives the address
      * arithmetic while the loader owns the thread distribution. */
+    if(ctx->tf32_presplit)
+    {
+        /* Python presplit: every global read first, then the split stores. */
+        rocke_loads_descriptor_fn b_fn
+            = (ctx->b_descriptor_fn != NULL) ? ctx->b_descriptor_fn : rocke_conv_b_descriptor;
+        const rocke_coalesced_tile_loader_t* loaders[2]
+            = {&ctx->a_sync_loader, &ctx->b_sync_loader};
+        rocke_value_t* dsts[2] = {A_dst, B_dst};
+        rocke_loads_descriptor_fn fns[2] = {rocke_conv_a_descriptor, b_fn};
+        rocke_value_t* rsrcs[2] = {ctx->a_rsrc, ctx->b_rsrc};
+        for(int t = 0; t < 2; ++t)
+        {
+            rocke_ctl_staged_t staged;
+            staged.count = 0;
+            rocke_coalesced_tile_loader_load_global(
+                b, loaders[t], ctx->tid, fns[t], ctx, rsrcs[t], NULL, &staged);
+            for(int i = 0; i < staged.count; ++i)
+                rocke_conv_tf32_presplit_store(b,
+                                               dsts[t],
+                                               staged.vecs[i].row,
+                                               staged.vecs[i].col,
+                                               staged.vecs[i].v,
+                                               loaders[t]->load_vec,
+                                               ctx->presplit_col);
+        }
+        return;
+    }
     if(ov != NULL && ov->a_load_override != NULL)
     {
         ov->a_load_override(b, spec, k_off, A_dst, &ctx->grid, ctx->input_cache_context, ov->user);

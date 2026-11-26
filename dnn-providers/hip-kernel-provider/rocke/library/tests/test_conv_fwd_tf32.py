@@ -123,6 +123,9 @@ class TestConvFwdTf32Build(unittest.TestCase):
 
         mmas = _logical_mmas(kernel)
         self.assertTrue(mmas, "no tile.mma in the kernel")
+        if emulated and not extra.get("async_dma"):
+            self._check_presplit(kernel, ir, mmas, intrinsic)
+            return
         for op in mmas:
             for operand in op.operands[:2]:
                 self.assertIn("tf32", str(operand.type), "MMA operand is not TF32")
@@ -152,6 +155,30 @@ class TestConvFwdTf32Build(unittest.TestCase):
         self.assertTrue(lds_loads)
         for ty, align in lds_loads:
             self.assertIn("float", ty, f"non-fp32 LDS load {ty}")
+            self.assertLessEqual(int(align), 16, f"LDS load {ty} over-claims align")
+
+    def _check_presplit(self, kernel, ir, mmas, intrinsic):
+        """Pre-split TF32 tiles (gfx950 BF16x3, register-staged loads): the
+        bf16 halves come out of LDS and each logical MMA is the three physical
+        BF16 MMAs, so no TF32 operand and no reinterpretation is left."""
+        for op in mmas:
+            for operand in op.operands[:2]:
+                self.assertIn("bf16", str(operand.type), "MMA operand is not bf16")
+        self.assertEqual(len(mmas) % 3, 0)
+        self.assertFalse(_tf32_bitcasts(kernel))
+        calls = re.findall(r"call [^@\n]*@(llvm\.amdgcn\.mfma[\w.]*)\(", ir)
+        self.assertEqual(set(calls), {intrinsic}, "unexpected MFMA intrinsic")
+        self.assertEqual(len(calls), len(mmas))
+        # Fragment reads are bf16 (the cshuffle epilogue still reads float),
+        # none claiming more than a ds_read_b128's 16 bytes.
+        lds_loads = re.findall(
+            r"load (?:volatile )?(<\d+ x [\w]+>|[\w]+), "
+            r"ptr addrspace\(3\)[^\n]*align (\d+)",
+            ir,
+        )
+        self.assertTrue(any("bfloat" in ty for ty, _ in lds_loads))
+        for ty, align in lds_loads:
+            self.assertTrue("bfloat" in ty or "float" in ty, f"LDS load {ty}")
             self.assertLessEqual(int(align), 16, f"LDS load {ty} over-claims align")
 
     def test_matrix(self):
@@ -404,6 +431,41 @@ class TestConvFwdFp32KPack(unittest.TestCase):
         spec = self._f32(epilogue="default")
         kernel = build_implicit_gemm_conv(spec, arch="gfx942")
         self.assertEqual(self._smem_load_widths(kernel), [1])
+
+
+class TestConvFwdTf32Presplit(unittest.TestCase):
+    """Pre-split TF32 tiles (``_tf32_presplit_applies``) on gfx950."""
+
+    def test_clamps_equal_the_lowering_cap(self):
+        # The BF16x3 lowering caps a rounded bf16 pattern p at sign(p) | 0x7f7f
+        # when p is past it; the pre-split store clamps the widened word p << 16
+        # unsigned at 0xff7f0000, then signed at 0x7f7f0000. Every pattern.
+        from kernels.common._conv_implicit_gemm_common import (
+            _PRESPLIT_NEG_CAP,
+            _PRESPLIT_POS_CAP,
+        )
+
+        neg_cap = _PRESPLIT_NEG_CAP & 0xFFFFFFFF
+        for p in range(1 << 16):
+            cap = (p & 0x8000) | 0x7F7F
+            want = min(p, cap)
+            word = min(p << 16, neg_cap)
+            signed = word - (1 << 32) if word >= 1 << 31 else word
+            got = min(signed, _PRESPLIT_POS_CAP) & 0xFFFFFFFF
+            self.assertEqual(got & 0xFFFF, 0)
+            self.assertEqual(got >> 16, want, hex(p))
+
+    def test_applies(self):
+        def pre(spec):
+            k = build_implicit_gemm_conv(spec, arch="gfx950")
+            return any("bf16" in str(op.operands[0].type) for op in _logical_mmas(k))
+
+        self.assertTrue(pre(_spec(16, 32)))
+        self.assertTrue(pre(_spec(32, 16, pipeline="compv4", unroll_k=True)))
+        # Async DMA writes LDS without a register stop.
+        self.assertFalse(pre(_spec(32, 16, async_dma=True)))
+        # A row stride of 36 would misalign the small half's 16-byte reads.
+        self.assertFalse(pre(_spec(16, 32, lds_k_pad=4)))
 
 
 def _compile(ir: str, arch: str) -> bytes:

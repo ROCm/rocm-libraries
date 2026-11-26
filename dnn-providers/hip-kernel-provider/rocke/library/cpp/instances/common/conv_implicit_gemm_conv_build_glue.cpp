@@ -639,16 +639,31 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         }
     }
 
-    /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride) */
+    /* Python presplit: pre-split TF32 tiles on the register-staged loads only
+     * (async DMA writes LDS without a register stop; the A overrides own their
+     * tile). */
+    ctx->tf32_presplit
+        = rocke_conv_tf32_presplit_applies(ctx->op, ctx->is_wmma, ctx->is_tf32, &ctx->lds_layout)
+          && !spec->async_dma && !(spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
+          && !(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
+          && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL);
+    ctx->presplit_col = ctx->lds_layout.row_stride;
+
+    /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride);
+     * a pre-split tile is bf16 (rows, 2 * row_stride). */
     {
+        const rocke_type_t* smem_dtype_a = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_a;
+        const rocke_type_t* smem_dtype_b = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_b;
+        const int cols
+            = ctx->tf32_presplit ? 2 * ctx->lds_layout.row_stride : ctx->lds_layout.row_stride;
         int a_shape[2];
         int b_shape[2];
         a_shape[0] = ctx->block_m;
-        a_shape[1] = ctx->lds_layout.row_stride;
+        a_shape[1] = cols;
         b_shape[0] = ctx->block_n;
-        b_shape[1] = ctx->lds_layout.row_stride;
-        ctx->A_smem = rocke_b_smem_alloc(b, ctx->ir_dtype_a, a_shape, 2, "A_smem");
-        ctx->B_smem = rocke_b_smem_alloc(b, ctx->ir_dtype_b, b_shape, 2, "B_smem");
+        b_shape[1] = cols;
+        ctx->A_smem = rocke_b_smem_alloc(b, smem_dtype_a, a_shape, 2, "A_smem");
+        ctx->B_smem = rocke_b_smem_alloc(b, smem_dtype_b, b_shape, 2, "B_smem");
 
         /* Only async_dma and unroll_k reach a K-loop that alternates buffers:
          * async_dma takes the SoftwarePipeline branch and unroll_k hand-rolls a
@@ -659,8 +674,8 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         ctx->double_buffer = spec->async_dma || spec->unroll_k;
         if(ctx->double_buffer)
         {
-            ctx->A_smem2 = rocke_b_smem_alloc(b, ctx->ir_dtype_a, a_shape, 2, "A_smem2");
-            ctx->B_smem2 = rocke_b_smem_alloc(b, ctx->ir_dtype_b, b_shape, 2, "B_smem2");
+            ctx->A_smem2 = rocke_b_smem_alloc(b, smem_dtype_a, a_shape, 2, "A_smem2");
+            ctx->B_smem2 = rocke_b_smem_alloc(b, smem_dtype_b, b_shape, 2, "B_smem2");
         }
         else
         {
