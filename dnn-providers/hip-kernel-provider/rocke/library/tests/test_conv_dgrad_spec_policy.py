@@ -422,6 +422,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "ws_replicas",
             "prefetch_addr",
             "prefetch_global_regs",
+            "nontemporal_store",
             "patch",
             "tap_outer_k",
             "dy_halo",
