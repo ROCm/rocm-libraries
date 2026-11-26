@@ -32,7 +32,9 @@
 # DwWgradLdsSpec lane_ch / xcd_pair, the 16-bit DwWgradFoldSpec, DwWgradMfmaSpec
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
-# DirectTransposeWeightsDgradSpec), builds the kernel via the matching
+# DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
+# knobs, indices 427..439 are reserved for sibling changes, and from index 440
+# the DwWgradMfmaSpec adir form), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2925,8 +2927,61 @@ def _reg_knob_spec(idx: int):
     return table.get(idx)
 
 
+# ---------------------------------------------------------------------------
+# Indices 427..439 belong to sibling changes to this emitter. Until they land
+# both engines refuse them (with a refusal, not the "unknown config" that ends
+# the family), so the configs past them stay reachable.
+# ---------------------------------------------------------------------------
+_RESERVED_CFG_BASE = 427
+
+
+# ---------------------------------------------------------------------------
+# DwWgradMfmaSpec adir (direct A-window reads, per-unit DMA lane bases),
+# indices 440..442: with swz and xcd_pair, at stride 2 (7x7, the four
+# phases), and with two packed images (a 5x5 valid filter on a narrow image).
+# ---------------------------------------------------------------------------
+_DW_ADIR_CFG_BASE = 440
+
+
+def _dw_adir_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_DW_ADIR_CFG_BASE + idx``, or None."""
+    dm = DwWgradMfmaSpec
+    table = {
+        0: dm(
+            problem=_dwp(96),
+            rows_per_chunk=32,
+            target_blocks=4096,
+            adir=True,
+            swz=True,
+            xcd_pair=True,
+        ),
+        1: dm(
+            problem=_dwp(64, KH=7, KW=7, PAD=3, stride=2, H=28, W=28),
+            q_tiles=4,
+            adir=True,
+        ),
+        2: dm(
+            problem=_dwp(64, KH=5, KW=5, PAD=0, H=10, W=6),
+            q_tiles=5,
+            unfold_n=2,
+            adir=True,
+        ),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("dw_wgrad_mfma", sel, "gfx950")
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _DW_ADIR_CFG_BASE:
+        sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _RESERVED_CFG_BASE:
+        raise SystemExit(f"config index {idx} is reserved")
     if idx >= _REG_KNOB_CFG_BASE:
         sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
         if sel is not None:
