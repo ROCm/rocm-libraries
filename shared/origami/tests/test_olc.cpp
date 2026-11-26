@@ -986,6 +986,34 @@ TEST_CASE("OLC: Stream-K launch columns (schema v5)", "[nn][olc]") {
   REQUIRE(not_streamk > 0);
 }
 
+TEST_CASE("OLC: K alignment and cluster columns (schema v5.1)", "[nn][olc]") {
+  // p_k_mod2 / p_k_mod4 are the problem's K modulo 2 and 4; g1_cluster_m / g1_cluster_n are the
+  // candidate's config_t::cluster_dim, with an unset dimension (0) read as 1.
+  const auto hw = gfx950();
+  const auto ix = [](const char* name) {
+    const int i = features::slot_index(name);
+    REQUIRE(i >= 0);
+    return static_cast<std::size_t>(i);
+  };
+  std::vector<double> f(features::slot_names().size());
+  for (std::size_t k : {4096, 4097, 4098, 4099}) {
+    const auto p  = make_problem(1000, 3000, k, transpose_t::T, transpose_t::N);
+    const auto cs = ranked_candidates(p, hw, true);
+    REQUIRE(!cs.candidates.empty());
+    for (const dim3_t cluster : {dim3_t{0, 0, 0}, dim3_t{1, 1, 1}, dim3_t{2, 4, 1}}) {
+      auto config        = *cs.candidates[0].config;
+      config.cluster_dim = cluster;
+      auto cand          = cs.candidates[0];
+      cand.config        = &config;
+      REQUIRE(features::extract(p, hw, cand, f.data()));
+      REQUIRE(f[ix("p_k_mod2")] == static_cast<double>(k % 2));
+      REQUIRE(f[ix("p_k_mod4")] == static_cast<double>(k % 4));
+      REQUIRE(f[ix("g1_cluster_m")] == static_cast<double>(std::max<std::size_t>(cluster.m, 1)));
+      REQUIRE(f[ix("g1_cluster_n")] == static_cast<double>(std::max<std::size_t>(cluster.n, 1)));
+    }
+  }
+}
+
 TEST_CASE("OLC: features match the training feature builder", "[nn][olc]") {
   // parity_reference_v5.csv / _v5_tf32.csv / _v5_fp8.csv: samples of the v5 reference vectors at
   // this Origami (device hardware, recorded Origami top 10s, default CU budget, per-macro-tile
