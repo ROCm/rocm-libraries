@@ -1,0 +1,4 @@
+# origami_nn_index: <logic_stem>  <backend>  <weights_manifest>
+# backend: olc (Origami Learned Correction, re-rank of the analytical top candidates)
+# weights_manifest: ORIOLC *.orr. gfx1250 has one model, bf16, trained on the BF16 TN (BBS_TN) library only.
+TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250	olc	origami_olc_gfx1250_bf16.orr
