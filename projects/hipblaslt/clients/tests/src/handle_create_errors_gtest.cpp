@@ -27,15 +27,14 @@ namespace hipblaslt_handle_create_errors
     // process with 1, which matches none of the codes above.
     int run_no_device_child()
     {
+        int devices = 0;
+        if(hipGetDeviceCount(&devices) == hipSuccess && devices > 0)
+            return kChildDeviceVisible;
         hipblasLtHandle_t handle = nullptr;
         const auto        status = hipblasLtCreate(&handle);
         std::fprintf(stderr, "hipblasLtCreate returned %d\n", int(status));
-        if(status == HIPBLAS_STATUS_SUCCESS)
-        {
-            static_cast<void>(hipblasLtDestroy(handle));
-            return kChildDeviceVisible;
-        }
-        return kChildReturnedStatus;
+        return status != HIPBLAS_STATUS_SUCCESS && handle == nullptr ? kChildReturnedStatus
+                                                                     : kChildFailed;
     }
 } // namespace hipblaslt_handle_create_errors
 

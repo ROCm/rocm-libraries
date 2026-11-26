@@ -765,7 +765,19 @@ try
     // per-problem buffer it has always had, Stream-K gets a small one that can
     // afford a private region per stream. Both are allocated here so that no
     // matmul path allocates device memory, which would break hipGraph capture.
-    auto freeDevice = [](void* p) { static_cast<void>(hipFree(p)); };
+    // The deleter can run while an exception unwinds, so it must not throw.
+    auto freeDevice = [](void* p) {
+        if(hipError_t e = hipFree(p); e != hipSuccess)
+        {
+            try
+            {
+                log_error("hipblasLtCreate", "hipFree during cleanup", hipGetErrorString(e));
+            }
+            catch(...)
+            {
+            }
+        }
+    };
     std::unique_ptr<void, decltype(freeDevice)> d_Synchronizer(nullptr, freeDevice);
     std::unique_ptr<void, decltype(freeDevice)> d_StreamKFlags(nullptr, freeDevice);
     constexpr size_t gsuBytes = _rocblaslt_handle::c_syncGsuTotalElements * sizeof(int);
