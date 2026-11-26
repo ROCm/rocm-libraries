@@ -73,6 +73,7 @@ def _write_ini(tmp_path, **gp):
         forBenchmark=True,
         problemSizes=ProblemSizesMockDummy(),
         biasTypeArgs="",
+        scaleAlphaVecTypeArgs="",
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",

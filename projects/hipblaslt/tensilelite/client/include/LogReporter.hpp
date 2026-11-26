@@ -117,6 +117,7 @@ namespace TensileLite
                                                                      OperationIdentifier,
                                                                      ProblemSizes,
                                                                      BiasType,
+                                                                     ScaleAlphaVecType,
                                                                      FactorDim,
                                                                      ActivationType,
                                                                      SolutionName,

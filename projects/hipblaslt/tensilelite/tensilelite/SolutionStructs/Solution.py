@@ -935,6 +935,21 @@ class FactorDimArgs:
     s = "FactorDimArgs\n"
     return s
 
+class NullTypeArg:
+  """A TypeArgs entry of none: the client runs the problem with a null pointer for that tensor."""
+  value = "none"
+
+  def toName(self):
+    return "None"
+
+  def __str__(self):
+    return self.value
+
+  __repr__ = __str__
+
+def isNullTypeArg(value):
+  return isinstance(value, NullTypeArg) or (isinstance(value, str) and value.lower() == "none")
+
 class BiasTypeArgs:
 
   ########################################
@@ -943,6 +958,9 @@ class BiasTypeArgs:
     self.totalProblemSizes = 0
     if problemType["UseBias"]:
       for btype in config:
+        if isNullTypeArg(btype):
+          self.biasTypes.append(NullTypeArg())
+          continue
         datatype = DataType(btype)
         if datatype not in problemType["BiasDataTypeList"]:
           printWarning("Datatype: %s not support in this kernel (%s)"%(datatype, str(problemType["BiasDataTypeList"])))
@@ -955,6 +973,29 @@ class BiasTypeArgs:
 
   def __str__(self):
     s = "BiasTypesArgs\n"
+    return s
+
+class ScaleAlphaVecTypeArgs:
+
+  ########################################
+  def __init__(self, problemType, config):
+    self.scaleAlphaVecTypes = []
+    self.totalProblemSizes = 0
+    if problemType["UseScaleAlphaVec"]:
+      for stype in config:
+        if isNullTypeArg(stype):
+          self.scaleAlphaVecTypes.append(NullTypeArg())
+          continue
+        datatype = DataType(stype)
+        if datatype != problemType["ComputeDataType"]:
+          printExit("ScaleAlphaVecTypeArgs: %s is not the compute data type %s; use it or none."
+                    % (datatype, problemType["ComputeDataType"]))
+        self.scaleAlphaVecTypes.append(datatype)
+
+      self.totalProblemSizes = len(self.scaleAlphaVecTypes)
+
+  def __str__(self):
+    s = "ScaleAlphaVecTypeArgs\n"
     return s
 
 class GateTypeArgs:

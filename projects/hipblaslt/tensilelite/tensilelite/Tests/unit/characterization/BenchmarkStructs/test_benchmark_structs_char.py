@@ -76,8 +76,8 @@ def test_lazy_fork_permutations(snapshot):
 def _step(**over):
     kw = dict(forkParams={}, constantParams={}, paramGroups=[], customKernels=[],
               internalSupportParams={}, problemSizes=types.SimpleNamespace(totalProblemSizes=5),
-              biasTypeArgs=None, factorDimArgs=None, activationArgs=None,
-              icacheFlushArgs=None, idx=0)
+              biasTypeArgs=None, scaleAlphaVecTypeArgs=None, factorDimArgs=None,
+              activationArgs=None, icacheFlushArgs=None, idx=0)
     kw.update(over)
     return B.BenchmarkStep(**kw)
 

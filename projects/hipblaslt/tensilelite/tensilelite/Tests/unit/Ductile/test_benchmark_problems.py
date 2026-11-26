@@ -365,6 +365,7 @@ def _make_fake_step():
         factorDimArgs = types.SimpleNamespace(totalProblemSizes=1)
         deviceScalarAlphaModes = None
         biasTypeArgs = types.SimpleNamespace(totalProblemSizes=1)
+        scaleAlphaVecTypeArgs = types.SimpleNamespace(totalProblemSizes=1)
         activationArgs = types.SimpleNamespace(totalProblemSizes=1)
         icacheFlushArgs = []
         forkParams = {}

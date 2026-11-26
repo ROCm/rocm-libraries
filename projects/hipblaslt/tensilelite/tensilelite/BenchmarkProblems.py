@@ -44,7 +44,8 @@ from .KernelWriter import DebugConfig
 from .KernelHelperNaming import KernelHelperEnum, HelperKernelObjectsMemo
 from .Toolchain.Component import Assembler, Compiler
 from .SolutionStructs.Problem import ProblemType, ProblemSizes
-from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
+from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs, \
+    ScaleAlphaVecTypeArgs
 from .SolutionStructs.Solution import Solution
 from .Common.TypeValidationErrors import ConfigTypeError
 from .SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters, \
@@ -562,6 +563,7 @@ class _BenchmarkFilesContext(NamedTuple):
     solutions: List[Solution]
     problemSizes: ProblemSizes
     biasTypeArgs: BiasTypeArgs
+    scaleAlphaVecTypeArgs: ScaleAlphaVecTypeArgs
     factorDimArgs: FactorDimArgs
     activationArgs: ActivationArgs
     icacheFlushArgs: List[bool]
@@ -605,6 +607,7 @@ def prepareBenchmarkFiles(
         solutions,
         problemSizes,
         biasTypeArgs,
+        scaleAlphaVecTypeArgs,
         factorDimArgs,
         activationArgs,
         icacheFlushArgs,
@@ -685,6 +688,7 @@ def prepareBenchmarkFiles(
         solutions=solutions,
         problemSizes=problemSizes,
         biasTypeArgs=biasTypeArgs,
+        scaleAlphaVecTypeArgs=scaleAlphaVecTypeArgs,
         factorDimArgs=factorDimArgs,
         activationArgs=activationArgs,
         icacheFlushArgs=icacheFlushArgs,
@@ -766,7 +770,8 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext):
                 idealProblemSizes = ProblemSizes(context.problemType, idealSizes)
                 writeClientConfig(
                     True, context.solutions, idealProblemSizes, context.biasTypeArgs,
-                    context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.scaleAlphaVecTypeArgs, context.factorDimArgs, context.activationArgs,
+                    context.icacheFlushArgs,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, True,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
@@ -775,7 +780,8 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext):
             else:
                 writeClientConfig(
                     True, context.solutions, context.problemSizes, context.biasTypeArgs,
-                    context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.scaleAlphaVecTypeArgs, context.factorDimArgs, context.activationArgs,
+                    context.icacheFlushArgs,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, False,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
@@ -974,6 +980,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
         print1("# Num Sizes: {}".format(benchmarkStep.problemSizes.totalProblemSizes))
         print1("# Factor Dim steps: {}".format(benchmarkStep.factorDimArgs.totalProblemSizes))
         print1("# Bias Type steps: {}".format(benchmarkStep.biasTypeArgs.totalProblemSizes))
+        print1("# ScaleAlphaVec Type steps: {}".format(benchmarkStep.scaleAlphaVecTypeArgs.totalProblemSizes))
         print1("# Activation steps: {}".format(benchmarkStep.activationArgs.totalProblemSizes))
         print1("# ICacheFlush steps: {}".format(len(benchmarkStep.icacheFlushArgs)))
         if solutionPoolIndex:
@@ -1070,6 +1077,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 prevCount = len(solutions)
                 filesArgs = (stepBaseDir, solutions, \
                         benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
+                        benchmarkStep.scaleAlphaVecTypeArgs, \
                         benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
                         benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
                         sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
@@ -1149,6 +1157,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                         f"directory and re-run without --use-cache.")
 
                 writeClientConfigIni(True, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
+                                    benchmarkStep.scaleAlphaVecTypeArgs,
                                     benchmarkStep.factorDimArgs, benchmarkStep.activationArgs,
                                     benchmarkStep.icacheFlushArgs, conProblemType,
                                     sourcePath, codeObjectFiles,

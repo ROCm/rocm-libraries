@@ -68,6 +68,7 @@ def _ini(tmp_path, output_peer_d):
         forBenchmark=True,
         problemSizes=ProblemSizesMockDummy(),
         biasTypeArgs="",
+        scaleAlphaVecTypeArgs="",
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",

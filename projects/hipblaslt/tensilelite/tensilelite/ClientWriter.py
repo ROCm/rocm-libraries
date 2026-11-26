@@ -34,7 +34,8 @@ from enum import Enum
 from glob import glob
 
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
-from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
+from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs, \
+    ScaleAlphaVecTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.PureGemmCall import PureGemmCallModes
 from .Toolchain.Component import Assembler
@@ -178,6 +179,7 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
       gateTypeArgs = GateTypeArgs(problemType, [problemType["GateResidualDataTypeList"][0]])
     else:
       gateTypeArgs = ""
+    scaleAlphaVecTypeArgs = ""
     activationEnums = [[{'Enum': 'relu'}]]
     factorDimEnums = [0]
     # Reading the activation args from the LibraryClient section in the config YAML.
@@ -198,6 +200,8 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
           icacheFlushArgs = lc["ICacheFlush"]
         if "BiasTypeArgs" in lc and biasTypeArgs:
           biasTypeArgs = BiasTypeArgs(problemType, lc["BiasTypeArgs"])
+        if "ScaleAlphaVecTypeArgs" in lc:
+          scaleAlphaVecTypeArgs = ScaleAlphaVecTypeArgs(problemType, lc["ScaleAlphaVecTypeArgs"])
         if "GateTypeArgs" in lc and gateTypeArgs:
           gateTypeArgs = GateTypeArgs(problemType, lc["GateTypeArgs"])
     isForAll = True if problemType["ActivationType"] in ['all', 'hipblaslt_all'] else False
@@ -209,6 +213,7 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
                                   solutions=None,
                                   problemSizes=problemSizes,
                                   biasTypeArgs=biasTypeArgs,
+                                  scaleAlphaVecTypeArgs=scaleAlphaVecTypeArgs,
                                   factorDimArgs=factorDimArgs,
                                   activationArgs=activationArgs,
                                   icacheFlushArgs=icacheFlushArgs,
@@ -777,7 +782,7 @@ def pruneModeName(mode):
     if mode == 5: return 'Prune0X0X'
     if mode == 6: return 'Prune00XX'
 
-def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
+def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
 
     assert os.path.exists(sourceDir), f"sourceDir={sourceDir} does not exist"
     # libraryFile must point at the per-base TensileLibrary{,.yaml,.dat}; the
@@ -845,6 +850,9 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if biasTypeArgs:
           for btype in biasTypeArgs.biasTypes:
             param('bias-type-args',  btype.toName())
+        if scaleAlphaVecTypeArgs:
+          for stype in scaleAlphaVecTypeArgs.scaleAlphaVecTypes:
+            param('scaleAlphaVec-type-args', stype.toName())
         if factorDimArgs:
           for fdim in factorDimArgs.factorDims:
             param('factor-dim-args', fdim)
@@ -1005,6 +1013,7 @@ def writeClientConfig(
       solutions,
       problemSizes,
       biasTypeArgs,
+      scaleAlphaVecTypeArgs,
       factorDimArgs,
       activationArgs,
       icacheFlushArgs,
@@ -1043,7 +1052,7 @@ def writeClientConfig(
         resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
     newSolution = next(iter(newLibrary.solutions.values()))
-    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
+    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
 
     return filename
 
@@ -1078,7 +1087,7 @@ def CreateBenchmarkClientParametersForSizes(libraryRootPath, problemSizes, dataF
 
     libraryExt = ".yaml" if globalParameters["LibraryFormat"] == "yaml" else ".dat"
     libraryFile = str(libraryPath / ("TensileLibrary" + libraryExt))
-    writeClientConfigIni(True, problemSizes, "", "", "", "", problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
+    writeClientConfigIni(True, problemSizes, "", "", "", "", "", problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
 
 def getClientExecutablePath():
   clientExe = globalParameters.get("PrebuiltClient")
