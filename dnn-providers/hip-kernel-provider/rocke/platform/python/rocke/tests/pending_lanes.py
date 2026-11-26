@@ -1514,6 +1514,7 @@ PENDING: tuple[PendingTest, ...] = (
         "runner has",
         _PLATFORM,
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_k_coupling.py",
+        "platform/tests/core/test_bitop3_b32.py",
     ),
     *_waiting(
         _GFX950_RUNNERS,
