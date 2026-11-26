@@ -191,7 +191,11 @@ using olc::kernel_fields_t;
   X(v2_lds_over_mfma)             \
   X(l_split_tiles_frac)           \
   X(l_fixup_bytes_over_output)    \
-  X(l_resident_timesteps)
+  X(l_resident_timesteps)         \
+  X(p_k_mod2)                     \
+  X(p_k_mod4)                     \
+  X(g1_cluster_m)                 \
+  X(g1_cluster_n)
 
 namespace {
 
@@ -214,9 +218,9 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 }  // namespace
 
 const feature_schema_t& schema() {
-  static const feature_schema_t v5{schema_id, feature_names_hash,
-                                   std::vector<std::string>(kNames, kNames + kNumFeatures)};
-  return v5;
+  static const feature_schema_t v5_1{
+      schema_id, feature_names_hash, std::vector<std::string>(kNames, kNames + kNumFeatures)};
+  return v5_1;
 }
 
 const std::vector<std::string>& slot_names() {
@@ -275,6 +279,8 @@ bool extract(const problem_t&   p,
   f[f_nt_gate]         = I.cache_hint_gate;
   f[p_trans_a]         = flag(p.a_transpose == transpose_t::T);
   f[p_trans_b]         = flag(p.b_transpose == transpose_t::T);
+  f[p_k_mod2]          = num(p.size.k % 2);
+  f[p_k_mod4]          = num(p.size.k % 4);
 
   // ---- config -----------------------------------------------------------------------------------
   f[f_ai_tile]                 = I.tile_arith_intensity;
@@ -309,6 +315,8 @@ bool extract(const problem_t&   p,
   f[g1_wg_0]                   = I.workgroup_m;
   f[g1_wg_1]                   = I.workgroup_n;
   f[g1_wg_2]                   = num(ctx.wave_group.k);
+  f[g1_cluster_m]              = num(std::max<std::size_t>(c.cluster_dim.m, 1));
+  f[g1_cluster_n]              = num(std::max<std::size_t>(c.cluster_dim.n, 1));
   if (kf.num_loads_coalesced_a >= 0) f[g1_nlc_a] = kf.num_loads_coalesced_a;
   else if (available) available[g1_nlc_a] = 0;
   if (kf.num_loads_coalesced_b >= 0) f[g1_nlc_b] = kf.num_loads_coalesced_b;
