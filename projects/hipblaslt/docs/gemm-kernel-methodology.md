@@ -90,15 +90,15 @@ These follow from section 2. No timing of a GEMM kernel is needed to state them.
 2. **At least 4 waves resident per SIMD**: `occupancy x waves >= 16` per WGP. Then loads, LDS
    traffic, scalar code and waits cost no SIMD time.
 3. **Vector ALU in the K loop near zero.** Each one costs 1.3 ns against 16.1 ns for a WMMA.
-4. **The LDS layout must not make the lanes of a load conflict.** The K loop is the maximum of
-   two pipelines, the WMMAs and the LDS reads. Per 16 of K a wave runs `a b` WMMAs and issues
-   `2 (a + b)` LDS loads of 16 B per lane (`a x b`: the 16x16 blocks of the tile the wave holds).
-   Each lane of a load reads the same offset of a different row of the LDS buffer; when the rows
-   land on the same LDS banks the load is serialized. The same kernel (MT128x64x64, 4x2 block)
-   runs its K loop at 102% of the WMMA rate with `LdsPad 8` and `LdsBlockSizePerPad 512/256`, and
-   at 18% with `LdsPad 16` and `LdsBlockSizePerPad 128/128`. TensileLite's automatic padding
-   (16) gives 54% in the median. The layout is checked with the micro-benchmark `ub_ldsl_*`,
-   which reproduces the lane addresses of a layout.
+4. **The LDS layout must not make the lanes of a load conflict, and a wave needs `a b >= a + b`.**
+   The K loop is the maximum of two pipelines, the WMMAs and the LDS reads. Per 16 of K a wave
+   runs `a b` WMMAs and issues `2 (a + b)` LDS loads of 16 B per lane (`a x b`: the 16x16 blocks
+   of the tile the wave holds). Each lane of a load reads the same offset of a different row of
+   the LDS buffer, and the load takes 1.9 ns for every row that lands on the same LDS bank
+   (micro-benchmark `ub_ldsl_*`: 5.7, 7.6, 15.2 and 30.5 ns for 3, 4, 8 and 16 rows; the banks
+   behave as 4 of 32 B). With 4 rows per bank (TensileLite `LdsPad 8`) a load takes 7.6 ns
+   against 16.1 ns for a WMMA, so the loads fit under the WMMAs when `a b >= a + b`.
+   TensileLite's automatic padding (16) doubles the rows per bank for most tiles.
 5. **One LDS buffer.** Two buffers halve the workgroups a WGP holds for the same tile; below 4
    waves per SIMD the loads of a kernel are no longer hidden.
 6. **All WGPs must hold work for the whole kernel, in whole rounds.** The first round spreads the
@@ -109,10 +109,13 @@ These follow from section 2. No timing of a GEMM kernel is needed to state them.
 7. **A wave alone on its SIMD runs its two pipelines in turn.** One workgroup of 4 waves per WGP
    takes about twice its WMMA time. A problem needs at least 4 waves per SIMD.
 
-Measured on gfx1151 with the automatic LDS padding (K-loop rate against the WMMA-only rate, whole
-rounds): 4x4 block 98.5%, 4x3 84 to 91%, 3x3 78 to 81%, 4x2 62 to 72%. With the padding of rule 4
-the 4x2 block reaches 102%. Workgroups of 16 waves are not better than 4. The same kernel with
-240, 100 and 180 tiles on 120 slots: 98.5%, 98.8%, 74.5%. `PrefetchLocalRead 1` does not help.
+Measured on gfx1151 (K-loop rate against the WMMA-only rate, whole rounds, kernels with
+`LdsPad 8`): blocks 4x3 95%, 2x5, 2x3, 2x4, 2x6, 3x4 90 to 104%, 4x4 89%, 3x3 88%, 4x2, 5x2,
+3x2, 6x2, 5x3 80 to 84%, 2x2 70%; blocks with `a b < a + b`: 4x1 53%, 1x4 59%, 2x1 49%, 1x2 44%.
+The same tile and block with the padding changed only: 102% (`LdsPad 8`, block size per pad
+512/256) to 18% (`LdsPad 16`, 128/128). Workgroups of 16 waves are not better than 4.
+`PrefetchLocalRead 1` does not help. The same kernel with 240, 100 and 180 tiles on 120 slots:
+98.5%, 98.8%, 74.5%.
 
 ## 5. Legal macro tiles
 
@@ -134,6 +137,10 @@ TensileLite generates per-wave blocks up to `a b = 12` with `PrefetchLocalRead 1
 **Pruning rule.** A macro tile leaves the set only with a reason that holds on every shape. "The
 selection model does not pick it" is not a reason. Valid reasons are: it breaks a rule of section
 4; or another tile has the same or lower cost in every ledger term for every problem size.
+
+Reasons established on gfx1151: fewer than 4 waves per workgroup (rule 1); two LDS buffers (rule
+5); a per-wave block with `a b < a + b` (rule 4: 4x1, 1x4, 2x1, 1x2, 1x1); an LDS layout with
+more than 4 rows per bank (rule 4).
 
 ## 6. Ideal shapes
 
@@ -210,17 +217,23 @@ Against 1018 measured (shape, kernel) points of 52 generated kernels: model / me
 
 ## 10. Results on gfx1151 bf16 (2100 MHz)
 
-| | % of the 43.0 TFLOPS roofline |
-| --- | --- |
-| WMMA-only ceiling of the device | 93.5 to 95.1 |
-| Best generated kernel, MT128x128x32 (4 waves, 4x4 per wave), compute-ideal shape, K 8256 | 90.2 |
-| The same at K 2112 (the epilogue is 42 us of 463) | 83.4 |
-| Baseline library on 197 real prefill shapes, median | 69.1 |
-| 52 generated kernels without Stream-K, Origami pick, same shapes, median (three model states) | 64.4, 67.6, 68.1 |
+Compute-ideal shapes, best generated kernel (103 kernels with `LdsPad 8`, all checked against the
+CPU), % of the 43.0 TFLOPS roofline:
 
-The roofline of 43.0 TFLOPS cannot be reached by any kernel. On a compute-ideal shape the best
-generated kernel is at 95% of the measured ceiling at large K; at short K the epilogue bounds it.
-On real shapes the generated set is still slower than the baseline library: see the open items.
+| Shape (rows x tokens) | K 8256 | K 2112 | K 576 |
+| --- | --- | --- | --- |
+| 1280 x 768 | 95.1 (MT128x96x64) | 85.2 | 61.2 |
+| 3840 x 768 | 94.6 (MT256x48x64) | 86.0 | 63.8 |
+| 5120 x 768 | 93.7 (MT128x96x64) | 85.7 | 64.7 |
+| 2560 x 640 | 93.0 (MT128x128x32) | 82.6 | 65.9 |
+
+The WMMA-only ceiling of the device is 93.5 to 95.1% of that roofline: at large K the kernels are
+at the ceiling. At short K the fixed part bounds them; the ceiling for a K is
+`t_roof / (t_wmma + t_epilogue + t_floor)`.
+
+Real prefill shapes (197), library pick, median % of roofline: baseline library (GridBased and
+Equality) 69.1; 52 generated kernels with the automatic LDS padding, three states of the counted
+model: 64.4, 67.6, 68.1.
 
 ## 11. Open items
 
