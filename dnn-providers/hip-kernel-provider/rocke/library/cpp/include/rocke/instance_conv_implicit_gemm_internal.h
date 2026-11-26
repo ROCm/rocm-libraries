@@ -677,6 +677,9 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* split_ystep; /* dH * A_stride_hi */
     rocke_value_t* split_xstep; /* dW * A_stride_wi */
     rocke_value_t* split_group_base; /* group_idx * cpg (c_gm merged), NULL when ungrouped */
+    /* 3-D only (NULL in 2-D): the depth origin's pad and one filter-depth step. */
+    rocke_value_t* split_neg_pD;
+    rocke_value_t* split_zstep; /* dD * A_stride_di */
 } rocke_conv_build_ctx_t;
 
 /* Python mul_u24: x * y with both operands masked to 24 bits so the backend

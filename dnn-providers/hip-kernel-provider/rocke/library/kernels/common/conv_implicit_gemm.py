@@ -1854,6 +1854,8 @@ def _build_implicit_gemm_conv_impl(
             if m_index_fn is not None
             else b_.add(block_m_off_v, row)
         )
+        if split_ab and p.is_3d:
+            return a_offset_split_3d(b_, m_val, k_val)
         if split_ab:
             return a_offset_split(b_, m_val, k_val)
         return A_desc.offset(b_, m=m_val, k=k_val, **_a_group_kw)
@@ -1908,6 +1910,8 @@ def _build_implicit_gemm_conv_impl(
             k_ok = b_.cmp_lt(n_val, _c_K_ir)
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
+        if split_ab and p.is_3d:
+            return b_offset_split_3d(b_, k_out, kg)
         if split_ab:
             return b_offset_split(b_, k_out, kg)
         return B_desc.offset(b_, k_out=k_out, k_gemm=kg)
@@ -1990,7 +1994,10 @@ def _build_implicit_gemm_conv_impl(
     # axis. The k decode's remainder products and B's filter strides (both
     # bounded by the reduction extent) use 24-bit multiplies; the host enforces
     # the bound (conv_args.MUL24_REDUCTION_LIMIT).
-    split_ab = not p.is_pointwise and not p.is_3d and a_mhw_index_fn is None
+    # 3-D takes the same split with a depth term on each side: m -> (n, do,
+    # ho, wo) in the row part, and one more magic step (k -> z, y, x, c) and
+    # stride step (z) in the k part.
+    split_ab = not p.is_pointwise and a_mhw_index_fn is None
     if split_ab:
         s_hi = params["p_A_stride_hi"]
         s_wi = params["p_A_stride_wi"]
@@ -1999,8 +2006,116 @@ def _build_implicit_gemm_conv_impl(
         # One filter row / column step in A's offset.
         a_ystep = b.mul(p_dH, s_hi)
         a_xstep = b.mul(p_dW, s_wi)
+        if p.is_3d:
+            s_di = p_A_stride_di
+            neg_pD = b.sub(c0, p_pD)
+            a_zstep = b.mul(p_dD, s_di)
         # Merged: the A channel slab is the merged group's, Gm channels wide.
         a_group_base = b.mul(group_idx, c_gm if merged else p_cpg) if grouped else None
+
+    def k_decode_3d(b_: IRBuilder, k_val: Value) -> Tuple[Value, Value, Value, Value]:
+        """k -> (z, y, x, c) through the runtime magic pairs for cpg, X and Y.
+
+        ``z`` takes the whole quotient, so a K tail past the reduction shows
+        up as ``z >= Z`` (``y`` and ``x`` stay in range).
+        """
+        q_c, c = magic_divmod(
+            b_,
+            k_val,
+            params["p_magic_k_cpg_mult"],
+            params["p_magic_k_cpg_shift"],
+            p_cpg,
+            u24=True,
+        )
+        q_x, x = magic_divmod(
+            b_,
+            q_c,
+            params["p_magic_k_X_mult"],
+            params["p_magic_k_X_shift"],
+            p_X,
+            u24=True,
+        )
+        z, y = magic_divmod(
+            b_,
+            q_x,
+            params["p_magic_k_Y_mult"],
+            params["p_magic_k_Y_shift"],
+            p_Y,
+            u24=True,
+        )
+        return z, y, x, c
+
+    def a_offset_split_3d(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part: m -> (n, do, ho, wo), the (di, hi, wi) origin and the base.
+        q_wo, wo = magic_divmod(
+            b_,
+            m_val,
+            params["p_magic_m_Wo_mult"],
+            params["p_magic_m_Wo_shift"],
+            p_Wo,
+        )
+        q_ho, ho = magic_divmod(
+            b_,
+            q_wo,
+            params["p_magic_m_Ho_mult"],
+            params["p_magic_m_Ho_shift"],
+            p_Ho,
+        )
+        n, do = magic_divmod(
+            b_,
+            q_ho,
+            params["p_magic_m_Do_mult"],
+            params["p_magic_m_Do_shift"],
+            p_Do,
+        )
+        di0 = b_.add(b_.mul(do, p_sD), neg_pD)
+        hi0 = b_.add(b_.mul(ho, p_sH), neg_pH)
+        wi0 = b_.add(b_.mul(wo, p_sW), neg_pW)
+        base = b_.add(
+            b_.add(
+                b_.add(b_.mul(n, params["p_A_stride_n"]), b_.mul(di0, s_di)),
+                b_.mul(hi0, s_hi),
+            ),
+            b_.mul(wi0, s_wi),
+        )
+        if grouped:
+            base = b_.add(base, a_group_base)
+        # k part.
+        z, y, x, c = k_decode_3d(b_, k_val)
+        di = b_.add(di0, b_.mul(z, p_dD))
+        hi = b_.add(hi0, b_.mul(y, p_dH))
+        wi = b_.add(wi0, b_.mul(x, p_dW))
+        ok = b_.land(
+            b_.land(
+                b_.land(b_.cmp_ge(di, c0), b_.cmp_lt(di, p_Di)),
+                b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
+            ),
+            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
+        )
+        ok = b_.land(ok, b_.cmp_lt(z, p_Z))
+        off = b_.add(
+            b_.add(
+                b_.add(b_.add(base, b_.mul(z, a_zstep)), b_.mul(y, a_ystep)),
+                b_.mul(x, a_xstep),
+            ),
+            c,
+        )
+        return off, ok
+
+    def b_offset_split_3d(b_: IRBuilder, k_out: Value, kg: Value):
+        base = b_.mul(k_out, params["p_B_stride_k"])
+        z, y, x, c = k_decode_3d(b_, kg)
+        off = b_.add(
+            b_.add(
+                b_.add(
+                    b_.add(base, mul_u24(b_, z, p_B_stride_z)),
+                    mul_u24(b_, y, params["p_B_stride_y"]),
+                ),
+                mul_u24(b_, x, params["p_B_stride_x"]),
+            ),
+            c,
+        )
+        return off, b_.cmp_lt(z, p_Z)
 
     def k_decode(b_: IRBuilder, k_val: Value) -> Tuple[Value, Value, Value]:
         """k -> (y, x, c) through the runtime magic pairs for cpg and X.
