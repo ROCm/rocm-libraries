@@ -44,8 +44,13 @@ TF32 compute on a BF16x3-emulated atom, the register-staged loads (not async
 DMA, not wavelet, no A override), an unswizzled layout whose fp32 row stride
 `S` is a multiple of 8. Then:
 
-- The A and B tiles are bf16 tiles of the fp32 tiles' bytes, `(rows, 2 S)`:
-  `big` at columns `[0, S)`, `small` at `[S, 2 S)`.
+- The A and B tiles are bf16 tiles of at most the fp32 tiles' bytes, `big`
+  and `small` side by side in each row (`_tf32_presplit_layout`). The 16-wide
+  atoms keep the fp32 row (`small` at column `S`). The 32-wide atoms read 32
+  rows per `ds_read_b128` phase group, 2-way bank-conflicted on the fp32 row
+  of `tile_k + 8`, so they take the longest row of 4 (mod 8) dwords that
+  holds both halves; the conflict counter of the fragment reads drops and the
+  remaining conflicts are the 8-byte split stores.
 - The load phase issues every global read of the tile first
   (`CoalescedTileLoader.load_global`), then splits each element once and
   stores both halves (`_tf32_presplit_store`). The split computes the

@@ -106,6 +106,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _load_mma_operand,
     _tf32_presplit_applies,
     _tf32_presplit_frag,
+    _tf32_presplit_layout,
     _tf32_presplit_store,
     _mfma_issues_per_mma,
     _tf32_mfma_reason,
@@ -1680,12 +1681,14 @@ def _build_implicit_gemm_conv_impl(
         and a_load_override is None
         and a_operand_override is None
     )
-    presplit_col = lds_layout.row_stride
+    presplit_row, presplit_col = _tf32_presplit_layout(
+        spec.warp_tile_m, block_k, lds_layout.row_stride
+    )
     if presplit:
         smem_dtype_a = smem_dtype_b = BF16
 
         def _smem_shape(rows: int):
-            return (rows, 2 * lds_layout.row_stride)
+            return (rows, presplit_row)
 
     else:
         smem_dtype_a, smem_dtype_b = ir_dtype_a, ir_dtype_b

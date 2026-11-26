@@ -647,15 +647,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
           && !spec->async_dma && !(spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
           && !(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
           && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL);
-    ctx->presplit_col = ctx->lds_layout.row_stride;
+    rocke_conv_tf32_presplit_layout(spec->warp_tile_m,
+                                    ctx->block_k,
+                                    ctx->lds_layout.row_stride,
+                                    &ctx->presplit_row,
+                                    &ctx->presplit_col);
 
     /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride);
      * a pre-split tile is bf16 (rows, 2 * row_stride). */
     {
         const rocke_type_t* smem_dtype_a = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_a;
         const rocke_type_t* smem_dtype_b = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_b;
-        const int cols
-            = ctx->tf32_presplit ? 2 * ctx->lds_layout.row_stride : ctx->lds_layout.row_stride;
+        const int cols = ctx->tf32_presplit ? ctx->presplit_row : ctx->lds_layout.row_stride;
         int a_shape[2];
         int b_shape[2];
         a_shape[0] = ctx->block_m;

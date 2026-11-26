@@ -155,6 +155,12 @@ int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_at
  *                 and store big at [row, col], small at [row, col + small_col].
  *   ..._frag    : read the n-element big and small fragments at [row, col].
  *   ..._mma     : small*big, big*small, big*big on the physical atom. */
+/* Python _tf32_presplit_layout: (row_len, small_col) of a pre-split bf16
+ * tile in bf16 elements -- for a 32-wide atom the longest row of 4 (mod 8)
+ * dwords that holds both halves within the fp32 tile, else the fp32 row with
+ * small at row_stride. */
+void rocke_conv_tf32_presplit_layout(
+    int atom_m, int tile_k, int row_stride, int* out_row_len, int* out_small_col);
 bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
                                       bool is_wmma,
                                       bool is_tf32,
@@ -458,7 +464,8 @@ typedef struct rocke_conv_build_ctx
      * is split into its BF16x3 halves once on the LDS store, into a bf16 tile
      * of the fp32 tile's bytes with big at [0, S) and small at [S, 2 S). */
     bool tf32_presplit;
-    int presplit_col; /* S, the fp32 row stride */
+    int presplit_row; /* row length of the bf16 tile (Python presplit_row) */
+    int presplit_col; /* column of the small half (Python presplit_col) */
     /* Pre-split TF32 K-outer tiles (wgrad, Python _wgrad_tf32_presplit): big at
      * columns [0, S) and small at [S, 2 S) of each K row, S per operand; read
      * by the 16-bit transpose read. Zeroed by the ctx memset. */

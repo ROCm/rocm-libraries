@@ -455,6 +455,24 @@ class TestConvFwdTf32Presplit(unittest.TestCase):
             self.assertEqual(got & 0xFFFF, 0)
             self.assertEqual(got >> 16, want, hex(p))
 
+    def test_layout(self):
+        from kernels.common._conv_implicit_gemm_common import _tf32_presplit_layout
+
+        # 32-wide atoms: the longest row of 4 (mod 8) dwords within the fp32
+        # row that holds both halves; small right after it.
+        self.assertEqual(_tf32_presplit_layout(32, 32, 40), (72, 40))
+        self.assertEqual(_tf32_presplit_layout(32, 16, 24), (40, 24))
+        self.assertEqual(_tf32_presplit_layout(32, 64, 72), (136, 72))
+        # 16-wide atoms keep the fp32 row, small at the fp32 stride.
+        self.assertEqual(_tf32_presplit_layout(16, 32, 40), (80, 40))
+        for atom, tk, stride in ((32, 32, 40), (32, 16, 24), (16, 64, 72)):
+            row, small = _tf32_presplit_layout(atom, tk, stride)
+            self.assertLessEqual(row, 2 * stride)  # within the fp32 bytes
+            self.assertGreaterEqual(small, tk)
+            self.assertLessEqual(small + tk, row)
+            self.assertEqual(small % 8, 0)  # 16-byte aligned halves
+            self.assertEqual(row % 8, 0)
+
     def test_applies(self):
         def pre(spec):
             k = build_implicit_gemm_conv(spec, arch="gfx950")

@@ -342,6 +342,25 @@ int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_at
 #define ROCKE_CONV_PRESPLIT_NEG_CAP (-0x00810000)
 #define ROCKE_CONV_PRESPLIT_POS_CAP 0x7F7F0000
 
+void rocke_conv_tf32_presplit_layout(
+    int atom_m, int tile_k, int row_stride, int* out_row_len, int* out_small_col)
+{
+    if(atom_m == 32)
+    {
+        for(int r = row_stride; r >= tile_k; --r)
+        {
+            if(r % 8 == 4)
+            {
+                *out_row_len = 2 * r;
+                *out_small_col = 2 * r - tile_k;
+                return;
+            }
+        }
+    }
+    *out_row_len = 2 * row_stride;
+    *out_small_col = row_stride;
+}
+
 bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
                                       bool is_wmma,
                                       bool is_tf32,

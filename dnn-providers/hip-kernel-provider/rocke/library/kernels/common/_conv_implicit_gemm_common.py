@@ -803,6 +803,25 @@ def _emit_tf32_presplit_mma(
     return b.mma(physical, a_big, b_big, acc)
 
 
+def _tf32_presplit_layout(atom_m: int, tile_k: int, row_stride: int) -> Tuple[int, int]:
+    """``(row_len, small_col)`` of a pre-split bf16 tile, in bf16 elements.
+
+    The tile keeps at most the fp32 tile's bytes (``row_len <= 2 * row_stride``)
+    and both halves of a row 16-byte aligned. The 32-wide atoms read 32 rows
+    per ``ds_read_b128`` phase group, which are bank-conflict-free when the row
+    is ``4 (mod 8)`` dwords long, so they take the longest such row that still
+    holds both halves (``small`` right after the gap that makes it so). Every
+    other atom keeps the fp32 row (``small`` at ``row_stride``), already
+    conflict-free for the 16-wide read.
+    """
+    if atom_m == 32:
+        dwords = [r for r in range(tile_k, row_stride + 1) if r % 8 == 4]
+        if dwords:
+            row = 2 * max(dwords)
+            return row, row - tile_k
+    return 2 * row_stride, row_stride
+
+
 def _tf32_presplit_applies(op, data: ConvDataSpec, layout) -> bool:
     """Whether a TF32 kernel on the emulated BF16x3 atom ``op`` can stage its
     tiles pre-split: an unswizzled layout whose fp32 row stride keeps the
