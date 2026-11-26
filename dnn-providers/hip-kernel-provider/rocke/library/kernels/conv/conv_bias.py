@@ -27,8 +27,10 @@ The pieces are generic, so every conv family uses the same ones:
   for a run whose start is not aligned to the vector load;
 * :func:`add_conv_bias_to_accs` -- add one value per fragment column to MMA
   accumulator fragments;
-* :func:`apply_implicit_gemm_conv_bias` -- the implicit-GEMM forward's use of
-  the above on its accumulator fragments.
+* :func:`load_implicit_gemm_conv_bias` -- the implicit-GEMM forward's bias of
+  each of a lane's fragment columns (a kernel may issue it before its K loop);
+* :func:`apply_implicit_gemm_conv_bias` -- that load, then the add to the
+  accumulator fragments.
 
 The C++ engine mirrors them one for one (``instance_conv_bias.h``,
 ``rocke_conv_bias_*``), so the two emit the same IR.
@@ -48,6 +50,7 @@ __all__ = [
     "load_conv_bias_f32",
     "load_conv_bias_run_f32",
     "load_conv_bias_vec_f32",
+    "load_implicit_gemm_conv_bias",
 ]
 
 
@@ -110,6 +113,50 @@ def add_conv_bias_to_accs(
     return [b.fadd(acc, splat[i % mfmas_n]) for i, acc in enumerate(accs)]
 
 
+def load_implicit_gemm_conv_bias(
+    b: IRBuilder,
+    *,
+    op,
+    elem: Type,
+    bias: Value,
+    bias_bytes: Value,
+    lane: Value,
+    warp_n_idx: Value,
+    block_n_off: Value,
+    k_out_group_base: Optional[Value],
+    mfmas_n: int,
+    warp_tile_n: int,
+) -> List[Value]:
+    """The fp32 bias of each fragment column ``ni`` of a lane in the
+    implicit-GEMM forward (``mfmas_n`` values, for :func:`add_conv_bias_to_accs`).
+
+    The output channel of fragment column ``ni`` of a lane is
+    ``k_out_group_base + block_n_off + warp_n_idx * mfmas_n * warp_tile_n +
+    ni * warp_tile_n + col(lane)``, where ``col`` is the column the MMA op's
+    destination layout gives slot 0 of the lane (the same map the direct and
+    cshuffle stores scatter by). ``k_out_group_base`` is ``g * kpg`` (or
+    ``g * Gm`` under group merging, whose merged run is contiguous in K), None
+    when ungrouped. Columns past the group's kpg read a bias the store then
+    drops; columns past K read 0.
+
+    Depends on the tile's coordinates only, so a kernel may issue it before its
+    K loop: the loads then overlap the loop, and the bias kernargs are not live
+    across it.
+    """
+    rsrc = conv_bias_rsrc(b, bias, bias_bytes)
+    c0 = b.const_i32(0)
+    _, col = op.dst_layout().coord(b, lane, 0)
+    warp_n_off = b.mul(warp_n_idx, b.const_i32(mfmas_n * warp_tile_n))
+    k = b.add(b.add(block_n_off, warp_n_off), col)
+    if k_out_group_base is not None:
+        k = b.add(k_out_group_base, k)
+    vals = []
+    for ni in range(mfmas_n):
+        k_ni = k if ni == 0 else b.add(k, b.const_i32(ni * warp_tile_n))
+        vals.append(load_conv_bias_f32(b, rsrc, k_ni, elem, c0))
+    return vals
+
+
 def apply_implicit_gemm_conv_bias(
     b: IRBuilder,
     accs: Sequence[Value],
@@ -126,28 +173,21 @@ def apply_implicit_gemm_conv_bias(
     mfmas_n: int,
     warp_tile_n: int,
 ) -> List[Value]:
-    """Add the bias to the implicit-GEMM forward's accumulator fragments.
-
-    The output channel of fragment column ``ni`` of a lane is
-    ``k_out_group_base + block_n_off + warp_n_idx * mfmas_n * warp_tile_n +
-    ni * warp_tile_n + col(lane)``, where ``col`` is the column the MMA op's
-    destination layout gives slot 0 of the lane (the same map the direct and
-    cshuffle stores scatter by). ``k_out_group_base`` is ``g * kpg`` (or
-    ``g * Gm`` under group merging, whose merged run is contiguous in K), None
-    when ungrouped. Columns past the group's kpg read a bias the store then
-    drops; columns past K read 0.
-    """
-    rsrc = conv_bias_rsrc(b, bias, bias_bytes)
-    c0 = b.const_i32(0)
-    _, col = op.dst_layout().coord(b, lane, 0)
-    warp_n_off = b.mul(warp_n_idx, b.const_i32(mfmas_n * warp_tile_n))
-    k = b.add(b.add(block_n_off, warp_n_off), col)
-    if k_out_group_base is not None:
-        k = b.add(k_out_group_base, k)
-    vals = []
-    for ni in range(mfmas_n):
-        k_ni = k if ni == 0 else b.add(k, b.const_i32(ni * warp_tile_n))
-        vals.append(load_conv_bias_f32(b, rsrc, k_ni, elem, c0))
+    """Add the bias to the implicit-GEMM forward's accumulator fragments:
+    :func:`load_implicit_gemm_conv_bias` then :func:`add_conv_bias_to_accs`."""
+    vals = load_implicit_gemm_conv_bias(
+        b,
+        op=op,
+        elem=elem,
+        bias=bias,
+        bias_bytes=bias_bytes,
+        lane=lane,
+        warp_n_idx=warp_n_idx,
+        block_n_off=block_n_off,
+        k_out_group_base=k_out_group_base,
+        mfmas_n=mfmas_n,
+        warp_tile_n=warp_tile_n,
+    )
     return add_conv_bias_to_accs(b, accs, vals, mfmas_m=mfmas_m, mfmas_n=mfmas_n)
 
 

@@ -18,6 +18,7 @@
  *   rocke_conv_bias_load_vec_f32()        <->  load_conv_bias_vec_f32()
  *   rocke_conv_bias_load_run_f32()        <->  load_conv_bias_run_f32()
  *   rocke_conv_bias_add_to_accs()         <->  add_conv_bias_to_accs()
+ *   rocke_conv_bias_load_implicit_gemm()  <->  load_implicit_gemm_conv_bias()
  *   rocke_conv_bias_apply_implicit_gemm() <->  apply_implicit_gemm_conv_bias()
  *
  * Each emits the same builder-call sequence as its Python peer; the
@@ -32,6 +33,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* The widest MMA fragment grid a conv kernel builds (mfmas_n per warp). */
+#define ROCKE_CONV_BIAS_MAX_NI 64
 
 /* Declare the Bias pointer (elem = the output dtype; noalias, readonly, align
  * 16) and its Bias_bytes size. Call after every other kernarg. */
@@ -80,11 +84,28 @@ void rocke_conv_bias_add_to_accs(rocke_ir_builder_t* b,
                                  int mfmas_n,
                                  rocke_value_t** out);
 
-/* The implicit-GEMM forward's bias add on its accumulator fragments: fragment
- * column ni of a lane is output channel k_out_group_base + block_n_off +
- * warp_n_idx * mfmas_n * warp_tile_n + ni * warp_tile_n + col(lane), col from
- * the op's destination layout at slot 0. k_out_group_base is NULL when
- * ungrouped. Writes mfmas_m * mfmas_n results into out. */
+/* The implicit-GEMM forward's fp32 bias of each fragment column ni of a lane
+ * (mfmas_n values into vals, for rocke_conv_bias_add_to_accs): fragment column
+ * ni is output channel k_out_group_base + block_n_off + warp_n_idx * mfmas_n *
+ * warp_tile_n + ni * warp_tile_n + col(lane), col from the op's destination
+ * layout at slot 0. k_out_group_base is NULL when ungrouped. Depends on the
+ * tile's coordinates only, so a kernel may issue it before its K loop. */
+void rocke_conv_bias_load_implicit_gemm(rocke_ir_builder_t* b,
+                                        const rocke_mmaop_t* op,
+                                        const rocke_type_t* elem,
+                                        rocke_value_t* bias,
+                                        rocke_value_t* bias_bytes,
+                                        rocke_value_t* lane,
+                                        rocke_value_t* warp_n_idx,
+                                        rocke_value_t* block_n_off,
+                                        rocke_value_t* k_out_group_base,
+                                        int mfmas_n,
+                                        int warp_tile_n,
+                                        rocke_value_t** vals);
+
+/* The implicit-GEMM forward's bias add on its accumulator fragments:
+ * rocke_conv_bias_load_implicit_gemm, then rocke_conv_bias_add_to_accs.
+ * Writes mfmas_m * mfmas_n results into out. */
 void rocke_conv_bias_apply_implicit_gemm(rocke_ir_builder_t* b,
                                          rocke_value_t* const* accs,
                                          const rocke_mmaop_t* op,

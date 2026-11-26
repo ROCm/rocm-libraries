@@ -11,8 +11,6 @@
 
 #include <string.h>
 
-/* The widest MMA fragment grid a conv kernel builds (mfmas_n per warp). */
-#define ROCKE_CONV_BIAS_MAX_NI 64
 /* The longest fp32 accumulator fragment (32x32 MFMA: 16 slots). */
 #define ROCKE_CONV_BIAS_MAX_SLOTS 64
 
@@ -166,6 +164,42 @@ void rocke_conv_bias_add_to_accs(rocke_ir_builder_t* b,
         out[i] = rocke_b_fadd(b, accs[i], splat[i % mfmas_n]);
 }
 
+void rocke_conv_bias_load_implicit_gemm(rocke_ir_builder_t* b,
+                                        const rocke_mmaop_t* op,
+                                        const rocke_type_t* elem,
+                                        rocke_value_t* bias,
+                                        rocke_value_t* bias_bytes,
+                                        rocke_value_t* lane,
+                                        rocke_value_t* warp_n_idx,
+                                        rocke_value_t* block_n_off,
+                                        rocke_value_t* k_out_group_base,
+                                        int mfmas_n,
+                                        int warp_tile_n,
+                                        rocke_value_t** vals)
+{
+    rocke_value_t* rsrc = rocke_conv_bias_rsrc(b, bias, bias_bytes);
+    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    rocke_value_t* row = NULL;
+    rocke_value_t* col = NULL;
+    rocke_arch_layout_map_coord(rocke_mma_op_dst_layout(op, b), b, lane, 0, &row, &col);
+    (void)row;
+    rocke_value_t* c_wn = rocke_b_const_i32(b, mfmas_n * warp_tile_n);
+    rocke_value_t* warp_n_off = rocke_b_mul(b, warp_n_idx, c_wn);
+    rocke_value_t* k = rocke_b_add(b, rocke_b_add(b, block_n_off, warp_n_off), col);
+    if(k_out_group_base != NULL)
+        k = rocke_b_add(b, k_out_group_base, k);
+    for(int ni = 0; ni < mfmas_n; ++ni)
+    {
+        rocke_value_t* k_ni = k;
+        if(ni != 0)
+        {
+            rocke_value_t* c_ni = rocke_b_const_i32(b, ni * warp_tile_n);
+            k_ni = rocke_b_add(b, k, c_ni);
+        }
+        vals[ni] = rocke_conv_bias_load_f32(b, rsrc, k_ni, elem, c0);
+    }
+}
+
 void rocke_conv_bias_apply_implicit_gemm(rocke_ir_builder_t* b,
                                          rocke_value_t* const* accs,
                                          const rocke_mmaop_t* op,
@@ -193,27 +227,18 @@ void rocke_conv_bias_apply_implicit_gemm(rocke_ir_builder_t* b,
             out[i] = accs[i];
         return;
     }
-    rocke_value_t* rsrc = rocke_conv_bias_rsrc(b, bias, bias_bytes);
-    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
-    rocke_value_t* row = NULL;
-    rocke_value_t* col = NULL;
-    rocke_arch_layout_map_coord(rocke_mma_op_dst_layout(op, b), b, lane, 0, &row, &col);
-    (void)row;
-    rocke_value_t* c_wn = rocke_b_const_i32(b, mfmas_n * warp_tile_n);
-    rocke_value_t* warp_n_off = rocke_b_mul(b, warp_n_idx, c_wn);
-    rocke_value_t* k = rocke_b_add(b, rocke_b_add(b, block_n_off, warp_n_off), col);
-    if(k_out_group_base != NULL)
-        k = rocke_b_add(b, k_out_group_base, k);
-    for(int ni = 0; ni < mfmas_n; ++ni)
-    {
-        rocke_value_t* k_ni = k;
-        if(ni != 0)
-        {
-            rocke_value_t* c_ni = rocke_b_const_i32(b, ni * warp_tile_n);
-            k_ni = rocke_b_add(b, k, c_ni);
-        }
-        vals[ni] = rocke_conv_bias_load_f32(b, rsrc, k_ni, elem, c0);
-    }
+    rocke_conv_bias_load_implicit_gemm(b,
+                                       op,
+                                       elem,
+                                       bias,
+                                       bias_bytes,
+                                       lane,
+                                       warp_n_idx,
+                                       block_n_off,
+                                       k_out_group_base,
+                                       mfmas_n,
+                                       warp_tile_n,
+                                       vals);
     rocke_conv_bias_add_to_accs(b, accs, vals, mfmas_m, mfmas_n, out);
 }
 

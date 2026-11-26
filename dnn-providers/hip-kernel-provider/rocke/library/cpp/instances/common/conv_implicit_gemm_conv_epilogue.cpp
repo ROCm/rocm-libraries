@@ -460,11 +460,22 @@ static rocke_value_t* conv_ws_addr(rocke_ir_builder_t* b,
 }
 
 /* Python _apply_bias: bias[g*kpg + k] (fp32) added to the accumulator
- * fragments accs (num = mfmas_m * mfmas_n), written to out. */
+ * fragments accs (num = mfmas_m * mfmas_n), written to out; the values loaded
+ * before the K loop when there are (fwd_bias_hoisted). */
 static void
     conv_apply_bias(rocke_conv_build_ctx_t* ctx, rocke_value_t* const* accs, rocke_value_t** out)
 {
     const rocke_implicit_gemm_conv_spec_t* spec = ctx->spec;
+    if(ctx->fwd_bias_hoisted)
+    {
+        rocke_conv_bias_add_to_accs(ctx->b,
+                                    accs,
+                                    ctx->fwd_bias_vals,
+                                    rocke_implicit_gemm_conv_spec_mfmas_per_warp_m(spec),
+                                    rocke_implicit_gemm_conv_spec_mfmas_per_warp_n(spec),
+                                    out);
+        return;
+    }
     rocke_conv_bias_apply_implicit_gemm(ctx->b,
                                         accs,
                                         ctx->op,

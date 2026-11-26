@@ -58,6 +58,7 @@
 #include "rocke/helper_rocke.helpers.loads.h" /* loaders + descriptor fn */
 #include "rocke/helper_rocke.helpers.schedule.h" /* rocke_schedule_policy_t */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t */
+#include "rocke/instance_conv_bias.h" /* ROCKE_CONV_BIAS_MAX_NI */
 #include "rocke/instance_conv_implicit_gemm.h"
 #include "rocke/ir.h"
 
@@ -686,6 +687,10 @@ typedef struct rocke_conv_build_ctx
     /* spec.bias: the Bias / Bias_bytes kernargs (NULL off). */
     rocke_value_t* fwd_p_bias;
     rocke_value_t* fwd_p_bias_bytes;
+    /* Python _bias_vals: the unsplit kernel's per-fragment-column fp32 bias,
+     * loaded before the K loop (fwd_bias_hoisted; else NULL / false). */
+    rocke_value_t* fwd_bias_vals[ROCKE_CONV_BIAS_MAX_NI];
+    bool fwd_bias_hoisted;
 } rocke_conv_build_ctx_t;
 
 /* One kk step's MFMA operands (Python load_frags' (a_rows, b_cols)). */

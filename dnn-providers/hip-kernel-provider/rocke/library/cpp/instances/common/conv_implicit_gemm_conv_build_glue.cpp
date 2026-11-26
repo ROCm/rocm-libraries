@@ -954,6 +954,37 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         ctx->group_idx = NULL;
         ctx->k_out_group_base = NULL;
     }
+    /* Python: the unsplit kernel's bias depends on the tile's coordinates only,
+     * so its loads are issued here, before the K loop (_bias_vals): they
+     * overlap it and the bias kernargs are not live across it. The split
+     * forms add it in their fold, where it stays. */
+    if(rocke_conv_fwd_bias_stage(spec) == ROCKE_CONV_BIAS_EPILOGUE
+       && !(spec->pipeline != NULL && strcmp(spec->pipeline, "wavelet") == 0))
+    {
+        const int mfmas_n = rocke_implicit_gemm_conv_spec_mfmas_per_warp_n(spec);
+        if(mfmas_n <= 0 || mfmas_n > ROCKE_CONV_BIAS_MAX_NI)
+        {
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "load_implicit_gemm_conv_bias: %d fragment columns (at most %d)",
+                            mfmas_n,
+                            ROCKE_CONV_BIAS_MAX_NI);
+            return false;
+        }
+        rocke_conv_bias_load_implicit_gemm(b,
+                                           ctx->op,
+                                           rocke_conv_ir_dtype(b, spec->dtype_d),
+                                           ctx->fwd_p_bias,
+                                           ctx->fwd_p_bias_bytes,
+                                           ctx->lane,
+                                           ctx->warp_n_idx,
+                                           ctx->block_n_off_v,
+                                           ctx->k_out_group_base,
+                                           mfmas_n,
+                                           spec->warp_tile_n,
+                                           ctx->fwd_bias_vals);
+        ctx->fwd_bias_hoisted = true;
+    }
 
     /* ---- LDS plan ---- (894-896). lds_layout = spec.effective_lds_layout():
      * sync path pads each K-row by +8 halves (when tile_k >= 16) to dodge LDS

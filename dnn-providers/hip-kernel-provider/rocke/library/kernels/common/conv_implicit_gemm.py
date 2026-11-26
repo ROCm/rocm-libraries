@@ -89,10 +89,12 @@ from rocke.helpers.transforms import (
 from kernels.conv.conv_m_band import emit_m_band_order
 from kernels.common.conv_abi import conv_fwd_problem_block
 from kernels.conv.conv_bias import (
+    add_conv_bias_to_accs,
     apply_implicit_gemm_conv_bias,
     conv_bias_rsrc,
     declare_conv_bias_params,
     load_conv_bias_f32,
+    load_implicit_gemm_conv_bias,
 )
 from kernels.common.conv_fwd_split_k_reduce import FwdSplitKReduceSpec
 
@@ -3341,6 +3343,26 @@ def _build_implicit_gemm_conv_impl(
     else:
         group_idx = None
         k_out_group_base = None
+    # The unsplit kernel's bias depends on the tile's coordinates only: issue
+    # its loads before the K loop, so they overlap it and the bias kernargs are
+    # not live across it (they would hold scalar registers the loop's address
+    # masks need). The split forms add it in their fold, where it stays.
+    if _bias_stage == "epilogue" and spec.pipeline != "wavelet":
+        _bias_vals = load_implicit_gemm_conv_bias(
+            b,
+            op=op,
+            elem=ir_dtype_d,
+            bias=p_bias,
+            bias_bytes=p_bias_bytes,
+            lane=lane,
+            warp_n_idx=warp_n_idx,
+            block_n_off=block_n_off_v,
+            k_out_group_base=k_out_group_base,
+            mfmas_n=spec.mfmas_per_warp_n,
+            warp_tile_n=spec.warp_tile_n,
+        )
+    else:
+        _bias_vals = None
 
     # LDS bank-conflict avoidance for the sync path: pad each K-row
     # by 8 halves so the stride is `block_k + 8` not `block_k`.
@@ -4658,6 +4680,14 @@ def _build_implicit_gemm_conv_impl(
 
     def _apply_bias(accs_in):
         """Add bias[g*kpg + k] (fp32) to the accumulator fragments."""
+        if _bias_vals is not None:
+            return add_conv_bias_to_accs(
+                b,
+                accs_in,
+                _bias_vals,
+                mfmas_m=spec.mfmas_per_warp_m,
+                mfmas_n=spec.mfmas_per_warp_n,
+            )
         return apply_implicit_gemm_conv_bias(
             b,
             accs_in,
