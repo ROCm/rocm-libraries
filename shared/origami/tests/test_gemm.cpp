@@ -3817,13 +3817,15 @@ TEST_CASE("GEMM counted model: micro-benchmark costs exist where they were measu
 }
 
 TEST_CASE("GEMM counted model: measured kernels on whole rounds", "[gemm][gfx1151][counted]") {
-  // Kernel time at 2100 MHz on LSF gfx1151 boards (campaign gm-big2-51), median of the timed calls.
+  // Kernel time at 2100 MHz on LSF gfx1151 boards (campaign gm-big7-51: kernels generated with
+  // LdsPad 8), median of the timed calls.
   struct point { size_t rows, tokens, k, mt_m, mt_n, du; int wm, wn, occ; double us; };
   const point points[] = {
-      {5120, 768, 8256, 128, 128, 32, 2, 2, 6, 1674.1},  // 4x4 per wave, 240 tiles = 2 rounds of 120
-      {5120, 768, 2112, 128, 128, 32, 2, 2, 6, 463.0},
-      {2560, 640, 8256, 128, 128, 32, 2, 2, 6, 710.3},   // 100 tiles: one round, 5 per WGP
-      {5120, 768, 8256, 128, 96, 64, 2, 2, 4, 1904.1},   // 4x3 per wave
+      {5120, 768, 8256, 128, 96, 64, 2, 2, 4, 1612.0},   // 4x3 per wave, 320 tiles = 4 rounds of 80
+      {1280, 768, 8256, 128, 96, 64, 2, 2, 4, 397.0},    // 80 tiles: one round
+      {5120, 768, 2112, 128, 96, 32, 2, 2, 8, 450.8},    // 320 tiles = 2 rounds of 160
+      {2560, 640, 8256, 128, 128, 32, 2, 2, 6, 676.5},   // 4x4 per wave, 100 tiles: 5 per WGP
+      {5120, 768, 8256, 128, 64, 64, 2, 2, 5, 1665.3},   // 4x2 per wave, 480 tiles
   };
   for (const auto& p : points) {
     CAPTURE(p.rows, p.tokens, p.k, p.mt_m, p.mt_n);
@@ -3832,21 +3834,22 @@ TEST_CASE("GEMM counted model: measured kernels on whole rounds", "[gemm][gfx115
   }
 }
 
-TEST_CASE("GEMM counted model: a wave's LDS loads beyond its WMMAs cost", "[gemm][gfx1151][counted]") {
+TEST_CASE("GEMM counted model: a small per-wave block is bound by its LDS loads", "[gemm][gfx1151][counted]") {
   const auto problem = counted_problem(5120, 768, 8256);
-  // Same tile area and waves: 4x4 blocks per wave issue one load per WMMA, 4x2 blocks 1.5.
-  const double b44 = counted_us(problem, counted_config(128, 128, 32, 2, 2, 6));
-  const double b42 = counted_us(problem, counted_config(128, 64, 32, 2, 2, 9));
-  REQUIRE(b42 > 1.2 * b44);
+  // Per 16 of K a wave runs a*b WMMAs and issues 2*(a+b) LDS loads.  With 4x3 blocks the WMMAs
+  // take longer than the loads; with 4x1 blocks (5 pairs of loads for 4 WMMAs) the loads do.
+  // (Measured K-loop rate against the WMMA rate: 4x3 95%, 4x1 53%.)
+  const double b43 = counted_us(problem, counted_config(128, 96, 32, 2, 2, 8));
+  const double b41 = counted_us(problem, counted_config(128, 32, 32, 2, 2, 8));
+  REQUIRE(b41 > 1.1 * b43);
 }
 
 TEST_CASE("GEMM counted model: the pipelines overlap only with enough waves on a SIMD", "[gemm][gfx1151][counted]") {
   // One tile of tokens: 16 workgroups of 4 waves on 20 WGPs, one wave per SIMD.  The WMMAs and
-  // the LDS loads then run in turn: about twice the time of the same tiles at 6 per WGP.
-  // (Measured: 2048 x 128 x 6144 with MT128x128x32 285 us; its WMMAs alone need 99 us.  The
-  // model is still below the measurement there.)
+  // the LDS loads then run in turn.  (Measured with a kernel of 8 lanes per bank: 285 us for
+  // 2048 x 128 x 6144 with MT128x128x32; its WMMAs alone need 99 us.)
   const double alone = counted_us(counted_problem(2048, 128, 6144), counted_config(128, 128, 32, 2, 2, 6));
-  REQUIRE(alone > 1.9 * 99.0);
+  REQUIRE(alone > 1.3 * 99.0);
   REQUIRE(alone < 285.0 * 1.1);
   // Two workgroups per WGP (two LDS buffers) pay the load groups: slower than six per WGP.
   const auto problem = counted_problem(5120, 768, 8256);

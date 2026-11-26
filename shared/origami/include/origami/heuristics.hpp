@@ -394,8 +394,9 @@ struct counted_costs_t {
   double wmma_ns;                  ///< [M] ub_wmma8: one WMMA 16x16x16 on a SIMD
   double valu_ns;                  ///< [M] ub_w24_valu: one vector ALU instruction, never hidden
   double mem_group_ns;             ///< [M] ub_w24_dsload: a memory-op group a WMMA does not hide
-  double lds_load_ns;              ///< [M] abl_nowmma: SIMD time of one LDS load of 16 B per lane in a K loop
-                                   ///<     (a WGP reads LDS at 130 GB/s)
+  double lds_load_ns;              ///< [M] ub_ldsl: SIMD time of one LDS load of 16 B per lane with 4 rows of the layout on a
+                                   ///<     bank (1.9 ns per row on the same bank: 5.7 to 30.5 ns for 3 to 16 rows).  The kernels
+                                   ///<     of a counted library must have such a layout (LdsPad 8 in TensileLite).
   double overlap_waves_per_simd;   ///< [M] abl_occupancy: waves a SIMD must hold for a wave's loads to run under the others' WMMAs
   double cache_load_gb_per_s;      ///< [M] ub_gather (cache resident): load rate of the device from the caches
   double cache_pow2_stride_gb_per_s;///< [M] ub_gather (cache resident, stride a power of two >= 2048 B)
@@ -415,10 +416,11 @@ inline std::optional<counted_costs_t> counted_costs(hardware_t::architecture_t a
       // WMMA 16.03 to 16.31 ns; v_xor 1.3 ns; ds_load group after a WMMA 11.6 ns; gather from the
       // caches 840 to 1030 GB/s (214 to 419 GB/s at strides of 2048 to 8192 B); DRAM read 236 to 241 GB/s; DRAM store 218 to 223 GB/s; gather from
       // DRAM at strides of 2048 to 32768 B 43 to 103 GB/s; empty kernel 11.1 us (host launch path).
-      // Kernel ablations (campaigns gm-big2-nowmma-51, gm-big2-51): LDS reads of four kernels at 129 to
-      // 132 GB/s per WGP (15.75 ns per load on a SIMD); kernels at 2 waves per SIMD pay their load
+      // LDS layouts (gm-ub5-51): 5.7, 7.6, 15.2, 30.5 ns per load for 3, 4, 8, 16 rows on a bank.
+      // Kernel ablations (campaigns gm-big2-nowmma-51, gm-big2-51): LDS reads of four kernels generated
+      // with TensileLite's automatic LdsPad 16 at 129 to 132 GB/s per WGP (15.75 ns per load); kernels at 2 waves per SIMD pay their load
       // groups (4x4 block 77% of the WMMA rate against 98.5% at 6), at 4 and more they do not.
-      return counted_costs_t{2.1, 16.1, 1.3, 11.6, 15.75, 4.0, 1000.0, 300.0, 238.0, 218.0, 60.0, 11100.0, 4.0, 10.0};
+      return counted_costs_t{2.1, 16.1, 1.3, 11.6, 7.6, 4.0, 1000.0, 300.0, 238.0, 218.0, 60.0, 11100.0, 4.0, 10.0};
     default:
       return std::nullopt;
   }
