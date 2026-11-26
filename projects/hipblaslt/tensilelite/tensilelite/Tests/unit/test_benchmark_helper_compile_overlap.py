@@ -3,8 +3,8 @@
 
 """Benchmark helper compiles overlap the assembly kernel phases.
 
-The helper compiler reserves helperCompileJobs slots of the CPU budget (one per chunk it is split
-into). A helper error fails its step and the executor waits for a running compile if the kernel
+The helper compiler reserves one slot of the CPU budget (its other chunk processes oversubscribe
+it). A helper error fails its step and the executor waits for a running compile if the kernel
 build fails first.
 """
 
@@ -101,10 +101,11 @@ def test_helper_compile_takes_one_slot_of_the_pool_budget(tmp_path, builders):
 @pytest.mark.parametrize(
     "budget, generateSourcesAndExit, expected",
     [
-        (64, False, 60),
-        (24, False, 20),
+        # One slot for the helper compile, however many chunk processes it runs.
+        (64, False, 63),
+        (24, False, 23),
         (24, True, 24),
-        (12, False, 10),
+        (12, False, 11),
         (8, False, 7),
         (2, False, 1),
         (8, True, 8),
@@ -162,7 +163,8 @@ def test_helper_compile_gets_one_chunk_per_compile_job(tmp_path, builders):
     _write(tmp_path, srcToolchain=_chunkingToolchain(), kernelHelperObjs=HELPERS)
 
     assert seen == [{f"Kernels_chunk{i}.cpp": True for i in range(4)}]
-    assert ("objects", 20) in builders.events
+    # 4 chunk processes, 1 slot: the other 3 oversubscribe the budget while the compile runs.
+    assert ("objects", 23) in builders.events
 
 
 @pytest.mark.parametrize(

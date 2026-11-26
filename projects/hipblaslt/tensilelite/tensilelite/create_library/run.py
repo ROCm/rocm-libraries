@@ -810,7 +810,7 @@ def _timedBuildSourceCodeObjectFiles(*args):
 
 def overlapsHelperCompile() -> bool:
     """Whether the benchmark helper kernels are compiled while the pools run: only with a pool
-    budget above one, since the compile takes slots of it (helperCompileJobs)."""
+    budget above one, since the compile takes a slot of it (benchmarkPoolSize)."""
     return not globalParameters["PythonProfile"] and CPUThreadCount() > 1
 
 
@@ -818,17 +818,17 @@ def overlapsHelperCompile() -> bool:
 # beyond 4, while every chunk adds the fixed per-file compile cost.
 MAX_HELPER_CHUNKS = 4
 # Pool budget per helper chunk process. Chunks shorten the helper compile that a build with little
-# codegen waits for, but their slots come out of the pools for the whole run (measured at a budget
-# of 24, 4 chunks: bf16_gradient_bias 20.1 -> 12.1 s, dtl 132 -> 137 s). One per 6 gives 4 chunks
-# from a budget of 24 and 2 from CI's 12 (25 CPUs, 4 xdist workers).
+# codegen waits for, while they run beside the pools. One per 6 gives 4 chunks from a budget of
+# 24 and 2 from CI's 12 (25 CPUs, 4 xdist workers).
 _BUDGET_PER_HELPER_CHUNK = 6
 
 
 def helperCompileJobs() -> int:
     """How many processes a benchmark helper compile runs at once: its chunks (writeHelpers),
-    each compiled by one process. They overlap the pools, so they come out of the pool budget
-    (benchmarkPoolSize): one slot per _BUDGET_PER_HELPER_CHUNK of it, at least one and at most
-    MAX_HELPER_CHUNKS. Without overlap (a budget of one) the compile runs alone, in one piece."""
+    each compiled by one process: one per _BUDGET_PER_HELPER_CHUNK of the pool budget, at least
+    one and at most MAX_HELPER_CHUNKS. Only one of them comes out of the pool budget
+    (benchmarkPoolSize); the others oversubscribe it while the compile runs. Without overlap (a
+    budget of one) the compile runs alone, in one piece."""
     if not overlapsHelperCompile():
         return 1
     return max(1, min(MAX_HELPER_CHUNKS, CPUThreadCount() // _BUDGET_PER_HELPER_CHUNK))
@@ -837,12 +837,15 @@ def helperCompileJobs() -> int:
 def benchmarkPoolSize(generateSourcesAndExit: bool) -> int:
     """Return the CPU budget for a benchmark's shared build stages.
 
-    When the helper compiles overlap (overlapsHelperCompile) they take helperCompileJobs slots of
-    the budget (helperCompileExecutor runs one compile at a time, with up to that many chunk
-    processes), so the pools get that many processes less. All pools of the run use that size,
-    also those that never run beside a compile, so the worker pools never change size. For the
-    same reason the slots stay reserved while no compile runs, and also when a compile cannot be
-    chunked (HelperKernelChunks.supportsChunkedCompile).
+    When the helper compiles overlap (overlapsHelperCompile) they take one slot of the budget
+    (helperCompileExecutor runs one compile at a time), so the pools get one process less. A
+    chunked compile runs helperCompileJobs processes, so it oversubscribes the budget by the
+    others for the few seconds it runs. Reserving a slot for every chunk instead idled them for
+    the whole run and cost builds bound by kernel generation more than the oversubscription:
+    at a budget of 12 (2 chunks), dtl 333 -> 349 s with the slots reserved, 327 s without, and
+    the gains of the builds that wait for the helper compile were the same either way. All pools
+    of the run use that size, also those that never run beside a compile, so the worker pools
+    never change size.
 
     A sources-only build has the full CPU budget. Python profiling runs inline
     with a budget of one. The scheduler chooses the pool width from the combined
@@ -852,7 +855,7 @@ def benchmarkPoolSize(generateSourcesAndExit: bool) -> int:
         return 1
     budget = CPUThreadCount()
     if overlapsHelperCompile() and not generateSourcesAndExit:
-        return budget - helperCompileJobs()
+        return budget - 1
     return budget
 
 
@@ -860,7 +863,7 @@ def benchmarkPoolSize(generateSourcesAndExit: bool) -> int:
 def helperCompileExecutor():
     """The thread that compiles the benchmark helper kernels (Kernels.cpp) of the builds prepared
     with it (prepareSolutionsAndKernels), one after the other and in the order they were
-    prepared: the compiles take helperCompileJobs slots of the pool budget (benchmarkPoolSize),
+    prepared: the compiles take one slot of the pool budget (benchmarkPoolSize),
     and a step whose helper kernels an earlier step already compiled hits the helper-kernel
     cache, as when the steps were built one after the other. Leaving the block, also through an
     exception, waits for the running compile and cancels the queued ones, so no compile is left
