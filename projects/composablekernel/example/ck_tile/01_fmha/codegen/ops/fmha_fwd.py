@@ -295,7 +295,7 @@ FMHA_FWD_API_PER_HDIM_CASE = """{F_if}(t.hdim_q <= {F_hdim} && t.hdim_v <= {F_hd
 
 FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}{F_packgqa}>"""
 
-FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&(t.has_sink == {F_sink}) &&
+FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&({F_sink_check}) &&
         ({F_scheck}) && ({F_seqtune}) && ({F_skcheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_constraint})) {{
     using trait_ = {F_trait_type};
     return fmha_fwd_<trait_, {F_arch.tag}>(s, a);
@@ -376,6 +376,8 @@ class FmhaFwdApiTrait:
     occupancy: int = -1
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
+    # An nsink slot whose instance is the sink twin (see SINK_ALIAS_CHECK).
+    sink_alias: bool = False
 
     @property
     def name(self) -> str:
@@ -664,7 +666,12 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_trload=BOOL_MAP[trait.tr_load],
         F_qscale_check=QSCALE_CHECK_MAP[trait.qscale],
         F_qscale=QSCALE_MAP[trait.qscale],
-        F_sink=BOOL_MAP[trait.sink],
+        F_sink=BOOL_MAP["t" if trait.sink_alias else trait.sink],
+        F_sink_check=(
+            SINK_ALIAS_CHECK
+            if trait.sink_alias
+            else f"t.has_sink == {BOOL_MAP[trait.sink]}"
+        ),
         F_scheck=trait.scheck,
         F_seqtune=trait.seqtune(max_bm0),
         F_skcheck=trait.skcheck,
@@ -685,6 +692,23 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_packgqa=", true" if trait.packgqa == "t" else "",
         F_hdim=hdim,
         F_dtype=FWD_DTYPE_MAP[dtype],
+    )
+
+
+# gfx125 fp16/bf16 dense qr_tdm: the nsink slot runs the sink twin, so only a call with no sink of any kind
+# (traits, logit pointer, mask sink tokens) may take it.
+SINK_ALIAS_CHECK = "!t.has_sink && a.sink_ptr == nullptr && a.sink_size == 0"
+SINK_ALIAS_DTYPES = ("fp16", "bf16")
+SINK_ALIAS_MASKS = ("no", "s_no")
+
+
+def shares_sink_twin(arch, dtype, pipeline: FmhaFwdPipeline) -> bool:
+    return (
+        arch.name == "gfx125"
+        and dtype in SINK_ALIAS_DTYPES
+        and pipeline.tag == "qr_tdm"
+        and pipeline.F_mask in SINK_ALIAS_MASKS
+        and pipeline.F_sink == "f"
     )
 
 
@@ -3089,7 +3113,20 @@ def get_fwd_blobs(
                 kernel = create_kernel(factory.arch, problem_ctx, kernel_ctx)
                 if kernel_filter and not fnmatch.fnmatch(kernel.name, kernel_filter):
                     continue
-                api_pool.register_traits(kernel.api_trait())
+                trait = kernel.api_trait()
+                if shares_sink_twin(factory.arch, dtype, pipeline):
+                    twin_ctx = replace(
+                        kernel_ctx, pipeline=replace(pipeline, F_sink="t")
+                    )
+                    twin = create_kernel(factory.arch, problem_ctx, twin_ctx)
+                    if is_compatible(problem_ctx, twin_ctx, [*rules, product]) and (
+                        not kernel_filter or fnmatch.fnmatch(twin.name, kernel_filter)
+                    ):
+                        # No nsink blob: the slot keeps its place and calls the sink twin.
+                        trait.sink_alias = True
+                        api_pool.register_traits(trait)
+                        continue
+                api_pool.register_traits(trait)
                 gen.append(kernel)
 
     return (api_pool, gen)

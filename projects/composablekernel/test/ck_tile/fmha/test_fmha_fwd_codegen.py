@@ -31,6 +31,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     KernelContext,
     ProblemContext,
     get_fwd_blobs,
+    shares_sink_twin,
     write_fwd_api,
 )
 
@@ -175,6 +176,7 @@ struct fmha_fwd_args {
     int window_size_left = -1, window_size_right = -1;
     int batch = 2, nhead_q = 8, nhead_k = 2;
     const void* sink_ptr = nullptr;
+    int sink_size = 0;
     const void* seqlen_k_ptr = nullptr;
     const void* cu_seqlen_k_ptr = nullptr;
     const void* o_ptr = nullptr;
@@ -288,10 +290,24 @@ class _CompiledDispatcher:
                 return kernel.F_pipeline.tag
             return getattr(kernel.F_pipeline, "F_" + name)
 
+        def has(kernel, name, expected):
+            if value(kernel, name) == expected:
+                return True
+            # A shared nsink slot runs the sink twin: the twin answers for both.
+            return (
+                name == "sink"
+                and expected == "f"
+                and shares_sink_twin(
+                    kernel.F_arch,
+                    kernel.F_dtype,
+                    replace(kernel.F_pipeline, F_sink="f"),
+                )
+            )
+
         matches = {
             index
             for kernel, index in self.kernel_ids
-            if all(value(kernel, key) == expected for key, expected in fields.items())
+            if all(has(kernel, key, expected) for key, expected in fields.items())
         }
         if len(matches) != 1:
             raise AssertionError(
