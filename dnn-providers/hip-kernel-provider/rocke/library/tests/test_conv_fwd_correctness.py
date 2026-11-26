@@ -24,7 +24,7 @@ from __future__ import annotations
 import ctypes
 import importlib.util
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
 from rocke.runtime.hip_module import get_device_arch
@@ -789,6 +789,115 @@ class TestConvFwdFp32KPack(unittest.TestCase):
                                 **knobs,
                             )
                             self.assertTrue(ok, why)
+
+
+def _launch_fwd(spec, arch: str, A_t, B_t):
+    """Build, compile and launch the forward ``spec`` on ``A_t`` / ``B_t``
+    (fp32 NHWC / KYXC tensors); return the output tensor."""
+    import torch
+
+    from rocke import compile_kernel
+    from kernels.common.conv_abi import conv_args_signature
+    from kernels.common.conv_args import ConvArgs
+    from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    problem = spec.problem
+    artifact = compile_kernel(build_implicit_gemm_conv(spec, arch=arch), arch=arch)
+    D_t = torch.empty(problem.N, problem.Ho, problem.Wo, problem.K, dtype=torch.float32)
+    rt = Runtime()
+    A_dev, B_dev, D_dev = (
+        rt.alloc(A_t.nbytes),
+        rt.alloc(B_t.nbytes),
+        rt.alloc(D_t.nbytes),
+    )
+    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
+    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
+    rt.memset(D_dev, 0xFF, D_t.nbytes)
+    launcher = KernelLauncher(
+        hsaco=artifact.hsaco,
+        kernel_name=artifact.kernel_name,
+        signature=conv_args_signature("fp32", is_3d=False),
+    )
+    grid = (
+        (spec.grid_N_gemm + spec.tile_n - 1) // spec.tile_n,
+        (spec.grid_M + spec.tile_m - 1) // spec.tile_m,
+        spec.grid_groups,
+    )
+    values = ConvArgs.from_problem(
+        problem, tile_m=spec.tile_m, tile_n=spec.tile_n
+    ).to_launch_values(
+        int(A_dev), int(B_dev), int(D_dev), A_t.nbytes, B_t.nbytes, D_t.nbytes
+    )
+    launcher(
+        values,
+        config=LaunchConfig(
+            grid=grid, block=(spec.launch_block_size, 1, 1), fence=True
+        ),
+    )
+    D_cpu = torch.empty_like(D_t)
+    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
+    for ptr in (A_dev, B_dev, D_dev):
+        rt.free(ptr)
+    return D_cpu
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdTf32PresplitBitExact(unittest.TestCase):
+    """Pre-split TF32 tiles (``_tf32_presplit_applies``) give the emulated
+    BF16x3 kernel's result bit for bit: the same kernel with a row pad of 4
+    (row stride 36, which keeps the emulated path) is the reference. The inputs
+    mix ordinary values with ones whose bf16 rounding overflows, to cover the
+    split's saturation."""
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the pre-split TF32 tiles are gfx950-only")
+        import torch
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+        )
+
+        problem = ConvProblem(N=2, Hi=9, Wi=9, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        torch.manual_seed(0)
+        A_t = torch.empty(2, 9, 9, 64).uniform_(-1.0, 1.0)
+        B_t = torch.empty(64, 3, 3, 64).uniform_(-1.0, 1.0)
+        # Past the largest finite bf16 once rounded: the saturated big half.
+        A_t.view(-1)[::97] = 3.3961e38
+        A_t.view(-1)[1::97] = -3.3961e38
+        B_t.view(-1)[::89] = 1.0e-30
+        for m, k, pipeline, knobs in (
+            (32, 16, "compv4", {}),
+            (16, 32, "mem", {"unroll_k": True}),
+        ):
+            with self.subTest(atom=(m, k), pipeline=pipeline, knobs=knobs):
+                spec = ImplicitGemmConvSpec(
+                    problem=problem,
+                    data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                    tile_m=64,
+                    tile_n=64,
+                    tile_k=32,
+                    warp_m=2,
+                    warp_n=2,
+                    warp_tile_m=m,
+                    warp_tile_n=m,
+                    warp_tile_k=k,
+                    pipeline=pipeline,
+                    epilogue="cshuffle",
+                    **knobs,
+                )
+                got = _launch_fwd(spec, GPU_ARCH, A_t, B_t)
+                want = _launch_fwd(
+                    replace(spec, name="emulated", lds_k_pad=4), GPU_ARCH, A_t, B_t
+                )
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "pre-split result differs from the emulated one",
+                )
 
 
 def _assert_case_ran(test, ok: bool, why: str) -> None:

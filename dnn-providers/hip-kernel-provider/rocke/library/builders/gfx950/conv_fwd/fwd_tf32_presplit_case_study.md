@@ -68,6 +68,9 @@ warp grids.
   against the lowering's cap on all 2^16 bf16 patterns; which configurations
   take the pre-split tiles. `TestConvFwdTf32Build` checks the pre-split kernels
   issue only physical BF16 MFMAs, three per logical MMA, from bf16 LDS reads.
+* `TestConvFwdTf32PresplitBitExact` (GPU, gfx950): a pre-split kernel and the
+  same kernel on the emulated path (row pad 4) agree bit for bit, on inputs
+  that include values whose bf16 rounding overflows.
 * `TestConvFwdFp32Tf32Correctness` (GPU) runs every pipeline, 2-D and 3-D,
   against an fp64 reference of the TF32-rounded inputs.
 * Byte identity: the gfx950 TF32 parity configs (54, 55, 58, 62, 82) take the
