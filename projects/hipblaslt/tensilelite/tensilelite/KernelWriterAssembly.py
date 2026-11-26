@@ -20746,6 +20746,9 @@ class KernelWriterAssembly(KernelWriter):
     vgprBf16Mask: int = -1        # mask constant (0xffff0000) for extracting bf16 bits from f32
     vgprFp32Nan: int = -1         # NaN sentinel used during bf16 saturation/rounding
     vgprBf16Inc: int = -1         # increment constant for bf16 rounding (standard pack path)
+    vgprBf16TempExtra: int = -1   # 3 more rounding temporaries: the pack path then converts the elements of a
+                                  # store interleaved (one temporary each) instead of one after the other
+    sgprBf16Mask2: int = -1       # second lane mask for that interleaved conversion
     # UseSubtileImpl paired dwordx4 store extras (+0..+3 above are reused as pack/perm staging):
     vgprPermAddr: int = -1        # per-lane ds_bpermute byte address (partner_lane*4); constant for the whole batch
     vgprLaneGroupDelta: int = -1  # per-lane lane_group*8: M-row byte offset added to addrDVgpr for the dwordx4 store
@@ -21607,8 +21610,20 @@ class KernelWriterAssembly(KernelWriter):
         # register here comes off the store batch and can drop it to single elements.
         cachelineAlignTmp = self.vgprPool.checkOut(1, tag="subtileCachelineAlignTmp") \
                   if (permForRing and storeCachelineAlignEnabled(kernel)) else -1
+        # gfx11 has no f32 -> bf16 conversion instruction: each element takes four dependent vector ALU
+        # instructions through one temporary and one lane mask, a chain bound by latency.  With one
+        # temporary per element of a store the chains are emitted interleaved (PackData_BF16).
+        bf16TempExtra = -1
+        bf16Mask2     = -1
+        if (self.states.archCaps["VgprBank"] and kernel["ISA"][0] == 11 and not kernel.get("UseSubtileImpl")
+            and not self.states.asmCaps["HasBF16CVT"] and not kernel["CompactLoopStore"]
+            and not os.environ.get("TENSILE_BF16_PACK_SEQUENTIAL")):
+          bf16TempExtra = self.vgprPool.checkOut(3, tag="globalWriteElements_bf16TempExtra")
+          bf16Mask2     = self.sgprPool.checkOutAligned(self.states.laneSGPRCount, self.states.laneSGPRCount, tag="globalWriteElements_bf16Mask2", preventOverflow=False)
         cvtVgprStruct = self.BF16CVTVgprStruct(vgprBf16Temp=cvtVgpr, vgprBf16Mask=(cvtVgpr+1), \
                                                vgprFp32Nan=(cvtVgpr+2), vgprBf16Inc=(cvtVgpr+3), \
+                                               vgprBf16TempExtra=bf16TempExtra, \
+                                               sgprBf16Mask2=bf16Mask2, \
                                                vgprPermAddr=(cvtVgpr+4) if kernel.get("UseSubtileImpl") else -1, \
                                                vgprLaneGroupDelta=(cvtVgpr+5) if kernel.get("UseSubtileImpl") else -1, \
                                                vgprAddrScratch=(cvtVgpr+6) if kernel.get("UseSubtileImpl") else -1, \
@@ -21965,6 +21980,9 @@ class KernelWriterAssembly(KernelWriter):
       self.vgprPool.checkIn(tmpVgpr.idx)
       if cvtVgpr is not None:
         self.vgprPool.checkIn(cvtVgpr)
+        if getattr(cvtVgprStruct, "vgprBf16TempExtra", -1) >= 0:
+          self.vgprPool.checkIn(cvtVgprStruct.vgprBf16TempExtra)
+          self.sgprPool.checkIn(cvtVgprStruct.sgprBf16Mask2)
         if pairRing >= 0:
           self.vgprPool.checkIn(pairRing)
         if pairAddrRing >= 0:

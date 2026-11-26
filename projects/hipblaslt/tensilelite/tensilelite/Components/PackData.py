@@ -88,6 +88,31 @@ class PackData_BF16(PackData):
         ti = rocIsa.getInstance()
 
         module = Module("PackData BF16")
+        # Without a conversion instruction every element is a chain of four dependent vector ALU
+        # instructions.  Given a temporary per element and a second lane mask (gfx11), the chains of the
+        # elements of one store are emitted interleaved, so no instruction waits for the one before
+        # it.  Same instructions on the same values as the sequential path below.
+        tempExtra = getattr(bf16CVTVgprStruct, "vgprBf16TempExtra", -1)
+        mask2     = getattr(bf16CVTVgprStruct, "sgprBf16Mask2", -1)
+        if (gwvw in (2, 4) and tempExtra >= 0 and mask2 >= 0 and tmpVgpr is None
+                and not ti.getAsmCaps()["HasBF16CVT"]):
+            temps = [bf16CVTVgprStruct.vgprBf16Temp] + [tempExtra + i for i in range(3)]
+            masks = [tmpS01, mask2]
+            src   = [formatting(elementSumIdx + vi, inputPrefix, prefixOffset) for vi in range(gwvw)]
+            for vi in range(gwvw):
+                module.add(VBfeU32(dst=vgpr(temps[vi]), src0=vgpr(src[vi]), src1=16, src2=1, comment="Non-Nan case: store lsb of bf16" ))
+            for vi in range(gwvw):
+                module.add(VAdd3U32(dst=vgpr(temps[vi]), src0=vgpr(src[vi]), src1=vgpr(temps[vi]), src2=vgpr(bf16CVTVgprStruct.vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
+            for v0 in range(0, gwvw, 2):
+                for j in range(2):
+                    module.add(VCmpUF32(dst=sgpr(masks[j],laneSGPRC), src0=vgpr(src[v0+j]), src1=vgpr(src[v0+j]), comment="check Nan"))
+                for j in range(2):
+                    module.add(VCndMaskB32(dst=vgpr(src[v0+j]), src0=vgpr(temps[v0+j]), src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(masks[j],laneSGPRC)))
+            for v0 in range(0, gwvw, 2):
+                module.add(VLShiftRightB32(dst=vgpr(src[v0]), shiftHex=16, src=vgpr(src[v0]), comment="convert C to bf16"))
+            for v0 in range(0, gwvw, 2):
+                module.add(VAndOrB32(dst=vgpr(destIdx + v0//2), src0=vgpr(src[v0+1]), src1=vgpr(bf16CVTVgprStruct.vgprBf16Mask), src2=vgpr(src[v0]), comment="pack two bf16 to dword"))
+            return module
         if gwvw == 1:
             vgprBf16Temp = bf16CVTVgprStruct.vgprBf16Temp
             vgprBf16Inc = bf16CVTVgprStruct.vgprBf16Inc
