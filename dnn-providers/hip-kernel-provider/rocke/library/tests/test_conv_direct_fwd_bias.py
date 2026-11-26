@@ -285,10 +285,7 @@ def _run(variant, spec, problem=None):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_direct_nongrouped import DirectSplitReduceSpec
-    from kernels.conv.direct_variants import (
-        select_direct_kernel_builder,
-        validate_direct_spec,
-    )
+    from kernels.conv.direct_variants import select_direct_kernel_builder
     from rocke import compile_kernel
     from rocke.runtime.hip_module import Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig

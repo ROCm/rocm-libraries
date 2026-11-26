@@ -278,6 +278,20 @@ class TestFwdBiasKernelCache(unittest.TestCase):
             self.assertEqual(picked, [plain])
 
 
+class TestFwdBiasAotAxis(unittest.TestCase):
+    """ROCKE_AOT_FWD_BIAS lists 0 (the plain binary) and 1 (its bias twin)
+    only; any other value stops the AOT build with the variable named."""
+
+    def test_the_flag_values(self):
+        from kernels.conv.aot_jobs import _fwd_bias_flag
+
+        self.assertIs(_fwd_bias_flag("0"), False)
+        self.assertIs(_fwd_bias_flag("1"), True)
+        for bad in ("2", "-1", "true", "yes", ""):
+            with self.assertRaisesRegex(ValueError, "ROCKE_AOT_FWD_BIAS"):
+                _fwd_bias_flag(bad)
+
+
 class TestFwdBiasValidator(unittest.TestCase):
     def _refused(self, spec, arch, needle):
         from kernels.common.conv_implicit_gemm import is_valid_spec

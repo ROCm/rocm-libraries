@@ -428,14 +428,22 @@ CACHE_SPATIAL_3D: Tuple[bool, ...] = tuple(
 CACHE_DGRAD_TAPK_PREFETCH: Tuple[int, ...] = tuple(
     int(v) for v in _os.environ.get("ROCKE_AOT_DGRAD_TPF", "0").split(",") if v.strip()
 )
+
+
 # The per-output-channel bias of the forward kernels (ImplicitGemmConvSpec.bias,
 # identity tag cbias): False = the plain binary, True = its bias twin, the same
 # job built with the bias epilogue and the trailing (Bias, Bias_bytes) kernargs.
 # Only the plain binaries are built by default; ROCKE_AOT_FWD_BIAS (e.g. "0,1")
 # adds the twins. A twin whose spec cannot add the bias exactly once (split-K,
 # fwd_bias_conflict) is refused by the spec validator like any other job.
+def _fwd_bias_flag(v: str) -> bool:
+    if v not in ("0", "1"):
+        raise ValueError(f"ROCKE_AOT_FWD_BIAS: expected 0 or 1, got {v!r}")
+    return v == "1"
+
+
 CACHE_FWD_BIAS: Tuple[bool, ...] = tuple(
-    bool(int(v))
+    _fwd_bias_flag(v.strip())
     for v in _os.environ.get("ROCKE_AOT_FWD_BIAS", "0").split(",")
     if v.strip()
 )

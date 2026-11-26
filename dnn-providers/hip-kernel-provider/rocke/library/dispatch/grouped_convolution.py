@@ -637,7 +637,7 @@ def _signature(spec: ConvInstanceSpec) -> tuple[dict, ...]:
                 spec.dtype,
                 direction=spec.direction,
                 is_3d=spec.identity.is_3d,
-                bias=bool(getattr(spec.identity, "bias", False)),
+                bias=spec.identity.bias,
             )
         )
     # The MFMA dgrad's own kernel, and the FPROP_SINGLE dgrad variants
@@ -656,7 +656,7 @@ def _signature(spec: ConvInstanceSpec) -> tuple[dict, ...]:
         or direct_dgrad_kernarg_direction(spec.identity.algorithm) == "fwd"
         else spec.direction
     )
-    bias = bool(getattr(spec.identity, "bias", False))
+    bias = spec.identity.bias
     return tuple(
         conv_direct_args_signature(
             spec.dtype, direction=direction, **({"bias": True} if bias else {})
