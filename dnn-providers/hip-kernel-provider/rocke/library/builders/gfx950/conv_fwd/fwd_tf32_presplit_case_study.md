@@ -84,6 +84,26 @@ warp grids.
   TF32 case is re-blessed.
 * Every timed kernel passed the sweep's `--verify`.
 
+## Memory-bound pointwise layers: input refetch and output stores
+
+On large pointwise layers (fp32 output several times the input) the best
+kernels were memory-bound, behind the reference library. `rocprofv3`
+`FETCH_SIZE` / `WRITE_SIZE` against the reference kernel on the same layer:
+
+- The write volume matched (the output once, 16-byte `buffer_store_dwordx4`
+  from the cshuffle epilogue).
+- The fetch volume was several times the input: the N tiles of one M tile are
+  dispatched round-robin to different XCDs, so each re-reads the input tile
+  through its own L2. The existing `chiplet_swizzle` grid remap brings the
+  fetch volume down to the input size, but measured no faster once the stores
+  were fixed, so it stays out of the grid.
+- Marking the fp32 output stores non-temporal (`CACHE_STREAM`) was the lever:
+  `nontemporal_store` (spec knob, name tag `nts`, both engines; the platform
+  `buffer_store_vN_f32` gained a `cachepolicy`) made those layers
+  substantially faster. It slowed compute-bound 3x3 layers, so the AOT grid
+  builds it as a variant next to the 16-byte cshuffle fp32-storage kernels
+  (with and without the register-prefetch loop) and the sweep picks.
+
 ## Not taken
 
 - A row pad of 4 (conflict-free `32x32x16` fragment reads): no gain.

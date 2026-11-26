@@ -1126,10 +1126,10 @@ def _fwd_jobs(
                     spec_kwargs=cfg,
                     caps=caps,
                 )
-                if not unroll_k and not async_dma and _fwd_pgr(
-                    mma_family, da, epilogue, vec_ab
+                for extra in _fwd_store_variants(
+                    mma_family, da, epilogue, vec_ab, vec_c, unroll_k, async_dma
                 ):
-                    pgr_cfg = dict(cfg, prefetch_global_regs=True)
+                    var_cfg = dict(cfg, **extra)
                     yield BuildJob(
                         identity=KernelIdentity(
                             arch=arch,
@@ -1140,10 +1140,10 @@ def _fwd_jobs(
                             dtype_b=db,
                             dtype_d=dd,
                             grouped=grouped,
-                            **pgr_cfg,
+                            **var_cfg,
                         ),
                         direction="fwd",
-                        spec_kwargs=pgr_cfg,
+                        spec_kwargs=var_cfg,
                         caps=caps,
                     )
         yield from _fwd_merged_jobs(
@@ -1179,6 +1179,34 @@ def _fwd_pgr(mma_family: str, dtype_a: str, epilogue: str, vec_ab: int) -> bool:
         and epilogue == "cshuffle"
         and vec_ab == 4
     )
+
+
+def _fwd_store_variants(
+    mma_family: str,
+    dtype_a: str,
+    epilogue: str,
+    vec_ab: int,
+    vec_c: int,
+    unroll_k: bool,
+    async_dma: bool,
+) -> List[dict]:
+    """Extra spec keys of the variants built next to a plain forward kernel.
+
+    The register-prefetch loop (``_fwd_pgr``) next to each plain-loop kernel,
+    and on the 16-byte (4 x fp32) cshuffle stores the non-temporal output
+    store (``nontemporal_store``) next to both: it wins on memory-bound layers
+    with large fp32 outputs and is not built where it cannot apply.
+    """
+    if async_dma or not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
+        return []
+    out = []
+    if not unroll_k:
+        out.append(dict(prefetch_global_regs=True))
+    if vec_c == 4:
+        out.append(dict(nontemporal_store=True))
+        if not unroll_k:
+            out.append(dict(prefetch_global_regs=True, nontemporal_store=True))
+    return out
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -2402,10 +2430,18 @@ def count_jobs(
                 continue
             if direction == "fwd":
                 total += vecs * len(_fwd_k_loops(pipeline)) * layouts
-                # The register-prefetch kernels next to the plain loop.
+                # The register-prefetch and non-temporal-store variants.
                 total += (
-                    sum(_fwd_pgr(mma_family, da, geo[7], v) for v in _VECS)
-                    * len(_VECS)
+                    sum(
+                        len(
+                            _fwd_store_variants(
+                                mma_family, da, geo[7], va, vc, unroll_k, async_dma
+                            )
+                        )
+                        for va in _VECS
+                        for vc in _VECS
+                        for unroll_k, async_dma in _fwd_k_loops(pipeline)
+                    )
                     * layouts
                 )
                 if _fwd_merged_geometry(geo):

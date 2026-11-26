@@ -185,6 +185,9 @@ typedef struct rocke_implicit_gemm_conv_spec
     /* Register-prefetch K loop (ImplicitGemmConvSpec.prefetch_global_regs):
      * the next tile's global reads stay in VGPRs under this tile's MFMAs. */
     bool prefetch_global_regs; /* default false */
+    /* Non-temporal fp32 output stores in the cshuffle epilogue
+     * (ImplicitGemmConvSpec.nontemporal_store). */
+    bool nontemporal_store; /* default false */
 
     /* #8624 vector-sizes-as-args: per-operand load/store vector widths
      * (elements). has_* false => Python None => auto-select (choose_load_vec /

@@ -778,6 +778,7 @@ class TestConvFwdFp32KPack(unittest.TestCase):
                 ("mem", {"async_dma": True}),
                 ("mem", {"prefetch_global_regs": True}),
                 ("compv4", {"prefetch_global_regs": True}),
+                ("compv3", {"nontemporal_store": True}),
             ):
                 for shape in self._CASES:
                     for epilogue in _EPILOGUES:

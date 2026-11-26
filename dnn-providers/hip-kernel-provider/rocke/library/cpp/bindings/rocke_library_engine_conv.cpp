@@ -194,6 +194,8 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.split_k_cluster = dict_int(d, "split_k_cluster", s.split_k_cluster);
     /* The register-prefetch K loop: a different loop body. */
     s.prefetch_global_regs = dict_bool(d, "prefetch_global_regs", s.prefetch_global_regs);
+    /* Non-temporal fp32 output stores: a different store instruction. */
+    s.nontemporal_store = dict_bool(d, "nontemporal_store", s.nontemporal_store);
     /* The wavelet load-wave count sizes the launch block and the load-wave
      * loaders; dropped, a non-default count builds a different kernel. */
     s.num_load_waves = dict_int(d, "num_load_waves", s.num_load_waves);

@@ -60,6 +60,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
     BF16,
+    CACHE_STREAM,
     F32,
     I32,
     IRBuilder,
@@ -369,6 +370,12 @@ class ImplicitGemmConvSpec:
     # this tile's MFMAs. Register-staged loads only (not async_dma, unroll_k or
     # the wavelet pipeline). False (the default) emits none of this.
     prefetch_global_regs: bool = False
+    # Non-temporal (streaming) fp32 output stores in the cshuffle epilogue:
+    # the output is written once and never re-read by the kernel, so the wide
+    # stores bypass cache allocation. Memory-bound layers (large pointwise
+    # outputs) gain; compute-bound ones may not, so the AOT grid builds it as a
+    # variant. False (the default) emits the plain store.
+    nontemporal_store: bool = False
 
     @property
     def block_size(self) -> int:
@@ -474,6 +481,7 @@ class ImplicitGemmConvSpec:
                 f"skc{self.split_k_cluster}": self.split_k_cluster > 0,
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
+                "nts": self.nontemporal_store,
                 # TF32 compute keeps fp32 storage, so nothing else in the name
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
@@ -956,6 +964,10 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _pgr_why = _fwd_prefetch_global_regs_reason(spec)
     if _pgr_why:
         return False, _pgr_why
+    if spec.nontemporal_store and (
+        spec.epilogue != "cshuffle" or spec.data.dtype_d != "fp32"
+    ):
+        return False, ("nontemporal_store needs the cshuffle epilogue with fp32 output")
 
     # Geometry divisibility (mirrors ``spec.validate``).
     if spec.tile_m % (spec.warp_m * spec.warp_tile_m):
@@ -2468,6 +2480,8 @@ def _build_implicit_gemm_conv_impl(
             # the A/B LDS that the cshuffle store then reuses, so a single
             # barrier before the store leaves the re-read racing them.
             epi = dc_replace(epi, war_barriers=(2 if spec.pipeline == "wavelet" else 1))
+            if spec.nontemporal_store:
+                epi = dc_replace(epi, store_cachepolicy=CACHE_STREAM)
             epi.store(
                 b,
                 accs=final_accs_in,

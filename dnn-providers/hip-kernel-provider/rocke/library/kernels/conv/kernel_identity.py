@@ -146,6 +146,9 @@ class KernelIdentity:
     # wgrad only (WgradConvSpec.prefetch_global_regs): the register-prefetch K loop.
     # Left out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
+    # fwd only (ImplicitGemmConvSpec.nontemporal_store): non-temporal fp32
+    # output stores. Left out of the hash while False, like prefetch_addr.
+    nontemporal_store: bool = False
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.
     uniform_k_decode: bool = False
@@ -255,6 +258,8 @@ class KernelIdentity:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
             del fields["prefetch_global_regs"]
+        if not fields["nontemporal_store"]:
+            del fields["nontemporal_store"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
         if not fields["patch"]:

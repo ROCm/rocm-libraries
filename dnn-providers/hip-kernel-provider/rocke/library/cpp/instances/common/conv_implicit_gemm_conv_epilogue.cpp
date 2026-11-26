@@ -510,6 +510,9 @@ void rocke_conv_emit_cshuffle_epilogue(rocke_ir_builder_t* b,
     epi.out_dtype = store_dtype;
     epi.no_alias = spec->cshuffle_no_alias;
     epi.war_barriers = _war_barriers;
+    /* Python: store_cachepolicy=CACHE_STREAM (2) under nontemporal_store. */
+    if(spec->nontemporal_store)
+        epi.store_cachepolicy = 2;
 
     /* AOT: the D descriptor, the grouped k_out base and the store bounds all
      * come from the build context. Python builds them before the K-loop (so

@@ -616,6 +616,8 @@ def _spec_raw(idx: int):
         return _tf32_presplit_spec(idx)
     if 95 <= idx <= 98:
         return _pgr_spec(idx)
+    if 99 <= idx <= 101:
+        return _nts_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1010,6 +1012,20 @@ def _pgr_spec(idx: int):
     if idx == 98:
         spec = replace(spec, unroll_k=True)
     return spec, arch
+
+
+# Non-temporal fp32 output stores (nontemporal_store). Keep in lockstep with
+# make_cfg_nts() in conv_implicit_gemm_emit.c.
+#   99: config 86 (fp32 16x16x4, mem/cshuffle)
+#  100: config 95 (config 86 with the register-prefetch loop)
+#  101: config 55 (TF32, default epilogue): rejected by both engines
+
+
+def _nts_spec(idx: int):
+    spec, arch = {99: _fp32_k_pack_spec, 100: _pgr_spec, 101: _tf32_spec}[idx](
+        {99: 86, 100: 95, 101: 55}[idx]
+    )
+    return replace(spec, nontemporal_store=True), arch
 
 
 def main() -> int:

@@ -304,6 +304,7 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.split_k = 1; /* inert: the plain (unsplit) forward binary */
     s.split_k_cluster = 0;
     s.prefetch_global_regs = false;
+    s.nontemporal_store = false;
 
     /* #8624 vector-sizes-as-args: default None => auto-select. */
     s.has_vector_size_a = false;
@@ -401,8 +402,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char gm_buf[24];
     char skc_buf[24];
     const char* parts[6];
-    const char* flag_names[8];
-    int flag_on[8];
+    const char* flag_names[9];
+    int flag_on[9];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -460,13 +461,15 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     /* A different K-loop body; only tagged when set. */
     flag_names[6] = "pgr";
     flag_on[6] = s->prefetch_global_regs ? 1 : 0;
+    flag_names[7] = "nts";
+    flag_on[7] = s->nontemporal_store ? 1 : 0;
     /* TF32 compute keeps fp32 storage, so nothing else in the name tells it
      * from an fp32 kernel with the same atom shape. Last, and only when set,
      * so every existing name is unchanged. */
-    flag_names[7] = "tf32";
-    flag_on[7] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    flag_names[8] = "tf32";
+    flag_on[8] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 8, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 9, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1227,6 +1230,14 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "prefetch_global_regs is not supported with %s", what);
         }
+    }
+
+    if(s->nontemporal_store
+       && (s->epilogue == NULL || strcmp(s->epilogue, "cshuffle") != 0 || s->dtype_d == NULL
+           || strcmp(s->dtype_d, "fp32") != 0))
+    {
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "nontemporal_store needs the cshuffle epilogue with fp32 output");
     }
 
     /* Geometry divisibility (mirrors spec.validate). */

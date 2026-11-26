@@ -876,6 +876,22 @@ static int make_cfg_pgr(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
     return 0;
 }
 
+/* Non-temporal fp32 output stores. Mirrors _nts_spec() in
+ * conv_implicit_gemm_emit.py.
+ *   99: config 86 (fp32 16x16x4, mem/cshuffle)
+ *  100: config 95 (config 86 with the register-prefetch loop)
+ *  101: config 55 (TF32, default epilogue): rejected by both engines */
+static int make_cfg_nts(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    int rc = (idx == 99)    ? make_cfg_fp32_k_pack(86, spec, arch)
+             : (idx == 100) ? make_cfg_pgr(95, spec, arch)
+                            : make_cfg_tf32(55, spec, arch);
+    if(rc != 0)
+        return -1;
+    spec->nontemporal_store = true;
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -921,6 +937,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 95 && idx <= 98)
     {
         if(make_cfg_pgr(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 99 && idx <= 101)
+    {
+        if(make_cfg_nts(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

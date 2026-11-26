@@ -486,6 +486,64 @@ class TestConvFwdTf32Presplit(unittest.TestCase):
         self.assertFalse(pre(_spec(16, 32, lds_k_pad=4)))
 
 
+class TestConvFwdNontemporalStore(unittest.TestCase):
+    """``nontemporal_store``: streaming fp32 output stores in the cshuffle
+    epilogue, and the variants the AOT grid builds."""
+
+    def test_stores_carry_the_streaming_policy(self):
+        for tf32 in (False, True):
+            with self.subTest(tf32=tf32):
+                spec = (
+                    _spec(32, 16)
+                    if tf32
+                    else _spec(16, 4, data=ConvDataSpec("fp32", "fp32", "fp32"))
+                )
+                plain = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(spec, arch="gfx950"), arch="gfx950"
+                )
+                nts = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(
+                        replace(spec, nontemporal_store=True), arch="gfx950"
+                    ),
+                    arch="gfx950",
+                )
+                pat = r"call void @llvm\.amdgcn\.raw\.ptr\.buffer\.store\.v\d+i32\(.*, i32 (\d+)\)"
+                self.assertEqual(set(re.findall(pat, plain)), {"0"})
+                self.assertEqual(set(re.findall(pat, nts)), {"2"})
+
+    def test_needs_cshuffle_with_fp32_output(self):
+        ok, why = is_valid_spec(
+            _spec(32, 16, epilogue="default", nontemporal_store=True), "gfx950"
+        )
+        self.assertFalse(ok)
+        self.assertIn("nontemporal_store", why)
+        self.assertEqual(
+            _spec(32, 16, nontemporal_store=True).kernel_name().count("nts"), 1
+        )
+
+    def test_aot_variants(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        nts = [j.identity for j in jobs if j.identity.nontemporal_store]
+        self.assertTrue(nts)
+        for ident in nts:
+            self.assertEqual(ident.vector_size_c, 4)
+            self.assertEqual(ident.split_k, 1)
+            self.assertFalse(ident.async_dma)
+            self.assertIn("-nts-", ident.label())
+            self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+            aj.job_for_identity(ident)
+
+
 def _compile(ir: str, arch: str) -> bytes:
     """comgr code object; skips only when comgr cannot target ``arch``."""
     try:
