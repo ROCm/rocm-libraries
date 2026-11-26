@@ -3838,9 +3838,19 @@ TEST_CASE("GEMM counted model: a wave's LDS loads beyond its WMMAs cost", "[gemm
   const double b44 = counted_us(problem, counted_config(128, 128, 32, 2, 2, 6));
   const double b42 = counted_us(problem, counted_config(128, 64, 32, 2, 2, 9));
   REQUIRE(b42 > 1.2 * b44);
-  // PrefetchLocalRead hides the loads of the 4x2 block.
-  const double b42_plr = counted_us(problem, counted_config(128, 64, 32, 2, 2, 4, 1));
-  REQUIRE(b42_plr < b42);
+}
+
+TEST_CASE("GEMM counted model: the pipelines overlap only with enough waves on a SIMD", "[gemm][gfx1151][counted]") {
+  // One tile of tokens: 16 workgroups of 4 waves on 20 WGPs, one wave per SIMD.  The WMMAs and
+  // the LDS loads then run in turn: about twice the time of the same tiles at 6 per WGP.
+  // (Measured: 2048 x 128 x 6144 with MT128x128x32 285 us; its WMMAs alone need 99 us.  The
+  // model is still below the measurement there.)
+  const double alone = counted_us(counted_problem(2048, 128, 6144), counted_config(128, 128, 32, 2, 2, 6));
+  REQUIRE(alone > 1.9 * 99.0);
+  REQUIRE(alone < 285.0 * 1.1);
+  // Two workgroups per WGP (two LDS buffers) pay the load groups: slower than six per WGP.
+  const auto problem = counted_problem(5120, 768, 8256);
+  REQUIRE(counted_us(problem, counted_config(128, 128, 32, 2, 2, 2)) > 1.2 * counted_us(problem, counted_config(128, 128, 32, 2, 2, 6)));
 }
 
 TEST_CASE("GEMM counted model: a later partial round lasts as long as a full one", "[gemm][gfx1151][counted]") {

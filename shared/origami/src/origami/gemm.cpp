@@ -3393,12 +3393,12 @@ double compute_parallel_reduction_latency(const problem_t& problem,
  * Applies where the architecture has counted costs (heuristics.hpp, counted_costs), to kernels of
  * the 16x16x16 matrix instruction launched one workgroup per tile.  Terms:
  *
- *  - K loop of a wave, per 16 of K: the maximum of two pipelines, its a*b WMMAs and its 2*(a+b)
- *    LDS loads of 16 B per lane (half the LDS time with PrefetchLocalRead).  (a, b: 16x16 blocks
- *    of the tile a wave holds.)
+ *  - K loop of a wave, per 16 of K: two pipelines, its a*b WMMAs and its 2*(a+b) LDS loads of
+ *    16 B per lane.  (a, b: 16x16 blocks of the tile a wave holds.)
  *  - A workgroup of W waves puts W / simds_per_wgp waves on each SIMD of its WGP and a SIMD runs
- *    one WMMA at a time, so a tile occupies its WGP for (W / simds) wave loops.  Below
- *    overlap_waves_per_simd waves on a SIMD, a kernel without PrefetchLocalRead pays its load groups.
+ *    one WMMA at a time, so a tile occupies its WGP for (W / simds) wave loops.  With
+ *    overlap_waves_per_simd waves on a SIMD the two pipelines overlap; a wave alone runs them in
+ *    turn; in between the wave pays its load groups.
  *  - Rounds: the WGPs hold occupancy workgroups each.  The first round spreads the tiles over the
  *    WGPs; a later partial round fills WGPs to their occupancy, so it lasts as long as a full one.
  *  - Global loads: every tile requests its operand bytes from the caches, at the device's cache
@@ -3429,15 +3429,16 @@ static double compute_counted_latency(const problem_t& problem,
   const double tiles = std::ceil(M / mt_m) * std::ceil(N / mt_n);
   const double k16   = std::ceil(K / du) * du / 16.0;  // K steps of the matrix instruction, tail rounded up
 
-  // K loop of one wave per 16 of K (ns): the maximum of two pipelines, its WMMAs and its LDS loads.
-  // Without PrefetchLocalRead, and with fewer than overlap_waves_per_simd waves on the SIMD, the
-  // wave's load groups (issued in pairs) do not run under other waves' WMMAs and add their time.
+  // K loop of one wave per 16 of K (ns): two pipelines, its WMMAs and its LDS loads.  With
+  // overlap_waves_per_simd waves on the SIMD they run in parallel (the maximum).  A wave alone on
+  // its SIMD runs them one after the other (the sum).  In between, the wave's load groups (issued
+  // in pairs) do not run under other waves' WMMAs and add their time.
   const double loads       = 2.0 * (a + b);
-  const bool   plr         = tp.prefetch_local_read > 0;
   const double step_wmma   = a * b * cost.wmma_ns;
-  const double step_lds    = loads * cost.lds_load_ns * (plr ? 0.5 : 1.0);
+  const double step_lds    = loads * cost.lds_load_ns;
   const double step_shared = std::max(step_wmma, step_lds);
-  const double step_alone  = std::max(step_wmma + (plr ? 0.0 : (a + b) * cost.mem_group_ns), step_lds);
+  const double step_few    = std::max(step_wmma + (a + b) * cost.mem_group_ns, step_lds);
+  const double step_alone  = step_wmma + step_lds;
   const double per_simd    = waves / simds;  // waves of one workgroup on a SIMD
   // A workgroup's waves must be a multiple of the SIMDs to load them evenly; otherwise the
   // fullest SIMD holds ceil(W / simds) of them.
@@ -3446,8 +3447,9 @@ static double compute_counted_latency(const problem_t& problem,
   const double simd_waves  = per_simd >= 1.0 ? std::ceil(per_simd) : std::min(1.0, 2.0 * per_simd);
 
   auto tile_ns = [&](double wgs_on_wgp) {
-    const bool overlap = wgs_on_wgp * waves >= cost.overlap_waves_per_simd * simds;
-    return k16 * (overlap ? step_shared : step_alone) * simd_waves;
+    const double on_simd = wgs_on_wgp * waves / simds;  // waves a SIMD holds
+    const double step    = on_simd >= cost.overlap_waves_per_simd ? step_shared : on_simd > 1.0 ? step_few : step_alone;
+    return k16 * step * simd_waves;
   };
 
   // Rounds of the resident slots.
@@ -3464,17 +3466,20 @@ static double compute_counted_latency(const problem_t& problem,
   const double bytes_a   = data_type_to_bytes(problem.a_dtype);
   const double bytes_b   = data_type_to_bytes(problem.b_dtype);
   const double bytes_d   = data_type_to_bytes(problem.d_dtype);
-  const double requested = tiles * (mt_m * bytes_a + mt_n * bytes_b) * k16 * 16.0;
-  const double path      = requested / cost.cache_load_gb_per_s;  // bytes / (GB/s) = ns
   auto pow2_stride = [](std::size_t stride, double natural) {
     const double s = stride ? static_cast<double>(stride) : natural;
     const double l = std::log2(s);
     return s >= 2048.0 && l == std::floor(l);
   };
-  // T/N: rows of A (weights) and columns of B (activations) are K elements long.
-  const double rate_a = pow2_stride(problem.a_stride_bytes, K * bytes_a) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s;
-  const double rate_b = pow2_stride(problem.b_stride_bytes, K * bytes_b) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s;
-  const double dram   = M * K * bytes_a / rate_a + N * K * bytes_b / rate_b;
+  // T/N: rows of A (weights) and columns of B (activations) are K elements long.  Rows a power of
+  // two apart are read at a lower rate, from the caches and from DRAM.
+  const bool   pow2_a = pow2_stride(problem.a_stride_bytes, K * bytes_a);
+  const bool   pow2_b = pow2_stride(problem.b_stride_bytes, K * bytes_b);
+  const double path   = tiles * k16 * 16.0  // bytes / (GB/s) = ns
+                        * (mt_m * bytes_a / (pow2_a ? cost.cache_pow2_stride_gb_per_s : cost.cache_load_gb_per_s)
+                           + mt_n * bytes_b / (pow2_b ? cost.cache_pow2_stride_gb_per_s : cost.cache_load_gb_per_s));
+  const double dram   = M * K * bytes_a / (pow2_a ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s)
+                        + N * K * bytes_b / (pow2_b ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s);
   loop = std::max({loop, path, dram});
 
   // Epilogue: vector ALU of the store path over all SIMDs, and the stores.
