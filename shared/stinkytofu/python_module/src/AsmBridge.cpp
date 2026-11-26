@@ -123,15 +123,16 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "buffer_atomic_add_f32",
         "ds_load_b128", "ds_load_tr16_b128", "ds_store_b128", "ds_store_b32",
         "flat_load_b32", "flat_store_b32", "global_prefetch_b8", "s_add_co_ci_u32",
-        "s_add_co_i32", "s_add_co_u32", "s_add_u32",
+        "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_u32",
         "s_addk_co_i32", "s_and_b32", "s_ashr_i32", "s_barrier_signal",
         "s_barrier_wait", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32",
-        "s_bitset1_b32", "s_cselect_b32", "s_cmp_eq_u32", "s_cmp_ge_u32",
-        "s_cmp_lt_i32", "s_cmp_lt_u32", "s_code_end", "s_endpgm", "s_getpc_b64",
+        "s_bitset1_b32", "s_cselect_b32", "s_cmp_eq_u32", "s_cmp_ge_i32",
+        "s_cmp_ge_u32", "s_cmp_le_i32", "s_cmp_lt_i32", "s_cmp_lt_u32",
+        "s_code_end", "s_endpgm", "s_getpc_b64",
         "s_lshl2_add_u32", "s_lshl_b32", "s_lshr_b32", "s_load_b32", "s_load_b64",
         "s_max_i32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_hi_u32",
         "s_mul_i32", "s_nop", "s_or_b32", "s_prefetch_inst", "s_setreg_IMM32_b32",
-        "s_sub_co_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt",
+        "s_sub_co_i32", "s_sub_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt",
         "s_wait_idle", "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt",
         "s_wait_tensorcnt", "s_waitcnt", "s_xor_b32",
         "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32", "v_add_co_u32",
@@ -446,8 +447,11 @@ void validateOperandCounts(const HwInstDesc& desc, size_t destCount, size_t srcC
     }
 }
 
+// SCC is not a scalar operand here: the emitter treats every SCC source as implicit and never
+// prints it, so an explicit SCC operand would be dropped from the emitted line. validateOperand
+// also rejects SCC in fields that are not scalar.
 bool isScalarRegister(RegType type) {
-    return type == RegType::S || type == RegType::SCC || type == RegType::VCC ||
+    return type == RegType::S || type == RegType::VCC ||
            type == RegType::VCC_LO || type == RegType::VCC_HI || type == RegType::EXEC ||
            type == RegType::EXEC_LO || type == RegType::EXEC_HI;
 }
@@ -656,6 +660,8 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
     if (fieldRequiresScalar(field.fieldType) && field.fieldType != FieldType::sreg_m0 &&
         !isScalarRegister(operand.reg.type))
         fail(itemIndex, location + " field requires a scalar register");
+    if (operand.reg.type == RegType::SCC)
+        fail(itemIndex, location + " explicit SCC operand is not supported");
     if (desc.microcode == MicrocodeFormat::MC_VOPC && isDest && operandIndex == 0 &&
         operand.reg.type != RegType::S && operand.reg.type != RegType::VCC &&
         operand.reg.type != RegType::VCC_LO && operand.reg.type != RegType::VCC_HI)

@@ -296,6 +296,59 @@ def test_emit_asm_supports_audited_negated_vfma_src0():
     assert "v_fma_f32 v0, -v1, v2, v3" in assembly
 
 
+def test_emit_asm_supports_fmha_bwd_signed_scalar_integer_forms():
+    assembly = emit_asm(
+        "gfx1250",
+        32,
+        [
+            {"kind": "instruction", "mnemonic": "s_add_i32", "dst": [sgpr(0)],
+             "src": [sgpr(1), Register(-4)]},
+            {"kind": "instruction", "mnemonic": "s_sub_i32", "dst": [sgpr(2)],
+             "src": [sgpr(3), Register(5)]},
+            {"kind": "instruction", "mnemonic": "s_cmp_ge_i32",
+             "src": [sgpr(4), Register(-1)]},
+            {"kind": "instruction", "mnemonic": "s_cmp_le_i32",
+             "src": [Register(-2), sgpr(5)]},
+        ],
+    )
+
+    assert (
+        "s_add_i32 s0, s1, -4" in assembly
+        or "s_add_co_i32 s0, s1, -4" in assembly
+    )
+    assert (
+        "s_sub_i32 s2, s3, 5" in assembly
+        or "s_sub_co_i32 s2, s3, 5" in assembly
+    )
+    assert "s_cmp_ge_i32 s4, -1" in assembly
+    assert "s_cmp_le_i32 -2, s5" in assembly
+
+
+_SCC = Register("SCC", 0, 1)
+
+
+# The emitter treats every SCC source as implicit and does not print it, so an explicit SCC
+# operand would emit a line with too few operands (e.g. "s_cmp_ge_i32 0" or "v_mov_b32 v0").
+# Scalar fields reject it as a non-scalar register; every other field rejects SCC itself.
+_EXPLICIT_SCC_CASES = [
+    ("s_cmp_ge_i32", [], [_SCC, Register(0)], "field requires a scalar register"),
+    ("s_cmp_eq_u32", [], [sgpr(1), _SCC], "field requires a scalar register"),
+    ("s_add_i32", [sgpr(0)], [_SCC, sgpr(1)], "field requires a scalar register"),
+    ("s_add_u32", [sgpr(0)], [sgpr(1), _SCC], "field requires a scalar register"),
+    ("s_cselect_b32", [sgpr(0)], [_SCC, sgpr(1)], "field requires a scalar register"),
+    ("s_mov_b32", [sgpr(0)], [_SCC], "field requires a scalar register"),
+    ("v_mov_b32", [vgpr(0)], [_SCC], "explicit SCC operand is not supported"),
+    ("v_add_nc_u32", [vgpr(0)], [_SCC, vgpr(1)], "explicit SCC operand is not supported"),
+]
+
+
+@pytest.mark.parametrize("mnemonic, dst, src, message", _EXPLICIT_SCC_CASES)
+def test_emit_asm_rejects_explicit_scc_operand(mnemonic, dst, src, message):
+    item = {"kind": "instruction", "mnemonic": mnemonic, "dst": dst, "src": src}
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
 def test_emit_asm_supports_t00_descriptor_aliases_and_scalar_vcc_forms():
     assembly = emit_asm(
         "gfx1250",
