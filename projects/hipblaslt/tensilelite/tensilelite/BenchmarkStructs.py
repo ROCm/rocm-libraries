@@ -120,6 +120,15 @@ def checkCDBufferAndStrides(problemType, problemSizes, isCEqualD):
                         .format(ldd, ldc))
 
 
+def singleBoolArg(name, value):
+    """Read a client switch written as [True]/[False] or as a bare boolean."""
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    if type(value) is not bool:
+        printExit("%s must be [True] or [False]." % name)
+    return value
+
+
 class BenchmarkProcess:
     """Representation of benchmarking parameters and resulting steps"""
 
@@ -217,6 +226,8 @@ class BenchmarkProcess:
         factorDimConf  = ""
         deviceScalarAlphaModes = None
         icacheFlush = None
+        useNullBias = None
+        useNullScaleAlphaVec = None
         gateTypesConf = ""
         if "BenchmarkFinalParameters" in config:
             sizes          = config["BenchmarkFinalParameters"][0]["ProblemSizes"]
@@ -246,6 +257,14 @@ class BenchmarkProcess:
                   if icacheFlush is not None:
                     printExit("Duplicated ICacheFlush.")
                   icacheFlush = bfp["ICacheFlush"]
+                if "UseNullBias" in bfp:
+                  if useNullBias is not None:
+                    printExit("Duplicated UseNullBias.")
+                  useNullBias = singleBoolArg("UseNullBias", bfp["UseNullBias"])
+                if "UseNullScaleAlphaVec" in bfp:
+                  if useNullScaleAlphaVec is not None:
+                    printExit("Duplicated UseNullScaleAlphaVec.")
+                  useNullScaleAlphaVec = singleBoolArg("UseNullScaleAlphaVec", bfp["UseNullScaleAlphaVec"])
                 if "GateTypeArgs" in bfp:
                   if gateTypesConf:
                     printExit("Duplicated GateTypeArgs.")
@@ -256,6 +275,9 @@ class BenchmarkProcess:
 
         if icacheFlush is None:
           icacheFlush = [False,]
+        if useNullScaleAlphaVec and deviceScalarAlphaModes and any(deviceScalarAlphaModes):
+          printExit("UseNullScaleAlphaVec cannot run with DeviceScalarAlpha True: "
+                    "the device-scalar alpha is read through the scaleAlphaVec pointer.")
 
         self.problemSizes = ProblemSizes(self.problemType, sizes)
         checkCDBufferAndStrides(self.problemType, self.problemSizes, globalParameters["CEqualD"])
@@ -265,6 +287,8 @@ class BenchmarkProcess:
         self.factorDimArgs  = FactorDimArgs(self.problemType, factorDimConf)
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
         self.icacheFlushArgs = icacheFlush
+        self.useNullBias = bool(useNullBias)
+        self.useNullScaleAlphaVec = bool(useNullScaleAlphaVec)
         self.gateTypesArgs = GateTypeArgs(self.problemType, gateTypesConf)
 
         commonPrefix = f"{keyPathPrefix}.BenchmarkCommonParameters" if keyPathPrefix \
@@ -348,7 +372,9 @@ class BenchmarkProcess:
                 self.icacheFlushArgs, \
                 self.benchmarkStepIdx, \
                 gateTypeArgs=self.gateTypesArgs,
-                deviceScalarAlphaModes=self.deviceScalarAlphaModes)
+                deviceScalarAlphaModes=self.deviceScalarAlphaModes,
+                useNullBias=self.useNullBias,
+                useNullScaleAlphaVec=self.useNullScaleAlphaVec)
         self.benchmarkSteps.append(benchmarkStep)
         self.benchmarkStepIdx += 1
 
@@ -419,7 +445,7 @@ def constructLazyForkPermutations(forkParams, paramGroups):
 class BenchmarkStep:
     """A single benchmark step which consists of constant and fork parameters and a set of sizes"""
 
-    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None):
+    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None, useNullBias=False, useNullScaleAlphaVec=False):
         """Basic constructor storing each argument"""
         self.forkParams = forkParams
         self.constantParams = constantParams
@@ -432,6 +458,8 @@ class BenchmarkStep:
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
         self.activationArgs = activationArgs
         self.icacheFlushArgs = icacheFlushArgs
+        self.useNullBias = useNullBias
+        self.useNullScaleAlphaVec = useNullScaleAlphaVec
         self.gateTypeArgs = gateTypeArgs
         self.stepIdx = idx
 

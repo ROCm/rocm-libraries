@@ -347,7 +347,12 @@ namespace TensileLite
                     = args["activation-enum-args"].as<std::vector<ActivationType>>();
             m_streamKHybridMode = resolveHybridAssignmentPolicies(args);
             if(args.count("use-bias"))
-                m_useBias = args["use-bias"].as<int>();
+            {
+                if(args.count("use-null-bias") && args["use-null-bias"].as<bool>() == true)
+                    m_useBias = 0;
+                else
+                    m_useBias = args["use-bias"].as<int>();
+            }
             if(args.count("bias-source"))
                 m_biasSrc = args["bias-source"].as<int>();
             if(args.count("use-gate-residual"))
@@ -359,7 +364,12 @@ namespace TensileLite
             if(args.count("use-scaleCD"))
                 m_useScaleCD = args["use-scaleCD"].as<bool>();
             if(args.count("use-scaleAlphaVec"))
-                m_useScaleAlphaVec = args["use-scaleAlphaVec"].as<int>();
+            {
+                if(args.count("use-null-scaleAlphaVec") && args["use-null-scaleAlphaVec"].as<bool>() == true)
+                    m_useScaleAlphaVec = 0;
+                else
+                    m_useScaleAlphaVec = args["use-scaleAlphaVec"].as<int>();
+            }
             if(!validScaleAlphaVecMode(m_useScaleAlphaVec))
                 throw std::invalid_argument("use-scaleAlphaVec must be 0, 1, 2, 3, 5, 6, or 7");
             if(args["device-scalar-alpha"].empty())
