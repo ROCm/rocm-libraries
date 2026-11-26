@@ -301,6 +301,36 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
 
     return module
 
+def _wgmDivide(writer, kernel, **kw):
+    """scalarUInt24DivideAndRemainder with a scalar shortcut for a power-of-two divisor (gfx11).
+
+    The general division runs an f64 reciprocal on every lane of the wave; the workgroup mapping does
+    three of them in every tile's prologue (about 1 us of the 2 to 2.6 us of prologue per round on
+    gfx1151).  WGM is a power of two by default, so the quotient is a shift.  The remainder is not
+    produced on the shortcut: every caller recomputes it from the quotient.
+    """
+    div = scalarUInt24DivideAndRemainder(**kw)
+    try:
+        isGfx11 = kernel["ISA"][0] == 11
+    except KeyError:
+        isGfx11 = False
+    if not isGfx11:
+        return div
+    q, d, dv = kw["qReg"], kw["dReg"], kw["divReg"]
+    slow = Label(label=writer.labels.getNameInc("WGMDivGeneral"), comment="")
+    end  = Label(label=writer.labels.getNameInc("WGMDivEnd"), comment="")
+    module = Module("wgmDivide")
+    module.add(SSubU32(dst=sgpr(q), src0=sgpr(dv), src1=1, comment="divisor - 1"))
+    module.add(SAndB32(dst=sgpr(q), src0=sgpr(q), src1=sgpr(dv), comment="divisor & (divisor - 1): 0 for a power of two"))
+    module.add(SCBranchSCC1(labelName=slow.getLabelName(), comment="not a power of two: general division"))
+    module.add(SFf1B32(dst=sgpr(q), src=sgpr(dv), comment="log2(divisor)"))
+    module.add(SLShiftRightB32(dst=sgpr(q), src=sgpr(d), shiftHex=sgpr(q), comment="quotient = dividend >> log2(divisor)"))
+    module.add(SBranch(end.getLabelName()))
+    module.add(slow)
+    module.add(div)
+    module.add(end)
+    return module
+
 def decodeWGM(kernel, dst, sgprWGM):
     """The signed WorkGroupMapping value packed into the runtime field sgprWGM."""
     module = Module("decodeWGM")
@@ -370,13 +400,13 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
                 module.add(SCBranchSCC1(labelName=wgmLabel.getLabelName(), comment="branch if WGM >= 0"))
                 module.add(SAbsI32(dst=sgpr(wgmAbs), src=sgpr(tmpWGM), comment="abs(WGM)"))
             # note this overwrites blockId2+1
-            module.add(scalarUInt24DivideAndRemainder(qReg=blockId2, dReg=workgroupSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+            module.add(_wgmDivide(writer, kernel, qReg=blockId2, dReg=workgroupSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
             module.add(SMulI32(dst=sgpr(wgSerial2), src0=sgpr(blockId2), src1=sgpr(wgmAbs), comment="quotient * non-magic divisor"))
             module.add(SSubU32(dst=sgpr(wgSerial2), src0=sgpr(workgroupSecond), src1=sgpr(wgSerial2), comment="%s=remainder"%workgroupSecond))
             module.add(SMulI32(dst=sgpr(wgSerial2), src0=sgpr(wgSerial2), src1=sgpr(numWorkgroupsFirst), comment="(wg1 %% WGM)*%s"%numWorkgroupsFirst))
             module.add(SAddU32(dst=sgpr(wgSerial2), src0=sgpr(wgSerial2), src1=sgpr(workgroupFirst), comment="wgSerial = wg0 + (wg1 %% WGM)*%s"%numWorkgroupsFirst))
 
-            module.add(scalarUInt24DivideAndRemainder(qReg=wgmDivisor, dReg=numWorkgroupsSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+            module.add(_wgmDivide(writer, kernel, qReg=wgmDivisor, dReg=numWorkgroupsSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
             module.add(SMulI32(dst=sgpr(wgmDivisor2), src0=sgpr(wgmAbs), src1=sgpr(wgmDivisor), comment="quotient * non-magic divisor"))
             module.add(SSubU32(dst=sgpr(wgmDivisorMagicNumber), src0=sgpr(numWorkgroupsSecond), src1=sgpr(wgmDivisor2), comment="%s=remainder"%numWorkgroupsSecond))
             module.add(SCmpEQU32(src0=sgpr(wgmDivisorMagicNumber), src1=0, comment="remainder == 0 ?"))
@@ -388,7 +418,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
             # For WGM >= 1
             # WorkGroup0 = wgSerial2 / wgmDivisor
             # WorkGroup1 = wgSerial2 - (wgmDivisor * WorkGroup0)
-            module.add(scalarUInt24DivideAndRemainder(qReg=workgroupFirst, dReg=wgSerial2, divReg=wgmDivisor, rReg=workgroupSecond, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
+            module.add(_wgmDivide(writer, kernel, qReg=workgroupFirst, dReg=wgSerial2, divReg=wgmDivisor, rReg=workgroupSecond, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
             module.add(SMulI32(dst=sgpr(workgroupSecond), src0=sgpr(workgroupFirst), src1=sgpr(wgmDivisor), comment="quotient * non-magic divisor"))
             module.add(SSubU32(dst=sgpr(workgroupSecond), src0=sgpr(wgSerial2), src1=sgpr(workgroupSecond), comment="%s=remainder"%workgroupSecond))
             module.add(SMulI32(dst=sgpr(blockId2), src0=sgpr(blockId2), src1=sgpr(wgmAbs), comment="blockId * WGM"))

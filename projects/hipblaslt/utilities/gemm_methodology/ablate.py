@@ -19,6 +19,7 @@ wrong results on purpose: they are for timing only.
   empty     end the kernel at its first instruction (the dispatch floor of its grid)
   nobarrier remove every s_barrier
   nowait    remove every s_waitcnt
+  cumode    not an ablation: run the kernel in CU mode (.amdhsa_workgroup_processor_mode 0); results stay correct
 With ABLATE unset the source is not touched."""
 import os, re, subprocess, sys
 
@@ -44,6 +45,8 @@ def ablate(src, what):
             out.append("// ablated: " + line.split("//")[0].strip())
             continue
         out.append(line)
+        if "cumode" in what and re.match(r"^\s*\.amdhsa_wavefront_size32", line):
+            out.append("  .amdhsa_workgroup_processor_mode 0  // cumode")
         if "empty" in what and re.match(r"^label_ASM_Start:", line):
             out.append("s_endpgm  // ablated: empty kernel")
         if "noepi" in what and re.match(r"^label_Summation_End[A-Za-z0-9_]*:", line):
