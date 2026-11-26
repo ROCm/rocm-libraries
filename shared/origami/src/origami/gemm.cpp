@@ -3437,7 +3437,9 @@ static double compute_counted_latency(const problem_t& problem,
   const double per_simd    = waves / simds;  // waves of one workgroup on a SIMD
   // A workgroup's waves must be a multiple of the SIMDs to load them evenly; otherwise the
   // fullest SIMD holds ceil(W / simds) of them.
-  const double simd_waves  = std::ceil(per_simd);
+  // Fewer waves than SIMDs: the workgroups of a WGP share its SIMDs, and are not spread evenly
+  // over them (measured: up to twice the time), so such a workgroup counts as twice its share.
+  const double simd_waves  = per_simd >= 1.0 ? std::ceil(per_simd) : std::min(1.0, 2.0 * per_simd);
 
   auto tile_ns = [&](double wgs_on_wgp) {
     const bool overlap = wgs_on_wgp * waves >= 2.0 * simds;  // two waves per SIMD
