@@ -91,9 +91,11 @@ def _problem(**kw) -> DirectConvProblem:
 # 1x7 with column padding).
 # The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
 # and takes any padding, stride and dilation.
+# The ping-pong MFMA forward also takes valid padding.
 _PADDING_GENERIC_FWD = {
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
+    "direct_fwd_pp_mfma",
     "direct_fwd_smallc_mfma",
     "direct_fwd_smallk_mfma",
     # rows padding 0..2 baked (pad 2: the forward over dY of a pad-0 dgrad)
