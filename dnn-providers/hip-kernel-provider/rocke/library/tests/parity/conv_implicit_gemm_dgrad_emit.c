@@ -273,8 +273,8 @@ static int make_cfg_f32_k_pack(int idx, rocke_dgrad_conv_spec_t* spec, const cha
  * conv_implicit_gemm_dgrad_emit.py (configs 81-87). */
 static int make_cfg_f32_storage_kouter(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
-    const bool tf32 = idx == 81 || idx == 82 || idx == 83 || idx == 87;
-    const int stride = (idx == 82 || idx == 83 || idx == 85) ? 2 : 1;
+    const bool tf32 = idx == 81 || idx == 82 || idx == 83 || idx >= 87;
+    const int stride = (idx == 82 || idx == 83 || idx == 85 || idx == 89) ? 2 : 1;
     spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, stride, stride, 1, 1, 1, 1);
     spec->dtype_a = "fp32";
     spec->dtype_b = "fp32";
@@ -342,10 +342,36 @@ static int make_cfg_f32_storage_kouter(int idx, rocke_dgrad_conv_spec_t* spec, c
         spec->tile_k = 64;
         spec->tap_outer_k = true;
         break;
+    case 88:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 89:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        spec->split_k = 2;
+        spec->epilogue = "cshuffle";
+        break;
+    case 90:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->uniform_k_decode = true;
+        spec->pipeline = "compv3";
+        break;
     default:
         return -1;
     }
-    if(spec->tile_k >= 16)
+    /* 88-90: the default pad, which stages a TF32 K-outer tile pre-split. */
+    if(spec->tile_k >= 16 && idx < 88)
     {
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 4;
@@ -380,7 +406,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_3d(idx, spec, arch);
     if(idx >= 77 && idx <= 80)
         return make_cfg_f32_k_pack(idx, spec, arch);
-    if(idx >= 81 && idx <= 87)
+    if(idx >= 81 && idx <= 90)
         return make_cfg_f32_storage_kouter(idx, spec, arch);
 
     switch(idx)

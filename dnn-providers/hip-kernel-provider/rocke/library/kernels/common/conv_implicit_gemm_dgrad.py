@@ -58,6 +58,7 @@ from math import gcd as _gcd
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
+    BF16,
     F16,
     F32,
     I32,
@@ -110,6 +111,10 @@ from kernels.common._conv_implicit_gemm_common import (
     _load_mma_operand,
     _mfma_issues_per_mma,
     _to_mma_operand,
+    _emit_tf32_presplit_mma,
+    _tf32_presplit_applies,
+    _tf32_presplit_frag,
+    _tf32_presplit_store,
     _tf32_conv_spec_reason,
     _build_wavelet_loaders,
     compute_wavelet_epi_barriers,
@@ -831,6 +836,31 @@ def _kouter_plain_atom_reason(spec: "DgradConvSpec") -> str:
     )
 
 
+def _dgrad_tf32_presplit(spec: "DgradConvSpec") -> bool:
+    """Whether a TF32 dgrad kernel stages its tiles pre-split.
+
+    Each fp32 element is split into its BF16x3 ``big`` / ``small`` halves once,
+    on the way into LDS (the shared ``_tf32_presplit_*`` helpers), instead of
+    in every wave's fragment read: A (dY) M-outer like the forward kernel,
+    ``big`` at columns ``[0, S)`` and ``small`` at ``[S, 2 S)``; B (W) K-outer,
+    ``big`` at columns ``[0, Sb)`` and ``small`` at ``[Sb, 2 Sb)`` of each K row,
+    read through the 16-bit transpose read. Needs the K-outer B tile (the
+    M-outer one scatters every element), the register-staged loads of the
+    plain, tap-outer and uniform-decode K loops (not the wavelet, async or dY
+    halo ones) and an A row stride that keeps every 8-element bf16 fragment
+    16-byte aligned. A K-outer TF32 spec is gfx950-only, where TF32 is the
+    BF16x3 emulation. Mirrors ``_dgrad_tf32_presplit`` in the C++ engine.
+    """
+    if not (spec.data.is_tf32 and spec.lds_k_outer):
+        return False
+    if spec.wave_size != 64 or spec.pipeline == "wavelet":
+        return False
+    if spec.async_dma or spec.dy_halo:
+        return False
+    layout = spec.effective_lds_layout()
+    return layout.swizzle is None and layout.row_stride % 8 == 0
+
+
 def _kouter_f32_b_pad(spec: "DgradConvSpec") -> int:
     """Row pad, in elements, of an fp32-storage K-outer B tile.
 
@@ -840,6 +870,10 @@ def _kouter_f32_b_pad(spec: "DgradConvSpec") -> int:
     a read phase is one row, on 16x16x32 its two rows sit eight apart, which no
     16-byte-aligned stride separates. Mirrors ``_dgrad_kouter_f32_b_pad``.
     """
+    if _dgrad_tf32_presplit(spec):
+        # The pre-split B tile is read by the 16-bit transpose read: a row of
+        # tile_n + pad dwords must not be a multiple of the bank period.
+        return _KOUTER_PAD
     return 0 if spec.data.is_tf32 else _KOUTER_F32_PAD
 
 
@@ -1180,13 +1214,13 @@ class DgradConvSpec:
         remove, so K-outer would be a small pure regression rather than a win.
 
         fp32 storage (``dtype_b`` ``"fp32"``; a TF32 caller also passes
-        ``tf32=True``) reads the K-outer fragment in place, with no transpose
-        read, and trades the M-outer tile's scattered single-dword B stores for
-        one wide store per vector. On gfx950 that is the better layout for the
-        TF32 32x32x16 atom (a read phase is one K row) and for the fp32 16x16x4
-        atom on a B tile at least 32 wide; it is not for the TF32 16x16x32 atom
-        (two K rows per read phase, 2-way) or the fp32 32x32x2 atom, nor for a
-        16-wide fp32 tile, whose rows are too short for the wide store. Those
+        ``tf32=True``) trades the M-outer tile's scattered single-dword B stores
+        for one wide store per vector. TF32 on gfx950 takes it on both BF16x3
+        atoms: there it is the pre-split tile (``_dgrad_tf32_presplit``), whose
+        bf16 halves the 16-bit transpose read fetches. fp32 math reads the
+        fragment in place down k, which on gfx950 is the better layout for the
+        16x16x4 atom on a B tile at least 32 wide, not for the 32x32x2 atom nor
+        for a 16-wide tile, whose rows are too short for the wide store. Those
         need ``tile_n``; without it fp32 storage answers False.
 
         The ``lds_k_outer`` field itself still defaults to False; this is the
@@ -1206,7 +1240,9 @@ class DgradConvSpec:
             if arch != _LDS_K_OUTER_ARCH or tile_n is None or cpg % 2:
                 return False
             if tf32:
-                return warp_tile_n == 32
+                # Both BF16x3 atoms: the K-outer TF32 tile is staged pre-split
+                # (_dgrad_tf32_presplit) and read by the 16-bit transpose read.
+                return warp_tile_n in (16, 32)
             return warp_tile_n == 16 and tile_n >= 32
         if dtype_b not in ("bf16", "fp16"):
             return False
@@ -1248,8 +1284,9 @@ class DgradConvSpec:
         TF32 (BF16x3) on gfx950 reads its eight-element fragment as two
         ``ds_read_b128`` along a row, sixteen rows per 64-dword read phase on
         both atoms: ``tile_k + 4`` puts those sixteen rows in sixteen distinct
-        16-byte bank groups, where ``tile_k + 8`` is 2-way. It answers 4 there
-        too, whether or not the B tile is K-outer (the A tile stays M-outer).
+        16-byte bank groups, where ``tile_k + 8`` is 2-way. It answers 4 for
+        the M-outer B tile only: the K-outer TF32 kernel is staged pre-split,
+        whose bf16 fragments need a row stride that is a multiple of 8.
         """
         if tile_k < 16:
             return None
@@ -1260,7 +1297,9 @@ class DgradConvSpec:
             and dtype_b == "tf32"
             and pipeline != "wavelet"
         ):
-            return _TF32_LDS_K_PAD
+            # A K-outer TF32 tile is staged pre-split, which needs a row stride
+            # that is a multiple of 8: it keeps the default pad.
+            return None if lds_k_outer else _TF32_LDS_K_PAD
         if not _f32_k_pack_applies(
             arch,
             dtype_a=dtype_a,
@@ -2760,18 +2799,34 @@ def _build_tilde_dgrad(
     lds_layout = spec.effective_lds_layout()
     # The staged dY halo tile (DgradConvSpec.dy_halo) replaces the A tile; see
     # dy_halo_lds_rows for its shape.
-    A_smem = b.smem_alloc(
-        ir_dtype_a,
-        lds_layout.storage_shape(spec.dy_halo_lds_rows if spec.dy_halo else block_m),
-        name_hint="A_smem",
-    )
-    if spec.lds_k_outer:
+    # Pre-split TF32 tiles (_dgrad_tf32_presplit): bf16 tiles of the fp32
+    # tiles' bytes, big and small halves side by side in every row.
+    presplit = _dgrad_tf32_presplit(spec)
+    if presplit and not _tf32_presplit_applies(op, spec.data, lds_layout):
+        raise ValueError(
+            f"pre-split TF32 dgrad needs the BF16x3 TF32 atom; {arch} has {op.op_id}"
+        )
+    presplit_col_a = lds_layout.row_stride
+    presplit_col_b = block_n + spec.kouter_b_pad
+    if presplit:
+        A_smem = b.smem_alloc(BF16, (block_m, 2 * presplit_col_a), name_hint="A_smem")
+    else:
+        A_smem = b.smem_alloc(
+            ir_dtype_a,
+            lds_layout.storage_shape(
+                spec.dy_halo_lds_rows if spec.dy_halo else block_m
+            ),
+            name_hint="A_smem",
+        )
+    if presplit:
+        b_shape = (block_k, 2 * presplit_col_b)
+    elif spec.lds_k_outer:
         # K-outer: rows are K, columns are the free axis N. See _KOUTER_PAD for
         # why the stride must not be a multiple of the 32-dword bank period.
         b_shape = (block_k, block_n + spec.kouter_b_pad)
     else:
         b_shape = lds_layout.storage_shape(block_n)
-    B_smem = b.smem_alloc(ir_dtype_b, b_shape, name_hint="B_smem")
+    B_smem = b.smem_alloc(BF16 if presplit else ir_dtype_b, b_shape, name_hint="B_smem")
     # dy_halo=2: the second B buffer of the per-tap double buffer.
     B_smem2 = (
         b.smem_alloc(ir_dtype_b, b_shape, name_hint="B_smem2")
@@ -3075,7 +3130,7 @@ def _build_tilde_dgrad(
     # than a wrong answer, but the guard should state the real invariant.
     _tr_lanes = 8 if spec.wave_size == 32 else 4
     _tr_insn = "ds_load_tr16_b128" if spec.wave_size == 32 else "ds_read_tr16_b64"
-    _b_plain = spec.lds_k_outer and _kouter_plain_read(spec)
+    _b_plain = spec.lds_k_outer and _kouter_plain_read(spec) and not presplit
     if spec.lds_k_outer and not _b_plain and b_per_lane % _tr_lanes != 0:
         raise ValueError(
             f"lds_k_outer needs a B fragment length that is a multiple of "
@@ -3091,7 +3146,14 @@ def _build_tilde_dgrad(
             b, lane
         )
 
-    def _tr_frag(smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int):
+    def _tr_frag(
+        smem: Value,
+        mn_base: Value,
+        k_base: Value,
+        mn_atom: int,
+        n: int,
+        dtype: Optional[Type] = None,
+    ):
         """One MMA operand fragment from a K-outer tile via transpose reads.
 
         Thin binding of :class:`ConvKOuterFragmentReader`, which owns the lane
@@ -3108,8 +3170,25 @@ def _build_tilde_dgrad(
             k_base,
             mn_atom=mn_atom,
             n=n,
-            dtype=_smem_dtype if _smem_dtype is not None else F16,
+            dtype=dtype or (_smem_dtype if _smem_dtype is not None else F16),
         )
+
+    def _presplit_store(loader, smem: Value, staged, small_col: int) -> None:
+        """Split and store values a ``load_global`` staged (pre-split tiles)."""
+        for row, col, v in staged:
+            _tf32_presplit_store(b, smem, row, col, v, loader.load_vec, small_col)
+
+    def _store_a(smem: Value, staged) -> None:
+        if presplit:
+            _presplit_store(a_sync_loader, smem, staged, presplit_col_a)
+        else:
+            a_sync_loader.store_lds(b, smem_dst=smem, staged=staged)
+
+    def _store_b(smem: Value, staged) -> None:
+        if presplit:
+            _presplit_store(b_sync_loader, smem, staged, presplit_col_b)
+        else:
+            b_sync_loader.store_lds(b, smem_dst=smem, staged=staged)
 
     def _kouter_f32_operand(smem: Value, k_row: Value, mn_col: Value, n: int) -> Value:
         """An fp32-storage K-outer B fragment: ``n`` elements down k from
@@ -3134,6 +3213,17 @@ def _build_tilde_dgrad(
 
     def emit_load_phase(k_off: Value, A_dst: Value, B_dst: Value) -> None:
         k_off_capture[0] = k_off
+        if presplit:
+            # Every global read first, then the split stores.
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=dy_descriptor, rsrc=dy_rsrc
+            )
+            b_st = b_sync_loader.load_global(
+                b, tid=tid, descriptor=_b_desc_fn, rsrc=w_rsrc
+            )
+            _store_a(A_dst, a_st)
+            _store_b(B_dst, b_st)
+            return
         a_sync_loader.load(
             b, tid=tid, smem_dst=A_dst, descriptor=dy_descriptor, rsrc=dy_rsrc
         )
@@ -3234,6 +3324,13 @@ def _build_tilde_dgrad(
                 )
                 if a_row_map is not None:
                     a_row = a_row_map(a_row)
+                if presplit:
+                    a_rows.append(
+                        _tf32_presplit_frag(
+                            b, A_src, a_row, col_base, a_per_lane, presplit_col_a
+                        )
+                    )
+                    continue
                 a_rows.append(
                     _load_mma_operand(
                         b,
@@ -3247,6 +3344,24 @@ def _build_tilde_dgrad(
                 )
             b_cols = []
             for ni in range(mfmas_n):
+                if presplit:
+                    # Both bf16 halves of the K-outer pre-split B tile, by the
+                    # 16-bit transpose read (small Sb columns to the right).
+                    mn_base = b.add(warp_n_off, b.const_i32(ni * spec.warp_tile_n))
+                    k_base = b.const_i32(kk * spec.warp_tile_k)
+                    big = _tr_frag(
+                        B_src, mn_base, k_base, spec.warp_tile_n, b_per_lane, BF16
+                    )
+                    small = _tr_frag(
+                        B_src,
+                        b.add(mn_base, b.const_i32(presplit_col_b)),
+                        k_base,
+                        spec.warp_tile_n,
+                        b_per_lane,
+                        BF16,
+                    )
+                    b_cols.append((big, small))
+                    continue
                 if _b_plain:
                     # fp32 storage: the fragment is read in place down k at
                     # the lane's column, one single-element read per element,
@@ -3290,6 +3405,12 @@ def _build_tilde_dgrad(
                 for mi in range(mfmas_m):
                     for ni in range(mfmas_n):
                         a_op, b_op = a_rows[mi], b_cols[ni]
+                        if presplit:
+                            new_accs[flat] = _emit_tf32_presplit_mma(
+                                b, op, a_op, b_op, new_accs[flat]
+                            )
+                            flat += 1
+                            continue
                         if k_pack > 1:
                             a_op = b.vec_extract(a_op, j)
                             b_op = b.vec_extract(b_op, j)
@@ -3298,7 +3419,12 @@ def _build_tilde_dgrad(
                         flat += 1
             schedule.emit_after_mfma_step(
                 b,
-                ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
+                ds_read_count=(
+                    # Pre-split B: two transpose reads per bf16 half.
+                    (mfmas_m + 2 * mfmas_n) * _ds_reads_per_frag
+                    if presplit
+                    else (mfmas_m + mfmas_n) * _ds_reads_per_frag
+                ),
                 mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom * k_pack,
             )
         return new_accs
@@ -3579,8 +3705,8 @@ def _build_tilde_dgrad(
             b_staged = b_sync_loader.load_global(
                 b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
             )
-            a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
-            b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
+            _store_a(A_smem, a_staged)
+            _store_b(B_smem, b_staged)
             b.sync()
             new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
             b.sync()
@@ -3693,8 +3819,8 @@ def _build_tilde_dgrad(
                 b_staged = b_sync_loader.load_global(
                     b, tid=tid, descriptor=w_tap_fn, rsrc=w_rsrc
                 )
-                a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
-                b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
+                _store_a(A_smem, a_staged)
+                _store_b(B_smem, b_staged)
                 b.sync()
                 new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars))
                 b.sync()

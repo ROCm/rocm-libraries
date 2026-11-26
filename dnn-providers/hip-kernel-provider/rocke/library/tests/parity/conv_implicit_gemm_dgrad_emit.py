@@ -1248,7 +1248,7 @@ def _spec(idx: int):
         return _3d_spec(idx)
     if 77 <= idx <= 80:
         return _f32_k_pack_spec(idx)
-    if 81 <= idx <= 87:
+    if 81 <= idx <= 90:
         return _f32_storage_kouter_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1543,6 +1543,8 @@ def _f32_k_pack_spec(idx: int):
 # pad of DgradConvSpec.default_lds_k_pad. N=2 16x16 C=K=64 3x3 pad 1, 64x64
 # tile, 2x2 warps, 4-wide loads. Keep in lockstep with
 # make_cfg_f32_storage_kouter() in conv_implicit_gemm_dgrad_emit.c.
+# With the row pad of 4 a TF32 K-outer tile is read in place (81-83); with the
+# default pad it is staged pre-split (65, 88-90: _dgrad_tf32_presplit).
 #   81: tf32 32x32x16, tile_k 32, stride 1 tap_outer_k, compv4/cshuffle, pad 4
 #   82: tf32 16x16x32, tile_k 64, stride 2 (tilde sub-GEMMs), mem/default, pad 4
 #   83: tf32 32x32x16, tile_k 32, stride 2, split_k=2, cshuffle (dX width 2)
@@ -1552,8 +1554,11 @@ def _f32_k_pack_spec(idx: int):
 #   86: fp32 16x16x4, tile_k 4, 1x1 warps, stride 1, mem/default (k_pack 1:
 #       one read per B fragment)
 #   87: tf32 16x16x32 M-outer, tile_k 64, stride 1 tap_outer_k, pad 4
+#   88: tf32 32x32x16 pre-split, tile_k 32, stride 1 tap_outer_k, compv4/cshuffle
+#   89: tf32 16x16x32 pre-split, tile_k 64, stride 2, split_k=2, cshuffle
+#   90: tf32 32x32x16 pre-split, tile_k 32, stride 1 uniform_k_decode, compv3
 def _f32_storage_kouter_spec(idx: int):
-    tf32 = idx in (81, 82, 83, 87)
+    tf32 = idx in (81, 82, 83, 87, 88, 89, 90)
     wt, tile_k, stride, kw = {
         81: (
             (32, 32, 16),
@@ -1572,6 +1577,14 @@ def _f32_storage_kouter_spec(idx: int):
         85: ((32, 32, 2), 16, 2, {}),
         86: ((16, 16, 4), 4, 1, dict(warp_m=1, warp_n=1)),
         87: ((16, 16, 32), 64, 1, dict(tap_outer_k=True)),
+        88: (
+            (32, 32, 16),
+            32,
+            1,
+            dict(tap_outer_k=True, pipeline="compv4", epilogue="cshuffle"),
+        ),
+        89: ((16, 16, 32), 64, 2, dict(split_k=2, epilogue="cshuffle")),
+        90: ((32, 32, 16), 32, 1, dict(uniform_k_decode=True, pipeline="compv3")),
     }[idx]
     base = {
         "problem": _cp(
@@ -1602,7 +1615,7 @@ def _f32_storage_kouter_spec(idx: int):
         "vector_size_b": 4,
         "lds_k_outer": idx != 87,
     }
-    if tile_k >= 16:
+    if tile_k >= 16 and idx < 88:
         base["lds_k_pad"] = 4
     base.update(kw)
     if base["epilogue"] == "cshuffle":

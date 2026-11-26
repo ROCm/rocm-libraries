@@ -983,12 +983,13 @@ class TestF32KPack(unittest.TestCase):
 
     def test_default_lds_k_pad_policy_tf32(self):
         # gfx950 TF32: the pad that keeps the 16 rows of a ds_read_b128 phase in
-        # distinct bank groups, M- or K-outer B alike.
+        # distinct bank groups, under an M-outer B tile.
         pad = DgradConvSpec.default_lds_k_pad
         kw = dict(dtype_a="tf32", dtype_b="tf32")
         for tile_k in (16, 32, 64):
             self.assertEqual(pad(arch="gfx950", tile_k=tile_k, **kw), 4)
-        self.assertEqual(pad(arch="gfx950", tile_k=32, lds_k_outer=True, **kw), 4)
+        # K-outer: the pre-split tile keeps the default pad.
+        self.assertIsNone(pad(arch="gfx950", tile_k=32, lds_k_outer=True, **kw))
         self.assertIsNone(pad(arch="gfx942", tile_k=32, **kw))
         self.assertIsNone(pad(arch="gfx950", tile_k=32, pipeline="wavelet", **kw))
         self.assertIsNone(pad(arch="gfx950", tile_k=8, **kw))
@@ -1070,9 +1071,9 @@ class TestF32StorageKOuter(unittest.TestCase):
     def test_default_lds_k_outer_policy(self):
         ko = DgradConvSpec.default_lds_k_outer
         kw = dict(arch="gfx950", dtype_b="fp32", cpg=4)
-        # TF32: the 32x32x16 atom only.
+        # TF32: both BF16x3 atoms (the pre-split tile).
         self.assertTrue(ko(warp_tile_n=32, tile_n=32, tf32=True, **kw))
-        self.assertFalse(ko(warp_tile_n=16, tile_n=64, tf32=True, **kw))
+        self.assertTrue(ko(warp_tile_n=16, tile_n=16, tf32=True, **kw))
         # fp32: the 16x16x4 atom on a B tile at least 32 wide.
         self.assertTrue(ko(warp_tile_n=16, tile_n=32, **kw))
         self.assertFalse(ko(warp_tile_n=16, tile_n=16, **kw))
@@ -1094,6 +1095,12 @@ class TestF32StorageKOuter(unittest.TestCase):
         self.assertEqual(_f32_spec(tile_k=32, lds_k_outer=True).kouter_b_pad, 4)
         tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
         spec = _f32_spec(data=tf32, wt=32, warp_tile_k=16, tile_k=32, lds_k_outer=True)
+        # TF32 pre-split (default A pad): the transpose read's pad.
+        self.assertEqual(spec.kouter_b_pad, 8)
+        # TF32 read in place (an A row stride that is not a multiple of 8).
+        spec = _f32_spec(
+            data=tf32, wt=32, warp_tile_k=16, tile_k=32, lds_k_outer=True, lds_k_pad=4
+        )
         self.assertEqual(spec.kouter_b_pad, 0)
 
     def test_b_reads_are_single_elements_down_k(self):
@@ -1141,7 +1148,7 @@ class TestF32StorageKOuter(unittest.TestCase):
         target = ArchTarget.from_gfx("gfx950")
         for dtype, wt, tile_n, want in (
             ("tf32", 32, 64, True),
-            ("tf32", 16, 64, False),
+            ("tf32", 16, 64, True),
             ("fp32", 16, 32, True),
             ("fp32", 16, 16, False),
             ("fp32", 32, 64, False),

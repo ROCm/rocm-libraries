@@ -225,9 +225,11 @@ class TestTf32KOuter(unittest.TestCase):
     in place down k (eight single-element reads), no transpose read."""
 
     def test_b_fragment_is_eight_reads_down_k(self):
+        # Without the pre-split tile (an A row stride of tile_k + 4).
         for wt, tk in (((16, 16, 32), 64), ((32, 32, 16), 32)):
             with self.subTest(atom=wt):
-                ll = _lower(_build(_spec(wt, tk, lds_k_outer=True), "gfx950"), "gfx950")
+                spec = _spec(wt, tk, lds_k_outer=True, lds_k_pad=4)
+                ll = _lower(_build(spec, "gfx950"), "gfx950")
                 self.assertNotIn("tr16", ll)
                 self.assertNotIn("ds.read.tr", ll)
                 # A: two 4-wide halves per fragment; B: eight scalar reads.
@@ -238,10 +240,28 @@ class TestTf32KOuter(unittest.TestCase):
     def test_row_pads(self):
         from kernels.common.conv_implicit_gemm_dgrad import dgrad_lds_bytes
 
+        # Pre-split (A row stride a multiple of 8): the bf16 B rows take the
+        # transpose read's pad of 8, in the fp32 tile's bytes.
         spec = _spec((32, 32, 16), 32, lds_k_outer=True)
-        # B: tile_k rows of tile_n, no pad; A: M-outer, default pad of 8.
+        self.assertEqual(spec.kouter_b_pad, 8)
+        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 8) + 32 * (64 + 8)) * 4)
+        # An A row stride that is not (pad 4): the fp32 B tile read in place,
+        # no pad.
+        spec = _spec((32, 32, 16), 32, lds_k_outer=True, lds_k_pad=4)
         self.assertEqual(spec.kouter_b_pad, 0)
-        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 8) + 32 * 64) * 4)
+        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 4) + 32 * 64) * 4)
+
+    def test_presplit_reads_bf16_and_issues_the_physical_mfmas(self):
+        for wt, tk, physical in (
+            ((16, 16, 32), 64, "mfma.f32.16x16x32.bf16"),
+            ((32, 32, 16), 32, "mfma.f32.32x32x16.bf16"),
+        ):
+            with self.subTest(atom=wt):
+                ll = _lower(_build(_spec(wt, tk, lds_k_outer=True), "gfx950"), "gfx950")
+                # B through the 16-bit transpose read, no in-kernel split.
+                self.assertRegex(ll, r"ds\.read\.tr16|ds_read_tr16|read\.tr")
+                self.assertNotIn("%xf32_", ll)
+                self.assertIn(physical, ll)
 
 
 class TestTf32Rejections(unittest.TestCase):

@@ -1251,6 +1251,8 @@ class TestConvDgradF32StorageKOuter(unittest.TestCase):
         split_k=1,
         tap_outer=False,
         vec_a=4,
+        lds_k_pad=-1,
+        ret=False,
         **shape,
     ):
         from kernels.common.conv_implicit_gemm import ConvDataSpec
@@ -1295,11 +1297,15 @@ class TestConvDgradF32StorageKOuter(unittest.TestCase):
             vector_size_c=2 if split_k > 1 else 4,
             lds_k_pad=DgradConvSpec.default_lds_k_pad(
                 arch=ARCH, tile_k=tile_k, dtype_a=dt, dtype_b=dt, lds_k_outer=True
-            ),
+            )
+            if lds_k_pad == -1
+            else lds_k_pad,
         )
         ok, why = is_valid_dgrad_spec(spec, ARCH)
         self.assertTrue(ok, why)
         got = _dgrad_run_inprocess(spec, "fp32", poison=True)
+        if ret:
+            return got
         ref = _dgrad_reference(p, "fp32")
         self.assertFalse(torch.isnan(got).any(), "dX has unwritten (NaN) elements")
         err = (got - ref).abs().max().item()
@@ -1317,6 +1323,24 @@ class TestConvDgradF32StorageKOuter(unittest.TestCase):
 
     def test_tf32_32x32x16_split_k(self):
         self._check(tf32=True, wt=32, tile_k=32, split_k=2)
+
+    def test_tf32_16x16x32_in_place_read(self):
+        # An A row stride of tile_k + 4: no pre-split, B read in place.
+        self._check(tf32=True, wt=16, tile_k=64, lds_k_pad=4, K=40)
+
+    def test_tf32_presplit_matches_the_emulated_kernel_bit_for_bit(self):
+        # Pre-split (default pad) against the in-place read of the emulated
+        # atom (pad 4): the same split values and the same three MFMAs in the
+        # same order, so the same bits.
+        import torch
+
+        for wt, tile_k in ((32, 32), (16, 64)):
+            with self.subTest(wt=wt):
+                pre = self._check(tf32=True, wt=wt, tile_k=tile_k, ret=True)
+                emu = self._check(
+                    tf32=True, wt=wt, tile_k=tile_k, lds_k_pad=4, ret=True
+                )
+                self.assertTrue(torch.equal(pre, emu))
 
     def test_fp32_16x16x4_pack4_tap_outer(self):
         self._check(tf32=False, wt=16, tile_k=32, tap_outer=True)

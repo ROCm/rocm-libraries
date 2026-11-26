@@ -269,11 +269,54 @@ static rocke_value_t* _dgrad_kouter_f32_operand(rocke_ir_builder_t* b,
     return rocke_conv_to_mma_operand(b, rocke_b_concat_tree(b, parts, n), is_tf32);
 }
 
+/* Python _dgrad_tf32_presplit: a TF32 dgrad kernel stages its tiles pre-split
+ * (the shared rocke_conv_tf32_presplit_* helpers) -- A M-outer, B K-outer and
+ * read through the 16-bit transpose read -- on the register-staged K loops,
+ * with an A row stride that keeps every 8-element bf16 fragment aligned. */
+static bool _dgrad_tf32_presplit(const rocke_dgrad_conv_spec_t* s)
+{
+    if(!rocke_conv_data_is_tf32(s->mma_dtype) || !s->lds_k_outer)
+        return false;
+    if(s->wave_size != 64 || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+        return false;
+    if(s->async_dma || s->dy_halo)
+        return false;
+    rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
+    return layout.swizzle == NULL && (layout.row_stride % 8) == 0;
+}
+
+/* Python _presplit_store / _store_a / _store_b: split and store the values a
+ * load_global staged (pre-split tiles), else the loader's own LDS store. */
+static void _dgrad_store_staged(rocke_ir_builder_t* b,
+                                const rocke_coalesced_tile_loader_t* loader,
+                                rocke_value_t* smem,
+                                rocke_ctl_staged_t* staged,
+                                bool presplit,
+                                int small_col)
+{
+    if(!presplit)
+    {
+        rocke_coalesced_tile_loader_store_lds(b, loader, smem, staged);
+        return;
+    }
+    for(int i = 0; i < staged->count; ++i)
+        rocke_conv_tf32_presplit_store(b,
+                                       smem,
+                                       staged->vecs[i].row,
+                                       staged->vecs[i].col,
+                                       staged->vecs[i].v,
+                                       loader->load_vec,
+                                       small_col);
+}
+
 /* Python DgradConvSpec.kouter_b_pad: the K-outer B row pad. */
 static int _dgrad_kouter_b_pad(const rocke_dgrad_conv_spec_t* s)
 {
     if(s->dy_halo > 0 && s->dy_halo_kouter_pad > 0)
         return s->dy_halo_kouter_pad;
+    /* The pre-split B tile is read by the 16-bit transpose read. */
+    if(_dgrad_tf32_presplit(s))
+        return ROCKE_DGRAD_KOUTER_PAD;
     if(_dgrad_kouter_plain_read(s))
         return rocke_conv_data_is_tf32(s->mma_dtype) ? 0 : ROCKE_DGRAD_KOUTER_F32_PAD;
     return ROCKE_DGRAD_KOUTER_PAD;
@@ -3612,15 +3655,38 @@ static rocke_kernel_def_t*
     /* The staged dY halo tile (dy_halo) replaces the A tile. */
     int a_shape[2]
         = {spec->dy_halo ? _dgrad_dy_halo_lds_rows(spec) : block_m, lds_layout.row_stride};
+    /* Python presplit (_dgrad_tf32_presplit): bf16 tiles of the fp32 tiles'
+     * bytes, big and small halves side by side in every row. */
+    const bool presplit = _dgrad_tf32_presplit(spec);
+    if(presplit && !rocke_conv_tf32_presplit_applies(op, is_wmma, is_tf32, &lds_layout))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "pre-split TF32 dgrad needs the BF16x3 TF32 atom; %s has %s",
+                        arch,
+                        op->op_id);
+        return NULL;
+    }
+    const int presplit_col_a = lds_layout.row_stride;
+    const int presplit_col_b = block_n + _dgrad_kouter_b_pad(spec);
+    if(presplit)
+        a_shape[1] = 2 * presplit_col_a;
     /* A stays M-outer; only B flips. Mirrors the Python branch. */
     int b_shape_arr[2] = {block_n, lds_layout.row_stride};
-    if(spec->lds_k_outer)
+    if(presplit)
+    {
+        b_shape_arr[0] = block_k;
+        b_shape_arr[1] = 2 * presplit_col_b;
+    }
+    else if(spec->lds_k_outer)
     {
         b_shape_arr[0] = block_k;
         b_shape_arr[1] = block_n + _dgrad_kouter_b_pad(spec);
     }
-    rocke_value_t* A_smem = rocke_b_smem_alloc(b, ab_ir, a_shape, 2, "A_smem");
-    rocke_value_t* B_smem = rocke_b_smem_alloc(b, b_ir, b_shape_arr, 2, "B_smem");
+    rocke_value_t* A_smem
+        = rocke_b_smem_alloc(b, presplit ? rocke_bf16() : ab_ir, a_shape, 2, "A_smem");
+    rocke_value_t* B_smem
+        = rocke_b_smem_alloc(b, presplit ? rocke_bf16() : b_ir, b_shape_arr, 2, "B_smem");
     /* dy_halo=2: the second B buffer of the per-tap double buffer. */
     rocke_value_t* B_smem2
         = spec->dy_halo == 2 ? rocke_b_smem_alloc(b, b_ir, b_shape_arr, 2, "B_smem2") : NULL;
@@ -3894,7 +3960,7 @@ static rocke_kernel_def_t*
     const rocke_type_t* tr_dtype = rocke_conv_tr_elem_dtype(spec->dtype_a);
     /* Python _b_plain: an fp32-storage K-outer B tile is read in place (no
      * transpose read, so none of its lane constants). */
-    const bool b_plain = spec->lds_k_outer && _dgrad_kouter_plain_read(spec);
+    const bool b_plain = spec->lds_k_outer && _dgrad_kouter_plain_read(spec) && !presplit;
     if(spec->lds_k_outer && !b_plain && spec->wave_size == 64)
     {
         /* Python: b.mul(b.mod(lane, b.const_i32(4)), b.const_i32(4)) -- evaluated
@@ -4305,6 +4371,9 @@ static rocke_kernel_def_t*
                     b, _cb_mul, rocke_b_const_i32(b, kk * spec->warp_tile_k * k_pack));
 
                 rocke_value_t* a_rows[ROCKE_CONV_MAX_ACCS];
+                /* Pre-split TF32: the small halves next to a_rows / b_cols. */
+                rocke_value_t* a_small[ROCKE_CONV_MAX_ACCS];
+                rocke_value_t* b_small[ROCKE_CONV_MAX_ACCS];
                 for(int mi = 0; mi < mfmas_m; mi++)
                 {
                     rocke_value_t* a_row = rocke_b_add(
@@ -4314,6 +4383,18 @@ static rocke_kernel_def_t*
                     /* Python a_row_map (the dY halo loop). */
                     if(a_row_map)
                         a_row = (*a_row_map)(a_row);
+                    if(presplit)
+                    {
+                        rocke_conv_tf32_presplit_frag(b,
+                                                      A_smem,
+                                                      a_row,
+                                                      col_base,
+                                                      a_per_lane,
+                                                      presplit_col_a,
+                                                      &a_rows[mi],
+                                                      &a_small[mi]);
+                        continue;
+                    }
                     a_rows[mi] = rocke_conv_load_mma_operand(
                         b, A_smem, a_row, col_base, a_per_lane * k_pack, smem_dtype, is_tf32);
                 }
@@ -4321,6 +4402,40 @@ static rocke_kernel_def_t*
                 rocke_value_t* b_cols[ROCKE_CONV_MAX_ACCS];
                 for(int ni = 0; ni < mfmas_n; ni++)
                 {
+                    if(presplit)
+                    {
+                        /* Python presplit: both bf16 halves of the K-outer
+                         * pre-split B tile, by the 16-bit transpose read
+                         * (small presplit_col_b columns to the right). */
+                        rocke_value_t* mn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
+                        rocke_value_t* mn_base = rocke_b_add(b, warp_n_off, mn_c);
+                        rocke_value_t* k_c = rocke_b_const_i32(b, kk * spec->warp_tile_k);
+                        b_cols[ni] = rocke_conv_tr_frag(b,
+                                                        lane,
+                                                        tr_lane_mod4,
+                                                        tr_grp16,
+                                                        B_src,
+                                                        mn_base,
+                                                        k_c,
+                                                        spec->warp_tile_n,
+                                                        b_per_lane,
+                                                        spec->wave_size,
+                                                        rocke_bf16());
+                        rocke_value_t* sb_c = rocke_b_const_i32(b, presplit_col_b);
+                        rocke_value_t* mn_small = rocke_b_add(b, mn_base, sb_c);
+                        b_small[ni] = rocke_conv_tr_frag(b,
+                                                         lane,
+                                                         tr_lane_mod4,
+                                                         tr_grp16,
+                                                         B_src,
+                                                         mn_small,
+                                                         k_c,
+                                                         spec->warp_tile_n,
+                                                         b_per_lane,
+                                                         spec->wave_size,
+                                                         rocke_bf16());
+                        continue;
+                    }
                     if(b_plain)
                     {
                         /* Python _b_plain: the fragment read in place down k at
@@ -4373,6 +4488,13 @@ static rocke_kernel_def_t*
                         {
                             rocke_value_t* a_op = a_rows[mi];
                             rocke_value_t* b_op = b_cols[ni];
+                            if(presplit)
+                            {
+                                new_accs[flat] = rocke_conv_emit_tf32_presplit_mma(
+                                    b, op, a_op, a_small[mi], b_op, b_small[ni], new_accs[flat]);
+                                flat++;
+                                continue;
+                            }
                             if(k_pack > 1)
                             {
                                 a_op = rocke_b_vec_extract(b, a_op, j);
@@ -4385,11 +4507,11 @@ static rocke_kernel_def_t*
                     }
                 }
 
-                rocke_schedule_policy_emit_after_mfma_step(&schedule,
-                                                           b,
-                                                           (mfmas_m + mfmas_n) * ds_reads_per_frag,
-                                                           mfmas_m * mfmas_n * mfma_issues_per_atom
-                                                               * k_pack);
+                /* Pre-split B: two transpose reads per bf16 half. */
+                const int ds_reads = presplit ? (mfmas_m + 2 * mfmas_n) * ds_reads_per_frag
+                                              : (mfmas_m + mfmas_n) * ds_reads_per_frag;
+                rocke_schedule_policy_emit_after_mfma_step(
+                    &schedule, b, ds_reads, mfmas_m * mfmas_n * mfma_issues_per_atom * k_pack);
             }
         }
         else if(is_wmma)
@@ -4412,17 +4534,34 @@ static rocke_kernel_def_t*
         dy_tctx.k_off = kv;
         w_tctx.k_off = kv;
 
-        rocke_coalesced_tile_loader_load(
-            b, &a_sync_loader, tid, A_smem, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL);
-        rocke_coalesced_tile_loader_load(b,
-                                         &b_sync_loader,
-                                         tid,
-                                         B_smem,
-                                         spec->lds_k_outer ? _tilde_w_descriptor_kouter
-                                                           : _tilde_w_descriptor,
-                                         &w_tctx,
-                                         w_rsrc,
-                                         NULL);
+        if(presplit)
+        {
+            /* Python presplit: every global read first, then the split stores. */
+            rocke_ctl_staged_t a_st;
+            rocke_ctl_staged_t b_st;
+            a_st.count = 0;
+            b_st.count = 0;
+            rocke_coalesced_tile_loader_load_global(
+                b, &a_sync_loader, tid, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL, &a_st);
+            rocke_coalesced_tile_loader_load_global(
+                b, &b_sync_loader, tid, _tilde_w_descriptor_kouter, &w_tctx, w_rsrc, NULL, &b_st);
+            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_st, true, presplit_col_a);
+            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, true, presplit_col_b);
+        }
+        else
+        {
+            rocke_coalesced_tile_loader_load(
+                b, &a_sync_loader, tid, A_smem, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL);
+            rocke_coalesced_tile_loader_load(b,
+                                             &b_sync_loader,
+                                             tid,
+                                             B_smem,
+                                             spec->lds_k_outer ? _tilde_w_descriptor_kouter
+                                                               : _tilde_w_descriptor,
+                                             &w_tctx,
+                                             w_rsrc,
+                                             NULL);
+        }
         rocke_b_sync(b);
 
         rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
@@ -4712,8 +4851,8 @@ static rocke_kernel_def_t*
                                                         w_rsrc,
                                                         NULL,
                                                         &b_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+                _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a);
+                _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b);
                 rocke_b_sync(b);
                 rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
                 emit_mfma_phase(chunk_for.iter_vars, new_accs);
@@ -4870,8 +5009,8 @@ static rocke_kernel_def_t*
                                                     w_rsrc,
                                                     NULL,
                                                     &b_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a);
+            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b);
             rocke_b_sync(b);
 
             rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 4];
