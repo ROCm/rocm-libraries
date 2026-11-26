@@ -546,9 +546,17 @@ class TestConvFwdTf32Isa(unittest.TestCase):
                 if emulated:
                     phys = f"v_mfma_f32_{m}x{m}x{k}_bf16"
                     self.assertEqual(set(mfmas), {phys})
-                    self.assertEqual(len(mfmas), 3 * n_mma)
+                    # Pre-split tiles already carry the three physical BF16
+                    # MMAs per logical one in the IR; the emulated lowering
+                    # expands each TF32 MMA into three.
+                    presplit = any(
+                        "bf16" in str(op.operands[0].type)
+                        for op in _logical_mmas(kernel)
+                    )
+                    self.assertEqual(len(mfmas), (1 if presplit else 3) * n_mma)
                     self.assertIn("v_cvt_pk_bf16_f32", seen)
-                    # 8-wide fp32 fragments: two 128-bit reads each.
+                    # 8-wide fragments: 128-bit reads (two per fp32 fragment,
+                    # one per bf16 half of a pre-split one).
                     self.assertIn("ds_read_b128", seen)
                 else:
                     self.assertEqual(set(mfmas), {f"v_mfma_f32_{m}x{m}x{k}_xf32"})
