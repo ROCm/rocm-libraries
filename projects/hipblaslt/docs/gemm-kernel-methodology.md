@@ -1,0 +1,189 @@
+# GEMM kernel authoring and tuning methodology
+
+This document defines how to author, tune and select hipBLASLt GEMM kernels for one GPU from a
+description of its hardware. It was developed on gfx1151 (Strix Halo) for bf16 and fp16 prefill
+GEMMs with the weights as the transposed operand (`C[rows x tokens] = A^T[rows x K] * B[K x tokens]`,
+`transA = T`, `transB = N`).
+
+The methodology has one rule above all others: **no number is fitted to kernel timings.** Every
+number is one of:
+
+- **S**, a hardware specification or a value the device reports;
+- **C**, a count of instructions or bytes in the kernel;
+- **M**, a device constant measured once by a named micro-benchmark.
+
+Status: steps 1 to 4 and the ledger terms are established with measurements. Section 9 lists what
+is still open.
+
+## 1. Measurement protocol
+
+A timing is valid only if all of these hold.
+
+1. **Pinned clock.** gfx1151 at 2100 MHz with `gpu-freq-scoped run 2100 -- <holder>` (the tool's
+   default mode: soft minimum = maximum). `--cap` only sets the maximum: the driver's governor
+   still lowers the clock when the GPU is not busy all the time, and a bench that spends more time
+   on the host than in the kernel then runs at 1250 to 2040 MHz. `--od` must not be used.
+2. **Clock read back.** Sample `hwmon/freq1_input` and `gpu_busy_percent` during the run. The
+   reading is a slow average: at a real pin it is at the pin from the first sample. A point whose
+   median busy clock differs from the pin by more than 60 MHz is rejected (`unpinned`).
+3. **Kernel time.** Per-call time from the rocprofv3 kernel trace, not host time.
+4. **Cold data.** `--rotating 512` (operands rotate over 512 MB). Report the median of the calls.
+5. **One process per point**, one campaign per board at a time.
+6. **Layout.** Weight rows padded to an odd multiple of 128 B. Activations and output keep their
+   natural strides.
+7. **Auditable.** Store a per-call series with each point (time, kernel time, clock).
+
+Without the pin the same kernel changes by more than 20% between runs, and one board differed
+from the others by 8.6%. With the pin four boards agree within 0.3 to 2.9%.
+
+Tools: `pin_runner.py` (hipblaslt-bench under the pin), `ubench/ubgen.py` and `ubench/ubrun.py`
+(micro-benchmarks), `base_report.py`, `ideal_report.py`, `abl_report.py`, `ledger.py`.
+
+## 2. Hardware characterization
+
+Each constant below comes from a hand-written one-wave assembly kernel (`ubgen.py`), launched
+through HIP and timed as `(T(2N) - T(N)) / N` so that launch and set-up cancel. Values are for
+gfx1151 at 2100 MHz.
+
+| Constant | Micro-benchmark | gfx1151 |
+| --- | --- | --- |
+| Time of one WMMA on a SIMD | `ub_wmma8` | 16.0 to 16.3 ns (33.7 to 34.2 cycles) |
+| WMMA-only ceiling of the device | derived: SIMDs x 8192 flop / WMMA time | 40.2 to 40.9 TFLOPS |
+| Vector ALU instruction (`v_xor`, `v_add`) | `ub_w24_valu*` | 1.3 ns of SIMD time, never hidden |
+| Scalar ALU, satisfied wait, nop, barrier | `ub_w24_salu*`, `_waitcnt*`, `_nop*`, `_barrier*` | 0 between WMMAs |
+| Memory op group after a WMMA, wave alone on its SIMD | `ub_w24_dsload*`, `_bufload*`, `_dsstore*` | 11.6 to 14 ns per group |
+| The same with 2 or more waves on the SIMD | `ub_mw4_*` at 160 waves | 0 to 3% of the loop |
+| LDS load / store round trip | `ub_lat_dsload`, `ub_lat_dsstore` | 18 ns, 19 ns |
+| Global load round trip, cached / from DRAM | `ub_chase_0`, `ub_chase_65536` | 38 ns, 302 to 312 ns |
+| DRAM read bandwidth | `ub_stream_load8_d24` | 238 GB/s |
+| DRAM store bandwidth | `ub_stream_store8_d24` | 218 to 223 GB/s |
+| Workgroup dispatch | `ub_disp_w*` | about 1 ns per wave |
+
+Facts about the execution model, from the same micro-benchmarks:
+
+- **A SIMD runs one WMMA at a time.** 80, 160, 320 and 640 waves of WMMAs take 1x, 2x, 4x and 8x
+  per wave. More waves add no throughput.
+- **A workgroup runs on one WGP.** A W-wave workgroup puts W / 4 waves on each of the 4 SIMDs of
+  its WGP. A WGP delivers 4 WMMA streams whatever the shape of the workgroup.
+- **Residency follows the LDS pool:** 128 KB per WGP divided by the kernel's LDS bytes.
+- **Overlap.** The memory instructions of one wave run under the WMMA of another wave on the same
+  SIMD. They do not run under the WMMA of their own wave.
+- **SIMD balance.** Workgroups of 4, 8 or 16 waves always spread evenly. Workgroups of 1 or 2
+  waves can leave SIMDs unevenly loaded (up to 2x slower).
+
+The compute roofline uses the specified 32-cycle WMMA: `SIMDs x 8192 flop x clock / 32` = 43.0
+TFLOPS at 2100 MHz. The measured WMMA takes about 34 cycles, so **a kernel made only of WMMAs
+reaches 93.5 to 95.1% of that roofline.** Every result is reported against both numbers.
+
+## 3. Roofline
+
+`t_roof = max(2 M N K / peak, (2 K (M + N) + 2 M N) / BW_read)` for 2-byte operands and output.
+
+In T/N the flops per weight byte equal the number of tokens: `2 M N K / (2 M K) = N`. With the
+weights coming from DRAM the problem is compute-bound only above `peak / BW_read` = 181 tokens on
+gfx1151.
+
+## 4. Design rules for a kernel
+
+These follow from section 2. No timing of a GEMM kernel is needed to state them.
+
+1. **Waves per workgroup in {4, 8, 16}**: a multiple of the SIMDs of a WGP.
+2. **At least 2 waves resident per SIMD**: `occupancy x waves >= 8` per WGP. Then loads, LDS
+   traffic, scalar code and waits cost no SIMD time.
+3. **Vector ALU in the K loop near zero.** Each one costs 1.3 ns against 16.1 ns for a WMMA.
+4. **The global-load path must be faster than the WMMAs.** A WGP moves `2 (m + n)` bytes per unit
+   of K for a tile `m x n` through global load, LDS store, barrier and LDS load, and needs
+   `m n x 0.98 ps` of WMMA time. The ratio of the two is proportional to `(m + n) / (m n)`: it is
+   0.74 to 0.95 for tiles of 128x64 to 128x96 (the loop then loses 8 to 18%) and 0.3 to 0.5 for
+   tiles of 256x128 to 256x256.
+5. **All 20 WGPs must hold work for the whole kernel.** A problem whose tiles are not a multiple of
+   the resident slots loses the difference unless K is split over the grid (Stream-K).
+
+## 5. Legal macro tiles
+
+`MT_M = 16 a g0`, `MT_N = 16 b g1`, where `a x b` is the per-wave block of 16x16 WMMA tiles and
+`g0 x g1` the waves of the workgroup. The stride is 16 in both dimensions.
+
+Bounds:
+
+- **VGPRs** (256 per wave): `8 a b` for the f32 accumulator, `8 (a + b) (PLR + 1)` for the
+  operands, `(a g0 + b g1) DepthU / (4 g0 g1)` for the staging of the global loads, about 12 more.
+- **LDS** (64 KB per workgroup): at least `2 DepthU (MT_M + MT_N)` bytes per buffer.
+- **Waves**: rule 1 of section 4.
+- **Occupancy**: rule 2 of section 4, with `occupancy = min(131072 / LDS bytes, VGPR file)`.
+
+TensileLite generates per-wave blocks up to `a b = 12` with `PrefetchLocalRead 1` and up to 16
+(4x4) with `PrefetchLocalRead 0`, which matches the formula.
+
+**Pruning rule.** A macro tile leaves the set only with a reason that holds on every shape. "The
+selection model does not pick it" is not a reason. Valid reasons are: it breaks a rule of section
+4; or another tile has the same or lower cost in every ledger term for every problem size.
+
+## 6. Ideal shapes
+
+For a kernel with tile `m x n`, `W` waves and occupancy `o`, the device holds `R = WGPs x o`
+workgroups. An ideal shape has `rows = m i`, `tokens = n j` and `i j = R r` for an integer `r`:
+whole tiles in both dimensions and whole device rounds. Only the kernel itself can lose time on
+such a shape.
+
+- **Compute-ideal:** `tokens >= 512` (above the 181 of section 3).
+- **Memory-ideal:** one tile of tokens and weights much larger than the caches.
+- **K:** at least three values, multiples of DepthU, with the activation stride not a multiple of
+  4 KB (K not a multiple of 2048 for 2-byte elements). The fit `T = fixed + slope x K` separates
+  the cost per K iteration from the cost per kernel and tile.
+
+The page-aligned activation stride is a separate ledger term, because real models have K = 2048
+and 4096.
+
+## 7. Profiling a kernel
+
+1. **Count** the instructions of the K loop by class (`loopcount.py`).
+2. **Ablate** (`ablate.py`, an assembler launcher that rewrites the kernel source): no WMMA, no
+   global loads, no LDS traffic, no stores, no epilogue, loop skeleton only. The ablated kernels
+   give wrong results on purpose; they are timed on the ideal shapes.
+3. **Thread trace** (`pin_runner.py --att`, rocprofv3 advanced thread trace): hit count and stall
+   per instruction. A WMMA shows as one unit and its time appears in the next wait, so the trace
+   locates waits and the code outside the loop; it does not split the K loop.
+
+Results for the tuned gfx1151 bf16 kernels on a compute-ideal shape (2560 x 640, whole-kernel
+`fixed + slope x K`; the WMMA-only slope is 80.5 ns per unit of K):
+
+| Kernel | Full | No epilogue | No global loads | No WMMA | Skeleton |
+| --- | --- | --- | --- | --- | --- |
+| MT128x80x64 | 27.0 us + 98.3 | 9.8 + 87.0 | 25.1 + 80.1 | 35.2 + 60.2 | 23.9 + 0.9 |
+| MT128x64x64 | 20.9 us + 94.0 | 11.1 + 90.0 | 21.6 + 79.8 | 24.1 + 70.7 | 20.8 + 3.0 |
+
+Reading: the skeleton is free; without global loads the loop runs at the WMMA-only rate; the
+global-load path alone needs 75 to 88% of the WMMA time, which is rule 4 of section 4; the
+epilogue is 10 to 24 us; the rest of the fixed part is present in every variant.
+
+## 8. Loss ledger
+
+For a problem and a kernel, the measured time is explained as a sum of terms. Each term is a
+count times a constant of section 2.
+
+| Term | Formula |
+| --- | --- |
+| WMMA | `2 M N K / 8192 x t_wmma / SIMDs` |
+| Edge | WMMAs of whole tiles over the matrix and of K rounded up to DepthU |
+| Residency | `ceil(tiles / WGPs) x WGPs / tiles` on the tile WMMAs |
+| Wave alone | the memory-op groups when fewer than 8 waves per WGP are resident |
+| Load path | rule 4 of section 4 (model in progress) |
+| Store | output bytes at the DRAM store rate, when not overlapped with compute |
+| Epilogue | vector ALU per 32 output elements x 1.3 ns |
+| Launch floor | time of an empty kernel (measurement in progress) |
+| Memory | operand bytes at the DRAM read rate, for memory-bound problems |
+
+On the 197 real prefill shapes of the gfx1151 bf16 baseline (library pick, median 69.1% of
+roofline) the terms explain 116 shapes within 10%. In the median the WMMA term is 68.7% of the
+measured time, edge 4.7% (up to 35%), store 4.1%, epilogue 2.4%, residency 1.2% (up to 16%).
+
+## 9. Open items
+
+- A sporadic slow mode at large K (rows 16 KB apart): single points are 2 to 4 times slower,
+  decided per process. Cause not established.
+- The page-aligned activation stride.
+- The model of the global-load path against the WMMAs (rule 4).
+- The launch floor of a kernel under the kernel trace.
+- Large macro tiles (16-wave workgroups) on their ideal shapes.
+- gfx1150: the same procedure with its own hardware description.
