@@ -460,11 +460,11 @@ void rocsparse_arguments_config::set_description(options_description& desc)
 
     ("spsv_alg",
       value<rocsparse_int>(&this->b_spsv_alg)->default_value(rocsparse_spsv_alg_default),
-      "Indicates what algorithm to use when running SpSV. Possibly choices are default: 0, limited memory: 1 (default:0)")
+      "Indicates what algorithm to use when running SpSV. Possibly choices are default: 0, CSR algorithm 1: 1, CSR algorithm 2: 2, CSC algorithm 1: 3, CSC algorithm 2: 4 (default:0)")
 
     ("sptrsv_alg",
       value<rocsparse_int>(&this->b_sptrsv_alg)->default_value(rocsparse_sptrsv_alg_default),
-      "Indicates what algorithm to use when running SpTRSV. Possibly choices are default: 0, limited memory: 1 (default:0)")
+      "Indicates what algorithm to use when running SpTRSV. Possibly choices are default: 0, CSR algorithm 1: 1, CSR algorithm 2: 2, CSC algorithm 1: 3, CSC algorithm 2: 4 (default:0)")
 
     ("itilu0_alg",
       value<rocsparse_int>(&this->b_itilu0_alg)->default_value(rocsparse_itilu0_alg_default),
@@ -581,7 +581,10 @@ int rocsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     if(this->b_spsv_alg != rocsparse_spsv_alg_default
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-       && this->b_spsv_alg != rocsparse_spsv_alg_limited_memory
+       && this->b_spsv_alg != rocsparse_spsv_alg_csr_alg1
+       && this->b_spsv_alg != rocsparse_spsv_alg_csr_alg2
+       && this->b_spsv_alg != rocsparse_spsv_alg_csc_alg1
+       && this->b_spsv_alg != rocsparse_spsv_alg_csc_alg2
 #endif
     )
     {
@@ -591,7 +594,10 @@ int rocsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     if(this->b_sptrsv_alg != rocsparse_sptrsv_alg_default
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-       && this->b_sptrsv_alg != rocsparse_sptrsv_alg_limited_memory
+       && this->b_sptrsv_alg != rocsparse_sptrsv_alg_csr_alg1
+       && this->b_sptrsv_alg != rocsparse_sptrsv_alg_csr_alg2
+       && this->b_sptrsv_alg != rocsparse_sptrsv_alg_csc_alg1
+       && this->b_sptrsv_alg != rocsparse_sptrsv_alg_csc_alg2
 #endif
     )
     {

@@ -95,6 +95,25 @@ void testing_spsv_csc_bad_arg(const Arguments& arg)
 #undef PARAMS_BUFFER_SIZE
 #undef PARAMS_ANALYSIS
 #undef PARAMS_SOLVE
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    // The algorithms of another format do not apply to this matrix.
+    for(const rocsparse_spsv_alg other : {rocsparse_spsv_alg_csr_alg1, rocsparse_spsv_alg_csr_alg2})
+    {
+        EXPECT_ROCSPARSE_STATUS(rocsparse_spsv(handle,
+                                               trans,
+                                               alpha,
+                                               mat,
+                                               x,
+                                               y,
+                                               compute_type,
+                                               other,
+                                               rocsparse_spsv_stage_buffer_size,
+                                               buffer_size,
+                                               temp_buffer),
+                                rocsparse_status_invalid_value);
+    }
+#endif
 }
 
 template <typename I, typename J, typename T>

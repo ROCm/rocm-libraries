@@ -48,7 +48,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spsv_alg value_)
     {
         CASE(rocsparse_spsv_alg_default);
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-        CASE(rocsparse_spsv_alg_limited_memory);
+        CASE(rocsparse_spsv_alg_csr_alg1);
+        CASE(rocsparse_spsv_alg_csr_alg2);
+        CASE(rocsparse_spsv_alg_csc_alg1);
+        CASE(rocsparse_spsv_alg_csc_alg2);
 #endif
 #undef CASE
     }
@@ -79,7 +82,10 @@ bool rocsparse::enum_utils::is_invalid(rocsparse_spsv_alg value_)
     {
     case rocsparse_spsv_alg_default:
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    case rocsparse_spsv_alg_limited_memory:
+    case rocsparse_spsv_alg_csr_alg1:
+    case rocsparse_spsv_alg_csr_alg2:
+    case rocsparse_spsv_alg_csc_alg1:
+    case rocsparse_spsv_alg_csc_alg2:
 #endif
     {
         return false;
@@ -105,6 +111,45 @@ bool rocsparse::enum_utils::is_invalid(rocsparse_spsv_stage value_)
 
 namespace rocsparse
 {
+    // The CSR and CSC algorithms apply to the matrices of their format only. Algorithm 2 is not
+    // bitwise reproducible.
+    static rocsparse_status spsv_check_alg([[maybe_unused]] rocsparse_spsv_alg alg,
+                                           [[maybe_unused]] rocsparse_format   format,
+                                           bool*                               reproducible)
+    {
+        *reproducible = true;
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+        switch(alg)
+        {
+        case rocsparse_spsv_alg_default:
+        {
+            return rocsparse_status_success;
+        }
+        case rocsparse_spsv_alg_csr_alg1:
+        case rocsparse_spsv_alg_csr_alg2:
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR((format != rocsparse_format_csr)
+                                                       ? rocsparse_status_invalid_value
+                                                       : rocsparse_status_success,
+                                                   "the algorithm applies to CSR matrices only");
+            *reproducible = (alg == rocsparse_spsv_alg_csr_alg1);
+            return rocsparse_status_success;
+        }
+        case rocsparse_spsv_alg_csc_alg1:
+        case rocsparse_spsv_alg_csc_alg2:
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR((format != rocsparse_format_csc)
+                                                       ? rocsparse_status_invalid_value
+                                                       : rocsparse_status_success,
+                                                   "the algorithm applies to CSC matrices only");
+            *reproducible = (alg == rocsparse_spsv_alg_csc_alg1);
+            return rocsparse_status_success;
+        }
+        }
+#endif
+        return rocsparse_status_success;
+    }
+
     static rocsparse_status spsv(rocsparse_handle            handle,
                                  rocsparse_operation         trans,
                                  const void*                 alpha,
@@ -117,23 +162,9 @@ namespace rocsparse
                                  void*                       temp_buffer)
     {
         ROCSPARSE_ROUTINE_TRACE;
-        rocsparse_format format = mat->format;
-
-        // A CSR matrix with (conjugate) transpose is solved as the CSC matrix without transpose
-        // that shares its arrays, with conjugated values.
-        const bool             limited_memory = rocsparse::is_limited_memory(alg);
-        bool                   conj           = false;
-        _rocsparse_mat_descr   descr_csc;
-        _rocsparse_spmat_descr mat_csc;
-        if(format == rocsparse_format_csr
-           && rocsparse::csrsv_use_limited_memory(trans, limited_memory))
-        {
-            rocsparse::build_csc_from_csr(*mat, mat_csc, descr_csc);
-            conj   = (trans == rocsparse_operation_conjugate_transpose);
-            trans  = rocsparse_operation_none;
-            mat    = &mat_csc;
-            format = rocsparse_format_csc;
-        }
+        const rocsparse_format format = mat->format;
+        bool                   reproducible{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsv_check_alg(alg, format, &reproducible));
 
         switch(format)
         {
@@ -145,10 +176,10 @@ namespace rocsparse
             {
                 size_t buffer_size_analysis = std::numeric_limits<size_t>::max();
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis_buffer_size(
-                    handle, trans, mat, &buffer_size_analysis, limited_memory));
+                    handle, trans, mat, &buffer_size_analysis, reproducible));
                 size_t buffer_size_solve = std::numeric_limits<size_t>::max();
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_solve_buffer_size(
-                    handle, trans, mat, x, y, &buffer_size_solve, limited_memory));
+                    handle, trans, mat, x, y, &buffer_size_solve, reproducible));
                 *buffer_size = rocsparse::max(buffer_size_analysis, buffer_size_solve);
                 *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
                 return rocsparse_status_success;
@@ -161,7 +192,7 @@ namespace rocsparse
                 // yet, instead of relying on the descriptor-wide mat->analysed flag.
                 // The size of temp_buffer is not passed to these stages, so it is not checked.
                 rocsparse_cscsv_info cscsv_info = mat->info->get_cscsv_info();
-                if(!rocsparse::cscsv_is_analyzed(cscsv_info, trans, mat, limited_memory))
+                if(!rocsparse::cscsv_is_analyzed(cscsv_info, trans, mat, reproducible))
                 {
                     RETURN_IF_ROCSPARSE_ERROR(
                         (rocsparse::cscsv_analysis(handle,
@@ -172,7 +203,7 @@ namespace rocsparse
                                                    cscsv_info,
                                                    std::numeric_limits<size_t>::max(),
                                                    temp_buffer,
-                                                   limited_memory)));
+                                                   reproducible)));
                 }
 
                 return rocsparse_status_success;
@@ -192,8 +223,8 @@ namespace rocsparse
                                                                  mat->info->get_cscsv_info(),
                                                                  std::numeric_limits<size_t>::max(),
                                                                  temp_buffer,
-                                                                 limited_memory,
-                                                                 conj));
+                                                                 reproducible,
+                                                                 false));
                 return rocsparse_status_success;
             }
             }
@@ -211,10 +242,10 @@ namespace rocsparse
             {
                 size_t buffer_size_analysis = std::numeric_limits<size_t>::max();
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_buffer_size(
-                    handle, trans, mat, &buffer_size_analysis));
+                    handle, trans, mat, &buffer_size_analysis, reproducible));
                 size_t buffer_size_solve = std::numeric_limits<size_t>::max();
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve_buffer_size(
-                    handle, trans, mat, x, y, &buffer_size_solve));
+                    handle, trans, mat, x, y, &buffer_size_solve, reproducible));
                 *buffer_size = rocsparse::max(buffer_size_analysis, buffer_size_solve);
                 *buffer_size = rocsparse::max(static_cast<size_t>(4), *buffer_size);
                 return rocsparse_status_success;
@@ -223,7 +254,7 @@ namespace rocsparse
             case rocsparse_spsv_stage_preprocess:
             {
                 rocsparse_csrsv_info csrsv_info = mat->info->get_csrsv_info();
-                if(csrsv_info->get(trans, mat->descr->fill_mode) == nullptr)
+                if(!rocsparse::csrsv_is_analyzed(csrsv_info, trans, mat, reproducible))
                 {
                     RETURN_IF_ROCSPARSE_ERROR(
                         (rocsparse::csrsv_analysis(handle,
@@ -232,7 +263,8 @@ namespace rocsparse
                                                    rocsparse_analysis_policy_force,
                                                    rocsparse_solve_policy_auto,
                                                    &csrsv_info,
-                                                   temp_buffer)));
+                                                   temp_buffer,
+                                                   reproducible)));
                 }
 
                 return rocsparse_status_success;
@@ -250,7 +282,9 @@ namespace rocsparse
                                                                  y,
                                                                  rocsparse_solve_policy_auto,
                                                                  mat->info->get_csrsv_info(),
-                                                                 temp_buffer));
+                                                                 temp_buffer,
+                                                                 false,
+                                                                 reproducible));
                 return rocsparse_status_success;
             }
             }

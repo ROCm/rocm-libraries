@@ -27,6 +27,7 @@
 #include "rocsparse_assign_async.hpp"
 #include "rocsparse_common.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_cscsv.hpp"
 #include "rocsparse_csrsv.hpp"
 #include "rocsparse_csrsv_solve_kernel.hpp"
 #include "rocsparse_utility.hpp"
@@ -42,7 +43,8 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
                                         rocsparse_solve_policy      policy,
                                         rocsparse_csrsv_info        csrsv_info,
                                         void*                       temp_buffer,
-                                        bool                        force_conj)
+                                        bool                        force_conj,
+                                        bool                        reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -53,6 +55,37 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
     {
         return rocsparse_status_success;
     }
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    if(!reproducible && trans != rocsparse_operation_none)
+    {
+        RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+            (csrsv_info == nullptr || csrsv_info->get_cscsv_info() == nullptr)
+                ? rocsparse_status_invalid_pointer
+                : rocsparse_status_success,
+            "the analysis without the transposed matrix was not performed");
+
+        _rocsparse_mat_descr   descr_csc;
+        _rocsparse_spmat_descr mat_csc;
+        rocsparse::build_csc_from_csr(*A, mat_csc, descr_csc);
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::cscsv_solve(handle,
+                                   rocsparse_operation_none,
+                                   alpha_datatype,
+                                   alpha,
+                                   alpha_stride,
+                                   &mat_csc,
+                                   x,
+                                   y,
+                                   policy,
+                                   csrsv_info->get_cscsv_info(),
+                                   std::numeric_limits<size_t>::max(),
+                                   temp_buffer,
+                                   false,
+                                   trans == rocsparse_operation_conjugate_transpose));
+        return rocsparse_status_success;
+    }
+#endif
 
     rocsparse_mat_descr descr = A->descr;
     // Check matrix type

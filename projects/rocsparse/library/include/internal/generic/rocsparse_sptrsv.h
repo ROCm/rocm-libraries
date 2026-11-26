@@ -103,11 +103,15 @@ rocsparse_status rocsparse_sptrsv_buffer_size(rocsparse_handle            handle
 *  \p rocsparse_sptrsv supports the following algorithms, selected with \ref rocsparse_sptrsv_input_alg:
 *
 *  <table>
-*  <tr><th>Algorithm                                  <th>Deterministic  <th>Notes
-*  <tr><td>rocsparse_sptrsv_alg_default</td>         <td>Yes</td>        <td>For a CSC matrix without transpose or a CSR matrix with transpose or conjugate transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
-*  <tr><td>rocsparse_sptrsv_alg_limited_memory</td>  <td>No</td>         <td>For a CSC matrix without transpose or a CSR matrix with transpose or conjugate transpose, the transposed structure is not built: once an unknown is computed, its column of \f$op(A)\f$ updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. The analysis is kept in the SpTRSV descriptor regardless of the analysis policy. Other formats and operations use \ref rocsparse_sptrsv_alg_default. </td>
+*  <tr><th>Algorithm                            <th>Format  <th>Deterministic  <th>Notes
+*  <tr><td>rocsparse_sptrsv_alg_default</td>      <td>All</td> <td>Yes</td>        <td>Algorithm 1 of the format of the matrix. </td>
+*  <tr><td>rocsparse_sptrsv_alg_csr_alg1</td>     <td>CSR</td> <td>Yes</td>        <td>With transpose or conjugate transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
+*  <tr><td>rocsparse_sptrsv_alg_csr_alg2</td>     <td>CSR</td> <td>No</td>         <td>Without transpose, same as \ref rocsparse_sptrsv_alg_csr_alg1. With transpose or conjugate transpose, the transposed structure is not built: once an unknown is computed, its row of the matrix updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. </td>
+*  <tr><td>rocsparse_sptrsv_alg_csc_alg1</td>     <td>CSC</td> <td>Yes</td>        <td>Without transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
+*  <tr><td>rocsparse_sptrsv_alg_csc_alg2</td>     <td>CSC</td> <td>No</td>         <td>With transpose or conjugate transpose, same as \ref rocsparse_sptrsv_alg_csc_alg1. Without transpose, the transposed structure is not built: once an unknown is computed, its column of the matrix updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. The analysis is kept in the SpTRSV descriptor regardless of the analysis policy. </td>
 *  </table>
 *
+*  An algorithm for another format than the one of the matrix returns \ref rocsparse_status_invalid_value.
 *
 *  \p rocsparse_sptrsv supports the following
 *  data types for \f$op(A)\f$, \f$x\f$, \f$y\f$, and scalar \f$\alpha\f$:

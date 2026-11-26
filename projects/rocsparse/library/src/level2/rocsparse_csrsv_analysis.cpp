@@ -26,6 +26,7 @@
 
 #include "../conversion/rocsparse_coo2csr.hpp"
 #include "../conversion/rocsparse_csr2coo.hpp"
+#include "rocsparse_cscsv.hpp"
 #include "rocsparse_csrsv.hpp"
 
 #include "../conversion/rocsparse_gcoo2csr.hpp"
@@ -447,13 +448,33 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     return rocsparse_status_success;
 }
 
+bool rocsparse::csrsv_is_analyzed(rocsparse_csrsv_info        info,
+                                  rocsparse_operation         trans,
+                                  rocsparse_const_spmat_descr A,
+                                  bool                        reproducible)
+{
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    if(!reproducible && trans != rocsparse_operation_none)
+    {
+        // The column analysis is stored under the flipped fill mode of the CSC matrix.
+        const rocsparse_fill_mode fill_mode = (A->descr->fill_mode == rocsparse_fill_mode_lower)
+                                                  ? rocsparse_fill_mode_upper
+                                                  : rocsparse_fill_mode_lower;
+        return info->get_cscsv_info() != nullptr
+               && info->get_cscsv_info()->get(rocsparse_operation_none, fill_mode) != nullptr;
+    }
+#endif
+    return info->get(trans, A->descr->fill_mode) != nullptr;
+}
+
 rocsparse_status rocsparse::csrsv_analysis(rocsparse_handle            handle,
                                            rocsparse_operation         trans,
                                            rocsparse_const_spmat_descr A,
                                            rocsparse_analysis_policy   analysis_policy,
                                            rocsparse_solve_policy      solve_policy,
                                            rocsparse_csrsv_info*       p_csrsv_info,
-                                           void*                       temp_buffer)
+                                           void*                       temp_buffer,
+                                           bool                        reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
     // Quick return if possible
@@ -476,6 +497,31 @@ rocsparse_status rocsparse::csrsv_analysis(rocsparse_handle            handle,
                        A,
                        (descr->storage_mode != rocsparse_storage_mode_sorted),
                        rocsparse_status_requires_sorted_storage);
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    if(!reproducible && trans != rocsparse_operation_none)
+    {
+        if(csrsv_info == nullptr)
+        {
+            csrsv_info      = new _rocsparse_csrsv_info();
+            p_csrsv_info[0] = csrsv_info;
+        }
+
+        _rocsparse_mat_descr   descr_csc;
+        _rocsparse_spmat_descr mat_csc;
+        rocsparse::build_csc_from_csr(*A, mat_csc, descr_csc);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis(handle,
+                                                            rocsparse_operation_none,
+                                                            &mat_csc,
+                                                            analysis_policy,
+                                                            solve_policy,
+                                                            csrsv_info->create_cscsv_info(),
+                                                            std::numeric_limits<size_t>::max(),
+                                                            temp_buffer,
+                                                            false));
+        return rocsparse_status_success;
+    }
+#endif
 
     auto info = A->info;
     // Differentiate the analysis policies

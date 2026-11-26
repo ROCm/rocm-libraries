@@ -32,16 +32,19 @@ namespace rocsparse
     rocsparse_status csrsv_zero_pivot(rocsparse_handle     handle,
                                       rocsparse_csrsv_info info,
                                       rocsparse_indextype  indextype,
-                                      void*                position)
+                                      void*                position,
+                                      rocsparse_operation  trans,
+                                      bool                 reproducible)
 
     {
         ROCSPARSE_ROUTINE_TRACE;
 
-        auto numeric_exact_position = (info) ? info->get_singularity_numeric_exact() : nullptr;
+        auto symbolic_position = (info) ? info->get_symbolic_pivot(trans, reproducible) : nullptr;
+        auto numeric_exact_position = (info) ? info->get_exact_pivot(trans, reproducible) : nullptr;
 
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::singularity_get_position_async(handle,
                                                                             1,
-                                                                            info,
+                                                                            symbolic_position,
                                                                             numeric_exact_position,
                                                                             nullptr,
                                                                             handle->pointer_mode,

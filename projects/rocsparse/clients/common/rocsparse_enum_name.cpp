@@ -243,7 +243,10 @@ const char* rocsparse_spsv_alg_name(rocsparse_spsv_alg value)
     {
         CASE(rocsparse_spsv_alg_default);
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-        CASE(rocsparse_spsv_alg_limited_memory);
+        CASE(rocsparse_spsv_alg_csr_alg1);
+        CASE(rocsparse_spsv_alg_csr_alg2);
+        CASE(rocsparse_spsv_alg_csc_alg1);
+        CASE(rocsparse_spsv_alg_csc_alg2);
 #endif
     }
     RETURN_INVALID;
@@ -255,7 +258,10 @@ const char* rocsparse_sptrsv_alg_name(rocsparse_sptrsv_alg value)
     {
         CASE(rocsparse_sptrsv_alg_default);
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-        CASE(rocsparse_sptrsv_alg_limited_memory);
+        CASE(rocsparse_sptrsv_alg_csr_alg1);
+        CASE(rocsparse_sptrsv_alg_csr_alg2);
+        CASE(rocsparse_sptrsv_alg_csc_alg1);
+        CASE(rocsparse_sptrsv_alg_csc_alg2);
 #endif
     }
     RETURN_INVALID;

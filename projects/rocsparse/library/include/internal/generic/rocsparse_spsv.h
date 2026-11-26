@@ -63,11 +63,15 @@ extern "C" {
 *  \p rocsparse_spsv supports the following algorithms:
 *
 *  <table>
-*  <tr><th>Algorithm                                <th>Deterministic  <th>Notes
-*  <tr><td>rocsparse_spsv_alg_default</td>         <td>Yes</td>        <td>For a CSC matrix without transpose or a CSR matrix with transpose or conjugate transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
-*  <tr><td>rocsparse_spsv_alg_limited_memory</td>  <td>No</td>         <td>For a CSC matrix without transpose or a CSR matrix with transpose or conjugate transpose, the transposed structure is not built: once an unknown is computed, its column of \f$op(A)\f$ updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. Other formats and operations use \ref rocsparse_spsv_alg_default. </td>
+*  <tr><th>Algorithm                            <th>Format  <th>Deterministic  <th>Notes
+*  <tr><td>rocsparse_spsv_alg_default</td>      <td>All</td> <td>Yes</td>        <td>Algorithm 1 of the format of the matrix. </td>
+*  <tr><td>rocsparse_spsv_alg_csr_alg1</td>     <td>CSR</td> <td>Yes</td>        <td>With transpose or conjugate transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
+*  <tr><td>rocsparse_spsv_alg_csr_alg2</td>     <td>CSR</td> <td>No</td>         <td>Without transpose, same as \ref rocsparse_spsv_alg_csr_alg1. With transpose or conjugate transpose, the transposed structure is not built: once an unknown is computed, its row of the matrix updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. </td>
+*  <tr><td>rocsparse_spsv_alg_csc_alg1</td>     <td>CSC</td> <td>Yes</td>        <td>Without transpose, the analysis builds the transposed structure and every solve gathers the matrix values. </td>
+*  <tr><td>rocsparse_spsv_alg_csc_alg2</td>     <td>CSC</td> <td>No</td>         <td>With transpose or conjugate transpose, same as \ref rocsparse_spsv_alg_csc_alg1. Without transpose, the transposed structure is not built: once an unknown is computed, its column of the matrix updates the unknowns that depend on it, and the analysis requires a single pass over the matrix. Atomic additions are used, so the results are not bitwise reproducible. </td>
 *  </table>
 *
+*  An algorithm for another format than the one of the matrix returns \ref rocsparse_status_invalid_value.
 *
 *  \p rocsparse_spsv supports \ref rocsparse_indextype_i32 and \ref rocsparse_indextype_i64 index types for
 *  storing the row pointer and column indices arrays of the sparse matrices. \p rocsparse_spsv supports the following

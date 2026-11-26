@@ -38,19 +38,26 @@ namespace rocsparse
     rocsparse_status csrsv_zero_pivot(rocsparse_handle     handle,
                                       rocsparse_csrsv_info info,
                                       rocsparse_indextype  indextype,
-                                      void*                position);
+                                      void*                position,
+                                      rocsparse_operation  trans        = rocsparse_operation_none,
+                                      bool                 reproducible = true);
 
+    // With transpose or conjugate transpose and if not reproducible, the system is solved on
+    // the CSC matrix that shares the arrays (see cscsv_solve), without building the transposed
+    // matrix. The analysis is kept in the csrsv info.
     rocsparse_status csrsv_analysis_buffer_size(rocsparse_handle            handle,
                                                 rocsparse_operation         trans,
                                                 rocsparse_const_spmat_descr A,
-                                                size_t*                     buffer_size);
+                                                size_t*                     buffer_size,
+                                                bool                        reproducible = true);
 
     rocsparse_status csrsv_solve_buffer_size(rocsparse_handle            handle,
                                              rocsparse_operation         trans,
                                              rocsparse_const_spmat_descr A,
                                              rocsparse_const_dnvec_descr x,
                                              rocsparse_const_dnvec_descr y,
-                                             size_t*                     buffer_size);
+                                             size_t*                     buffer_size,
+                                             bool                        reproducible = true);
 
     inline rocsparse_status csrsv_solve_buffer_size(rocsparse_handle            handle,
                                                     rocsparse_operation         trans,
@@ -62,13 +69,19 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
+    bool csrsv_is_analyzed(rocsparse_csrsv_info        info,
+                           rocsparse_operation         trans,
+                           rocsparse_const_spmat_descr A,
+                           bool                        reproducible = true);
+
     rocsparse_status csrsv_analysis(rocsparse_handle            handle,
                                     rocsparse_operation         trans,
                                     rocsparse_const_spmat_descr A,
                                     rocsparse_analysis_policy   analysis_policy,
                                     rocsparse_solve_policy      solve_policy,
                                     rocsparse_csrsv_info*       p_csrsv_info,
-                                    void*                       temp_buffer);
+                                    void*                       temp_buffer,
+                                    bool                        reproducible = true);
 
     rocsparse_status csrsv_solve(rocsparse_handle            handle,
                                  rocsparse_operation         trans,
@@ -81,7 +94,8 @@ namespace rocsparse
                                  rocsparse_solve_policy      policy,
                                  rocsparse_csrsv_info        csrsv_info,
                                  void*                       temp_buffer,
-                                 bool                        force_conj = false);
+                                 bool                        force_conj   = false,
+                                 bool                        reproducible = true);
 
     inline rocsparse_status csrsv_solve(rocsparse_handle            handle,
                                         rocsparse_operation         trans,

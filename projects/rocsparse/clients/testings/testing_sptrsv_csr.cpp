@@ -25,6 +25,8 @@
 #include "rocsparse_clients_sptrsv.hpp"
 #include "testing.hpp"
 
+#include <memory>
+
 struct rocsparse_local_sptrsv
 {
     struct config_t
@@ -825,4 +827,103 @@ void testing_sptrsv_csr_extra(const Arguments& arg)
         status = s;
     }
     EXPECT_ROCSPARSE_STATUS(status, rocsparse_status_invalid_handle);
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    // Under the reuse policy, descriptors of algorithms 1 and 2 share the analysis of the matrix.
+    // Each one must keep its own diagonal and zero pivot, whatever the order of the analyses.
+    // Lower triangular matrix with a zero diagonal entry in row 1.
+    const host_vector<int32_t> hptr = {0, 1, 3, 5, 7};
+    const host_vector<int32_t> hind = {0, 0, 1, 1, 2, 0, 3};
+    const host_vector<double>  hval = {2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 2.0};
+    const host_vector<double>  hx   = {1.0, 1.0, 1.0, 1.0};
+
+    struct case_t
+    {
+        rocsparse_operation  operation;
+        rocsparse_sptrsv_alg alg;
+        rocsparse_solve_mode solve_mode;
+    };
+    const case_t alg1_cases[] = {
+        {rocsparse_operation_transpose,
+         rocsparse_sptrsv_alg_csr_alg1,
+         rocsparse_solve_mode_triangular},
+        {rocsparse_operation_none, rocsparse_sptrsv_alg_csr_alg1, rocsparse_solve_mode_triangular}};
+    const case_t alg2_cases[] = {{rocsparse_operation_transpose,
+                                  rocsparse_sptrsv_alg_csr_alg2,
+                                  rocsparse_solve_mode_triangular},
+                                 {rocsparse_operation_transpose,
+                                  rocsparse_sptrsv_alg_csr_alg2,
+                                  rocsparse_solve_mode_diagonal}};
+
+    for(const bool alg2_last : {false, true})
+    {
+        rocsparse_local_handle       handle;
+        device_dense_vector<int32_t> dptr(hptr);
+        device_dense_vector<int32_t> dind(hind);
+        device_dense_vector<double>  dval(hval);
+        device_dense_vector<double>  dx(hx);
+        device_dense_vector<double>  dy(4);
+        rocsparse_local_spmat        A(4,
+                                4,
+                                7,
+                                dptr,
+                                dind,
+                                dval,
+                                rocsparse_indextype_i32,
+                                rocsparse_indextype_i32,
+                                rocsparse_index_base_zero,
+                                rocsparse_datatype_f64_r,
+                                false);
+        rocsparse_local_dnvec        x(dx);
+        rocsparse_local_dnvec        y(dy);
+        const rocsparse_fill_mode    uplo = rocsparse_fill_mode_lower;
+        CHECK_ROCSPARSE_ERROR(
+            rocsparse_spmat_set_attribute(A, rocsparse_spmat_fill_mode, &uplo, sizeof(uplo)));
+
+        std::vector<case_t> cases;
+        for(const case_t& c : (alg2_last ? alg1_cases : alg2_cases))
+        {
+            cases.push_back(c);
+        }
+        for(const case_t& c : (alg2_last ? alg2_cases : alg1_cases))
+        {
+            cases.push_back(c);
+        }
+
+        std::vector<std::unique_ptr<rocsparse_local_sptrsv>> descrs;
+        for(const case_t& c : cases)
+        {
+            descrs.emplace_back(new rocsparse_local_sptrsv(handle,
+                                                           c.operation,
+                                                           c.alg,
+                                                           rocsparse_datatype_f64_r,
+                                                           rocsparse_datatype_f64_r,
+                                                           rocsparse_analysis_policy_reuse));
+            CHECK_ROCSPARSE_ERROR(rocsparse_sptrsv_set_input(handle,
+                                                             *descrs.back(),
+                                                             rocsparse_sptrsv_input_solve_mode,
+                                                             &c.solve_mode,
+                                                             sizeof(c.solve_mode),
+                                                             nullptr));
+            rocsparse_clients::sptrsv_analysis(handle, *descrs.back(), A, x, y, nullptr);
+        }
+
+        const double alpha = 1.0;
+        for(auto& descr : descrs)
+        {
+            rocsparse_clients::sptrsv_compute(
+                handle, *descr, A, x, y, rocsparse_pointer_mode_host, &alpha, nullptr);
+            int64_t position = -1;
+            EXPECT_ROCSPARSE_STATUS(
+                rocsparse_sptrsv_get_output(handle,
+                                            *descr,
+                                            rocsparse_sptrsv_output_zero_pivot_position,
+                                            &position,
+                                            sizeof(position),
+                                            nullptr),
+                rocsparse_status_zero_pivot);
+            unit_check_scalar<int64_t>(1, position);
+        }
+    }
+#endif
 }

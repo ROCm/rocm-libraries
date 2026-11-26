@@ -83,12 +83,12 @@ rocsparse_status rocsparse::cscsv_analysis_buffer_size(rocsparse_handle         
                                                        rocsparse_operation         trans,
                                                        rocsparse_const_spmat_descr A,
                                                        size_t* buffer_size_in_bytes,
-                                                       bool    limited_memory)
+                                                       bool    reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_checkarg_matrix_properties(A));
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    if(rocsparse::cscsv_use_limited_memory(trans, limited_memory))
+    if(!reproducible && trans == rocsparse_operation_none)
     {
         buffer_size_in_bytes[0] = 0;
         if(A->cols > 0)
@@ -116,12 +116,12 @@ rocsparse_status rocsparse::cscsv_solve_buffer_size(rocsparse_handle            
                                                     rocsparse_const_dnvec_descr x,
                                                     rocsparse_const_dnvec_descr y,
                                                     size_t* buffer_size_in_bytes,
-                                                    bool    limited_memory)
+                                                    bool    reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_checkarg_matrix_properties(A));
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    if(rocsparse::cscsv_use_limited_memory(trans, limited_memory))
+    if(!reproducible && trans == rocsparse_operation_none)
     {
         buffer_size_in_bytes[0] = rocsparse::cscsv_solve_buffer_layout_t(
                                       A->cols, y->batch_count, A->row_type, A->data_type)

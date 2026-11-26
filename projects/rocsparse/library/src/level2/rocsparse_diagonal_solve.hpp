@@ -41,6 +41,7 @@ namespace rocsparse
     rocsparse_status build_spdiag_view(rocsparse_const_spmat_descr A,
                                        rocsparse_operation         trans,
                                        rocsparse_csrsv_info        info,
+                                       bool                        reproducible,
                                        rocsparse::spdiag_view*     view);
 
     rocsparse_status diagonal_solve(rocsparse_handle              handle,
@@ -85,7 +86,8 @@ namespace rocsparse
                                         int64_t                     y_col_stride,
                                         int64_t                     y_batch_stride,
                                         int64_t                     batch_count,
-                                        bool                        conj_x);
+                                        bool                        conj_x,
+                                        bool                        reproducible = true);
 
     rocsparse_status diagonal_solve_csc(rocsparse_handle            handle,
                                         rocsparse_operation         trans,

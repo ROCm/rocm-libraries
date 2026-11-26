@@ -87,6 +87,47 @@ void testing_sptrsv_csc_bad_arg(const Arguments& arg)
     //
     // Bad args of sptrsv is already tested in testing_sptrsv_csr_bad_arg
     //
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    // The algorithms of a format do not apply to the matrices of another format.
+    rocsparse_local_handle   handle;
+    const J                  m     = 100;
+    const I                  nnz   = 100;
+    const rocsparse_datatype ttype = get_datatype<T>();
+    rocsparse_local_dnvec    x(m, (void*)0x4, ttype);
+    rocsparse_local_dnvec    y(m, (void*)0x4, ttype);
+    for(const bool csc : {false, true})
+    {
+        rocsparse_local_spmat                   A(m,
+                                m,
+                                nnz,
+                                (void*)0x4,
+                                (void*)0x4,
+                                (void*)0x4,
+                                get_indextype<I>(),
+                                get_indextype<J>(),
+                                rocsparse_index_base_zero,
+                                ttype,
+                                csc);
+        const std::vector<rocsparse_sptrsv_alg> algs
+            = csc ? std::vector<rocsparse_sptrsv_alg>{rocsparse_sptrsv_alg_csr_alg1,
+                                                      rocsparse_sptrsv_alg_csr_alg2}
+                  : std::vector<rocsparse_sptrsv_alg>{rocsparse_sptrsv_alg_csc_alg1,
+                                                      rocsparse_sptrsv_alg_csc_alg2};
+        for(const rocsparse_sptrsv_alg alg : algs)
+        {
+            rocsparse_sptrsv_descr descr;
+            CHECK_ROCSPARSE_ERROR(rocsparse_create_sptrsv_descr(&descr));
+            CHECK_ROCSPARSE_ERROR(rocsparse_sptrsv_set_input(
+                handle, descr, rocsparse_sptrsv_input_alg, &alg, sizeof(alg), nullptr));
+            size_t buffer_size{};
+            EXPECT_ROCSPARSE_STATUS(
+                rocsparse_sptrsv_buffer_size(
+                    handle, descr, A, x, y, rocsparse_sptrsv_stage_analysis, &buffer_size, nullptr),
+                rocsparse_status_invalid_value);
+            CHECK_ROCSPARSE_ERROR(rocsparse_destroy_sptrsv_descr(descr));
+        }
+    }
+#endif
 }
 
 template <typename I, typename J, typename T>

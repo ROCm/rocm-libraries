@@ -214,13 +214,13 @@ rocsparse_status rocsparse::cscsv_solve(rocsparse_handle            handle,
                                         rocsparse_cscsv_info        info,
                                         size_t                      buffer_size_in_bytes,
                                         void*                       buffer,
-                                        bool                        limited_memory,
+                                        bool                        reproducible,
                                         bool                        conj)
 {
     ROCSPARSE_ROUTINE_TRACE;
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_checkarg_matrix_properties(A));
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    if(rocsparse::cscsv_use_limited_memory(trans, limited_memory))
+    if(!reproducible && trans == rocsparse_operation_none)
     {
         hipStream_t               stream      = handle->stream;
         const rocsparse_mat_descr descr       = A->descr;

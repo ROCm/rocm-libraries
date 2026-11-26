@@ -380,8 +380,14 @@ constexpr auto rocsparse_spsvalg2string(rocsparse_spsv_alg alg)
     case rocsparse_spsv_alg_default:
         return "default";
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    case rocsparse_spsv_alg_limited_memory:
-        return "limited_memory";
+    case rocsparse_spsv_alg_csr_alg1:
+        return "csr_alg1";
+    case rocsparse_spsv_alg_csr_alg2:
+        return "csr_alg2";
+    case rocsparse_spsv_alg_csc_alg1:
+        return "csc_alg1";
+    case rocsparse_spsv_alg_csc_alg2:
+        return "csc_alg2";
 #endif
     }
     return "invalid";
@@ -394,8 +400,14 @@ constexpr auto rocsparse_sptrsvalg2string(rocsparse_sptrsv_alg alg)
     case rocsparse_sptrsv_alg_default:
         return "default";
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    case rocsparse_sptrsv_alg_limited_memory:
-        return "limited_memory";
+    case rocsparse_sptrsv_alg_csr_alg1:
+        return "csr_alg1";
+    case rocsparse_sptrsv_alg_csr_alg2:
+        return "csr_alg2";
+    case rocsparse_sptrsv_alg_csc_alg1:
+        return "csc_alg1";
+    case rocsparse_sptrsv_alg_csc_alg2:
+        return "csc_alg2";
 #endif
     }
     return "invalid";

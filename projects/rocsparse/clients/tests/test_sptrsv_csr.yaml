@@ -296,8 +296,40 @@ Tests:
   uplo: *all_rocsparse_fill_mode
   baseA: [rocsparse_index_base_zero]
   apol: [rocsparse_analysis_policy_reuse]
-  sptrsv_alg: [rocsparse_sptrsv_alg_limited_memory]
+  sptrsv_alg: [rocsparse_sptrsv_alg_csr_alg2]
   skip_reproducibility: true
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+- name: sptrsv_csr
+  category: pre_checkin
+  function: sptrsv_csr
+  indextype: *i32
+  precision: *double_only_precisions_complex_real
+  M_N: *M_N_range_checkin
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_none]
+  diag: *all_rocsparse_diag_type
+  uplo: *all_rocsparse_fill_mode
+  baseA: [rocsparse_index_base_zero]
+  apol: [rocsparse_analysis_policy_reuse]
+  sptrsv_alg: [rocsparse_sptrsv_alg_csr_alg2]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+- name: sptrsv_csr
+  category: pre_checkin
+  function: sptrsv_csr
+  indextype: *i32
+  precision: *double_only_precisions_complex_real
+  M_N: *M_N_range_checkin
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_none, rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
+  diag: *all_rocsparse_diag_type
+  uplo: *all_rocsparse_fill_mode
+  baseA: [rocsparse_index_base_zero]
+  apol: [rocsparse_analysis_policy_reuse]
+  sptrsv_alg: [rocsparse_sptrsv_alg_csr_alg1]
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]
 
@@ -313,7 +345,7 @@ Tests:
   diag: [rocsparse_diag_type_non_unit]
   uplo: [rocsparse_fill_mode_upper]
   baseA: [rocsparse_index_base_one]
-  sptrsv_alg: [rocsparse_sptrsv_alg_limited_memory]
+  sptrsv_alg: [rocsparse_sptrsv_alg_csr_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_file_rocalution]
   matrix_type: [rocsparse_matrix_type_general]
@@ -331,7 +363,7 @@ Tests:
   diag: [rocsparse_diag_type_non_unit] # TODO rocsparse_diag_type_unit
   uplo: [rocsparse_fill_mode_upper]
   baseA: [rocsparse_index_base_zero]
-  sptrsv_alg: [rocsparse_sptrsv_alg_limited_memory]
+  sptrsv_alg: [rocsparse_sptrsv_alg_csr_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_file_rocalution]
   matrix_type: [rocsparse_matrix_type_general]

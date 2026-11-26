@@ -27,20 +27,21 @@
 #include "rocsparse_singular_info_t.hpp"
 #include "rocsparse_trm_data_t.hpp"
 
+#include <memory>
+
+struct _rocsparse_cscsv_info;
+
 struct _rocsparse_csrsv_info : rocsparse::trm_data_t
 {
 protected:
     rocsparse::singular_info_t m_singularity_numeric_exact;
+    // Column analysis of the CSC matrix that shares the arrays, for the non-reproducible solve
+    // with transpose or conjugate transpose.
+    std::shared_ptr<_rocsparse_cscsv_info> m_cscsv_info;
 
 public:
     ~_rocsparse_csrsv_info() = default;
-    void copy(const _rocsparse_csrsv_info* that, hipStream_t stream)
-    {
-        this->rocsparse::trm_data_t::copy(that, stream);
-        this->m_singularity_numeric_exact.copy_singular_info_async(
-            &that->m_singularity_numeric_exact, stream);
-        THROW_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-    }
+    void copy(const _rocsparse_csrsv_info* that, hipStream_t stream);
 
     rocsparse::singular_info_t* get_singularity_numeric_exact()
     {
@@ -54,5 +55,17 @@ public:
         THROW_IF_ROCSPARSE_ERROR(this->m_singularity_numeric_exact.create_singular_pivot_async(
             batch_count, indextype, stream));
     }
+
+    _rocsparse_cscsv_info* get_cscsv_info()
+    {
+        return this->m_cscsv_info.get();
+    }
+
+    // Creates the column analysis if it does not exist yet.
+    _rocsparse_cscsv_info* create_cscsv_info();
+
+    // Pivots of the analysis used by a solve with this operation, column or not.
+    rocsparse::pivot_info_t*    get_symbolic_pivot(rocsparse_operation trans, bool reproducible);
+    rocsparse::singular_info_t* get_exact_pivot(rocsparse_operation trans, bool reproducible);
 };
 typedef _rocsparse_csrsv_info* rocsparse_csrsv_info;
