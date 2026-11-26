@@ -195,7 +195,8 @@ def test_fused_a2a_gfx1250_is_accepted(_gp_gfx942, gfx1250_iim, assembler, capsy
     assert (sol["MacroTile0"], sol["MacroTile1"]) == (128, 128)
 
 
-@pytest.mark.parametrize("name, value", [("StoreRemapVectorWidth", 8)])
+@pytest.mark.parametrize("name, value", [("UseSubtileImpl", True), ("CompactLoopStore", True),
+                                         ("StoreRemapVectorWidth", 8)])
 def test_fused_a2a_gfx1250_rejects_unsupported_stores(_gp_gfx942, gfx1250_iim, assembler, capsys,
                                                       name, value):
     sol, out = _derive(gfx1250_iim, assembler, capsys, **{**_GFX1250, name: value})
