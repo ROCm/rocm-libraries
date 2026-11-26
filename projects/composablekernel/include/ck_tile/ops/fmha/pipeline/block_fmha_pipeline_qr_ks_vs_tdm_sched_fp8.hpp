@@ -411,14 +411,19 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             return merged.scale_s * q_descale * merged.k_descale;
     }
 
-    // Sink logit of a merged row's head, in the units of the unmerged per-head sink_v * scale_s.
-    CK_TILE_DEVICE static float
-    MergedSinkLogit(const MergedHeads& merged, index_t row, float scale_s)
+    // Raw sink value of a merged row's head. Needs a non-null merged.sink_ptr.
+    CK_TILE_DEVICE static float MergedSinkRaw(const MergedHeads& merged, index_t row)
     {
         // row is tile-local: merged query heads always fit one M tile, so it is the query row.
         const index_t g = min(row / merged.seqlen_q, merged.num_groups - 1);
+        return merged.sink_ptr[g];
+    }
+
+    // Sink logit in the units of the unmerged per-head sink_v * scale_s.
+    CK_TILE_DEVICE static float MergedSinkLogit(float sink_raw, float scale_s)
+    {
         // Rounds like the unmerged path, which passes sink / scale_s and multiplies by scale_s.
-        return (merged.sink_ptr[g] / scale_s) * scale_s;
+        return (sink_raw / scale_s) * scale_s;
     }
 
     // Compiler-only memory fence: keeps LDS reads below a barrier that publishes async writes.
@@ -1030,7 +1035,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                             decltype(lse_acc)::get_distributed_spans()[I0], [&](auto idx0) {
                                 constexpr auto i_idx = make_tuple(idx0);
                                 lse_acc(i_idx)       = MergedSinkLogit(
-                                    merged, LaneRowOf<decltype(m)>(i_idx), scale_of(i_idx));
+                                    MergedSinkRaw(merged, LaneRowOf<decltype(m)>(i_idx)),
+                                    scale_of(i_idx));
                             });
                     else
                         set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
@@ -2138,6 +2144,21 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         }
         // Wave priority stays at kPvPrio; only the epilogue runs from here.
 
+        // Per-row sink values of the merged heads, loaded after the loop, ahead of the epilogue.
+        [[maybe_unused]] auto sink_raw =
+            make_static_distributed_tensor<float>(m.get_tile_distribution());
+        if constexpr(kMergeHeads && kEnableVirtualSink)
+        {
+            // A null merged.sink_ptr is the -inf sink_v: nothing to load.
+            if(__builtin_isinf_sign(sink_v) != -1)
+            {
+                sweep_tile_span(decltype(sink_raw)::get_distributed_spans()[I0], [&](auto idx0) {
+                    constexpr auto i_idx = make_tuple(idx0);
+                    sink_raw(i_idx)      = MergedSinkRaw(merged, LaneRowOf<decltype(m)>(i_idx));
+                });
+            }
+        }
+
         // Reconstruct the CK tensor only at the final normalization boundary.
         auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
         constexpr auto o_spans = decltype(output)::get_distributed_spans();
@@ -2219,8 +2240,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     constexpr auto i_idx         = make_tuple(idx0);
                     const float row_sink_natural = [&] {
                         if constexpr(kMergeHeads)
-                            return MergedSinkLogit(
-                                merged, LaneRowOf<decltype(m)>(i_idx), scale_of(i_idx));
+                            return MergedSinkLogit(sink_raw(i_idx), scale_of(i_idx));
                         else
                             return sink_natural;
                     }();
