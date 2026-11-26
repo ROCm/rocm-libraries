@@ -36,8 +36,7 @@ A timing is valid only if all of these hold.
 Without the pin the same kernel changes by more than 20% between runs, and one board differed
 from the others by 8.6%. With the pin four boards agree within 0.3 to 2.9%.
 
-Tools: `pin_runner.py` (hipblaslt-bench under the pin), `ubench/ubgen.py` and `ubench/ubrun.py`
-(micro-benchmarks), `base_report.py`, `ideal_report.py`, `abl_report.py`, `ledger.py`.
+Tools: [`utilities/gemm_methodology/`](../utilities/gemm_methodology/README.md).
 
 ## 2. Hardware characterization
 
