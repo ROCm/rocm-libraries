@@ -5793,7 +5793,9 @@ def _widest_vector_sizes(candidates):
     its copies use where a synchronous one records its width caps, which its
     loader can narrow at build time, so the two do not compare. Default-epilogue
     kernels are dropped altogether where a kernel of the same kind can store
-    wider than 1 for this problem.
+    wider than 1 for this problem -- except the fp32-accumulating atomic
+    split-K wgrad kernels, whose partials go out one dword per atomic add
+    whatever the epilogue, so the wider cshuffle store buys them nothing.
     ``supports_problem`` has already dropped widths the problem cannot take,
     so the widest combination present in a kind is the problem's maximum;
     configurations that cannot reach it are dropped, and every configuration
@@ -5841,6 +5843,19 @@ def _widest_vector_sizes(candidates):
             ident.streamk_reduction,
         )
 
+    # An fp32 atomic split-K wgrad kernel adds its partials into dW one dword
+    # per atomic (there is no wider fp32 atomic add), so the cshuffle copy's
+    # wider c does not make its reduction cheaper; the default epilogue skips
+    # the LDS round trip and keeps its place.
+    def scalar_atomic_store(ident):
+        return (
+            ident.direction == "wgrad"
+            and ident.split_k > 1
+            and not ident.two_stage
+            and ident.dtype_d == "fp32"
+            and ident.streamk == "off"
+        )
+
     widest_store = {}
     for ident, *_ in candidates:
         k = store_kind(ident)
@@ -5848,7 +5863,11 @@ def _widest_vector_sizes(candidates):
     candidates = [
         c
         for c in candidates
-        if not (c[0].epilogue == "default" and widest_store[store_kind(c[0])] > 1)
+        if not (
+            c[0].epilogue == "default"
+            and widest_store[store_kind(c[0])] > 1
+            and not scalar_atomic_store(c[0])
+        )
     ]
 
     best = {}

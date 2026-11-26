@@ -20,6 +20,7 @@ throughput or bandwidth figures appear here.
 - [Finding 2: fp32 needs no transpose read](#finding-2-fp32-needs-no-transpose-read)
 - [Finding 3: the register-prefetch loop helps once LDS is clean](#finding-3-the-register-prefetch-loop-helps-once-lds-is-clean)
 - [Finding 4: TF32 takes the same tile](#finding-4-tf32-takes-the-same-tile)
+- [Finding 5: short-reduction pointwise layers pay for the decode and the workspace](#finding-5-short-reduction-pointwise-layers-pay-for-the-decode-and-the-workspace)
 - [Not taken](#not-taken)
 - [Correctness gate](#correctness-gate)
 - [Replay](#replay)
@@ -123,12 +124,53 @@ split-K, two-stage and stream-K loops; not the async direct load nor the
 register-prefetch loop (fp32 only in the cache). Parity configs 87 and 115-119.
 See also [`../conv_dgrad/dgrad_tf32_case_study.md`](../conv_dgrad/dgrad_tf32_case_study.md).
 
+## Finding 5: short-reduction pointwise layers pay for the decode and the workspace
+
+Once the LDS was clean, the remaining gap to the reference kernel was on 1x1
+layers with a large output (`K x C` in the hundreds of thousands to millions)
+and a reduction of only a few thousand (small batch or small spatial). Two
+costs showed in the counters and the kernel trace:
+
+- **The generic decode.** The grouped binary decodes every loaded dY / X row
+  of a slice from the GEMM-K index with magic divisions. With the K loop
+  otherwise only MFMAs and `ds_read`, that decode was most of the non-MFMA
+  VALU of the loop (several `v_mul_lo/hi_u32` per row per tile); the
+  reference kernel issued a fraction of rocke's VALU instructions for the same
+  MFMA work. The ungrouped pointwise binary (`is_pointwise`) addresses both
+  operands flat (`k * K + k_out`, `k * C + c`), which removes it. On these
+  layers it is a clear win, unlike the long-reduction layers tried earlier,
+  where the MFMA phase hid it.
+- **The workspace.** The fastest cached kernels were two-stage: Stage 1
+  accumulates into eight f32 replicas of dW, which must be cleared before and
+  folded after. On a short reduction those two passes are a large share of
+  the launch. The single-launch alternative -- fp32 atomic adds straight into
+  a zeroed dW, the shape of the reference kernel's global split -- was cached
+  with both epilogues, but the from-cache sweep dropped every default-epilogue
+  kernel whose cshuffle twin stores wider. An fp32 atomic add is one dword
+  whatever the epilogue, so the cshuffle store bought nothing there and the
+  LDS round trip cost a little; the default-epilogue atomic kernels now stay
+  in the candidate set, and they rank first on most of these layers.
+
+The cache now builds the pointwise twin of each fp32-storage K-outer,
+widest-vector (4 / 4), default-epilogue split-K kernel (atomic and two-stage),
+for fp32 and TF32 math on gfx950. The split degree is unchanged: a sweep of
+every cached kernel over 2..32 slices picked the planner's degree or one of
+equal time on the layer tried.
+
 ## Not taken
 
-- **Pointwise (1x1) binaries.** The kernel has a flat-address pointwise path,
-  but the cache builds only the generic grouped binary. Building the ungrouped
-  pointwise copy measured only a small gain on the layers tried, inside the
-  run-to-run spread; not added to the grid.
+- **Pointwise (1x1) binaries off the split-K cover.** Non-split and cshuffle
+  pointwise copies are not built: the 1x1 layers that lose pick split-K, and a
+  grid-wide copy would roughly double the wgrad cache.
+- **The register-prefetch loop for the atomic kernels.** Within the run-to-run
+  spread of the plain loop on the layers tried.
+- **Pinning the prefetched loads before the MFMA phase** (`sched_barrier`
+  after the register-prefetch loads, which LLVM sinks to the end of the
+  iteration). No measurable change: enough waves are resident to cover the
+  exposed latency.
+- **Fewer workspace replicas** (two instead of eight) for small outputs. It
+  shortens the clear and the fold, but the atomic kernel without a workspace
+  does better still, so the replica count stays fixed.
 - **unroll_k on the K-outer tile.** Slower than the single-buffer loop on the
   layers tried.
 - **The register-prefetch loop for TF32.** It did not separate from the
@@ -145,6 +187,11 @@ prefetch_addr and unroll_k loops, and a 144-wide tile (pad 0 next to pad 16);
 policy on CPU; `test_aot_wgrad_fp32_kouter_and_register_prefetch` pins the
 cached grid and its job count. Parity configs 87 and 109-115 hold both engines
 byte-identical on the new path (and both reject an explicit `lds_k_pad`).
+The pointwise twins and the candidate-set rule change no emitted code (the
+pointwise path already had both engines); `test_aot_wgrad_fp32_pointwise_copies`,
+`test_aot_wgrad_pointwise_job_rebuilds_from_its_identity` and
+`test_widest_vector_pruning_keeps_the_fp32_atomic_default_epilogue` pin the
+grid, its rebuild by name and the sweep rule.
 
 ## Replay
 
@@ -168,5 +215,9 @@ rocprofv3 --pmc SQ_LDS_BANK_CONFLICT SQ_LDS_IDX_ACTIVE SQ_INSTS_LDS -- \
 - **Keep:** the fp32-storage K-outer tile on gfx950 for fp32 and TF32 math
   (policy, both engines), its pads, and the fp32 register-prefetch kernels in
   the cache.
-- **Defer:** the pointwise binaries; refitting the split-K planner on fp32
-  curves (it reuses the 16-bit constants); a wider TF32 K-outer read.
+- **Keep:** the pointwise twins of the fp32-storage split-K kernels, and the
+  default-epilogue fp32 atomic kernels in the from-cache candidate set.
+- **Defer:** refitting the split-K planner on fp32 curves (it reuses the
+  16-bit constants; the degree it picks was already the best measured on the
+  layers above); a wider TF32 K-outer read; the remaining main-loop gap to the
+  reference kernel on the largest pointwise layers.

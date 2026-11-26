@@ -115,12 +115,17 @@ Per direction, on top of that:
   the launch zeroes dX first.
 
 Every direction builds the grouped kernel only: it serves groups == 1 as well
-(``CACHE_GROUPED``), so there is no separate ungrouped binary.
+(``CACHE_GROUPED``), so there is no separate ungrouped binary -- except the
+wgrad pointwise twins below.
 
 Not swept (spec defaults): fwd ``lds_k_outer`` (off), wgrad ``async_dma``,
 ``chiplet_swizzle``, ``lds_layout``, ``waves_per_eu``, accumulator epilogues,
 ``cshuffle_no_alias`` and the pointwise fast path (1x1 problems run the general
-kernels). The direct-conv cache sweeps its own grid: see
+kernels), apart from one wgrad cover: on ``CACHE_WGRAD_POINTWISE_ARCHS`` each
+fp32-storage (fp32, TF32) K-outer, widest-vector (4 / 4), default-epilogue
+split-K kernel (atomic and two-stage) gets an ungrouped pointwise twin
+(``is_pointwise``, 2-D only) with the flat dY / X addressing, served to 1x1 /
+stride 1 / pad 0 problems with one group. The direct-conv cache sweeps its own grid: see
 :mod:`benchmarks.common.direct_kernel_sweep`.
 
 3-D convolution (NDHWC) is opt-in (``spatial_dims`` containing 3;
@@ -245,6 +250,9 @@ CACHE_WGRAD_WMMA_GEOMETRIES: Tuple[Tuple[int, int, int, int, int], ...] = (
 # least one layer; the rest never did, and neither did the default-epilogue
 # split_k = 1 kernel.
 CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS: Tuple[str, ...] = ("gfx950",)
+# Arches whose fp32-storage (fp32, TF32) split-K wgrad kernels also get an
+# ungrouped pointwise copy (see _wgrad_pointwise_copy).
+CACHE_WGRAD_POINTWISE_ARCHS: Tuple[str, ...] = ("gfx950",)
 CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     Tuple[int, int, int, int, int, int], ...
 ] = (
@@ -1709,6 +1717,29 @@ def _wgrad_jobs(
                             spec_kwargs=kc,
                             caps=caps,
                         )
+                        if grouped and _wgrad_pointwise_copy(arch, kc, dtype):
+                            # The ungrouped pointwise twin: flat dY / X
+                            # addressing in place of the implicit-GEMM
+                            # decode, served to 1x1 / stride 1 / pad 0
+                            # problems with one group only.
+                            yield BuildJob(
+                                identity=KernelIdentity(
+                                    arch=arch,
+                                    direction="wgrad",
+                                    algorithm="implicit_gemm",
+                                    llvm_flavor=flavor,
+                                    dtype_a=da,
+                                    dtype_b=db,
+                                    dtype_d=dd,
+                                    grouped=False,
+                                    is_pointwise=True,
+                                    **kc,
+                                    **chunks,
+                                ),
+                                direction="wgrad",
+                                spec_kwargs=kc,
+                                caps={"pointwise": True},
+                            )
         # Stream-K kernels (opt-in). Default epilogue only, so the store is
         # scalar and B takes its own width; split_k stays 1 (stream-K owns the
         # K partition). The workspace reduction reuses the two-stage scratch,
@@ -1864,6 +1895,30 @@ def _wgrad_prefetch_global_regs(arch: str, cfg: dict, dtype: str = "") -> bool:
     )
 
 
+def _wgrad_pointwise_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a wgrad geometry gets pointwise copies (for :func:`count_jobs`):
+    a default-epilogue, fp32-storage K-outer geometry on
+    :data:`CACHE_WGRAD_POINTWISE_ARCHS` (see :func:`_wgrad_pointwise_copy`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_POINTWISE_ARCHS
+        and storage_dtype(dtype) == "fp32"
+        and geometry[7] == "default"
+        and _wgrad_wmma_cover("wmma" if target.wave_size == 32 else "mma", geometry)
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+            tf32=dtype == "tf32",
+        )
+    )
+
+
 def _wgrad_kouter_fp32_geometry(target, dtype: str, geometry: tuple) -> bool:
     """Whether an fp32 wgrad geometry builds the K-outer tile, and so gets the
     fp32 register-prefetch kernels (for :func:`count_jobs`)."""
@@ -1897,6 +1952,34 @@ def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
         and dtype == "fp32"
         and bool(cfg.get("lds_k_outer"))
         and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+    )
+
+
+def _wgrad_pointwise_stage(epilogue: str, split_k: int) -> bool:
+    """Whether a (epilogue, split-K) gets the pointwise copy: the default
+    epilogue's split-K kernels, atomic and two-stage. Shared by
+    :func:`_wgrad_pointwise_copy` and :func:`count_jobs`."""
+    return epilogue == "default" and split_k > 1
+
+
+def _wgrad_pointwise_copy(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job also gets an ungrouped pointwise copy.
+
+    fp32-storage math (fp32, TF32) on the K-outer tile at the widest fp32
+    vectors (4 / 4), default-epilogue split-K (atomic and two-stage), on
+    :data:`CACHE_WGRAD_POINTWISE_ARCHS`. The fp32 K loop has room for little
+    besides its MFMAs, and the general X / dY decode (a magic division per
+    loaded row) costs a share of it that the flat pointwise addressing does
+    not; the split-K kernels are the ones 1x1 layers pick.
+    """
+    return (
+        arch in CACHE_WGRAD_POINTWISE_ARCHS
+        and storage_dtype(dtype) == "fp32"
+        and bool(cfg.get("lds_k_outer"))
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and not cfg.get("unroll_k")
+        and _wgrad_pointwise_stage(cfg["epilogue"], cfg.get("split_k", 1))
     )
 
 
@@ -2477,6 +2560,16 @@ def count_jobs(
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                     )
+                if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
+                    # The ungrouped pointwise twins of the (4, 4) default-
+                    # epilogue split-K kernels, register-prefetch loop included.
+                    pgr = _wgrad_kouter_fp32_geometry(target, dtype, geo)
+                    total += sum(1 for c in _layout_caps() if c["grouped"]) * sum(
+                        1 + (pgr and _wgrad_prefetch_global_regs_stage(geo[7], sk, ts))
+                        for sk in split_ks
+                        for ts in _wgrad_two_stages(sk)
+                        if _wgrad_pointwise_stage(geo[7], sk)
+                    )
                 total += merged
                 total += layouts * len(
                     _wgrad_streamk_builds(
@@ -2568,6 +2661,9 @@ def _lift_3d(job: BuildJob, arch: str) -> Optional[BuildJob]:
     if job.caps.get("group_merge", 1) > 1:
         # Group merging is 2-D only (the merged channel decode lives in the
         # 2-D split address form).
+        return None
+    if job.caps.get("pointwise"):
+        # The flat pointwise addressing is 2-D only.
         return None
     if job.direction == "dgrad" and (
         not job.caps.get("tilde")
