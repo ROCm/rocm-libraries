@@ -4156,9 +4156,7 @@ class _Lowerer:
         )
         # Non-negative values: signed above 0x7f7f exactly when past it; every
         # negative pattern is signed-negative and passes through.
-        blk.emit(
-            f"  {over} = icmp sgt {i16v} {neg_sat}, {lanes(_BF16_MAX_FINITE)}"
-        )
+        blk.emit(f"  {over} = icmp sgt {i16v} {neg_sat}, {lanes(_BF16_MAX_FINITE)}")
         blk.emit(
             f"  {sat} = select <{n} x i1> {over}, {i16v} {lanes(_BF16_MAX_FINITE)}, "
             f"{i16v} {neg_sat}"
@@ -6611,6 +6609,7 @@ class _Lowerer:
         """Vectorised f32 buffer store. n f32 elements = n dwords. OOB drop."""
         rsrc, voffset, soffset, val = op.operands
         dwords = int(op.attrs["dwords"])
+        cp = int(op.attrs.get("cachepolicy", 0))
         self._need(f"raw.ptr.buffer.store.{'i32' if dwords == 1 else f'v{dwords}i32'}")
         bc = self._fresh("bsf32bc")
         if dwords == 1:
@@ -6626,7 +6625,7 @@ class _Lowerer:
                 f"ptr addrspace(8) {self._operand(rsrc)}, "
                 f"i32 {self._operand(voffset)}, "
                 f"i32 {self._operand(soffset)}, "
-                f"i32 0)"
+                f"i32 {cp})"
             )
         else:
             self._current().emit(
@@ -6638,7 +6637,7 @@ class _Lowerer:
                 f"ptr addrspace(8) {self._operand(rsrc)}, "
                 f"i32 {self._operand(voffset)}, "
                 f"i32 {self._operand(soffset)}, "
-                f"i32 0)"
+                f"i32 {cp})"
             )
 
     def _op_tile_async_buffer_load_lds(self, op: Op) -> None:

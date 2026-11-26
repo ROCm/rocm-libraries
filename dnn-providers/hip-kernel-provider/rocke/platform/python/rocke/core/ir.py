@@ -7277,16 +7277,27 @@ class IRBuilder:
         )
 
     def buffer_store_vN_f32(
-        self, rsrc: Value, voffset: Value, soffset: Value, value: Value, n: int
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        n: int,
+        *,
+        cachepolicy: int = 0,
     ) -> None:
         """Vectorised f32 buffer store. n in {1, 2, 4}; each f32 = 1 dword.
-        OOB voffsets are silently dropped (buffer rsrc bounds-check)."""
+        OOB voffsets are silently dropped (buffer rsrc bounds-check).
+        ``cachepolicy`` as for :meth:`buffer_store_vN_f16` (e.g.
+        ``CACHE_STREAM`` for write-once output)."""
         if n not in (1, 2, 4):
             raise ValueError(f"buffer_store_vN_f32 n must be 1, 2, or 4 (got {n})")
         self._op(
             "tile.buffer_store_vN_f32",
             [rsrc, voffset, soffset, value],
-            attrs={"dwords": int(n)},
+            attrs=_with_cachepolicy(
+                {"dwords": int(n)}, "buffer_store_vN_f32", cachepolicy
+            ),
         )
 
     def buffer_store_vN(

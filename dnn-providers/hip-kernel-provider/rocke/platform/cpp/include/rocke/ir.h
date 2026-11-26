@@ -1811,6 +1811,16 @@ void rocke_b_buffer_store_vN_f32(rocke_ir_builder_t* b,
                                  rocke_value_t* soffset,
                                  rocke_value_t* value,
                                  int n);
+/* rocke_b_buffer_store_vN_f32 with the raw buffer store's aux immediate
+ * `cachepolicy` (0 records no attribute, i.e. the plain form). Port of the
+ * Python keyword `cachepolicy=` of IRBuilder.buffer_store_vN_f32. */
+void rocke_b_buffer_store_vN_f32_ex(rocke_ir_builder_t* b,
+                                    rocke_value_t* rsrc,
+                                    rocke_value_t* voffset,
+                                    rocke_value_t* soffset,
+                                    rocke_value_t* value,
+                                    int n,
+                                    int cachepolicy);
 /* Dtype-generic vectorised buffer store (Python IRBuilder.buffer_store_vN),
  * the store twin of rocke_b_buffer_load_vN: `value` is a vector of any scalar
  * whose width is whole bytes, 1, 2, 4, 8 or 16 bytes in all. Out-of-range
