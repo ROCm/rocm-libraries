@@ -614,6 +614,8 @@ def _spec_raw(idx: int):
         return _fp32_k_pack_spec(idx)
     if 92 <= idx <= 94:
         return _tf32_presplit_spec(idx)
+    if 95 <= idx <= 98:
+        return _pgr_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -987,6 +989,27 @@ def _tf32_presplit_spec(idx: int):
     if idx == 93:
         return replace(spec, vector_size_a=1, vector_size_b=1), arch
     return replace(spec, lds_k_pad=4), arch
+
+
+# The register-prefetch K loop (prefetch_global_regs). Keep in lockstep with
+# make_cfg_pgr() in conv_implicit_gemm_emit.c.
+#   95: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
+#   96: config 55 (gfx950 TF32 32x32x16, compv4/default, pre-split tiles)
+#   97: config 82 (gfx950 TF32 split_k=2)
+#   98: config 86 with unroll_k: rejected by both engines
+
+
+def _pgr_spec(idx: int):
+    if idx == 96:
+        spec, arch = _tf32_spec(55)
+    elif idx == 97:
+        spec, arch = _tf32_split_k_spec(82)
+    else:
+        spec, arch = _fp32_k_pack_spec(86)
+    spec = replace(spec, prefetch_global_regs=True)
+    if idx == 98:
+        spec = replace(spec, unroll_k=True)
+    return spec, arch
 
 
 def main() -> int:

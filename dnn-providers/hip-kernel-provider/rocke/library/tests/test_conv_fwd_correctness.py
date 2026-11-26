@@ -716,8 +716,11 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
     def test_3d_compv4(self):
         self._sweep("compv4", _SHAPES_3D)
 
+    def test_3d_prefetch_global_regs(self):
+        self._sweep("compv3", _SHAPES_3D, prefetch_global_regs=True)
+
     def test_double_buffered_odd_tiles(self):
-        for knob in ("async_dma", "unroll_k"):
+        for knob in ("async_dma", "unroll_k", "prefetch_global_regs"):
             with self.subTest(knob=knob):
                 self._sweep(
                     "mem", TestConvFwdDoubleBufferedOddTiles._CASES, **{knob: True}
@@ -773,6 +776,8 @@ class TestConvFwdFp32KPack(unittest.TestCase):
                 ("compv4", {}),
                 ("compv4", {"unroll_k": True}),
                 ("mem", {"async_dma": True}),
+                ("mem", {"prefetch_global_regs": True}),
+                ("compv4", {"prefetch_global_regs": True}),
             ):
                 for shape in self._CASES:
                     for epilogue in _EPILOGUES:
@@ -873,6 +878,7 @@ class TestConvFwdTf32PresplitBitExact(unittest.TestCase):
         for m, k, pipeline, knobs in (
             (32, 16, "compv4", {}),
             (16, 32, "mem", {"unroll_k": True}),
+            (32, 16, "compv3", {"prefetch_global_regs": True}),
         ):
             with self.subTest(atom=(m, k), pipeline=pipeline, knobs=knobs):
                 spec = ImplicitGemmConvSpec(

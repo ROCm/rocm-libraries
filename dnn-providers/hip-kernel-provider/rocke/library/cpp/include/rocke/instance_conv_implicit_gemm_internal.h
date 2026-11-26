@@ -903,6 +903,8 @@ void rocke_conv_emit_kloop_unroll(rocke_conv_build_ctx_t* ctx);
 /* not-async branch (lines 1311-1319): single scf.for_iter load+sync+mfma+sync.
  * Covers mem, compv3, compv4, and basic (basic now uses the same runtime loop). */
 void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx);
+/* Python prefetch_global_regs branch: the register-prefetch K loop. */
+void rocke_conv_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx);
 
 /* async_dma branch (lines 1320-1347): SoftwarePipeline.run_ping_pong over the
  * AsyncTileLoader path. (SoftwarePipeline is a peer port; the driver reproduces

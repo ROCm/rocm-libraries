@@ -1079,6 +1079,10 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv(rocke_ir_builder_t* b,
     {
         rocke_conv_emit_kloop_wavelet(&ctx);
     }
+    else if(spec->prefetch_global_regs)
+    {
+        rocke_conv_emit_kloop_prefetch_global_regs(&ctx);
+    }
     else if(!ctx.async_dma)
     {
         rocke_conv_emit_kloop_simple(&ctx);

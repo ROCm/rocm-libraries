@@ -363,6 +363,12 @@ class ImplicitGemmConvSpec:
     # tile's rows across the S slabs and stores them cast into D. No Stage 2
     # launch. Bakes the degree: the launch passes ks_count == S.
     split_k_cluster: int = 0
+    # Register-prefetch K loop (the wgrad ``prefetch_global_regs`` loop): each
+    # iteration stores the tile it carries in VGPRs to LDS, publishes it, and
+    # only then issues the next tile's global reads, which stay in flight under
+    # this tile's MFMAs. Register-staged loads only (not async_dma, unroll_k or
+    # the wavelet pipeline). False (the default) emits none of this.
+    prefetch_global_regs: bool = False
 
     @property
     def block_size(self) -> int:
@@ -466,6 +472,8 @@ class ImplicitGemmConvSpec:
                 # a kernarg, so only the variant reaches the name.
                 "splitk": self.split_k > 1,
                 f"skc{self.split_k_cluster}": self.split_k_cluster > 0,
+                # A different K-loop body; only tagged when set.
+                "pgr": self.prefetch_global_regs,
                 # TF32 compute keeps fp32 storage, so nothing else in the name
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
@@ -897,6 +905,24 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
     return _total_lds, _ab_bytes, _c_lds, _double
 
 
+def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""``.
+
+    The register-prefetch loop rewrites the plain register-staged K loop: the
+    async DMA and unroll_k loops and the wavelet pipeline do not reach it.
+    """
+    if not spec.prefetch_global_regs:
+        return ""
+    for on, what in (
+        (spec.async_dma, "async_dma"),
+        (spec.unroll_k, "unroll_k"),
+        (spec.pipeline == "wavelet", "the wavelet pipeline"),
+    ):
+        if on:
+            return f"prefetch_global_regs is not supported with {what}"
+    return ""
+
+
 def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for ``spec`` on ``arch``.
 
@@ -926,6 +952,10 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _tf32_why = _fwd_tf32_reason(spec, arch)
     if _tf32_why:
         return False, _tf32_why
+
+    _pgr_why = _fwd_prefetch_global_regs_reason(spec)
+    if _pgr_why:
+        return False, _pgr_why
 
     # Geometry divisibility (mirrors ``spec.validate``).
     if spec.tile_m % (spec.warp_m * spec.warp_tile_m):
@@ -2641,6 +2671,62 @@ def _build_implicit_gemm_conv_impl(
             b.scf_yield(*accs_b)
 
         final_accs = for_op.results
+    elif spec.prefetch_global_regs:
+        # Register-prefetch K loop (as wgrad's). The prologue issues tile
+        # k_lo's global reads into VGPRs. Each iteration writes the tile it
+        # carries to LDS (split once for pre-split TF32 tiles), publishes it,
+        # and only then issues tile k+1's reads, which stay in flight under
+        # tile k's MFMAs and arrive as the next iteration's carried values.
+        # Both barriers are LDS-only: a full barrier would wait for those reads
+        # too. The reads of the last iteration are never stored (past the
+        # tensor they read zero: buffer loads).
+        if a_load_override is not None:
+            raise ValueError(
+                "prefetch_global_regs does not support a_load_override: the "
+                "override stages A itself"
+            )
+        k_lo_v, k_hi_v = (split_k_lo, split_k_hi) if split else (c0, c_K_gemm)
+
+        def _load_regs(k_off):
+            k_off_capture[0] = k_off
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=a_descriptor, rsrc=a_rsrc
+            )
+            b_st = b_sync_loader.load_global(
+                b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+            )
+            return a_st, b_st
+
+        def _store(loader, dst, staged):
+            if presplit:
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b, dst, row, col, v, loader.load_vec, presplit_col
+                    )
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=staged)
+
+        _a0, _b0 = _load_regs(k_lo_v)
+        _n_acc = len(accs)
+        _n_a = len(_a0)
+        _iter = (
+            list(accs)
+            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a0)]
+            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b0)]
+        )
+        for_op = b.scf_for_iter(k_lo_v, k_hi_v, c_block_k, _iter, iv_name="k0")
+        with for_op as (k0, iter_vars):
+            _av = iter_vars[_n_acc : _n_acc + _n_a]
+            _bv = iter_vars[_n_acc + _n_a :]
+            _store(a_sync_loader, A_smem, [(r, c, v) for (r, c, _), v in zip(_a0, _av)])
+            _store(b_sync_loader, B_smem, [(r, c, v) for (r, c, _), v in zip(_b0, _bv)])
+            b.sync_lds_only()
+            _an, _bn = _load_regs(b.add(k0, c_block_k))
+            k_off_capture[0] = k0
+            new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
+            b.sync_lds_only()
+            b.scf_yield(*new_accs, *[v for _, _, v in _an], *[v for _, _, v in _bn])
+        final_accs = list(for_op.results)[:_n_acc]
     elif not spec.async_dma:
         # mem / compv3 / compv4 / basic: all use scf_for_iter — only bound changes to runtime.
         for_op = (

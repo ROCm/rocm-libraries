@@ -17,6 +17,8 @@
  * Phase functions (emit_load_phase / emit_mfma_phase) are peers reached through
  * the internal header; this TU touches only ctx + the builder it carries.
  */
+#include <cstdio> /* snprintf */
+
 #include "rocke/helper_rocke.helpers.pipeline.h"
 #include "rocke/instance_conv_implicit_gemm_internal.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
@@ -279,6 +281,158 @@ void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx)
 
     /* final_accs = for_op.results */
     rocke_conv_set_final_accs(ctx, for_op.op->results, for_op.op->num_results);
+}
+
+/* ===================================================================== *
+ * rocke_conv_emit_kloop_prefetch_global_regs
+ *
+ * Python prefetch_global_regs branch (the wgrad register-prefetch loop on the
+ * forward loaders). The prologue issues tile k_lo's global reads into VGPRs;
+ * each iteration writes the tile it carries to LDS (split once for pre-split
+ * TF32 tiles), publishes it with an LDS-only barrier, issues tile k+1's reads,
+ * runs tile k's MFMAs and closes with another LDS-only barrier. The reads of
+ * the last iteration are never stored.
+ * ===================================================================== */
+#define CONV_PGR_MAX_ITER_ARGS (ROCKE_CONV_MAX_ACCS + 2 * ROCKE_CTL_MAX_VECS_PER_THREAD)
+
+static void conv_pgr_load_regs(rocke_conv_build_ctx_t* ctx,
+                               rocke_value_t* k_off,
+                               rocke_ctl_staged_t* a_st,
+                               rocke_ctl_staged_t* b_st)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_loads_descriptor_fn b_fn
+        = (ctx->b_descriptor_fn != NULL) ? ctx->b_descriptor_fn : rocke_conv_b_descriptor;
+    ctx->k_off_capture = k_off;
+    a_st->count = 0;
+    b_st->count = 0;
+    rocke_coalesced_tile_loader_load_global(
+        b, &ctx->a_sync_loader, ctx->tid, rocke_conv_a_descriptor, ctx, ctx->a_rsrc, NULL, a_st);
+    rocke_coalesced_tile_loader_load_global(
+        b, &ctx->b_sync_loader, ctx->tid, b_fn, ctx, ctx->b_rsrc, NULL, b_st);
+}
+
+static void conv_pgr_store(rocke_conv_build_ctx_t* ctx,
+                           const rocke_coalesced_tile_loader_t* loader,
+                           rocke_value_t* dst,
+                           const rocke_ctl_staged_t* staged)
+{
+    if(ctx->tf32_presplit)
+    {
+        for(int i = 0; i < staged->count; ++i)
+            rocke_conv_tf32_presplit_store(ctx->b,
+                                           dst,
+                                           staged->vecs[i].row,
+                                           staged->vecs[i].col,
+                                           staged->vecs[i].v,
+                                           loader->load_vec,
+                                           ctx->presplit_col);
+    }
+    else
+        rocke_coalesced_tile_loader_store_lds(ctx->b, loader, dst, staged);
+}
+
+void rocke_conv_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    const int num_accs = ctx->num_accs;
+    if(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "prefetch_global_regs does not support a_load_override: the "
+                        "override stages A itself");
+        return;
+    }
+    rocke_value_t* k_lo = (ctx->kloop_k_lo != NULL) ? ctx->kloop_k_lo : ctx->c0;
+    rocke_value_t* k_hi = (ctx->kloop_k_hi != NULL) ? ctx->kloop_k_hi : ctx->c_K_gemm;
+
+    rocke_ctl_staged_t a0;
+    rocke_ctl_staged_t b0;
+    conv_pgr_load_regs(ctx, k_lo, &a0, &b0);
+    if(!rocke_ir_builder_ok(b))
+        return;
+    const int n_a = a0.count;
+    const int n_v = a0.count + b0.count;
+    if(num_accs + n_v > CONV_PGR_MAX_ITER_ARGS)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "prefetch_global_regs: %d accumulators + %d staged vectors exceed %d "
+                        "iter args",
+                        num_accs,
+                        n_v,
+                        CONV_PGR_MAX_ITER_ARGS);
+        return;
+    }
+
+    rocke_iter_arg_t iter_args[CONV_PGR_MAX_ITER_ARGS];
+    char reg_names[CONV_PGR_MAX_ITER_ARGS][24];
+    for(int i = 0; i < num_accs; ++i)
+    {
+        iter_args[i].name = ctx->acc_names[i];
+        iter_args[i].init = ctx->acc_inits[i];
+    }
+    for(int i = 0; i < n_a; ++i)
+    {
+        snprintf(reg_names[i], sizeof(reg_names[i]), "pgra%d", i);
+        iter_args[num_accs + i].name = reg_names[i];
+        iter_args[num_accs + i].init = a0.vecs[i].v;
+    }
+    for(int i = 0; i < b0.count; ++i)
+    {
+        snprintf(reg_names[n_a + i], sizeof(reg_names[n_a + i]), "pgrb%d", i);
+        iter_args[num_accs + n_a + i].name = reg_names[n_a + i];
+        iter_args[num_accs + n_a + i].init = b0.vecs[i].v;
+    }
+
+    rocke_for_t for_op = rocke_b_scf_for_iter(b,
+                                              k_lo,
+                                              k_hi,
+                                              ctx->c_block_k,
+                                              iter_args,
+                                              num_accs + n_v,
+                                              "k0",
+                                              /*unroll=*/false,
+                                              /*elide_trailing_barrier=*/true);
+    if(!rocke_ir_builder_ok(b))
+        return;
+
+    rocke_b_region_enter(b, for_op.body);
+    {
+        /* The (row, col) of each chunk depends only on tid, so the prologue's
+         * slots address the carried values of every tile. */
+        rocke_ctl_staged_t a_cur = a0;
+        rocke_ctl_staged_t b_cur = b0;
+        for(int i = 0; i < n_a; ++i)
+            a_cur.vecs[i].v = for_op.iter_vars[num_accs + i];
+        for(int i = 0; i < b0.count; ++i)
+            b_cur.vecs[i].v = for_op.iter_vars[num_accs + n_a + i];
+        conv_pgr_store(ctx, &ctx->a_sync_loader, ctx->A_smem, &a_cur);
+        conv_pgr_store(ctx, &ctx->b_sync_loader, ctx->B_smem, &b_cur);
+        rocke_b_sync_lds_only(b);
+
+        rocke_ctl_staged_t a_next;
+        rocke_ctl_staged_t b_next;
+        conv_pgr_load_regs(ctx, rocke_b_add(b, for_op.iv, ctx->c_block_k), &a_next, &b_next);
+
+        ctx->k_off_capture = for_op.iv;
+        rocke_value_t* yields[CONV_PGR_MAX_ITER_ARGS];
+        rocke_conv_emit_mfma_phase(
+            ctx, ctx->A_smem, ctx->B_smem, for_op.iter_vars, num_accs, yields);
+        rocke_b_sync_lds_only(b);
+        for(int i = 0; i < a_next.count; ++i)
+            yields[num_accs + i] = a_next.vecs[i].v;
+        for(int i = 0; i < b_next.count; ++i)
+            yields[num_accs + n_a + i] = b_next.vecs[i].v;
+        rocke_b_scf_yield(b, yields, num_accs + n_v);
+    }
+    rocke_b_region_leave(b);
+    if(!rocke_ir_builder_ok(b))
+        return;
+
+    /* final_accs = list(for_op.results)[:n_acc] */
+    rocke_conv_set_final_accs(ctx, for_op.op->results, num_accs);
 }
 
 /* ===================================================================== *

@@ -1126,6 +1126,26 @@ def _fwd_jobs(
                     spec_kwargs=cfg,
                     caps=caps,
                 )
+                if not unroll_k and not async_dma and _fwd_pgr(
+                    mma_family, da, epilogue, vec_ab
+                ):
+                    pgr_cfg = dict(cfg, prefetch_global_regs=True)
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="fwd",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            **pgr_cfg,
+                        ),
+                        direction="fwd",
+                        spec_kwargs=pgr_cfg,
+                        caps=caps,
+                    )
         yield from _fwd_merged_jobs(
             arch,
             da,
@@ -1146,6 +1166,19 @@ def _fwd_jobs(
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom),
                 cluster=_fwd_split_cluster_target(target, flavor),
             )
+
+
+def _fwd_pgr(mma_family: str, dtype_a: str, epilogue: str, vec_ab: int) -> bool:
+    """Whether the register-prefetch K loop (``prefetch_global_regs``) is
+    built next to a forward kernel: fp32-storage data (fp32 or TF32 compute) on
+    MFMA, the cshuffle epilogue and the 4-wide (16-byte) fp32 loads, whose next
+    tile it keeps in flight in VGPRs under the current tile's MFMAs."""
+    return (
+        mma_family == "mma"
+        and dtype_a in ("fp32", "tf32")
+        and epilogue == "cshuffle"
+        and vec_ab == 4
+    )
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1301,6 +1334,25 @@ def _fwd_split_jobs(
             spec_kwargs=cfg,
             caps=dict(grouped=True),
         )
+        if _fwd_pgr(atom.family, da, epilogue, vec_ab):
+            pgr_cfg = dict(cfg, prefetch_global_regs=True)
+            yield BuildJob(
+                identity=KernelIdentity(
+                    arch=arch,
+                    direction="fwd",
+                    algorithm="implicit_gemm",
+                    llvm_flavor=flavor,
+                    dtype_a=da,
+                    dtype_b=db,
+                    dtype_d=dd,
+                    grouped=True,
+                    two_stage=True,
+                    **pgr_cfg,
+                ),
+                direction="fwd",
+                spec_kwargs=pgr_cfg,
+                caps=dict(grouped=True),
+            )
 
 
 def _fwd_merged_k_loops() -> Tuple[bool, ...]:
@@ -2350,10 +2402,20 @@ def count_jobs(
                 continue
             if direction == "fwd":
                 total += vecs * len(_fwd_k_loops(pipeline)) * layouts
+                # The register-prefetch kernels next to the plain loop.
+                total += (
+                    sum(_fwd_pgr(mma_family, da, geo[7], v) for v in _VECS)
+                    * len(_VECS)
+                    * layouts
+                )
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
-                    total += len(_fwd_split_vecs(geo[8], da)) ** 2
+                    split_vecs = _fwd_split_vecs(geo[8], da)
+                    total += len(split_vecs) ** 2
+                    total += sum(
+                        _fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs
+                    ) * len(split_vecs)
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
                     total += len(CACHE_FWD_SPLIT_K_CLUSTER_DEGREES)
             elif direction == "wgrad":

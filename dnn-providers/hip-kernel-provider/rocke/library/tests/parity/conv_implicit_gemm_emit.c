@@ -857,6 +857,25 @@ static int make_cfg_tf32_presplit(int idx, rocke_implicit_gemm_conv_spec_t* spec
     return 0;
 }
 
+/* The register-prefetch K loop. Mirrors _pgr_spec() in
+ * conv_implicit_gemm_emit.py.
+ *   95: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
+ *   96: config 55 (gfx950 TF32 32x32x16, compv4/default, pre-split tiles)
+ *   97: config 82 (gfx950 TF32 split_k=2)
+ *   98: config 86 with unroll_k: rejected by both engines */
+static int make_cfg_pgr(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    int rc = (idx == 96)   ? make_cfg_tf32(55, spec, arch)
+             : (idx == 97) ? make_cfg_tf32_split_k(82, spec, arch)
+                           : make_cfg_fp32_k_pack(86, spec, arch);
+    if(rc != 0)
+        return -1;
+    spec->prefetch_global_regs = true;
+    if(idx == 98)
+        spec->unroll_k = true;
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -897,6 +916,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 92 && idx <= 94)
     {
         if(make_cfg_tf32_presplit(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 95 && idx <= 98)
+    {
+        if(make_cfg_pgr(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

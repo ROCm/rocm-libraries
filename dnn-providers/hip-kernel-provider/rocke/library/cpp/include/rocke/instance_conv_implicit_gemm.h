@@ -182,6 +182,9 @@ typedef struct rocke_implicit_gemm_conv_spec
      * the S slabs into D. Requires split_k > 1. Mirrors
      * ImplicitGemmConvSpec.split_k_cluster. */
     int split_k_cluster; /* default 0     */
+    /* Register-prefetch K loop (ImplicitGemmConvSpec.prefetch_global_regs):
+     * the next tile's global reads stay in VGPRs under this tile's MFMAs. */
+    bool prefetch_global_regs; /* default false */
 
     /* #8624 vector-sizes-as-args: per-operand load/store vector widths
      * (elements). has_* false => Python None => auto-select (choose_load_vec /
