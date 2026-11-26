@@ -753,6 +753,40 @@ def _tf32_presplit_elem(b: IRBuilder, x: Value) -> Tuple[Value, Value]:
     return big, small
 
 
+def _tf32_presplit_vec(b: IRBuilder, v: Value, n: int) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 vectors of the fp32 vector ``v`` (``n`` elements).
+
+    The values of :func:`_tf32_presplit_elem` lane by lane, in the packed form
+    of the BF16x3 lowering: one rounding of the whole vector (two lanes per
+    convert), the saturation as an unsigned then a signed clamp on the bf16
+    lanes themselves (two lanes per packed 16-bit min; the same caps as the
+    widened-word clamps, shifted down 16 bits), and ``small`` from the capped
+    ``big`` widened back to fp32.
+    """
+    if n % 2 or n > 32:
+        raise ValueError(f"_tf32_presplit_vec: n must be even and at most 32, got {n}")
+    i16v = VectorType(I16, n)
+    # One packed convert per lane pair, each pair kept as its own 32-bit word
+    # so the backend does not widen the rounding back into per-lane converts.
+    words = [
+        b.bitcast(
+            b.vec_trunc_f32_to_bf16(
+                b.vec_pack([b.vec_extract(v, 2 * j), b.vec_extract(v, 2 * j + 1)], F32)
+            ),
+            I32,
+        )
+        for j in range(n // 2)
+    ]
+    bits = b.vec_bitcast(b.vec_pack(words, I32), i16v)
+    neg_cap = b.vector_splat(b.trunc(b.const_i32(_PRESPLIT_NEG_CAP >> 16), I16), n)
+    pos_cap = b.vector_splat(b.trunc(b.const_i32(_PRESPLIT_POS_CAP >> 16), I16), n)
+    neg = b.vector_select(b.vector_cmp("ult", bits, neg_cap), bits, neg_cap)
+    big = b.vec_bitcast(b.vector_smin(neg, pos_cap), VectorType(BF16, n))
+    big_f32 = b.vec_pack([b.cast_to_f32(b.vec_extract(big, i)) for i in range(n)], F32)
+    small = b.vec_trunc_f32_to_bf16(b.vector_sub(v, big_f32))
+    return big, small
+
+
 def _tf32_presplit_store(
     b: IRBuilder,
     smem: Value,
@@ -768,12 +802,7 @@ def _tf32_presplit_store(
     if n == 1:
         big, small = _tf32_presplit_elem(b, v)
     else:
-        big = b.undef_vec(BF16, n)
-        small = b.undef_vec(BF16, n)
-        for i in range(n):
-            hi, lo = _tf32_presplit_elem(b, b.vec_extract(v, i))
-            big = b.vec_insert(big, hi, i)
-            small = b.vec_insert(small, lo, i)
+        big, small = _tf32_presplit_vec(b, v, n)
     b.smem_store_vN(smem, [row, col], big, n)
     b.smem_store_vN(smem, [row, b.add(col, b.const_i32(small_col))], small, n)
 

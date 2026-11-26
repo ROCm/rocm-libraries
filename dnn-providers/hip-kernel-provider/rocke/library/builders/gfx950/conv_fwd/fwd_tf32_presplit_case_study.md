@@ -67,6 +67,22 @@ thread now splits `(tile_m + tile_n) * tile_k / threads` elements instead of
 `(warp tile m + warp tile n) * tile_k / 64`, half as many on the common 2x2
 warp grids.
 
+### The split itself on packed instructions
+
+On the 3-D layers with 32 output channels (`tile_n = 32`) every A element feeds
+few MFMAs, so even split once per element the split stayed the largest VALU
+item of the K loop: the per-element form (`_tf32_presplit_elem`) compiled to a
+one-lane `v_cvt_pk_bf16_f32` per element, the two caps as 32-bit `v_min` on
+the widened word, and a `v_perm_b32` to pack the rounded halves again.
+`_tf32_presplit_vec` (C++ `conv_tf32_presplit_vec`) splits a vector chunk in
+the packed form of the BF16x3 lowering: one convert per lane pair (kept as its
+own 32-bit word so the backend does not scalarise it), the two caps as packed
+16-bit clamps on the bf16 lanes (`v_pk_min_u16` / `v_pk_min_i16`; the same caps
+shifted down 16 bits), and `small` from the capped `big` widened back. The
+values are unchanged lane for lane; the split costs about a third fewer VALU
+instructions per element. It serves every pre-split loader (forward, dgrad,
+wgrad); a scalar chunk keeps the per-element form.
+
 ## Correctness
 
 * `TestConvFwdTf32Presplit` (`tests/test_conv_fwd_tf32.py`, CPU): the clamps
@@ -81,7 +97,7 @@ warp grids.
 * Byte identity: the gfx950 TF32 parity configs (54, 55, 58, 62, 82) take the
   pre-split path; configs 92-94 add unroll_k, 1-wide loads and a row stride
   that keeps the emulated path. The conv representative IR golden's gfx950
-  TF32 case is re-blessed.
+  TF32 case is re-blessed (again for the packed split).
 * Every timed kernel passed the sweep's `--verify`.
 
 ## Memory-bound pointwise layers: input refetch and output stores

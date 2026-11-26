@@ -149,10 +149,10 @@
         },
         "conv/gfx950/n1h8c16k32r3_tf32": {
           "arch": "gfx950",
-          "bytes": 49802,
+          "bytes": 48325,
           "family": "conv",
           "kernel_name": "irhash_conv_950_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x32_mem_cshuffle_tf32",
-          "sha256": "d17456d2d6c08ad14924cdfed9721f0c5223de7a62157f93025f6c32abab04c3",
+          "sha256": "478f913df52719d0b3cfaf9a22e86e37b3738d8135c176fe28a9035faca65f64",
           "status": "ok"
         },
         "conv/gfx950/n2h14c64k64r3g64/dw_gm32_cshuffle": {
@@ -367,10 +367,10 @@
         },
         "conv/gfx950/n1h8c16k32r3_tf32": {
           "arch": "gfx950",
-          "bytes": 49941,
+          "bytes": 48471,
           "family": "conv",
           "kernel_name": "irhash_conv_950_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x32_mem_cshuffle_tf32",
-          "sha256": "75a5128b9e0fb25a9b4a16b2cd9406da0db7f93819f93bfcaaaac6cb922360e1",
+          "sha256": "8f26111a6a4f17efb874c606f1b1c8aeaa9d9341513a58cfbb87001c95117835",
           "status": "ok"
         },
         "conv/gfx950/n2h14c64k64r3g64/dw_gm32_cshuffle": {
@@ -593,10 +593,10 @@
         },
         "conv/gfx950/n1h8c16k32r3_tf32": {
           "arch": "gfx950",
-          "bytes": 50005,
+          "bytes": 48535,
           "family": "conv",
           "kernel_name": "irhash_conv_950_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x32_mem_cshuffle_tf32",
-          "sha256": "6dae6937d469712e0500eba56ab440bceb676a79773ad50783cb650e3dcf1b87",
+          "sha256": "7f9336169d554c5036ab77fdb07836ff97735d6af0e95cc41825c79e8adb16f9",
           "status": "ok"
         },
         "conv/gfx950/n2h14c64k64r3g64/dw_gm32_cshuffle": {
@@ -814,10 +814,10 @@
         },
         "conv/gfx950/n1h8c16k32r3_tf32": {
           "arch": "gfx950",
-          "bytes": 50005,
+          "bytes": 48535,
           "family": "conv",
           "kernel_name": "irhash_conv_950_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x32_mem_cshuffle_tf32",
-          "sha256": "6dae6937d469712e0500eba56ab440bceb676a79773ad50783cb650e3dcf1b87",
+          "sha256": "7f9336169d554c5036ab77fdb07836ff97735d6af0e95cc41825c79e8adb16f9",
           "status": "ok"
         },
         "conv/gfx950/n2h14c64k64r3g64/dw_gm32_cshuffle": {

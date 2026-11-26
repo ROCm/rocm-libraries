@@ -23,6 +23,7 @@
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* rocke_lane_decode_t, rocke_decode_mfma_lanes */
 #include "rocke/instance_conv_implicit_gemm_internal.h"
 #include "rocke/instance_conv_layouts.h" /* rocke_conv_tr_lane_offsets32 */
+#include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 /* ====================================================================== *
  * _emit_mfma(b, atom, a, bv, c)  (py 637-638)
@@ -394,6 +395,56 @@ void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
     *out_small = rocke_b_trunc_f32_to_bf16(b, rest);
 }
 
+/* Python _tf32_presplit_vec: (big, small) bf16 vectors of the n-element fp32
+ * vector v, in the packed form of the BF16x3 lowering (one convert per lane
+ * pair, the two caps as packed 16-bit clamps on the bf16 lanes). */
+static void conv_tf32_presplit_vec(rocke_ir_builder_t* b,
+                                   rocke_value_t* v,
+                                   int n,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small)
+{
+    rocke_value_t* words[16];
+    rocke_value_t* lanes[32];
+    if(n > 32 || n % 2)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "conv_tf32_presplit_vec: n must be even and at most 32");
+        return;
+    }
+    for(int j = 0; j < n / 2; ++j)
+    {
+        rocke_value_t* pair[2];
+        pair[0] = rocke_b_vec_extract(b, v, 2 * j);
+        pair[1] = rocke_b_vec_extract(b, v, 2 * j + 1);
+        rocke_value_t* packed = rocke_b_vec_pack(b, pair, 2, rocke_f32());
+        rocke_value_t* rounded = rocke_b_vec_trunc_f32_to_bf16(b, packed);
+        words[j] = rocke_b_bitcast(b, rounded, rocke_i32());
+    }
+    rocke_value_t* word_vec = rocke_b_vec_pack(b, words, n / 2, rocke_i32());
+    const rocke_type_t* i16v = rocke_vector_type(b, rocke_i16(), n);
+    rocke_value_t* bits = rocke_b_vec_bitcast(b, word_vec, i16v);
+    rocke_value_t* neg_c = rocke_b_const_i32(b, ROCKE_CONV_PRESPLIT_NEG_CAP >> 16);
+    rocke_value_t* neg_c16 = rocke_b_trunc(b, neg_c, rocke_i16());
+    rocke_value_t* neg_cap = rocke_b_vector_splat(b, neg_c16, n);
+    rocke_value_t* pos_c = rocke_b_const_i32(b, ROCKE_CONV_PRESPLIT_POS_CAP >> 16);
+    rocke_value_t* pos_c16 = rocke_b_trunc(b, pos_c, rocke_i16());
+    rocke_value_t* pos_cap = rocke_b_vector_splat(b, pos_c16, n);
+    rocke_value_t* below = rocke_b_vector_cmp(b, "ult", bits, neg_cap);
+    rocke_value_t* neg = rocke_b_vector_select(b, below, bits, neg_cap);
+    rocke_value_t* sat = rocke_b_vector_smin(b, neg, pos_cap);
+    rocke_value_t* big = rocke_b_vec_bitcast(b, sat, rocke_vector_type(b, rocke_bf16(), n));
+    for(int i = 0; i < n; ++i)
+    {
+        rocke_value_t* lane = rocke_b_vec_extract(b, big, i);
+        lanes[i] = rocke_b_cast_to_f32(b, lane);
+    }
+    rocke_value_t* big_f32 = rocke_b_vec_pack(b, lanes, n, rocke_f32());
+    rocke_value_t* rest = rocke_b_vector_sub(b, v, big_f32);
+    *out_big = big;
+    *out_small = rocke_b_vec_trunc_f32_to_bf16(b, rest);
+}
+
 void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     rocke_value_t* smem,
                                     rocke_value_t* row,
@@ -407,18 +458,7 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
     if(n == 1)
         rocke_conv_tf32_presplit_elem(b, v, &big, &small);
     else
-    {
-        big = rocke_b_undef_vec(b, rocke_bf16(), n);
-        small = rocke_b_undef_vec(b, rocke_bf16(), n);
-        for(int i = 0; i < n; ++i)
-        {
-            rocke_value_t* hi = NULL;
-            rocke_value_t* lo = NULL;
-            rocke_conv_tf32_presplit_elem(b, rocke_b_vec_extract(b, v, i), &hi, &lo);
-            big = rocke_b_vec_insert(b, big, hi, i);
-            small = rocke_b_vec_insert(b, small, lo, i);
-        }
-    }
+        conv_tf32_presplit_vec(b, v, n, &big, &small);
     rocke_value_t* big_idx[2] = {row, col};
     rocke_b_smem_store_vN(b, smem, big_idx, 2, big, n);
     rocke_value_t* c_small = rocke_b_const_i32(b, small_col);
