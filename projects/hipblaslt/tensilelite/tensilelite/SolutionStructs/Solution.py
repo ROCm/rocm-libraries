@@ -3045,9 +3045,11 @@ class Solution(collections.abc.Mapping):
       if isa[:2] == (12, 5):
         if state["StoreRemapVectorWidth"] == -1:
           state["StoreRemapVectorWidth"] = 0
-        if state["StoreRemapVectorWidth"]:
+        unsupported = [name for name in ("UseSubtileImpl", "CompactLoopStore", "StoreRemapVectorWidth")
+                       if state[name]]
+        if unsupported:
           reject(state, printRejectionReason,
-                 "FusedA2A=GemmA2A on gfx1250 does not support StoreRemapVectorWidth")
+                 "FusedA2A=GemmA2A on gfx1250 does not support %s" % ", ".join(unsupported))
           return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
