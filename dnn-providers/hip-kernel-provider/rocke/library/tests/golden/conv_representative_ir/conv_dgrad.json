@@ -85,10 +85,10 @@
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57564,
+          "bytes": 63876,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "95ff3ca2c87345ee4ff3e750d5f59ffa6fc0fd44935fb3764d1fcc66d360dead",
+          "sha256": "68c12823d079f160235a78f03088e0e3bf76f2434b7a2e9236e855052df8bbee",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
@@ -218,10 +218,10 @@
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57703,
+          "bytes": 64015,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "1d04c89a84a9de4b5d145aa6934189d26a0df4c03061e461ed2a25452457d09d",
+          "sha256": "e7a6f26ce8b51c60fb2e9b0cce16dd93ee255d40d912b9dc3d6ee3f85a3e3e51",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
@@ -351,10 +351,10 @@
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57767,
+          "bytes": 64079,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "da3970173d5b8a0cbd5338264965e17ad1991edb84951f7bb4ffae445d53ccf0",
+          "sha256": "87ac68ff4a90d0a2c2a6bfc5de8db4a2ef8400aa5925ffac4b6b9aeac6b48147",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
@@ -484,10 +484,10 @@
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57767,
+          "bytes": 64079,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "da3970173d5b8a0cbd5338264965e17ad1991edb84951f7bb4ffae445d53ccf0",
+          "sha256": "87ac68ff4a90d0a2c2a6bfc5de8db4a2ef8400aa5925ffac4b6b9aeac6b48147",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {

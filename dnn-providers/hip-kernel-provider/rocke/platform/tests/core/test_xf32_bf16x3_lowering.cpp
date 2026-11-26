@@ -167,8 +167,9 @@ static const char* lanes8(int value)
 }
 
 /* Each operand is reinterpreted as fp32 -- a bitcast, never a rounding -- and then
- * split into big / small: narrow, cap at the largest finite bf16, widen, subtract
- * from the PAYLOAD, narrow the remainder. */
+ * split into big / small: narrow (one element pair at a time, so the backend
+ * keeps the packed convert), cap at the largest finite bf16, widen, subtract from
+ * the PAYLOAD, narrow the remainder. */
 static int test_operands_are_split(void)
 {
     int failed = 0;
@@ -193,25 +194,31 @@ static int test_operands_are_split(void)
               "operand a's payload is not reinterpreted as fp32");
         CHECK(strstr(ll, "= bitcast <8 x i32> %tfb to <8 x float>") != NULL,
               "operand b's payload is not reinterpreted as fp32");
-        /* a: big = rne_bf16(payload), then the error term. */
-        CHECK(strstr(ll, "fptrunc <8 x float> %xf32_a_f32.") != NULL,
-              "operand a is not narrowed to bf16");
+        /* a: big = rne_bf16(payload), pair by pair, then the error term. */
+        CHECK(strstr(ll, "= shufflevector <8 x float> %xf32_a_f32.") != NULL,
+              "operand a is not narrowed pair by pair");
+        CHECK(count(ll, "= fptrunc <2 x float> %xf32_a_big_pair.") == 4,
+              "operand a is not narrowed as four element pairs");
+        CHECK(strstr(ll, "fptrunc <8 x float> %xf32_a_diff.") != NULL,
+              "operand a's remainder is not narrowed to bf16");
         CHECK(strstr(ll, "fsub <8 x float> %xf32_a_f32.") != NULL,
               "operand a's rounding error is not taken from its payload");
         /* b: the same, from the other operand. */
-        CHECK(strstr(ll, "fptrunc <8 x float> %xf32_b_f32.") != NULL,
-              "operand b is not narrowed to bf16");
+        CHECK(strstr(ll, "= shufflevector <8 x float> %xf32_b_f32.") != NULL,
+              "operand b is not narrowed pair by pair");
+        CHECK(count(ll, "= fptrunc <2 x float> %xf32_b_big_pair.") == 4,
+              "operand b is not narrowed as four element pairs");
         CHECK(strstr(ll, "fsub <8 x float> %xf32_b_f32.") != NULL,
               "operand b's rounding error is not taken from its payload");
-        /* Four fp32->bf16 narrowings (big and small, per operand) and two widenings
-         * in total -- no more, no fewer. The cap hands big back with a bitcast, which
-         * is not a rounding and does not count. */
+        /* One whole-fragment narrowing per operand (small), four pair narrowings
+         * per operand (big) and two widenings in total -- no more, no fewer. The cap
+         * hands big back with a bitcast, which is not a rounding and does not count. */
         snprintf(line, sizeof(line), "fptrunc %s", cases[i].f32v);
-        CHECK(count(ll, line) == 4, "expected exactly four fp32->bf16 narrowings");
+        CHECK(count(ll, line) == 2, "expected exactly two whole-fragment narrowings");
         snprintf(line, sizeof(line), "fpext %s", cases[i].bf16v);
         CHECK(count(ll, line) == 2, "expected exactly two bf16->fp32 widenings");
         /* RNE, not truncation: fptrunc is LLVM's only fp32->bf16 rounding. */
-        CHECK(count(ll, "fptrunc") == 4, "the split must use fptrunc (RNE)");
+        CHECK(count(ll, "fptrunc") == 10, "the split must use fptrunc (RNE)");
         free(ll);
     }
     return failed;
@@ -236,25 +243,33 @@ static int test_big_is_capped_at_the_largest_finite_bf16(void)
             continue;
         }
         char want[256];
-        /* The sign bit (0x8000 as the signed i16 literal) and 0x7f7f, per operand. */
-        snprintf(want, sizeof(want), "and <8 x i16> %%xf32_a_big_bits.");
-        CHECK(strstr(ll, want) != NULL, "operand a's sign is not extracted");
-        snprintf(want, sizeof(want), ", %s\n", lanes8(-0x8000));
-        CHECK(count(ll, want) == 2, "expected the sign mask once per operand");
+        /* Two clamps per operand on the rounded pattern: unsigned against 0xff7f
+         * (the signed i16 literal -0x81), which caps every negative value past the
+         * largest finite one and no other, then signed against 0x7f7f, which caps
+         * the non-negative ones and passes every negative pattern through. */
+        snprintf(want, sizeof(want), ", %s\n", lanes8(-0x81));
+        CHECK(count(ll, want) == 2, "expected the negative cap test once per operand");
         snprintf(want, sizeof(want), ", %s\n", lanes8(0x7F7F));
-        CHECK(count(ll, want) == 2, "expected the largest-finite-bf16 cap once per operand");
-        /* Unsigned: a negative value's pattern has the sign bit set and would
-         * otherwise compare below every positive one. */
+        CHECK(count(ll, want) == 2, "expected the positive cap test once per operand");
         CHECK(strstr(ll, "= icmp ugt <8 x i16> %xf32_a_big_bits.") != NULL,
-              "operand a's overflow test is not an unsigned compare");
+              "operand a's negative overflow test is not an unsigned compare");
         CHECK(strstr(ll, "= icmp ugt <8 x i16> %xf32_b_big_bits.") != NULL,
-              "operand b's overflow test is not an unsigned compare");
-        CHECK(count(ll, "= icmp ") == 2, "expected one overflow test per operand");
-        CHECK(count(ll, "= select <8 x i1>") == 2, "expected one cap select per operand");
-        /* Only what is past the cap is replaced: the select keeps the capped value
-         * when the compare fires and the rounded pattern otherwise. */
+              "operand b's negative overflow test is not an unsigned compare");
+        CHECK(strstr(ll, "= icmp sgt <8 x i16> %xf32_a_big_neg_sat.") != NULL,
+              "operand a's positive overflow test is not a signed compare");
+        CHECK(strstr(ll, "= icmp sgt <8 x i16> %xf32_b_big_neg_sat.") != NULL,
+              "operand b's positive overflow test is not a signed compare");
+        CHECK(count(ll, "= icmp ") == 4, "expected two overflow tests per operand");
+        CHECK(count(ll, "= select <8 x i1>") == 4, "expected two cap selects per operand");
+        /* Only what is past the cap is replaced: each select keeps the cap when its
+         * compare fires and the pattern otherwise. */
+        CHECK(strstr(ll, "= select <8 x i1> %xf32_a_big_neg_over.") != NULL,
+              "operand a's negative select is not driven by its overflow test");
         CHECK(strstr(ll, "= select <8 x i1> %xf32_a_big_over.") != NULL,
-              "operand a's select is not driven by its overflow test");
+              "operand a's positive select is not driven by its overflow test");
+        /* No integer arithmetic touches the payload or the pattern. */
+        CHECK(count(ll, " = and ") == 0 && count(ll, " = or ") == 0,
+              "the cap must be compares and selects only");
         /* The widening reads the capped value, not the raw rounding, and the
          * remainder is taken against the payload. */
         CHECK(strstr(ll, "= fpext <8 x bfloat> %xf32_a_big.") != NULL,

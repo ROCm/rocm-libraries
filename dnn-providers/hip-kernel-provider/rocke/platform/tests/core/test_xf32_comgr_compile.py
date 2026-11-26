@@ -168,6 +168,23 @@ class TestGfx950Codegen(unittest.TestCase):
                     "the fp32->bf16 narrowing did not select the packed convert",
                 )
 
+    def test_every_narrowing_stays_packed(self):
+        """One ``v_cvt_pk_bf16_f32`` per element pair, for big and for small.
+
+        ``big`` is narrowed pair by pair so the cap that follows works on whole
+        packed words; narrowed as one vector and capped per element, the backend
+        converts (and repacks) one element at a time. Eight-element fragments,
+        two operands: 2 * (4 + 4) converts, and the two cap clamps as packed
+        16-bit minimums.
+        """
+        for op_id in _EMULATED:
+            with self.subTest(op_id=op_id):
+                seen = _mnemonics(self._compile(op_id))
+                converts = [m for m in seen if m.startswith("v_cvt_pk_bf16_f32")]
+                self.assertEqual(len(converts), 16)
+                self.assertEqual(seen.count("v_pk_min_u16"), 8)
+                self.assertEqual(seen.count("v_pk_min_i16"), 8)
+
 
 if __name__ == "__main__":
     unittest.main()
