@@ -971,14 +971,27 @@ class TestF32KPack(unittest.TestCase):
         self.assertEqual(pad(arch="gfx950", **kw), 4)
         for pipeline in ("compv3", "compv4"):
             self.assertEqual(pad(arch="gfx950", pipeline=pipeline, **kw), 4)
+        # The A tile stays M-outer under a K-outer B tile, so it keeps the pad.
+        self.assertEqual(pad(arch="gfx950", lds_k_outer=True, **kw), 4)
         # Not the K-packed phase: keep the spec default.
         self.assertIsNone(pad(arch="gfx942", **kw))
-        self.assertIsNone(pad(arch="gfx950", lds_k_outer=True, **kw))
         self.assertIsNone(pad(arch="gfx950", pipeline="wavelet", **kw))
         self.assertIsNone(pad(arch="gfx950", wave_size=32, **kw))
         self.assertIsNone(pad(arch="gfx950", tile_k=8, dtype_a="fp32", dtype_b="fp32"))
-        for dt in ("tf32", "fp16", "bf16"):
+        for dt in ("fp16", "bf16"):
             self.assertIsNone(pad(arch="gfx950", tile_k=32, dtype_a=dt, dtype_b=dt))
+
+    def test_default_lds_k_pad_policy_tf32(self):
+        # gfx950 TF32: the pad that keeps the 16 rows of a ds_read_b128 phase in
+        # distinct bank groups, M- or K-outer B alike.
+        pad = DgradConvSpec.default_lds_k_pad
+        kw = dict(dtype_a="tf32", dtype_b="tf32")
+        for tile_k in (16, 32, 64):
+            self.assertEqual(pad(arch="gfx950", tile_k=tile_k, **kw), 4)
+        self.assertEqual(pad(arch="gfx950", tile_k=32, lds_k_outer=True, **kw), 4)
+        self.assertIsNone(pad(arch="gfx942", tile_k=32, **kw))
+        self.assertIsNone(pad(arch="gfx950", tile_k=32, pipeline="wavelet", **kw))
+        self.assertIsNone(pad(arch="gfx950", tile_k=8, **kw))
 
     def test_k_pack_degree(self):
         kp = dgrad_mod._dgrad_f32_k_pack
@@ -997,6 +1010,10 @@ class TestF32KPack(unittest.TestCase):
             kp(_f32_spec(data=tf32, warp_tile_k=32, tile_k=64), "gfx950"), 1
         )
         self.assertEqual(kp(_spec(lds_k_outer=False), "gfx950"), 1)
+        # The K-outer B tile packs the same way (A stays M-outer).
+        self.assertEqual(
+            kp(_f32_spec(tile_k=32, lds_k_pad=4, lds_k_outer=True), "gfx950"), 4
+        )
 
     def test_packed_phase_reads_wide_and_issues_every_atom(self):
         spec = _f32_spec(tile_k=32, lds_k_pad=4)
@@ -1022,7 +1039,7 @@ class TestF32KPack(unittest.TestCase):
 
         for arch, dtype, want in (
             ("gfx950", "fp32", 4),
-            ("gfx950", "tf32", 0),
+            ("gfx950", "tf32", 4),
             ("gfx950", "fp16", 0),
             ("gfx942", "fp32", 0),
         ):
@@ -1042,6 +1059,106 @@ class TestF32KPack(unittest.TestCase):
                 self.assertEqual(j.identity.lds_k_pad, want, (arch, dtype))
                 self.assertEqual(j.spec_kwargs.get("lds_k_pad", 0), want)
                 if want:
+                    self.assertEqual(
+                        aj.job_for_identity(j.identity).identity, j.identity
+                    )
+
+
+class TestF32StorageKOuter(unittest.TestCase):
+    """The fp32-storage K-outer B tile (fp32 and TF32 math), read in place."""
+
+    def test_default_lds_k_outer_policy(self):
+        ko = DgradConvSpec.default_lds_k_outer
+        kw = dict(arch="gfx950", dtype_b="fp32", cpg=4)
+        # TF32: the 32x32x16 atom only.
+        self.assertTrue(ko(warp_tile_n=32, tile_n=32, tf32=True, **kw))
+        self.assertFalse(ko(warp_tile_n=16, tile_n=64, tf32=True, **kw))
+        # fp32: the 16x16x4 atom on a B tile at least 32 wide.
+        self.assertTrue(ko(warp_tile_n=16, tile_n=32, **kw))
+        self.assertFalse(ko(warp_tile_n=16, tile_n=16, **kw))
+        self.assertFalse(ko(warp_tile_n=32, tile_n=64, **kw))
+        # No tile width given, an odd channel run, another arch, the wavelet
+        # pipeline: M-outer.
+        self.assertFalse(ko(warp_tile_n=16, **kw))
+        self.assertFalse(
+            ko(arch="gfx950", dtype_b="fp32", cpg=3, warp_tile_n=16, tile_n=64)
+        )
+        self.assertFalse(
+            ko(arch="gfx942", dtype_b="fp32", cpg=4, warp_tile_n=16, tile_n=64)
+        )
+        self.assertFalse(
+            ko(warp_tile_n=32, tile_n=64, tf32=True, pipeline="wavelet", **kw)
+        )
+
+    def test_b_row_pad(self):
+        self.assertEqual(_f32_spec(tile_k=32, lds_k_outer=True).kouter_b_pad, 4)
+        tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
+        spec = _f32_spec(data=tf32, wt=32, warp_tile_k=16, tile_k=32, lds_k_outer=True)
+        self.assertEqual(spec.kouter_b_pad, 0)
+
+    def test_b_reads_are_single_elements_down_k(self):
+        # The default epilogue: no staged-tile LDS reads to count.
+        spec = _f32_spec(
+            tile_k=32,
+            lds_k_pad=4,
+            lds_k_outer=True,
+            epilogue="default",
+            vector_size_c=1,
+        )
+        ok, why = is_valid_dgrad_spec(spec, _ARCH)
+        self.assertTrue(ok, why)
+        kernel = build_implicit_gemm_conv_dgrad(spec, arch=_ARCH)
+        counts = []
+
+        def walk(ops):
+            for op in ops:
+                if op.name == "tile.smem_load_vN":
+                    counts.append(op.results[0].type.count)
+                for r in getattr(op, "regions", ()) or ():
+                    walk(r.ops)
+
+        walk(kernel.body.ops)
+        # A: one 4-wide read per fragment; B: four single reads (k_pack 4). The
+        # warp has as many B fragments as A fragments (2x2 atoms), in every
+        # K loop the kernel carries.
+        self.assertEqual(spec.mfmas_per_warp_m, spec.mfmas_per_warp_n)
+        self.assertEqual(set(counts), {1, 4})
+        self.assertEqual(counts.count(1), 4 * counts.count(4))
+
+    def test_atoms_and_arches(self):
+        tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
+        # An fp32 atom under TF32 math is not a TF32 atom at all.
+        bad = _f32_spec(data=tf32, tile_k=32, lds_k_outer=True)
+        self.assertFalse(is_valid_dgrad_spec(bad, _ARCH)[0])
+        # gfx942 has no K-outer tile.
+        ok, why = is_valid_dgrad_spec(_f32_spec(tile_k=32, lds_k_outer=True), "gfx942")
+        self.assertFalse(ok)
+        self.assertIn("lds_k_outer", why)
+
+    def test_aot_jobs_take_the_policy(self):
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        for dtype, wt, tile_n, want in (
+            ("tf32", 32, 64, True),
+            ("tf32", 16, 64, False),
+            ("fp32", 16, 32, True),
+            ("fp32", 16, 16, False),
+            ("fp32", 32, 64, False),
+        ):
+            atom = target.mma.select_largest_k(
+                family="mma", a_dtype=dtype, b_dtype=dtype, c_dtype="fp32", m=wt, n=wt
+            )
+            warp_n = 1 if tile_n < 2 * wt else 2
+            geo = [(64, tile_n, 32, 2, warp_n, wt, "mem", "cshuffle", atom)]
+            jobs = list(
+                aj._dgrad_jobs("gfx950", dtype, 64, "mma", target, 64, geometries=geo)
+            )
+            with self.subTest(dtype=dtype, wt=wt, tile_n=tile_n):
+                wide = [j for j in jobs if j.identity.vector_size_b > 1]
+                self.assertTrue(wide)
+                self.assertEqual({j.identity.lds_k_outer for j in wide}, {want})
+                for j in wide:
                     self.assertEqual(
                         aj.job_for_identity(j.identity).identity, j.identity
                     )

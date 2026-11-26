@@ -28,6 +28,7 @@
 #include "rocke/helper_rocke.helpers.distribution.h" /* tile distribution */
 #include "rocke/helper_rocke.helpers.epilogues.h" /* DirectEpilogue, CShuffleEpilogue, WarpGrid */
 #include "rocke/helper_rocke.helpers.grid.h" /* chiplet_aware_super_tile */
+#include "rocke/helper_rocke.helpers.io.h" /* rocke_b_concat_tree */
 #include "rocke/helper_rocke.helpers.loads.h" /* CoalescedTileLoader */
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* decode_mfma_lanes */
 #include "rocke/helper_rocke.helpers.schedule.h" /* SchedulePolicy */
@@ -201,11 +202,13 @@ static const char* _dgrad_mma_family(const char* arch);
 
 /* Python _dgrad_f32_k_pack: atoms per packed K step of the fp32 MFMA phase
  * (1 = one atom per step), through the shared rocke_conv_f32_k_pack_applies /
- * rocke_conv_f32_k_pack_degree on the dgrad M-outer layout. */
+ * rocke_conv_f32_k_pack_degree on the dgrad M-outer A layout. A K-outer B
+ * tile packs the same way (its fragment is read in place down k), so the
+ * B layout is not part of the question: lds_k_outer is passed as false. */
 static int _dgrad_f32_k_pack(const rocke_dgrad_conv_spec_t* s, const char* arch)
 {
     if(!rocke_conv_f32_k_pack_applies(
-           arch, s->dtype_a, s->dtype_b, s->mma_dtype, s->lds_k_outer, s->wave_size, s->pipeline))
+           arch, s->dtype_a, s->dtype_b, s->mma_dtype, false, s->wave_size, s->pipeline))
         return 1;
     rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
     return rocke_conv_f32_k_pack_degree(&layout, rocke_dgrad_conv_spec_k_atoms_per_tile_k(s));
@@ -228,11 +231,51 @@ static int _dgrad_dy_halo_lds_rows(const rocke_dgrad_conv_spec_t* s)
     return (rows + quantum - 1) / quantum * quantum + 1;
 }
 
+/* Python _kouter_plain_read: a K-outer B tile of fp32 storage (fp32 or TF32
+ * math) is read in place down k, not through the 16-bit transpose read. */
+static bool _dgrad_kouter_plain_read(const rocke_dgrad_conv_spec_t* s)
+{
+    return s->dtype_b && strcmp(s->dtype_b, "fp32") == 0;
+}
+
+/* Python _build_tilde_dgrad's in-place K-outer B read (_b_plain): n fp32
+ * elements down k from k_row at column mn_col, one single-element read each,
+ * joined in k order and handed to the MMA; n == 1 is the ordinary operand
+ * load at (k, mn). */
+static rocke_value_t* _dgrad_kouter_f32_operand(rocke_ir_builder_t* b,
+                                                rocke_value_t* smem,
+                                                rocke_value_t* k_row,
+                                                rocke_value_t* mn_col,
+                                                int n,
+                                                const rocke_type_t* smem_dtype,
+                                                bool is_tf32)
+{
+    if(n == 1)
+        return rocke_conv_load_mma_operand(b, smem, k_row, mn_col, 1, smem_dtype, is_tf32);
+    rocke_value_t* parts[32];
+    if(n > 32)
+        return NULL;
+    for(int i = 0; i < n; ++i)
+    {
+        rocke_value_t* row = k_row;
+        if(i != 0)
+        {
+            rocke_value_t* ci = rocke_b_const_i32(b, i);
+            row = rocke_b_add(b, k_row, ci);
+        }
+        rocke_value_t* idx[2] = {row, mn_col};
+        parts[i] = rocke_b_smem_load_vN(b, smem, idx, 2, rocke_f32(), 1);
+    }
+    return rocke_conv_to_mma_operand(b, rocke_b_concat_tree(b, parts, n), is_tf32);
+}
+
 /* Python DgradConvSpec.kouter_b_pad: the K-outer B row pad. */
 static int _dgrad_kouter_b_pad(const rocke_dgrad_conv_spec_t* s)
 {
     if(s->dy_halo > 0 && s->dy_halo_kouter_pad > 0)
         return s->dy_halo_kouter_pad;
+    if(_dgrad_kouter_plain_read(s))
+        return rocke_conv_data_is_tf32(s->mma_dtype) ? 0 : ROCKE_DGRAD_KOUTER_F32_PAD;
     return ROCKE_DGRAD_KOUTER_PAD;
 }
 
@@ -391,7 +434,9 @@ static bool _dgrad_mma_dtype_conflict(const rocke_dgrad_conv_spec_t* s,
     v.warp_tile_m = s->warp_tile_m;
     v.warp_tile_n = s->warp_tile_n;
     v.warp_tile_k = s->warp_tile_k;
-    v.lds_k_outer = s->lds_k_outer;
+    /* Python passes k_outer_plain_read=True: a TF32 spec stores fp32, whose
+     * K-outer B tile is read in place, so lds_k_outer is no TF32 refusal. */
+    v.lds_k_outer = false;
     v.async_dma = s->async_dma;
     /* effective_lds_layout() (with its layout.validate()): the row stride, or
      * the ValueError text _tf32_mfma_reason returns. */
@@ -1034,12 +1079,14 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      s->wave_size);
             return false;
         }
-        if(!(s->dtype_b && (strcmp(s->dtype_b, "bf16") == 0 || strcmp(s->dtype_b, "fp16") == 0)))
+        if(!(s->dtype_b
+             && (strcmp(s->dtype_b, "bf16") == 0 || strcmp(s->dtype_b, "fp16") == 0
+                 || strcmp(s->dtype_b, "fp32") == 0)))
         {
             snprintf(reason,
                      reason_cap,
                      "lds_k_outer requires a 16-bit B dtype (ds_read_tr16_b64 is a "
-                     "16-bit transpose read); got dtype_b=%s",
+                     "16-bit transpose read) or fp32 (read in place); got dtype_b=%s",
                      s->dtype_b ? s->dtype_b : "(null)");
             return false;
         }
@@ -1091,11 +1138,35 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      "allocation)");
             return false;
         }
+        if(_dgrad_kouter_plain_read(s))
+        {
+            /* Python _kouter_plain_atom_reason: fp32 storage reads the K-outer B fragment in
+             * place; wave64 MFMA on the fp32 / TF32 atoms only. */
+            const bool tf32 = rocke_conv_data_is_tf32(s->mma_dtype);
+            const int m = s->warp_tile_m, n = s->warp_tile_n, k = s->warp_tile_k;
+            const bool atom_ok
+                = tf32 ? ((m == 32 && n == 32 && k == 16) || (m == 16 && n == 16 && k == 32))
+                       : ((m == 16 && n == 16 && k == 4) || (m == 32 && n == 32 && k == 2));
+            if(s->wave_size != 64 || !atom_ok)
+            {
+                snprintf(reason,
+                         reason_cap,
+                         "lds_k_outer with fp32 B requires a wave64 MFMA atom in "
+                         "[(16, 16, 4), (32, 32, 2)] (fp32) or [(16, 16, 32), (32, 32, 16)] "
+                         "(tf32); got %dx%dx%d on wave%d",
+                         m,
+                         n,
+                         k,
+                         s->wave_size);
+                return false;
+            }
+        }
         /* Python _kouter_frag_reason: the transpose read returns 4 elements
          * per lane on wave64 (ds_read_tr16_b64) and 8 on wave32
          * (ds_load_tr16_b128), so the atom's B fragment length must be a
          * multiple of it. The builder refuses it too; the validator says so
          * first so a sweep filters the configuration out. */
+        if(!_dgrad_kouter_plain_read(s))
         {
             const rocke_archtarget_t* kt = rocke_archtarget_from_gfx(arch);
             const rocke_mmaop_t* kop = kt ? rocke_archtarget_op_for_shape(kt,
@@ -3821,7 +3892,10 @@ static rocke_kernel_def_t*
     /* Element type for the transpose read -- see rocke_conv_tr_elem_dtype.
      * Type selection only, emits no IR, so it is computed unconditionally. */
     const rocke_type_t* tr_dtype = rocke_conv_tr_elem_dtype(spec->dtype_a);
-    if(spec->lds_k_outer && spec->wave_size == 64)
+    /* Python _b_plain: an fp32-storage K-outer B tile is read in place (no
+     * transpose read, so none of its lane constants). */
+    const bool b_plain = spec->lds_k_outer && _dgrad_kouter_plain_read(spec);
+    if(spec->lds_k_outer && !b_plain && spec->wave_size == 64)
     {
         /* Python: b.mul(b.mod(lane, b.const_i32(4)), b.const_i32(4)) -- evaluated
          * strictly left-to-right. C argument order is unspecified, so sequence
@@ -4247,6 +4321,19 @@ static rocke_kernel_def_t*
                 rocke_value_t* b_cols[ROCKE_CONV_MAX_ACCS];
                 for(int ni = 0; ni < mfmas_n; ni++)
                 {
+                    if(b_plain)
+                    {
+                        /* Python _b_plain: the fragment read in place down k at
+                         * the lane's column, one single-element read per
+                         * element, joined in k order (the K columns of A's
+                         * col_base). */
+                        rocke_value_t* bn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
+                        rocke_value_t* bn_in = rocke_b_add(b, bn_c, n_in_atom);
+                        rocke_value_t* b_col = rocke_b_add(b, warp_n_off, bn_in);
+                        b_cols[ni] = _dgrad_kouter_f32_operand(
+                            b, B_src, col_base, b_col, b_per_lane * k_pack, smem_dtype, is_tf32);
+                        continue;
+                    }
                     if(spec->lds_k_outer)
                     {
                         /* Python skips the b_row computation entirely on this

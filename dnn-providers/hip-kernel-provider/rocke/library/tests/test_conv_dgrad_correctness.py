@@ -1229,6 +1229,106 @@ class TestConvDgradF32KPack(unittest.TestCase):
 
 
 @unittest.skipUnless(
+    ARCH == "gfx950" and _HAS_TORCH,
+    "the fp32-storage K-outer tile runs on gfx950 + torch",
+)
+class TestConvDgradF32StorageKOuter(unittest.TestCase):
+    """fp32-storage dgrad with the K-outer B tile read in place, against the
+    torch reference: TF32 (BF16x3, eight reads down k per B fragment) and fp32
+    (K-packed, k_pack reads down k). A wrong row or column of the in-place
+    read pairs a B element with the wrong A element, which no tolerance hides.
+    Covers both atoms of each math, the tap-outer and tilde loops, a K that is
+    not a tile multiple, split-K and the cshuffle epilogue.
+    """
+
+    def _check(
+        self,
+        *,
+        tf32,
+        wt,
+        tile_k,
+        stride=1,
+        split_k=1,
+        tap_outer=False,
+        vec_a=4,
+        **shape,
+    ):
+        from kernels.common.conv_implicit_gemm import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            is_valid_dgrad_spec,
+        )
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        import torch
+
+        dims = dict(N=2, Hi=13, Wi=11, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        dims.update(shape)
+        p = ConvProblem(sH=stride, sW=stride, **dims)
+        if tf32:
+            data = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
+            atom_k = {16: 32, 32: 16}[wt]
+            dt = "tf32"
+        else:
+            data = ConvDataSpec("fp32", "fp32", "fp32")
+            atom_k = {16: 4, 32: 2}[wt]
+            dt = "fp32"
+        spec = DgradConvSpec(
+            problem=p,
+            name="rocke_test_dgrad_f32ko",
+            data=data,
+            tile_m=64,
+            tile_n=64,
+            tile_k=tile_k,
+            warp_m=2,
+            warp_n=2,
+            warp_tile_m=wt,
+            warp_tile_n=wt,
+            warp_tile_k=atom_k,
+            pipeline="compv4",
+            epilogue="cshuffle",
+            split_k=split_k,
+            tap_outer_k=tap_outer,
+            lds_k_outer=True,
+            vector_size_a=vec_a,
+            vector_size_b=4,
+            vector_size_c=2 if split_k > 1 else 4,
+            lds_k_pad=DgradConvSpec.default_lds_k_pad(
+                arch=ARCH, tile_k=tile_k, dtype_a=dt, dtype_b=dt, lds_k_outer=True
+            ),
+        )
+        ok, why = is_valid_dgrad_spec(spec, ARCH)
+        self.assertTrue(ok, why)
+        got = _dgrad_run_inprocess(spec, "fp32", poison=True)
+        ref = _dgrad_reference(p, "fp32")
+        self.assertFalse(torch.isnan(got).any(), "dX has unwritten (NaN) elements")
+        err = (got - ref).abs().max().item()
+        scale = ref.abs().max().item()
+        self.assertLess(err / max(scale, 1e-6), 1e-4 if tf32 else 1e-5)
+
+    def test_tf32_32x32x16_tap_outer(self):
+        self._check(tf32=True, wt=32, tile_k=32, tap_outer=True)
+
+    def test_tf32_16x16x32_tilde_stride2(self):
+        self._check(tf32=True, wt=16, tile_k=64, stride=2)
+
+    def test_tf32_32x32x16_k_not_tile_aligned(self):
+        self._check(tf32=True, wt=32, tile_k=32, K=40)
+
+    def test_tf32_32x32x16_split_k(self):
+        self._check(tf32=True, wt=32, tile_k=32, split_k=2)
+
+    def test_fp32_16x16x4_pack4_tap_outer(self):
+        self._check(tf32=False, wt=16, tile_k=32, tap_outer=True)
+
+    def test_fp32_32x32x2_pack4_tilde_stride2(self):
+        self._check(tf32=False, wt=32, tile_k=16, stride=2)
+
+    def test_fp32_16x16x4_pack2(self):
+        self._check(tf32=False, wt=16, tile_k=8, K=40, vec_a=2)
+
+
+@unittest.skipUnless(
     ARCH in _MFMA_ARCHES and _HAS_TORCH, f"needs one of {_MFMA_ARCHES} + torch"
 )
 class TestConvDgradUniformKDecode(unittest.TestCase):

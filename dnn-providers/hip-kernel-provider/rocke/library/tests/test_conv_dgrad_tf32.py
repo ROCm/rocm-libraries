@@ -220,6 +220,30 @@ class TestTf32Lowering(unittest.TestCase):
                     )
 
 
+class TestTf32KOuter(unittest.TestCase):
+    """The K-outer B tile of a TF32 kernel: fp32 in LDS, each B fragment read
+    in place down k (eight single-element reads), no transpose read."""
+
+    def test_b_fragment_is_eight_reads_down_k(self):
+        for wt, tk in (((16, 16, 32), 64), ((32, 32, 16), 32)):
+            with self.subTest(atom=wt):
+                ll = _lower(_build(_spec(wt, tk, lds_k_outer=True), "gfx950"), "gfx950")
+                self.assertNotIn("tr16", ll)
+                self.assertNotIn("ds.read.tr", ll)
+                # A: two 4-wide halves per fragment; B: eight scalar reads.
+                lds = r"addrspace\(3\)"
+                self.assertTrue(re.search(rf"load <4 x float>, ptr {lds}", ll))
+                self.assertTrue(re.search(rf"load (float|<1 x float>), ptr {lds}", ll))
+
+    def test_row_pads(self):
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_lds_bytes
+
+        spec = _spec((32, 32, 16), 32, lds_k_outer=True)
+        # B: tile_k rows of tile_n, no pad; A: M-outer, default pad of 8.
+        self.assertEqual(spec.kouter_b_pad, 0)
+        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 8) + 32 * 64) * 4)
+
+
 class TestTf32Rejections(unittest.TestCase):
     def _rejected(self, spec, arch, needle):
         from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
@@ -230,10 +254,19 @@ class TestTf32Rejections(unittest.TestCase):
         return why
 
     def test_lds_k_outer(self):
-        spec = _spec(lds_k_outer=True)
-        self._rejected(spec, "gfx950", "lds_k_outer")
-        with self.assertRaisesRegex(ValueError, "tf32.*lds_k_outer"):
-            spec.validate()
+        # gfx950: the fp32 K-outer B tile is read in place down k, so both
+        # BF16x3 atoms are admitted; gfx942 has no K-outer tile at all.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        for arch, wt, tk in _ATOMS:
+            spec = _spec(wt, tk, lds_k_outer=True)
+            with self.subTest(arch=arch, atom=wt):
+                if arch == "gfx950":
+                    ok, why = is_valid_dgrad_spec(spec, arch)
+                    self.assertTrue(ok, why)
+                    spec.validate()
+                else:
+                    self._rejected(spec, arch, "lds_k_outer")
 
     def test_gfx90a_has_no_tf32_atom(self):
         self._rejected(_spec((32, 32, 4), 32), "gfx90a", "gfx90a has no TF32 MFMA atom")

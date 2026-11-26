@@ -48,7 +48,7 @@ static int make_cfg_tf32(int idx, rocke_dgrad_conv_spec_t* spec, const char** ar
         {"gfx942", 16, 8, 32, 1, "mem", "default", 2}, /* 62: groups=2 */
         {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 63: tap_outer_k + dy_halo */
         {"gfx942", 32, 4, 32, 2, "compv4", "default", 1}, /* 64: uniform_k_decode */
-        {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 65: lds_k_outer, rejected */
+        {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 65: lds_k_outer, read in place */
         {"gfx950", 16, 8, 32, 1, "mem", "default", 1}, /* 66: gfx942's atom, rejected */
     };
     const int i = idx - 57;
@@ -268,6 +268,96 @@ static int make_cfg_f32_k_pack(int idx, rocke_dgrad_conv_spec_t* spec, const cha
     return 0;
 }
 
+/* fp32 storage on gfx950 with the K-outer B tile read in place: TF32 and fp32
+ * math, plus the TF32 M-outer row pad. Mirrors _f32_storage_kouter_spec() in
+ * conv_implicit_gemm_dgrad_emit.py (configs 81-87). */
+static int make_cfg_f32_storage_kouter(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    const bool tf32 = idx == 81 || idx == 82 || idx == 83 || idx == 87;
+    const int stride = (idx == 82 || idx == 83 || idx == 85) ? 2 : 1;
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, stride, stride, 1, 1, 1, 1);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    if(tf32)
+        spec->mma_dtype = "tf32";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    spec->lds_k_outer = idx != 87;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 81:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 82:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        break;
+    case 83:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->split_k = 2;
+        spec->epilogue = "cshuffle";
+        break;
+    case 84:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 4;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 85:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 16;
+        break;
+    case 86:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 4;
+        spec->tile_k = 4;
+        spec->warp_m = 1;
+        spec->warp_n = 1;
+        break;
+    case 87:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        spec->tap_outer_k = true;
+        break;
+    default:
+        return -1;
+    }
+    if(spec->tile_k >= 16)
+    {
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+    }
+    if(strcmp(spec->epilogue, "cshuffle") == 0)
+    {
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = spec->split_k > 1 ? 2 : 4;
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -290,6 +380,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_3d(idx, spec, arch);
     if(idx >= 77 && idx <= 80)
         return make_cfg_f32_k_pack(idx, spec, arch);
+    if(idx >= 81 && idx <= 87)
+        return make_cfg_f32_storage_kouter(idx, spec, arch);
 
     switch(idx)
     {

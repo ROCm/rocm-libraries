@@ -59,6 +59,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
     F16,
+    F32,
     I32,
     IRBuilder,
     KernelDef,
@@ -69,6 +70,7 @@ from rocke.core.ir import (
 from rocke.helpers.atoms import MfmaAtom, mfma_atom
 from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
+from rocke.helpers.io import concat_tree
 from rocke.helpers.grid import chiplet_transform_chunked_runtime
 from rocke.helpers.layouts import LdsLayout
 from rocke.helpers.loads import CoalescedTileLoader
@@ -107,6 +109,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _f32_k_pack_degree,
     _load_mma_operand,
     _mfma_issues_per_mma,
+    _to_mma_operand,
     _tf32_conv_spec_reason,
     _build_wavelet_loaders,
     compute_wavelet_epi_barriers,
@@ -772,6 +775,26 @@ _LDS_K_OUTER_ARCH = "gfx950"  # the wave64 regime
 # the allocated shape cannot drift. Mirrors ROCKE_DGRAD_KOUTER_PAD.
 _KOUTER_PAD = 8
 
+# fp32-storage MFMA atoms (m, n, k) whose K-outer B fragment is read in place
+# down k at the lane's column -- no transpose read: the fp32 atoms (one
+# element per lane, k_pack of them on the K-packed phase) and the gfx950 TF32
+# BF16x3 atoms (eight per lane). Mirrors ROCKE_DGRAD_KOUTER_F32_ATOMS.
+_KOUTER_FP32_ATOMS = frozenset({(16, 16, 4), (32, 32, 2)})
+_KOUTER_TF32_ATOMS = frozenset({(32, 32, 16), (16, 16, 32)})
+
+
+# Row pad of the fp32-math K-outer B tile (see _kouter_f32_b_pad). Mirrors
+# ROCKE_DGRAD_KOUTER_F32_PAD.
+_KOUTER_F32_PAD = 4
+
+
+def _kouter_plain_read(spec: "DgradConvSpec") -> bool:
+    """Whether a K-outer spec reads its B fragments in place (fp32 storage).
+
+    The 16-bit K-outer tile needs the transpose read instead.
+    """
+    return spec.data.dtype_b == "fp32"
+
 
 def _default_lds_k_pad(tile_k: int) -> int:
     """Row pad of the M-outer LDS tiles when ``lds_k_pad`` is None."""
@@ -783,6 +806,41 @@ def _default_lds_k_pad(tile_k: int) -> int:
 # ROCKE_CONV_F32_K_PACK_ARCH. The M-outer row pad that goes with it (see
 # DgradConvSpec.default_lds_k_pad).
 _F32_K_PACK_LDS_K_PAD = 4
+# The M-outer row pad of the gfx950 TF32 (BF16x3) fragment reads (see
+# DgradConvSpec.default_lds_k_pad).
+_TF32_LDS_K_PAD_ARCHES = frozenset({"gfx950"})
+_TF32_LDS_K_PAD = 4
+
+
+def _kouter_plain_atom_reason(spec: "DgradConvSpec") -> str:
+    """Why an fp32-storage K-outer spec cannot read its B fragment in place,
+    or ``""``: wave64 MFMA on the fp32 / TF32 atoms only. Shared by
+    ``validate`` and ``is_valid_dgrad_spec``; mirrored verbatim in C++."""
+    if not (spec.lds_k_outer and _kouter_plain_read(spec)):
+        return ""
+    atoms = _KOUTER_TF32_ATOMS if spec.data.is_tf32 else _KOUTER_FP32_ATOMS
+    shape = (spec.warp_tile_m, spec.warp_tile_n, spec.warp_tile_k)
+    if spec.wave_size == 64 and shape in atoms:
+        return ""
+    return (
+        "lds_k_outer with fp32 B requires a wave64 MFMA atom in "
+        f"{sorted(_KOUTER_FP32_ATOMS)} (fp32) or "
+        f"{sorted(_KOUTER_TF32_ATOMS)} (tf32); got "
+        f"{spec.warp_tile_m}x{spec.warp_tile_n}x{spec.warp_tile_k} "
+        f"on wave{spec.wave_size}"
+    )
+
+
+def _kouter_f32_b_pad(spec: "DgradConvSpec") -> int:
+    """Row pad, in elements, of an fp32-storage K-outer B tile.
+
+    fp32 math (K-packed, ``k_pack`` 4 on 16x16x4): the two lane groups of a
+    32-lane read phase sit ``k_pack`` rows apart, and a pad of 4 puts them half
+    a bank period apart, conflict-free. TF32 (BF16x3) takes no pad: on 32x32x16
+    a read phase is one row, on 16x16x32 its two rows sit eight apart, which no
+    16-byte-aligned stride separates. Mirrors ``_dgrad_kouter_f32_b_pad``.
+    """
+    return 0 if spec.data.is_tf32 else _KOUTER_F32_PAD
 
 
 def _dgrad_f32_k_pack(spec: "DgradConvSpec", arch: str) -> int:
@@ -797,7 +855,9 @@ def _dgrad_f32_k_pack(spec: "DgradConvSpec", arch: str) -> int:
         dtype_a=spec.data.dtype_a,
         dtype_b=spec.data.dtype_b,
         mma_dtype=spec.data.mma_dtype,
-        lds_k_outer=spec.lds_k_outer,
+        # A K-outer B tile packs the same way (read in place down k); only
+        # the M-outer A layout decides.
+        lds_k_outer=False,
         wave_size=spec.wave_size,
         pipeline=spec.pipeline,
     ):
@@ -874,6 +934,10 @@ class DgradConvSpec:
     # adjacent lanes step whole padded rows -- a bank-degenerate write the
     # lds_k_pad tuning cannot fix, because that pad is derived for a row step of
     # 1 on the read path.
+    #
+    # fp32 storage (fp32 or TF32 math, wave64 MFMA) reads the K-outer fragment
+    # in place down k -- one single-element read per fragment element, no
+    # transpose read -- with the row pad of _kouter_f32_b_pad.
     #
     # Default False so every existing dgrad golden stays byte-identical.
     lds_k_outer: bool = False
@@ -1036,6 +1100,8 @@ class DgradConvSpec:
         """Row pad of the K-outer B tile (see dy_halo_kouter_pad)."""
         if self.dy_halo > 0 and self.dy_halo_kouter_pad > 0:
             return self.dy_halo_kouter_pad
+        if _kouter_plain_read(self):
+            return _kouter_f32_b_pad(self)
         return _KOUTER_PAD
 
     @property
@@ -1096,6 +1162,8 @@ class DgradConvSpec:
         cpg: int,
         wave_size: int = 64,
         pipeline: str = "mem",
+        tf32: bool = False,
+        tile_n: Optional[int] = None,
     ) -> bool:
         """Whether the K-outer B tile is the better layout for this spec.
 
@@ -1111,6 +1179,16 @@ class DgradConvSpec:
         which point ``axis_b`` is already "col" and there is no scatter to
         remove, so K-outer would be a small pure regression rather than a win.
 
+        fp32 storage (``dtype_b`` ``"fp32"``; a TF32 caller also passes
+        ``tf32=True``) reads the K-outer fragment in place, with no transpose
+        read, and trades the M-outer tile's scattered single-dword B stores for
+        one wide store per vector. On gfx950 that is the better layout for the
+        TF32 32x32x16 atom (a read phase is one K row) and for the fp32 16x16x4
+        atom on a B tile at least 32 wide; it is not for the TF32 16x16x32 atom
+        (two K rows per read phase, 2-way) or the fp32 32x32x2 atom, nor for a
+        16-wide fp32 tile, whose rows are too short for the wide store. Those
+        need ``tile_n``; without it fp32 storage answers False.
+
         The ``lds_k_outer`` field itself still defaults to False; this is the
         selection policy, not the default.
         """
@@ -1124,6 +1202,12 @@ class DgradConvSpec:
             # off the sweep entirely -- it costs the transpose-on-store this
             # optimisation removes, but it is correct, whereas the pair is not.
             return False
+        if dtype_b == "fp32":
+            if arch != _LDS_K_OUTER_ARCH or tile_n is None or cpg % 2:
+                return False
+            if tf32:
+                return warp_tile_n == 32
+            return warp_tile_n == 16 and tile_n >= 32
         if dtype_b not in ("bf16", "fp16"):
             return False
         if wave_size == 32:
@@ -1160,15 +1244,30 @@ class DgradConvSpec:
         atom's 32 rows and costs the 16x16x4 atom at most one extra pass, where
         the flat pad of 8 is 2-way on 32x32x2; on the swept fp32 cases it is
         the faster of the two on both atoms.
+
+        TF32 (BF16x3) on gfx950 reads its eight-element fragment as two
+        ``ds_read_b128`` along a row, sixteen rows per 64-dword read phase on
+        both atoms: ``tile_k + 4`` puts those sixteen rows in sixteen distinct
+        16-byte bank groups, where ``tile_k + 8`` is 2-way. It answers 4 there
+        too, whether or not the B tile is K-outer (the A tile stays M-outer).
         """
         if tile_k < 16:
             return None
+        if (
+            arch in _TF32_LDS_K_PAD_ARCHES
+            and wave_size == 64
+            and dtype_a == "tf32"
+            and dtype_b == "tf32"
+            and pipeline != "wavelet"
+        ):
+            return _TF32_LDS_K_PAD
         if not _f32_k_pack_applies(
             arch,
             dtype_a=dtype_a,
             dtype_b=dtype_b,
             mma_dtype=None,
-            lds_k_outer=lds_k_outer,
+            # The A tile stays M-outer under a K-outer B tile.
+            lds_k_outer=False,
             wave_size=wave_size,
             pipeline=pipeline,
         ):
@@ -1343,13 +1442,17 @@ class DgradConvSpec:
         _3d_why = _3d_conflict(self)
         if _3d_why:
             raise ValueError(_3d_why)
+        _plain_why = _kouter_plain_atom_reason(self)
+        if _plain_why:
+            raise ValueError(_plain_why)
         if self.lds_k_outer:
             # ds_read_tr16_b64 is a 16-bit transpose read, so only the B side
             # constrains the dtype -- A keeps the ordinary _emit_smem_load.
-            if self.data.dtype_b not in ("bf16", "fp16"):
+            if self.data.dtype_b not in ("bf16", "fp16", "fp32"):
                 raise ValueError(
                     "lds_k_outer requires a 16-bit B dtype (ds_read_tr16_b64 is "
-                    f"a 16-bit transpose read); got dtype_b={self.data.dtype_b!r}"
+                    "a 16-bit transpose read) or fp32 (read in place); got "
+                    f"dtype_b={self.data.dtype_b!r}"
                 )
             if self.warp_tile_n not in (16, 32):
                 raise ValueError(
@@ -1476,7 +1579,7 @@ def _mma_dtype_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> st
 
     ``validate`` calls it arch-free; ``is_valid_dgrad_spec`` with the arch.
     """
-    return _tf32_conv_spec_reason(spec, arch)
+    return _tf32_conv_spec_reason(spec, arch, k_outer_plain_read=True)
 
 
 def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
@@ -1800,7 +1903,7 @@ def _kouter_frag_reason(spec: DgradConvSpec, arch: str) -> str | None:
     a violation; this mirrors that rule into the validator so a sweep filters
     the configuration out instead of losing it to a build error.
     """
-    if not spec.lds_k_outer:
+    if not spec.lds_k_outer or _kouter_plain_read(spec):
         return None
     try:
         b_per_lane = _resolve_dgrad_op(spec, arch).b_frag_len
@@ -1991,6 +2094,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
                 "(the wavelet loader writes the B tile M-outer into a K-outer "
                 "allocation)"
             )
+        _plain_why = _kouter_plain_atom_reason(spec)
+        if _plain_why:
+            return False, _plain_why
         _kouter_why = _kouter_frag_reason(spec, arch)
         if _kouter_why is not None:
             return False, _kouter_why
@@ -2969,7 +3075,8 @@ def _build_tilde_dgrad(
     # than a wrong answer, but the guard should state the real invariant.
     _tr_lanes = 8 if spec.wave_size == 32 else 4
     _tr_insn = "ds_load_tr16_b128" if spec.wave_size == 32 else "ds_read_tr16_b64"
-    if spec.lds_k_outer and b_per_lane % _tr_lanes != 0:
+    _b_plain = spec.lds_k_outer and _kouter_plain_read(spec)
+    if spec.lds_k_outer and not _b_plain and b_per_lane % _tr_lanes != 0:
         raise ValueError(
             f"lds_k_outer needs a B fragment length that is a multiple of "
             f"{_tr_lanes} ({_tr_insn} returns {_tr_lanes} elements per lane on "
@@ -2979,7 +3086,7 @@ def _build_tilde_dgrad(
 
     # Materialised only on the K-outer path: emitting these unconditionally
     # would add IR ops to every existing config and move every dgrad golden.
-    if spec.lds_k_outer:
+    if spec.lds_k_outer and not _b_plain:
         _tr_reader = ConvKOuterFragmentReader(wave_size=spec.wave_size, arch=arch).bind(
             b, lane
         )
@@ -3003,6 +3110,27 @@ def _build_tilde_dgrad(
             n=n,
             dtype=_smem_dtype if _smem_dtype is not None else F16,
         )
+
+    def _kouter_f32_operand(smem: Value, k_row: Value, mn_col: Value, n: int) -> Value:
+        """An fp32-storage K-outer B fragment: ``n`` elements down k from
+        ``k_row`` at column ``mn_col``, one single-element read each, joined in
+        k order and handed to the MMA (one read in all for ``n`` == 1). Mirrors
+        ``_dgrad_kouter_f32_operand`` in the C++ engine."""
+        if n == 1:
+            return _load_mma_operand(
+                b, smem, k_row, mn_col, 1, smem_dtype=_smem_dtype, data=spec.data
+            )
+        parts = [
+            b.smem_load_vN(
+                smem,
+                k_row if i == 0 else b.add(k_row, b.const_i32(i)),
+                mn_col,
+                dtype=F32,
+                n=1,
+            )
+            for i in range(n)
+        ]
+        return _to_mma_operand(b, concat_tree(b, parts), spec.data)
 
     def emit_load_phase(k_off: Value, A_dst: Value, B_dst: Value) -> None:
         k_off_capture[0] = k_off
@@ -3119,6 +3247,18 @@ def _build_tilde_dgrad(
                 )
             b_cols = []
             for ni in range(mfmas_n):
+                if _b_plain:
+                    # fp32 storage: the fragment is read in place down k at
+                    # the lane's column, one single-element read per element,
+                    # joined in k order (the same K columns as A's col_base).
+                    b_col = b.add(
+                        warp_n_off,
+                        b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom),
+                    )
+                    b_cols.append(
+                        _kouter_f32_operand(B_src, col_base, b_col, b_per_lane * k_pack)
+                    )
+                    continue
                 if spec.lds_k_outer:
                     b_cols.append(
                         _tr_frag(

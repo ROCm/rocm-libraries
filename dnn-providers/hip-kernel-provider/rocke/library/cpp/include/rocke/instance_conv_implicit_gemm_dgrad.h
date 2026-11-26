@@ -201,6 +201,9 @@ typedef struct rocke_dgrad_conv_spec
  * conv_implicit_gemm_dgrad.py: the stride must not be a multiple of the
  * 32-dword LDS bank period or the transpose read degenerates. */
 #define ROCKE_DGRAD_KOUTER_PAD 8
+/* Row pad of the fp32-math K-outer B tile, read in place (Python
+ * _KOUTER_F32_PAD); TF32 takes none (_kouter_f32_b_pad). */
+#define ROCKE_DGRAD_KOUTER_F32_PAD 4
 
 /* Upper bound on fp32 accumulators per lane accepted by
  * rocke_dgrad_conv_is_valid_spec. Mirrors _MAX_ACC_REGS_PER_LANE. */

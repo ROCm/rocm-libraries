@@ -104,8 +104,10 @@ Per direction, on top of that:
   (``_dgrad_halo_knobs``), K-outer only (b = c in {2, 4, 8}, a = 8). The B
   tile takes the layout the JIT sweep
   picks (``DgradConvSpec.default_lds_k_outer``): K-outer wherever the arch,
-  dtype, atom and pipeline allow it and the B load is wider than one element,
-  M-outer otherwise. ``uniform_k_decode`` follows
+  dtype, atom (for fp32 storage, also the B tile width) and pipeline allow it
+  and the B load is wider than one element, M-outer otherwise; the M-outer row
+  pad follows ``DgradConvSpec.default_lds_k_pad`` (fp32 K-packed and gfx950
+  TF32 kernels). ``uniform_k_decode`` follows
   ``DgradConvSpec.default_uniform_k_decode``. On gfx950
   (``CACHE_DGRAD_SPLIT_K_ARCHS``) the a = b = 8 cshuffle tilde kernels of the
   ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover also get a split-K copy (atomic dX
@@ -1862,6 +1864,8 @@ def _dgrad_jobs(
                 cpg=vec_bc,
                 wave_size=wave_size,
                 pipeline=pipeline,
+                tf32=db == "tf32",
+                tile_n=tile_n,
             )
             # The M-outer row pad of the K-packed fp32 phase; None (the key
             # omitted) leaves spec and identity at their defaults.

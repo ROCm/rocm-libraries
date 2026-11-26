@@ -2742,6 +2742,8 @@ def _build_dgrad_one(args_tuple):
             cpg=problem.cpg,
             wave_size=target.wave_size,
             pipeline=pipeline,
+            tf32=dtype == "tf32",
+            tile_n=tile_n,
         ),
         name="rocke_bench_igemm_dgrad",
         data=conv_data_spec(dtype),

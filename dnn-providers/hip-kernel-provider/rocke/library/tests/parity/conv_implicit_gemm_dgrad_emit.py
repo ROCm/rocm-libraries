@@ -1248,6 +1248,8 @@ def _spec(idx: int):
         return _3d_spec(idx)
     if 77 <= idx <= 80:
         return _f32_k_pack_spec(idx)
+    if 81 <= idx <= 87:
+        return _f32_storage_kouter_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1265,7 +1267,7 @@ def _spec(idx: int):
 #   62: gfx942 16x16x8, stride 1, groups=2, split_k=2
 #   63: gfx950 16x16x32, stride 1, tap_outer_k + dy_halo=2
 #   64: gfx942 32x32x4, stride 2, uniform_k_decode, compv4
-#   65: gfx950 lds_k_outer: rejected by both engines
+#   65: gfx950 lds_k_outer: the fp32 B tile read in place (once rejected)
 #   66: gfx950 with gfx942's 16x16x8 atom: rejected by both engines
 _TF32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
 
@@ -1534,6 +1536,78 @@ def _f32_k_pack_spec(idx: int):
     if base["epilogue"] == "cshuffle":
         base["vector_size_c"] = 4
     return DgradConvSpec(**base), arch
+
+
+# fp32 storage on gfx950 with the K-outer B tile read in place
+# (_kouter_plain_read): TF32 (BF16x3) and fp32 math, plus the TF32 M-outer row
+# pad of DgradConvSpec.default_lds_k_pad. N=2 16x16 C=K=64 3x3 pad 1, 64x64
+# tile, 2x2 warps, 4-wide loads. Keep in lockstep with
+# make_cfg_f32_storage_kouter() in conv_implicit_gemm_dgrad_emit.c.
+#   81: tf32 32x32x16, tile_k 32, stride 1 tap_outer_k, compv4/cshuffle, pad 4
+#   82: tf32 16x16x32, tile_k 64, stride 2 (tilde sub-GEMMs), mem/default, pad 4
+#   83: tf32 32x32x16, tile_k 32, stride 2, split_k=2, cshuffle (dX width 2)
+#   84: fp32 16x16x4, tile_k 32, stride 1 tap_outer_k, compv4/cshuffle, pad 4
+#       (k_pack 4: four single reads down k per B fragment)
+#   85: fp32 32x32x2, tile_k 16, stride 2, mem/default, pad 4 (k_pack 4)
+#   86: fp32 16x16x4, tile_k 4, 1x1 warps, stride 1, mem/default (k_pack 1:
+#       one read per B fragment)
+#   87: tf32 16x16x32 M-outer, tile_k 64, stride 1 tap_outer_k, pad 4
+def _f32_storage_kouter_spec(idx: int):
+    tf32 = idx in (81, 82, 83, 87)
+    wt, tile_k, stride, kw = {
+        81: (
+            (32, 32, 16),
+            32,
+            1,
+            dict(tap_outer_k=True, pipeline="compv4", epilogue="cshuffle"),
+        ),
+        82: ((16, 16, 32), 64, 2, {}),
+        83: ((32, 32, 16), 32, 2, dict(split_k=2, epilogue="cshuffle")),
+        84: (
+            (16, 16, 4),
+            32,
+            1,
+            dict(tap_outer_k=True, pipeline="compv4", epilogue="cshuffle"),
+        ),
+        85: ((32, 32, 2), 16, 2, {}),
+        86: ((16, 16, 4), 4, 1, dict(warp_m=1, warp_n=1)),
+        87: ((16, 16, 32), 64, 1, dict(tap_outer_k=True)),
+    }[idx]
+    base = {
+        "problem": _cp(
+            N=2,
+            Hi=16,
+            Wi=16,
+            C=64,
+            K=64,
+            Y=3,
+            X=3,
+            sH=stride,
+            sW=stride,
+            pH=1,
+            pW=1,
+        ),
+        "data": _TF32 if tf32 else _FP32,
+        "tile_m": 64,
+        "tile_n": 64,
+        "tile_k": tile_k,
+        "warp_m": 2,
+        "warp_n": 2,
+        "warp_tile_m": wt[0],
+        "warp_tile_n": wt[1],
+        "warp_tile_k": wt[2],
+        "pipeline": "mem",
+        "epilogue": "default",
+        "vector_size_a": 4,
+        "vector_size_b": 4,
+        "lds_k_outer": idx != 87,
+    }
+    if tile_k >= 16:
+        base["lds_k_pad"] = 4
+    base.update(kw)
+    if base["epilogue"] == "cshuffle":
+        base["vector_size_c"] = 2 if base.get("split_k", 1) > 1 else 4
+    return DgradConvSpec(**base), "gfx950"
 
 
 def main() -> int:

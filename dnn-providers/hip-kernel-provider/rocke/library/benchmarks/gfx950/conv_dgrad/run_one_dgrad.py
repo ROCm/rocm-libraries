@@ -46,7 +46,7 @@ _DEFAULT_CMD = (
 def _parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--arch", default="gfx950")
-    ap.add_argument("--dtype", default="bf16", choices=("fp16", "bf16", "fp32"))
+    ap.add_argument("--dtype", default="bf16", choices=("fp16", "bf16", "fp32", "tf32"))
     ap.add_argument(
         "--miopen-cmd",
         default=_DEFAULT_CMD,
@@ -112,6 +112,19 @@ def _parse_args(argv=None):
         "the AOT cache: on where DgradConvSpec.default_uniform_k_decode says so "
         "and the tap-outer loop is off (the two loops are exclusive).",
     )
+    ap.add_argument(
+        "--lds-k-pad",
+        type=int,
+        default=None,
+        help="M-outer LDS row pad; default: DgradConvSpec.default_lds_k_pad "
+        "(the pad the AOT cache builds)",
+    )
+    ap.add_argument(
+        "--verify",
+        action="store_true",
+        help="after timing, compare dX against an fp64 torch reference "
+        "(max|err| / max|ref|)",
+    )
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--iters", type=int, default=200)
     ap.add_argument("--name", default="rocke_trace_dgrad")
@@ -142,7 +155,7 @@ def main(argv=None) -> int:
 
     import torch
     from benchmarks.common.benchmark_implicit_gemm_conv import parse_miopen_cmd
-    from kernels.common.conv_implicit_gemm import ConvDataSpec
+    from kernels.conv.aot_jobs import conv_data_spec, storage_dtype
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_implicit_gemm_dgrad import (
         DgradConvSpec,
@@ -164,6 +177,8 @@ def main(argv=None) -> int:
         cmd = re.sub(r"-u \d+", f"-u {a.stride}", cmd)
         cmd = re.sub(r"-v \d+", f"-v {a.stride}", cmd)
     p, _dt, _fwd = parse_miopen_cmd(cmd)
+    # TF32 is an operand mode: fp32 storage everywhere, the TF32 atom.
+    sdt = storage_dtype(a.dtype)
 
     tgt = ArchTarget.from_gfx(a.arch)
     family = "wmma" if tgt.wave_size == 32 else "mma"
@@ -182,7 +197,7 @@ def main(argv=None) -> int:
         )
         return 2
 
-    vec_a, vec_b, vec_c = DgradConvSpec.default_vector_sizes(p.cpg, p.kpg, a.dtype)
+    vec_a, vec_b, vec_c = DgradConvSpec.default_vector_sizes(p.cpg, p.kpg, sdt)
     # auto reproduces the shipped dispatch decision; on/off force the field so
     # the two layouts can be traced on one config. The predicate declines on an
     # odd channel run, so forcing "on" there traces a kernel dispatch would
@@ -190,11 +205,13 @@ def main(argv=None) -> int:
     lds_k_outer = (
         DgradConvSpec.default_lds_k_outer(
             arch=a.arch,
-            dtype_b=a.dtype,
+            dtype_b=sdt,
             warp_tile_n=a.warp_tile_mn,
             cpg=p.cpg,
             wave_size=tgt.wave_size,
             pipeline=a.pipeline,
+            tf32=a.dtype == "tf32",
+            tile_n=a.tile_n,
         )
         if a.kouter == "auto"
         else a.kouter == "on"
@@ -219,7 +236,7 @@ def main(argv=None) -> int:
     spec = DgradConvSpec(
         problem=p,
         name=a.name,
-        data=ConvDataSpec(dtype_a=a.dtype, dtype_b=a.dtype, dtype_d=a.dtype),
+        data=conv_data_spec(a.dtype),
         tile_m=a.tile_m,
         tile_n=a.tile_n,
         tile_k=a.tile_k,
@@ -239,7 +256,9 @@ def main(argv=None) -> int:
         vector_size_b=vec_b,
         vector_size_c=vec_c,
         # The row pad the AOT cache builds for this configuration.
-        lds_k_pad=DgradConvSpec.default_lds_k_pad(
+        lds_k_pad=a.lds_k_pad
+        if a.lds_k_pad is not None
+        else DgradConvSpec.default_lds_k_pad(
             arch=a.arch,
             tile_k=a.tile_k,
             dtype_a=a.dtype,
@@ -278,7 +297,7 @@ def main(argv=None) -> int:
         "fp16": torch.float16,
         "bf16": torch.bfloat16,
         "fp32": torch.float32,
-    }[a.dtype]
+    }[sdt]
     torch.manual_seed(42)
     dY_t = torch.empty(p.N, p.Ho, p.Wo, p.K).uniform_(-1, 1).to(torch_dtype)
     W_t = torch.empty(p.K, p.Y, p.X, p.cpg).uniform_(-1, 1).to(torch_dtype)
@@ -307,7 +326,7 @@ def main(argv=None) -> int:
     )
 
     # The tilde record buffer is part of the dgrad AOT ABI, not an extension.
-    ext_sig = conv_args_signature(a.dtype, direction="dgrad")
+    ext_sig = conv_args_signature(sdt, direction="dgrad")
     values = ConvArgs.from_problem(
         p, direction="dgrad", tile_m=spec.tile_m, tile_n=spec.tile_n
     ).to_launch_values(
@@ -346,6 +365,24 @@ def main(argv=None) -> int:
         f"tflops={(float(p.flops) / ms) * 1e-9:.1f}",
         flush=True,
     )
+
+    if a.verify:
+        # The timed launches leave dX as one full result (an atomic kernel
+        # re-zeroes it before each launch).
+        out = torch.empty_like(dX_t)
+        rt.memcpy_d2h(u8(out), dX_dev, out.nbytes)
+        ref = torch.nn.grad.conv2d_input(
+            (p.N, p.C, p.Hi, p.Wi),
+            W_t.double().permute(0, 3, 1, 2).contiguous(),
+            dY_t.double().permute(0, 3, 1, 2).contiguous(),
+            stride=(p.sH, p.sW),
+            padding=(p.pH, p.pW),
+            dilation=(p.dH, p.dW),
+            groups=p.groups,
+        ).permute(0, 2, 3, 1)
+        err = (out.double() - ref).abs().max().item()
+        peak = ref.abs().max().item()
+        print(f"VERIFY max_err={err:.3e} peak={peak:.3e} rel={err / peak:.3e}")
 
     for d in (sgbuf_dev, dY_dev, W_dev, dX_dev):
         rt.free(d)
