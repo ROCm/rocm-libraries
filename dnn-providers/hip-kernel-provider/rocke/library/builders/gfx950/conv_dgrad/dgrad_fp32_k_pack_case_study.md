@@ -122,7 +122,8 @@ cd ../platform && python3 tools/check_byte_identity.py --only conv_implicit_gemm
 
 ## Still open
 
-* The same one-element fragment read exists in the fp32 forward and wgrad
-  implicit-GEMM compute phases; the packing argument carries over unchanged
-  (both operands of an atom share the K mapping).
+* The same one-element fragment read exists in the fp32 wgrad implicit-GEMM
+  compute phase on its M-outer tiles. The forward phase now shares the packed
+  read (see
+  [`../conv_fwd/fwd_fp32_k_pack_case_study.md`](../conv_fwd/fwd_fp32_k_pack_case_study.md)).
 * gfx942 fp32 dgrad keeps the plain reads until it is measured.

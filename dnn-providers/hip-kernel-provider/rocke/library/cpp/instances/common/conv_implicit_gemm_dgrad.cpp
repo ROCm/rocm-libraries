@@ -199,27 +199,16 @@ static int _dgrad_default_lds_k_pad(int tile_k)
 static rocke_conv_lds_layout_t _dgrad_effective_lds_layout(const rocke_dgrad_conv_spec_t* spec);
 static const char* _dgrad_mma_family(const char* arch);
 
-/* Python _f32_k_pack_applies / _dgrad_f32_k_pack: atoms per packed K step of
- * the fp32 MFMA phase (1 = one atom per step). On the K-packed arch, fp32
- * storage and compute, wave64, M-outer, outside the wavelet pipeline: the
- * widest power of two up to ROCKE_DGRAD_F32_K_PACK_MAX dividing the atom count
- * of a K tile whose M-outer row stride keeps every packed read aligned. */
+/* Python _dgrad_f32_k_pack: atoms per packed K step of the fp32 MFMA phase
+ * (1 = one atom per step), through the shared rocke_conv_f32_k_pack_applies /
+ * rocke_conv_f32_k_pack_degree on the dgrad M-outer layout. */
 static int _dgrad_f32_k_pack(const rocke_dgrad_conv_spec_t* s, const char* arch)
 {
-    if(!arch || strcmp(arch, ROCKE_DGRAD_F32_K_PACK_ARCH) != 0)
-        return 1;
-    if(s->wave_size != 64 || !s->dtype_a || strcmp(s->dtype_a, "fp32") != 0 || !s->dtype_b
-       || strcmp(s->dtype_b, "fp32") != 0 || s->mma_dtype != NULL || s->lds_k_outer
-       || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+    if(!rocke_conv_f32_k_pack_applies(
+           arch, s->dtype_a, s->dtype_b, s->mma_dtype, s->lds_k_outer, s->wave_size, s->pipeline))
         return 1;
     rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
-    if(layout.swizzle != NULL)
-        return 1;
-    int k_atoms = rocke_dgrad_conv_spec_k_atoms_per_tile_k(s);
-    int k_pack = ROCKE_DGRAD_F32_K_PACK_MAX;
-    while(k_pack > 1 && ((k_atoms % k_pack) != 0 || (layout.row_stride % k_pack) != 0))
-        k_pack /= 2;
-    return k_pack;
+    return rocke_conv_f32_k_pack_degree(&layout, rocke_dgrad_conv_spec_k_atoms_per_tile_k(s));
 }
 
 /* Python _dgrad_lds_charge: (A/B bytes, C bytes, total bytes) of LDS the

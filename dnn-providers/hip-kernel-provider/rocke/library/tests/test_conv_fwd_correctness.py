@@ -301,6 +301,7 @@ def _run_one(
     pipeline: str,
     epilogue: str,
     group_merge: int = 1,
+    tile: Optional[Tuple[int, int, int, int, int, int]] = None,
     **spec_extra,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one conv kernel.
@@ -315,6 +316,9 @@ def _run_one(
     tensors, and the tolerance are untouched, because a merged kernel must
     produce bit-comparable output to the unmerged one. That is the entire claim
     this test exists to check.
+
+    ``tile`` overrides the arch's default ``(tile_m, tile_n, tile_k, warp_m,
+    warp_n, warp_tile_mn)``; the atom's K is still chosen by atom selection.
     """
     import torch
 
@@ -337,7 +341,7 @@ def _run_one(
     target = ArchTarget.from_gfx(arch)
     wave_size = target.wave_size
 
-    tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn = (
+    tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn = tile or (
         _WMMA_TILE if arch == "gfx1250" else _MFMA_TILE
     )
 
@@ -377,6 +381,7 @@ def _run_one(
         name=(
             f"test_conv_fwd_{shape.id}_{dtype}_{pipeline}_{epilogue}"
             + "".join(f"_{k}" for k, v in sorted(spec_extra.items()) if v)
+            + ("_t" + "x".join(map(str, tile)) if tile else "")
         ),
         data=ConvDataSpec(
             dtype_a=storage,
@@ -717,6 +722,73 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
                 self._sweep(
                     "mem", TestConvFwdDoubleBufferedOddTiles._CASES, **{knob: True}
                 )
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdFp32KPack(unittest.TestCase):
+    """The K-packed fp32 MFMA phase (``_fwd_f32_k_pack``) against an fp64
+    reference: both fp32 atoms, a K step of four atoms and of two, the
+    double-buffered and unrolled K loops, async loads and a K that is not a
+    tile multiple (C=24 with 3x3 taps)."""
+
+    # (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn) -> k_pack
+    _TILES = (
+        ((32, 32, 32, 2, 2, 16), 4),  # 16x16x4, 8 atoms per K tile
+        ((32, 32, 8, 2, 2, 16), 2),  # 16x16x4, 2 atoms per K tile
+        ((64, 64, 16, 2, 2, 32), 4),  # 32x32x2, 8 atoms per K tile
+    )
+    _CASES = (
+        _Shape("3x3_N2H9W9C24K40", N=2, Hi=9, Wi=9, C=24, K=40, Y=3, X=3, pH=1, pW=1),
+        _Shape("1x1_N2H14W14C64K32", N=2, Hi=14, Wi=14, C=64, K=32, Y=1, X=1),
+    )
+
+    def test_k_pack(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the K-packed fp32 phase is gfx950-only")
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            _fwd_f32_k_pack,
+        )
+
+        for tile, want in self._TILES:
+            # The tile really runs the packed phase it is meant to cover.
+            probe = ImplicitGemmConvSpec(
+                problem=ConvProblem(N=1, Hi=8, Wi=8, C=32, K=32, Y=3, X=3),
+                data=ConvDataSpec("fp32", "fp32", "fp32"),
+                tile_m=tile[0],
+                tile_n=tile[1],
+                tile_k=tile[2],
+                warp_m=tile[3],
+                warp_n=tile[4],
+                warp_tile_m=tile[5],
+                warp_tile_n=tile[5],
+                warp_tile_k=4 if tile[5] == 16 else 2,
+            )
+            self.assertEqual(_fwd_f32_k_pack(probe, GPU_ARCH), want, tile)
+            for pipeline, knobs in (
+                ("mem", {}),
+                ("compv3", {}),
+                ("compv4", {}),
+                ("compv4", {"unroll_k": True}),
+                ("mem", {"async_dma": True}),
+            ):
+                for shape in self._CASES:
+                    for epilogue in _EPILOGUES:
+                        with self.subTest(
+                            tile=tile, pipeline=pipeline, knobs=knobs, shape=shape.id
+                        ):
+                            ok, why = _run_one(
+                                GPU_ARCH,
+                                shape,
+                                "fp32",
+                                pipeline,
+                                epilogue,
+                                tile=tile,
+                                **knobs,
+                            )
+                            self.assertTrue(ok, why)
 
 
 def _assert_case_ran(test, ok: bool, why: str) -> None:

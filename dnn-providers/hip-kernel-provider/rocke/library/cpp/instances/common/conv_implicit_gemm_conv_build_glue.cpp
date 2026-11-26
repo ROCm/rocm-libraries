@@ -673,6 +673,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     ctx->mfmas_m = rocke_implicit_gemm_conv_spec_mfmas_per_warp_m(spec);
     ctx->mfmas_n = rocke_implicit_gemm_conv_spec_mfmas_per_warp_n(spec);
     ctx->k_atoms = rocke_implicit_gemm_conv_spec_k_atoms_per_tile_k(spec);
+    /* Python k_pack = _fwd_f32_k_pack(spec, arch) on the MFMA path without an
+     * a_operand_override (which reads A its own way), else 1. */
+    ctx->f32_k_pack = 1;
+    if(!ctx->is_wmma && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL)
+       && rocke_conv_f32_k_pack_applies(ctx->arch,
+                                        spec->dtype_a,
+                                        spec->dtype_b,
+                                        spec->mma_dtype,
+                                        false,
+                                        spec->wave_size,
+                                        spec->pipeline))
+        ctx->f32_k_pack = rocke_conv_f32_k_pack_degree(&ctx->lds_layout, ctx->k_atoms);
 
     /* ---- accumulators ---- (919-922).
      * acc_init = zero_vec_f32(op.srcs[2].frag_len); accs = [(acc_m{mi}_n{ni}, acc_init)

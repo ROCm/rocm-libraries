@@ -201,10 +201,6 @@ typedef struct rocke_dgrad_conv_spec
  * conv_implicit_gemm_dgrad.py: the stride must not be a multiple of the
  * 32-dword LDS bank period or the transpose read degenerates. */
 #define ROCKE_DGRAD_KOUTER_PAD 8
-/* The K-packed fp32 MFMA phase (Python _F32_K_PACK_ARCHES / _F32_K_PACK_MAX):
- * the arch it runs on and the most atoms one packed K step reads. */
-#define ROCKE_DGRAD_F32_K_PACK_ARCH "gfx950"
-#define ROCKE_DGRAD_F32_K_PACK_MAX 4
 
 /* Upper bound on fp32 accumulators per lane accepted by
  * rocke_dgrad_conv_is_valid_spec. Mirrors _MAX_ACC_REGS_PER_LANE. */

@@ -610,6 +610,8 @@ def _spec_raw(idx: int):
         return _mfma_gate_spec(idx)
     if 82 <= idx <= 85:
         return _tf32_split_k_spec(idx)
+    if 86 <= idx <= 91:
+        return _fp32_k_pack_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -927,6 +929,43 @@ def _tf32_split_k_spec(idx: int):
         )
     spec, arch = _tf32_spec({82: 54, 83: 56}[idx])
     return replace(spec, split_k=2), arch
+
+
+# fp32 storage and compute on the native fp32 atoms: the K-packed MFMA phase
+# (``_fwd_f32_k_pack``) on gfx950, the plain one elsewhere. Built on the TF32
+# configs above with ``mma_dtype`` dropped. Keep in lockstep with
+# make_cfg_fp32_k_pack() in conv_implicit_gemm_emit.c.
+#   86: config 54 on the 16x16x4 atom (mem/cshuffle): k_pack 4
+#   87: config 55 on the 32x32x2 atom (compv4/default): k_pack 4
+#   88: config 86 with tile_k=8 (two atoms per K tile): k_pack 2
+#   89: config 60 (async_dma, unpadded rows) on the 32x32x2 atom: k_pack 4
+#   90: config 86 on gfx942: the plain phase
+#   91: config 86 on compv4 with unroll_k: k_pack 4 in both halves
+
+
+def _fp32_k_pack_spec(idx: int):
+    base, m, k = {
+        86: (54, 16, 4),
+        87: (55, 32, 2),
+        88: (54, 16, 4),
+        89: (60, 32, 2),
+        90: (54, 16, 4),
+        91: (54, 16, 4),
+    }[idx]
+    spec, arch = _tf32_spec(base)
+    kw = {
+        "data": ConvDataSpec("fp32", "fp32", "fp32"),
+        "warp_tile_m": m,
+        "warp_tile_n": m,
+        "warp_tile_k": k,
+    }
+    if idx == 88:
+        kw["tile_k"] = 8
+    if idx == 90:
+        arch = "gfx942"
+    if idx == 91:
+        kw.update(pipeline="compv4", unroll_k=True)
+    return replace(spec, **kw), arch
 
 
 def main() -> int:

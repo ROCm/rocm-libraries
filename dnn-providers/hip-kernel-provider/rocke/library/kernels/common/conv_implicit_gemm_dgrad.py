@@ -103,6 +103,8 @@ from kernels.common._conv_implicit_gemm_common import (
     _ir_dtype,
     _smem_dtype_for,
     _TF32_LDS_LOAD_MAX,
+    _f32_k_pack_applies,
+    _f32_k_pack_degree,
     _load_mma_operand,
     _mfma_issues_per_mma,
     _tf32_conv_spec_reason,
@@ -776,42 +778,11 @@ def _default_lds_k_pad(tile_k: int) -> int:
     return 8 if tile_k >= 16 else 0
 
 
-# fp32 on the native fp32 MFMA atoms (16x16x4, 32x32x2): an atom takes one
-# element per lane, so the plain MFMA phase reads every operand fragment with a
-# ds_read_b32. Where the atom count of a K tile allows, the K-packed phase reads
-# K_PACK consecutive K elements per lane in one ds_read_b{64,128} and issues
-# K_PACK atoms, atom j taking element j: lane group g covers K columns
-# g*K_PACK .. g*K_PACK + K_PACK - 1 of each packed step instead of one column
-# per atom. A and B use the same mapping, so every K column still meets its
-# partner exactly once; only the summation order changes. Arches whose fp32
-# dgrad was measured with it; mirrors ROCKE_DGRAD_F32_K_PACK_ARCH.
-_F32_K_PACK_ARCHES = frozenset({"gfx950"})
-_F32_K_PACK_MAX = 4
-# The M-outer row pad that goes with the K-packed phase (see
+# The K-packed fp32 MFMA phase (``_f32_k_pack_applies`` /
+# ``_f32_k_pack_degree`` in the shared conv helpers); mirrors
+# ROCKE_CONV_F32_K_PACK_ARCH. The M-outer row pad that goes with it (see
 # DgradConvSpec.default_lds_k_pad).
 _F32_K_PACK_LDS_K_PAD = 4
-
-
-def _f32_k_pack_applies(
-    arch: str,
-    *,
-    dtype_a: str,
-    dtype_b: str,
-    mma_dtype: Optional[str],
-    lds_k_outer: bool,
-    wave_size: int,
-    pipeline: str,
-) -> bool:
-    """Whether the K-packed fp32 MFMA phase is the one this kernel runs."""
-    return (
-        arch in _F32_K_PACK_ARCHES
-        and wave_size == 64
-        and dtype_a == "fp32"
-        and dtype_b == "fp32"
-        and mma_dtype is None
-        and not lds_k_outer
-        and pipeline != "wavelet"
-    )
 
 
 def _dgrad_f32_k_pack(spec: "DgradConvSpec", arch: str) -> int:
@@ -831,15 +802,7 @@ def _dgrad_f32_k_pack(spec: "DgradConvSpec", arch: str) -> int:
         pipeline=spec.pipeline,
     ):
         return 1
-    layout = spec.effective_lds_layout()
-    if layout.swizzle is not None:
-        return 1
-    k_pack = _F32_K_PACK_MAX
-    while k_pack > 1 and (
-        spec.k_atoms_per_tile_k % k_pack or layout.row_stride % k_pack
-    ):
-        k_pack //= 2
-    return k_pack
+    return _f32_k_pack_degree(spec.effective_lds_layout(), spec.k_atoms_per_tile_k)
 
 
 # Upper bound on fp32 accumulators per lane accepted by is_valid_dgrad_spec.

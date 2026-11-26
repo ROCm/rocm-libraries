@@ -99,6 +99,8 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _ir_dtype,
     _smem_dtype_for,
     _TF32_LDS_LOAD_MAX,
+    _f32_k_pack_applies,
+    _f32_k_pack_degree,
     _load_mma_operand,
     _mfma_issues_per_mma,
     _tf32_mfma_reason,
@@ -1295,6 +1297,27 @@ def make_d_descriptor(p: ConvProblem, dtype: str = "fp16") -> TensorDescriptor:
 # ---------------------------------------------------------------------
 
 
+def _fwd_f32_k_pack(spec: ImplicitGemmConvSpec, arch: str) -> int:
+    """Atoms per packed K step of the forward MFMA phase; 1 is the plain phase.
+
+    Both forward operands (X and W) sit M-outer in LDS, contiguous along the
+    reduction, so the fp32 atoms' one-element fragments pack along K exactly as
+    in dgrad (``_f32_k_pack_degree``). Mirrors ``_fwd_f32_k_pack`` in the C++
+    engine.
+    """
+    if not _f32_k_pack_applies(
+        arch,
+        dtype_a=spec.data.dtype_a,
+        dtype_b=spec.data.dtype_b,
+        mma_dtype=spec.data.mma_dtype,
+        lds_k_outer=False,
+        wave_size=spec.wave_size,
+        pipeline=spec.pipeline,
+    ):
+        return 1
+    return _f32_k_pack_degree(spec.effective_lds_layout(), spec.k_atoms_per_tile_k)
+
+
 def _build_implicit_gemm_conv_impl(
     spec: ImplicitGemmConvSpec,
     *,
@@ -1667,6 +1690,13 @@ def _build_implicit_gemm_conv_impl(
     mfmas_m = spec.mfmas_per_warp_m
     mfmas_n = spec.mfmas_per_warp_n
     k_atoms = spec.k_atoms_per_tile_k
+    # Atoms per packed K step of the fp32 MFMA phase (1: one atom per step).
+    # An a_operand_override reads A its own way, so it keeps the plain phase.
+    k_pack = (
+        _fwd_f32_k_pack(spec, arch)
+        if op.family == "mma" and a_operand_override is None
+        else 1
+    )
 
     acc_init = b.zero_vec_f32(op.srcs[2].frag_len)
     accs = [
@@ -2160,10 +2190,13 @@ def _build_implicit_gemm_conv_impl(
 
         new_accs: List[Value] = list(iter_vars)
 
-        for kk in range(k_atoms):
+        # k_pack > 1: one packed step reads k_pack atoms' K columns per lane
+        # (lane group k_blk holds columns k_blk * k_pack ..) and issues the
+        # k_pack atoms, atom j on element j of A and B alike.
+        for kk in range(k_atoms // k_pack):
             col_base = b.add(
-                b.mul(k_blk, b.const_i32(a_per_lane)),
-                b.const_i32(kk * spec.warp_tile_k),
+                b.mul(k_blk, b.const_i32(a_per_lane * k_pack)),
+                b.const_i32(kk * spec.warp_tile_k * k_pack),
             )
             a_rows = []
             for mi in range(mfmas_m):
@@ -2190,7 +2223,7 @@ def _build_implicit_gemm_conv_impl(
                             A_src,
                             a_row,
                             col_base,
-                            a_per_lane,
+                            a_per_lane * k_pack,
                             smem_dtype=_smem_dtype,
                             data=spec.data,
                         )
@@ -2207,18 +2240,23 @@ def _build_implicit_gemm_conv_impl(
                         B_src,
                         b_row,
                         col_base,
-                        b_per_lane,
+                        b_per_lane * k_pack,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
                     )
                 )
 
-            flat = 0
-            for mi in range(mfmas_m):
-                for ni in range(mfmas_n):
-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
-                    new_accs[flat] = acc
-                    flat += 1
+            for j in range(k_pack):
+                flat = 0
+                for mi in range(mfmas_m):
+                    for ni in range(mfmas_n):
+                        a_op, b_op = a_rows[mi], b_cols[ni]
+                        if k_pack > 1:
+                            a_op = b.vec_extract(a_op, j)
+                            b_op = b.vec_extract(b_op, j)
+                        acc = _emit_mfma(b, atom, a_op, b_op, new_accs[flat])
+                        new_accs[flat] = acc
+                        flat += 1
 
             # sched_group_barrier hints for `compv3`/`compv4`. The group
             # masks follow the runbook §7.3 convention:
@@ -2238,7 +2276,7 @@ def _build_implicit_gemm_conv_impl(
             schedule.emit_after_mfma_step(
                 b,
                 ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
-                mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma,
+                mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma * k_pack,
             )
 
         return new_accs

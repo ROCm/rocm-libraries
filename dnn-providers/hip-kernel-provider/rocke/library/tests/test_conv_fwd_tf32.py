@@ -349,6 +349,63 @@ class TestConvFwdTf32SpecDict(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestConvFwdFp32KPack(unittest.TestCase):
+    """The K-packed fp32 MFMA phase (``_fwd_f32_k_pack``): fp32 storage and
+    compute on gfx950 read K_PACK K columns per lane in one wide LDS load and
+    issue every atom; other arches, TF32 compute and 16-bit data are untouched.
+    """
+
+    _FP32 = ConvDataSpec("fp32", "fp32", "fp32")
+
+    def _f32(self, m=16, k=4, **kw):
+        return _spec(m, k, data=self._FP32, **kw)
+
+    def test_degree(self):
+        from kernels.common.conv_implicit_gemm import _fwd_f32_k_pack
+
+        # 16x16x4: 8 atoms per 32-deep tile, 2 per 8-deep one, 1 per 4-deep one.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(), "gfx950"), 4)
+        self.assertEqual(_fwd_f32_k_pack(self._f32(tile_k=8), "gfx950"), 2)
+        self.assertEqual(_fwd_f32_k_pack(self._f32(tile_k=4), "gfx950"), 1)
+        # 32x32x2: 16 atoms per 32-deep tile.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(32, 2), "gfx950"), 4)
+        # A row stride that only keeps 8-byte reads aligned.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(lds_k_pad=2), "gfx950"), 2)
+        # Other arches and TF32 compute keep one atom per step.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(), "gfx942"), 1)
+        self.assertEqual(_fwd_f32_k_pack(_spec(16, 32), "gfx950"), 1)
+
+    def _smem_load_widths(self, kernel):
+        return sorted(
+            {
+                op.results[0].type.count
+                for op in _walk(kernel.body)
+                if op.name == "tile.smem_load_vN"
+            }
+        )
+
+    def test_packed_phase_reads_wide_and_issues_every_atom(self):
+        for m, k, pipeline in ((16, 4, "mem"), (32, 2, "compv4")):
+            with self.subTest(atom=(m, k), pipeline=pipeline):
+                # The direct epilogue, so every LDS read is a fragment read.
+                spec = self._f32(m, k, pipeline=pipeline, epilogue="default")
+                kernel = build_implicit_gemm_conv(spec, arch="gfx950")
+                # Every atom of every K tile is still issued.
+                self.assertEqual(
+                    len(_logical_mmas(kernel)),
+                    spec.mfmas_per_warp_m
+                    * spec.mfmas_per_warp_n
+                    * spec.k_atoms_per_tile_k,
+                )
+                # One ds_read_b128 per fragment: four K columns per lane.
+                self.assertEqual(self._smem_load_widths(kernel), [4])
+
+    def test_plain_phase_elsewhere(self):
+        spec = self._f32(epilogue="default")
+        kernel = build_implicit_gemm_conv(spec, arch="gfx942")
+        self.assertEqual(self._smem_load_widths(kernel), [1])
+
+
 def _compile(ir: str, arch: str) -> bytes:
     """comgr code object; skips only when comgr cannot target ``arch``."""
     try:

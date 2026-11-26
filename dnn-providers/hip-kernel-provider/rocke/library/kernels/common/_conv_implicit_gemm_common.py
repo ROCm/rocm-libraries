@@ -655,6 +655,61 @@ def _load_mma_operand(
     return _to_mma_operand(b, frag, data)
 
 
+# ---------------------------------------------------------------------
+# K-packed fp32 MFMA fragment reads (shared by forward and dgrad)
+# ---------------------------------------------------------------------
+
+# fp32 on the native fp32 MFMA atoms (16x16x4, 32x32x2): an atom takes one
+# element per lane, so the plain MFMA phase reads every operand fragment with a
+# ds_read_b32. Where the atom count of a K tile allows, the K-packed phase reads
+# K_PACK consecutive K elements per lane in one ds_read_b{64,128} and issues
+# K_PACK atoms, atom j taking element j: lane group g covers K columns
+# g*K_PACK .. g*K_PACK + K_PACK - 1 of each packed step instead of one column
+# per atom. A and B use the same mapping, so every K column still meets its
+# partner exactly once; only the summation order changes. Arches whose fp32
+# kernels were measured with it; mirrors ROCKE_CONV_F32_K_PACK_ARCH.
+_F32_K_PACK_ARCHES = frozenset({"gfx950"})
+_F32_K_PACK_MAX = 4
+
+
+def _f32_k_pack_applies(
+    arch: str,
+    *,
+    dtype_a: str,
+    dtype_b: str,
+    mma_dtype: Optional[str],
+    lds_k_outer: bool,
+    wave_size: int,
+    pipeline: str,
+) -> bool:
+    """Whether the K-packed fp32 MFMA phase is the one this kernel runs."""
+    return (
+        arch in _F32_K_PACK_ARCHES
+        and wave_size == 64
+        and dtype_a == "fp32"
+        and dtype_b == "fp32"
+        and mma_dtype is None
+        and not lds_k_outer
+        and pipeline != "wavelet"
+    )
+
+
+def _f32_k_pack_degree(layout, k_atoms: int) -> int:
+    """Atoms per packed K step on an M-outer ``layout``; 1 is the plain phase.
+
+    The widest power of two up to ``_F32_K_PACK_MAX`` that divides ``k_atoms``
+    (the atom count of a K tile), provided the row stride keeps every packed
+    read aligned to its width. A swizzled layout keeps the plain reads.
+    Mirrors ``rocke_conv_f32_k_pack_degree`` in the C++ engine.
+    """
+    if layout.swizzle is not None:
+        return 1
+    k_pack = _F32_K_PACK_MAX
+    while k_pack > 1 and (k_atoms % k_pack or layout.row_stride % k_pack):
+        k_pack //= 2
+    return k_pack
+
+
 def _tf32_reason(spec, target, family: str, arch: str) -> Optional[str]:
     """Why ``spec`` (TF32 compute) cannot build on ``arch``, or ``None``.
 

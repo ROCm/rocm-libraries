@@ -800,6 +800,37 @@ static int make_cfg_tf32_split_k(int idx, rocke_implicit_gemm_conv_spec_t* spec,
     return 0;
 }
 
+/* fp32 storage and compute on the native fp32 atoms: the K-packed MFMA phase
+ * on gfx950, the plain one elsewhere. Built on the TF32 configs with mma_dtype
+ * dropped. Mirrors _fp32_k_pack_spec() in conv_implicit_gemm_emit.py.
+ *   86: config 54 on the 16x16x4 atom (mem/cshuffle): k_pack 4
+ *   87: config 55 on the 32x32x2 atom (compv4/default): k_pack 4
+ *   88: config 86 with tile_k=8 (two atoms per K tile): k_pack 2
+ *   89: config 60 (async_dma, unpadded rows) on the 32x32x2 atom: k_pack 4
+ *   90: config 86 on gfx942: the plain phase
+ *   91: config 86 on compv4 with unroll_k: k_pack 4 in both halves */
+static int make_cfg_fp32_k_pack(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    const int base = (idx == 87) ? 55 : (idx == 89) ? 60 : 54;
+    const int wide = (idx == 87 || idx == 89);
+    if(make_cfg_tf32(base, spec, arch) != 0)
+        return -1;
+    spec->mma_dtype = NULL;
+    spec->warp_tile_m = wide ? 32 : 16;
+    spec->warp_tile_n = wide ? 32 : 16;
+    spec->warp_tile_k = wide ? 2 : 4;
+    if(idx == 88)
+        spec->tile_k = 8;
+    if(idx == 90)
+        *arch = "gfx942";
+    if(idx == 91)
+    {
+        spec->pipeline = "compv4";
+        spec->unroll_k = true;
+    }
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -830,6 +861,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 82 && idx <= 85)
     {
         if(make_cfg_tf32_split_k(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 86 && idx <= 91)
+    {
+        if(make_cfg_fp32_k_pack(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

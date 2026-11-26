@@ -121,6 +121,28 @@ bool rocke_implicit_gemm_conv_spec_effective_lds_layout(const rocke_implicit_gem
                                                         char* reason,
                                                         size_t reason_cap);
 
+/* K-packed fp32 MFMA fragment reads (Python _F32_K_PACK_ARCHES /
+ * _F32_K_PACK_MAX, _f32_k_pack_applies, _f32_k_pack_degree in the shared conv
+ * helpers; used by forward and dgrad). On the K-packed arch an fp32 atom's
+ * one-element fragments are read k_pack at a time along K with one
+ * ds_read_b{64,128}, atom j taking element j of A and B alike.
+ *
+ *   rocke_conv_f32_k_pack_applies : fp32 storage and compute, wave64,
+ *       M-outer, outside the wavelet pipeline, on ROCKE_CONV_F32_K_PACK_ARCH.
+ *   rocke_conv_f32_k_pack_degree  : the widest power of two up to
+ *       ROCKE_CONV_F32_K_PACK_MAX dividing k_atoms whose packed reads the
+ *       layout's row stride keeps aligned; 1 on a swizzled layout. */
+#define ROCKE_CONV_F32_K_PACK_ARCH "gfx950"
+#define ROCKE_CONV_F32_K_PACK_MAX 4
+bool rocke_conv_f32_k_pack_applies(const char* arch,
+                                   const char* dtype_a,
+                                   const char* dtype_b,
+                                   const char* mma_dtype,
+                                   bool lds_k_outer,
+                                   int wave_size,
+                                   const char* pipeline);
+int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_atoms);
+
 /* ============================================================ *
  * BufferResource (value-type slice)
  * ============================================================ *
@@ -390,6 +412,9 @@ typedef struct rocke_conv_build_ctx
     int mfmas_m; /* spec.mfmas_per_warp_m   */
     int mfmas_n; /* spec.mfmas_per_warp_n   */
     int k_atoms; /* spec.k_atoms_per_tile_k */
+    /* Atoms per packed K step of the fp32 MFMA phase (Python k_pack); 0 and 1
+     * both mean one atom per step (the plain phase). */
+    int f32_k_pack;
 
     /* ---- accumulators ---- */
     rocke_value_t* acc_init; /* zero_vec_f32(op->srcs[2].frag_len) */
