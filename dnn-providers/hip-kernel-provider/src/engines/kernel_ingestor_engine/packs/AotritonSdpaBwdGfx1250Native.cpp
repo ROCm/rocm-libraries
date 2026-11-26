@@ -45,8 +45,8 @@ using bwd::SdpaBwdProblem;
 using bwd::data_objects::DataType;
 using sdpa_graph::checkedProduct;
 
-// Offline AOTriton/Triton objects only. Prep converts natural-log Stats to log2 L,
-// computes Delta = sum(O * dO), and writes both for the two gradient passes.
+// Offline AOTriton/Triton objects only. Prep packs Stats and computes
+// Delta = sum(O * dO); the selected gradient family determines the L base.
 
 constexpr std::string_view ENGINE = "aotriton_sdpa_bwd_gfx1250";
 constexpr int64_t PREP_ROWS = 32;
@@ -57,6 +57,9 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t SEQUENCE_LIMIT = sdpa_graph::INT32_LIMIT / 4;
 constexpr size_t WORKSPACE_ALIGNMENT = 256;
 constexpr size_t OPERAND_ALIGNMENT = bwd::detail::REQUIRED_ALIGNMENT_BYTES;
+constexpr int64_t LONG_DENSE_PREP_ROWS = 128;
+constexpr int64_t LONG_DENSE_GRADIENT_ROWS = 64;
+constexpr size_t LONG_DENSE_WORKSPACE_CAP = 64 * 1024 * 1024;
 
 enum Stage : size_t
 {
@@ -125,7 +128,12 @@ int64_t tilesFor(int64_t rows, int64_t tile)
     return (rows - 1) / tile + 1;
 }
 
-bool addressFits(const bwd::Strides& s, int64_t batch, int64_t heads, int64_t rows, int64_t bytes)
+bool addressFits(const bwd::Strides& s,
+                 int64_t batch,
+                 int64_t heads,
+                 int64_t rows,
+                 int64_t bytes,
+                 int64_t paddedRows = PREP_ROWS)
 {
     // Masked lanes can still compute an address; allow the full padded tile and width.
     int64_t elements = WIDTHS.back();
@@ -133,7 +141,7 @@ bool addressFits(const bwd::Strides& s, int64_t batch, int64_t heads, int64_t ro
     const std::array<std::pair<int64_t, int64_t>, 3> axes{
         {{batch - 1, s.batch},
          {heads - 1, s.head},
-         {tilesFor(rows, PREP_ROWS) * PREP_ROWS - 1, s.seq}}};
+         {tilesFor(rows, paddedRows) * paddedRows - 1, s.seq}}};
     for(const auto& [count, stride] : axes)
     {
         const auto contribution = checkedProduct({count, stride});
@@ -299,14 +307,15 @@ std::string_view dtypeName(DataType dtype)
     }
 }
 
-template <typename T>
-const T* metadata(const KernelDefinition& kernel, const char* field)
+template <typename T, typename Kernel>
+const T* metadata(const Kernel& kernel, const char* field)
 {
     const auto found = kernel.metadata.find(field);
     return found == kernel.metadata.end() ? nullptr : std::get_if<T>(&found->second);
 }
 
-bool intMetadataEquals(const KernelDefinition& kernel, const char* field, int64_t expected)
+template <typename Kernel>
+bool intMetadataEquals(const Kernel& kernel, const char* field, int64_t expected)
 {
     const auto* value = metadata<int64_t>(kernel, field);
     return value != nullptr && *value == expected;
@@ -351,6 +360,51 @@ bool shortDenseShape(const Problem& problem)
            && p.seqLenQ == 128 && p.seqLenKv == 128 && p.headDimQk == 64 && p.headDimV == 64
            && packed(p.q) && packed(p.k) && packed(p.v) && packed(p.dO)
            && packed(p.dQ) && packed(p.dK) && packed(p.dV);
+}
+
+bool longDenseShape(const Problem& problem, int64_t mode)
+{
+    const auto& p = problem.bwd;
+    const bool headsMatch = mode == 1 ? p.numHeads == p.numKvHeads
+                            : problem.causalType == 0 ? p.numHeads > p.numKvHeads
+                                                      : p.numHeads >= p.numKvHeads;
+    const bool supported = mode == 1 || mode == 3
+                               ? problem.causalType == 0 && p.headDimQk == 128
+                               : ((problem.causalType != 2 && p.headDimQk == 128)
+                                  || (problem.causalType != 0 && p.headDimQk == 256));
+    if(p.paddingMask || p.dtype != DataType::BFLOAT16 || !supported
+       || !headsMatch || p.numKvHeads != p.numVHeads || (mode == 1 && p.batch != 1)
+       || std::min(p.seqLenQ, p.seqLenKv) < 1024 || p.headDimV != p.headDimQk
+       || problem.workspace.bytes > LONG_DENSE_WORKSPACE_CAP
+       || (mode == 3 && (p.batch != 16 || p.numHeads != 64 || p.numKvHeads != 8
+                         || p.seqLenQ != 8192 || p.seqLenKv != 8192)))
+    {
+        return false;
+    }
+    const auto packed = [&](const bwd::Strides& s, int64_t heads, int64_t rows) {
+        const auto row = checkedProduct({heads, p.headDimQk});
+        const auto batch = row ? checkedProduct({rows, *row}) : std::nullopt;
+        const auto extent = row ? checkedProduct({mode == 3 ? 1 : p.batch,
+                                                  rows + LONG_DENSE_GRADIENT_ROWS,
+                                                  *row, p.elementBytes})
+                                : std::nullopt;
+        return batch && extent && *extent <= sdpa_graph::INT32_LIMIT && s.head == p.headDimQk
+               && s.seq == *row && (p.batch == 1 || s.batch == *batch);
+    };
+    const auto q = [&](const auto& s) { return packed(s, p.numHeads, p.seqLenQ); };
+    const auto kv = [&](const auto& s) { return packed(s, p.numKvHeads, p.seqLenKv); };
+    if(!(q(p.q) && kv(p.k) && kv(p.v) && q(p.dO) && q(p.dQ) && kv(p.dK) && kv(p.dV)))
+    {
+        return false;
+    }
+    // Prep retains the existing runtime O and Stats strides. Its larger
+    // masked row tile needs its own signed-i64 address proof.
+    return addressFits(p.o, p.batch, p.numHeads, p.seqLenQ, p.elementBytes,
+                       LONG_DENSE_PREP_ROWS)
+           && addressFits(p.dO, p.batch, p.numHeads, p.seqLenQ, p.elementBytes,
+                          LONG_DENSE_PREP_ROWS)
+           && addressFits(p.stats, p.batch, p.numHeads, p.seqLenQ, sizeof(float),
+                          LONG_DENSE_PREP_ROWS);
 }
 
 bool compactFp32Shape(const Problem& problem)
@@ -417,11 +471,28 @@ std::optional<SharedBytes>
     const auto* dtype = metadata<std::string>(kernel, "dtype");
     const auto* blockM = metadata<int64_t>(kernel, "block_m");
     const auto tile = gradientTile(problem.widthTile, problem.bwd.dtype);
+    static const std::string s_longDenseField = "long_dense";
+    const auto longField = kernel.metadata.find(s_longDenseField);
+    const auto* mode = metadata<int64_t>(kernel, "long_dense");
+    if(longField != kernel.metadata.end() && (mode == nullptr || *mode < 0 || *mode > 3))
+    {
+        return std::nullopt;
+    }
+    const bool longDense = mode != nullptr && *mode != 0;
+    const auto longKvTile = problem.widthTile == 256 ? 16 : problem.causalType == 0 ? 64 : 32;
+    const auto longQTile = problem.widthTile == 256 ? 32 : 64;
+    const auto* prepRows = metadata<int64_t>(kernel, "prep_rows");
+    if((longDense && (prepRows == nullptr || *prepRows != LONG_DENSE_PREP_ROWS))
+       || (!longDense && prepRows != nullptr && *prepRows != 0))
+    {
+        return std::nullopt;
+    }
     if(dtype == nullptr || *dtype != dtypeName(problem.bwd.dtype) || blockM == nullptr
        || !intEquals("head_dim_max", problem.widthTile)
        || !intEquals("causal_type", problem.causalType)
        || !intEquals("padded", static_cast<int64_t>(problem.bwd.paddingMask))
-       || !intEquals("block_n", tile) || !intEquals("block_size", BLOCK_THREADS))
+       || !intEquals("block_n", longDense ? longKvTile : tile)
+       || !intEquals("block_size", BLOCK_THREADS))
     {
         return std::nullopt;
     }
@@ -441,7 +512,14 @@ std::optional<SharedBytes>
         compactCase = *value;
     }
 
-    if(compactCase != 0)
+    if(longDense)
+    {
+        if(compactCase != 0 || *blockM != longQTile || !longDenseShape(problem, *mode))
+        {
+            return std::nullopt;
+        }
+    }
+    else if(compactCase != 0)
     {
         if(*blockM != tile || !compactFp32CaseMatches(problem, compactCase))
         {
@@ -664,8 +742,10 @@ public:
                                                 signatureFor(stage, problem->bwd.paddingMask));
             const auto& p = problem->bwd;
             const bool kv = stage == DKDV;
-            const auto tile = stage == PREP ? PREP_ROWS
-                                           : *metadata<int64_t>(kernel, kv ? "block_n" : "block_m");
+            const auto* prepRows = metadata<int64_t>(kernel, "prep_rows");
+            const auto tile = stage == PREP
+                                  ? (prepRows != nullptr && *prepRows != 0 ? *prepRows : PREP_ROWS)
+                                  : *metadata<int64_t>(kernel, kv ? "block_n" : "block_m");
             code.setBlockSize(BLOCK_THREADS, 1, 1);
             code.setGridSize(static_cast<unsigned int>(tilesFor(kv ? p.seqLenKv : p.seqLenQ, tile)),
                              static_cast<unsigned int>(kv ? p.numKvHeads : p.numHeads),
@@ -836,6 +916,8 @@ constexpr auto DECODE_ENGINE = AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME;
 constexpr int64_t DECODE_HEAD_TILE = 16;
 constexpr int64_t DECODE_REDUCE_WIDTH = 16;
 constexpr std::array<int64_t, 6> DECODE_KEY_COUNTS{512, 1024, 2048, 4096, 16384, 32768};
+constexpr int64_t PADDED_DECODE_KV_TILE = 16;
+constexpr size_t PADDED_DECODE_WORKSPACE_CAP = 256 * 1024;
 
 constexpr int64_t decodeKvTile(int64_t width)
 {
@@ -857,7 +939,72 @@ struct DecodeProblem : BwdBinding
 {
     size_t workspaceBytes;
     OperandBytes operandBytes;
+    bool paddedMha = false;
 };
+
+std::optional<DecodeProblem>
+    matchPaddedDecodeProblem(const MatchContext& context, BwdBinding&& binding, bool log)
+{
+    const auto& p = binding.bwd;
+    if((p.dtype != DataType::BFLOAT16 && p.dtype != DataType::HALF) || p.batch != 4
+       || p.numHeads != 9 || p.numKvHeads != 9 || p.numVHeads != 9 || p.seqLenQ != 1
+       || p.seqLenKv != 147 || (p.headDimQk != 59 && p.headDimQk != 111)
+       || p.headDimV != p.headDimQk)
+    {
+        return reject("shape", "outside the padded MHA decode cohort", log, DECODE_ENGINE);
+    }
+    if(p.windowLeft != bwd::NO_WINDOW
+       || (p.masked && (p.windowRight != 0 || p.alignBottomRight)))
+    {
+        return reject("mask", "padded decode supports full or top-left causal", log, DECODE_ENGINE);
+    }
+    const auto width = p.headDimQk == 59 ? int64_t{64} : int64_t{128};
+    const auto tiles = tilesFor(p.seqLenKv, PADDED_DECODE_KV_TILE);
+    const auto bytes = checkedProduct({p.batch, p.numHeads, tiles, width, sizeof(float)});
+    if(!bytes || *bytes <= 0 || static_cast<uint64_t>(*bytes) > PADDED_DECODE_WORKSPACE_CAP)
+    {
+        return reject("workspace", "padded decode exceeds the 256 KiB cap", log, DECODE_ENGINE);
+    }
+    // Fixed cohort bounds keep all padded element coordinates within signed i32.
+    // Check authored singleton pitches as well as the non-singleton dimensions.
+    const auto qElements = p.numHeads * p.headDimQk;
+    const auto kvElements = p.seqLenKv * qElements;
+    const std::array<int64_t, 4> queryStrides{qElements, p.headDimQk, qElements, 1};
+    const std::array<int64_t, 4> kvStrides{kvElements, p.headDimQk, qElements, 1};
+    const std::array<int64_t, 4> statsStrides{p.numHeads, 1, 1, 1};
+    const std::array<int64_t, 4> lengthStrides{1, 1, 1, 1};
+    const auto packed = [&](Operand operand, const std::array<int64_t, 4>& expected) {
+        const auto* tensor = sdpa_graph::findTensor(context, binding.uids[operand]);
+        const auto* strides = tensor == nullptr ? nullptr : tensor->strides();
+        return strides != nullptr
+               && std::equal(strides->begin(), strides->end(), expected.begin(), expected.end());
+    };
+    OperandBytes operandBytes{};
+    for(const auto operand : {Q, O, DO, DQ})
+    {
+        if(!packed(operand, queryStrides))
+        {
+            return reject("layout", "padded query operands must be packed BSHD", log, DECODE_ENGINE);
+        }
+        operandBytes[operand] = static_cast<size_t>(p.batch * qElements * p.elementBytes);
+    }
+    for(const auto operand : {K, V, DK, DV})
+    {
+        if(!packed(operand, kvStrides))
+        {
+            return reject("layout", "padded KV operands must be packed BSHD", log, DECODE_ENGINE);
+        }
+        operandBytes[operand] = static_cast<size_t>(p.batch * kvElements * p.elementBytes);
+    }
+    if(!packed(STATS, statsStrides) || !packed(Q_LENGTH, lengthStrides)
+       || !packed(KV_LENGTH, lengthStrides))
+    {
+        return reject("layout", "Stats and lengths must be packed", log, DECODE_ENGINE);
+    }
+    operandBytes[STATS] = static_cast<size_t>(p.batch * p.numHeads) * sizeof(float);
+    operandBytes[Q_LENGTH] = operandBytes[KV_LENGTH] = static_cast<size_t>(p.batch) * sizeof(int32_t);
+    return DecodeProblem{std::move(binding), static_cast<size_t>(*bytes), operandBytes, true};
+}
 
 std::optional<DecodeProblem> matchDecodeProblem(const MatchContext& context, bool log = false)
 {
@@ -872,6 +1019,10 @@ std::optional<DecodeProblem> matchDecodeProblem(const MatchContext& context, boo
     }
 
     const auto& p = binding->bwd;
+    if(p.paddingMask)
+    {
+        return matchPaddedDecodeProblem(context, std::move(*binding), log);
+    }
     if(p.paddingMask || p.masked)
     {
         return reject("mask", "decode requires dense, unmasked attention", log, DECODE_ENGINE);
@@ -950,6 +1101,24 @@ std::optional<DecodeSharedBytes> matchDecodeKernel(const MatchContext& context,
                                                  const KernelDefinition& kernel)
 {
     const auto& p = problem.bwd;
+    if(problem.paddedMha)
+    {
+        const auto* dtype = metadata<std::string>(kernel, "dtype");
+        if(!intMetadataEquals(kernel, "padded_mha_zero_tails", 1)
+           || !intMetadataEquals(kernel, "batch", p.batch)
+           || !intMetadataEquals(kernel, "heads_q", p.numHeads)
+           || !intMetadataEquals(kernel, "heads_kv", p.numKvHeads)
+           || !intMetadataEquals(kernel, "keys", p.seqLenKv)
+           || !intMetadataEquals(kernel, "head_width", p.headDimQk)
+           || !intMetadataEquals(kernel, "causal_type", p.masked ? 1 : 0)
+           || !intMetadataEquals(kernel, "kv_tile", PADDED_DECODE_KV_TILE)
+           || !intMetadataEquals(kernel, "workspace_cap_bytes", PADDED_DECODE_WORKSPACE_CAP)
+           || dtype == nullptr || *dtype != dtypeName(p.dtype))
+        {
+            return std::nullopt;
+        }
+        return matchKpackStages(context, kernel, DECODE_LAUNCH_NAMES, DECODE_SHARED_FIELDS);
+    }
     // Every pair is compiled for one exact tuple. The installed catalog, not the graph
     // predicate, decides which tuples within the cohort are actually available.
     const bool widthMatches = kernel.metadata.find("head_width") == kernel.metadata.end()
@@ -981,9 +1150,20 @@ bool decodeKernelMatches(const MatchContext& context,
     return problem && matchDecodeKernel(context, *problem, kernel).has_value();
 }
 
-std::vector<KernelArgument> decodeSignatureFor(DecodeStage stage)
+std::vector<KernelArgument> decodeSignatureFor(DecodeStage stage, bool paddedMha)
 {
     const auto ptr = pointerArg();
+    if(paddedMha)
+    {
+        if(stage == GROUPED)
+        {
+            // Q, K, V, O, dO, Stats, dQ, dK, dV, Partial, QL, KL, scale, scratch x2.
+            std::vector<KernelArgument> signature(12, ptr);
+            signature.insert(signature.end(), {valueArg<float>(), ptr, ptr});
+            return signature;
+        }
+        return {ptr, ptr, ptr, ptr, ptr}; // Partial, dQ, QL, scratch x2
+    }
     if(stage == GROUPED)
     {
         std::vector<KernelArgument> signature(9, ptr); // Q, K, V, O, dO, Stats, dK, dV, Partial
@@ -1054,25 +1234,37 @@ public:
             badParam("incompatible graph or kernel candidate", DECODE_ENGINE);
         }
         auto scale = prepareScale(context, problem->bwd);
-        const auto makeStage = [&](DecodeStage stage, unsigned int gridX, unsigned int gridY) {
+        const auto makeStage = [&](DecodeStage stage,
+                                   unsigned int gridX,
+                                   unsigned int gridY,
+                                   unsigned int gridZ = 1) {
             auto code = buildIngestorKernelCode(
                 _loader,
                 context,
                 launchKernelDefinition(kernel, DECODE_LAUNCH_NAMES[stage]),
-                decodeSignatureFor(stage));
+                decodeSignatureFor(stage, problem->paddedMha));
             code.setBlockSize(BLOCK_THREADS, 1, 1);
-            code.setGridSize(gridX, gridY, 1);
+            code.setGridSize(gridX, gridY, gridZ);
             code.setSharedMemBytes((*shared)[stage]);
             return code;
         };
         const auto& p = problem->bwd;
-        std::array<IngestorKernelCode, DECODE_STAGE_COUNT> stages{
-            makeStage(GROUPED,
-                      static_cast<unsigned int>(p.seqLenKv / decodeKvTile(p.headDimQk)),
-                      static_cast<unsigned int>(p.numKvHeads)),
-            makeStage(REDUCE,
-                      static_cast<unsigned int>(p.numHeads),
-                      static_cast<unsigned int>(p.headDimQk / DECODE_REDUCE_WIDTH))};
+        std::array<IngestorKernelCode, DECODE_STAGE_COUNT> stages = problem->paddedMha
+            ? std::array<IngestorKernelCode, DECODE_STAGE_COUNT>{
+                  makeStage(GROUPED,
+                            static_cast<unsigned int>(tilesFor(p.seqLenKv, PADDED_DECODE_KV_TILE)),
+                            static_cast<unsigned int>(p.numHeads),
+                            static_cast<unsigned int>(p.batch)),
+                  makeStage(REDUCE,
+                            static_cast<unsigned int>(p.batch * p.numHeads),
+                            static_cast<unsigned int>(tilesFor(p.headDimQk, DECODE_REDUCE_WIDTH)))}
+            : std::array<IngestorKernelCode, DECODE_STAGE_COUNT>{
+                  makeStage(GROUPED,
+                            static_cast<unsigned int>(p.seqLenKv / decodeKvTile(p.headDimQk)),
+                            static_cast<unsigned int>(p.numKvHeads)),
+                  makeStage(REDUCE,
+                            static_cast<unsigned int>(p.numHeads),
+                            static_cast<unsigned int>(p.headDimQk / DECODE_REDUCE_WIDTH))};
         return std::make_unique<DecodePrepared>(
             std::move(*problem), context.deviceId, std::move(stages), std::move(scale));
     }
@@ -1108,6 +1300,15 @@ public:
         }
         void* const scratch = nullptr;
         // Keep both argument lists in sync with decodeSignatureFor().
+        if(problem.paddedMha)
+        {
+            prepared.grouped.launch(stream,
+                                    ptr[Q], ptr[K], ptr[V], ptr[O], ptr[DO], ptr[STATS],
+                                    ptr[DQ], ptr[DK], ptr[DV], workspace,
+                                    ptr[Q_LENGTH], ptr[KV_LENGTH], scale, scratch, scratch);
+            prepared.reduce.launch(stream, workspace, ptr[DQ], ptr[Q_LENGTH], scratch, scratch);
+            return;
+        }
         prepared.grouped.launch(stream,
                                 ptr[Q],
                                 ptr[K],
@@ -1137,14 +1338,55 @@ compilation::KpackModuleCache& decodeModuleCache()
 }
 } // namespace
 
-bool shouldPreferShortDenseAotritonBwd(const MatchContext& context)
+bool shouldPreferDenseAotritonBwd(const MatchContext& context)
 {
     const auto problem = matchProblem(context);
-    if(!problem || !shortDenseShape(*problem))
+    if(!problem)
     {
         return false;
     }
-    static const bool hasShortDense = [] {
+    const bool shortDense = shortDenseShape(*problem);
+    const auto& p = problem->bwd;
+    const auto s = p.seqLenQ;
+    const bool square = s == p.seqLenKv;
+    const bool longDense = square
+                           && ((p.numHeads == 9 && s == 62208)
+                               || (p.numHeads == 32 && s >= 30240 && s <= 37632)
+                               || (p.numHeads == 40 && s >= 17160 && s <= 75600))
+                           && problem->causalType == 0 && longDenseShape(*problem, 1);
+    const bool longGqa = square && p.batch == 2 && p.numHeads == 64 && p.numKvHeads == 8
+                         && s >= 16384 && s <= 32768 && problem->causalType == 0
+                         && p.headDimQk == 128 && longDenseShape(*problem, 2);
+    const bool wideBatch = longDenseShape(*problem, 3);
+    const bool causal128 = problem->causalType == 1 && square && p.batch == 2
+                           && p.numHeads == 64 && p.numKvHeads == 8 && p.headDimQk == 128
+                           && s >= 16384 && s <= 32768 && longDenseShape(*problem, 2);
+    const bool causal256 = problem->causalType == 1 && square && p.batch == 1
+                           && p.headDimQk == 256
+                           && ((p.numHeads == 64 && p.numKvHeads == 64 && s == 32768)
+                               || (p.numHeads == 32 && p.numKvHeads == 2
+                                   && (s == 4096 || s == 32768)))
+                           && longDenseShape(*problem, 2);
+    const bool bottomRight256 = problem->causalType == 2 && p.batch == 1
+                               && p.headDimQk == 256 && p.numHeads == 32 && p.numKvHeads == 2
+                               && s == 1024 && p.seqLenKv == 131072 && longDenseShape(*problem, 2);
+    if(!shortDense && !longDense && !longGqa && !wideBatch && !causal128 && !causal256
+       && !bottomRight256)
+    {
+        return false;
+    }
+    struct InstalledDense
+    {
+        bool shortDense = false;
+        bool longDense = false;
+        bool longGqa = false;
+        bool wideBatch = false;
+        bool causal128 = false;
+        bool causal256 = false;
+        bool bottomRight256 = false;
+    };
+    static const auto installed = [] {
+        InstalledDense result;
         for(const auto& set : discoverDescriptorSets())
         {
             if(set.engine.name != "hipkernel:aotriton_sdpa_bwd_gfx1250")
@@ -1157,17 +1399,32 @@ bool shouldPreferShortDenseAotritonBwd(const MatchContext& context)
                 {
                     continue;
                 }
-                if(std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
-                       return kernel.name == "attn_bwd_bf16_d64_c0_short_dense";
-                   }))
+                for(const auto& kernel : pack.kernels)
                 {
-                    return true;
+                    result.shortDense |= kernel.name == "attn_bwd_bf16_d64_c0_short_dense";
+                    result.longDense |= kernel.name == "attn_bwd_bf16_d128_c0_long_dense"
+                                        && intMetadataEquals(kernel, "long_dense", 1)
+                                        && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
+                    result.longGqa |= kernel.name == "attn_bwd_bf16_d128_c0_long_gqa"
+                                      && intMetadataEquals(kernel, "long_dense", 2)
+                                      && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
+                    const auto has = [&](std::string_view name, int64_t mode) {
+                        return kernel.name == name && intMetadataEquals(kernel, "long_dense", mode)
+                               && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
+                    };
+                    result.wideBatch |= has("attn_bwd_bf16_d128_c0_long_wide_batch", 3);
+                    result.causal128 |= has("attn_bwd_bf16_d128_c1_long_gqa", 2);
+                    result.causal256 |= has("attn_bwd_bf16_d256_c1_long_gqa", 2);
+                    result.bottomRight256 |= has("attn_bwd_bf16_d256_c2_long_gqa", 2);
                 }
             }
         }
-        return false;
+        return result;
     }();
-    return hasShortDense;
+    return (shortDense && installed.shortDense) || (longDense && installed.longDense)
+           || (longGqa && installed.longGqa) || (wideBatch && installed.wideBatch)
+           || (causal128 && installed.causal128) || (causal256 && installed.causal256)
+           || (bottomRight256 && installed.bottomRight256);
 }
 
 void registerAotritonSdpaBwdGfx1250Symbols(SymbolScope<Handle>& scope)

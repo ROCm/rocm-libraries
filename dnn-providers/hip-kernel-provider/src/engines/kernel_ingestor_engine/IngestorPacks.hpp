@@ -61,7 +61,7 @@ void resetAotritonSdpaGfx1250ModuleCache();
 /// @see packs/AotritonSdpaBwdGfx1250Native.cpp
 void registerAotritonSdpaBwdGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetAotritonSdpaBwdGfx1250ModuleCache();
-bool shouldPreferShortDenseAotritonBwd(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+bool shouldPreferDenseAotritonBwd(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
 /// Shares the backward native TU, but is advertised only when its own descriptors are installed.
 inline constexpr std::string_view AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME

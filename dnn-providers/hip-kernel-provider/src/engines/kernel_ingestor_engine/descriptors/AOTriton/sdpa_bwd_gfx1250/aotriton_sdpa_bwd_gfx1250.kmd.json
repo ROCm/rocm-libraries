@@ -47,6 +47,16 @@
       "name": "compact_fp32_case",
       "type": "int",
       "default_value": 0
+    },
+    {
+      "name": "long_dense",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "prep_rows",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

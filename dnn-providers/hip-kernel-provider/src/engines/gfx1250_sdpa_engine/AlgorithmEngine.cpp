@@ -403,7 +403,7 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
     else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
             && available(aotBwd) != ids.end() && available(flyBwd) != ids.end()
-            && ingestor::shouldPreferShortDenseAotritonBwd(context))
+            && ingestor::shouldPreferDenseAotritonBwd(context))
     {
         prefer(aotBwd, flyBwd);
     }

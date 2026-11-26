@@ -320,7 +320,8 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
     }
 #endif
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
-    if(engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_decode")
+    if(engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_decode"
+       || engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250")
     {
         engine.advertiseWorkspaceLimit = true;
     }

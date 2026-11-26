@@ -205,6 +205,44 @@ with B64 and Sq=Sk=512: Hq=Hkv=8 at D128 uses 16-row tiles in both
 dimensions; Hq=Hkv=16 at D32 uses 32 output rows and 64 reduction rows
 per tile. Other layouts and geometries retain the general schedules.
 
+The reusable long dense BF16 D128/D256 candidates are **off by default in
+generation**. `--include-long-dense` adds shared prep objects by width and
+gradient pairs by width, diagonal, and addressing mode, not per graph.
+The unmasked D128 schedule is 128-row prep, four-wave 64x64 dK/dV and dQ.
+Causal D128 dK/dV uses 32x32; causal D256 uses 16x16 dK/dV and 32x32 dQ.
+Prep keeps natural-log Stats for the pinned AOTriton inner helpers, which
+perform their own log2 conversion; O and Stats retain runtime strides.
+Gradient row pitches are runtime signed-i32 values
+under a bound on the complete padded byte extent. The native candidate has a
+64 MiB workspace ceiling, and the engine honors `global.workspace_size_limit`.
+With the opt-in payload installed, square B1 MHA (H9 at S62208, H32 at
+S30240–37632, H40 at S17160–75600) and square B2 GQA (Hq64/Hkv8 at
+S16384–32768, unmasked or top-left causal) prefer the corresponding candidate
+over FlyDSL split. Additional measured cohorts are B16/H64/Hkv8 at square
+S8192 unmasked (64-bit batch pitch), top-left D256 B1/H64 MHA at square S32768
+or B1/H32/Hkv2 at square S4096 or S32768, and bottom-right D256
+B1/H32/Hkv2 at Q1024/KV131072. Other geometries retain their engine ordering.
+
+Use the pinned Triton 3.9.0 Python environment to regenerate the **whole**
+backward catalog into a fresh producer root; do not merge the candidate into
+a recovered or stale manifest. With `$PY` naming that Python, `$PROVIDER`
+naming this provider source directory, and `$OUT` naming a fresh AOTriton
+producer root:
+
+```bash
+ROCR_VISIBLE_DEVICES= HIP_VISIBLE_DEVICES= "$PY" -B \
+  "$PROVIDER/aotriton/backward/gen_sdpa_bwd_gfx1250.py" \
+  --arch gfx1250 --include-long-dense --out-dir "$OUT" --jobs 4
+"$PY" -B "$PROVIDER/aotriton/backward/gen_sdpa_bwd_gfx1250.py" \
+  --arch gfx1250 --include-long-dense --out-dir "$OUT" --check
+```
+
+The output is `$OUT/sdpa_bwd_gfx1250/gfx1250`; use the same opt-in flag when
+auditing it. Ordinary generation omits this candidate and preserves the
+incumbent catalog order. Qualification must check the selected kernel ID,
+natural Stats, every gradient, eager/captured replay, workspace and fallback
+on the actual clean-install provider, not only a private code-object replay.
+
 The optional `hipkernel:aotriton_sdpa_bwd_gfx1250_decode` pack accelerates
 measured unmasked, packed BSHD BF16 shapes with batch 1, one query token,
 and equal Q/K and V widths of 128 or 256. Each workgroup computes dK/dV and partial dQ
@@ -212,6 +250,11 @@ for all query heads sharing a KV head; a second launch reduces the FP32
 partials to dQ. The workspace limit can exclude this engine without excluding
 either general backward engine. Generate its offline objects with
 [`aotriton/backward/decode/generate.py`](aotriton/backward/decode/generate.py).
+`--include-padded-mha` also adds the qualified padded B4/H9/Sq1/Sk147 BSHD
+BF16/FP16 tuples at D59 and D111. The segment kernel writes zero inactive
+dK/dV rows, including keys outside the top-left diagonal where applicable;
+the reduction writes complete dQ. Both launches are timed, and the workspace
+limit can exclude decode without removing the general backward candidates.
 
 The generation commands, compiler and source pins are recorded for
 [forward](src/engines/kernel_ingestor_engine/descriptors/AOTriton/sdpa_gfx1250/gfx1250.SOURCE.md)
