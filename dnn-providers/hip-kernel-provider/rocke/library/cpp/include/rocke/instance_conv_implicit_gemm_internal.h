@@ -459,6 +459,12 @@ typedef struct rocke_conv_build_ctx
      * of the fp32 tile's bytes with big at [0, S) and small at [S, 2 S). */
     bool tf32_presplit;
     int presplit_col; /* S, the fp32 row stride */
+    /* Pre-split TF32 K-outer tiles (wgrad, Python _wgrad_tf32_presplit): big at
+     * columns [0, S) and small at [S, 2 S) of each K row, S per operand; read
+     * by the 16-bit transpose read. Zeroed by the ctx memset. */
+    bool tf32_presplit_kouter;
+    int presplit_kouter_col_a;
+    int presplit_kouter_col_b;
 
     /* ---- accumulators ---- */
     rocke_value_t* acc_init; /* zero_vec_f32(op->srcs[2].frag_len) */

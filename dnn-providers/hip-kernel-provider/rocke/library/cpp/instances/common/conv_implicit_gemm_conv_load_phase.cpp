@@ -694,15 +694,21 @@ void rocke_conv_emit_load_phase(rocke_conv_build_ctx_t* ctx,
      * gets (row, col) inside the tile-local frame and returns the global element
      * offset + validity, so the conv-coord-transform DAG drives the address
      * arithmetic while the loader owns the thread distribution. */
-    if(ctx->tf32_presplit)
+    if(ctx->tf32_presplit || ctx->tf32_presplit_kouter)
     {
-        /* Python presplit: every global read first, then the split stores. */
+        /* Python presplit: every global read first, then the split stores.
+         * The wgrad K-outer tiles (tf32_presplit_kouter, Python _PresplitStores)
+         * take wgrad's own dY descriptor and a small-half column per operand. */
         rocke_loads_descriptor_fn b_fn
             = (ctx->b_descriptor_fn != NULL) ? ctx->b_descriptor_fn : rocke_conv_b_descriptor;
         const rocke_coalesced_tile_loader_t* loaders[2]
             = {&ctx->a_sync_loader, &ctx->b_sync_loader};
         rocke_value_t* dsts[2] = {A_dst, B_dst};
-        rocke_loads_descriptor_fn fns[2] = {rocke_conv_a_descriptor, b_fn};
+        rocke_loads_descriptor_fn fns[2]
+            = {ctx->tf32_presplit_kouter ? ctx->a_descriptor_fn : rocke_conv_a_descriptor, b_fn};
+        const int small_cols[2]
+            = {ctx->tf32_presplit_kouter ? ctx->presplit_kouter_col_a : ctx->presplit_col,
+               ctx->tf32_presplit_kouter ? ctx->presplit_kouter_col_b : ctx->presplit_col};
         rocke_value_t* rsrcs[2] = {ctx->a_rsrc, ctx->b_rsrc};
         for(int t = 0; t < 2; ++t)
         {
@@ -717,7 +723,7 @@ void rocke_conv_emit_load_phase(rocke_conv_build_ctx_t* ctx,
                                                staged.vecs[i].col,
                                                staged.vecs[i].v,
                                                loaders[t]->load_vec,
-                                               ctx->presplit_col);
+                                               small_cols[t]);
         }
         return;
     }

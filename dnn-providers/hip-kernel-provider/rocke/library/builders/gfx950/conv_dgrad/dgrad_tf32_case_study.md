@@ -160,6 +160,6 @@ python3 -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache <cach
 * The A-tile `ds_read_b128` phase of the pre-split tile is 2-way on every row
   stride that is a multiple of 8; a small-half offset decoupled from the row
   stride would lift that.
-* TF32 wgrad still splits per fragment read; the same pre-split applies.
+* TF32 wgrad takes the same pre-split K-outer tiles (see the wgrad K-outer case study).
 * Selection: for TF32 problems where an fp32 kernel is faster, serving it is
   strictly more accurate (a dispatch policy, not built here).

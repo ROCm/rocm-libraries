@@ -87,6 +87,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
+    BF16,
     F16,
     F32,
     I32,
@@ -128,6 +129,8 @@ from kernels.common._conv_implicit_gemm_common import (
     _load_mma_operand,
     _mfma_issues_per_mma,
     _to_mma_operand,
+    _emit_tf32_presplit_mma,
+    _tf32_presplit_store,
     _tf32_conv_spec_reason,
     emit_param_block,
     make_a_descriptor,
@@ -1611,8 +1614,66 @@ def _kouter_plain_read(spec: "WgradConvSpec") -> bool:
 
 def _kouter_storage_pad(spec: "WgradConvSpec", tile_mn: int, warp_tile_mn: int) -> int:
     """Row pad of an fp32-storage K-outer tile: :func:`_kouter_fp32_pad` for
-    fp32 math, 0 for TF32 (its 8-row fragments meet every stride alike)."""
+    fp32 math, 0 for TF32 read in place (its 8-row fragments meet every
+    stride alike), and for the pre-split TF32 tile (:func:`_wgrad_tf32_presplit`)
+    the 16-bit transpose read's pad, so a row of ``tile_mn + pad`` dwords is
+    not a multiple of the bank period."""
+    if _wgrad_tf32_presplit(spec):
+        return _PRESPLIT_KOUTER_PAD
     return 0 if spec.data.is_tf32 else _kouter_fp32_pad(tile_mn, warp_tile_mn)
+
+
+# Row pad (fp32 elements) of the pre-split TF32 K-outer tiles. Mirrors
+# ROCKE_WGRAD_PRESPLIT_KOUTER_PAD.
+_PRESPLIT_KOUTER_PAD = 8
+
+
+def _wgrad_tf32_presplit(spec: "WgradConvSpec") -> bool:
+    """Whether a TF32 wgrad kernel stages its K-outer tiles pre-split.
+
+    Each fp32 element is split into its BF16x3 ``big`` / ``small`` halves once,
+    on the LDS store (the shared ``_tf32_presplit_*`` helpers), instead of in
+    every wave's fragment read: both K-outer tiles hold, per K row, ``big`` at
+    columns ``[0, S)`` and ``small`` at ``[S, 2 S)`` (``S`` the fp32 row stride)
+    in the fp32 tile's bytes, and the MFMA phase reads both halves with the
+    16-bit transpose read and issues the three physical BF16 MFMAs. The
+    register-staged loops only (the plain and carried-offset ones): not the
+    async direct load nor the register-prefetch loop. A K-outer TF32 spec is
+    gfx950 wave64, where TF32 is the BF16x3 emulation. Mirrors
+    ``rocke_wgrad_tf32_presplit``.
+    """
+    return (
+        spec.data.is_tf32
+        and spec.lds_k_outer
+        and spec.wave_size == 64
+        and not spec.async_dma
+        and not spec.prefetch_global_regs
+    )
+
+
+class _PresplitStores:
+    """A sync tile loader whose LDS stores split each fp32 element into its
+    BF16x3 halves (``big`` at ``[row, col]``, ``small`` ``small_col`` columns to
+    the right); everything else is the wrapped loader's."""
+
+    def __init__(self, loader, small_col: int) -> None:
+        self._loader = loader
+        self._small_col = small_col
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def store_lds(self, b, *, smem_dst, staged) -> None:
+        for row, col, v in staged:
+            _tf32_presplit_store(
+                b, smem_dst, row, col, v, self._loader.load_vec, self._small_col
+            )
+
+    def load(self, b, *, tid, smem_dst, descriptor, rsrc=None, ptr=None) -> None:
+        staged = self._loader.load_global(
+            b, tid=tid, descriptor=descriptor, rsrc=rsrc, ptr=ptr
+        )
+        self.store_lds(b, smem_dst=smem_dst, staged=staged)
 
 
 def _kouter_fp32_pad(tile_mn: int, warp_tile_mn: int) -> int:
@@ -2867,15 +2928,28 @@ def build_implicit_gemm_conv_wgrad(
         _a_shape = lds_layout.storage_shape(block_m)
         _b_shape = lds_layout.storage_shape(block_n)
 
-    A_smem = b.smem_alloc(ir_dtype_a, _a_shape, name_hint="A_smem")
-    B_smem = b.smem_alloc(ir_dtype_b, _b_shape, name_hint="B_smem")
+    # Pre-split TF32 (_wgrad_tf32_presplit): bf16 K-outer tiles of the fp32
+    # tiles' bytes, big at columns [0, S) and small at [S, 2 S) of each K row.
+    presplit = _wgrad_tf32_presplit(spec)
+    if presplit:
+        if op.emulation is None or op.emulation.recipe.value != "bf16x3":
+            raise ValueError(
+                f"pre-split TF32 wgrad needs the BF16x3 TF32 atom; {arch} has "
+                f"{op.op_id}"
+            )
+        _a_shape = (block_k, 2 * a_kouter_stride)
+        _b_shape = (block_k, 2 * b_kouter_stride)
+    _lds_dtype_a = BF16 if presplit else ir_dtype_a
+    _lds_dtype_b = BF16 if presplit else ir_dtype_b
+    A_smem = b.smem_alloc(_lds_dtype_a, _a_shape, name_hint="A_smem")
+    B_smem = b.smem_alloc(_lds_dtype_b, _b_shape, name_hint="B_smem")
     # See the LDS budget note in is_valid_*_spec: "compv4" alone does not reach a
     # buffer-alternating K-loop, so allocating a second tile for it produced a
     # dead allocation that the LDS pool then stripped anyway.
     double_buffer = spec.async_dma or spec.unroll_k
     if double_buffer:
-        A_smem2 = b.smem_alloc(ir_dtype_a, _a_shape, name_hint="A_smem2")
-        B_smem2 = b.smem_alloc(ir_dtype_b, _b_shape, name_hint="B_smem2")
+        A_smem2 = b.smem_alloc(_lds_dtype_a, _a_shape, name_hint="A_smem2")
+        B_smem2 = b.smem_alloc(_lds_dtype_b, _b_shape, name_hint="B_smem2")
     else:
         A_smem2 = A_smem
         B_smem2 = B_smem
@@ -3110,6 +3184,9 @@ def build_implicit_gemm_conv_wgrad(
             elem_dtype=ir_dtype_b,
             vector_axis=b_axis,
         )
+        if presplit:
+            a_sync_loader = _PresplitStores(a_sync_loader, a_kouter_stride)
+            b_sync_loader = _PresplitStores(b_sync_loader, b_kouter_stride)
 
     # The gfx1250 async loop keeps the plain pipeline's (hint-free) policy; the
     # MFMA async loop keeps its own.
@@ -3279,12 +3356,19 @@ def build_implicit_gemm_conv_wgrad(
     # These are only materialised on the K-outer path: emitting them
     # unconditionally would add IR ops to every existing config and move the
     # golden. Guarded so the default path stays byte-identical.
-    if spec.lds_k_outer and not _kouter_plain_read(spec):
+    if spec.lds_k_outer and (presplit or not _kouter_plain_read(spec)):
         _tr_reader = ConvKOuterFragmentReader(wave_size=spec.wave_size, arch=arch).bind(
             b, lane
         )
 
-    def _tr_frag(smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int):
+    def _tr_frag(
+        smem: Value,
+        mn_base: Value,
+        k_base: Value,
+        mn_atom: int,
+        n: int,
+        dtype: Optional[Type] = None,
+    ):
         """One MMA operand fragment from a K-outer tile via transpose reads.
 
         Thin binding of :class:`ConvKOuterFragmentReader`, which owns the lane
@@ -3301,8 +3385,18 @@ def build_implicit_gemm_conv_wgrad(
             k_base,
             mn_atom=mn_atom,
             n=n,
-            dtype=_smem_dtype if _smem_dtype is not None else F16,
+            dtype=dtype or (_smem_dtype if _smem_dtype is not None else F16),
         )
+
+    def _presplit_frag(
+        smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int, small_col: int
+    ):
+        """Both bf16 halves of a pre-split K-outer fragment (transpose reads)."""
+        big = _tr_frag(smem, mn_base, k_base, mn_atom, n, BF16)
+        small = _tr_frag(
+            smem, b.add(mn_base, b.const_i32(small_col)), k_base, mn_atom, n, BF16
+        )
+        return big, small
 
     def _kouter_operand(smem: Value, k_row: Value, mn_col: Value, n: int) -> Value:
         """An fp32-storage K-outer fragment: ``n`` elements down ``k`` at
@@ -3346,6 +3440,18 @@ def build_implicit_gemm_conv_wgrad(
             )
             a_rows = []
             for mi in range(mfmas_m):
+                if presplit:
+                    a_rows.append(
+                        _presplit_frag(
+                            A_src,
+                            b.add(warp_m_off, b.const_i32(mi * spec.warp_tile_m)),
+                            b.const_i32(kk * spec.warp_tile_k),
+                            spec.warp_tile_m,
+                            a_per_lane,
+                            a_kouter_stride,
+                        )
+                    )
+                    continue
                 if spec.lds_k_outer and _kouter_plain_read(spec):
                     # One element per lane, read in place at (k, m).
                     a_rows.append(
@@ -3392,6 +3498,18 @@ def build_implicit_gemm_conv_wgrad(
 
             b_cols = []
             for ni in range(mfmas_n):
+                if presplit:
+                    b_cols.append(
+                        _presplit_frag(
+                            B_src,
+                            b.add(warp_n_off, b.const_i32(ni * spec.warp_tile_n)),
+                            b.const_i32(kk * spec.warp_tile_k),
+                            spec.warp_tile_n,
+                            b_per_lane,
+                            b_kouter_stride,
+                        )
+                    )
+                    continue
                 if spec.lds_k_outer and _kouter_plain_read(spec):
                     b_cols.append(
                         _kouter_operand(
@@ -3434,13 +3552,23 @@ def build_implicit_gemm_conv_wgrad(
             flat = 0
             for mi in range(mfmas_m):
                 for ni in range(mfmas_n):
-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
+                    if presplit:
+                        acc = _emit_tf32_presplit_mma(
+                            b, op, a_rows[mi], b_cols[ni], new_accs[flat]
+                        )
+                    else:
+                        acc = _emit_mfma(
+                            b, atom, a_rows[mi], b_cols[ni], new_accs[flat]
+                        )
                     new_accs[flat] = acc
                     flat += 1
 
             schedule.emit_after_mfma_step(
                 b,
-                ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
+                # Pre-split: two transpose reads per bf16 half, two halves.
+                ds_read_count=(mfmas_m + mfmas_n)
+                * _ds_reads_per_frag
+                * (2 if presplit else 1),
                 mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom,
             )
 

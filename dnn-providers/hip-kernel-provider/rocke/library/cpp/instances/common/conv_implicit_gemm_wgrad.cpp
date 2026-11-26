@@ -124,10 +124,18 @@ bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* 
     return strcmp(da, "fp32") == 0 && strcmp(db, "fp32") == 0;
 }
 
+bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    return rocke_conv_data_is_tf32(s->mma_dtype) && s->lds_k_outer && s->wave_size == 64
+           && !s->async_dma && !s->prefetch_global_regs;
+}
+
 int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
                                    int tile_mn,
                                    int warp_tile_mn)
 {
+    if(rocke_wgrad_tf32_presplit(s))
+        return ROCKE_WGRAD_PRESPLIT_KOUTER_PAD;
     return rocke_conv_data_is_tf32(s->mma_dtype)
                ? 0
                : rocke_wgrad_kouter_fp32_pad(tile_mn, warp_tile_mn);
@@ -2168,6 +2176,32 @@ static rocke_value_t* wgrad_x_descriptor_kouter(rocke_ir_builder_t* b,
     return wgrad_x_descriptor(b, col, row, out_valid, ctx_user);
 }
 
+// Python _PresplitStores.store_lds: the LDS store of operand t (0 = A, 1 = B)
+// of values a load_global staged -- split into the BF16x3 halves on the
+// pre-split K-outer tiles, the loader's own store otherwise.
+static void wgrad_store_lds(rocke_ir_builder_t* b,
+                            rocke_conv_build_ctx_t* ctx,
+                            int t,
+                            rocke_ctl_staged_t* staged)
+{
+    const rocke_coalesced_tile_loader_t* loader = t ? &ctx->b_sync_loader : &ctx->a_sync_loader;
+    rocke_value_t* smem = t ? ctx->B_smem : ctx->A_smem;
+    if(!ctx->tf32_presplit_kouter)
+    {
+        rocke_coalesced_tile_loader_store_lds(b, loader, smem, staged);
+        return;
+    }
+    const int small_col = t ? ctx->presplit_kouter_col_b : ctx->presplit_kouter_col_a;
+    for(int i = 0; i < staged->count; ++i)
+        rocke_conv_tf32_presplit_store(b,
+                                       smem,
+                                       staged->vecs[i].row,
+                                       staged->vecs[i].col,
+                                       staged->vecs[i].v,
+                                       loader->load_vec,
+                                       small_col);
+}
+
 // Wgrad a_load_override: calls the sync coalesced loader with wgrad_dy_descriptor
 // instead of the shared rocke_conv_a_descriptor, preserving Python's
 // m_val-first / k_val-second SSA emission order inside the dy_descriptor closure.
@@ -3310,6 +3344,28 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
          * until now because no wgrad parity config used bf16 A/B operands. */
         const rocke_type_t* ir_dtype_a = rocke_conv_tr_elem_dtype(spec->dtype_a);
         const rocke_type_t* ir_dtype_b = rocke_conv_tr_elem_dtype(spec->dtype_b);
+        /* Python presplit (_wgrad_tf32_presplit): bf16 K-outer tiles of the
+         * fp32 tiles' bytes, big at [0, S) and small at [S, 2 S) of a K row. */
+        ctx->tf32_presplit_kouter = rocke_wgrad_tf32_presplit(spec);
+        if(ctx->tf32_presplit_kouter)
+        {
+            if(rocke_arch_mma_op_is_native(ctx->op)
+               || ctx->op->emulation_recipe != ROCKE_MMA_EMULATION_BF16X3)
+            {
+                rocke_i_set_err(b,
+                                ROCKE_ERR_VALUE,
+                                "pre-split TF32 wgrad needs the BF16x3 TF32 atom; %s has %s",
+                                arch,
+                                ctx->op->op_id);
+                return false;
+            }
+            ctx->presplit_kouter_col_a = a_sh[1];
+            ctx->presplit_kouter_col_b = b_sh[1];
+            a_sh[1] *= 2;
+            b_sh[1] *= 2;
+            ir_dtype_a = rocke_bf16();
+            ir_dtype_b = rocke_bf16();
+        }
         ctx->A_smem = rocke_b_smem_alloc(b, ir_dtype_a, a_sh, 2, "A_smem");
         ctx->B_smem = rocke_b_smem_alloc(b, ir_dtype_b, b_sh, 2, "B_smem");
         /* Only async_dma and unroll_k reach a K-loop that alternates buffers:
@@ -3371,7 +3427,8 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     /* Loaders */
     ctx->async_dma = spec->async_dma;
     ctx->lds_k_outer = spec->lds_k_outer;
-    ctx->kouter_plain_read = spec->lds_k_outer && rocke_wgrad_kouter_plain_read(spec);
+    ctx->kouter_plain_read
+        = spec->lds_k_outer && rocke_wgrad_kouter_plain_read(spec) && !ctx->tf32_presplit_kouter;
     /* The async A slot has no a_load_override; give it the wgrad dY descriptor
      * (swapped coordinates on the K-outer tile) so it does not fall back to the
      * forward descriptor. */
@@ -4054,8 +4111,8 @@ static void wgrad_emit_kloop_prefetch_addr(rocke_conv_build_ctx_t* ctx, bool reg
             b, &ctx->a_sync_loader, &a_slots, a_fn, ctx, offs0);
         rocke_coalesced_tile_loader_slot_offsets(
             b, &ctx->b_sync_loader, &b_slots, b_fn, ctx, offs0 + n_a);
-        rocke_coalesced_tile_loader_store_lds(b, &ctx->a_sync_loader, ctx->A_smem, &a_st);
-        rocke_coalesced_tile_loader_store_lds(b, &ctx->b_sync_loader, ctx->B_smem, &b_st);
+        wgrad_store_lds(b, ctx, 0, &a_st);
+        wgrad_store_lds(b, ctx, 1, &b_st);
         rocke_b_sync(b);
         if(!rocke_ir_builder_ok(b))
             return;
@@ -4116,14 +4173,14 @@ static void wgrad_emit_kloop_prefetch_addr(rocke_conv_build_ctx_t* ctx, bool reg
             /* MFMAs out of LDS while the loads fly, then overwrite LDS. */
             rocke_conv_emit_mfma_phase(ctx, ctx->A_smem, ctx->B_smem, iter_vars, num_accs, yields);
             rocke_b_sync(b);
-            rocke_coalesced_tile_loader_store_lds(b, &ctx->a_sync_loader, ctx->A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &ctx->b_sync_loader, ctx->B_smem, &b_staged);
+            wgrad_store_lds(b, ctx, 0, &a_staged);
+            wgrad_store_lds(b, ctx, 1, &b_staged);
             rocke_b_sync(b);
         }
         else
         {
-            rocke_coalesced_tile_loader_store_lds(b, &ctx->a_sync_loader, ctx->A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &ctx->b_sync_loader, ctx->B_smem, &b_staged);
+            wgrad_store_lds(b, ctx, 0, &a_staged);
+            wgrad_store_lds(b, ctx, 1, &b_staged);
             rocke_b_sync(b);
             rocke_conv_emit_mfma_phase(ctx, ctx->A_smem, ctx->B_smem, iter_vars, num_accs, yields);
             rocke_b_sync(b);
@@ -4229,8 +4286,8 @@ static void wgrad_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx)
             a_cur.vecs[i].v = for_op.iter_vars[num_accs + i];
         for(int i = 0; i < b0.count; ++i)
             b_cur.vecs[i].v = for_op.iter_vars[num_accs + n_a + i];
-        rocke_coalesced_tile_loader_store_lds(b, &ctx->a_sync_loader, ctx->A_smem, &a_cur);
-        rocke_coalesced_tile_loader_store_lds(b, &ctx->b_sync_loader, ctx->B_smem, &b_cur);
+        wgrad_store_lds(b, ctx, 0, &a_cur);
+        wgrad_store_lds(b, ctx, 1, &b_cur);
         rocke_b_sync_lds_only(b);
 
         /* _load_regs(k0 + block_k) */

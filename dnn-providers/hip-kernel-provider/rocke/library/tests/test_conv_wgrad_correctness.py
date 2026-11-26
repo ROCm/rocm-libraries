@@ -3581,7 +3581,8 @@ class TestConvWgradTf32(unittest.TestCase):
         )
 
     def test_lds_k_outer(self):
-        """gfx950: the K-outer tile, each fragment read in place down k."""
+        """gfx950: the K-outer tiles, staged pre-split, on every register-staged
+        K loop the cache builds them with."""
         if GPU_ARCH != "gfx950":
             self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
         for shape in _SHAPES:
@@ -3591,6 +3592,32 @@ class TestConvWgradTf32(unittest.TestCase):
                 p, f"{shape.id}/kouter/two_stage", lds_k_outer=True, split_k=4,
                 two_stage=True, pipeline="compv3",
             )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/pfa", lds_k_outer=True, prefetch_addr=True,
+            )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/pfa_rp", lds_k_outer=True, prefetch_addr=True,
+                register_prefetch=True, pipeline="compv3",
+            )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/two_stage_pfa", lds_k_outer=True, split_k=4,
+                two_stage=True, pipeline="compv3", prefetch_addr=True,
+            )  # fmt: skip
+
+    def test_presplit_matches_the_emulated_kernel_bit_for_bit(self):
+        """The pre-split K-outer tiles feed the three BF16 MFMAs the split
+        values the emulated (M-outer) kernel computes per fragment, in the same
+        order: the same bits."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        import torch
+
+        p = _tf32_problem(_SHAPES[0])
+        for atom in _TF32_ATOMS[GPU_ARCH]:
+            with self.subTest(atom=atom):
+                pre, _ = _run_tf32(_tf32_spec(p, atom, lds_k_outer=True), GPU_ARCH)
+                emu, _ = _run_tf32(_tf32_spec(p, atom), GPU_ARCH)
+                self.assertTrue(torch.equal(pre, emu))
 
     def test_lds_k_pad_4(self):
         # Row stride tile_k + 4: aligned for the <=4-wide fragment loads but not

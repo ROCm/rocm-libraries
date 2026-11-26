@@ -54,6 +54,9 @@
  * off a multiple of the LDS bank period while staying 16-byte aligned for the
  * wide store. Mirrors _KOUTER_PAD in conv_implicit_gemm_wgrad.py. */
 #define ROCKE_WGRAD_KOUTER_PAD 8
+/* Row pad (fp32 elements) of the pre-split TF32 K-outer tiles (Python
+ * _PRESPLIT_KOUTER_PAD). */
+#define ROCKE_WGRAD_PRESPLIT_KOUTER_PAD 8
 
 /* The wave64 regime's arch. The K-outer tile is fed by an LDS transpose read
  * that exists in two regimes: ds_read_tr16_b64 on gfx950 (wave64) and
@@ -253,6 +256,11 @@ int rocke_wgrad_conv_spec_mfmas_per_warp_n(const rocke_implicit_gemm_conv_wgrad_
 /* Python _kouter_plain_read: fp32 A/B storage (fp32 or TF32 math), whose
  * K-outer fragments are read in place rather than through a transpose read. */
 bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_tf32_presplit: TF32 with the K-outer tiles, wave64, on the
+ * register-staged loops (not async, not the register-prefetch loop): the tiles
+ * are staged pre-split (rocke_conv_tf32_presplit_*) and read by the 16-bit
+ * transpose read. */
+bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 
 /* Python _kouter_fp32_pad: the row pad (elements) of one fp32 K-outer operand
  * tile -- (16 - tile_mn) mod 32 for the 16-wide atom, 0 for the 32-wide one. */

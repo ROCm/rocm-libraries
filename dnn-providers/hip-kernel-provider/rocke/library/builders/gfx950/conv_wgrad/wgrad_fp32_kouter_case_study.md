@@ -106,6 +106,23 @@ atom's two rows per phase sit eight rows apart, which no 16-byte-aligned
 stride separates). The shared TF32 gate still refuses `lds_k_outer` for
 dgrad, whose K-outer read is the 16-bit transpose.
 
+**Superseded by the pre-split tile.** With the reads in place the kernel was
+still VALU-bound: the BF16x3 lowering splits every fp32 fragment into its bf16
+`big` / `small` parts on each read, once per reading wave and in front of the
+MFMAs. `_wgrad_tf32_presplit` now stages both K-outer tiles pre-split with the
+forward kernel's shared helpers (`_tf32_presplit_store`,
+`_emit_tf32_presplit_mma`; C++ `rocke_conv_tf32_presplit_*`): each element is
+split once on the LDS store, every K row holds `big` at columns `[0, S)` and
+`small` at `[S, 2 S)` (`S` = tile width + 8, so a row is not a multiple of the
+bank period), both halves are read with the 16-bit transpose read the bf16
+kernels use, and the MFMA phase issues the three physical BF16 MFMAs in the
+lowering's order -- results equal the emulated kernel bit for bit
+(`test_presplit_matches_the_emulated_kernel_bit_for_bit`). It covers the plain,
+carried-offset (`prefetch_addr`, with and without `register_prefetch`),
+split-K, two-stage and stream-K loops; not the async direct load nor the
+register-prefetch loop (fp32 only in the cache). Parity configs 87 and 115-119.
+See also [`../conv_dgrad/dgrad_tf32_case_study.md`](../conv_dgrad/dgrad_tf32_case_study.md).
+
 ## Not taken
 
 - **Pointwise (1x1) binaries.** The kernel has a flat-address pointwise path,

@@ -94,7 +94,7 @@
 #         both atoms of gfx950 (BF16x3) and gfx942 (native XF32): 2-D / 3-D,
 #         mem / compv4 / basic / unroll_k, default / cshuffle, split-K atomic,
 #         two-stage, stream-K (grouped dp_sk, persistent atomic), lds_k_pad,
-#         the K-outer tile (87, read in place down k) and the async_dma
+#         the K-outer tile (87, staged pre-split) and the async_dma
 #         refusal (see _tf32_spec)
 #   89-100 -- prefetch_global_regs=True on a base config (see _PGR_BASES): the
 #         register-prefetch K loop across mem/compv3/compv4, M-outer and
@@ -122,8 +122,11 @@
 #         144-wide tile under prefetch_addr (112: the 16-wide atom's pads of 0
 #         and 16), the cshuffle fp32 split-K atomic (113), and an explicit
 #         lds_k_pad, which both engines must reject (114); TF32 on the
-#         16x16x32 atom (115, eight single-element reads per fragment; config
-#         87 is the 32x32x16 one).
+#         16x16x32 atom (115, staged pre-split; config 87 is the 32x32x16 one).
+#   116-119 -- TF32 pre-split K-outer tiles (_wgrad_tf32_presplit) on the loops
+#         the gfx950 cache builds: prefetch_addr (116), its compv3
+#         register_prefetch form (117), two-stage split-K under compv3 and
+#         prefetch_addr on the 16x16x32 atom (118), and 3-D split-K atomic (119).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -139,7 +142,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-115, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-119, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -1159,6 +1162,8 @@ def _spec(idx: int):
         return replace(base, **bad[0]), bad[1]
     if 73 <= idx <= 88:
         return _tf32_spec(idx)
+    if 116 <= idx <= 119:
+        return _tf32_presplit_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1180,7 +1185,7 @@ def _spec(idx: int):
 #   84: gfx942 32x32x4, stream-K persistent, atomic reduction
 #   85: gfx950 32x32x16, pipeline="basic", lds_k_pad=4 (16 B row stride)
 #   86: gfx942 16x16x8, compv4 unroll_k
-#   87: gfx950 lds_k_outer: the K-outer tile, read in place down k
+#   87: gfx950 lds_k_outer: the K-outer tile, staged pre-split
 #   88: gfx950 async_dma: rejected by both engines
 _TF32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
 _TF32_P2 = ConvProblem(N=2, Hi=12, Wi=12, C=32, K=96, Y=3, X=3, pH=1, pW=1)
@@ -1232,6 +1237,28 @@ def _tf32_spec(idx: int):
         ),
         arch,
     )
+
+
+def _tf32_presplit_spec(idx: int):
+    """Configs 116-119: config 87 (TF32 K-outer, pre-split) on other loops."""
+    spec, arch = _tf32_spec(87)
+    kw = {
+        116: dict(prefetch_addr=True),
+        117: dict(prefetch_addr=True, register_prefetch=True, pipeline="compv3"),
+        118: dict(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            split_k=4,
+            two_stage=True,
+            pipeline="compv3",
+            prefetch_addr=True,
+        ),
+        119: dict(problem=_TF32_P3, split_k=2),
+    }[idx]
+    from dataclasses import replace
+
+    return replace(spec, **kw), arch
 
 
 # (problem kwargs, data dtypes (a/b, d), atom edge, streamk, reduction, ctas, arch)

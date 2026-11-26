@@ -388,8 +388,47 @@ static int
     return 0;
 }
 
+/* TF32 pre-split K-outer tiles, configs 116-119: config 87 on the loops the
+ * gfx950 cache builds. Mirrors the Python _tf32_presplit_spec. */
+static int
+    make_cfg_tf32_presplit(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    if(make_cfg_tf32(87, spec, arch) != 0)
+        return -1;
+    switch(idx)
+    {
+    case 116:
+        spec->prefetch_addr = true;
+        break;
+    case 117:
+        spec->prefetch_addr = true;
+        spec->register_prefetch = true;
+        spec->pipeline = "compv3";
+        break;
+    case 118:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->split_k = 4;
+        spec->two_stage = true;
+        spec->pipeline = "compv3";
+        spec->prefetch_addr = true;
+        break;
+    case 119:
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 5, 6, 6, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        spec->split_k = 2;
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 116 && idx <= 119)
+        return make_cfg_tf32_presplit(idx, spec, arch);
     if(idx >= 109 && idx <= 115)
         return make_kouter_fp32_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)

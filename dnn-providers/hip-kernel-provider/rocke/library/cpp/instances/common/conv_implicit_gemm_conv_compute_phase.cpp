@@ -437,6 +437,46 @@ rocke_value_t* rocke_conv_emit_tf32_presplit_mma(rocke_ir_builder_t* b,
     return rocke_b_mma(b, physical, a_big, b_big, acc, NULL, 0);
 }
 
+/* Python wgrad _presplit_frag: both bf16 halves of a pre-split K-outer
+ * fragment by the 16-bit transpose read, small small_col columns right. */
+static void conv_presplit_kouter_frag(const rocke_conv_build_ctx_t* ctx,
+                                      rocke_ir_builder_t* b,
+                                      rocke_value_t* smem,
+                                      rocke_value_t* mn_base,
+                                      rocke_value_t* k_base,
+                                      int mn_atom,
+                                      int n,
+                                      int small_col,
+                                      rocke_value_t** out_big,
+                                      rocke_value_t** out_small)
+{
+    const int wave_size = ctx->spec->wave_size;
+    *out_big = rocke_conv_tr_frag(b,
+                                  ctx->lane,
+                                  ctx->tr_lane_mod4,
+                                  ctx->tr_grp16,
+                                  smem,
+                                  mn_base,
+                                  k_base,
+                                  mn_atom,
+                                  n,
+                                  wave_size,
+                                  rocke_bf16());
+    rocke_value_t* c_small = rocke_b_const_i32(b, small_col);
+    rocke_value_t* mn_small = rocke_b_add(b, mn_base, c_small);
+    *out_small = rocke_conv_tr_frag(b,
+                                    ctx->lane,
+                                    ctx->tr_lane_mod4,
+                                    ctx->tr_grp16,
+                                    smem,
+                                    mn_small,
+                                    k_base,
+                                    mn_atom,
+                                    n,
+                                    wave_size,
+                                    rocke_bf16());
+}
+
 /* ====================================================================== *
  * emit_mfma_phase(A_src, B_src, iter_vars) -> new_accs  (py 1164-1255)
  *
@@ -546,6 +586,20 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 rocke_value_t* mn_c = rocke_b_const_i32(b, mi * spec->warp_tile_m);
                 rocke_value_t* mn_base = rocke_b_add(b, warp_m_off, mn_c);
                 rocke_value_t* k_c = rocke_b_const_i32(b, kk * spec->warp_tile_k);
+                if(ctx->tf32_presplit_kouter)
+                {
+                    conv_presplit_kouter_frag(ctx,
+                                              b,
+                                              A_src,
+                                              mn_base,
+                                              k_c,
+                                              spec->warp_tile_m,
+                                              ctx->a_per_lane,
+                                              ctx->presplit_kouter_col_a,
+                                              &a_rows[mi],
+                                              &a_small[mi]);
+                    continue;
+                }
                 a_rows[mi] = rocke_conv_tr_frag(b,
                                                 ctx->lane,
                                                 ctx->tr_lane_mod4,
@@ -612,6 +666,20 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 rocke_value_t* mn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
                 rocke_value_t* mn_base = rocke_b_add(b, warp_n_off, mn_c);
                 rocke_value_t* k_c = rocke_b_const_i32(b, kk * spec->warp_tile_k);
+                if(ctx->tf32_presplit_kouter)
+                {
+                    conv_presplit_kouter_frag(ctx,
+                                              b,
+                                              B_src,
+                                              mn_base,
+                                              k_c,
+                                              spec->warp_tile_n,
+                                              ctx->b_per_lane,
+                                              ctx->presplit_kouter_col_b,
+                                              &b_cols[ni],
+                                              &b_small[ni]);
+                    continue;
+                }
                 b_cols[ni] = rocke_conv_tr_frag(b,
                                                 ctx->lane,
                                                 ctx->tr_lane_mod4,
@@ -668,7 +736,7 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 {
                     rocke_value_t* a_op = a_rows[mi];
                     rocke_value_t* b_op = b_cols[ni];
-                    if(ctx->tf32_presplit)
+                    if(ctx->tf32_presplit || ctx->tf32_presplit_kouter)
                     {
                         out_accs[flat] = rocke_conv_emit_tf32_presplit_mma(
                             b, ctx->op, a_op, a_small[mi], b_op, b_small[ni], out_accs[flat]);
@@ -689,10 +757,12 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
         /* schedule.emit_after_mfma_step(
          *     b, ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
          *     mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma * k_pack) */
+        /* Pre-split K-outer: two transpose reads per bf16 half, two halves. */
         rocke_schedule_policy_emit_after_mfma_step(
             &ctx->schedule,
             b,
-            (ctx->mfmas_m + ctx->mfmas_n) * ctx->ds_reads_per_frag,
+            (ctx->mfmas_m + ctx->mfmas_n) * ctx->ds_reads_per_frag
+                * (ctx->tf32_presplit_kouter ? 2 : 1),
             ctx->mfmas_m * ctx->mfmas_n * ctx->mfmas_per_mma * k_pack);
     }
 }
