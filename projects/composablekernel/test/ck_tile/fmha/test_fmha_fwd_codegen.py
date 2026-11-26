@@ -55,6 +55,20 @@ def _fp8_sched_dispatch_order(api):
     return [(int(m[1]), m[2] is not None) for m in re.finditer(pattern, api)]
 
 
+_DENSE_MASKS = ("no", "s_no")
+
+
+def _split_sched_sink(test, kernels):
+    """Scheduled kernels as (nsink, dense sink twins). The sink instances exist for the dense key only:
+    exactly one per dense nsink kernel, the same name with the sink token."""
+    nsink = [k for k in kernels if k.F_pipeline.F_sink == "f"]
+    sink = [k for k in kernels if k.F_pipeline.F_sink == "t"]
+    dense = {k.name for k in nsink if k.F_pipeline.F_mask in _DENSE_MASKS}
+    test.assertEqual({re.sub(r"_sink$", "_nsink", k.name) for k in sink}, dense)
+    test.assertEqual(len(sink), len(dense))
+    return nsink, sink
+
+
 _SUPPORTED_FEATURE_FILTER = (
     "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_nlse*_ndropout*_nskip*_nqscale*"
 )
@@ -554,6 +568,7 @@ message(\"options:${{options}}\")
                 ]
 
                 self.assertTrue(candidates)
+                nsink, _ = _split_sched_sink(self, candidates)
                 for kernel in candidates:
                     self.assertEqual(kernel.F_arch.name, "gfx125")
                     self.assertEqual(kernel.F_dtype, "bf16")
@@ -575,7 +590,6 @@ message(\"options:${{options}}\")
                     self.assertEqual(kernel.F_pipeline.F_dropout, "f")
                     self.assertEqual(kernel.F_pipeline.F_qscale, "no")
                     self.assertEqual(kernel.F_pipeline.F_skip, "f")
-                    self.assertEqual(kernel.F_pipeline.F_sink, "f")
                     self.assertRegex(kernel.filename, _D192_ESM2_FILENAME)
 
                 for kernel in kernels:
@@ -591,7 +605,7 @@ message(\"options:${{options}}\")
                     )
                 )
                 self.assertEqual(
-                    sum(kernel.F_tile.F_bn0 == 128 for kernel in candidates),
+                    sum(kernel.F_tile.F_bn0 == 128 for kernel in nsink),
                     2 if receipt == 600 else 1,
                 )
 
@@ -677,10 +691,31 @@ message(\"options:${{options}}\")
                     api = (output_path / "fmha_fwd_api.cpp").read_text()
 
                 self.assertTrue(kernels)
-                self.assertFalse(
-                    any(kernel.F_pipeline.tag == _D192_PIPELINE for kernel in kernels)
-                )
-                self.assertNotIn("QRKSVS_TDM_SCHED", api)
+                family = [k for k in kernels if k.F_pipeline.tag == _D192_PIPELINE]
+                if feature == "sink":
+                    # The scheduled family has a dense sink instance, so a sink-only filter keeps it; the
+                    # nsink selector (a.sink_ptr == nullptr) must not appear and the qr_tdm sink
+                    # fallback stays emitted ungated.
+                    self.assertTrue(family)
+                    self.assertTrue(
+                        all(
+                            k.F_pipeline.F_sink == "t"
+                            and k.F_pipeline.F_mask in _DENSE_MASKS
+                            for k in family
+                        )
+                    )
+                    self.assertIn("QRKSVS_TDM_SCHED", api)
+                    self.assertTrue(
+                        any(
+                            k.F_hdim == 192
+                            and k.F_pipeline.tag == "qr_tdm"
+                            and k.F_pipeline.F_sink == "t"
+                            for k in kernels
+                        )
+                    )
+                else:
+                    self.assertFalse(family)
+                    self.assertNotIn("QRKSVS_TDM_SCHED", api)
                 self.assertNotIn(_D192_SELECTOR, api)
 
         _, qscale_kernels = get_fwd_blobs(
@@ -769,9 +804,10 @@ message(\"options:${{options}}\")
             for kernel in kernels
             if kernel.F_pipeline.tag == _D192_PIPELINE and kernel.F_tile.F_bn0 == 128
         ]
+        n128_nsink, n128_sink = _split_sched_sink(self, n128)
         actual = Counter(
             (kernel.F_mode, kernel.F_pipeline.F_mask, kernel.F_pipeline.F_lse)
-            for kernel in n128
+            for kernel in n128_nsink
         )
         expected = Counter(
             {
@@ -782,6 +818,13 @@ message(\"options:${{options}}\")
             }
         )
         self.assertEqual(actual, expected)
+        self.assertEqual(
+            Counter(
+                (kernel.F_mode, kernel.F_pipeline.F_mask, kernel.F_pipeline.F_lse)
+                for kernel in n128_sink
+            ),
+            Counter({key: 1 for key in expected if key[1] in _DENSE_MASKS}),
+        )
         for kernel in n128:
             required_pad = "t" if kernel.F_mode == "group" else "f"
             self.assertEqual(kernel.F_pipeline.F_spad, required_pad)
@@ -811,7 +854,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         return _CompiledDispatcher(self, pool, kernels, filter_fn, mutate), kernels
 
     @staticmethod
-    def candidate_id(dispatch, mode, mask="s_no", lse="f", bn0=64, dtype="bf16"):
+    def candidate_id(
+        dispatch, mode, mask="s_no", lse="f", bn0=64, dtype="bf16", sink="f"
+    ):
         return dispatch.expected_id(
             mode=mode,
             dtype=dtype,
@@ -820,7 +865,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             mask=mask,
             lse=lse,
             bn0=bn0,
-            sink="f",
+            sink=sink,
         )
 
     @staticmethod
@@ -1206,8 +1251,21 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     self.assertEqual(
                         dispatch.run(group=group, mask=mask, lse=lse), [candidate]
                     )
-            sink = self.fallback_id(dispatch, mode, sink="t")
-            self.assertEqual(dispatch.run(group=group, sink=1), [sink])
+            # A dense sink call takes the scheduled sink instance; short queries and masked
+            # sink calls (the scheduled family has no masked sink) stay on the qr_tdm sink.
+            self.assertEqual(
+                dispatch.run(group=group, sink=1),
+                [self.candidate_id(dispatch, mode, sink="t")],
+            )
+            self.assertEqual(
+                dispatch.run(group=group, sink=1, seqlen_q=64),
+                [self.fallback_id(dispatch, mode, sink="t", bm0=64)],
+            )
+            for mask in (1, 2, 3):
+                self.assertEqual(
+                    dispatch.run(group=group, sink=1, mask=mask),
+                    [self.fallback_id(dispatch, mode, mask="s_mask", sink="t")],
+                )
         for changes in (
             dict(row=0),
             dict(logits=1),
@@ -1421,8 +1479,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
             else {64, 128, 192}.intersection(dimensions)
         )
         self.assertEqual({k.F_hdim for k in kernels}, selected_dims)
+        nsink, _ = _split_sched_sink(self, kernels)
         self.assertEqual(
-            len(kernels),
+            len(nsink),
             sum(
                 (
                     {0: 12, 100: 8, 200: 4, 600: 12}[receipt]
@@ -1471,7 +1530,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
             pool, kernels = get_fwd_blobs(
                 ["gfx1250"], f"*d64_{dtype}*_qr_tdm_sched_*", 600, [64], "simplified"
             )
-            self.assertEqual(len(kernels), 12)
+            nsink, _ = _split_sched_sink(self, kernels)
+            self.assertEqual(len(nsink), 12)
             for kernel in kernels:
                 self.assertEqual(kernel.F_tile.F_bm0, 128)
                 self.assertEqual(kernel.F_tile.F_bn0, 64)
@@ -2003,7 +2063,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
             ["gfx1250"], f"*d128_{dtype}*_qr_tdm_sched_*", receipt, [128], "simplified"
         )
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
-        self.assertEqual(len(family), count)
+        nsink, _ = _split_sched_sink(self, family)
+        self.assertEqual(len(nsink), count)
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
         for kernel in family:
@@ -2026,7 +2087,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
             )
             kernels.extend(selected)
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
-        self.assertEqual(len(family), 48)
+        nsink, _ = _split_sched_sink(self, family)
+        self.assertEqual(len(nsink), 48)
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
             with self.subTest(shape=kernel.F_hdim, name=kernel.filename):
@@ -2799,7 +2861,6 @@ int main() {
             run(seqlen_q=100, seqlen_k=512, **big), [kernel("qr_tdm_pingpong", 64)]
         )
         self.assertEqual(run(seqlen_q=100, seqlen_k=512), [kernel("qr_tdm", 64)])
-
 
 
 class SplitKVQrTdmTiles(unittest.TestCase):
