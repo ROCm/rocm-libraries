@@ -380,6 +380,43 @@ struct w4a16_params_t {
   static constexpr double SK_FIXUP_GB_PER_S       = 69.0;  // [MEASURED]
 };
 
+/**
+ * @brief Device costs measured by named micro-benchmarks, for the counted kernel model.
+ *
+ * The counted model (gemm.cpp, compute_counted_latency) prices a TensileLite WMMA kernel as counts
+ * of its instructions and bytes times the costs below.  No value here is fitted to GEMM kernel
+ * timings.  Tags: [S] hardware specification, [M] measured once by the micro-benchmark named
+ * (hand-written one-wave kernels, at the pinned clock), [C] counted in the generated kernel.
+ * See projects/hipblaslt/docs/gemm-kernel-methodology.md.
+ */
+struct counted_costs_t {
+  double pinned_clock_ghz;         ///< [S] clock the costs were measured at
+  double wmma_ns;                  ///< [M] ub_wmma8: one WMMA 16x16x16 on a SIMD
+  double valu_ns;                  ///< [M] ub_w24_valu: one vector ALU instruction, never hidden
+  double mem_group_ns;             ///< [M] ub_w24_dsload: a memory-op group a WMMA does not hide
+  double cache_load_gb_per_s;      ///< [M] ub_gather (cache resident): load rate of the device from the caches
+  double dram_read_gb_per_s;       ///< [M] ub_stream_load8: DRAM read rate of the device
+  double dram_store_gb_per_s;      ///< [M] ub_stream_store8: DRAM store rate of the device
+  double dram_pow2_stride_gb_per_s;///< [M] ub_gather (stride a power of two >= 2048 B): DRAM read rate of rows that far apart
+  double launch_floor_ns;          ///< [M] ub_disp: time of an empty kernel
+  double simds_per_wgp;            ///< [S] SIMDs a workgroup's waves are spread over
+  double epilogue_valu_per_reg;    ///< [C] vector ALU instructions per accumulator register in the store path
+};
+
+/// The counted costs of @p arch, where its micro-benchmarks were run; nullopt elsewhere.
+inline std::optional<counted_costs_t> counted_costs(hardware_t::architecture_t arch) noexcept {
+  switch (arch) {
+    case hardware_t::architecture_t::gfx1151:
+      // gfx1151 at 2100 MHz (soft pin), LSF boards xconucstrhalo54/55/63/64, 2026-11-25/26:
+      // WMMA 16.03 to 16.31 ns; v_xor 1.3 ns; ds_load group after a WMMA 11.6 ns; gather from the
+      // caches 840 to 1030 GB/s; DRAM read 236 to 241 GB/s; DRAM store 218 to 223 GB/s; gather from
+      // DRAM at strides of 2048 to 32768 B 43 to 103 GB/s; empty kernel 11.1 us (host launch path).
+      return counted_costs_t{2.1, 16.1, 1.3, 11.6, 1000.0, 238.0, 218.0, 60.0, 11100.0, 4.0, 10.0};
+    default:
+      return std::nullopt;
+  }
+}
+
 /// Whether the W4A16 terms apply to @p problem on @p hardware. The latency model and the
 /// Stream-K launch grid both use it, so they apply together.
 inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {

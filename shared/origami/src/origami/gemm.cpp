@@ -3387,10 +3387,113 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   return L_total;
 }
 
+/**
+ * @brief Latency of a TensileLite WMMA kernel from counts and micro-benchmark costs (counted model).
+ *
+ * Applies where the architecture has counted costs (heuristics.hpp, counted_costs), to kernels of
+ * the 16x16x16 matrix instruction launched one workgroup per tile.  Terms:
+ *
+ *  - K loop of a wave, per 16 of K: a*b WMMAs, plus the LDS loads its WMMAs do not hide.  The wave
+ *    issues 2*(a+b) loads of 16 B per lane; each WMMA hides one (two with PrefetchLocalRead), the
+ *    rest cost a memory-op group each.  (a, b: 16x16 blocks of the tile a wave holds.)
+ *  - A workgroup of W waves puts W / simds_per_wgp waves on each SIMD of its WGP and a SIMD runs
+ *    one WMMA at a time, so a tile occupies its WGP for (W / simds) wave loops.  A workgroup alone
+ *    on its WGP with one wave per SIMD hides none of its loads.
+ *  - Rounds: the WGPs hold occupancy workgroups each.  The first round spreads the tiles over the
+ *    WGPs; a later partial round fills WGPs to their occupancy, so it lasts as long as a full one.
+ *  - Global loads: every tile requests its operand bytes from the caches, at the device's cache
+ *    rate; the bytes of the problem come from DRAM once, at the DRAM rate (the rate of rows a
+ *    power of two apart where an operand's stride is one).
+ *  - Epilogue: the vector ALU of the store path on the SIMDs, and the output at the DRAM store rate.
+ *  - The launch floor of a kernel.
+ *
+ * @return cycles of the clock the device reports, as compute_total_latency does.
+ */
+static double compute_counted_latency(const problem_t& problem,
+                                      const hardware_t& device,
+                                      const config_t& config,
+                                      const counted_costs_t& cost) {
+  const auto&  tp    = config.tensile();
+  const double M     = static_cast<double>(problem.size.m);
+  const double N     = static_cast<double>(problem.size.n);
+  const double K     = static_cast<double>(problem.size.k);
+  const double mt_m  = static_cast<double>(config.mt.m);
+  const double mt_n  = static_cast<double>(config.mt.n);
+  const double du    = static_cast<double>(config.mt.k);
+  const double waves = std::max(1, tp.wave_group_m) * std::max(1, tp.wave_group_n) * std::max(1, tp.local_split_u);
+  const double a     = mt_m / (16.0 * std::max(1, tp.wave_group_m));
+  const double b     = mt_n / (16.0 * std::max(1, tp.wave_group_n));
+  const double wgps  = static_cast<double>(device.N_CU) / 2.0;  // a WGP is two CUs
+  const double simds = cost.simds_per_wgp;
+  const double occ   = std::max<double>(1.0, static_cast<double>(config.occupancy));
+  const double tiles = std::ceil(M / mt_m) * std::ceil(N / mt_n);
+  const double k16   = std::ceil(K / du) * du / 16.0;  // K steps of the matrix instruction, tail rounded up
+
+  // K loop of one wave (ns): WMMAs, and the LDS loads they do not hide.
+  const double loads       = 2.0 * (a + b);
+  const double hidden      = a * b * (tp.prefetch_local_read > 0 ? 2.0 : 1.0);
+  const double step_shared = a * b * cost.wmma_ns + std::max(0.0, loads - hidden) * cost.mem_group_ns;
+  const double step_alone  = a * b * cost.wmma_ns + (a + b) * cost.mem_group_ns;  // loads issued in pairs
+  const double per_simd    = waves / simds;  // waves of one workgroup on a SIMD
+  // A workgroup's waves must be a multiple of the SIMDs to load them evenly; otherwise the
+  // fullest SIMD holds ceil(W / simds) of them.
+  const double simd_waves  = std::ceil(per_simd);
+
+  auto tile_ns = [&](double wgs_on_wgp) {
+    const bool overlap = wgs_on_wgp * waves >= 2.0 * simds;  // two waves per SIMD
+    return k16 * (overlap ? step_shared : step_alone) * simd_waves;
+  };
+
+  // Rounds of the resident slots.
+  const double slots = wgps * occ;
+  const double full  = std::floor(tiles / slots);
+  const double rem   = tiles - full * slots;
+  double       loop  = full * occ * tile_ns(occ);
+  if (rem > 0.0) {
+    const double on_wgp = full == 0.0 ? std::ceil(rem / wgps) : occ;
+    loop += on_wgp * tile_ns(on_wgp);
+  }
+
+  // Global loads: requested bytes at the cache rate, the problem's bytes once from DRAM.
+  const double bytes_a   = data_type_to_bytes(problem.a_dtype);
+  const double bytes_b   = data_type_to_bytes(problem.b_dtype);
+  const double bytes_d   = data_type_to_bytes(problem.d_dtype);
+  const double requested = tiles * (mt_m * bytes_a + mt_n * bytes_b) * k16 * 16.0;
+  const double path      = requested / cost.cache_load_gb_per_s;  // bytes / (GB/s) = ns
+  auto pow2_stride = [](std::size_t stride, double natural) {
+    const double s = stride ? static_cast<double>(stride) : natural;
+    const double l = std::log2(s);
+    return s >= 2048.0 && l == std::floor(l);
+  };
+  // T/N: rows of A (weights) and columns of B (activations) are K elements long.
+  const double rate_a = pow2_stride(problem.a_stride_bytes, K * bytes_a) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s;
+  const double rate_b = pow2_stride(problem.b_stride_bytes, K * bytes_b) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s;
+  const double dram   = M * K * bytes_a / rate_a + N * K * bytes_b / rate_b;
+  loop = std::max({loop, path, dram});
+
+  // Epilogue: vector ALU of the store path over all SIMDs, and the stores.
+  const double regs     = tiles * mt_m * mt_n / 32.0;
+  const double epilogue = regs * cost.epilogue_valu_per_reg * cost.valu_ns / (wgps * simds);
+  const double store    = M * N * bytes_d / cost.dram_store_gb_per_s;
+
+  const double total_ns = cost.launch_floor_ns + loop + epilogue + store;
+  return total_ns * device.compute_clock_ghz;
+}
+
 double compute_total_latency(const problem_t& problem,
                              const hardware_t& device,
                              const config_t& config) {
   if (!config.is_valid()) return std::numeric_limits<double>::max();
+
+  // Counted model: TensileLite kernels of the 16x16x16 matrix instruction, one workgroup per tile,
+  // on architectures whose costs were measured by micro-benchmarks.  (W4A16 keeps its own terms.)
+  if (const auto cost = counted_costs(device.arch);
+      cost && config.has_tensile_params() && config.stream_k == 0 && config.mi.m == 16 && config.mi.n == 16
+      && config.mi.k == 16 && !is_w4a16(problem, device)
+      && problem.a_dtype == problem.b_dtype
+      && (problem.mi_dtype == data_type_t::BFloat16 || problem.mi_dtype == data_type_t::Half)) {
+    return compute_counted_latency(problem, device, config, *cost);
+  }
 
   // Heuristic-driven kernel rejection (e.g. subtile kernels with small K).
   // When a matching heuristic marks the config as rejected, report the maximum

@@ -3694,8 +3694,10 @@ TEST_CASE("GEMM: gfx115x runs kernels of matrix instructions at their own clock"
   auto problem        = make_problem(4096, 4096, 4096);
   auto wmma           = make_config(128, 128, 64, 16, 16, 16, false, 1, 2, 0, 0, 0);
   wmma.backend        = origami::tensile_params_t{};
-  const double at_29  = origami::gemm::compute_total_latency(problem, device, wmma) - launch;
-  const double at_21  = origami::gemm::compute_total_latency(problem, pinned, wmma) - launch;
+  // (The counted model prices this kernel in time, launch floor included, so nothing is
+  // subtracted: the whole latency scales with the reported clock.)
+  const double at_29  = origami::gemm::compute_total_latency(problem, device, wmma);
+  const double at_21  = origami::gemm::compute_total_latency(problem, pinned, wmma);
   REQUIRE(at_29 / 2.9 == Approx(at_21 / 2.1));
   // A kernel without matrix instructions runs at the device's clock: it takes less time at
   // the higher one.
