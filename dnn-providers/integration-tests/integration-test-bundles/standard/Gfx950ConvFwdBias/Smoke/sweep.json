@@ -113,6 +113,7 @@
         "generator_version": "1.0.0",
         "notes": "Channels-last convolution plus a per-output-channel bias, fused by the packaged gfx950 bias engine.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -228,6 +229,7 @@
         "generator_version": "1.0.0",
         "notes": "1x1 channels-last convolution plus a per-output-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -343,6 +345,7 @@
         "generator_version": "1.0.0",
         "notes": "Strided channels-last convolution plus a per-output-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -458,6 +461,7 @@
         "generator_version": "1.0.0",
         "notes": "Channels-last convolution plus a per-output-channel bias, fused by the packaged gfx950 bias engine.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -573,6 +577,7 @@
         "generator_version": "1.0.0",
         "notes": "1x1 channels-last convolution plus a per-output-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -688,6 +693,7 @@
         "generator_version": "1.0.0",
         "notes": "Strided channels-last convolution plus a per-output-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     }

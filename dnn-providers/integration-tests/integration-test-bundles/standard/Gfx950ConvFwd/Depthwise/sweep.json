@@ -81,6 +81,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise convolution served by the direct depthwise family; 96 channels leave its last 64-channel tile partly empty.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -164,6 +165,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise convolution served by the direct depthwise family; 96 channels leave its last 64-channel tile partly empty.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -247,6 +249,7 @@
         "generator_version": "1.0.0",
         "notes": "Stride-2 depthwise convolution on an odd input height, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -330,6 +333,7 @@
         "generator_version": "1.0.0",
         "notes": "Stride-2 depthwise convolution on an odd input height, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -413,6 +417,7 @@
         "generator_version": "1.0.0",
         "notes": "Stride-2 depthwise convolution on an even input height, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -496,6 +501,7 @@
         "generator_version": "1.0.0",
         "notes": "Stride-2 depthwise convolution on an even input height, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -579,6 +585,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise convolution on a tall input, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -662,6 +669,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise convolution on a tall input, served by the direct depthwise family.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -745,6 +753,7 @@
         "generator_version": "1.0.0",
         "notes": "Large-filter depthwise convolution served by the direct depthwise family's spatial kernel on its runtime row loop.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -828,6 +837,7 @@
         "generator_version": "1.0.0",
         "notes": "Large-filter depthwise convolution served by the direct depthwise family's spatial kernel on its runtime row loop.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     }

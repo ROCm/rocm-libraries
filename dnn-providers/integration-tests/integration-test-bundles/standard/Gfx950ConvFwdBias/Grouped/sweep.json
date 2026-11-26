@@ -113,6 +113,7 @@
         "generator_version": "1.0.0",
         "notes": "Grouped channels-last convolution (4 groups) plus a per-output-channel bias, indexed by the absolute output channel.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -228,6 +229,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -343,6 +345,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups), stride 2, odd input, plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -458,6 +461,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) on a tall image, plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -573,6 +577,7 @@
         "generator_version": "1.0.0",
         "notes": "Grouped channels-last convolution (4 groups) plus a per-output-channel bias, indexed by the absolute output channel.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -688,6 +693,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -803,6 +809,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups), stride 2, odd input, plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -918,6 +925,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) on a tall image, plus a per-channel bias.",
         "operation": "ConvolutionFwd+bias",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     }
