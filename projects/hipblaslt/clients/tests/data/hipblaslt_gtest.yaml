@@ -2,7 +2,7 @@ include: matmul_gtest.yaml
 include: auxiliary_gtest.yaml
 include: smoke_gtest.yaml
 include: rocroller_gtest.yaml
-# Stress test suites from production workloads for determinism validation
+# Production-shape correctness suites (shapes taken from production PyTorch workloads)
 include: stress_test_smoke.yaml
 include: stress_test_all_kernels.yaml
 include: stress_test_mixed_precision.yaml

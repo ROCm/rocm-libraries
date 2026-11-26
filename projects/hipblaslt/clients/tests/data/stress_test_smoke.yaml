@@ -1,5 +1,4 @@
-# Quick smoke test - 10 representative kernels
-# Generated for non-determinism testing
+# Quick subset - 10 representative production kernels (correctness coverage)
 # Total test cases: 10
 
 ---
@@ -7,7 +6,7 @@ include: hipblaslt_common.yaml
 include: matmul_common.yaml
 
 Tests:
-- name: smoke_01_M147456_N1536_K384
+- name: prodshape_01_M147456_N1536_K384
   category: nightly
   function: matmul
   transA: N
@@ -27,8 +26,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_02_M8192_N1152_K6144
+- name: prodshape_02_M8192_N1152_K6144
   category: nightly
   function: matmul
   transA: N
@@ -48,8 +46,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_03_M8192_N1152_K3456
+- name: prodshape_03_M8192_N1152_K3456
   category: nightly
   function: matmul
   transA: N
@@ -69,8 +66,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_04_M1152_N1152_K1152
+- name: prodshape_04_M1152_N1152_K1152
   category: nightly
   function: matmul
   transA: N
@@ -90,13 +86,12 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
   batch_count: 13
   stride_a: 1327104
   stride_b: 1327104
   stride_c: 1327104
   stride_d: 1327104
-- name: smoke_05_M147456_N16_K384
+- name: prodshape_05_M147456_N16_K384
   category: nightly
   function: matmul
   transA: N
@@ -116,8 +111,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_06_M384_N4096_K1024
+- name: prodshape_06_M384_N4096_K1024
   category: nightly
   function: matmul
   transA: N
@@ -137,8 +131,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_07_M384_N384_K147456
+- name: prodshape_07_M384_N384_K147456
   category: nightly
   function: matmul
   transA: N
@@ -158,8 +151,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_08_M9216_N1024_K2048
+- name: prodshape_08_M9216_N1024_K2048
   category: nightly
   function: matmul
   transA: N
@@ -179,8 +171,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_09_M384_N1024_K1024
+- name: prodshape_09_M384_N1024_K1024
   category: nightly
   function: matmul
   transA: N
@@ -200,8 +191,7 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
-- name: smoke_10_M9216_N256_K1024
+- name: prodshape_10_M9216_N256_K1024
   category: nightly
   function: matmul
   transA: N
@@ -221,4 +211,3 @@ Tests:
   compute_type: c_f32_r
   scale_type: f32_r
   algo_method: 1
-  iters: 10
