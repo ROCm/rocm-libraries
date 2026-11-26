@@ -236,6 +236,60 @@ for D in (64, 128):
                 add(f"ldsl_D{D}_BS{BS}_P{P}_{'w' if ww else 'n'}", lds_layout(D, BS, P, ww), wmma=16 * ww, lds=8192,
                     lds_layout=[D, BS, P], grids=[80, 160, 320, 480])
 
+# Row segments: how a TensileLite kernel reads an operand. A load's 32 lanes read R rows, 32/R contiguous 16 B chunks of
+# each (a row segment of 512/R B); 32/R loads per iteration cover the wave's 32 rows once, then every row advances by its
+# segment. Rows are region/32 bytes apart. A: byte offset of the segment start (the kernels' pointer pre-pad is 16 B).
+# The time per iteration against R says whether a load costs per byte or per row segment.
+def rowseg(R):
+    n = 32 // R
+    lines = ["buffer_load_b128 v[{r}:{r3}], v1, s[8:11], s{sr} offen offset:0".format(r=16 + 4 * i, r3=19 + 4 * i, sr=20 + i) for i in range(n)]
+    # advance along the rows and wrap at 4096 B (rows are longer than that and not a power of two apart)
+    lines += [f"s_add_u32 s20, s20, {512 // R}", "s_and_b32 s20, s20, 4095"] + [f"s_add_u32 s{20 + i}, s20, s{12 + i}" for i in range(1, n)]
+    return "\n".join(lines + [f"s_waitcnt vmcnt({n})"])   # the previous iteration's loads have returned
+
+for R in (4, 8, 16, 32):   # 32/R loads: running offsets s20..s27, row group bases s13..s19
+    for A in (0, 16):
+        for S in (4224, 8192):
+            add(f"rowseg_R{R}_A{A}_S{S}", rowseg(R), rowseg=[R, A], region=32 * S, grids=[80, 160, 320])
+
+# LDS stores as the kernels issue them: the 32 lanes write contiguous 16 B chunks (R rows of 512/R B, the rows D bytes
+# apart with P bytes of padding after every BS bytes); 8 stores at 544 B steps and a wait per iteration.
+def lds_store(n=8):
+    return "\n".join([f"ds_store_b128 v1, v[{16 + 4 * i}:{19 + 4 * i}] offset:{544 * i}" for i in range(n)] + ["s_waitcnt lgkmcnt(0)"])
+
+for BS, P in ((0, 0), (128, 16), (256, 16)):
+    add(f"ldsst_BS{BS}_P{P}", lds_store(), lds=8192, lds_store=[BS, P], grids=[80, 160, 320, 480])
+
+# Epilogue store groups as the kernels issue them (bias and scaleAlpha loaded from LDS, scale and bias, the activation
+# call, conversion to bf16, the store): G = 24 groups per iteration (a batch of the kernels), each storing VW elements per lane (2 * VW bytes) to a new
+# column 7680 B on. Variants drop the call, the store or the LDS loads. The time per group is the epilogue constant.
+def epi(VW, what, G=24):
+    lines = []
+    if "lds" in what:
+        lines += [f"ds_load_b32 v{32 + i}, v3 offset:{8 * (i % 64)}" for i in range(2 * G)]
+    for g in range(G):
+        if "lds" in what:
+            lines.append(f"s_waitcnt lgkmcnt({2 * (G - g - 1)})")
+        for e in range(VW):
+            lines += [f"v_mul_f32 v{16 + e}, v{32 + 2 * g + 1}, v{16 + e}", f"v_add_f32 v{20 + e}, v{32 + 2 * g}, v{16 + e}"]
+        if "call" in what:
+            lines.append("s_swappc_b64 s[28:29], s[12:13]")
+        for e in range(VW):
+            lines += [f"v_mov_b32 v{24 + e}, v{20 + e}", f"v_cmp_u_f32 s14, v{24 + e}, v{24 + e}", f"v_bfe_u32 v28, v{24 + e}, 16, 1",
+                      f"v_add3_u32 v28, v{24 + e}, v28, v29", f"v_cndmask_b32 v{24 + e}, v28, v30, s14", f"v_lshrrev_b32 v{24 + e}, 16, v{24 + e}"]
+        if VW == 4:
+            lines += ["v_pack_b32_f16 v24, v24, v25", "v_pack_b32_f16 v25, v26, v27"]
+        if "store" in what:
+            lines.append("buffer_store_b16 v24, v1, s[8:11], s20 offen offset:0" if VW == 1 else "buffer_store_b64 v[24:25], v1, s[8:11], s20 offen offset:0")
+        lines.append("s_add_u32 s20, s20, 7680")
+    return "\n".join(lines)
+
+EPI_INIT = "\n".join(["v_lshlrev_b32 v3, 2, v1", "s_getpc_b64 s[12:13]", "s_add_i32 s15, label_epi_stub, 4", "s_add_u32 s12, s12, s15", "s_addc_u32 s13, s13, 0"])
+EPI_TAIL = "\n".join(["s_waitcnt vmcnt(0) lgkmcnt(0)", "s_endpgm", "label_epi_stub:", "s_setpc_b64 s[28:29]"])
+for VW in (1, 4):
+    for nm, what in (("full", ("lds", "call", "store")), ("nocall", ("lds", "store")), ("nostore", ("lds", "call")), ("nolds", ("call", "store")), ("valu", ())):
+        add(f"epi_VW{VW}_{nm}", epi(VW, what), epi=VW, lds=1024, bytes_per_iter=24 * 7680, init=EPI_INIT, tail=EPI_TAIL, grids=[80, 160, 320])
+
 out = []
 tmp = tempfile.mkdtemp(prefix="ubgen_")
 for b in BENCH:
@@ -247,7 +301,30 @@ for b in BENCH:
             import math
             l += [f"v_lshrrev_b32 v2, {int(math.log2(BS))}, v1", f"v_mul_lo_u32 v2, v2, {P}", "v_add_nc_u32 v1, v1, v2"]
         return "\n".join(l)
-    src = HEAD.format(laneoff=(_lds_off(b) if b.get("lds_layout") else "s_lshr_b32 s12, s7, 5\nv_mul_lo_u32 v1, v1, s12" if b.get("lane_stride") else "v_lshlrev_b32 v1, 4, v1"), arch=ARCH, name=name, vgpr=NV, lds=b.get("lds", 1024), flat=32 * b.get("waves", 1), init=INIT, body=b["body"], tail="s_waitcnt vmcnt(0) lgkmcnt(0)")
+    def _rowseg_off(b):
+        import math
+        R, A = b["rowseg"]
+        n = 32 // R
+        l = ["s_lshr_b32 s12, s7, 5", f"v_lshrrev_b32 v2, {int(math.log2(n))}, v1", "v_mul_lo_u32 v2, v2, s12",   # row * row stride
+             f"v_and_b32 v1, {n - 1}, v1", "v_lshlrev_b32 v1, 4, v1", "v_add_nc_u32 v1, v1, v2"]                  # + chunk * 16
+        if A:
+            l.append(f"v_add_nc_u32 v1, {A}, v1")
+        # running offsets of the loads: load i starts at row group i (the lanes' rows + i * R rows)
+        for i in range(1, n):
+            l += [f"s_mul_i32 s{12 + i}, s12, {i * R}", f"s_mov_b32 s{20 + i}, s{12 + i}"]
+        return "\n".join(l)
+    def _ldsst_off(b):
+        import math
+        BS, P = b["lds_store"]
+        l = ["v_lshlrev_b32 v1, 4, v1"]
+        if BS:
+            l += [f"v_lshrrev_b32 v2, {int(math.log2(BS))}, v1", f"v_mul_lo_u32 v2, v2, {P}", "v_add_nc_u32 v1, v1, v2"]
+        return "\n".join(l)
+    if b.get("epi"):
+        b = dict(b, _off=f"v_lshlrev_b32 v1, {1 if b['epi'] == 1 else 3}, v1")   # lanes contiguous: 2 * VW bytes each
+    if b.get("rowseg") or b.get("lds_store"):
+        b = dict(b, _off=_rowseg_off(b) if b.get("rowseg") else _ldsst_off(b))
+    src = HEAD.format(laneoff=(b["_off"] if b.get("_off") else _lds_off(b) if b.get("lds_layout") else "s_lshr_b32 s12, s7, 5\nv_mul_lo_u32 v1, v1, s12" if b.get("lane_stride") else "v_lshlrev_b32 v1, 4, v1"), arch=ARCH, name=name, vgpr=NV, lds=b.get("lds", 1024), flat=32 * b.get("waves", 1), init=INIT + "\n" + b.get("init", ""), body=b["body"], tail=b.get("tail", "s_waitcnt vmcnt(0) lgkmcnt(0)"))
     s, o, co = (os.path.join(tmp, name + e) for e in (".s", ".o", ".co"))
     open(s, "w").write(src)
     subprocess.run([CLANG, "-x", "assembler", "--target=amdgcn-amd-amdhsa", "-mcode-object-version=5", f"-mcpu={ARCH}", "-c", s, "-o", o], check=True)
@@ -256,6 +333,6 @@ for b in BENCH:
     for l in b["body"].splitlines():
         counts[l.split()[0]] = counts.get(l.split()[0], 0) + 1
     out.append(dict(name=b["name"], kernel=name, co=base64.b64encode(open(co, "rb").read()).decode(), counts=counts,
-                    **{k: v for k, v in b.items() if k not in ("name", "body")}))
+                    **{k: v for k, v in b.items() if k not in ("name", "body", "_off", "init", "tail")}))
 json.dump(dict(arch=ARCH, benches=out), open(OUT, "w"))
 print(len(out), "kernels ->", OUT, os.path.getsize(OUT), "bytes; sources in", tmp)

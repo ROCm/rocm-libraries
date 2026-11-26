@@ -10,6 +10,8 @@ wrong results on purpose: they are for timing only.
   nowmma    remove every WMMA
   noload    remove every global load (buffer_load_*)
   nolds     remove every LDS load and store
+  nodsload  remove every LDS load (ds_load_*)
+  nodsstore remove every LDS store (ds_store_*)
   nostore   remove every global store (buffer_store_*)
   noepi     skip the whole epilogue: branch from the end of the summation loops to the end of the kernel
   noact     remove the activation calls of the epilogue (s_swappc_b64)
@@ -21,6 +23,8 @@ RULES = {
     "nowmma": [r"^\s*v_wmma_"],
     "noload": [r"^\s*buffer_load_"],
     "nolds": [r"^\s*ds_load_", r"^\s*ds_store_"],
+    "nodsload": [r"^\s*ds_load_"],
+    "nodsstore": [r"^\s*ds_store_"],
     "nostore": [r"^\s*buffer_store_"],
     "noact": [r"^\s*s_swappc_b64"],
 }

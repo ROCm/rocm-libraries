@@ -3393,18 +3393,19 @@ double compute_parallel_reduction_latency(const problem_t& problem,
  * Applies where the architecture has counted costs (heuristics.hpp, counted_costs), to kernels of
  * the 16x16x16 matrix instruction launched one workgroup per tile.  Terms:
  *
- *  - K loop of a wave, per 16 of K: two pipelines, its a*b WMMAs and its 2*(a+b) LDS loads of
- *    16 B per lane.  (a, b: 16x16 blocks of the tile a wave holds.)
+ *  - K loop of a wave, per 16 of K: its a*b WMMAs on the SIMD; on the WGP's LDS its 2*(a+b) loads
+ *    of 16 B per lane and its stores; on the WGP's load path the row segments it gathers.
+ *    (a, b: 16x16 blocks of the tile a wave holds.)
  *  - A workgroup of W waves puts W / simds_per_wgp waves on each SIMD of its WGP and a SIMD runs
  *    one WMMA at a time, so a tile occupies its WGP for (W / simds) wave loops.  With
- *    overlap_waves_per_simd waves on a SIMD the two pipelines overlap; a wave alone runs them in
- *    turn; in between the wave pays its load groups.
+ *    overlap_waves_per_simd waves on a SIMD the resources overlap; a wave alone runs WMMAs and
+ *    memory in turn; in between the wave pays its load groups.
  *  - Rounds: the WGPs hold occupancy workgroups each.  The first round spreads the tiles over the
  *    WGPs; a later partial round fills WGPs to their occupancy, so it lasts as long as a full one.
- *  - Global loads: every tile requests its operand bytes from the caches, at the device's cache
- *    rate; the bytes of the problem come from DRAM once, at the DRAM rate (the rate of rows a
+ *  - DRAM: the bytes of the problem come from DRAM once, at the DRAM rate (the rate of rows a
  *    power of two apart where an operand's stride is one).
- *  - Epilogue: the vector ALU of the store path on the SIMDs, and the output at the DRAM store rate.
+ *  - Epilogue: the vector ALU of the store path and the store groups on the SIMDs, and the output
+ *    at the DRAM store rate.
  *  - The launch floor of a kernel.
  *
  * @return cycles of the clock the device reports, as compute_total_latency does.
@@ -3429,16 +3430,42 @@ static double compute_counted_latency(const problem_t& problem,
   const double tiles = std::ceil(M / mt_m) * std::ceil(N / mt_n);
   const double k16   = std::ceil(K / du) * du / 16.0;  // K steps of the matrix instruction, tail rounded up
 
-  // K loop of one wave per 16 of K (ns): two pipelines, its WMMAs and its LDS loads.  With
-  // overlap_waves_per_simd waves on the SIMD they run in parallel (the maximum).  A wave alone on
-  // its SIMD runs them one after the other (the sum).  In between, the wave's load groups (issued
+  // Global loads.  T/N: rows of A (weights) and columns of B (activations) are K elements long.
+  const double bytes_a   = data_type_to_bytes(problem.a_dtype);
+  const double bytes_b   = data_type_to_bytes(problem.b_dtype);
+  const double bytes_d   = data_type_to_bytes(problem.d_dtype);
+  const double stride_a  = problem.a_stride_bytes ? static_cast<double>(problem.a_stride_bytes) : K * bytes_a;
+  const double stride_b  = problem.b_stride_bytes ? static_cast<double>(problem.b_stride_bytes) : K * bytes_b;
+  auto pow2_stride = [](double s) {
+    const double l = std::log2(s);
+    return s >= 2048.0 && l == std::floor(l);
+  };
+  // Rows a multiple of 4096 B apart (and 2048 B apart) land on the same offsets of the caches.
+  auto page_multiple = [](double s) { return s == 2048.0 || (s >= 4096.0 && std::fmod(s, 4096.0) == 0.0); };
+
+  // K loop of one wave per 16 of K (ns of SIMD time).  Three serial resources:
+  //  - the SIMD's WMMAs: a*b per wave;
+  //  - the WGP's LDS: the wave's 2*(a+b) loads of 16 B per lane and its share of the stores that fill
+  //    the buffers (512 B per store);
+  //  - the WGP's path global load -> LDS store, which costs per row segment (one row of an operand,
+  //    DepthU elements long), not per byte.  Rows a multiple of 4096 B apart cost more.
+  // With overlap_waves_per_simd waves on the SIMD they run in parallel (the maximum).  A wave alone
+  // on its SIMD runs WMMAs and memory in turn (the sum).  In between, the wave's load groups (issued
   // in pairs) do not run under other waves' WMMAs and add their time.
+  auto segment_ns = [&](double bytes) {
+    return cost.row_segment_ns_64 + (cost.row_segment_ns_128 - cost.row_segment_ns_64) * (bytes - 64.0) / 64.0;
+  };
   const double loads       = 2.0 * (a + b);
+  const double stores      = (mt_m * bytes_a + mt_n * bytes_b) * 16.0 / (512.0 * waves);
+  const double seg_a       = segment_ns(du * bytes_a) * (page_multiple(stride_a) ? cost.row_segment_page_alias : 1.0);
+  const double seg_b       = segment_ns(du * bytes_b) * (page_multiple(stride_b) ? cost.row_segment_page_alias : 1.0);
   const double step_wmma   = a * b * cost.wmma_ns;
-  const double step_lds    = loads * cost.lds_load_ns;
-  const double step_shared = std::max(step_wmma, step_lds);
-  const double step_few    = std::max(step_wmma + (a + b) * cost.mem_group_ns, step_lds);
-  const double step_alone  = step_wmma + step_lds;
+  const double step_lds    = loads * cost.lds_load_ns + stores * cost.lds_store_ns;
+  const double step_seg    = (mt_m * seg_a + mt_n * seg_b) / waves * 16.0 / du;
+  const double step_mem    = std::max(step_lds, step_seg);
+  const double step_shared = std::max(step_wmma, step_mem);
+  const double step_few    = std::max(step_wmma + (a + b) * cost.mem_group_ns, step_mem);
+  const double step_alone  = step_wmma + step_mem;
   const double per_simd    = waves / simds;  // waves of one workgroup on a SIMD
   // A workgroup's waves must be a multiple of the SIMDs to load them evenly; otherwise the
   // fullest SIMD holds ceil(W / simds) of them.
@@ -3462,30 +3489,21 @@ static double compute_counted_latency(const problem_t& problem,
     loop += on_wgp * tile_ns(on_wgp);
   }
 
-  // Global loads: requested bytes at the cache rate, the problem's bytes once from DRAM.
-  const double bytes_a   = data_type_to_bytes(problem.a_dtype);
-  const double bytes_b   = data_type_to_bytes(problem.b_dtype);
-  const double bytes_d   = data_type_to_bytes(problem.d_dtype);
-  auto pow2_stride = [](std::size_t stride, double natural) {
-    const double s = stride ? static_cast<double>(stride) : natural;
-    const double l = std::log2(s);
-    return s >= 2048.0 && l == std::floor(l);
-  };
-  // T/N: rows of A (weights) and columns of B (activations) are K elements long.  Rows a power of
-  // two apart are read at a lower rate, from the caches and from DRAM.
-  const bool   pow2_a = pow2_stride(problem.a_stride_bytes, K * bytes_a);
-  const bool   pow2_b = pow2_stride(problem.b_stride_bytes, K * bytes_b);
-  const double path   = tiles * k16 * 16.0  // bytes / (GB/s) = ns
-                        * (mt_m * bytes_a / (pow2_a ? cost.cache_pow2_stride_gb_per_s : cost.cache_load_gb_per_s)
-                           + mt_n * bytes_b / (pow2_b ? cost.cache_pow2_stride_gb_per_s : cost.cache_load_gb_per_s));
-  const double dram   = M * K * bytes_a / (pow2_a ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s)
-                        + N * K * bytes_b / (pow2_b ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s);
-  loop = std::max({loop, path, dram});
+  // The problem's bytes come from DRAM once; rows a power of two apart are read at a lower rate.
+  const double dram = M * K * bytes_a / (pow2_stride(stride_a) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s)
+                      + N * K * bytes_b / (pow2_stride(stride_b) ? cost.dram_pow2_stride_gb_per_s : cost.dram_read_gb_per_s);
+  loop = std::max(loop, dram);
 
-  // Epilogue: vector ALU of the store path over all SIMDs, and the stores.
-  const double regs     = tiles * mt_m * mt_n / 32.0;
-  const double epilogue = regs * cost.epilogue_valu_per_reg * cost.valu_ns / (wgps * simds);
-  const double store    = M * N * bytes_d / cost.dram_store_gb_per_s;
+  // Epilogue: the vector ALU of the store path per accumulator register, on all SIMDs, and the
+  // output at the DRAM store rate.  A store writes, per output column, a segment of 16 rows x VW
+  // elements, VW being the power of two in the wave's a blocks (at most 4): a wave with an odd a
+  // stores one element at a time.  A segment costs a whole store block however short it is.
+  const double a_blocks  = std::round(a);
+  const double store_vw  = std::fmod(a_blocks, 4.0) == 0.0 ? 4.0 : std::fmod(a_blocks, 2.0) == 0.0 ? 2.0 : 1.0;
+  const double seg_bytes = 16.0 * store_vw * bytes_d;
+  const double regs      = tiles * mt_m * mt_n / 32.0;
+  const double epilogue  = regs * cost.epilogue_valu_per_reg * cost.valu_ns / (wgps * simds);
+  const double store     = M * N * bytes_d * std::max(1.0, cost.store_block_bytes / seg_bytes) / cost.dram_store_gb_per_s;
 
   const double total_ns = cost.launch_floor_ns + loop + epilogue + store;
   return total_ns * device.compute_clock_ghz;

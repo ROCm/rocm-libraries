@@ -100,6 +100,8 @@ class Hip:
 
 def sized(b, grid, iters):
     """(iters, stride) so that the regions of all workgroups fit the buffer."""
+    if b.get("region"):  # fixed region per workgroup, any number of iterations
+        return iters, b["region"]
     bpi = b.get("bytes_per_iter", 0)
     if not bpi:
         return iters, 4096
@@ -112,7 +114,7 @@ def point(hip, fn, b, grid, a):
     wv = b.get("waves", 1)
     if b.get("fixed_iters"):  # absolute time of a launch at a fixed iteration count (no differencing)
         n, ts, t0 = b["fixed_iters"], [], time.time()
-        stride = 32 * b["lane_stride"] if b.get("lane_stride") else 4096
+        stride = b["region"] if b.get("region") else 32 * b["lane_stride"] if b.get("lane_stride") else 4096
         while time.time() - t0 < a.point_s or len(ts) < 200:
             ts.append(hip.launch(fn, grid, n, stride, wv))
         ts = sorted(ts[len(ts) // 2:])

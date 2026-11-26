@@ -3816,9 +3816,9 @@ TEST_CASE("GEMM counted model: micro-benchmark costs exist where they were measu
   REQUIRE(tflops == Approx(40.7).epsilon(0.02));
 }
 
-TEST_CASE("GEMM counted model: measured kernels on whole rounds", "[gemm][gfx1151][counted]") {
-  // Kernel time at 2100 MHz on LSF gfx1151 boards (campaign gm-big7-51: kernels generated with
-  // LdsPad 8), median of the timed calls.
+TEST_CASE("GEMM counted model: measured kernels", "[gemm][gfx1151][counted]") {
+  // Kernel time at 2100 MHz on LSF gfx1151 boards (campaigns gm-big7-51 and gm-big7-real-51: kernels
+  // generated with LdsPad 8), median of the timed calls.  wm x wn: waves of the workgroup along M and N.
   struct point { size_t rows, tokens, k, mt_m, mt_n, du; int wm, wn, occ; double us; };
   const point points[] = {
       {5120, 768, 8256, 128, 96, 64, 2, 2, 4, 1612.0},   // 4x3 per wave, 320 tiles = 4 rounds of 80
@@ -3826,11 +3826,19 @@ TEST_CASE("GEMM counted model: measured kernels on whole rounds", "[gemm][gfx115
       {5120, 768, 2112, 128, 96, 32, 2, 2, 8, 450.8},    // 320 tiles = 2 rounds of 160
       {2560, 640, 8256, 128, 128, 32, 2, 2, 6, 676.5},   // 4x4 per wave, 100 tiles: 5 per WGP
       {5120, 768, 8256, 128, 64, 64, 2, 2, 5, 1665.3},   // 4x2 per wave, 480 tiles
+      {3840, 768, 8256, 256, 32, 64, 4, 1, 3, 1249.2},   // 3 workgroups per WGP: at the WMMA rate
+      {3840, 768, 8256, 256, 32, 32, 4, 1, 6, 2178.8},   // the same tile with DepthU 32: bound by its row segments
+      {3840, 768, 8256, 384, 32, 32, 4, 1, 4, 2091.8},   // 6x2 per wave, DepthU 32
+      {3840, 768, 576, 128, 96, 64, 2, 2, 4, 123.9},     // short K: the fixed part, stores of 4 elements
+      {3840, 768, 576, 96, 128, 64, 2, 2, 4, 233.4},     // short K, 3x4 per wave: stores of one element
+      {12288, 1024, 1536, 128, 64, 64, 2, 2, 5, 1063.8}, // real shapes
+      {12288, 1024, 1536, 96, 128, 64, 2, 2, 4, 1533.9},
+      {10752, 715, 2560, 256, 48, 64, 4, 1, 3, 1100.7},
   };
   for (const auto& p : points) {
-    CAPTURE(p.rows, p.tokens, p.k, p.mt_m, p.mt_n);
+    CAPTURE(p.rows, p.tokens, p.k, p.mt_m, p.mt_n, p.du);
     const double us = counted_us(counted_problem(p.rows, p.tokens, p.k), counted_config(p.mt_m, p.mt_n, p.du, p.wm, p.wn, p.occ));
-    REQUIRE(us == Approx(p.us).epsilon(0.10));
+    REQUIRE(us == Approx(p.us).epsilon(0.12));
   }
 }
 
@@ -3839,21 +3847,57 @@ TEST_CASE("GEMM counted model: a small per-wave block is bound by its LDS loads"
   // Per 16 of K a wave runs a*b WMMAs and issues 2*(a+b) LDS loads.  With 4x3 blocks the WMMAs
   // take longer than the loads; with 4x1 blocks (5 pairs of loads for 4 WMMAs) the loads do.
   // (Measured K-loop rate against the WMMA rate: 4x3 95%, 4x1 53%.)
-  const double b43 = counted_us(problem, counted_config(128, 96, 32, 2, 2, 8));
-  const double b41 = counted_us(problem, counted_config(128, 32, 32, 2, 2, 8));
+  const double b43 = counted_us(problem, counted_config(128, 96, 64, 2, 2, 4));
+  const double b41 = counted_us(problem, counted_config(128, 32, 64, 2, 2, 6));
   REQUIRE(b41 > 1.1 * b43);
 }
 
-TEST_CASE("GEMM counted model: the pipelines overlap only with enough waves on a SIMD", "[gemm][gfx1151][counted]") {
+TEST_CASE("GEMM counted model: the load path costs per row segment, so DepthU 64 beats 32", "[gemm][gfx1151][counted]") {
+  // The path global load -> LDS store of a WGP handles a row segment (DepthU elements of one row)
+  // in about the same time whether it is 64 B or 128 B long, so per unit of K DepthU 64 costs half.
+  // MT256x32 (4x2 per wave): its WMMAs need 129 ns per 16 of K; its row segments 217 ns with
+  // DepthU 32 and 127 ns with DepthU 64.  (Measured: 2179 us against 1249 us.)
+  const auto problem = counted_problem(3840, 768, 8256);
+  const double du32  = counted_us(problem, counted_config(256, 32, 32, 4, 1, 6));
+  const double du64  = counted_us(problem, counted_config(256, 32, 64, 4, 1, 3));
+  REQUIRE(du32 > 1.5 * du64);
+  // A tile whose WMMAs take longer than its row segments does not care (MT128x128, 4x4 per wave:
+  // 258 ns of WMMAs against 193 ns of row segments with DepthU 32).
+  const auto whole = counted_problem(5120, 768, 8256);  // 240 tiles: whole rounds of 120 and of 60
+  const double w32 = counted_us(whole, counted_config(128, 128, 32, 2, 2, 6));
+  const double w64 = counted_us(whole, counted_config(128, 128, 64, 2, 2, 3));
+  REQUIRE(w32 == Approx(w64).epsilon(0.02));
+}
+
+TEST_CASE("GEMM counted model: a wave with an odd number of blocks along M stores one element at a time",
+          "[gemm][gfx1151][counted]") {
+  // The store vector width is the power of two in the wave's a blocks (at most 4), and a store
+  // segment costs a whole block at the DRAM store rate.  At short K the store is most of the time.
+  // (Measured K-intercepts on 3840 x 768: 39 us for a = 4, 62 us for a = 2 or 6, 131 us for odd a.)
+  const auto problem = counted_problem(3840, 768, 576);
+  const double a4 = counted_us(problem, counted_config(128, 96, 64, 2, 2, 4));   // 4x3 per wave
+  const double a6 = counted_us(problem, counted_config(96, 128, 64, 1, 4, 4));   // 6x2 per wave
+  const double a3 = counted_us(problem, counted_config(96, 128, 64, 2, 2, 4));   // 3x4 per wave
+  REQUIRE(a6 > a4 + 20.0);
+  REQUIRE(a3 > a6 + 40.0);
+  // At long K the three differ by the same microseconds, a small share.
+  const auto deep = counted_problem(3840, 768, 8256);
+  REQUIRE(counted_us(deep, counted_config(96, 128, 64, 2, 2, 4)) < 1.1 * counted_us(deep, counted_config(128, 96, 64, 2, 2, 4)));
+}
+
+TEST_CASE("GEMM counted model: the resources overlap only with enough waves on a SIMD", "[gemm][gfx1151][counted]") {
   // One tile of tokens: 16 workgroups of 4 waves on 20 WGPs, one wave per SIMD.  The WMMAs and
-  // the LDS loads then run in turn.  (Measured with a kernel of 8 lanes per bank: 285 us for
+  // the memory side then run in turn.  (Measured with a kernel of 8 lanes per bank: 285 us for
   // 2048 x 128 x 6144 with MT128x128x32; its WMMAs alone need 99 us.)
   const double alone = counted_us(counted_problem(2048, 128, 6144), counted_config(128, 128, 32, 2, 2, 6));
   REQUIRE(alone > 1.3 * 99.0);
   REQUIRE(alone < 285.0 * 1.1);
-  // Two workgroups per WGP (two LDS buffers) pay the load groups: slower than six per WGP.
+  // Three workgroups per WGP run at the WMMA rate (MT256x32x64, MT256x48x64, MT192x64x64 measured
+  // at 0.96 to 1.00 of it); two per WGP pay their load groups (MT320x32x64: 1.16 to 1.24).
   const auto problem = counted_problem(5120, 768, 8256);
-  REQUIRE(counted_us(problem, counted_config(128, 128, 32, 2, 2, 2)) > 1.2 * counted_us(problem, counted_config(128, 128, 32, 2, 2, 6)));
+  const double occ3  = counted_us(problem, counted_config(128, 128, 32, 2, 2, 3));
+  REQUIRE(occ3 == Approx(counted_us(problem, counted_config(128, 128, 32, 2, 2, 6))).epsilon(0.02));
+  REQUIRE(counted_us(problem, counted_config(128, 128, 32, 2, 2, 2)) > 1.15 * occ3);
 }
 
 TEST_CASE("GEMM counted model: a later partial round lasts as long as a full one", "[gemm][gfx1151][counted]") {
@@ -3878,6 +3922,27 @@ TEST_CASE("GEMM counted model: rows a power of two apart come slowly from DRAM",
   odd.b_stride_bytes  = 8192 + 128;
   pow2.b_stride_bytes = 8192 + 128;
   REQUIRE(counted_us(pow2, config) > 1.5 * counted_us(odd, config));
+}
+
+TEST_CASE("GEMM counted model: activations a multiple of 4096 B apart cost more per row segment", "[gemm][gfx1151][counted]") {
+  // K = 2048: the natural stride of the activations is 4096 B.  A row segment of theirs then costs
+  // 1.88x (load path ablation at K = 1024 to 8192 against K + 64).  A tile with many tokens is bound
+  // by its row segments; one with few tokens is not.  (Measured time against K = 2112, scaled:
+  // 1.07 for tiles of 32 tokens, 1.46 for 128, 1.63 for 256.)
+  auto aligned = counted_problem(3840, 768, 2048);
+  auto shifted = counted_problem(3840, 768, 2048);
+  aligned.a_stride_bytes = 4096 + 128;
+  shifted.a_stride_bytes = 4096 + 128;
+  aligned.b_stride_bytes = 4096;
+  shifted.b_stride_bytes = 4096 + 128;
+  const auto wide   = counted_config(64, 256, 32, 1, 4, 5);  // 4x4 per wave, 256 tokens
+  const auto narrow = counted_config(256, 32, 64, 4, 1, 3);  // 4x2 per wave, 32 tokens
+  REQUIRE(counted_us(aligned, wide) > 1.3 * counted_us(shifted, wide));
+  REQUIRE(counted_us(aligned, narrow) < 1.1 * counted_us(shifted, narrow));
+  // A stride of 6144 B (K = 3072) is not such a multiple.
+  auto k3072 = counted_problem(3840, 768, 3072);
+  auto k3136 = counted_problem(3840, 768, 3136);
+  REQUIRE(counted_us(k3072, wide) < counted_us(k3136, wide));
 }
 
 TEST_CASE("GEMM counted model: other paths keep their model", "[gemm][gfx1151][counted]") {

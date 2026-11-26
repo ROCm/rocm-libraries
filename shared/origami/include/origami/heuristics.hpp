@@ -396,31 +396,41 @@ struct counted_costs_t {
   double mem_group_ns;             ///< [M] ub_w24_dsload: a memory-op group a WMMA does not hide
   double lds_load_ns;              ///< [M] ub_ldsl: SIMD time of one LDS load of 16 B per lane with 4 rows of the layout on a
                                    ///<     bank (1.9 ns per row on the same bank: 5.7 to 30.5 ns for 3 to 16 rows).  The kernels
-                                   ///<     of a counted library must have such a layout (LdsPad 8 in TensileLite).
+                                   ///<     of a counted library must have such a layout (LdsPad 8 in TensileLite).  The LDS is
+                                   ///<     one serial resource of the WGP (1.9 ns of WGP time per load at every load level).
+  double lds_store_ns;             ///< [M] ub_ldsst: SIMD time of one LDS store of 16 B per lane (1.19 ns of WGP time)
+  double row_segment_ns_64;        ///< [M] abl_glst (DepthU 32): SIMD time of the path global load -> LDS store per row
+  double row_segment_ns_128;       ///<     segment of 64 B and of 128 B (DepthU 64); other lengths on the line through both
+  double row_segment_page_alias;   ///< [M] abl_glst_pow2: factor on a row segment of an operand whose rows are a multiple of
+                                   ///<     4096 B apart
   double overlap_waves_per_simd;   ///< [M] abl_occupancy: waves a SIMD must hold for a wave's loads to run under the others' WMMAs
-  double cache_load_gb_per_s;      ///< [M] ub_gather (cache resident): load rate of the device from the caches
-  double cache_pow2_stride_gb_per_s;///< [M] ub_gather (cache resident, stride a power of two >= 2048 B)
   double dram_read_gb_per_s;       ///< [M] ub_stream_load8: DRAM read rate of the device
   double dram_store_gb_per_s;      ///< [M] ub_stream_store8: DRAM store rate of the device
   double dram_pow2_stride_gb_per_s;///< [M] ub_gather (stride a power of two >= 2048 B): DRAM read rate of rows that far apart
   double launch_floor_ns;          ///< [M] ub_disp: time of an empty kernel
   double simds_per_wgp;            ///< [S] SIMDs a workgroup's waves are spread over
-  double epilogue_valu_per_reg;    ///< [C] vector ALU instructions per accumulator register in the store path
+  double epilogue_valu_per_reg;    ///< [C] vector ALU instructions per accumulator register in the store path (873 for the 96
+                                   ///<     registers of a 4x3 block)
+  double store_block_bytes;        ///< [M] abl_store_vw: bytes a store segment (16 rows of one output column x the store's vector
+                                   ///<     width) costs at the DRAM store rate, however short it is
 };
-
-/// The counted costs of @p arch, where its micro-benchmarks were run; nullopt elsewhere.
 inline std::optional<counted_costs_t> counted_costs(hardware_t::architecture_t arch) noexcept {
   switch (arch) {
     case hardware_t::architecture_t::gfx1151:
-      // gfx1151 at 2100 MHz (soft pin), LSF boards xconucstrhalo54/55/63/64, 2026-11-25/26:
-      // WMMA 16.03 to 16.31 ns; v_xor 1.3 ns; ds_load group after a WMMA 11.6 ns; gather from the
-      // caches 840 to 1030 GB/s (214 to 419 GB/s at strides of 2048 to 8192 B); DRAM read 236 to 241 GB/s; DRAM store 218 to 223 GB/s; gather from
-      // DRAM at strides of 2048 to 32768 B 43 to 103 GB/s; empty kernel 11.1 us (host launch path).
-      // LDS layouts (gm-ub5-51): 5.7, 7.6, 15.2, 30.5 ns per load for 3, 4, 8, 16 rows on a bank.
-      // Kernel ablations (campaigns gm-big2-nowmma-51, gm-big2-51): LDS reads of four kernels generated
-      // with TensileLite's automatic LdsPad 16 at 129 to 132 GB/s per WGP (15.75 ns per load); kernels at 2 waves per SIMD pay their load
-      // groups (4x4 block 77% of the WMMA rate against 98.5% at 6), at 4 and more they do not.
-      return counted_costs_t{2.1, 16.1, 1.3, 11.6, 7.6, 4.0, 1000.0, 300.0, 238.0, 218.0, 60.0, 11100.0, 4.0, 10.0};
+      // gfx1151 at 2100 MHz (soft pin), LSF boards xconucstrhalo54/55/63/64/65, 2026-11-25/26.
+      // Micro-benchmarks (hand-written kernels): WMMA 16.03 to 16.31 ns; v_xor 1.3 ns; ds_load group after a
+      // WMMA 11.6 ns; LDS load 1.9 ns of WGP time per row of the layout on a bank (5.7, 7.6, 15.2, 30.5 ns
+      // of SIMD time for 3, 4, 8, 16 rows); LDS store 1.19 ns of WGP time; DRAM read 236 to 241 GB/s; DRAM
+      // store 218 to 223 GB/s; gather from DRAM at strides of 2048 to 32768 B 43 to 103 GB/s; empty kernel
+      // 11.1 us (host launch path).
+      // Ablations of 103 generated kernels (LdsPad 8) on 3840x768 and 2560x640:
+      //  - abl_glst (no WMMA, no LDS loads): 1.51 ns of WGP time per row segment of 64 B, 1.76 ns per 128 B;
+      //  - abl_ld (LDS loads only): 7.5 ns of SIMD time per load, as ub_ldsl;
+      //  - abl_glst_pow2 (the same at K = 1024 to 8192 against K + 64): a row segment of the activations
+      //    costs 1.88x (median of 408 points; 1.65 to 2.10 by stride) when their stride is a multiple of 4096 B;
+      //  - abl_occupancy: 3 workgroups of 4 waves per WGP run at the WMMA rate, 2 are 16 to 24% slower;
+      //  - abl_store_vw: the output is written at 203 / 113 / 49 GB/s by stores of 128 / 64 / 32 B segments.
+      return counted_costs_t{2.1, 16.1, 1.3, 11.6, 7.6, 4.75, 6.04, 7.04, 1.88, 3.0, 238.0, 218.0, 60.0, 11100.0, 4.0, 9.1, 128.0};
     default:
       return std::nullopt;
   }
