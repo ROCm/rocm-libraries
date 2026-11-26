@@ -54,6 +54,27 @@ _BLOCK_SIZES = (1024, 512, 256, 128, 64)
 _VECS = (8, 4, 2)
 _KINDS = ("rmsnorm", "layernorm")
 
+# ``fast_reduce`` candidate axis (layernorm only -- rmsnorm has no such spec
+# field): False (default, the original flat block_size-wide LDS Welford
+# tree) and True (wave-shuffle-first Welford merge, fewer barriers; see
+# ``instances/common/layernorm2d.py``'s ``welford_block_reduce_stable_wave_prologue``
+# usage). ``False`` is always the highest-priority value (see
+# ``_build_registry``/``_build_dynamic_candidates``) -- a default-OFF lever,
+# exposed the same way ``dispatch/families/batchnorm.py``'s ``_FAST_REDUCE``
+# is, for AOT-sweep measurement; never auto-selected in production over the
+# ``False`` candidate unless a caller pins its ``spec_id`` explicitly.
+_FAST_REDUCE = (False, True)
+
+# ``cheap_reduce`` candidate axis (layernorm only, same shape as
+# ``_FAST_REDUCE``): False (default, numerically-stable Welford) and True
+# (MIOpen-style naive ``E[X^2] - E[X]^2`` two-pass reduction -- see
+# ``LayerNorm2DSpec``'s docstring for the stability trade-off). Mutually
+# exclusive with ``fast_reduce`` (``is_valid_spec`` rejects both set); the
+# candidate loop below skips that combination rather than registering an
+# always-invalid candidate. ``False`` is always the highest-priority value,
+# same default-OFF-lever contract as ``_FAST_REDUCE``.
+_CHEAP_REDUCE = (False, True)
+
 
 @dataclass(frozen=True)
 class NormRequest(OperatorRequest):
@@ -126,7 +147,15 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     return errors
 
 
-def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = False):
+def _make_spec(
+    req: NormRequest,
+    *,
+    block_size: int,
+    vec: int,
+    dynamic: bool = False,
+    fast_reduce: bool = False,
+    cheap_reduce: bool = False,
+):
     """Build the instance spec for one (kind, block_size, vec[, dynamic])
     candidate.
 
@@ -134,6 +163,10 @@ def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = F
     ``n_per_block`` is a placeholder: ``block_size * vec``, the smallest legal
     value (the dynamic kernel body never uses it as a ceiling on ``cols``;
     see ``_build_layernorm2d_dynamic``).
+
+    ``fast_reduce``/``cheap_reduce`` only apply to ``layernorm``
+    (``RMSNorm2DSpec`` has no such fields); callers must not pass them for
+    ``kind="rmsnorm"``.
     """
     dtype = _norm_dtype(req.dtype)
     wave = ArchTarget.from_gfx(req.arch).wave_size
@@ -145,6 +178,8 @@ def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = F
             dtype=dtype,
             wave_size=wave,
             dynamic=True,
+            fast_reduce=fast_reduce,
+            cheap_reduce=cheap_reduce,
         )
     if req.kind.lower() == "rmsnorm":
         return _rms.RMSNorm2DSpec(
@@ -160,6 +195,8 @@ def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = F
         vec=vec,
         dtype=dtype,
         wave_size=wave,
+        fast_reduce=fast_reduce,
+        cheap_reduce=cheap_reduce,
     )
 
 
@@ -170,10 +207,19 @@ def _is_valid(req: NormRequest, spec) -> Tuple[bool, str]:
 
 
 def _make_candidate(
-    *, kind: str, block_size: int, vec: int, priority: int, dynamic: bool = False
+    *,
+    kind: str,
+    block_size: int,
+    vec: int,
+    priority: int,
+    dynamic: bool = False,
+    fast_reduce: bool = False,
+    cheap_reduce: bool = False,
 ) -> KernelCandidate:
     dyn = "dyn_" if dynamic else ""
-    spec_id = f"{kind}_{dyn}b{block_size}_v{vec}"
+    fr_suffix = "_fr" if fast_reduce else ""
+    cr_suffix = "_cr" if cheap_reduce else ""
+    spec_id = f"{kind}_{dyn}b{block_size}_v{vec}{fr_suffix}{cr_suffix}"
     name = f"norm2d_{spec_id}"
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -186,7 +232,14 @@ def _make_candidate(
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
-        spec = _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
+        spec = _make_spec(
+            req,
+            block_size=block_size,
+            vec=vec,
+            dynamic=dynamic,
+            fast_reduce=fast_reduce,
+            cheap_reduce=cheap_reduce,
+        )
         return _is_valid(req, spec)
 
     def select(req: OperatorRequest):
@@ -194,7 +247,14 @@ def _make_candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, NormRequest)
-        return _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
+        return _make_spec(
+            req,
+            block_size=block_size,
+            vec=vec,
+            dynamic=dynamic,
+            fast_reduce=fast_reduce,
+            cheap_reduce=cheap_reduce,
+        )
 
     candidate = KernelCandidate(
         name=name,
@@ -248,18 +308,53 @@ def _build_registry() -> CandidateRegistry:
     for bs in _BLOCK_SIZES:
         for v in _VECS:
             for kind in _KINDS:
-                cands.append(
-                    _make_candidate(kind=kind, block_size=bs, vec=v, priority=prio)
-                )
+                if kind == "layernorm":
+                    # fast_reduce / cheap_reduce are layernorm-only,
+                    # default-OFF levers (see their docstrings): (False,
+                    # False) keeps exactly the pre-existing
+                    # priority/behavior, every other combination is
+                    # appended at strictly lower priority so it never wins
+                    # "auto", but is still reachable by the AOT sweep
+                    # (registered_norm_combos/sweep_space) and by a caller
+                    # pinning its spec_id. fast_reduce=True and
+                    # cheap_reduce=True together selects the wave-prologue
+                    # pair reduction (block_lds_reduce_pair_with_wave_prologue,
+                    # see LayerNorm2DSpec's docstring), so every combination
+                    # is registered.
+                    for fr_rank, fr in enumerate(_FAST_REDUCE):
+                        for cr_rank, cr in enumerate(_CHEAP_REDUCE):
+                            cands.append(
+                                _make_candidate(
+                                    kind=kind,
+                                    block_size=bs,
+                                    vec=v,
+                                    priority=prio + fr_rank * 10000 + cr_rank * 20000,
+                                    fast_reduce=fr,
+                                    cheap_reduce=cr,
+                                )
+                            )
+                else:
+                    cands.append(
+                        _make_candidate(kind=kind, block_size=bs, vec=v, priority=prio)
+                    )
             # Dynamic (AOT-generic) layernorm2d: the row width is a runtime
             # kernarg, so one binary admits any ``cols``; registered opt_in.
             # rmsnorm2d has no dynamic variant (RMSNorm2DSpec has no
-            # ``dynamic`` field).
-            cands.append(
-                _make_candidate(
-                    kind="layernorm", block_size=bs, vec=v, priority=prio, dynamic=True
-                )
-            )
+            # ``dynamic`` field). Same fast/cheap lever axes as the static
+            # layernorm candidates.
+            for fr_rank, fr in enumerate(_FAST_REDUCE):
+                for cr_rank, cr in enumerate(_CHEAP_REDUCE):
+                    cands.append(
+                        _make_candidate(
+                            kind="layernorm",
+                            block_size=bs,
+                            vec=v,
+                            priority=prio + fr_rank * 10000 + cr_rank * 20000,
+                            dynamic=True,
+                            fast_reduce=fr,
+                            cheap_reduce=cr,
+                        )
+                    )
             prio += 1
     reg.extend(cands)
     return reg

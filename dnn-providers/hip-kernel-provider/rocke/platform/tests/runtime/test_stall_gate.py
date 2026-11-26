@@ -16,7 +16,12 @@ import gc
 import weakref
 
 import pytest
-from rocke.runtime.stall_gate import StallTimeout, time_launches_staged
+from rocke.runtime.stall_gate import (
+    StallTimeout,
+    time_launches_direct,
+    time_launches_ext,
+    time_launches_staged,
+)
 from rocke.tests.gpu import current_device_arch
 
 _STREAM = 5
@@ -178,8 +183,9 @@ _BUSY_KERNEL_SLEEPS = 64
 
 
 def _busy_launch():
-    """A launch of a kernel that sleeps for a measurable time on the current
-    GPU, or skip when there is no GPU or no kernel can be built."""
+    """A launch factory for a kernel that sleeps for a measurable time on the
+    current GPU (keywords go to ``prepare_launch``), or skip when there is no
+    GPU or no kernel can be built."""
     import struct
 
     from rocke.runtime.hip_module import Runtime
@@ -211,7 +217,94 @@ def _busy_launch():
         pytest.skip(f"cannot build a kernel here: {e}")
     rt = Runtime()
     fn = rt.load_module(hsaco).get_function("busy")
-    return rt, rt.prepare_launch(fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0))
+    return rt, lambda **kw: rt.prepare_launch(
+        fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0), **kw
+    )
+
+
+def test_direct_times_every_call_with_no_gate():
+    """Same per-sample shape as staged timing, minus every gate step."""
+    rt = _FakeRuntime()
+    out = time_launches_direct(
+        _fn(rt.log), warmup=1, iters=2, stream=_STREAM, runtime=rt
+    )
+    one = ["record:start", "fn", "record:stop", "sync:stop"]
+    assert rt.log == ["device_sync"] + one * 3 + [
+        "destroy:start",
+        "destroy:stop",
+        "wait_stream",
+    ]
+    assert out == [2.0, 2.0]
+
+
+def test_direct_a_raise_drains_before_it_propagates():
+    rt = _FakeRuntime()
+    with pytest.raises(RuntimeError, match="launch failed"):
+        time_launches_direct(_fn(rt.log, raise_on=2), warmup=0, iters=3, runtime=rt)
+    assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
+
+
+def test_ext_binds_once_and_times_every_call_with_no_marker_packets():
+    """The events ride on the launch itself: no record, one wait per sample."""
+    rt = _FakeRuntime()
+    bound = []
+
+    def bind(start, stop):
+        bound.append((start, stop))
+        return _fn(rt.log)
+
+    out = time_launches_ext(bind, warmup=1, iters=2, stream=_STREAM, runtime=rt)
+    assert len(bound) == 1
+    one = ["fn", "sync:stop"]
+    assert rt.log == ["device_sync"] + one * 3 + [
+        "destroy:start",
+        "destroy:stop",
+        "wait_stream",
+    ]
+    assert out == [2.0, 2.0]
+
+
+def test_ext_a_raise_drains_before_it_propagates():
+    rt = _FakeRuntime()
+    with pytest.raises(RuntimeError, match="launch failed"):
+        time_launches_ext(
+            lambda start, stop: _fn(rt.log, raise_on=2),
+            warmup=0,
+            iters=3,
+            runtime=rt,
+        )
+    assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
+
+
+@pytest.mark.gpu
+def test_real_ext_times_every_call():
+    _rt, prep = _busy_launch()
+    out = time_launches_ext(
+        lambda start, stop: prep(events=(start, stop)), warmup=2, iters=5
+    )
+    assert len(out) == 5
+    assert all(ms > 0 for ms in out)
+
+
+@pytest.mark.gpu
+def test_real_ext_refuses_a_cluster_launch():
+    rt, prep = _busy_launch()
+    start, stop = rt.event(), rt.event()
+    try:
+        with pytest.raises(ValueError, match="cluster"):
+            prep(events=(start, stop), cluster=(1, 1, 1))
+    finally:
+        start.destroy()
+        stop.destroy()
+
+
+@pytest.mark.gpu
+def test_real_direct_times_every_call():
+    _rt, prep = _busy_launch()
+    run = prep()
+    out = time_launches_direct(run, warmup=2, iters=5)
+    assert len(out) == 5
+    assert all(ms > 0 for ms in out)
 
 
 @pytest.mark.gpu
@@ -219,7 +312,8 @@ def test_real_gate_times_every_call():
     """Each call gets its own reading, and each reading covers the kernel: the
     kernel runs far longer than one timer tick, so a reading of 0 means the
     event pair did not bracket the launch."""
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     out = time_launches_staged(run, warmup=2, iters=5)
     assert len(out) == 5
     assert all(ms > 0 for ms in out), out
@@ -229,7 +323,8 @@ def test_real_gate_times_every_call():
 def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
     from rocke.runtime.stall_gate import StallGate
 
-    rt, run = _busy_launch()
+    rt, prep = _busy_launch()
+    run = prep()
 
     def blocking():
         run()
@@ -247,7 +342,8 @@ def test_real_device_free_inside_the_call_is_a_stall_timeout():
     from rocke.runtime.launcher import DeviceMem
     from rocke.runtime.stall_gate import StallGate
 
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     buffers = [DeviceMem(256)]
 
     def run_then_free():
@@ -265,7 +361,8 @@ def test_real_garbage_holding_device_memory_is_not_freed_inside_a_sample():
     from rocke.runtime.launcher import DeviceMem
     from rocke.runtime.stall_gate import StallGate
 
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     alive_inside = []
     with StallGate(timeout_s=0.2) as gate:
         # Start the collector's counts at zero, so the cycle below is still in

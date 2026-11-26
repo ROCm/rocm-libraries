@@ -135,7 +135,7 @@ class TestDynamicLayerNormCandidates(unittest.TestCase):
 
     def test_registered_opt_in_layernorm_only(self):
         dyn = dynamic_norm_candidates()
-        self.assertEqual(len(dyn), 15)  # 5 block sizes x 3 vecs
+        self.assertEqual(len(dyn), 60)  # 5 block sizes x 3 vecs x 4 lever combos
         for c in dyn:
             with self.subTest(candidate=c.name):
                 self.assertTrue(c.opt_in)
@@ -146,7 +146,8 @@ class TestDynamicLayerNormCandidates(unittest.TestCase):
         for cols in (100, 4096, 5000):
             with self.subTest(cols=cols):
                 admitted = dynamic_norm_candidates_for(_ln(8, cols, "gfx950"))
-                self.assertEqual(len(admitted), 15)
+                # 5 block sizes x 3 vecs x 4 (fast_reduce, cheap_reduce) combos
+                self.assertEqual(len(admitted), 60)
                 for c in admitted:
                     self.assertTrue(c.select_spec(_ln(8, cols, "gfx950")).dynamic)
 
