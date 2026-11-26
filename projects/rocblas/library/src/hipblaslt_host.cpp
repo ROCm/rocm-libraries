@@ -829,7 +829,11 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         CHECK_SOLUTION_FOUND(returnedAlgoCount);
         CHECK_RETURNED_WORKSPACE_SIZE(workspaceSize, max_workspace_size);
         if(solution_query)
+        {
+            if(matmulDesc && !matmulDescCached)
+                hipblasLtMatmulDescDestroy(matmulDesc); // private descriptor of an explicit-index query
             return rocblas_status_success;
+        }
 
         auto gsu_malloc = prob.handle->gsu_malloc_by_size(workspaceSize);
         if(!gsu_malloc)
