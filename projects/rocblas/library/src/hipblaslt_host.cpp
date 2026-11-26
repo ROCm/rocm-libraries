@@ -723,40 +723,55 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
             }
         }
         {
-            // Reuse a per-handle matmul descriptor (see _rocblas_handle::hipblasltMatmulDescCache).
-            const auto     computeType = hipblaslt_compute_type_for<Ti, Tc>(prob.handle);
-            const auto     scaleType   = hipblaslt_scaletype<Ti>;
-            const uint64_t key         = (uint64_t(uint32_t(computeType)) << 32)
-                                 | (uint64_t(uint16_t(scaleType)) << 16)
-                                 | (uint64_t(uint8_t(transA)) << 8) | uint64_t(uint8_t(transB));
-            auto& cache = prob.handle->hipblasltMatmulDescCache;
-            for(auto& e : cache)
+            const auto computeType = hipblaslt_compute_type_for<Ti, Tc>(prob.handle);
+            const auto scaleType   = hipblaslt_scaletype<Ti>;
+            if(explicit_solution)
             {
-                if(e.key == key)
-                {
-                    matmulDesc = static_cast<hipblasLtMatmulDesc_t>(e.desc);
-                    break;
-                }
-            }
-            if(!matmulDesc)
-            {
-                hipblasLtMatmulDesc_t newDesc{};
+                // An explicit solution index is validated through hipblaslt_ext::isSolutionSupported,
+                // which can leave state on the descriptor: use a private one, destroyed below.
                 THROW_IF_HIPBLASLT_ERROR(
-                    hipblasLtMatmulDescCreate(&newDesc, computeType, scaleType));
-                hipblasStatus_t st = hipblasLtMatmulDescSetAttribute(
-                    newDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t));
-                if(st == HIPBLAS_STATUS_SUCCESS)
-                    st = hipblasLtMatmulDescSetAttribute(
-                        newDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t));
-                if(st != HIPBLAS_STATUS_SUCCESS)
-                {
-                    hipblasLtMatmulDescDestroy(newDesc);
-                    THROW_IF_HIPBLASLT_ERROR(st);
-                }
-                cache.push_back({key, newDesc});
-                matmulDesc = newDesc;
+                    hipblasLtMatmulDescCreate(&matmulDesc, computeType, scaleType));
+                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                    matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
+                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                    matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t)));
             }
-            matmulDescCached = true;
+            else
+            {
+                // Reuse a per-handle matmul descriptor (see _rocblas_handle::hipblasltMatmulDescCache).
+                const uint64_t key         = (uint64_t(uint32_t(computeType)) << 32)
+                                     | (uint64_t(uint16_t(scaleType)) << 16)
+                                     | (uint64_t(uint8_t(transA)) << 8) | uint64_t(uint8_t(transB));
+                auto& cache = prob.handle->hipblasltMatmulDescCache;
+                for(auto& e : cache)
+                {
+                    if(e.key == key)
+                    {
+                        matmulDesc = static_cast<hipblasLtMatmulDesc_t>(e.desc);
+                        break;
+                    }
+                }
+                if(!matmulDesc)
+                {
+                    cache.reserve(cache.size() + 1); // push_back below must not throw (would leak newDesc)
+                    hipblasLtMatmulDesc_t newDesc{};
+                    THROW_IF_HIPBLASLT_ERROR(
+                        hipblasLtMatmulDescCreate(&newDesc, computeType, scaleType));
+                    hipblasStatus_t st = hipblasLtMatmulDescSetAttribute(
+                        newDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t));
+                    if(st == HIPBLAS_STATUS_SUCCESS)
+                        st = hipblasLtMatmulDescSetAttribute(
+                            newDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t));
+                    if(st != HIPBLAS_STATUS_SUCCESS)
+                    {
+                        hipblasLtMatmulDescDestroy(newDesc);
+                        THROW_IF_HIPBLASLT_ERROR(st);
+                    }
+                    cache.push_back({key, newDesc});
+                    matmulDesc = newDesc;
+                }
+                matmulDescCached = true;
+            }
         }
 
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));

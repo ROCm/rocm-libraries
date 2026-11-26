@@ -622,7 +622,8 @@ public:
     // Cache of hipBLASLt matmul descriptors reused across GEMM calls on this handle.
     // Creating a descriptor builds a full default TensileLite problem, which dominated the per-call
     // host cost of small GEMMs. A descriptor is fully determined by the key (compute type, scale type,
-    // transA, transB); per-call state is refreshed by the heuristic/matmul calls. Owned by this handle
+    // transA, transB); sizes, pointers and scalars are refreshed by the heuristic/matmul calls.
+    // Calls with an explicit solution index do not use the cache. Owned by this handle
     // (handles are not copyable) and destroyed in ~_rocblas_handle.
     struct hipblaslt_matmul_desc_cache_entry
     {
