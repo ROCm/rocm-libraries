@@ -61,6 +61,15 @@ test_categories:
       - "full"
       - "all"
 
+  ffm-quick:
+    description: "Fast-feedback quick tier: gfx950 forward conv+bias AOT Smoke bundle"
+    test_patterns:
+      - "standard_Gfx950ConvFwdBias_Smoke.*"
+    exclude: *common_excludes
+    labels:
+      - "ffm-quick"
+      - "ffm-full"
+
 execution_settings:
   default_timeout: 300
   timeout_multiplier: 1
@@ -69,3 +78,4 @@ execution_settings:
     standard: 3600
     comprehensive: 7200
     full: 14400
+    ffm-quick: 1800

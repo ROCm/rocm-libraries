@@ -151,6 +151,13 @@ or materialised. The topologies are the bundle directories:
 | `add_relu` | `Variant4` | conv → add(residual) → relu |
 | `bias_add_relu` | `Variant5` | conv → bias add → add(residual) → relu |
 | `act_add` | `Variant6` | conv → relu → add(residual) (activation before the add) |
+| `bias` | `standard/Gfx950ConvFwdBias/Smoke` and `Grouped` (hand-authored) | conv → bias add |
+
+The generator writes the first six rows. The `bias` row and the plain
+convolutions of `standard/Gfx950ConvFwd/Smoke`, `Spatial` and `Depthwise` are
+hand-authored sweeps for the packaged gfx950 engines `hipkernel:Gfx950ConvFwdBiasAot`
+and `hipkernel:Gfx950ConvFwdAot`. The generator does not rewrite them, and they
+are not part of the level counts or the core cover of this plan.
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
@@ -158,7 +165,7 @@ or materialised. The topologies are the bundle directories:
 | F26 | Activation | `relu_fwd`: plain, lower clip, upper clip (ReLU6), clamp (lower and upper), leaky (`relu_lower_clip_slope`). Also `sigmoid_fwd`, `tanh_fwd`, `elu_fwd` (α = 1), `gelu_fwd`, `gelu_approx_tanh_fwd`, `swish_fwd` (β = 1), `softplus_fwd` (β = 1), `identity` | ready | Q |
 | F27 | Scale | multiply by a scalar (compile-time constant 0.5 and runtime pass-by-value); per-channel scale (folded batch norm) | ready | PR |
 | F28 | Residual add | add a second full-size tensor (ResNet shortcut) | ready | Q |
-| F29 | Chains | the six topologies above | ready | Q |
+| F29 | Chains | the six generated topologies above | ready | Q |
 | F30 | Outputs | conv y virtual vs materialised as a second output | ready | PR |
 | F31 | Fused intermediate type | virtual conv y in fp32 vs in the io type | ready | PR |
 
