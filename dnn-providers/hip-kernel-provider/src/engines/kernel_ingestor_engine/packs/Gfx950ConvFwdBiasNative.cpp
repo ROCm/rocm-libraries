@@ -96,7 +96,7 @@ bool isChannelBias(const data_objects::TensorAttributes* bias,
 bool dimsAgree(const data_objects::TensorAttributes& inner, const data_objects::TensorAttributes& y)
 {
     const auto* innerDims = inner.dims();
-    if(innerDims == nullptr || innerDims->size() == 0)
+    if(innerDims == nullptr || innerDims->empty())
     {
         return true;
     }
