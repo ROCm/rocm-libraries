@@ -360,6 +360,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_contracts.py"
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
+    "test_attention_dense_dropout.py"
     "test_attention_combo_sweep_fp8.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
