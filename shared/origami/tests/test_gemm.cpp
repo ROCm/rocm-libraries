@@ -3767,3 +3767,118 @@ TEST_CASE("GEMM: vectors a whole number of pages apart stream slowly when read i
   const auto gfx1150 = make_w4a16_gfx1150_hardware();
   REQUIRE(latency_on(gfx1150, 4096, tiles) == latency_on(gfx1150, 4096 - 128, tiles));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Counted model (gfx1151 bf16/fp16 WMMA kernels, one workgroup per tile): counts of the kernel
+// times the micro-benchmark costs of heuristics.hpp (counted_costs).
+// ---------------------------------------------------------------------------------------------
+namespace {
+origami::hardware_t counted_gfx1151() {
+  return origami::hardware_t::get_hardware_for_arch(origami::hardware_t::architecture_t::gfx1151, 40, 65536, 786432,
+                                                    2 << 20, 2900000);
+}
+
+origami::problem_t counted_problem(size_t rows, size_t tokens, size_t k) {
+  auto problem     = make_problem(rows, tokens, k);
+  problem.a_dtype  = origami::data_type_t::BFloat16;
+  problem.b_dtype  = origami::data_type_t::BFloat16;
+  problem.c_dtype  = origami::data_type_t::BFloat16;
+  problem.d_dtype  = origami::data_type_t::BFloat16;
+  problem.mi_dtype = origami::data_type_t::BFloat16;
+  return problem;
+}
+
+// A TensileLite WMMA kernel launched one workgroup per tile.
+origami::config_t counted_config(size_t mt_m, size_t mt_n, size_t du, int wave_m, int wave_n, int occupancy, int plr = 0) {
+  auto config = make_config(mt_m, mt_n, du, 16, 16, 16, false, 8, occupancy, 0, 0, 0);
+  origami::tensile_params_t t;
+  t.wave_group_m        = wave_m;
+  t.wave_group_n        = wave_n;
+  t.prefetch_local_read = plr;
+  config.backend        = t;
+  return config;
+}
+
+double counted_us(const origami::problem_t& problem, const origami::config_t& config) {
+  const auto hw = counted_gfx1151();
+  return origami::gemm::compute_total_latency(problem, hw, config) / hw.compute_clock_ghz / 1000.0;
+}
+}  // namespace
+
+TEST_CASE("GEMM counted model: micro-benchmark costs exist where they were measured", "[gemm][gfx1151][counted]") {
+  using origami::hardware_t;
+  REQUIRE(origami::counted_costs(hardware_t::architecture_t::gfx1151).has_value());
+  REQUIRE_FALSE(origami::counted_costs(hardware_t::architecture_t::gfx1150).has_value());
+  REQUIRE_FALSE(origami::counted_costs(hardware_t::architecture_t::gfx950).has_value());
+  const auto cost = *origami::counted_costs(hardware_t::architecture_t::gfx1151);
+  // The WMMA-only ceiling of the device: 80 SIMDs x 8192 flop per WMMA.
+  const double tflops = 80.0 * 8192.0 / cost.wmma_ns / 1000.0;
+  REQUIRE(tflops == Approx(40.7).epsilon(0.02));
+}
+
+TEST_CASE("GEMM counted model: measured kernels on whole rounds", "[gemm][gfx1151][counted]") {
+  // Kernel time at 2100 MHz on LSF gfx1151 boards (campaign gm-big2-51), median of the timed calls.
+  struct point { size_t rows, tokens, k, mt_m, mt_n, du; int wm, wn, occ; double us; };
+  const point points[] = {
+      {5120, 768, 8256, 128, 128, 32, 2, 2, 6, 1674.1},  // 4x4 per wave, 240 tiles = 2 rounds of 120
+      {5120, 768, 2112, 128, 128, 32, 2, 2, 6, 463.0},
+      {2560, 640, 8256, 128, 128, 32, 2, 2, 6, 710.3},   // 100 tiles: one round, 5 per WGP
+      {5120, 768, 8256, 128, 96, 64, 2, 2, 4, 1904.1},   // 4x3 per wave
+  };
+  for (const auto& p : points) {
+    CAPTURE(p.rows, p.tokens, p.k, p.mt_m, p.mt_n);
+    const double us = counted_us(counted_problem(p.rows, p.tokens, p.k), counted_config(p.mt_m, p.mt_n, p.du, p.wm, p.wn, p.occ));
+    REQUIRE(us == Approx(p.us).epsilon(0.10));
+  }
+}
+
+TEST_CASE("GEMM counted model: a wave's LDS loads beyond its WMMAs cost", "[gemm][gfx1151][counted]") {
+  const auto problem = counted_problem(5120, 768, 8256);
+  // Same tile area and waves: 4x4 blocks per wave issue one load per WMMA, 4x2 blocks 1.5.
+  const double b44 = counted_us(problem, counted_config(128, 128, 32, 2, 2, 6));
+  const double b42 = counted_us(problem, counted_config(128, 64, 32, 2, 2, 9));
+  REQUIRE(b42 > 1.2 * b44);
+  // PrefetchLocalRead hides the loads of the 4x2 block.
+  const double b42_plr = counted_us(problem, counted_config(128, 64, 32, 2, 2, 4, 1));
+  REQUIRE(b42_plr < b42);
+}
+
+TEST_CASE("GEMM counted model: a later partial round lasts as long as a full one", "[gemm][gfx1151][counted]") {
+  const auto config = counted_config(128, 128, 32, 2, 2, 6);  // 120 resident workgroups
+  // 180 tiles (1.5 rounds) and 240 tiles (2 rounds) of the same K loop.
+  const double t180 = counted_us(counted_problem(3840, 768, 8256), config);
+  const double t240 = counted_us(counted_problem(5120, 768, 8256), config);
+  REQUIRE(t180 > 0.9 * t240);
+  // A single partial round spreads over the WGPs: 100 tiles cost 5/6 of a round, not a whole one.
+  const double t100 = counted_us(counted_problem(2560, 640, 8256), config);
+  const double t120 = counted_us(counted_problem(2560, 768, 8256), config);
+  REQUIRE(t100 < 0.9 * t120);
+}
+
+TEST_CASE("GEMM counted model: rows a power of two apart come slowly from DRAM", "[gemm][gfx1151][counted]") {
+  // Few tokens: the weights' bytes bound the kernel (flops per weight byte = tokens).
+  const auto config = counted_config(128, 64, 32, 2, 2, 9);
+  auto odd  = counted_problem(16384, 64, 4096);
+  auto pow2 = odd;
+  odd.a_stride_bytes  = 8192 + 128;  // odd multiple of 128 B
+  pow2.a_stride_bytes = 8192;
+  odd.b_stride_bytes  = 8192 + 128;
+  pow2.b_stride_bytes = 8192 + 128;
+  REQUIRE(counted_us(pow2, config) > 1.5 * counted_us(odd, config));
+}
+
+TEST_CASE("GEMM counted model: other paths keep their model", "[gemm][gfx1151][counted]") {
+  const auto hw      = counted_gfx1151();
+  const auto problem = counted_problem(5120, 768, 8256);
+  auto dp            = counted_config(128, 128, 32, 2, 2, 6);
+  auto sk            = dp;
+  sk.stream_k        = 3;
+  sk.grid_selection  = origami::grid_selection_t::k_split_aware;
+  // A Stream-K kernel is not priced by the counted model.
+  REQUIRE(origami::gemm::compute_total_latency(problem, hw, sk) != origami::gemm::compute_total_latency(problem, hw, dp));
+  // Nor is gfx1150, which has no counted costs yet.
+  const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(origami::hardware_t::architecture_t::gfx1150, 16, 65536,
+                                                                 524288, 2 << 20, 2900000);
+  const double us1150 = origami::gemm::compute_total_latency(problem, gfx1150, dp) / 2.9 / 1000.0;
+  REQUIRE(us1150 > 2.0 * counted_us(problem, dp));
+}
