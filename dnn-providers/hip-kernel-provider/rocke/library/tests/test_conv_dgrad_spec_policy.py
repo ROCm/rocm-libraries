@@ -1169,3 +1169,50 @@ class TestF32StorageKOuter(unittest.TestCase):
                     self.assertEqual(
                         aj.job_for_identity(j.identity).identity, j.identity
                     )
+
+
+class TestAotSplitKCoverF32(unittest.TestCase):
+    def test_fp32_storage_split_k_variants(self):
+        """gfx950 builds split-K (atomic dX) copies of the 4 / 4 cshuffle tilde
+        kernels of the fp32-storage cover (fp32 and TF32), at dX width 2; the
+        16-bit cover keeps the 8 / 8 kernels, and fp16 gets no 4 / 4 copy."""
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        cover = aj.CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32
+        self.assertEqual(len(set(cover)), len(cover))
+        for dtype in ("fp32", "tf32", "fp16"):
+            geos = []
+            for tm, tn, tk, wm, wn, wt, pipeline in sorted({g[:7] for g in cover}):
+                atom = target.mma.select_largest_k(
+                    family="mma",
+                    a_dtype=dtype,
+                    b_dtype=dtype,
+                    c_dtype="fp32",
+                    m=wt,
+                    n=wt,
+                )
+                geos.append((tm, tn, tk, wm, wn, wt, pipeline, "cshuffle", atom))
+            jobs = list(
+                aj._dgrad_jobs("gfx950", dtype, 64, "mma", target, 64, geometries=geos)
+            )
+            split = [j.identity for j in jobs if j.identity.split_k > 1]
+            with self.subTest(dtype=dtype):
+                if dtype == "fp16":
+                    self.assertFalse(
+                        [
+                            i
+                            for i in split
+                            if (i.vector_size_a, i.vector_size_b) == (4, 4)
+                        ]
+                    )
+                    continue
+                self.assertEqual(
+                    sorted((i.tile_m, i.tile_n, i.tile_k, i.split_k) for i in split),
+                    sorted((g[0], g[1], g[2], g[7]) for g in cover),
+                )
+                for i in split:
+                    self.assertEqual(
+                        (i.vector_size_a, i.vector_size_b, i.vector_size_c), (4, 4, 2)
+                    )
+                    self.assertEqual(aj.job_for_identity(i).identity, i)

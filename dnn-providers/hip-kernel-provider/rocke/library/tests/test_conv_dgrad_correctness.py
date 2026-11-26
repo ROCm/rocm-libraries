@@ -1345,6 +1345,13 @@ class TestConvDgradF32StorageKOuter(unittest.TestCase):
     def test_fp32_16x16x4_pack4_tap_outer(self):
         self._check(tf32=False, wt=16, tile_k=32, tap_outer=True)
 
+    def test_split_k_cover_form(self):
+        # What the fp32-storage split-K cover builds: a small problem on a deep
+        # K split, cshuffle atomics at dX width 2, both maths.
+        for tf32 in (True, False):
+            with self.subTest(tf32=tf32):
+                self._check(tf32=tf32, wt=16, tile_k=64, split_k=4, Hi=5, Wi=5, K=256)
+
     def test_fp32_32x32x2_pack4_tilde_stride2(self):
         self._check(tf32=False, wt=32, tile_k=16, stride=2)
 

@@ -868,27 +868,55 @@ CACHE_DGRAD_SPLIT_K_GEOMETRIES: Tuple[
 
 
 def _dgrad_split_ks(
-    arch, wave_size, vec_a, vec_bc, pipeline, epilogue, caps, geometry
+    arch,
+    wave_size,
+    vec_a,
+    vec_bc,
+    pipeline,
+    epilogue,
+    caps,
+    geometry,
+    *,
+    fp32_storage: bool = False,
 ) -> Tuple[int, ...]:
     """Split-K degrees a dgrad configuration is also built with.
 
     ``geometry`` is ``(tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile)``:
     wave64 MFMA, the runtime-stride (tilde) binary, the widest vectors and the
-    cshuffle epilogue, on the ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover.
+    cshuffle epilogue, on the ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover -- or,
+    for fp32 storage (fp32 and TF32, widest vector 4), on the
+    ``CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32`` cover.
     """
+    cover, widest = (
+        (CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32, (4, 4))
+        if fp32_storage
+        else (CACHE_DGRAD_SPLIT_K_GEOMETRIES, (8, 8))
+    )
     if not (
         arch in CACHE_DGRAD_SPLIT_K_ARCHS
         and wave_size == 64
-        and (vec_a, vec_bc) == (8, 8)
+        and (vec_a, vec_bc) == widest
         and epilogue == "cshuffle"
         and not caps.get("stride", 0)
     ):
         return ()
     return tuple(
-        g[7]
-        for g in CACHE_DGRAD_SPLIT_K_GEOMETRIES
-        if tuple(g[:6]) == tuple(geometry) and g[6] == pipeline
+        g[7] for g in cover if tuple(g[:6]) == tuple(geometry) and g[6] == pipeline
     )
+
+
+# The fp32-storage (fp32 / TF32, 4-wide loads) split-K dgrad cover, same
+# format: small tiles with a deep K slice for the latency-bound layers (a few
+# image rows of a wide layer) whose single-pass kernels leave most CUs idle.
+CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32: Tuple[
+    Tuple[int, int, int, int, int, int, str, int], ...
+] = (
+    (16, 32, 64, 1, 2, 16, "mem", 8),
+    (16, 64, 64, 1, 2, 16, "mem", 4),
+    (16, 64, 64, 1, 2, 16, "mem", 8),
+    (32, 64, 64, 2, 4, 16, "mem", 16),
+    (64, 128, 32, 1, 4, 32, "mem", 8),
+)
 
 
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
@@ -1941,6 +1969,7 @@ def _dgrad_jobs(
                 epilogue,
                 caps,
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                fp32_storage=storage_dtype(db) == "fp32",
             ):
                 # Split-K (atomic dX) for small-M, deep-K problems: the plain
                 # loop over one K slice, the degree baked. A cshuffle split
@@ -2362,19 +2391,22 @@ def count_jobs(
                     for caps in _dgrad_caps()
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
-                if 8 in _VECS:
-                    # The split-K (atomic dX) variants of the (8, 8) kernel.
+                f32s = storage_dtype(db) == "fp32"
+                if (4 if f32s else 8) in _VECS:
+                    # The split-K (atomic dX) variants of the widest kernel.
+                    w = 4 if f32s else 8
                     total += sum(
                         len(
                             _dgrad_split_ks(
                                 target.gfx,
                                 wave_size,
-                                8,
-                                8,
+                                w,
+                                w,
                                 pipeline,
                                 geo[7],
                                 caps,
                                 geo[:6],
+                                fp32_storage=f32s,
                             )
                         )
                         for caps in _dgrad_caps()
