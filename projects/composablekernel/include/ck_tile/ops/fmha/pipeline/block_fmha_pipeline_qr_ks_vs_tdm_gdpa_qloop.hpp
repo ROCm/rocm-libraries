@@ -73,8 +73,9 @@ struct QrTdmGdpaResidentLdsArenaLayout
     using PingPong = typename Stream::PingPong;
     using Shape    = typename Stream::Shape;
 
-    static constexpr index_t kTeams   = 3;
-    static constexpr index_t kKSlots  = 384 / Shape::kN0; // key tiles of a batch
+    static constexpr index_t kTeams   = 3;   // BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy's
+    // key tiles staged at once: a batch's 384 keys (codegen's GFX125_GDPA_RESIDENT_MAX_KEYS)
+    static constexpr index_t kKSlots  = 384 / Shape::kN0;
     static constexpr index_t kKStride =
         integer_least_multiple(Stream::kKBytes, PingPong::kKAlignment);
     static constexpr index_t kVStride =
@@ -146,9 +147,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy : BlockFmhaPipelineQRKSVSTdm
 // the tile's 4 waves on a WGP of its own, and K and V are resident: every key tile of the batch
 // is staged once and read by every team, so a trip issues and waits for nothing and has no
 // barrier (the K / V transfers of every trip cost 11% at TCX's 256 keys, the gfx1250 at its
-// power limit). Each team runs kTeamQTiles query tiles; a wave transfers the Q rows it reads
-// and stages its O over them. gfx1250, TCX7/8 (768 x 12288 queries x 256 keys): -6% against
-// the streaming q-loop.
+// power limit). The workgroup's query tiles are split evenly between the teams; a wave
+// transfers the Q rows it reads and stages its O over them. A batch of more keys than the LDS
+// holds is staged a chunk at a time. gfx1250 at its power limit, 768 x 256 keys x 3 heads, d128
+// bf16: 12288 queries a batch (TCX7/8) and 5252 (TCX6) both -13% against the streaming q-loop.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -189,14 +191,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // once for it; TCX6/7/8 at 4 .. 32: the more the faster)
     static constexpr index_t kTeamQTiles     = kResident ? 32 : 8;
     static constexpr index_t kQTilesPerBlock = kTeamQTiles * kTeams;
-    // the keys per batch the resident K / V hold at once: a longer batch is staged a chunk at a
-    // time, every query tile again (dispatch takes the streaming q-loop for long keys)
-    static constexpr index_t kMaxResidentKeys = [] {
-        if constexpr(kResident)
-            return Policy::template LdsArenaLayout<Problem>::kKSlots * kN0;
-        else
-            return index_t{0};
-    }();
     // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each
     // (resident: one workgroup of three teams): the kernel's launch bound holds the registers
     // to three waves per SIMD (at the default two the compiler took 338 VGPRs, two waves, +12%
@@ -212,6 +206,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     static constexpr index_t kPvReadAheadWmma = kResident ? 16 : 12;
 
     static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa_qloop: GDPA only");
+    static_assert(
+        [] {
+            if constexpr(kResident)
+                return Policy::template LdsArenaLayout<Problem>::kTeams == kTeams;
+            else
+                return true;
+        }(),
+        "qr_tdm_gdpa_qloop: the arena holds a Q / O region a team");
     static_assert(kResident || Policy::template LdsArenaLayout<Problem>::kArenaBytes <=
                                    Policy::template LdsArenaLayout<Problem>::kStreamArenaBudget,
                   "qr_tdm_gdpa_qloop: three workgroups on a WGP");

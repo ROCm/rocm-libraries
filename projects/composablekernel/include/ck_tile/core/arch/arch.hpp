@@ -1280,7 +1280,8 @@ CK_TILE_DEVICE index_t get_warp_id(bool_constant<ReturnSgpr> = {})
 #ifdef CK_TILE_WARP_TEAM_SIZE
     // A translation unit whose kernel runs workgroups of several teams of CK_TILE_WARP_TEAM_SIZE
     // waves defines it: the tile distributions then partition a team (the wave's index in its
-    // team), and get_warp_team_id() gives the team.
+    // team), and get_warp_team_id() gives the team. It must hold the only kernel of its
+    // translation unit, whose device code is not linked with others' (no -fgpu-rdc).
     const index_t warp_id = (threadIdx.x / get_warp_size()) % CK_TILE_WARP_TEAM_SIZE;
 #else
     const index_t warp_id = threadIdx.x / get_warp_size();
