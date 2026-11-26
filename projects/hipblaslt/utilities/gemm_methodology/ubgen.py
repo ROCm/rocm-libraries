@@ -106,7 +106,7 @@ s_endpgm
 """
 
 NV = 128  # VGPRs declared: 1536 / 128 = 12 waves fit a SIMD's file
-INIT = "\n".join(f"v_mov_b32 v{i}, 0" for i in range(2, NV))
+INIT = "\n".join(f"v_mov_b32 v{i}, 0" for i in range(2, NV)) + "\nv_and_b32 v4, 31, v0\nv_lshlrev_b32 v4, 1, v4" + "\nv_and_b32 v5, 15, v0\nv_lshlrev_b32 v5, 3, v5\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_lshlrev_b32 v6, 12, v6\nv_add_nc_u32 v5, v5, v6" + "\nv_and_b32 v7, 31, v0\nv_lshlrev_b32 v7, 3, v7\nv_and_b32 v8, 15, v0\nv_lshlrev_b32 v8, 3, v8\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_mul_lo_u32 v9, v6, 2560\nv_add_nc_u32 v9, v8, v9\nv_lshlrev_b32 v6, 10, v6\nv_add_nc_u32 v6, v8, v6\nv_mov_b32 v8, v9\nv_mov_b32 v9, v6"
 
 
 def wmma(i, acc=None):
@@ -289,6 +289,87 @@ EPI_TAIL = "\n".join(["s_waitcnt vmcnt(0) lgkmcnt(0)", "s_endpgm", "label_epi_st
 for VW in (1, 4):
     for nm, what in (("full", ("lds", "call", "store")), ("nocall", ("lds", "store")), ("nostore", ("lds", "call")), ("nolds", ("call", "store")), ("valu", ())):
         add(f"epi_VW{VW}_{nm}", epi(VW, what), epi=VW, lds=1024, bytes_per_iter=24 * 7680, init=EPI_INIT, tail=EPI_TAIL, grids=[80, 160, 320])
+
+# VGPR banks (bank = first VGPR % 4): a WMMA whose A, B and C are on distinct banks against the layout above, where all
+# three are on bank 0. A at v97 (bank 1), B at v106 (bank 2), C/D at v16 + 8 i (bank 0); and each pair on one bank.
+def wmma_bank(i, a0, b0):
+    c = 16 + 8 * i
+    return f"v_wmma_f32_16x16x16_bf16 v[{c}:{c + 7}], v[{a0}:{a0 + 7}], v[{b0}:{b0 + 7}], v[{c}:{c + 7}]"
+
+for nm, a0, b0 in (("abc", 97, 106), ("ab_same", 97, 105), ("ac_same", 96, 106), ("bc_same", 97, 104), ("all_same", 96, 104)):
+    add(f"wbank_{nm}", "\n".join(wmma_bank(i, a0, b0) for i in range(8)), wmma=8, grids=[20, 80, 160, 320])
+
+# Vector ALU latency against throughput: 64 v_add_f32 per iteration as D independent chains interleaved (D = 1: one
+# dependent chain). And the epilogue's per-register chain (scale, bias, move, NaN test, rounding bit, add, select, shift)
+# for I registers, either one register after the other ("seq", as the kernels emit it) or interleaved op by op ("ilv").
+def vchain(D):
+    return "\n".join(f"v_add_f32 v{16 + (i % D)}, v{16 + (i % D)}, v{40 + (i % D)}" for i in range(64))
+
+def epi_chain(r):
+    x, t = 16 + r, 48 + r
+    return [f"v_mul_f32 v{x}, v100, v{x}", f"v_add_f32 v{x}, v101, v{x}", f"v_mov_b32 v{t}, v{x}", f"v_cmp_u_f32 s{14 + (r % 2)}, v{t}, v{t}",
+            f"v_bfe_u32 v{80 + r}, v{t}, 16, 1", f"v_add3_u32 v{80 + r}, v{t}, v{80 + r}, v102", f"v_cndmask_b32 v{t}, v{80 + r}, v103, s{14 + (r % 2)}",
+            f"v_lshrrev_b32 v{t}, 16, v{t}"]
+
+def epiv(I, ilv, R=16):
+    chains = [epi_chain(r) for r in range(R)]
+    out = []
+    for g in range(0, R, I):
+        grp = chains[g:g + I]
+        out += [op for step in zip(*grp) for op in step] if ilv else [op for ch in grp for op in ch]
+    return "\n".join(out)
+
+for D in (1, 2, 3, 4, 6, 8, 16):
+    add(f"vchain_D{D}", vchain(D), nvalu=64, grids=[20, 80, 160])
+add("epiv_seq", epiv(1, False), nvalu=128, grids=[20, 80, 160])
+for I in (2, 4, 8, 16):
+    add(f"epiv_ilv{I}", epiv(I, True), nvalu=128, grids=[20, 80, 160])
+
+# Does the output store of one round hold back the next round?  One-wave workgroups with a 60000 B LDS (2 per WGP):
+# 24 iterations of 24 WMMAs (the compute of a tile), then at the end 24 stores of 256 B to the workgroup's own 16 KB.
+# Variants: no stores; stores and end; stores, release the VGPRs (S_SENDMSG dealloc), end.  The time per round is
+# (T(4000 workgroups) - T(400)) / 90 rounds of 40.
+ST = "\n".join(f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v1, s[8:11], 0 offen offset:{512 * i}" for i in range(24))
+W24 = "\n".join(wmma_bank(i % 8, 97, 106) for i in range(24))
+for nm, tail in (("none", "s_endpgm"), ("stores", ST + "\ns_endpgm"), ("dealloc", ST + "\ns_sendmsg sendmsg(MSG_DEALLOC_VGPRS)\ns_endpgm"),
+                 ("wait", ST + "\ns_waitcnt_vscnt null, 0x0\ns_endpgm")):
+    add(f"stend_{nm}", W24, wmma=24, lds=60000, region=16384, fixed_iters=24, tail=tail, grids=[40, 400, 4000])
+
+# The same at the kernel's load: 16 one-wave workgroups per WGP (4 waves per SIMD, 320 per round), 6 iterations of 24
+# WMMAs each (a round of 9 us, as MT128x96x64 at K = 576) and 24 stores of 256 B per wave (1.97 MB per round).
+for nm, tail in (("none", "s_endpgm"), ("stores", ST + "\ns_endpgm"), ("dealloc", ST + "\ns_sendmsg sendmsg(MSG_DEALLOC_VGPRS)\ns_endpgm")):
+    add(f"stend4_{nm}", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=tail, grids=[320, 3200, 12800])
+ST64 = "\n".join(f"buffer_store_b16 v{16 + i}, v4, s[8:11], 0 offen offset:{128 * i}" for i in range(96))
+add("stend4_stores64", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=ST64 + "\ns_endpgm", grids=[320, 3200, 12800])
+
+# Stores shaped as the kernels' (VW 4): each lane writes 8 B; lanes 0..15 one 128 B segment of an output column, lanes
+# 16..31 the same rows of the next column (4096 B on); 24 stores per wave, 128 B further each.  And full lines: 96
+# stores of 64 B contiguous, one line each, every line of 6 KB.  v5 = (lane % 16) * 8 + (lane / 16) * 4096.
+STK = "\n".join(f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v5, s[8:11], 0 offen offset:{128 * i}" for i in range(24))
+STL = "\n".join(f"buffer_store_b16 v{16 + i}, v4, s[8:11], 0 offen offset:{64 * i}" for i in range(96))
+for nm, tail in (("kern128", STK), ("line64", STL)):
+    add(f"stend4_{nm}", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=tail + "\ns_endpgm", grids=[320, 3200, 12800])
+
+# Scalar loads as the prologue issues them: 6 loads of the kernel arguments each waited for (dependent groups), against
+# the same 6 loads with one wait.
+SL = [f"s_load_b32 s{22 + i}, s[0:1], {4 * (i % 4)}" for i in range(6)]
+add("sload_wait6", "\n".join(x + "\ns_waitcnt lgkmcnt(0)" for x in SL), nsload=6, grids=[20, 80, 320])
+add("sload_batch6", "\n".join(SL) + "\ns_waitcnt lgkmcnt(0)", nsload=6, grids=[20, 80, 320])
+
+# The same once per launch (the prologue's case: the caches below the MALL are invalidated at every kernel launch):
+# absolute launch time of 80 one-wave workgroups running one iteration.
+add("sloadc_none", "s_nop 0", fixed_iters=1, grids=[80])
+add("sloadc_wait6", "\n".join(x + "\ns_waitcnt lgkmcnt(0)" for x in SL), nsload=6, fixed_iters=1, grids=[80])
+add("sloadc_batch6", "\n".join(SL) + "\ns_waitcnt lgkmcnt(0)", nsload=6, fixed_iters=1, grids=[80])
+SL24 = [f"s_load_b32 s{22 + (i % 6)}, s[0:1], {4 * (i % 4)}" for i in range(24)]
+add("sloadc_wait24", "\n".join(x + "\ns_waitcnt lgkmcnt(0)" for x in SL24), nsload=24, fixed_iters=1, grids=[80])
+
+# Which property of the kernel-shaped store costs: one contiguous 256 B per instruction (v7 = lane * 8), against two
+# 128 B segments in columns 4096 B apart (kern128), 2560 B apart (v8), or in the same column 128 B apart... (v9 = two
+# segments 1024 B apart).
+def stk(v, step): return "\n".join(f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v{v}, s[8:11], 0 offen offset:{step * i}" for i in range(24))
+for nm, v, step in (("b64c", 7, 256), ("k2560", 8, 128), ("k1024", 9, 128)):
+    add(f"stend4_{nm}", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=stk(v, step) + "\ns_endpgm", grids=[320, 3200, 12800])
 
 out = []
 tmp = tempfile.mkdtemp(prefix="ubgen_")

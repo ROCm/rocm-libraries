@@ -16,6 +16,9 @@ wrong results on purpose: they are for timing only.
   noepi     skip the whole epilogue: branch from the end of the summation loops to the end of the kernel
   noact     remove the activation calls of the epilogue (s_swappc_b64)
   noloop    remove the WMMAs, the global loads and the LDS traffic (loop skeleton only)
+  empty     end the kernel at its first instruction (the dispatch floor of its grid)
+  nobarrier remove every s_barrier
+  nowait    remove every s_waitcnt
 With ABLATE unset the source is not touched."""
 import os, re, subprocess, sys
 
@@ -26,6 +29,8 @@ RULES = {
     "nodsload": [r"^\s*ds_load_"],
     "nodsstore": [r"^\s*ds_store_"],
     "nostore": [r"^\s*buffer_store_"],
+    "nobarrier": [r"^\s*s_barrier"],
+    "nowait": [r"^\s*s_waitcnt"],
     "noact": [r"^\s*s_swappc_b64"],
 }
 RULES["noloop"] = RULES["nowmma"] + RULES["noload"] + RULES["nolds"]
@@ -39,6 +44,8 @@ def ablate(src, what):
             out.append("// ablated: " + line.split("//")[0].strip())
             continue
         out.append(line)
+        if "empty" in what and re.match(r"^label_ASM_Start:", line):
+            out.append("s_endpgm  // ablated: empty kernel")
         if "noepi" in what and re.match(r"^label_Summation_End[A-Za-z0-9_]*:", line):
             out.append("s_branch label_KernelEnd  // ablated: no epilogue")
     return "\n".join(out) + "\n"
