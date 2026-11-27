@@ -913,25 +913,25 @@ static int make_cfg_whalo(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
 
 /* The per-tile uniform reduction decode. Mirrors _ukd_spec() in
  * conv_implicit_gemm_emit.py.
- *  140: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
- *  141: config 95 (config 86 with the register-prefetch loop)
- *  142: config 104 (TF32 overlapped loop, pre-split tiles)
- *  143: config 97 (TF32 split_k=2, register-prefetch loop)
- *  144: config 102 (3-D, fp32, after the halo loop)
- *  145: config 98 (fp32 overlapped loop): the carried taps, plain stores
- *  146: config 58 (3-D TF32) on the overlapped loop: four carried taps a tile */
+ *  106: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
+ *  107: config 95 (config 86 with the register-prefetch loop)
+ *  108: config 104 (TF32 overlapped loop, pre-split tiles)
+ *  109: config 97 (TF32 split_k=2, register-prefetch loop)
+ *  110: config 102 (3-D, fp32, after the halo loop)
+ *  111: config 98 (fp32 overlapped loop): the carried taps, plain stores
+ *  112: config 58 (3-D TF32) on the overlapped loop: four carried taps a tile */
 static int make_cfg_ukd(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
 {
-    int rc = (idx == 140)   ? make_cfg_fp32_k_pack(86, spec, arch)
-             : (idx == 141) ? make_cfg_pgr(95, spec, arch)
-             : (idx == 142) ? make_cfg_pgr(104, spec, arch)
-             : (idx == 143) ? make_cfg_pgr(97, spec, arch)
-             : (idx == 144) ? make_cfg_whalo(102, spec, arch)
-             : (idx == 145) ? make_cfg_pgr(98, spec, arch)
+    int rc = (idx == 106)   ? make_cfg_fp32_k_pack(86, spec, arch)
+             : (idx == 107) ? make_cfg_pgr(95, spec, arch)
+             : (idx == 108) ? make_cfg_pgr(104, spec, arch)
+             : (idx == 109) ? make_cfg_pgr(97, spec, arch)
+             : (idx == 110) ? make_cfg_whalo(102, spec, arch)
+             : (idx == 111) ? make_cfg_pgr(98, spec, arch)
                             : make_cfg_tf32(58, spec, arch);
     if(rc != 0)
         return -1;
-    if(idx == 146)
+    if(idx == 112)
     {
         spec->prefetch_global_regs = true;
         spec->unroll_k = true;
@@ -1002,13 +1002,7 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
         if(make_cfg_pgr(idx, spec, arch) != 0)
             return -1;
     }
-    else if(idx >= 106 && idx <= 139)
-    {
-        /* Unclaimed: the rejected config 105, so the range runs on to 140. */
-        if(make_cfg_pgr(105, spec, arch) != 0)
-            return -1;
-    }
-    else if(idx >= 140 && idx <= 146)
+    else if(idx >= 106 && idx <= 112)
     {
         if(make_cfg_ukd(idx, spec, arch) != 0)
             return -1;

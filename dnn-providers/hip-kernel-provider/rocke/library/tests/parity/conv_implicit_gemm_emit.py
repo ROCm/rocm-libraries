@@ -622,10 +622,7 @@ def _spec_raw(idx: int):
         return _whalo_spec(idx)
     if 104 <= idx <= 105:
         return _pgr_spec(idx)
-    if 106 <= idx <= 139:
-        # Unclaimed: the rejected config 105, so the range runs on to 140.
-        return _pgr_spec(105)
-    if 140 <= idx <= 146:
+    if 106 <= idx <= 112:
         return _ukd_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1062,27 +1059,27 @@ def _whalo_spec(idx: int):
 
 # The per-tile uniform reduction decode (uniform_k_decode). Keep in lockstep
 # with make_cfg_ukd() in conv_implicit_gemm_emit.c.
-#  140: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
-#  141: config 95 (config 86 with the register-prefetch loop)
-#  142: config 104 (TF32 overlapped loop, pre-split tiles)
-#  143: config 97 (TF32 split_k=2, register-prefetch loop)
-#  144: config 102 (3-D, fp32, after the halo loop)
-#  145: config 98 (fp32 overlapped loop): the carried taps, plain stores
-#  146: config 58 (3-D TF32) on the overlapped loop: four carried taps a tile
+#  106: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
+#  107: config 95 (config 86 with the register-prefetch loop)
+#  108: config 104 (TF32 overlapped loop, pre-split tiles)
+#  109: config 97 (TF32 split_k=2, register-prefetch loop)
+#  110: config 102 (3-D, fp32, after the halo loop)
+#  111: config 98 (fp32 overlapped loop): the carried taps, plain stores
+#  112: config 58 (3-D TF32) on the overlapped loop: four carried taps a tile
 
 
 def _ukd_spec(idx: int):
     make, base = {
-        140: (_fp32_k_pack_spec, 86),
-        141: (_pgr_spec, 95),
-        142: (_pgr_spec, 104),
-        143: (_pgr_spec, 97),
-        144: (_whalo_spec, 102),
-        145: (_pgr_spec, 98),
-        146: (_tf32_spec, 58),
+        106: (_fp32_k_pack_spec, 86),
+        107: (_pgr_spec, 95),
+        108: (_pgr_spec, 104),
+        109: (_pgr_spec, 97),
+        110: (_whalo_spec, 102),
+        111: (_pgr_spec, 98),
+        112: (_tf32_spec, 58),
     }[idx]
     spec, arch = make(base)
-    if idx == 146:
+    if idx == 112:
         spec = replace(spec, prefetch_global_regs=True, unroll_k=True)
     return replace(spec, uniform_k_decode=True), arch
 
