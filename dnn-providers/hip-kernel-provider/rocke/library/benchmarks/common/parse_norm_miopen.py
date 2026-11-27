@@ -22,12 +22,15 @@ for the exact scope:
   per-activation, is a different normalization entirely). Bare ``bnorm``
   (fp32), ``--layout NHWC``/``NCDHW``, ``--forw 0`` (backward), and a fused
   ``--activ_mode`` (anything but ``0``, no fusion) are out of scope.
-* ``layernormbfp16`` + ``-L NW`` + ``-F 1`` (forward) + ``--mode 1``
+* ``layernormfp16``/``layernormbfp16`` + ``-L NW`` + ``-F 1`` (forward) or
+  ``-F 0`` (MIOpenDriver runs forward *and* backward; the case this parses
+  to is the backward, ``mode="backward"`` -- the forward half is the
+  ``-F 1`` line of the same shape) + ``--mode 1``
   (weight-and-bias, matching rocke's gamma/beta affine) + a
   ``--normalized_dim`` of ``1`` (the only axis ``NW``'s layout admits that
   matches rocke's "reduce over cols" semantics -- MIOpenDriver itself
-  refuses ``--normalized_dim >= 2`` for layout ``NW``). ``-F 0`` (backward),
-  ``--mode 0`` (elemwise-only, no affine), a fused ``--activ_mode``, and any
+  refuses ``--normalized_dim >= 2`` for layout ``NW``). ``--mode 0``
+  (elemwise-only, no affine), a fused ``--activ_mode``, and any
   other ``--normalized_dim`` are out of scope.
 
 Every flag above is recognized in both its short (``-m``) and long
@@ -88,7 +91,7 @@ class ParsedCase:
         Tuple[str, int], ...
     ]  # sorted dims.items(), e.g. (("c", 64), ("h", 28), ...)
     dtype: str  # "fp16" | "bf16"
-    mode: str  # "training" | "inference" (bnorm) | "forward" (lnorm)
+    mode: str  # "training" | "inference" (bnorm) | "forward" | "backward" (lnorm)
 
     @property
     def dims_dict(self) -> Dict[str, int]:
@@ -132,6 +135,7 @@ class ParsedCase:
             self.dtype,
             "--arch",
             arch,
+            *(["--backward"] if self.mode == "backward" else []),
         ]
 
     def key(self) -> str:
@@ -145,8 +149,9 @@ class ParsedCase:
                 family="batchnorm2d",
                 extra=f"training={self.mode == 'training'}",
             )
+        kind = "layernorm_bwd" if self.mode == "backward" else "layernorm"
         return case_key(
-            self.dims_dict, dtype=self.dtype, family="norm2d", extra="kind=layernorm"
+            self.dims_dict, dtype=self.dtype, family="norm2d", extra=f"kind={kind}"
         )
 
     def to_dict(self) -> dict:
@@ -239,10 +244,13 @@ def parse_lnorm_line(line: str):
     if layout != "NW":
         return None, f"unsupported-layout({layout})"
 
+    # MIOpenDriver's -F default is 0 (forward + backward).
     forw = _int_flag(line, "F", "forw")
-    if forw == 0:
-        return None, "backward-only(F=0)"
-    if forw != 1:
+    if forw is None or forw == 0:
+        mode = "backward"
+    elif forw == 1:
+        mode = "forward"
+    else:
         return None, f"unknown-forw({forw})"
 
     # rocke's layernorm2d always applies a gamma/beta affine, so only
@@ -273,7 +281,7 @@ def parse_lnorm_line(line: str):
     if None in (rows, cols):
         return None, "missing-dims"
     dims = tuple(sorted({"rows": rows, "cols": cols}.items()))
-    return ParsedCase(family="lnorm", dims=dims, dtype=dtype, mode="forward"), None
+    return ParsedCase(family="lnorm", dims=dims, dtype=dtype, mode=mode), None
 
 
 _PARSERS = {"bnorm": parse_bnorm_line, "lnorm": parse_lnorm_line}

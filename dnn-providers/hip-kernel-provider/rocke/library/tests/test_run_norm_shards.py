@@ -318,7 +318,7 @@ def test_dynamic_cover_covers_the_union_per_dtype_and_mode():
     )
     keys = [key for key, _case, _names in plan]
     assert keys == [
-        ("bf16", None),
+        ("bf16", "forward"),
         ("fp16", "inference"),
         ("fp16", "training"),
         ("fp16", "training"),
