@@ -1199,7 +1199,9 @@ class TestAotSplitKCoverF32(unittest.TestCase):
     def test_fp32_split_k_loads_dy_wide(self):
         """The fp32-storage split-K kernel loads dY at the unsplit kernel's
         width (a K slice starts on a tile_k multiple, so a vector never leaves
-        its filter tap); the 16-bit split kernel keeps the scalar dY load."""
+        its filter tap); the 16-bit split kernel keeps the scalar dY load.
+        The unsplit kernel may also carry the W-axis halo loop, so compare
+        the load widths, not the load count."""
         kw = dict(tile_m=32, tile_n=32, tile_k=64, vector_size_c=1)
         unsplit = _buffer_load_widths(
             build_implicit_gemm_conv_dgrad(_f32_spec(**kw), arch=_ARCH)
@@ -1207,7 +1209,7 @@ class TestAotSplitKCoverF32(unittest.TestCase):
         split = _buffer_load_widths(
             build_implicit_gemm_conv_dgrad(_f32_spec(split_k=8, **kw), arch=_ARCH)
         )
-        self.assertEqual(split, unsplit)
+        self.assertEqual(set(split), set(unsplit))
         self.assertEqual(set(split), {4})
         self.assertTrue(dgrad_mod._dgrad_split_k_vector_a(_f32_spec(split_k=8)))
         tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
