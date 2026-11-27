@@ -201,7 +201,9 @@ const std::vector<PassInfo> availablePasses = {
     //   classes=<vs>      — classes the policy may move (default v). Anything else
     //                       keeps the register it was lifted from, so classes=s
     //                       reallocates SGPRs and leaves every VGPR alone. Must be
-    //                       a subset of what the lift covered.
+    //                       a subset of what the lift covered. classes=auto
+    //                       colours vs and, when that is refused, the SGPRs alone
+    //                       (the lift must cover vs).
     //   regionEnd=<label> — only values whose live range lies entirely before this
     //                       block's end slot may move (^ prefix optional)
     //   pinReg=<range>    — leave these registers exactly as found: each keeps
@@ -218,10 +220,27 @@ const std::vector<PassInfo> availablePasses = {
     //                       keeps its grouping and lets the tuples move;
     //                       accumulators pins the accumulators and moves A and B
     //                       by shape; auto tries shape and falls back to pin
-    //   quadrant=any|prefer|plan — prefer searches the VGPR bank the producer
-    //                       used for each block before the rest of the file;
-    //                       plan chooses that bank for each block used in a
-    //                       loop, to cut predicted s_set_vgpr_msb
+    //   quadrant=any|prefer|plan|auto — prefer searches the VGPR bank the
+    //                       producer used for each block before the rest of the
+    //                       file; plan chooses that bank for each block used in
+    //                       a loop, to cut predicted s_set_vgpr_msb; auto colours
+    //                       as any and, when that is refused, tries prefer and
+    //                       then plan
+    //   occupancy=first|best — best: when the first colouring runs fewer waves
+    //                       than the VGPR peak allows, try the rest of the
+    //                       allocator chain and bank choices, and keep the one
+    //                       that runs the most
+    //   split=off|report|merges|all — what a refused colouring does about
+    //                       live-range splitting. report says, in SplitAdvice
+    //                       remarks, which split would reach each refusal;
+    //                       merges also makes the merge splits and colours
+    //                       again, but only under apply or force and without
+    //                       regionEnd; all makes the local splits too, and lets
+    //                       any split's copies go in a loop body. Default off.
+    //                       splitRounds=<n> (16) and splitCopies=<n> (1024)
+    //                       bound the rounds and the copies they insert;
+    //                       splitLoopCopies=<n> (256) refuses a colouring that
+    //                       keeps more copies in loop bodies
     //   report            — emit the shadow comparison (peak, highest, regionPeak)
     //   emitRegisterMap   — after apply, insert a producer→allocated TEXTBLOCK
     //   emitSymbolBreadcrumbs — after apply, append "// s18 was sgprTmp" comments

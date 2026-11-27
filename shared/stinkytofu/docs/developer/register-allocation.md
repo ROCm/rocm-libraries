@@ -5,6 +5,7 @@ How a colouring policy plugs in, what it may read, and what it must not touch.
 - [SSA representation](ssa-representation.md) — values, use-lists, block arguments, `AllocationResult`, `destroyAttachedSSA`
 - [Lift Asm registers to SSA](lift-asm-registers-to-ssa-pass.md) — how physical `RegKey`s become those values
 - [The greedy allocator](register-allocation-GreedyAllocator.md) — the three greedy variants, including how they honour placement and preference rules
+- [Live-range splitting](register-allocation-live-range-splitting.md) — how to use `split=`, what is built, and the design for cutting a tied range with copies, so a colouring can reach the peak
 - [Adding an architecture](adding-architecture.md) — a new triple's rules TU lives beside the pipeline, not inside it
 
 ## 1. The contract
@@ -185,12 +186,14 @@ The list is the one TensileLite's `StinkyTofuRegisterAllocation` takes, read by 
 |---|---|
 | `shadow`, `apply`, `force`, or `0`..`3` | the mode, also spelled `mode=<word>`. `apply` and `force` write the colouring through `destroyAttachedSSA`; `shadow` colours without writing. Default: `shadow` in the tool, `off` in a kernel |
 | `allocator=<name>` | `greedy`, `greedy-compact`, `greedy-compact-freedom`, `greedy-compact-program`, `greedy-compact-largest`, `legacy`. Several joined with `+` are tried in turn, and the first that colours the function is applied. Default: `greedy` in the tool, `greedy-compact+greedy-compact-largest+greedy-compact-program` in a kernel |
-| `classes=<vs>` | class axis of allocation scope; see section 3. Default: `v` in the tool, `s` in a kernel |
+| `classes=<vs>` or `classes=auto` | class axis of allocation scope; see section 3. `auto` colours both classes and, when that is refused, the SGPRs alone (section 12.2). Default: `v` in the tool, `vs` in a kernel |
 | `regionEnd=<label>` | region axis: only values whose live range ends at or before this block may move (`^` prefix optional). Empty = whole function. See section 3.2 |
 | `pinReg=<range>` | leave these registers exactly as found: each keeps the value lifted into it and takes no other. One as `pinReg=s0`, an inclusive run as `pinReg=s0:19`. Repeat the key, or join with `+`, for disjoint runs |
 | `unbankable=auto\|hold\|allocate` | what to do about an operand whose field cannot select a VGPR bank. `allocate` places it under a ceiling, ahead of the free blocks; `hold` keeps the register the producer chose; `auto` (default) tries `allocate`, then `hold`. Section 12.2 says why |
 | `matrix=pin\|accumulators\|shape\|auto` | how matrix operands are placed. `pin` (default) keeps each on the register the producer chose; `shape` keeps the producer's grouping and lets the tuples move; `accumulators` pins the accumulators and moves A and B by shape; `auto` tries `shape`, then `pin`. Section 12.2 says why |
 | `quadrant=any\|prefer\|plan` | where a free block may start. `prefer` searches the 256-register bank the producer used for the block before the rest of the file; `plan` chooses that bank for each block used in a loop by predicted `s_set_vgpr_msb` (section 12.2); `any` (default) takes the lowest legal base |
+| `split=off\|report\|merges` | whether a refused colouring is split ([live-range splitting](register-allocation-live-range-splitting.md)). `report` asks each refusing greedy run what stopped it and says which split would reach each refusal, in a `SplitAdvice` remark (section 12.1); it edits nothing. `merges` also makes the merge splits and colours again, in rounds (section 12), but only under `apply` or `force` and without `regionEnd`; elsewhere it reports as `report` does. `off` (default) asks nothing. `loops` and `all` are designed but not built, and refused |
+| `splitRounds=<n>`, `splitCopies=<n>` | bound `split=merges`: at most `n` rounds (default 3), and at most `n` copies over all of them (default 64) |
 | `report` | emit peak / highest / `regionPeak` / rules / preferences / per-loop pressure as an analysis remark (`--remarks`). Tool only, like the next two: the pipeline chooses a kernel's diagnostics itself |
 | `emitRegisterMap` | with `apply`, insert a producer→allocated map as a TEXTBLOCK at the entry block; see section 11.3 |
 | `emitSymbolBreadcrumbs` | with `apply`, note on each instruction whose operand lost a symbolic name; see section 11.3 |
@@ -956,6 +959,8 @@ flowchart TD
 
 `TieExecMaskedWritesPass` must precede the lift, because it adds an operand the lift has to bind; see [Lift Asm registers to SSA](lift-asm-registers-to-ssa-pass.md) section 4.2 for why a write under a narrowed `EXEC` reads its own destination.
 
+Under `split=merges`, `RegisterAllocationPass` edits the program itself when no allocator colours it, in rounds ([live-range splitting](register-allocation-live-range-splitting.md)). Each round takes the merge splits the last refusal planned and inserts their copies. A copy is a move of a register to itself, one per DWORD unit, at the end of a predecessor outside every loop, marked `SplitCopyData`. The round then lifts again with the classes the function was lifted with, and colours again. While copies exist, an architecture-independent pairing row, `SplitCopyCoalesce`, asks for each copy's destination on its source. A round that colours is applied as any colouring is, and after the symbol sync the copies it left as moves to themselves are erased. `AsmMovePropagationPass` would erase those too, but `stinkytofu-opt` does not run it. When no round colours within `splitRounds` and `splitCopies`, every copy is erased, which leaves the program the pass was given, and it is lifted again. The first refusal stands, with a line saying what splitting tried. Only an applied colouring of the whole function is split. A shadow run, or one bounded by `regionEnd`, reports as `split=report` does.
+
 It must precede every consumer of physical numbers: `InsertVgprMsbPass`, `InsertWaitAluPass`, `InsertCoexecHazardPass`, `InsertDelayAluPass`, `SetMatrixReusePass`, and the per-arch hazard pass.
 
 ### 12.1. Reporting
@@ -992,6 +997,24 @@ The word `shadow` is part of the report string, so an `apply` run prints it too.
 
 The report reads attached SSA, which destruction clears, so it is built before a colouring is applied and returned through an out-parameter.
 
+A refusal is a `missed` remark. Under `split=report` it is followed by a `SplitAdvice` analysis remark for each block a refusing greedy run could not place, then one that counts them by kind:
+
+```text
+@kernel: split advice for %33 (1 unit, capped at v255): merge split of v254 at the end of ^entry, 1 copy, cost 1
+@kernel: split advice: merge 1 (1 ready), region 0, local 0, use 0, none 0
+```
+
+Each line names the split that would reach that refusal, with its copies and its cost (`planSplit`, `LiveRangeSplit.hpp`), or says why none would: no kind fits, the kind is not built yet, or a rule refuses it, such as a copy that would sit in a loop or read a value still arriving from memory. A kind not built yet names where its copies would go, `local split in ^B, about 2 copies, cost 20`, and its cost counts 10 per copy for each loop around them. When a rule refuses the merge split but another kind would reach the refusal, the line names that kind and the refused merge split after it, and the count ends with `; 1 with a merge split a rule refuses`. A refusal made before any block is placed, such as a tie wider than its operands can address, names no block, and the line says so. Nothing is edited. `tests/filecheck/allocation_split_report_test.stir` and `allocation_split_report_refused_test.stir` hold examples.
+
+Under `split=merges`, a colouring a round made ends the report with `split[...]`, then a line per split with its round and the copies it kept:
+
+```text
+split[rounds=1 copies=1 kept=1 merge=1]
+  round 1: %33 (1 unit, capped at v255): merge split of v254 at the end of ^entry, 1 copy, cost 1; kept 1
+```
+
+`rounds` is the rounds taken and `copies` the copies they inserted. `kept` is the copies the colouring did not leave as moves to themselves, and `merge` the merge splits made. A `Split` remark says the same for each kept split. A `SplitNotKept` missed remark names each split planned and not kept, and why: a rule refused it, its kind is not built, it would pass the copy budget, no round was left to make it, the colouring needed none of its copies, or no round coloured the function. `tests/filecheck/allocation_split_merge_test.stir` and `allocation_split_merge_refused_test.stir` hold examples.
+
 Two ordering hazards:
 
 - **Waitcnt.** Recolouring after wait insertion is unsound — a value moved into a register an outstanding load will land in has no wait. Rewriting therefore requires waitcnt insertion to run after destruction. Shadow mode is unaffected, because it never rewrites.
@@ -1010,11 +1033,13 @@ The words may come in any order:
 | Key | Values | Kernel default | Meaning |
 |---|---|---|---|
 | mode | `off`, `shadow`, `apply`, `force`, or `0`..`3`, bare or as `mode=` | `off` | 1 colours and reports; 2 and 3 also rewrite. TensileLite reads 3 as apply that may re-judge an over-budget kernel |
-| `classes=` | `s`, `v`, `vs` | `vs` | what to lift and allocate; any other class keeps the producer's registers |
+| `classes=` | `s`, `v`, `vs`, `auto` | `vs` | what to lift and allocate; any other class keeps the producer's registers. `auto` lifts and colours both, and when that is refused colours the SGPRs alone; see below |
 | `allocator=` | a registered name, or several joined with `+` | `greedy-compact+greedy-compact-largest+greedy-compact-program` | the policy (section 9). A chain is tried in order, and the first that colours the function is applied |
 | `unbankable=` | `auto`, `allocate`, `hold` | `auto` | operands that cannot name a VGPR bank; see below |
 | `matrix=` | `pin`, `accumulators`, `shape`, `auto` | `pin` | how matrix operands are placed; see below |
 | `quadrant=` | `any`, `prefer`, `plan` | `any` | `prefer` searches the producer's 256-register bank for each block before the rest of the file; `plan` chooses the bank; see below |
+| `split=` | `off`, `report`, `merges` | `off` | `report` says which split would reach each refusal (section 12.1); `merges` also makes the merge splits, when the colouring is applied (section 12) |
+| `splitRounds=`, `splitCopies=` | a whole number from 1 | `3`, `64` | how many rounds `split=merges` may take, and how many copies in all |
 | `rules=`, `noRule=`, `noRules`, `ruleAudit` | as in section 2.1 | none | force rule statuses (section 14) |
 | `pinReg=`, `regionEnd=`, `noVerify` | as in section 2.1 | none | scope, and a testing hatch |
 
@@ -1047,6 +1072,13 @@ The kernel name records only the mode: no tag for mode 0, so a kernel that does 
 - **The exact rule.** The model prices by the whole word, while the insertion pass by default treats unused slots as don't-care (section 12.1). A plan is then made for a rule the pass does not follow. For the same order and colouring that costs no setters, since the don't-care setters are the fewest the order allows and never more than the whole-word count the model works with, but what a plan saves under one rule it need not save under the other.
 - **A preference.** When placing by the plan is refused, the run starts over without it, and the report says so (section 12.1).
 - **What it buys.** With `ProducerPinMatrix` in force only the address registers can move, so it pays when matrix operands are placed by shape: `matrix=shape,quadrant=plan`, or `matrix=auto,quadrant=plan` to keep the pin as a fallback. On the MXF8 TN MAF loop-model kernel that gives 366 switches per iteration of the main loop under every compacting order, against 420–444 without the plan, with the epilogue at or below the pinned colouring's.
+
+**SGPRs alone.** `classes=auto` lifts and colours both classes, and when that is refused, colours the SGPRs alone and leaves every VGPR where the producer put it (`RegisterAllocationOptions::scalarsAlone`). The two classes have separate files, so a VGPR refusal says nothing about the SGPR colouring. A kernel whose producer needs more SGPRs than the chip has, such as the MXF8 TN MAF kernel's 110, then still gets its SGPRs compacted and keeps its place in the library under mode 3, where a refusal would have dropped it.
+
+- **The order.** Both classes are coloured first, with every placement and allocator of the chain, then split under `split=merges`. Only when all of that is refused are the SGPRs coloured alone, with the same chain.
+- **What it says.** The refusal of both classes is a `missed` remark of its own (`ClassesRefused`), followed by what splitting made of it. The summary ends with `, SGPRs alone, since colouring both classes was refused`. When the SGPRs are refused too, the refusal names both: `\n  SGPRs alone: <why>`.
+- **When it is not worth asking.** A configuration that colours both classes is unchanged by it, and `classes=v` or `classes=s` has nothing to fall back to.
+- **Measured.** On the MXF8 TN MAF kernel under `3,classes=auto,noRule=ProducerPinMatrix,allocator=greedy-compact`, whose VGPRs `greedy-compact` cannot colour, the kernel keeps 87 SGPRs and its 1003 VGPRs, and validates; under `classes=vs` it is dropped for 110 SGPRs. It runs as fast as under `3,classes=s`: no detectable change over 12 rounds, an interval within 0.13%.
 
 **Dumps.** `StinkyTofuRegisterAllocationDump` (`ModuleOptions::RegisterAllocationDump`) writes the files listed in section 3.3. It is a global switch rather than part of the configuration, so turning it on renames no kernel.
 

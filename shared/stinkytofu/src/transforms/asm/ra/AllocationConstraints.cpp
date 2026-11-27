@@ -277,20 +277,6 @@ void collectBankReachableCeilings(const StinkyInstruction& instruction, const Op
         });
 }
 
-/// Wavefront size of \p function, which is what selects the EXEC register the
-/// exec-span walk looks for.
-///
-/// Falls back to 64 on a function carrying no architecture, as the unit tests
-/// build, rather than asserting. That is the conservative direction: EXEC
-/// overlaps EXEC_LO and EXEC_HI, so a wave64 probe finds every exec write a
-/// wave32 probe would and then some.
-uint32_t wavefrontSizeOf(const Function& function) {
-    const std::array<int, 3> arch = function.getGemmTileConfig().arch;
-    if (arch[0] == 0 && arch[1] == 0 && arch[2] == 0) return 64;
-    return getWaveFrontSize(static_cast<uint32_t>(arch[0]), static_cast<uint32_t>(arch[1]),
-                            static_cast<uint32_t>(arch[2]));
-}
-
 /// Where the dispatch stops writing scalars, or "everywhere" when the function
 /// does not say.
 ///
@@ -366,6 +352,17 @@ std::string joinIds(const std::vector<SSAValueID>& ids) {
 }
 
 }  // namespace
+
+// Falls back to 64 on a function carrying no architecture, as the unit tests
+// build, rather than asserting. That is the conservative direction: EXEC
+// overlaps EXEC_LO and EXEC_HI, so a wave64 probe finds every exec write a
+// wave32 probe would and then some.
+uint32_t wavefrontSizeOf(const Function& function) {
+    const std::array<int, 3> arch = function.getGemmTileConfig().arch;
+    if (arch[0] == 0 && arch[1] == 0 && arch[2] == 0) return 64;
+    return getWaveFrontSize(static_cast<uint32_t>(arch[0]), static_cast<uint32_t>(arch[1]),
+                            static_cast<uint32_t>(arch[2]));
+}
 
 void markUndefinedLiveIns(Function& function, const AsmTargetRegisters& target) {
     if (!function.hasAttachedSSA()) return;

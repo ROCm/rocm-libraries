@@ -316,6 +316,7 @@ struct Modifier {
         EXEC_GROUP,
         TENSOR,
         GIR_ACTION,
+        SPLIT_COPY,
     };
 
     Modifier(Type type) : type(type) {}
@@ -1202,6 +1203,25 @@ struct ExecGroupData : public TypedModifier<ExecGroupData> {
 
     explicit ExecGroupData(std::vector<StinkyInstruction*> children)
         : TypedModifier<ExecGroupData>(), children(std::move(children)) {}
+};
+
+/// Marks a copy register allocation inserted to split a live range
+/// (LiveRangeSplit.hpp), so it can be found again: to pull its destination onto
+/// its source, to erase it once it is a move to itself, and to undo a round
+/// that did not help. In memory only; nothing prints or parses it.
+struct SplitCopyData : public TypedModifier<SplitCopyData> {
+    static constexpr Modifier::Type Type = Modifier::Type::SPLIT_COPY;
+
+    /// The round that inserted it, counted from 1.
+    uint32_t round = 0;
+    /// Which of that round's plans it belongs to.
+    uint32_t plan = 0;
+    /// The kind of split that made it, a SplitKind. A value a split copy
+    /// defines is never split again by the same kind.
+    uint8_t kind = 0;
+
+    SplitCopyData(uint32_t round, uint32_t plan, uint8_t kind)
+        : TypedModifier<SplitCopyData>(), round(round), plan(plan), kind(kind) {}
 };
 
 }  // namespace stinkytofu

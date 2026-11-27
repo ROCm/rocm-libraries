@@ -1,0 +1,175 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --LiftAsmRegistersToSSAPass=classes=v --RegisterAllocationPass=allocator=greedy-compact,classes=v,unbankable=allocate,pinReg=v0:253,split=report --remarks --print-output 2>&1
+#
+# split=report: a refused colouring says which split would reach it, and the
+# program is left as it was.
+#
+# Holding v0..v253 leaves v254 and v255 to the WMMA scale operands, the two
+# registers they can reach. The producer fits them: E and then x in v254 with
+# B in v255 in the entry, and the merge of x in v254 with A in v255 in the
+# loop. The allocator places scale operands first, heaviest first, each at the
+# lowest register free for its whole life, with no eviction. A, read right
+# after it is made inside the loop, takes v254. So does E in the entry, and B,
+# which overlaps E, takes v255. The merge, its weight thinned by the s_nop
+# fillers, comes last. It needs one register for x, live while B is, and for
+# itself, live while A is, and each register is taken on one side of the edge.
+#
+# A copy of x at the end of the entry, after B has died, would let x stay in
+# v254 and the merge take v255. The advice names it; nothing is inserted.
+#
+# CHECK: missed: RegisterAllocation: @allocation_split_report: no v register at or below index 255 is free for
+# CHECK-NEXT: analysis: RegisterAllocation: @allocation_split_report: split advice for {{%[0-9]+}} (1 unit, capped at v255): merge split of v254 at the end of ^entry, 1 copy, cost 1
+# CHECK-NEXT: analysis: RegisterAllocation: @allocation_split_report: split advice: merge 1 (1 ready), region 0, local 0 (0 ready), use 0, none 0
+# CHECK-LABEL: ^entry:
+# CHECK: v[808:815] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v255, v255)
+# CHECK-NEXT: "st.s_branch"(loop)
+
+st.func @allocation_split_report() {
+^entry:
+  v254 = "st.v_mov_b32"(0)
+  v255 = "st.v_mov_b32"(0)
+  v[768:775] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[776:783] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[784:791] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v254) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[792:799] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v254 = "st.v_mov_b32"(0)
+  v[800:807] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v255, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v[808:815] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v255, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  v255 = "st.v_mov_b32"(0)
+  v[816:823] = "st.v_wmma_scale_f32_16x16x128_f8f6f4"(v[0:15], v[16:31], 0, v254, v255) { mod.matrix_fmt = { fmtA = "MATRIX_FMT_FP8", fmtB = "MATRIX_FMT_FP8" } }
+  v254 = "st.v_mov_b32"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_nop"(0)
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  "st.s_endpgm"()
+}
