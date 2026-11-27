@@ -286,7 +286,7 @@ def test_every_tile_matches_default_wgm(n0, n1, wgm, wgmxcc, persistent):
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize("rcpError", [-2.0 ** -20, 2.0 ** -20])
 def test_large_grids_and_wgm(persistent, rcpError):
-    """Wide WGM, large grids, and a v_rcp_f64 that is off by 2^-20 either way."""
+    """Wide WGM, large grids, and a v_rcp_f32 that is off by 2^-20 either way."""
     rng = random.Random(1151)
     for _ in range(40):
         n0, n1 = rng.randint(1, 4096), rng.randint(1, 4096)
@@ -396,7 +396,8 @@ def test_other_targets_keep_the_fp64_remap(isa, persistent, wgmxcc):
     assert not len(WGMMagicPersistentSetup(writer, kernel).flatitems())
     rendered = str(DefaultWGM(writer, kernel, "WGM"))
     assert rendered == _fp64_reference(persistent, wgmxcc)
-    assert rendered.count("v_rcp_f64") == 6
+    # develop moved the persistent divides to integer udiv32; only non-persistent keeps fp64
+    assert rendered.count("v_rcp_f64") == (0 if persistent else 6)
     assert "Magic" not in rendered
 
 
