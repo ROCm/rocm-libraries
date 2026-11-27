@@ -64,6 +64,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <ostream>
 #include <random>
 #include <string>
 #include <utility>
@@ -1239,13 +1240,14 @@ namespace
         }
     };
 
-    // Uniform summation order keeps a mapping-1 StaggerU on Hybrid StreamK
-    // kernels (perTileExtraIters). A CU budget makes the heuristic pick the
-    // dynamic work-queue sub-mode; with tiles > grid one workgroup runs several
-    // whole tiles, and declareStaggerParms masks sgpr StaggerU to its low 8 bits
-    // on the first tile, so later tiles stagger by mapping 0 (M tile index).
+    // A CU budget makes the heuristic pick the dynamic work-queue sub-mode of
+    // Hybrid StreamK (perTileExtraIters); with tiles > grid one workgroup runs
+    // several whole tiles, and every one of them must reduce in the same
+    // order. Uniform summation order turns StaggerU off; a stagger that reached
+    // only the later tiles a workgroup picks up would still show up here, as
+    // rows of one tile reducing differently from rows of another.
     // gfx950: MT96x32x128 Hybrid, 768 tiles on a 512-workgroup grid.
-    TEST_F(RowUniformity_pre_checkin, HybridDynamicStagger_1536x1536x2048_SmCount160)
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicMultiTile_1536x1536x2048_SmCount160)
     {
         checkDefaultPicksUniform({1536, 1536, 2048, HIP_R_32F, 160});
     }
@@ -1324,6 +1326,13 @@ namespace
         bool        tiledB;
         int64_t     m = 4096;
     };
+
+    // gtest's default printer dumps the raw bytes, padding included, which valgrind flags.
+    void PrintTo(const MXFp6Case& c, std::ostream* os)
+    {
+        *os << "{name=" << c.name << " type=" << c.type << " k=" << c.k
+            << " gfx950Pick=" << c.gfx950Pick << " tiledB=" << c.tiledB << " m=" << c.m << "}";
+    }
 
     // The gfx950 chips the MXFP6 128x4 kernels are registered for: MI350X and MI355X.
     bool onMXFp6RegisteredChip()
@@ -1775,6 +1784,13 @@ namespace
         float       beta;
         bool        hasKernel;
     };
+
+    // gtest's default printer dumps the raw bytes, padding included, which valgrind flags.
+    void PrintTo(const MXFp6SelectionCase& c, std::ostream* os)
+    {
+        *os << "{name=" << c.name << " type=" << c.type << " k=" << c.k << " tiledB=" << c.tiledB
+            << " alpha=" << c.alpha << " beta=" << c.beta << " hasKernel=" << c.hasKernel << "}";
+    }
 
     class RowUniformityMXFp6Selection_smoke
         : public ::testing::TestWithParam<MXFp6SelectionCase>
@@ -2302,27 +2318,28 @@ namespace
     {
         const SplitCase& c = GetParam();
 
-        const TensileLite::StreamKStaticSplit split = TensileLite::streamKStaticSplit(
-            c.tiles, c.itersPerTile, c.grid, c.skFullTiles, c.forceDPOnly);
+        const TensileLite::StreamK::Static::Split split
+            = TensileLite::StreamK::Static::computeSplit(
+                c.tiles, c.itersPerTile, c.grid, c.skFullTiles, c.forceDPOnly);
 
-        EXPECT_EQ(split.skTiles, c.skTiles) << "packed skTiles";
-        EXPECT_EQ(split.skItersPerWG, c.skItersPerWG) << "packed SKItersPerWG";
+        EXPECT_EQ(split.args.skTiles, c.skTiles) << "packed skTiles";
+        EXPECT_EQ(split.args.itersPerWG, c.skItersPerWG) << "packed SKItersPerWG";
         EXPECT_EQ(split.extraIters, c.extraIters)
             << "skTiles*itersPerTile - SKItersPerWG*skGrid, the leftover the kernel recomputes";
 
         // The per-tile extra-iters mapping runs only under uniform summation order, so
         // the mode term is pinned on and c.perTileExtraIters stays the variable.
-        EXPECT_EQ(TensileLite::streamKStaticSplitRowUniform(split,
-                                                            c.tiles,
-                                                            c.itersPerTile,
-                                                            c.grid,
-                                                            c.perTileExtraIters,
-                                                            /*uniformSummationOrder=*/true),
+        EXPECT_EQ(TensileLite::StreamK::Static::isRowUniform(split,
+                                                             c.tiles,
+                                                             c.itersPerTile,
+                                                             c.grid,
+                                                             c.perTileExtraIters,
+                                                             /*uniformSummationOrder=*/true),
                   c.rowUniform)
             << "tiles=" << c.tiles << " itersPerTile=" << c.itersPerTile << " grid=" << c.grid
             << " skFullTiles=" << c.skFullTiles << " forceDPOnly=" << c.forceDPOnly
             << " perTileExtraIters=" << c.perTileExtraIters
-            << " -> skTiles=" << split.skTiles << " skItersPerWG=" << split.skItersPerWG
+            << " -> skTiles=" << split.args.skTiles << " skItersPerWG=" << split.args.itersPerWG
             << " extraIters=" << split.extraIters;
     }
 
@@ -2349,12 +2366,12 @@ namespace
         for(size_t w = 0; w < skGrid; ++w)
         {
             const auto range
-                = TensileLite::streamKWorkgroupIterRange(w,
-                                                         tiles,
-                                                         itersPerTile,
-                                                         skGrid,
-                                                         /*perTileCapable=*/true,
-                                                         /*uniformSummationOrder=*/true);
+                = TensileLite::StreamK::Static::workgroupIterRange(w,
+                                                                   tiles,
+                                                                   itersPerTile,
+                                                                   skGrid,
+                                                                   /*perTileCapable=*/true,
+                                                                   /*uniformSummationOrder=*/true);
             for(size_t it = range.start; it < range.end; ++it)
             {
                 ASSERT_LT(it, size_t{68});
@@ -2366,36 +2383,36 @@ namespace
         // Without the capability, the same shape stays on the global first-E
         // mapping and is not row-uniform.
         const auto split
-            = TensileLite::streamKStaticSplit(tiles, itersPerTile, skGrid, 1, false);
-        EXPECT_FALSE(TensileLite::streamKStaticSplitRowUniform(split,
-                                                              tiles,
-                                                              itersPerTile,
-                                                              skGrid,
-                                                              /*perTileCapable=*/false,
-                                                              /*uniformSummationOrder=*/true));
-        EXPECT_TRUE(TensileLite::streamKStaticSplitRowUniform(split,
-                                                             tiles,
-                                                             itersPerTile,
-                                                             skGrid,
-                                                             /*perTileCapable=*/true,
-                                                             /*uniformSummationOrder=*/true));
+            = TensileLite::StreamK::Static::computeSplit(tiles, itersPerTile, skGrid, 1, false);
+        EXPECT_FALSE(TensileLite::StreamK::Static::isRowUniform(split,
+                                                                tiles,
+                                                                itersPerTile,
+                                                                skGrid,
+                                                                /*perTileCapable=*/false,
+                                                                /*uniformSummationOrder=*/true));
+        EXPECT_TRUE(TensileLite::StreamK::Static::isRowUniform(split,
+                                                               tiles,
+                                                               itersPerTile,
+                                                               skGrid,
+                                                               /*perTileCapable=*/true,
+                                                               /*uniformSummationOrder=*/true));
         // Capability alone is not enough: with the mode off the kernel still runs the
         // global first-E mapping.
-        EXPECT_FALSE(TensileLite::streamKStaticSplitRowUniform(split,
-                                                              tiles,
-                                                              itersPerTile,
-                                                              skGrid,
-                                                              /*perTileCapable=*/true,
-                                                              /*uniformSummationOrder=*/false));
+        EXPECT_FALSE(TensileLite::StreamK::Static::isRowUniform(split,
+                                                                tiles,
+                                                                itersPerTile,
+                                                                skGrid,
+                                                                /*perTileCapable=*/true,
+                                                                /*uniformSummationOrder=*/false));
 
         // When I % F == 0 the per-tile mapping must match the global E==0 path.
         constexpr size_t evenI = 16;
         for(size_t w = 0; w < skGrid; ++w)
         {
-            const auto perTile = TensileLite::streamKWorkgroupIterRange(
+            const auto perTile = TensileLite::StreamK::Static::workgroupIterRange(
                 w, tiles, evenI, skGrid, /*perTileCapable=*/true,
                 /*uniformSummationOrder=*/true);
-            const auto global = TensileLite::streamKWorkgroupIterRange(
+            const auto global = TensileLite::StreamK::Static::workgroupIterRange(
                 w, tiles, evenI, skGrid, /*perTileCapable=*/false,
                 /*uniformSummationOrder=*/true);
             EXPECT_EQ(perTile.start, global.start) << "w=" << w;
@@ -2444,7 +2461,7 @@ namespace
                 size_t covered = 0;
                 for(size_t w = 0; w < s.grid; ++w)
                 {
-                    const auto range = TensileLite::streamKWorkgroupIterRange(
+                    const auto range = TensileLite::StreamK::Static::workgroupIterRange(
                         w, s.tiles, s.itersPerTile, s.grid, perTile,
                         /*uniformSummationOrder=*/true, g);
 
@@ -2460,9 +2477,9 @@ namespace
             // The packed stride is itself a whole number of units, so the
             // device's w*W term cannot land mid-epoch either, and the leftover
             // it distributes is a whole number of units.
-            const TensileLite::StreamKStaticSplit split = TensileLite::streamKStaticSplit(
+            const TensileLite::StreamK::Static::Split split = TensileLite::StreamK::Static::computeSplit(
                 s.tiles, s.itersPerTile, s.grid, /*skFullTiles=*/1, /*forceDPOnly=*/false, g);
-            EXPECT_EQ(split.skItersPerWG % g, size_t{0}) << "packed SKItersPerWG";
+            EXPECT_EQ(split.args.itersPerWG % g, size_t{0}) << "packed SKItersPerWG";
             EXPECT_EQ(split.extraIters % g, size_t{0}) << "leftover";
         }
     }
@@ -2492,13 +2509,13 @@ namespace
                     SCOPED_TRACE("tiles=" + std::to_string(t) + " itersPerTile="
                                  + std::to_string(i) + " grid=" + std::to_string(grid));
 
-                    const size_t padded = TensileLite::skPaddedItersPerTile(i, g);
+                    const size_t padded = TensileLite::StreamK::paddedItersPerTile(i, g);
                     EXPECT_EQ(padded % g, size_t{0});
                     EXPECT_GE(padded, i);
                     EXPECT_LT(padded - i, g);
 
-                    const auto split = TensileLite::streamKStaticSplit(t, i, grid, 1, false, g);
-                    EXPECT_EQ(split.skItersPerWG % g, size_t{0}) << "packed SKItersPerWG";
+                    const auto split = TensileLite::StreamK::Static::computeSplit(t, i, grid, 1, false, g);
+                    EXPECT_EQ(split.args.itersPerWG % g, size_t{0}) << "packed SKItersPerWG";
                     EXPECT_EQ(split.extraIters % g, size_t{0}) << "leftover";
 
                     for(bool perTile : {false, true})
@@ -2506,7 +2523,7 @@ namespace
                         std::vector<int> claims(t * i, 0);
                         for(size_t w = 0; w < grid; ++w)
                         {
-                            const auto r = TensileLite::streamKWorkgroupIterRange(
+                            const auto r = TensileLite::StreamK::Static::workgroupIterRange(
                                 w, t, i, grid, perTile, true, g);
                             EXPECT_EQ(r.start % g, size_t{0})
                                 << "w=" << w << " perTile=" << perTile;
@@ -2535,13 +2552,13 @@ namespace
         const size_t itersPerTile[] = {0, 1, 2, 7, 16, 33, 64, 257};
         for(size_t i : itersPerTile)
         {
-            EXPECT_EQ(TensileLite::skPaddedItersPerTile(i, 0), i);
-            EXPECT_EQ(TensileLite::skPaddedItersPerTile(i, 1), i);
+            EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(i, 0), i);
+            EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(i, 1), i);
         }
-        EXPECT_EQ(TensileLite::skPaddedItersPerTile(0, 2), size_t{0});
-        EXPECT_EQ(TensileLite::skPaddedItersPerTile(17, 2), size_t{18});
-        EXPECT_EQ(TensileLite::skPaddedItersPerTile(18, 2), size_t{18});
-        EXPECT_EQ(TensileLite::skPaddedItersPerTile(17, 4), size_t{20});
+        EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(0, 2), size_t{0});
+        EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(17, 2), size_t{18});
+        EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(18, 2), size_t{18});
+        EXPECT_EQ(TensileLite::StreamK::paddedItersPerTile(17, 4), size_t{20});
     }
 
     // Granularity one has to leave every existing kernel exactly as it was.
@@ -2555,18 +2572,18 @@ namespace
             for(size_t i : itersPerTile)
                 for(size_t grid : grids)
                 {
-                    const auto implicit = TensileLite::streamKStaticSplit(t, i, grid, 1, false);
-                    const auto explicit1 = TensileLite::streamKStaticSplit(t, i, grid, 1, false, 1);
-                    EXPECT_EQ(implicit.skTiles, explicit1.skTiles);
-                    EXPECT_EQ(implicit.skItersPerWG, explicit1.skItersPerWG);
+                    const auto implicit = TensileLite::StreamK::Static::computeSplit(t, i, grid, 1, false);
+                    const auto explicit1 = TensileLite::StreamK::Static::computeSplit(t, i, grid, 1, false, 1);
+                    EXPECT_EQ(implicit.args.skTiles, explicit1.args.skTiles);
+                    EXPECT_EQ(implicit.args.itersPerWG, explicit1.args.itersPerWG);
                     EXPECT_EQ(implicit.extraIters, explicit1.extraIters);
 
                     for(size_t w = 0; w < grid; ++w)
                         for(bool perTile : {false, true})
                         {
-                            const auto a = TensileLite::streamKWorkgroupIterRange(
+                            const auto a = TensileLite::StreamK::Static::workgroupIterRange(
                                 w, t, i, grid, perTile, true);
-                            const auto b = TensileLite::streamKWorkgroupIterRange(
+                            const auto b = TensileLite::StreamK::Static::workgroupIterRange(
                                 w, t, i, grid, perTile, true, 1);
                             EXPECT_EQ(a.start, b.start) << "t=" << t << " i=" << i
                                                         << " grid=" << grid << " w=" << w;
@@ -2676,19 +2693,23 @@ namespace
         ASSERT_GT(grid, 0u);
         const size_t iters
             = std::max(size_t{1}, problem.getItersPerTile(solution->sizeMapping));
-        const auto split = TensileLite::streamKStaticSplit(
-            tiles, iters, grid, hardware.skFullTiles, solution->sizeMapping.isPersistentDataParallel());
+        const auto split = TensileLite::StreamK::Static::computeSplit(
+            tiles,
+            iters,
+            grid,
+            hardware.skFullTiles,
+            solution->sizeMapping.isPersistentDataParallel());
         EXPECT_TRUE(
-            TensileLite::streamKStaticSplitRowUniform(split,
-                                                      tiles,
-                                                      iters,
-                                                      grid,
-                                                      solution->internalArgsSupport.perTileExtraIters,
-                                                      problem.getParams().uniformSummationOrder()))
+            TensileLite::StreamK::Static::isRowUniform(split,
+                                                       tiles,
+                                                       iters,
+                                                       grid,
+                                                       solution->internalArgsSupport.perTileExtraIters,
+                                                       problem.getParams().uniformSummationOrder()))
             << "the unmodified probe must be launch-legal on the static split "
                "(tiles="
-            << tiles << " grid=" << grid << " skTiles=" << split.skTiles
-            << " skItersPerWG=" << split.skItersPerWG << " extraIters=" << split.extraIters
+            << tiles << " grid=" << grid << " skTiles=" << split.args.skTiles
+            << " skItersPerWG=" << split.args.itersPerWG << " extraIters=" << split.extraIters
             << "); the Synchronizer pointer is the one clause selection skips";
 
         EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware))
@@ -2835,7 +2856,10 @@ namespace
                "reaches it and a declared StaggerU must not refuse it";
     }
 
-    TEST(RowUniformityStreamKRejection_pre_checkin, UsoKeepsStaggerOnlyWhenMappingIsAlready1)
+    // Uniform summation order turns StaggerU off whatever its mapping, and the
+    // solution stays admitted because the clamp settles the launch. Mapping 1
+    // staggers by the N tile index, which keeps rows uniform but not columns.
+    TEST(RowUniformityStreamKRejection_pre_checkin, UsoTurnsStaggerOffForEveryMapping)
     {
         const auto hardware                    = probeHardware();
         auto       solution                    = probeSolution();
@@ -2845,13 +2869,27 @@ namespace
         solution->sizeMapping.staggerU         = 16;
         auto problem                           = probeProblem();
         {
+            // With the mode off the declared stagger survives, so the zeros
+            // below are the clamp's doing and not the probe's.
+            auto off = problem;
+            off.setParams().setUniformSummationOrder(0);
+            const int32_t autoWGM
+                = std::get<0>(solution->calculateAutoWGM(off, &hardware, /*skgrid=*/0));
+            const auto [mapping, stagger, shift]
+                = solution->calculateAutoStaggerU(off, &hardware, 0, autoWGM);
+            ASSERT_EQ(mapping, 1u);
+            ASSERT_EQ(stagger, 16u);
+        }
+        {
             const int32_t autoWGM
                 = std::get<0>(solution->calculateAutoWGM(problem, &hardware, /*skgrid=*/0));
             const auto [mapping, stagger, shift]
                 = solution->calculateAutoStaggerU(problem, &hardware, 0, autoWGM);
-            EXPECT_EQ(mapping, 1u);
-            EXPECT_EQ(stagger, 16u);
-            EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware));
+            EXPECT_EQ(mapping, 0u);
+            EXPECT_EQ(stagger, 0u);
+            EXPECT_EQ(shift, 0u);
+            EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware))
+                << "mapping 1 is zeroed too, and the solution stays admitted";
         }
 
         auto remap = probeSolution();
@@ -2894,7 +2932,8 @@ namespace
             << "StreamK remains enabled, staggeru gets disabled";
     }
 
-    TEST(RowUniformityStreamKRejection_pre_checkin, StreamKWithPerTileKeepsMapping1Stagger)
+    // The per-tile extra-iters capability does not bring StaggerU back.
+    TEST(RowUniformityStreamKRejection_pre_checkin, StreamKWithPerTileDisablesStagger)
     {
         const auto hardware                             = probeHardware();
         auto       solution                             = probeSolution();
@@ -2911,9 +2950,11 @@ namespace
         const auto [mapping, stagger, shift]
             = solution->calculateAutoStaggerU(problem, &hardware, grid, autoWGM);
 
-        EXPECT_EQ(mapping, 1u);
-        EXPECT_EQ(stagger, 16u);
-        EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware));
+        EXPECT_EQ(mapping, 0u);
+        EXPECT_EQ(stagger, 0u);
+        EXPECT_EQ(shift, 0u);
+        EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, hardware))
+            << "StreamK remains enabled, staggeru gets disabled";
     }
 
     // The other half of the same rule: frozen hand-written assembly can bake a
@@ -3106,7 +3147,7 @@ namespace
         // An odd number of DepthU per tile used to be refused: the leftover
         // half-epoch forced the split back to single iterations, which let a
         // cut straddle a granule. The flat space is now measured in tiles
-        // padded to a whole epoch (skPaddedItersPerTile), so the quantum holds
+        // padded to a whole epoch (StreamK::paddedItersPerTile), so the quantum holds
         // whatever the tile's K is and the tile's own iteration count no
         // longer enters the audit.
         {"MXDepthU128EpochRagged", 32, 128, 896, false},
@@ -3196,8 +3237,8 @@ namespace
         size_t                          tiles         = 0;
         size_t                          itersPerTile  = 0;
         size_t                          grid          = 0;
-        TensileLite::StreamKStaticSplit split;
-        bool                            rowUniform = false;
+        TensileLite::StreamK::Static::Split split;
+        bool                                rowUniform = false;
         // Row-uniform and refused by the pre-existing tiles % grid == 0 test,
         // i.e. exactly the regime this change adds.
         bool newlyAdmitted     = false;
@@ -3265,6 +3306,35 @@ namespace
 
         out.streamK = true;
 
+        // Clustered Stream-K schedules spatial blocks and may switch parallel
+        // reduction to tree or fall back to whole blocks, so read the launch
+        // settings from resolvePersistentSettings().
+        if(solution.usesStreamKSpatialCluster())
+        {
+            const auto  launch  = solution.resolvePersistentSettings(tensile, hardware);
+            const auto& cluster = launch.clusterSchedule;
+            out.staticPacking   = true;
+            out.tree            = launch.reduction == origami::reduction_t::tree;
+            out.tiles           = cluster.blocks;
+            out.itersPerTile    = cluster.itersPerTile;
+            out.grid            = launch.grid;
+            if(!out.tree || out.grid == 0)
+                return out;
+            out.split             = cluster.split;
+            out.perTileExtraIters = solution.internalArgsSupport.perTileExtraIters;
+            out.rowUniform        = TensileLite::StreamK::Static::isRowUniform(
+                out.split,
+                out.tiles,
+                out.itersPerTile,
+                out.grid,
+                out.perTileExtraIters,
+                tensile.getParams().uniformSummationOrder(),
+                solution.skKGranularity());
+            out.newlyAdmitted
+                = out.rowUniform && out.split.args.skTiles != 0 && out.tiles % out.grid != 0;
+            return out;
+        }
+
         const bool effectiveDynamic = solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::Hybrid
                                           ? solution.streamK5EffectiveDynamic(tensile, hardware)
                                           : false;
@@ -3285,14 +3355,14 @@ namespace
             return out;
 
         auto const* amdgpu = dynamic_cast<TensileLite::AMDGPU const*>(&hardware);
-        out.split          = TensileLite::streamKStaticSplit(
+        out.split          = TensileLite::StreamK::Static::computeSplit(
             out.tiles,
             out.itersPerTile,
             out.grid,
             amdgpu != nullptr ? amdgpu->skFullTiles : 1,
             solution.sizeMapping.isPersistentDataParallel());
         out.perTileExtraIters = solution.internalArgsSupport.perTileExtraIters;
-        out.rowUniform        = TensileLite::streamKStaticSplitRowUniform(
+        out.rowUniform        = TensileLite::StreamK::Static::isRowUniform(
             out.split,
             out.tiles,
             out.itersPerTile,
@@ -3300,7 +3370,7 @@ namespace
             out.perTileExtraIters,
             tensile.getParams().uniformSummationOrder());
         out.newlyAdmitted
-            = out.rowUniform && out.split.skTiles != 0 && out.tiles % out.grid != 0;
+            = out.rowUniform && out.split.args.skTiles != 0 && out.tiles % out.grid != 0;
         return out;
     }
 
@@ -3428,9 +3498,9 @@ namespace
                         << name << ": clause 2 requires the grid to be a multiple of the tile count";
                     EXPECT_NE(resolved.grid, resolved.tiles)
                         << name << ": a grid equal to the tile count is the pre-existing regime";
-                    EXPECT_EQ(resolved.split.skTiles, resolved.tiles);
-                    EXPECT_NE(resolved.split.skItersPerWG, resolved.itersPerTile);
-                    ASSERT_NE(resolved.split.skItersPerWG, 0u);
+                    EXPECT_EQ(resolved.split.args.skTiles, resolved.tiles);
+                    EXPECT_NE(resolved.split.args.itersPerWG, resolved.itersPerTile);
+                    ASSERT_NE(resolved.split.args.itersPerWG, 0u);
 
                     const bool leftoverSplit = resolved.split.extraIters != 0u;
                     if(leftoverSplit)
@@ -3438,14 +3508,14 @@ namespace
                         EXPECT_TRUE(resolved.perTileExtraIters)
                             << name << ": leftover extraIters=" << resolved.split.extraIters
                             << " (itersPerTile%skItersPerWG="
-                            << (resolved.itersPerTile % resolved.split.skItersPerWG)
+                            << (resolved.itersPerTile % resolved.split.args.itersPerWG)
                             << ") is admitted only with per-tile extra-iters; do not "
                                "classify it as the even K-split";
                     }
                     else
                     {
                         EXPECT_EQ(resolved.split.extraIters, 0u);
-                        EXPECT_EQ(resolved.itersPerTile % resolved.split.skItersPerWG, 0u);
+                        EXPECT_EQ(resolved.itersPerTile % resolved.split.args.itersPerWG, 0u);
                     }
 
                     if(admitted == 0)
@@ -3456,9 +3526,9 @@ namespace
                         RecordProperty("sk_grid", static_cast<int>(resolved.grid));
                         RecordProperty("grid_over_tiles",
                                        static_cast<int>(resolved.grid / resolved.tiles));
-                        RecordProperty("sk_tiles", static_cast<int>(resolved.split.skTiles));
+                        RecordProperty("sk_tiles", static_cast<int>(resolved.split.args.skTiles));
                         RecordProperty("sk_iters_per_wg",
-                                       static_cast<int>(resolved.split.skItersPerWG));
+                                       static_cast<int>(resolved.split.args.itersPerWG));
                         RecordProperty("extra_iters",
                                        static_cast<int>(resolved.split.extraIters));
                         RecordProperty("leftover_split", leftoverSplit ? 1 : 0);
@@ -3468,8 +3538,8 @@ namespace
                     EXPECT_EQ(harness.run(candidate, /*uniformMode=*/true), HIPBLAS_STATUS_SUCCESS)
                         << name << " has a row-uniform StreamK split (tiles=" << resolved.tiles
                         << " itersPerTile=" << resolved.itersPerTile << " grid=" << resolved.grid
-                        << " skTiles=" << resolved.split.skTiles
-                        << " skItersPerWG=" << resolved.split.skItersPerWG
+                        << " skTiles=" << resolved.split.args.skTiles
+                        << " skItersPerWG=" << resolved.split.args.itersPerWG
                         << " extraIters=" << resolved.split.extraIters
                         << (leftoverSplit ? ", leftover per-tile extra-iters" : ", even K-split")
                         << ") and must be admitted rather than refused";
@@ -3637,11 +3707,12 @@ namespace
 
         const size_t grid
             = solution->getSKGrid(problem, device, tiles, origami::reduction_t::parallel);
-        TensileLite::StreamKSettings sk;
-        sk.reduction = origami::reduction_t::parallel;
-        sk.grid      = grid;
-        EXPECT_TRUE(TensileLite::streamKParallelReductionRowUniform(
-            sk, solution->sizeMapping.streamKAtomic, /*staticTwoTilePacking=*/true, tiles))
+        EXPECT_TRUE(TensileLite::StreamK::isParallelReductionRowUniform(
+            origami::reduction_t::parallel,
+            grid,
+            solution->sizeMapping.streamKAtomic,
+            /*staticTwoTilePacking=*/true,
+            tiles))
             << "gate helper must admit the resolved parallel settings (grid=" << grid
             << " tiles=" << tiles << ")";
         // Empirical note: report 15 measured UNIFORM for this parallel-window
@@ -4035,21 +4106,23 @@ namespace
         EXPECT_EQ(grid % tiles, 0u) << "the selected grid must stay a multiple of the tiles";
 
         // The grid is admissible on its own terms, not merely small enough.
-        const TensileLite::StreamKStaticSplit split = TensileLite::streamKStaticSplit(
-            tiles, I, grid, /*skFullTiles=*/1, /*forceDPOnly=*/false);
+        const TensileLite::StreamK::Static::Split split
+            = TensileLite::StreamK::Static::computeSplit(
+                tiles, I, grid, /*skFullTiles=*/1, /*forceDPOnly=*/false);
         EXPECT_TRUE(
-            TensileLite::streamKStaticSplitRowUniform(split,
-                                                      tiles,
-                                                      I,
-                                                      grid,
-                                                      solution->internalArgsSupport.perTileExtraIters,
-                                                      problem.getParams().uniformSummationOrder()))
+            TensileLite::StreamK::Static::isRowUniform(split,
+                                                       tiles,
+                                                       I,
+                                                       grid,
+                                                       solution->internalArgsSupport.perTileExtraIters,
+                                                       problem.getParams().uniformSummationOrder()))
             << "grid=" << grid << " must pack row-uniformly";
 
         // What clamping after selection produces instead -- the mode-off grid above.
-        const TensileLite::StreamKStaticSplit clamped = TensileLite::streamKStaticSplit(
-            tiles, I, TensileLite::StreamKFlagElements, 1, false);
-        EXPECT_FALSE(TensileLite::streamKStaticSplitRowUniform(
+        const TensileLite::StreamK::Static::Split clamped
+            = TensileLite::StreamK::Static::computeSplit(
+                tiles, I, TensileLite::StreamKFlagElements, 1, false);
+        EXPECT_FALSE(TensileLite::StreamK::Static::isRowUniform(
             clamped,
             tiles,
             I,
@@ -4097,15 +4170,16 @@ namespace
             << "all-full leaves no partial tiles, so the launch takes no flag region and the "
                "bound does not apply -- the grid may legally exceed it";
 
-        const TensileLite::StreamKStaticSplit split = TensileLite::streamKStaticSplit(
-            tiles, I, grid, /*skFullTiles=*/1, /*forceDPOnly=*/false);
+        const TensileLite::StreamK::Static::Split split
+            = TensileLite::StreamK::Static::computeSplit(
+                tiles, I, grid, /*skFullTiles=*/1, /*forceDPOnly=*/false);
         EXPECT_TRUE(
-            TensileLite::streamKStaticSplitRowUniform(split,
-                                                      tiles,
-                                                      I,
-                                                      grid,
-                                                      solution->internalArgsSupport.perTileExtraIters,
-                                                      problem.getParams().uniformSummationOrder()))
+            TensileLite::StreamK::Static::isRowUniform(split,
+                                                       tiles,
+                                                       I,
+                                                       grid,
+                                                       solution->internalArgsSupport.perTileExtraIters,
+                                                       problem.getParams().uniformSummationOrder()))
             << "the all-full grid must remain admissible above the bound";
     }
 
