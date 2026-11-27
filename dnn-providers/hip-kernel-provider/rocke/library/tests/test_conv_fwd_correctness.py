@@ -870,6 +870,44 @@ class TestConvFwdWHalo(unittest.TestCase):
         output channels."""
         if GPU_ARCH != "gfx950":
             self.skipTest("the W-halo loop is gfx950-only")
+        from dataclasses import replace
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            fwd_whalo_applies,
+        )
+
+        probe = ImplicitGemmConvSpec(
+            problem=ConvProblem(N=1, Hi=6, Wi=6, C=64, K=256, Y=3, X=3, pH=1, pW=1),
+            data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+            tile_m=128,
+            tile_n=128,
+            tile_k=64,
+            warp_m=2,
+            warp_n=4,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=16,
+            pipeline="compv4",
+        )
+        self.assertTrue(fwd_whalo_applies(probe, "gfx950"))
+        # The register-prefetch kernel of the same geometry keeps its plain
+        # loop, and so does fp32 on a wide N tile.
+        self.assertFalse(
+            fwd_whalo_applies(replace(probe, prefetch_global_regs=True), "gfx950")
+        )
+        self.assertFalse(
+            fwd_whalo_applies(
+                replace(
+                    probe,
+                    data=ConvDataSpec("fp32", "fp32", "fp32"),
+                    warp_tile_k=2,
+                ),
+                "gfx950",
+            )
+        )
         shapes = (
             _Shape("2d_N2H5W7C64K160", N=2, Hi=5, Wi=7, C=64, K=160, Y=3, X=3, pH=1, pW=1),
             _Shape("2d_N1H6W9C64K256", N=1, Hi=6, Wi=9, C=64, K=256, Y=3, X=3, pH=1, pW=1),

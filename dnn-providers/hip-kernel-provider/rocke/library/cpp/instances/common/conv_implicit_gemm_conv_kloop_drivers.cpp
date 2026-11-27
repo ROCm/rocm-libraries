@@ -771,11 +771,12 @@ void rocke_conv_emit_kloop_wavelet(rocke_conv_build_ctx_t* ctx)
 #define CONV_FWD_WHALO_XMAX 3
 #define CONV_FWD_WHALO_MAX_TILE_N 64
 
-/* Python _fwd_whalo_any_n: 2-D TF32 takes the loop on every N tile and every
- * number of N tiles. */
+/* Python _fwd_whalo_any_n: 2-D TF32 without the register-prefetch loop takes
+ * the halo loop on every N tile and every number of N tiles. */
 static bool conv_fwd_whalo_any_n(const rocke_implicit_gemm_conv_spec_t* spec)
 {
-    return !spec->problem.is_3d && rocke_conv_data_is_tf32(spec->mma_dtype);
+    return !spec->problem.is_3d && rocke_conv_data_is_tf32(spec->mma_dtype)
+           && !spec->prefetch_global_regs;
 }
 
 int rocke_conv_fwd_whalo_rows(const rocke_implicit_gemm_conv_spec_t* spec)

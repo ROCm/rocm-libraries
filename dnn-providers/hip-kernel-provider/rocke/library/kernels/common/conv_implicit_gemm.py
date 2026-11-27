@@ -951,14 +951,21 @@ _FWD_WHALO_MAX_TILE_N = 64
 
 
 def _fwd_whalo_any_n(spec: ImplicitGemmConvSpec) -> bool:
-    """2-D TF32: the loop on every N tile and every number of N tiles.
+    """2-D TF32 without the register-prefetch loop: the halo loop on every N
+    tile and every number of N tiles.
 
     There the BF16x3 split of the A tile is a large part of the K-loop VALU
     even on the wide N tiles of the many-channel layers, and staging it once
-    per tap row pays off there too; the fp32 wide tiles were faster with the
-    plain loop's register prefetch.
+    per tap row pays off there too. A kernel that asks for the register
+    prefetch keeps its plain loop on those tiles, so the same geometry stays
+    available without the halo loop for the layers where the prefetch wins;
+    the fp32 wide tiles were faster with the plain loop throughout.
     """
-    return not spec.problem.is_3d and spec.data.is_tf32
+    return (
+        not spec.problem.is_3d
+        and spec.data.is_tf32
+        and not spec.prefetch_global_regs
+    )
 
 
 def fwd_whalo_rows(spec: ImplicitGemmConvSpec) -> int:

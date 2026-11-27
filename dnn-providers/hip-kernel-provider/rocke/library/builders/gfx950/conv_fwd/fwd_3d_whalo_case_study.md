@@ -116,8 +116,12 @@ without the register prefetch; the fp32 forward layers were slower (the plain
 loop's register prefetch hides the extra A loads there); fp32 and TF32 dgrad
 were mixed and within noise (the tap-outer loop is already close to its
 bound on those layers). So 2-D TF32 forward takes the loop on any N tile and
-any number of N tiles per group (`_fwd_whalo_any_n`); everything else keeps
-the narrow-N gate.
+any number of N tiles per group (`_fwd_whalo_any_n`), except in the kernels
+that ask for the register-prefetch loop (`prefetch_global_regs`): those keep
+their plain loop on the wide tiles, so the same geometry stays available
+without the halo loop for the smaller images where the prefetch won.
+Everything else keeps the narrow-N gate. A register prefetch of the next
+tap's B tile inside the halo loop measured neutral on the wide TF32 tiles too.
 
 Correctness: `TestConvFwdWHalo` adds 2-D shapes (batch edges, height
 dilation, a 1x3 filter) and `test_whalo_tf32_wide_n` (128-wide N tiles over
