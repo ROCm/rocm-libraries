@@ -2220,13 +2220,14 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
                 return False, f"WMMA dgrad does not support {label} on {arch}"
 
     # The dY tile loader. An explicit vector_size_a is used verbatim (split_k
-    # <= 1; the split path loads scalar) and has to split the tile evenly over
-    # the block's threads, or the builder only finds out halfway through a
-    # build. B's width is chosen by the loader itself, and the wavelet loaders
-    # pick their own, so neither can fail this way.
+    # <= 1 and the fp32-storage split kernels; the 16-bit split path loads
+    # scalar) and has to split the tile evenly over the block's threads, or
+    # the builder only finds out halfway through a build. B's width is chosen
+    # by the loader itself, and the wavelet loaders pick their own, so neither
+    # can fail this way.
     if (
         spec.pipeline != "wavelet"
-        and spec.split_k <= 1
+        and (spec.split_k <= 1 or _dgrad_split_k_vector_a(spec))
         and spec.vector_size_a is not None
     ):
         why = coalesced_load_reason(
@@ -2853,8 +2854,11 @@ def _build_tilde_dgrad(
     )
     # load_vec_a: k_out is innermost in k_dg → consecutive k_sub → consecutive k_out
     # → contiguous in dY (NHWK, last dim K).  Condition: kpg % load_vec_a == 0.
-    # For split_k > 1 the slice boundary may not align to K_conv so use 1 there.
-    if spec.split_k <= 1:
+    # split_k > 1: every K slice starts on a tile_k multiple (gemm_k_padded is
+    # rounded to tile_k * split_k), so a vector never straddles a filter tap or
+    # the end of K either; the fp32-storage (fp32 / TF32) split kernels take
+    # the vector load, the 16-bit ones keep the scalar one.
+    if spec.split_k <= 1 or _dgrad_split_k_vector_a(spec):
         _safe_vec_a = _choose_load_vec_for(
             block_m, block_n, block_k, threads, spec.data.dtype_a
         )
@@ -4384,6 +4388,16 @@ def _emit_dgrad_tilde_direct_epilogue_wmma(
                     )
                 else:
                     b.buffer_store_f16(dx_rsrc, safe_off, c0, b.trunc_f32_to_f16(v_f32))
+
+
+def _dgrad_split_k_vector_a(spec: DgradConvSpec) -> bool:
+    """Does a split-K kernel load dY with the vector width of the unsplit one?
+
+    fp32-storage data (fp32 and TF32) only; the 16-bit split kernels keep
+    their scalar dY load. Mirrors ``rocke_dgrad_split_k_vector_a`` in the C++
+    engine.
+    """
+    return spec.split_k > 1 and spec.data.dtype_a == "fp32"
 
 
 def _dgrad_store_vec(spec: DgradConvSpec) -> int:

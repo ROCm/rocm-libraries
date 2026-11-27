@@ -233,6 +233,14 @@ static int _dgrad_dy_halo_lds_rows(const rocke_dgrad_conv_spec_t* s)
 
 /* Python _kouter_plain_read: a K-outer B tile of fp32 storage (fp32 or TF32
  * math) is read in place down k, not through the 16-bit transpose read. */
+/* Does a split-K kernel load dY with the vector width of the unsplit one?
+ * fp32-storage data (fp32 and TF32) only; the 16-bit split kernels keep their
+ * scalar dY load. Mirrors Python _dgrad_split_k_vector_a. */
+static bool rocke_dgrad_split_k_vector_a(const rocke_dgrad_conv_spec_t* s)
+{
+    return s->split_k > 1 && s->dtype_a && strcmp(s->dtype_a, "fp32") == 0;
+}
+
 static bool _dgrad_kouter_plain_read(const rocke_dgrad_conv_spec_t* s)
 {
     return s->dtype_b && strcmp(s->dtype_b, "fp32") == 0;
@@ -1245,10 +1253,11 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
 
     /* The dY tile loader (Python: the coalesced_load_reason check at the end
      * of is_valid_dgrad_spec). An explicit vector_size_a is used verbatim at
-     * split_k <= 1 and has to split the tile evenly over the block's threads;
-     * B's width and the wavelet loaders' are chosen by the loader itself. */
-    if(!(s->pipeline && strcmp(s->pipeline, "wavelet") == 0) && s->split_k <= 1
-       && s->has_vector_size_a)
+     * split_k <= 1 and on the fp32-storage split kernels, and has to split the
+     * tile evenly over the block's threads; B's width and the wavelet loaders'
+     * are chosen by the loader itself. */
+    if(!(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+       && (s->split_k <= 1 || rocke_dgrad_split_k_vector_a(s)) && s->has_vector_size_a)
     {
         if(!rocke_conv_coalesced_load_ok("A",
                                          s->tile_m,
@@ -3730,9 +3739,12 @@ static rocke_kernel_def_t*
     const int kpg = rocke_conv_problem_kpg(p);
     // load_vec_a: k_out innermost -> consecutive k_sub -> consecutive k_out
     // -> contiguous in dY (NHWK, last dim K).  Condition: kpg % load_vec_a == 0.
-    // For split_k > 1 the slice boundary may not be K-aligned; use 1 there.
+    // split_k > 1: every K slice starts on a tile_k multiple (gemm_k_padded is
+    // rounded to tile_k * split_k), so a vector never straddles a filter tap or
+    // the end of K either; the fp32-storage (fp32 / TF32) split kernels take
+    // the vector load, the 16-bit ones keep the scalar one.
     int load_vec_a = 1;
-    if(spec->split_k <= 1)
+    if(spec->split_k <= 1 || rocke_dgrad_split_k_vector_a(spec))
     {
         bool is_fp32_a = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0);
         int max_from_K = 1;

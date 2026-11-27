@@ -2137,14 +2137,20 @@ def _dgrad_jobs(
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
                 fp32_storage=storage_dtype(db) == "fp32",
             ):
-                # Split-K (atomic dX) for small-M, deep-K problems: the plain
-                # loop over one K slice, the degree baked. A cshuffle split
-                # kernel pairs its atomics lane-contiguous (dX width 2).
+                # Split-K (atomic dX) for small-M, deep-K problems: one K
+                # slice per CTA, the degree baked. A cshuffle split kernel
+                # puts a wave's atomics on consecutive dX elements: packed
+                # pairs (width 2) for a 16-bit dX, one element per lane
+                # (width 1) for fp32. The fp32-storage kernels keep the
+                # uniform-decode K loop; the 16-bit ones run the plain loop.
+                f32_dx = storage_dtype(dd) == "fp32"
                 skcfg = {
                     **base_cfg,
-                    "uniform_k_decode": False,
+                    "uniform_k_decode": base_cfg["uniform_k_decode"] and f32_dx,
                     "split_k": sk,
-                    "vector_size_c": 2 if epilogue == "cshuffle" else vec_c,
+                    "vector_size_c": (1 if f32_dx else 2)
+                    if epilogue == "cshuffle"
+                    else vec_c,
                 }
                 yield BuildJob(
                     identity=KernelIdentity(

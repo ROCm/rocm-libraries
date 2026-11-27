@@ -1172,11 +1172,52 @@ class TestF32StorageKOuter(unittest.TestCase):
                     )
 
 
+def _buffer_load_widths(kernel):
+    """Element counts of every ``tile.buffer_load_vN`` in ``kernel``."""
+    out = []
+
+    def walk(ops):
+        for op in ops:
+            if op.name == "tile.buffer_load_vN":
+                t = op.results[0].type
+                out.append(getattr(t, "count", 1))
+            for r in getattr(op, "regions", ()) or ():
+                walk(r.ops)
+
+    walk(kernel.body.ops)
+    return out
+
+
 class TestAotSplitKCoverF32(unittest.TestCase):
+    def test_fp32_split_k_loads_dy_wide(self):
+        """The fp32-storage split-K kernel loads dY at the unsplit kernel's
+        width (a K slice starts on a tile_k multiple, so a vector never leaves
+        its filter tap); the 16-bit split kernel keeps the scalar dY load."""
+        kw = dict(tile_m=32, tile_n=32, tile_k=64, vector_size_c=1)
+        unsplit = _buffer_load_widths(
+            build_implicit_gemm_conv_dgrad(_f32_spec(**kw), arch=_ARCH)
+        )
+        split = _buffer_load_widths(
+            build_implicit_gemm_conv_dgrad(_f32_spec(split_k=8, **kw), arch=_ARCH)
+        )
+        self.assertEqual(split, unsplit)
+        self.assertEqual(set(split), {4})
+        self.assertTrue(dgrad_mod._dgrad_split_k_vector_a(_f32_spec(split_k=8)))
+        tf32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
+        self.assertTrue(
+            dgrad_mod._dgrad_split_k_vector_a(
+                _f32_spec(data=tf32, warp_tile_k=32, tile_k=64, split_k=8)
+            )
+        )
+        self.assertFalse(dgrad_mod._dgrad_split_k_vector_a(_f32_spec()))
+        self.assertFalse(dgrad_mod._dgrad_split_k_vector_a(_spec(split_k=8)))
+
     def test_fp32_storage_split_k_variants(self):
         """gfx950 builds split-K (atomic dX) copies of the 4 / 4 cshuffle tilde
-        kernels of the fp32-storage cover (fp32 and TF32), at dX width 2; the
-        16-bit cover keeps the 8 / 8 kernels, and fp16 gets no 4 / 4 copy."""
+        kernels of the fp32-storage cover (fp32 and TF32), at dX width 1 (one
+        fp32 atomic per lane on consecutive elements) with the uniform-decode
+        K loop; the 16-bit cover keeps the 8 / 8 kernels, and fp16 gets no
+        4 / 4 copy."""
         from rocke.core.arch import ArchTarget
 
         target = ArchTarget.from_gfx("gfx950")
@@ -1214,6 +1255,8 @@ class TestAotSplitKCoverF32(unittest.TestCase):
                 )
                 for i in split:
                     self.assertEqual(
-                        (i.vector_size_a, i.vector_size_b, i.vector_size_c), (4, 4, 2)
+                        (i.vector_size_a, i.vector_size_b, i.vector_size_c), (4, 4, 1)
                     )
+                    self.assertTrue(i.uniform_k_decode)
+                    self.assertFalse(i.tap_outer_k)
                     self.assertEqual(aj.job_for_identity(i).identity, i)
