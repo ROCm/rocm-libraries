@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <vector>
@@ -1369,6 +1370,130 @@ TEST_F(TestGraphDescriptor, HasCuSeqLenSurvivesJsonRoundTrip)
 
     EXPECT_TRUE(fromJson.hasCuSeqLen());
 }
+
+namespace
+{
+struct SdpaBwdFloorCase
+{
+    const char* name;
+    uint32_t expectedMinor;
+    bool withSink = false;
+    bool withDsink = false;
+    bool withRngDump = false;
+    bool deterministic = false;
+    bool withTotals = false;
+};
+
+class TestGraphDescriptorSdpaBwdFloor : public ::testing::TestWithParam<SdpaBwdFloorCase>
+{
+protected:
+    static flatbuffers::FlatBufferBuilder makeGraph()
+    {
+        using namespace hipdnn_flatbuffers_sdk::data_objects;
+        using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+        using hipdnn_test_sdk::utilities::mutateGraph;
+
+        const auto& testCase = GetParam();
+        const std::vector<int64_t> dims{2, 8, 16, 64};
+        const std::vector<int64_t> strides{8192, 64, 512, 1}; // Token-major.
+        const flatbuffers::Optional<int64_t> total
+            = testCase.withTotals ? flatbuffers::Optional<int64_t>{dims[0] * dims[2]}
+                                  : flatbuffers::nullopt;
+        auto builder = createValidSdpaBwdGraph(dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               DataType::HALF,
+                                               /*withScale=*/false,
+                                               /*alibiMask=*/false,
+                                               /*paddingMask=*/false,
+                                               /*causalMask=*/false,
+                                               /*overrideShapeEnabled=*/false,
+                                               testCase.withSink,
+                                               testCase.withDsink,
+                                               testCase.withRngDump,
+                                               testCase.deterministic,
+                                               total,
+                                               total);
+        if(!testCase.withTotals)
+        {
+            return builder;
+        }
+
+        return mutateGraph(builder, [&dims](GraphT& graph) {
+            // Q/K/V, O, and their gradients have the same packed token layout and can
+            // share the same element offsets. Stats stays dense.
+            auto offsets = std::make_unique<TensorAttributesT>();
+            offsets->uid = graph.tensors.back()->uid + 1;
+            offsets->name = "ragged_offsets";
+            offsets->data_type = DataType::INT32;
+            offsets->dims = {dims[0] + 1, 1, 1, 1};
+            offsets->strides = {1, 1, 1, 1};
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor->dims == dims)
+                {
+                    tensor->ragged_offset_tensor_uid = offsets->uid;
+                }
+            }
+            graph.tensors.push_back(std::move(offsets));
+        });
+    }
+
+    static void expectRebuiltStamp(GraphDescriptor& descriptor)
+    {
+        ASSERT_NO_THROW(descriptor.buildSerializedGraph());
+        const auto serialized = descriptor.getSerializedGraph();
+        const auto* graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(
+            static_cast<const uint8_t*>(serialized.ptr));
+        const auto* stamp = graph->min_required_engine_api_version();
+        ASSERT_NE(stamp, nullptr);
+        EXPECT_EQ(stamp->major(), 1u);
+        EXPECT_EQ(stamp->minor(), GetParam().expectedMinor);
+        EXPECT_EQ(stamp->patch(), 0u);
+    }
+};
+} // namespace
+
+TEST_P(TestGraphDescriptorSdpaBwdFloor, RecomputesStampFromUnstampedBinary)
+{
+    auto builder = makeGraph();
+    const auto serialized = builder.Release();
+    const auto* graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(serialized.data());
+    ASSERT_EQ(graph->min_required_engine_api_version(), nullptr);
+
+    GraphDescriptor descriptor;
+    ASSERT_NO_THROW(descriptor.deserializeGraph(serialized.data(), serialized.size()));
+    expectRebuiltStamp(descriptor);
+}
+
+TEST_P(TestGraphDescriptorSdpaBwdFloor, RecomputesStampFromUnstampedJson)
+{
+    const auto builder = makeGraph();
+    const nlohmann::json json
+        = *hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
+    ASSERT_FALSE(json.contains("min_required_engine_api_version"));
+    const auto input = json.dump();
+
+    GraphDescriptor descriptor;
+    ASSERT_NO_THROW(GraphDescriptor::createFromJsonGraph(descriptor, input.c_str(), input.size()));
+    expectRebuiltStamp(descriptor);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SdpaBwdFeatures,
+    TestGraphDescriptorSdpaBwdFloor,
+    ::testing::Values(SdpaBwdFloorCase{"Default", 0},
+                      SdpaBwdFloorCase{"SinkOnly", 0, true},
+                      SdpaBwdFloorCase{"Dsink", 7, true, true},
+                      SdpaBwdFloorCase{"RngDump", 7, false, false, true},
+                      SdpaBwdFloorCase{"Deterministic", 7, false, false, false, true},
+                      SdpaBwdFloorCase{"PackedTotals", 3, false, false, false, false, true}),
+    [](const ::testing::TestParamInfo<SdpaBwdFloorCase>& info) { return info.param.name; });
 
 // The ragged-offset aux must be re-emitted into the tensor list when the graph
 // is rebuilt from its operations, carrying its dims/strides/dtype, with X still

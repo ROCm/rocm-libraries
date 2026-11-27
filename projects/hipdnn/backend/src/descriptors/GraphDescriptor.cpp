@@ -10,6 +10,7 @@
 #include "HipdnnException.hpp"
 #include "NodeFactory.hpp"
 #include "PlatformUtils.hpp"
+#include "SdpaBwdOperationDescriptor.hpp"
 #include "SdpaFwdOperationDescriptor.hpp"
 
 #include <functional>
@@ -709,7 +710,8 @@ const hipdnn_data_sdk::utilities::Version&
                                                                    hasRaggedTensors(),
                                                                    hasNonDefaultTensorAlignment(),
                                                                    hasRaggedOffsetMultiplier(),
-                                                                   hasCuSeqLen());
+                                                                   hasCuSeqLen(),
+                                                                   hasSdpaBwdExtensions());
 }
 
 bool GraphDescriptor::hasCuSeqLen() const
@@ -723,6 +725,24 @@ bool GraphDescriptor::hasCuSeqLen() const
         }
         const auto& data = static_cast<const SdpaFwdOperationDescriptor&>(*desc).getData();
         if(data.cu_seq_len_q_tensor_uid.has_value() || data.cu_seq_len_kv_tensor_uid.has_value())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GraphDescriptor::hasSdpaBwdExtensions() const
+{
+    for(const auto& desc : _operations)
+    {
+        if(desc->getType() != HIPDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR_EXT)
+        {
+            continue;
+        }
+        const auto& data = static_cast<const SdpaBwdOperationDescriptor&>(*desc).getData();
+        if(data.dsink_token_tensor_uid.has_value() || data.rng_dump_tensor_uid.has_value()
+           || data.is_deterministic_algorithm)
         {
             return true;
         }

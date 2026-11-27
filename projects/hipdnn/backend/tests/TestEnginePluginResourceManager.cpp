@@ -47,6 +47,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 using namespace hipdnn_backend;
@@ -3518,6 +3519,100 @@ struct DualEnginePluginHarness
 };
 
 } // namespace
+
+namespace
+{
+struct SdpaBwdRoutingCase
+{
+    const char* name;
+    bool admitsOldPlugin;
+    bool withSink = false;
+    bool withDsink = false;
+    bool withRngDump = false;
+    bool deterministic = false;
+};
+
+class TestEnginePluginResourceManagerSdpaBwdFloor : public TestWithParam<SdpaBwdRoutingCase>
+{
+protected:
+    static constexpr int64_t K_OLD_ENGINE = 100;
+    static constexpr int64_t K_CURRENT_ENGINE = 200;
+
+    void SetUp() override
+    {
+        using hipdnn_flatbuffers_sdk::data_objects::DataType;
+        using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+        const auto& testCase = GetParam();
+        const std::vector<int64_t> dims{2, 8, 16, 64};
+        const std::vector<int64_t> strides{8192, 1024, 64, 1};
+        const auto builder = createValidSdpaBwdGraph(dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     DataType::HALF,
+                                                     /*withScale=*/false,
+                                                     /*alibiMask=*/false,
+                                                     /*paddingMask=*/false,
+                                                     /*causalMask=*/false,
+                                                     /*overrideShapeEnabled=*/false,
+                                                     testCase.withSink,
+                                                     testCase.withDsink,
+                                                     testCase.withRngDump,
+                                                     testCase.deterministic);
+        ASSERT_NO_THROW(_graph.deserializeGraph(builder.GetBufferPointer(), builder.GetSize()));
+        ASSERT_NO_THROW(_graph.buildSerializedGraph());
+
+        EXPECT_CALL(*_plugins.firstPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.6.0"}));
+        EXPECT_CALL(*_plugins.secondPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.7.0"}));
+        ON_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .WillByDefault(Return(std::vector<int64_t>{K_OLD_ENGINE}));
+        EXPECT_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .Times(testCase.admitsOldPlugin ? 1 : 0);
+        EXPECT_CALL(*_plugins.secondPlugin, getApplicableEngineIds(K_HARNESS_SECOND_HANDLE, _))
+            .WillOnce(Return(std::vector<int64_t>{K_CURRENT_ENGINE}));
+    }
+
+    const DualEnginePluginHarness _plugins{K_OLD_ENGINE, K_CURRENT_ENGINE};
+    GraphDescriptor _graph;
+};
+} // namespace
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersEnumeration)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    const auto engineIds = resources.getApplicableEngineIds(&_graph, /*findFirst=*/false);
+    if(GetParam().admitsOldPlugin)
+    {
+        EXPECT_THAT(engineIds, UnorderedElementsAre(K_OLD_ENGINE, K_CURRENT_ENGINE));
+    }
+    else
+    {
+        EXPECT_THAT(engineIds, ElementsAre(K_CURRENT_ENGINE));
+    }
+}
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersPinnedEngine)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    EXPECT_EQ(resources.isEngineApplicable(K_OLD_ENGINE, &_graph), GetParam().admitsOldPlugin);
+    EXPECT_TRUE(resources.isEngineApplicable(K_CURRENT_ENGINE, &_graph));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SdpaBwdFeatures,
+    TestEnginePluginResourceManagerSdpaBwdFloor,
+    Values(SdpaBwdRoutingCase{"Default", true},
+           SdpaBwdRoutingCase{"SinkOnly", true, true},
+           SdpaBwdRoutingCase{"Dsink", false, true, true},
+           SdpaBwdRoutingCase{"RngDump", false, false, false, true},
+           SdpaBwdRoutingCase{"Deterministic", false, false, false, false, true}),
+    [](const TestParamInfo<SdpaBwdRoutingCase>& info) { return info.param.name; });
 
 TEST(TestEnginePluginResourceManager, GetEngineInfosUsesPluginSuppliedEngineName)
 {

@@ -356,7 +356,10 @@ multiplier. `1.5.0` adds the optional UHD prediction exports; it adds no graph r
 `cu_seq_len_q` / `cu_seq_len_kv` (cumulative sequence lengths). A plugin that
 reports `1.6.0` or newer must honor those fields or decline the graph in its applicability
 check; plugins below it are filtered out before they see the graph, because they would ignore the
-fields and run full-length attention. Phase 2 has no version assigned.
+fields and run full-length attention. `1.7.0` (`K_SDPA_BWD_EXTENSIONS_MIN_API_VERSION`)
+is the floor for SDPA backward graphs requesting a sink gradient, an RNG dump, or a deterministic
+algorithm. A plugin at or above that version must honor the request or decline the graph; a sink
+input or packed sequence-length totals alone do not raise the floor. Phase 2 has no version assigned.
 
 The backend reads each plugin's `MAJOR.MINOR.PATCH` via the existing
 `hipdnnPluginGetApiVersion(const char**)` symbol and compares it
@@ -770,7 +773,7 @@ until then engines that need them must either over-accept and report
 
 Phase 2's frontend/backend API additions are backwards-compatible
 extensions, so they ship as a **minor** plugin-SDK version bump. The
-version number is not assigned yet; `1.2.0` to `1.6.0` are taken by
+version number is not assigned yet; `1.2.0` to `1.7.0` are taken by
 other features (see [§4.5](#45-applicability-filtering)). The new
 schema field (`is_dynamic`) is additive
 (see [§4.1](#41-graph-flag)); the new optional execute symbol is

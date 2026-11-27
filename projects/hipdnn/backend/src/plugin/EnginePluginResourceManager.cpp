@@ -1181,7 +1181,8 @@ void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t execu
                                       /*isRaggedTensorEnabled=*/false,
                                       /*hasNonDefaultTensorAlignment=*/false,
                                       /*isRaggedOffsetMultiplier=*/false,
-                                      /*hasCuSeqLen=*/false),
+                                      /*hasCuSeqLen=*/false,
+                                      /*hasSdpaBwdExtensions=*/false),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        "Selected plugin API version does not support "
                        "hipdnnEnginePluginExecuteOpGraphWithOverrides.");
