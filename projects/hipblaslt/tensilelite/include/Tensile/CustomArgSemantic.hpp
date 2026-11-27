@@ -163,7 +163,9 @@ namespace TensileLite
         X_MACRO(HybridMagicShiftItersPerTileOrSKTiles) \
         X_MACRO(HybridSKItersPerWGOrSKSplit) \
         X_MACRO(HybridSKGridOrSKItersPerWI) \
-        X_MACRO(HybridSKTilesAndSplitOrSKGrid)
+        X_MACRO(HybridSKTilesAndSplitOrSKGrid) \
+        /* int32 whose bit 0 is hip::HipAMDGPU::aidPlacementBit(). */ \
+        X_MACRO(AIDPlacementBit)
 
     enum class CustomArgSemantic
     {
