@@ -892,6 +892,23 @@ static int make_cfg_nts(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
     return 0;
 }
 
+/* The W-axis halo K loop of the 3-D forward kernel. Mirrors _whalo_spec() in
+ * conv_implicit_gemm_emit.py.
+ *  102: config 58 on the fp32 16x16x4 atom (K-packed, compv3/cshuffle)
+ *  103: config 102 with the register-prefetch loop after the halo loop */
+static int make_cfg_whalo(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_tf32(58, spec, arch) != 0)
+        return -1;
+    spec->mma_dtype = NULL;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 4;
+    if(idx == 103)
+        spec->prefetch_global_regs = true;
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -942,6 +959,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 99 && idx <= 101)
     {
         if(make_cfg_nts(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 102 && idx <= 103)
+    {
+        if(make_cfg_whalo(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

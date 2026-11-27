@@ -686,7 +686,39 @@ typedef struct rocke_conv_build_ctx
     /* 3-D only (NULL in 2-D): the depth origin's pad and one filter-depth step. */
     rocke_value_t* split_neg_pD;
     rocke_value_t* split_zstep; /* dD * A_stride_di */
+
+    /* ---- W-axis halo K loop (Python whalo / _emit_whalo_loop) ---- *
+     * whalo: the kernel carries the halo loop (rocke_conv_fwd_whalo_applies
+     * and no A override); A_smem then holds whalo_rows + 1 rows. The halo A
+     * descriptor reads whalo_q0 / whalo_c_off / whalo_real_rows. While
+     * whalo_map is set, the MFMA phase reads A fragment row mi at
+     * a_row + whalo_xt, or at whalo_zero_row when the tap leaves the image. */
+    bool whalo;
+    int whalo_rows;
+    rocke_value_t* whalo_q0;
+    rocke_value_t* whalo_c_off;
+    rocke_value_t* whalo_real_rows;
+    bool whalo_map;
+    rocke_value_t* whalo_xt;
+    rocke_value_t* whalo_dw;
+    rocke_value_t* whalo_zero_row;
+    rocke_value_t* whalo_wo[ROCKE_CONV_MAX_ACCS];
+    rocke_value_t* whalo_dh_ok[ROCKE_CONV_MAX_ACCS];
 } rocke_conv_build_ctx_t;
+
+/* Python fwd_whalo_rows: tile_m + XMAX - 1 rounded up to whole A loader
+ * passes (the rows the halo loop loads; A_smem adds one zero row). */
+int rocke_conv_fwd_whalo_rows(const rocke_implicit_gemm_conv_spec_t* spec);
+
+/* Python fwd_whalo_applies: whether the forward kernel of spec carries the
+ * W-axis halo K loop (3-D, MFMA register-staged plain loop, gfx950, narrow N
+ * tile, and the taller A tile still fits the LDS). */
+bool rocke_conv_fwd_whalo_applies(const rocke_implicit_gemm_conv_spec_t* spec, const char* arch);
+
+/* Python _emit_whalo_loop: emits the halo loop, then points ctx->acc_inits at
+ * its results and ctx->kloop_k_lo at the plain loop's start (K_gemm when the
+ * halo loop ran, 0 otherwise). */
+void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx);
 
 /* Python mul_u24: x * y with both operands masked to 24 bits so the backend
  * selects v_mul_u32_u24. Only for terms the host bounds (conv_args.MUL24_REDUCTION_LIMIT). */

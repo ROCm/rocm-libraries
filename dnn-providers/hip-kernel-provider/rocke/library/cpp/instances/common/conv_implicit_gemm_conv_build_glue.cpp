@@ -653,6 +653,15 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                                     &ctx->presplit_row,
                                     &ctx->presplit_col);
 
+    /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
+     * rows plus one zero row). */
+    ctx->whalo = rocke_conv_fwd_whalo_applies(spec, ctx->arch)
+                 && !(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->a_mhw_index_fn != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->m_index_fn != NULL);
+    ctx->whalo_rows = ctx->whalo ? rocke_conv_fwd_whalo_rows(spec) : ctx->block_m;
+
     /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride);
      * a pre-split tile is bf16 (rows, 2 * row_stride). */
     {
@@ -661,7 +670,7 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         const int cols = ctx->tf32_presplit ? ctx->presplit_row : ctx->lds_layout.row_stride;
         int a_shape[2];
         int b_shape[2];
-        a_shape[0] = ctx->block_m;
+        a_shape[0] = ctx->whalo ? ctx->whalo_rows + 1 : ctx->block_m;
         a_shape[1] = cols;
         b_shape[0] = ctx->block_n;
         b_shape[1] = cols;
@@ -1078,6 +1087,8 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv(rocke_ir_builder_t* b,
      *                                  affects schedule hints inside mfma)
      *   else (async)  -> kloop_async  (SoftwarePipeline.run_ping_pong over
      *                                  AsyncTileLoader; no scf.for_iter) */
+    if(ctx.whalo)
+        rocke_conv_emit_kloop_whalo(&ctx);
     if(spec->unroll_k)
     {
         rocke_conv_emit_kloop_unroll(&ctx);

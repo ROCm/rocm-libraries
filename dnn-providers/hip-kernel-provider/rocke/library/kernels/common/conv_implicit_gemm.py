@@ -931,6 +931,67 @@ def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
     return ""
 
 
+# W-axis halo K loop of the 3-D forward kernel (``_emit_whalo_loop``). At
+# stride 1 with an output the size of the input, the A rows a K tile of tap
+# (z, y, x) reads are the input pixels m + S(z, y) + x - pW of the tile's
+# output pixels m: one contiguous run per (z, y), shifted by one row per x.
+# The loop stages that run once per (z, y) tap row and channel chunk and has
+# every x tap read it at a row shift, so an A element is loaded and (TF32)
+# split once instead of once per x tap. Built next to the plain K loop, which
+# serves every problem the halo loop does not (a runtime choice), on the
+# arches it was measured on; filters up to _FWD_WHALO_XMAX wide.
+_FWD_WHALO_ARCHES = ("gfx950",)
+_FWD_WHALO_XMAX = 3
+# The loop pays off where A dominates the K tile: narrow N tiles, and (a
+# runtime condition) one N tile covering every output channel of a group.
+_FWD_WHALO_MAX_TILE_N = 64
+
+
+def fwd_whalo_rows(spec: ImplicitGemmConvSpec) -> int:
+    """Rows the halo loop loads: ``tile_m + _FWD_WHALO_XMAX - 1`` rounded up
+    to whole A loader passes. The A tile holds them plus one zero row."""
+    per_pass = max(1, spec.block_size * _sync_load_vecs(spec)[0] // spec.tile_k)
+    need = spec.tile_m + _FWD_WHALO_XMAX - 1
+    return -(-need // per_pass) * per_pass
+
+
+def fwd_whalo_applies(spec: ImplicitGemmConvSpec, arch: str) -> bool:
+    """Whether the forward kernel of ``spec`` carries the W-axis halo K loop.
+
+    3-D, the MFMA register-staged plain K loop (no async DMA, unroll_k,
+    wavelet, split-K, group merge or pointwise path) on an arch of
+    ``_FWD_WHALO_ARCHES``, and only when the taller A tile still fits the
+    LDS, so the spec's validity never depends on it. Mirrors
+    ``rocke_conv_fwd_whalo_applies`` in the C++ engine.
+    """
+    from rocke.core.arch import ArchTarget
+
+    p = spec.problem
+    if not (
+        arch in _FWD_WHALO_ARCHES
+        and p.is_3d
+        and not p.is_pointwise
+        and spec.wave_size == 64
+        and not spec.async_dma
+        and not spec.unroll_k
+        and spec.pipeline in ("mem", "compv3", "compv4")
+        and spec.group_merge == 1
+        and spec.split_k == 1
+        and spec.tile_n <= _FWD_WHALO_MAX_TILE_N
+    ):
+        return False
+    total, ab_bytes, c_lds, double = implicit_gemm_lds_bytes(spec)
+    row_bytes = spec.effective_lds_layout().row_stride * (
+        4 if spec.data.dtype_a == "fp32" else 2
+    )
+    extra = (fwd_whalo_rows(spec) + 1 - spec.tile_m) * row_bytes
+    no_alias = spec.cshuffle_no_alias
+    halo_total = (
+        (ab_bytes + extra + c_lds) if no_alias else max(ab_bytes + extra, c_lds)
+    )
+    return ArchTarget.from_gfx(arch).fits_lds(halo_total)
+
+
 def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for ``spec`` on ``arch``.
 
@@ -1735,7 +1796,21 @@ def _build_implicit_gemm_conv_impl(
     else:
         smem_dtype_a, smem_dtype_b = ir_dtype_a, ir_dtype_b
         _smem_shape = lds_layout.storage_shape
-    A_smem = b.smem_alloc(smem_dtype_a, _smem_shape(block_m), name_hint="A_smem")
+    # The W-axis halo K loop (fwd_whalo_applies) stages a taller A tile: its
+    # loaded rows plus one zero row.
+    whalo = (
+        fwd_whalo_applies(spec, arch)
+        and a_load_override is None
+        and a_operand_override is None
+        and a_mhw_index_fn is None
+        and m_index_fn is None
+    )
+    whalo_rows = fwd_whalo_rows(spec) if whalo else block_m
+    A_smem = b.smem_alloc(
+        smem_dtype_a,
+        _smem_shape(whalo_rows + 1 if whalo else block_m),
+        name_hint="A_smem",
+    )
     B_smem = b.smem_alloc(smem_dtype_b, _smem_shape(block_n), name_hint="B_smem")
     # Async DMA only buys overlap when there is a second buffer to
     # write into while the MFMA phase reads from the first. Force
@@ -2354,7 +2429,7 @@ def _build_implicit_gemm_conv_impl(
         return new_accs
 
     def emit_mfma_phase(
-        A_src: Value, B_src: Value, iter_vars: Sequence[Value]
+        A_src: Value, B_src: Value, iter_vars: Sequence[Value], a_row_map=None
     ) -> List[Value]:
         """One K-tile worth of MFMAs across all per-warp atom positions.
 
@@ -2394,6 +2469,9 @@ def _build_implicit_gemm_conv_impl(
                 a_row = b.add(
                     warp_m_off, b.add(b.const_i32(mi * spec.warp_tile_m), m_in_atom)
                 )
+                if a_row_map is not None:
+                    # The W-halo loop: the tap's row of the staged A run.
+                    a_row = a_row_map(mi, a_row)
                 if presplit:
                     a_rows.append(
                         _tf32_presplit_frag(
@@ -2747,6 +2825,167 @@ def _build_implicit_gemm_conv_impl(
         )
         return b.kernel
 
+    def _emit_whalo_loop(accs_in):
+        """The W-axis halo K loop; returns ``(accs, k_lo)`` for the plain loop.
+
+        Runs when the problem allows it (stride 1 in every axis and W
+        dilation 1, an output the size of the input, packed NDHWC input,
+        ``cpg % tile_k == 0`` so a K tile is one tap, ``1 < X <= XMAX``, one
+        N tile per group: ``kpg <= tile_n``) and
+        then covers the whole reduction: the plain loop that follows starts
+        at ``K_gemm`` and runs no iteration. Otherwise it runs no iteration
+        and the plain loop starts at 0.
+
+        Per (z, y) tap row and channel chunk, LDS row r of A holds input
+        pixel q0 + r, q0 = m0 + S(z, y) - pW with S(z, y) = (z*dD - pD)*Hi*Wi
+        + (y*dH - pH)*Wi (linear NDHWC pixels; the output pixel index m of a
+        same-size output is the input's). Tap x then reads row i + x for
+        output row i. A row whose input pixel (do + z*dD - pD, ho + y*dH -
+        pH, wo + x - pW) leaves the image reads the zero row instead: the
+        bounds are per fragment row, the staged run itself is only bounded
+        by the tensor.
+        """
+        c1 = b.const_i32(1)
+        ok = b.cmp_eq(p_sW, c1)
+        for cond in (
+            b.cmp_eq(p_dW, c1),
+            b.cmp_eq(p_sH, c1),
+            b.cmp_eq(p_sD, c1),
+            b.cmp_lt(c1, p_X),
+            b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
+            b.cmp_lt(p_kpg, b.const_i32(block_n + 1)),
+            b.cmp_eq(p_Wo, p_Wi),
+            b.cmp_eq(p_Ho, p_Hi),
+            b.cmp_eq(p_Do, p_Di),
+            b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
+            b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
+            b.cmp_eq(p_A_stride_di, b.mul(p_Hi, p_A_stride_hi)),
+            b.cmp_eq(p_A_stride_n, b.mul(p_Di, p_A_stride_di)),
+        ):
+            ok = b.land(ok, cond)
+        n_zy = b.select(ok, b.mul(p_Z, p_Y), c0)
+        plain_lo = b.select(ok, c_K_gemm, c0)
+        zero_row = b.const_i32(whalo_rows)
+        # The rows a tile really needs; the loader's last pass may run past.
+        real_rows = b.add(b.const_i32(block_m - 1), p_X)
+        hw_i = b.mul(p_Hi, p_Wi)
+        x_cpg = b.mul(p_X, p_cpg)
+        # Zero row: every thread writes the same zeros (benign); the first
+        # barrier of the loop orders it before any read, and the loader never
+        # writes it.
+        row_len = _smem_shape(1)[1]
+        zvec = 8 if row_len % 8 == 0 else 4
+        zcol = b.mul(b.mod(tid, b.const_i32(row_len // zvec)), b.const_i32(zvec))
+        b.smem_store_vN(A_smem, [zero_row, zcol], b.zero_vec(smem_dtype_a, zvec), zvec)
+        # (do, ho, wo) of every fragment row, once.
+        decoded = decode_mfma_lanes(b, atom, lane)
+        warp_m_off = grid.warp_m_off(b)
+        frag_pix = []
+        for mi in range(mfmas_m):
+            a_row = b.add(
+                warp_m_off, b.add(b.const_i32(mi * spec.warp_tile_m), decoded.m_in_atom)
+            )
+            m_val = b.add(block_m_off_v, a_row)
+            q_wo, wo = magic_divmod(
+                b,
+                m_val,
+                params["p_magic_m_Wo_mult"],
+                params["p_magic_m_Wo_shift"],
+                p_Wo,
+            )
+            q_ho, ho = magic_divmod(
+                b,
+                q_wo,
+                params["p_magic_m_Ho_mult"],
+                params["p_magic_m_Ho_shift"],
+                p_Ho,
+            )
+            _, do = magic_divmod(
+                b,
+                q_ho,
+                params["p_magic_m_Do_mult"],
+                params["p_magic_m_Do_shift"],
+                p_Do,
+            )
+            frag_pix.append((do, ho, wo))
+        halo_loader = CoalescedTileLoader(
+            tile_rows=whalo_rows,
+            tile_cols=block_k,
+            block_size=threads,
+            load_vec=load_vec_a,
+            elem_dtype=ir_dtype_a,
+        )
+        cap: dict = {}
+
+        def halo_a(b_: IRBuilder, row: Value, col: Value):
+            q = b_.add(cap["q0"], row)
+            valid = b_.land(b_.cmp_ult(q, p_M), b_.cmp_lt(row, real_rows))
+            off = b_.add(b_.add(b_.mul(q, p_A_stride_wi), cap["c_off"]), col)
+            return off, valid
+
+        def store_tile(loader, dst: Value, staged) -> None:
+            if presplit:
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b, dst, row, col, v, loader.load_vec, presplit_col
+                    )
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=staged)
+
+        def named(tag: str, vals) -> list:
+            return [(f"{name}{tag}", v) for (name, _), v in zip(accs_in, vals)]
+
+        zy_for = b.scf_for_iter(c0, n_zy, c1, accs_in, iv_name="zy")
+        with zy_for as (zy, zy_vars):
+            z = b.div(zy, p_Y)
+            y = b.sub(zy, b.mul(z, p_Y))
+            dz = b.sub(b.mul(z, p_dD), p_pD)
+            dy = b.sub(b.mul(y, p_dH), p_pH)
+            shift_zy = b.add(b.mul(dz, hw_i), b.mul(dy, p_Wi))
+            cap["q0"] = b.sub(b.add(block_m_off_v, shift_zy), p_pW)
+            dh_ok = [
+                b.land(b.cmp_ult(b.add(do, dz), p_Di), b.cmp_ult(b.add(ho, dy), p_Hi))
+                for do, ho, _ in frag_pix
+            ]
+            k_zy = b.mul(zy, x_cpg)
+            cc_for = b.scf_for_iter(
+                c0, p_cpg, c_block_k, named("_c", zy_vars), iv_name="cc"
+            )
+            with cc_for as (cc, cc_vars):
+                cap["c_off"] = b.add(a_group_base, cc) if grouped else cc
+                a_st = halo_loader.load_global(
+                    b, tid=tid, descriptor=halo_a, rsrc=a_rsrc
+                )
+                store_tile(halo_loader, A_smem, a_st)
+                x_for = b.scf_for_iter(c0, p_X, c1, named("_x", cc_vars), iv_name="xt")
+                with x_for as (xt, x_vars):
+                    k_off_capture[0] = b.add(b.add(k_zy, b.mul(xt, p_cpg)), cc)
+                    b_st = b_sync_loader.load_global(
+                        b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+                    )
+                    store_tile(b_sync_loader, B_smem, b_st)
+                    b.sync()
+                    dw = b.sub(xt, p_pW)
+
+                    def row_map(mi: int, a_row: Value) -> Value:
+                        w_ok = b.cmp_ult(b.add(frag_pix[mi][2], dw), p_Wi)
+                        return b.select(
+                            b.land(dh_ok[mi], w_ok), b.add(a_row, xt), zero_row
+                        )
+
+                    new_accs = emit_mfma_phase(
+                        A_smem, B_smem, list(x_vars), a_row_map=row_map
+                    )
+                    b.sync()
+                    b.scf_yield(*new_accs)
+                b.scf_yield(*x_for.results)
+            b.scf_yield(*cc_for.results)
+        return named("", zy_for.results), plain_lo
+
+    plain_lo = c0
+    if whalo:
+        accs, plain_lo = _emit_whalo_loop(accs)
+
     if spec.unroll_k:
         # Double-buffered K-loop software pipeline.
         #
@@ -2813,7 +3052,7 @@ def _build_implicit_gemm_conv_impl(
                 "prefetch_global_regs does not support a_load_override: the "
                 "override stages A itself"
             )
-        k_lo_v, k_hi_v = (split_k_lo, split_k_hi) if split else (c0, c_K_gemm)
+        k_lo_v, k_hi_v = (split_k_lo, split_k_hi) if split else (plain_lo, c_K_gemm)
 
         def _load_regs(k_off):
             k_off_capture[0] = k_off
@@ -2860,7 +3099,7 @@ def _build_implicit_gemm_conv_impl(
         for_op = (
             b.scf_for_iter(split_k_lo, split_k_hi, c_block_k, accs, iv_name="k0")
             if split
-            else b.scf_for_iter(c0, c_K_gemm, c_block_k, accs, iv_name="k0")
+            else b.scf_for_iter(plain_lo, c_K_gemm, c_block_k, accs, iv_name="k0")
         )
         with for_op as (k0, iter_vars):
             emit_load_phase(k0, A_smem, B_smem)

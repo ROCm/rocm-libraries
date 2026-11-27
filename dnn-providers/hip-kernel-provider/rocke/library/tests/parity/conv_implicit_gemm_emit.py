@@ -618,6 +618,8 @@ def _spec_raw(idx: int):
         return _pgr_spec(idx)
     if 99 <= idx <= 101:
         return _nts_spec(idx)
+    if 102 <= idx <= 103:
+        return _whalo_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1026,6 +1028,27 @@ def _nts_spec(idx: int):
         {99: 86, 100: 95, 101: 55}[idx]
     )
     return replace(spec, nontemporal_store=True), arch
+
+
+# The W-axis halo K loop of the 3-D forward kernel (fwd_whalo_applies); the
+# TF32 3-D config 58 already takes it with pre-split tiles. Keep in lockstep
+# with make_cfg_whalo() in conv_implicit_gemm_emit.c.
+#  102: config 58 on the fp32 16x16x4 atom (K-packed, compv3/cshuffle)
+#  103: config 102 with the register-prefetch loop after the halo loop
+
+
+def _whalo_spec(idx: int):
+    spec, arch = _tf32_spec(58)
+    spec = replace(
+        spec,
+        data=ConvDataSpec("fp32", "fp32", "fp32"),
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=4,
+    )
+    if idx == 103:
+        spec = replace(spec, prefetch_global_regs=True)
+    return spec, arch
 
 
 def main() -> int:

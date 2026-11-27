@@ -728,6 +728,129 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
 
 
 @unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdWHalo(unittest.TestCase):
+    """The W-axis halo K loop of the 3-D forward kernel (fwd_whalo_applies)
+    against an fp64 reference: several channel chunks, an odd W and image
+    and batch edges inside one M tile, depth / height dilation, a partial N
+    tile, on the K-packed fp32 and the pre-split TF32 phases."""
+
+    # (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn)
+    _TILES = (
+        (128, 32, 32, 4, 1, 16),
+        (64, 64, 32, 2, 2, 16),
+        (64, 32, 64, 2, 1, 32),
+    )
+    _CASES = (
+        _Shape(
+            "3d_N2D3H5W7C64K32",
+            N=2,
+            Hi=5,
+            Wi=7,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=3,
+            Z=3,
+            sD=1,
+            pD=1,
+            dD=1,
+        ),
+        _Shape(
+            "3d_dil2_N1D5H6W5C64K16",
+            N=1,
+            Hi=6,
+            Wi=5,
+            C=64,
+            K=16,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=1,
+            dH=2,
+            Di=5,
+            Z=3,
+            sD=1,
+            pD=2,
+            dD=2,
+        ),
+        _Shape(
+            "3d_Z1_N1D2H6W9C64K24",
+            N=1,
+            Hi=6,
+            Wi=9,
+            C=64,
+            K=24,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=2,
+            Z=1,
+            sD=1,
+            pD=0,
+            dD=1,
+        ),
+    )
+
+    def test_whalo(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            fwd_whalo_applies,
+        )
+
+        for tile in self._TILES:
+            tile_m, tile_n, tile_k, warp_m, warp_n, wt = tile
+            # The tile really carries the halo loop it is meant to cover.
+            probe = ImplicitGemmConvSpec(
+                problem=ConvProblem(
+                    N=1,
+                    Hi=6,
+                    Wi=6,
+                    C=64,
+                    K=32,
+                    Y=3,
+                    X=3,
+                    pH=1,
+                    pW=1,
+                    Di=4,
+                    Z=3,
+                    sD=1,
+                    pD=1,
+                    dD=1,
+                ),
+                data=ConvDataSpec("fp32", "fp32", "fp32"),
+                tile_m=tile_m,
+                tile_n=tile_n,
+                tile_k=tile_k,
+                warp_m=warp_m,
+                warp_n=warp_n,
+                warp_tile_m=wt,
+                warp_tile_n=wt,
+                warp_tile_k=4 if wt == 16 else 2,
+                pipeline="mem",
+            )
+            self.assertTrue(fwd_whalo_applies(probe, "gfx950"), tile)
+            for dtype in _FP32_DTYPES:
+                for shape in self._CASES:
+                    for pipeline in ("mem", "compv4"):
+                        with self.subTest(
+                            tile=tile, dtype=dtype, shape=shape.id, pipeline=pipeline
+                        ):
+                            ok, why = _run_one(
+                                GPU_ARCH, shape, dtype, pipeline, "cshuffle", tile=tile
+                            )
+                            self.assertTrue(ok, why)
+                            self.assertFalse(why.startswith("skip"), why)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
 class TestConvFwdFp32KPack(unittest.TestCase):
     """The K-packed fp32 MFMA phase (``_fwd_f32_k_pack``) against an fp64
     reference: both fp32 atoms, a K step of four atoms and of two, the

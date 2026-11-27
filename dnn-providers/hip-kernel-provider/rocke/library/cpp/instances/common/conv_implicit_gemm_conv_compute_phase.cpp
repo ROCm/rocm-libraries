@@ -677,6 +677,16 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
                 b,
                 warp_m_off,
                 rocke_b_add(b, rocke_b_const_i32(b, mi * spec->warp_tile_m), m_in_atom));
+            if(ctx->whalo_map)
+            {
+                /* Python _emit_whalo_loop row_map: the tap's row of the staged
+                 * A run, or the zero row when the tap leaves the image. */
+                rocke_value_t* wi = rocke_b_add(b, ctx->whalo_wo[mi], ctx->whalo_dw);
+                rocke_value_t* w_ok = rocke_b_cmp_ult(b, wi, ctx->p_Wi);
+                rocke_value_t* tap_ok = rocke_b_land(b, ctx->whalo_dh_ok[mi], w_ok);
+                rocke_value_t* shifted = rocke_b_add(b, a_row, ctx->whalo_xt);
+                a_row = rocke_b_select(b, tap_ok, shifted, ctx->whalo_zero_row);
+            }
             if(ctx->tf32_presplit)
             {
                 rocke_conv_tf32_presplit_frag(b,
