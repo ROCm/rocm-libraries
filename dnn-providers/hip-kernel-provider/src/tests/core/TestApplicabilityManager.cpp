@@ -1709,15 +1709,15 @@ TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17
     using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
     using hipdnn_test_sdk::utilities::sdpa::withRaggedTensors;
 
-    constexpr int64_t priorEngine = 0x4005;
-    constexpr int64_t currentEngine = 0x4006;
+    constexpr int64_t PRIOR_ENGINE = 0x4005;
+    constexpr int64_t CURRENT_ENGINE = 0x4006;
     WorkerBudget budget{8};
     ApplicabilityPool pool{budget};
     ApplicabilityManager manager{pool};
-    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(priorEngine, true, _journal),
+    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(PRIOR_ENGINE, true, _journal),
                       "opted in at 1.6.0",
                       Version{std::string("1.6.0")});
-    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(currentEngine, true, _journal),
+    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(CURRENT_ENGINE, true, _journal),
                       "opted in at 1.7.0",
                       Version{std::string("1.7.0")});
 
@@ -1736,7 +1736,7 @@ TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17
         std::string_view floor;
         Feature feature;
     };
-    constexpr std::array cases{
+    constexpr std::array CASES{
         Case{"default backward", "1.0.0", Feature::NONE},
         Case{"sink only", "1.0.0", Feature::SINK},
         Case{"dSink with its required sink", "1.7.0", Feature::DSINK},
@@ -1747,7 +1747,7 @@ TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17
     // BSHD strides also let the packed-totals control use real ragged offsets.
     const std::vector<int64_t> dims{2, 8, 16, 64};
     const std::vector<int64_t> strides{8192, 64, 512, 1};
-    for(const auto& c : cases)
+    for(const auto& c : CASES)
     {
         SCOPED_TRACE(c.name);
         const bool withPackedTotals = c.feature == Feature::PACKED_TOTALS;
@@ -1783,8 +1783,8 @@ TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17
         EXPECT_EQ(graphSchemaFloor(graph).str(), c.floor);
 
         const auto expected = c.floor == "1.7.0"
-                                  ? std::vector<int64_t>{currentEngine}
-                                  : inIterationOrder(manager, {priorEngine, currentEngine});
+                                  ? std::vector<int64_t>{CURRENT_ENGINE}
+                                  : inIterationOrder(manager, {PRIOR_ENGINE, CURRENT_ENGINE});
         _journal.clear();
         EXPECT_EQ(manager.getApplicableEngineIds(_handle, graph), expected);
         std::vector<int64_t> called;
