@@ -2863,7 +2863,7 @@ double compute_tile_latency(const problem_t& problem,
 
   // L_main — steady-state main iters with load + compute overlap.  Falls
   // back to additive (non-overlapped) mode when pgr <= 1.  On gfx1151 a PGR 1 kernel was
-  // measured to overlap as well (full kernel time = compute-only time).
+  // measured to overlap as well (full kernel time about max(compute-only, memory-only)).
   const bool additive_iter =
       pgr <= 0 || (pgr == 1 && hardware.arch != hardware_t::architecture_t::gfx1151);
   const double L_mem_stream         = L_mem * static_cast<double>(num_main_iters);

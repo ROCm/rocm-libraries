@@ -234,8 +234,8 @@ struct heuristic_defaults_t {
   static constexpr double GFX1250_FIT_EPILOGUE_OCC_SATURATION_DEV = 2.0;
 
   /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
-  /// cycles (it tracks the shader clock).  Fitted to memory-only kernel timings
-  /// (tests/test_gemm.cpp, gfx1151 L_mem reference).
+  /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
+  /// L_mem reference); a shader-clock sweep of one of them kept the cycles nearly constant.
   static constexpr double GFX1151_LOAD_LATENCY_CYCLES = 1050.0;
 };
 
