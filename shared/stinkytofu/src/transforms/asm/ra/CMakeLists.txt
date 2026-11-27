@@ -10,6 +10,7 @@ target_sources(stinkytofu_objs PRIVATE
     AllocationVerifier.cpp
     AllocatorRegistry.cpp
     LegacyColoring.cpp
+    LiveRangeSplit.cpp
     LoopPressure.cpp
     RegisterAllocationConfig.cpp
     RegisterAllocationPass.cpp

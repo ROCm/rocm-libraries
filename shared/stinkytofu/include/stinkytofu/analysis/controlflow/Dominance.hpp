@@ -61,4 +61,9 @@ struct DominanceInfo {
 /// Returns an empty DominanceInfo if the function has no blocks.
 STINKYTOFU_EXPORT DominanceInfo computeDominanceInfo(Function& func);
 
+/// True when every path from the entry to \p block passes through \p top, so a
+/// block dominates itself. False when \p dominance does not know either block.
+STINKYTOFU_EXPORT bool dominates(const DominanceInfo& dominance, const BasicBlock* top,
+                                 const BasicBlock* block);
+
 }  // namespace stinkytofu

@@ -129,4 +129,17 @@ DominanceInfo computeDominanceInfo(Function& func) {
     return info;
 }
 
+bool dominates(const DominanceInfo& dominance, const BasicBlock* top, const BasicBlock* block) {
+    const auto above = dominance.rpoIndex.find(top);
+    const auto at = dominance.rpoIndex.find(block);
+    if (above == dominance.rpoIndex.end() || at == dominance.rpoIndex.end()) return false;
+    unsigned node = at->second;
+    while (node != above->second) {
+        if (node == 0) return false;
+        node = dominance.idom[node];
+        if (node == DominanceInfo::kUndef) return false;
+    }
+    return true;
+}
+
 }  // namespace stinkytofu

@@ -55,6 +55,13 @@ struct RegisterAllocationOptions {
     /// some bases as a placement rule (see AllocationRules).
     RegClassSet allocate = RegClassSet::only(RegType::V);
 
+    /// When colouring every class in `allocate` is refused, colour the SGPRs
+    /// alone and leave every VGPR where the producer put it (`classes=auto`).
+    /// The two classes have separate files, so a VGPR refusal says nothing
+    /// about the SGPR colouring, and a kernel that needs its SGPRs compacted to
+    /// fit its budget still gets that.
+    bool scalarsAlone = false;
+
     /// When non-empty, only values whose live range lies entirely before this
     /// block's end slot may move. The label matches BasicBlock::getLabel(); a
     /// leading '^' is ignored. Empty means the whole function.
@@ -100,8 +107,24 @@ struct RegisterAllocationOptions {
     /// allocators plan, and only on a target that selects banks this way;
     /// elsewhere it is Any. A planned colouring that is refused gives way to one
     /// made without the plan.
-    enum class Quadrant { Any, Prefer, Plan };
+    ///
+    /// Auto colours as Any does and, only when every placement and allocator
+    /// refuses that way, tries Prefer and then Plan, each with every placement
+    /// and allocator again. Where VGPR banks are not selected this way, or no
+    /// VGPR is allocated, it is Any alone.
+    enum class Quadrant { Any, Prefer, Plan, Auto };
     Quadrant quadrant = Quadrant::Any;
+
+    /// Which colouring to keep when more than one would do.
+    ///
+    /// First keeps the first that colours, in the order of the bank choices,
+    /// the matrix placements and the allocators. Best does too, unless that
+    /// colouring runs fewer waves than the VGPR peak allows, a near miss: then
+    /// every allocator of the chain is tried under every bank choice Quadrant
+    /// allows, within the placement that coloured, and the one that runs the
+    /// most waves is kept, the earlier of equals.
+    enum class Occupancy { First, Best };
+    Occupancy occupancy = Occupancy::First;
 
     /// How matrix operands are placed, chosen among the rules the architecture
     /// tags with a matrix role (MatrixRole), so no architecture's rule is named
@@ -119,6 +142,31 @@ struct RegisterAllocationOptions {
     /// refuses Shape and Accumulators, and Auto there is Pin alone.
     enum class Matrix { Pin, Accumulators, Shape, Auto };
     Matrix matrix = Matrix::Pin;
+
+    /// Whether a refused colouring is split
+    /// (docs/developer/register-allocation-live-range-splitting.md).
+    ///
+    /// Off does nothing. Report asks each refusing allocator what stopped it
+    /// and says, in a SplitAdvice remark per refusal, which split would reach
+    /// it and what it would cost. It edits nothing.
+    ///
+    /// Merges also makes the merge splits it plans: when no allocator colours
+    /// the function, it inserts their copies, lifts again and colours again,
+    /// for up to splitRounds rounds and splitCopies copies in all. A round that
+    /// colours is applied and its unneeded copies erased; when none does, the
+    /// copies are erased and the first refusal stands. It edits only when the
+    /// colouring is applied and the whole function may move, and otherwise
+    /// reports as Report does.
+    ///
+    /// All also makes the local splits, and lets any split put its copies in a
+    /// loop body, where they run on every trip.
+    enum class Split { Off, Report, Merges, All };
+    Split split = Split::Off;
+    uint32_t splitRounds = 16;
+    uint32_t splitCopies = 1024;
+    /// A colouring that keeps more split copies than this in loop bodies,
+    /// where each runs on every trip, is refused.
+    uint32_t splitLoopCopies = 256;
 
     bool applyToOperands = false;  // false = shadow
     bool verify = true;

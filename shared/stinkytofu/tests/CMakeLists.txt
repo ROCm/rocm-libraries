@@ -96,6 +96,7 @@ set(UNIT_ASM_TEST_FILES
     unit/ra/AllocationRulesRegistryTest.cpp
     unit/ra/ExecMaskedWriteTieTest.cpp
     unit/ra/Gfx1250AllocationRulesTest.cpp
+    unit/ra/LiveRangeSplitTest.cpp
     unit/ra/LoopPressureTest.cpp
     unit/ra/RegisterAllocationConfigTest.cpp
     unit/ra/RegisterAllocationPassTest.cpp

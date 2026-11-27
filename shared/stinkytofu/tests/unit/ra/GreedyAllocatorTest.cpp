@@ -424,10 +424,81 @@ TEST_F(GreedyAllocatorTest, FailsWhenNoRegisterIsLeft) {
 
     const std::string error = colourError(setup);
     EXPECT_TRUE(contains(error, "no v register is free")) << error;
-    EXPECT_TRUE(contains(error, "splitting and spilling are not implemented")) << error;
+    EXPECT_TRUE(contains(error,
+                         "legal base(s) before occupancy); splitting is up to split=, "
+                         "and spilling is not implemented"))
+        << error;
     // Failing is not mutating: the function still carries the SSA it was lifted
     // with, and no operand was touched.
     EXPECT_TRUE(func->hasAttachedSSA());
+}
+
+TEST_F(GreedyAllocatorTest, ARefusalAdvisesWhoHoldsEachRegisterItNeeded) {
+    // The refusal above, read as a split planner reads it. The value defined
+    // first needs v0 or v1 while the live-ins still hold both, so each of its
+    // two bases is blocked, and the advice says by whom and whether it can move.
+    BasicBlock* entry = block("entry");
+    createVAddInBlock(entry, kRaTestArch, 2, 0, 1);
+    createVAddInBlock(entry, kRaTestArch, 3, 0, 1);
+    createVAddInBlock(entry, kRaTestArch, 4, 2, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func);
+    ASSERT_NO_FATAL_FAILURE(keepOnlyFirstVgprs(setup, 2));
+    AllocationContext advising = setup.context();
+    SplitAdvice advice;
+    advising.splitAdvice = &advice;
+
+    GreedyAllocator allocator;
+    ASSERT_TRUE(allocator.allocate(advising).hasError());
+    ASSERT_FALSE(advice.empty());
+    EXPECT_EQ(advice.regClass, RegType::V);
+    EXPECT_EQ(advice.width, 1u);
+    EXPECT_FALSE(advice.capped);
+    EXPECT_FALSE(advice.ceiling.has_value());
+    ASSERT_EQ(advice.members.size(), 1u);
+    // The dispatch wrote v0, so the live-in there cannot move, while nothing
+    // wrote v1: the base only movable values hold comes first.
+    ASSERT_EQ(advice.bases.size(), 2u);
+    EXPECT_EQ(advice.bases[0].base, 1u);
+    EXPECT_EQ(advice.bases[1].base, 0u);
+    const auto pinned = [](const SplitAdvice::Blocker& blocker) { return blocker.pinned; };
+    EXPECT_TRUE(
+        std::none_of(advice.bases[0].blockers.begin(), advice.bases[0].blockers.end(), pinned));
+    EXPECT_TRUE(
+        std::any_of(advice.bases[1].blockers.begin(), advice.bases[1].blockers.end(), pinned));
+    for (const SplitAdvice::Base& base : advice.bases) {
+        ASSERT_FALSE(base.blockers.empty()) << "base " << base.base;
+        for (const SplitAdvice::Blocker& blocker : base.blockers) {
+            EXPECT_EQ(blocker.member, advice.members.front().first);
+            EXPECT_EQ(blocker.index, base.base);
+            EXPECT_LT(blocker.overlap.start, blocker.overlap.end);
+            EXPECT_TRUE(setup.intervals().overlap(blocker.member, blocker.value));
+            // Every block here is one value, so its pin is that value's.
+            EXPECT_EQ(blocker.pinned, setup.constraints().isPinned(blocker.value))
+                << "%" << blocker.value << " at base " << base.base;
+        }
+    }
+}
+
+TEST_F(GreedyAllocatorTest, AColouringLeavesNoAdvice) {
+    // Advice describes the refusal that is returned. A run that colours
+    // returns none, so whatever the caller left in the slot is cleared.
+    BasicBlock* entry = block("entry");
+    createVAddInBlock(entry, kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func);
+    AllocationContext advising = setup.context();
+    SplitAdvice advice;
+    advice.members.emplace_back(1, 0);
+    advice.width = 1;
+    advising.splitAdvice = &advice;
+
+    GreedyAllocator allocator;
+    ASSERT_TRUE(allocator.allocate(advising).hasValue());
+    EXPECT_TRUE(advice.empty());
+    EXPECT_TRUE(advice.bases.empty());
 }
 
 TEST_F(GreedyAllocatorTest, ColouringIsDeterministic) {
@@ -570,6 +641,39 @@ TEST_F(GreedyAllocatorTest, ACappedBlockTakesItsBankBeforeOthersCanFillIt) {
                 << coloured.toString();
         }
     }
+}
+
+TEST_F(GreedyAllocatorTest, ACappedRefusalIsAdvisedUnderItsCeiling) {
+    // Two scale pairs need four registers of the first bank and two are left,
+    // v251 and v252, so the pair placed second is refused in the capped phase.
+    // The advice says it was capped, and names the first pair as what holds
+    // the one base the second could take.
+    BasicBlock* entry = block("entry");
+    defineVgprs(entry, /*base=*/130, /*count=*/2);
+    defineVgprs(entry, /*base=*/140, /*count=*/2);
+    createWmmaScale16(entry, /*dst=*/100, /*a=*/300, /*b=*/320, /*scaleA=*/130, /*scaleB=*/140);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V));
+    setup.target().reserve(RegType::V, /*first=*/0, /*count=*/251);
+    setup.target().reserve(RegType::V, /*first=*/253, /*count=*/3);
+    AllocationContext advising = setup.context();
+    SplitAdvice advice;
+    advising.splitAdvice = &advice;
+
+    GreedyAllocator allocator;
+    const Expected<AllocationResult> result = allocator.allocate(advising);
+    ASSERT_TRUE(result.hasError());
+    EXPECT_TRUE(contains(result.getError(), "at or below index 255")) << result.getError();
+    ASSERT_FALSE(advice.empty());
+    EXPECT_TRUE(advice.capped);
+    EXPECT_EQ(advice.ceiling, std::optional<uint32_t>(kVgprBankSize - 1));
+    EXPECT_EQ(advice.width, 2u);
+    ASSERT_EQ(advice.bases.size(), 1u);
+    EXPECT_EQ(advice.bases.front().base, 251u);
+    EXPECT_EQ(advice.bases.front().blockers.size(), 2u);
+    for (const SplitAdvice::Blocker& blocker : advice.bases.front().blockers)
+        EXPECT_FALSE(blocker.pinned);
 }
 
 // ---------------------------------------------------------------------------

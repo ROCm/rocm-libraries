@@ -54,6 +54,8 @@ subtrees:
     title: Register allocation on attached SSA
   - file: developer/register-allocation-GreedyAllocator.md
     title: The greedy allocator
+  - file: developer/register-allocation-live-range-splitting.md
+    title: Live-range splitting
 
 - caption: Reference
   entries:
