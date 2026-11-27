@@ -2085,12 +2085,11 @@ def _build_implicit_gemm_conv_impl(
         di = b_.add(di0, b_.mul(z, p_dD))
         hi = b_.add(hi0, b_.mul(y, p_dH))
         wi = b_.add(wi0, b_.mul(x, p_dW))
+        # 0 <= di < Di as one unsigned compare (Di is non-negative), and the
+        # same for hi and wi.
         ok = b_.land(
-            b_.land(
-                b_.land(b_.cmp_ge(di, c0), b_.cmp_lt(di, p_Di)),
-                b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
-            ),
-            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
+            b_.land(b_.cmp_ult(di, p_Di), b_.cmp_ult(hi, p_Hi)),
+            b_.cmp_ult(wi, p_Wi),
         )
         ok = b_.land(ok, b_.cmp_lt(z, p_Z))
         off = b_.add(

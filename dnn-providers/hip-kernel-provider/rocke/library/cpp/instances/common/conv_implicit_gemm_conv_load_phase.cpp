@@ -500,16 +500,12 @@ static rocke_value_t* conv_a_offset_split_3d(rocke_conv_build_ctx_t* ctx,
     rocke_value_t* hi = rocke_b_add(b, hi0, y_dh);
     rocke_value_t* x_dw = rocke_b_mul(b, x, ctx->p_dW);
     rocke_value_t* wi = rocke_b_add(b, wi0, x_dw);
-    rocke_value_t* di_ge = rocke_b_cmp_ge(b, di, ctx->c0);
-    rocke_value_t* di_lt = rocke_b_cmp_lt(b, di, ctx->p_Di);
-    rocke_value_t* di_ok = rocke_b_land(b, di_ge, di_lt);
-    rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, ctx->c0);
-    rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, ctx->p_Hi);
-    rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
+    /* 0 <= di < Di as one unsigned compare (Di is non-negative); same for
+     * hi and wi. */
+    rocke_value_t* di_ok = rocke_b_cmp_ult(b, di, ctx->p_Di);
+    rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
     rocke_value_t* dh_ok = rocke_b_land(b, di_ok, hi_ok);
-    rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, ctx->c0);
-    rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->p_Wi);
-    rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+    rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, ctx->p_Wi);
     rocke_value_t* ok = rocke_b_land(b, dh_ok, wi_ok);
     rocke_value_t* z_ok = rocke_b_cmp_lt(b, z, ctx->p_Z);
     ok = rocke_b_land(b, ok, z_ok);

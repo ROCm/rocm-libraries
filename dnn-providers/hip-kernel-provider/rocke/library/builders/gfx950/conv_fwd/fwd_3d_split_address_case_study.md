@@ -49,6 +49,16 @@ the reduction extent already includes `Z`). Python emitter and C++ mirror
 The K loop of the same kernel loses most of its `v_mul_lo_u32` and a third of
 its SALU.
 
+## The bounds checks
+
+With the products gone, the per-load bounds checks were the next VALU item of
+the 3-D K loop: `0 <= di < Di` and the same for `hi` and `wi`, two signed
+compares each plus the mask combines, for every loaded vector. Each pair is now
+one unsigned compare (`di <u Di`; the extents are non-negative), which drops
+three compares per loaded vector and most of the scalar mask arithmetic. The
+2-D split form keeps its two-sided compares for now (its emission, and the
+representative IR goldens, are unchanged).
+
 ## Kernel selection: the seeded 3-D list
 
 The 3-D cache is the 2-D grid lifted to NDHWC; a sweep over a *seeded* list
