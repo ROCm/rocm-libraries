@@ -620,6 +620,8 @@ def _spec_raw(idx: int):
         return _nts_spec(idx)
     if 102 <= idx <= 103:
         return _whalo_spec(idx)
+    if 104 <= idx <= 105:
+        return _pgr_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1000,18 +1002,20 @@ def _tf32_presplit_spec(idx: int):
 #   95: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
 #   96: config 55 (gfx950 TF32 32x32x16, compv4/default, pre-split tiles)
 #   97: config 82 (gfx950 TF32 split_k=2)
-#   98: config 86 with unroll_k: rejected by both engines
+#   98: config 95 with unroll_k: the overlapped loop, plain fp32 stores
+#  104: config 96 with unroll_k: the overlapped loop, pre-split TF32 stores
+#  105: config 97 with unroll_k: rejected by both engines (split-K)
 
 
 def _pgr_spec(idx: int):
-    if idx == 96:
+    if idx in (96, 104):
         spec, arch = _tf32_spec(55)
-    elif idx == 97:
+    elif idx in (97, 105):
         spec, arch = _tf32_split_k_spec(82)
     else:
         spec, arch = _fp32_k_pack_spec(86)
     spec = replace(spec, prefetch_global_regs=True)
-    if idx == 98:
+    if idx in (98, 104, 105):
         spec = replace(spec, unroll_k=True)
     return spec, arch
 

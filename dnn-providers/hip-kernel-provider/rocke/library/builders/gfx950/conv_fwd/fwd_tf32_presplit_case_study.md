@@ -120,9 +120,61 @@ kernels were memory-bound, behind the reference library. `rocprofv3`
   builds it as a variant next to the 16-byte cshuffle fp32-storage kernels
   (with and without the register-prefetch loop) and the sweep picks.
 
+## Large layers: the split overlapped with the MFMAs
+
+On the large 3x3 layers (256 channels, large spatial extent) the best
+pre-split kernels still left the MFMA pipe idle about half the time.
+`rocprofv3` on the register-prefetch kernel: the MFMA busy and the active VALU
+cycles summed to about the kernel's cycles, i.e. they did not overlap. The
+loop stored (split) the carried tile, crossed a barrier, ran the MFMAs and
+crossed another: within a wave the split VALU and the MFMAs were always
+separated by a barrier, so only the two workgroups of a CU could overlap
+them, and mostly did not.
+
+`prefetch_global_regs` together with `unroll_k` builds an overlapped loop on
+two LDS buffers. The phase of tile t issues tile t+2's global reads into VGPRs,
+then runs tile t's MFMAs out of one buffer while it splits and stores the
+tile t+1 it carries into the other; the stores are emitted between the MFMA
+K steps (the MFMA phase's between-steps hook), so the backend interleaves the
+split with the MFMAs. One LDS-only barrier per phase publishes the stored
+buffer and orders the phase's fragment reads ahead of the stores that reuse
+its buffer two tiles later. The body is unrolled twice to bind each phase to a
+build-time buffer; reads past the last tile address `k >= K_gemm` and read
+zero, so an odd tile count needs no guard. Not under split-K (a slice's
+trailing reads would not read zero). Both engines; parity configs 98 (fp32,
+plain stores), 104 (TF32 pre-split) and 105 (split-K, rejected).
+
+Two buffers of a 32-deep pre-split tile fit next to the cshuffle tile only
+on the 128 x 256 / 256 x 128 tiles, which are also the ones that gain: the
+AOT grid builds the variant there, for TF32 (`_fwd_pgr_unroll`), and the
+sweep's fast rank picks it on the large layers. fp32 (no split) and the 3-D
+layers (served by the W-axis halo loop) do not gain.
+
+Probes on the overlapped kernel (timing only, not correct outputs), to place
+what is left:
+
+- No global reads at all (values synthesised in VGPRs): the largest gain by
+  far. Replacing them by LDS reads of the same bytes keeps a part of it.
+- Confining A to a small, L2-resident footprint, a remapped (chiplet) tile
+  order, issuing the reads two tiles ahead, pinning them at the phase start:
+  no gain. The cost is the read path in the CU, not latency or L2 misses.
+- No split VALU: a smaller gain than no global reads.
+- Uniform (scalar) k decode in the A/B addresses: within noise.
+
 ## Not taken
 
 - A row pad of 4 (conflict-free `32x32x16` fragment reads): no gain.
+- Async DMA staging of the raw fp32 tile (`buffer_load ... lds`) read back
+  per lane and split into the pre-split buffer: slower. LLVM waits for the
+  outstanding LDS DMA (`vmcnt(0)`) before every LDS read it cannot prove
+  disjoint from it, so the fragment reads of the current tile serialise
+  behind the next tile's DMA; issuing the DMA after the phase's reads exposes
+  its latency instead. It needs alias information on the LDS DMA and the
+  fragment reads to be worth retrying.
+- The overlapped loop on the dgrad tap-outer loop: it needs a 32-deep tile
+  for its two buffers, and the single-buffer 64-deep kernel stayed faster.
+- 16-deep and 256 x 256 overlapped tiles; explicit MFMA/VALU
+  `sched_group_barrier` patterns: no gain.
 - Async DMA kernels keep the emulated path: the tile lands in LDS without a
   register stop to split it in.
 

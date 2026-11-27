@@ -666,6 +666,14 @@ typedef struct rocke_conv_build_ctx
      * offset before the MFMA phase. */
     rocke_value_t* k_off_capture;
 
+    /* ---- per-K-step hook of the MFMA phase ---- *
+     * Python emit_mfma_phase(between_steps=...): when set, the MFMA phase calls
+     * it after each K step (after the step's schedule hints) with the step and
+     * the step count. The overlapped register-prefetch loop sets it to spread
+     * its LDS stores between the MFMA steps; NULL everywhere else. */
+    void (*between_steps)(struct rocke_conv_build_ctx* ctx, int step, int steps);
+    void* between_steps_user;
+
     /* ---- K-loop result accumulators ---- *
      * All three K-loop drivers write their final-tile accs here; the epilogue
      * phase reads final_accs. */
@@ -947,6 +955,9 @@ void rocke_conv_emit_kloop_unroll(rocke_conv_build_ctx_t* ctx);
 void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx);
 /* Python prefetch_global_regs branch: the register-prefetch K loop. */
 void rocke_conv_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx);
+/* Python prefetch_global_regs + unroll_k branch: the overlapped
+ * register-prefetch K loop on two LDS buffers. */
+void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx);
 
 /* async_dma branch (lines 1320-1347): SoftwarePipeline.run_ping_pong over the
  * AsyncTileLoader path. (SoftwarePipeline is a peer port; the driver reproduces

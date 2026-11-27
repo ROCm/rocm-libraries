@@ -549,6 +549,48 @@ class TestConvFwdNontemporalStore(unittest.TestCase):
             aj.job_for_identity(ident)
 
 
+class TestConvFwdTf32OverlappedPrefetch(unittest.TestCase):
+    """The overlapped register-prefetch K loop (``prefetch_global_regs`` with
+    ``unroll_k``): validity and the AOT grid variant."""
+
+    def test_valid_without_split_k(self):
+        spec = _spec(
+            32, 16, pipeline="compv4", unroll_k=True, prefetch_global_regs=True
+        )
+        self.assertTrue(is_valid_spec(spec, "gfx950")[0])
+        ok, why = is_valid_spec(replace(spec, split_k=2), "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("unroll_k under split-K", why)
+
+    def test_aot_variant_on_wide_tiles_only(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        for tile, want in (((128, 256, 32, 2, 8), True), ((128, 128, 32, 2, 4), False)):
+            geo = [(*tile, 32, "compv4", "cshuffle", atom)]
+            jobs = list(
+                aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo)
+            )
+            ov = [
+                j.identity
+                for j in jobs
+                if j.identity.prefetch_global_regs and j.identity.unroll_k
+            ]
+            self.assertEqual(bool(ov), want, tile)
+            for ident in ov:
+                self.assertEqual(ident.vector_size_a, 4)
+                self.assertIn("-unroll-pgr", ident.label())
+                self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+                aj.job_for_identity(ident)
+        self.assertFalse(aj._fwd_pgr_unroll("fp32", (128, 256, 32)))
+
+
 def _compile(ir: str, arch: str) -> bytes:
     """comgr code object; skips only when comgr cannot target ``arch``."""
     try:

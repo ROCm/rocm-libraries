@@ -1194,7 +1194,14 @@ def _fwd_jobs(
                     caps=caps,
                 )
                 for extra in _fwd_store_variants(
-                    mma_family, da, epilogue, vec_ab, vec_c, unroll_k, async_dma
+                    mma_family,
+                    da,
+                    epilogue,
+                    vec_ab,
+                    vec_c,
+                    unroll_k,
+                    async_dma,
+                    (tile_m, tile_n, tile_k),
                 ):
                     var_cfg = dict(cfg, **extra)
                     yield BuildJob(
@@ -1248,6 +1255,15 @@ def _fwd_pgr(mma_family: str, dtype_a: str, epilogue: str, vec_ab: int) -> bool:
     )
 
 
+def _fwd_pgr_unroll(dtype_a: str, tile: Tuple[int, int, int]) -> bool:
+    """Whether the overlapped register-prefetch loop (``prefetch_global_regs``
+    with ``unroll_k``) is built for a forward ``(tile_m, tile_n, tile_k)``:
+    TF32 compute on the 128 x 256 and 256 x 128 tiles, 32 deep: the widest
+    whose two pre-split LDS buffers fit next to the cshuffle tile."""
+    tile_m, tile_n, tile_k = tile
+    return dtype_a == "tf32" and tile_k == 32 and tile_m * tile_n == 128 * 256
+
+
 def _fwd_store_variants(
     mma_family: str,
     dtype_a: str,
@@ -1256,22 +1272,27 @@ def _fwd_store_variants(
     vec_c: int,
     unroll_k: bool,
     async_dma: bool,
+    tile: Tuple[int, int, int] = (0, 0, 0),
 ) -> List[dict]:
     """Extra spec keys of the variants built next to a plain forward kernel.
 
     The register-prefetch loop (``_fwd_pgr``) next to each plain-loop kernel,
     and on the 16-byte (4 x fp32) cshuffle stores the non-temporal output
     store (``nontemporal_store``) next to both: it wins on memory-bound layers
-    with large fp32 outputs and is not built where it cannot apply.
+    with large fp32 outputs and is not built where it cannot apply. On TF32
+    the register-prefetch loop is also built next to the ``unroll_k`` kernels
+    of the wide 32-deep tiles (``_fwd_pgr_unroll``): the overlapped loop that
+    splits the next tile under the current tile's MFMAs.
     """
     if async_dma or not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
         return []
     out = []
-    if not unroll_k:
+    pgr = not unroll_k or _fwd_pgr_unroll(dtype_a, tile)
+    if pgr:
         out.append(dict(prefetch_global_regs=True))
     if vec_c == 4:
         out.append(dict(nontemporal_store=True))
-        if not unroll_k:
+        if pgr:
             out.append(dict(prefetch_global_regs=True, nontemporal_store=True))
     return out
 
@@ -2595,7 +2616,14 @@ def count_jobs(
                     sum(
                         len(
                             _fwd_store_variants(
-                                mma_family, da, geo[7], va, vc, unroll_k, async_dma
+                                mma_family,
+                                da,
+                                geo[7],
+                                va,
+                                vc,
+                                unroll_k,
+                                async_dma,
+                                geo[:3],
                             )
                         )
                         for va in _VECS

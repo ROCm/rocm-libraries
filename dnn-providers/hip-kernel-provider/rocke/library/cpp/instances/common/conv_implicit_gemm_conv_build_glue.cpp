@@ -1089,7 +1089,11 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv(rocke_ir_builder_t* b,
      *                                  AsyncTileLoader; no scf.for_iter) */
     if(ctx.whalo)
         rocke_conv_emit_kloop_whalo(&ctx);
-    if(spec->unroll_k)
+    if(spec->prefetch_global_regs && spec->unroll_k)
+    {
+        rocke_conv_emit_kloop_prefetch_overlap(&ctx);
+    }
+    else if(spec->unroll_k)
     {
         rocke_conv_emit_kloop_unroll(&ctx);
     }

@@ -862,16 +862,18 @@ static int make_cfg_tf32_presplit(int idx, rocke_implicit_gemm_conv_spec_t* spec
  *   95: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
  *   96: config 55 (gfx950 TF32 32x32x16, compv4/default, pre-split tiles)
  *   97: config 82 (gfx950 TF32 split_k=2)
- *   98: config 86 with unroll_k: rejected by both engines */
+ *   98: config 95 with unroll_k: the overlapped loop, plain fp32 stores
+ *  104: config 96 with unroll_k: the overlapped loop, pre-split TF32 stores
+ *  105: config 97 with unroll_k: rejected by both engines (split-K) */
 static int make_cfg_pgr(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
 {
-    int rc = (idx == 96)   ? make_cfg_tf32(55, spec, arch)
-             : (idx == 97) ? make_cfg_tf32_split_k(82, spec, arch)
-                           : make_cfg_fp32_k_pack(86, spec, arch);
+    int rc = (idx == 96 || idx == 104)   ? make_cfg_tf32(55, spec, arch)
+             : (idx == 97 || idx == 105) ? make_cfg_tf32_split_k(82, spec, arch)
+                                         : make_cfg_fp32_k_pack(86, spec, arch);
     if(rc != 0)
         return -1;
     spec->prefetch_global_regs = true;
-    if(idx == 98)
+    if(idx == 98 || idx == 104 || idx == 105)
         spec->unroll_k = true;
     return 0;
 }
@@ -964,6 +966,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 102 && idx <= 103)
     {
         if(make_cfg_whalo(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 104 && idx <= 105)
+    {
+        if(make_cfg_pgr(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

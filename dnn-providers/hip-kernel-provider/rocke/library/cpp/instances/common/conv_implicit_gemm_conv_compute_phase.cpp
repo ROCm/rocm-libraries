@@ -833,5 +833,8 @@ void rocke_conv_emit_mfma_phase(rocke_conv_build_ctx_t* ctx,
             (ctx->mfmas_m + ctx->mfmas_n) * ctx->ds_reads_per_frag
                 * (ctx->tf32_presplit_kouter ? 2 : 1),
             ctx->mfmas_m * ctx->mfmas_n * ctx->mfmas_per_mma * k_pack);
+        /* if between_steps is not None: between_steps(kk, k_atoms // k_pack) */
+        if(ctx->between_steps != NULL)
+            ctx->between_steps(ctx, kk, ctx->k_atoms / k_pack);
     }
 }

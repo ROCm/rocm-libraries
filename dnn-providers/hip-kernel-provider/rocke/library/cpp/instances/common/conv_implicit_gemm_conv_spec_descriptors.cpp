@@ -1220,8 +1220,8 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
      * rewrites the plain register-staged K loop. */
     if(s->prefetch_global_regs)
     {
-        const char* what = s->async_dma  ? "async_dma"
-                           : s->unroll_k ? "unroll_k"
+        const char* what = s->async_dma                      ? "async_dma"
+                           : (s->unroll_k && s->split_k > 1) ? "unroll_k under split-K"
                            : (s->pipeline != NULL && strcmp(s->pipeline, "wavelet") == 0)
                                ? "the wavelet pipeline"
                                : NULL;

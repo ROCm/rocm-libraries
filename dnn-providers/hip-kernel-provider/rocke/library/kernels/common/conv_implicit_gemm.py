@@ -923,7 +923,7 @@ def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
         return ""
     for on, what in (
         (spec.async_dma, "async_dma"),
-        (spec.unroll_k, "unroll_k"),
+        (spec.unroll_k and spec.split_k > 1, "unroll_k under split-K"),
         (spec.pipeline == "wavelet", "the wavelet pipeline"),
     ):
         if on:
@@ -2450,7 +2450,11 @@ def _build_implicit_gemm_conv_impl(
         return new_accs
 
     def emit_mfma_phase(
-        A_src: Value, B_src: Value, iter_vars: Sequence[Value], a_row_map=None
+        A_src: Value,
+        B_src: Value,
+        iter_vars: Sequence[Value],
+        a_row_map=None,
+        between_steps: Optional[Callable[[int, int], None]] = None,
     ) -> List[Value]:
         """One K-tile worth of MFMAs across all per-warp atom positions.
 
@@ -2587,6 +2591,8 @@ def _build_implicit_gemm_conv_impl(
                 ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
                 mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma * k_pack,
             )
+            if between_steps is not None:
+                between_steps(kk, k_atoms // k_pack)
 
         return new_accs
 
@@ -3041,7 +3047,101 @@ def _build_implicit_gemm_conv_impl(
     if whalo:
         accs, plain_lo = _emit_whalo_loop(accs)
 
-    if spec.unroll_k:
+    if spec.prefetch_global_regs and spec.unroll_k:
+        # Overlapped register-prefetch K loop on two LDS buffers. The phase
+        # of tile t first issues tile t+2's global reads into VGPRs, then runs
+        # tile t's MFMAs out of one buffer while it stores (splits, for
+        # pre-split TF32 tiles) the tile t+1 it carries in VGPRs into the
+        # other buffer, the stores spread between the MFMA steps so the
+        # split shares the issue with the MFMAs instead of running between
+        # two barriers. One LDS-only barrier per phase publishes the stored
+        # buffer and orders this tile's fragment reads ahead of the stores
+        # that reuse its buffer two tiles later. The body is unrolled twice to
+        # bind each phase to a build-time buffer; the trailing phase of an
+        # odd tile count and the reads past the last tile address
+        # k >= K_gemm, which read zero (buffer loads), so they add nothing.
+        c_2block_k = b.const_i32(2 * block_k)
+
+        def _load_regs(k_off):
+            k_off_capture[0] = k_off
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=a_descriptor, rsrc=a_rsrc
+            )
+            b_st = b_sync_loader.load_global(
+                b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+            )
+            return a_st, b_st
+
+        def _chunks(a_staged, b_staged, A_dst, B_dst):
+            return [(a_sync_loader, A_dst, r, c, v) for r, c, v in a_staged] + [
+                (b_sync_loader, B_dst, r, c, v) for r, c, v in b_staged
+            ]
+
+        def _store_chunk(loader, dst, row, col, v):
+            if presplit:
+                _tf32_presplit_store(b, dst, row, col, v, loader.load_vec, presplit_col)
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=[(row, col, v)])
+
+        def _overlapped_phase(bufs, accs_in, staged):
+            A_src, B_src, A_dst, B_dst = bufs
+            work = _chunks(staged[0], staged[1], A_dst, B_dst)
+            done = [0]
+
+            def _store_until(end):
+                while done[0] < end:
+                    _store_chunk(*work[done[0]])
+                    done[0] += 1
+
+            def _between(kk, steps):
+                _store_until((len(work) * (kk + 1)) // steps)
+
+            out = emit_mfma_phase(A_src, B_src, accs_in, between_steps=_between)
+            _store_until(len(work))
+            return out
+
+        def _with_values(template, values):
+            return [(r, c, v) for (r, c, _), v in zip(template, values)]
+
+        # Prologue: tile 0 into buffer 0, tile 1 in flight in VGPRs.
+        _a0, _b0 = _load_regs(c0)
+        for item in _chunks(_a0, _b0, A_smem, B_smem):
+            _store_chunk(*item)
+        _a1, _b1 = _load_regs(c_block_k)
+        b.sync_lds_only()
+        _n_acc = len(accs)
+        _n_a = len(_a1)
+        _iter = (
+            list(accs)
+            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a1)]
+            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b1)]
+        )
+        for_op = b.scf_for_iter(c0, c_K_gemm, c_2block_k, _iter, iv_name="k_unroll")
+        with for_op as (k_unroll, iter_vars):
+            carried = (
+                _with_values(_a1, iter_vars[_n_acc : _n_acc + _n_a]),
+                _with_values(_b1, iter_vars[_n_acc + _n_a :]),
+            )
+            k_odd = b.add(k_unroll, c_block_k)
+            # Phase A: tile k out of buffer 0, tile k+1 into buffer 1.
+            loaded = _load_regs(b.add(k_unroll, c_2block_k))
+            k_off_capture[0] = k_unroll
+            accs_a = _overlapped_phase(
+                (A_smem, B_smem, A_smem2, B_smem2), list(iter_vars[:_n_acc]), carried
+            )
+            b.sync_lds_only()
+            # Phase B: the buffers swap roles.
+            carried = _load_regs(b.add(k_unroll, b.const_i32(3 * block_k)))
+            k_off_capture[0] = k_odd
+            accs_b = _overlapped_phase(
+                (A_smem2, B_smem2, A_smem, B_smem), accs_a, loaded
+            )
+            b.sync_lds_only()
+            b.scf_yield(
+                *accs_b, *[v for _, _, v in carried[0]], *[v for _, _, v in carried[1]]
+            )
+        final_accs = list(for_op.results)[:_n_acc]
+    elif spec.unroll_k:
         # Double-buffered K-loop software pipeline.
         #
         # Stage tile it+1 into the alternate LDS buffer while the MFMA for
