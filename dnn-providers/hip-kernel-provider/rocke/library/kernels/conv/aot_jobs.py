@@ -2164,9 +2164,9 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
 
 
 def _dgrad_m_outer_twin(dtype_b: str, lds_k_outer: bool) -> bool:
-    """Whether an fp32 dgrad kernel whose B tile defaults to K-outer also gets
-    its M-outer (uniform-decode) twin."""
-    return lds_k_outer and dtype_b == "fp32"
+    """Whether an fp32 / TF32 dgrad kernel whose B tile defaults to K-outer
+    also gets its M-outer (uniform-decode) twin."""
+    return lds_k_outer and dtype_b in ("fp32", "tf32")
 
 
 def _dgrad_jobs(
@@ -2290,7 +2290,7 @@ def _dgrad_jobs(
                     caps=caps,
                 )
             if _dgrad_m_outer_twin(db, lds_k_outer):
-                # The M-outer B tile next to the fp32 K-outer default: the
+                # The M-outer B tile next to the fp32 / TF32 K-outer default: the
                 # wide-vector uniform-decode kernel still wins some small
                 # problems, so fast-rank gets to choose.
                 m_pad = DgradConvSpec.default_lds_k_pad(
