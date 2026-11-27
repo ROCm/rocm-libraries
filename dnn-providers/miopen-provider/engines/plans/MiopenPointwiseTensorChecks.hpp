@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <string>
 
+#include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 
 namespace miopen_plugin::pointwise_applicability
@@ -24,5 +25,8 @@ namespace miopen_plugin::pointwise_applicability
 void validatePointwiseIoTensors(
     std::initializer_list<const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*> tensors,
     const std::string& opName);
+
+void checkReluParamsSupported(
+    const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attrs);
 
 } // namespace miopen_plugin::pointwise_applicability

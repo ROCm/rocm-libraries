@@ -29,65 +29,6 @@ namespace
 // been confirmed to hold a single PointwiseAttributes node.
 constexpr auto GENERIC_OP_NAME = "Unary activation";
 
-// Validates the ReLU-family parameters (lower clip, upper clip, lower clip slope) of a node
-// whose mode is already known to be RELU_FWD. Throws when the combination cannot be mapped
-// onto a MIOpen activation.
-//
-// NOTE: Keep the branch order below identical to the RELU_FWD/RELU_BWD arm of
-// MiopenUtils::mapPointwiseModeToMiopenActivation. If this check accepts a parameter
-// combination that the mapping cannot represent, MIOpen may silently execute the op as a
-// standard ReLU, leading to incorrect results.
-void checkReluParamsSupported(const PointwiseAttributes& attrs)
-{
-    const auto lowerClip = attrs.relu_lower_clip();
-    const auto upperClip = attrs.relu_upper_clip();
-    const bool leaky = miopen_utils::hasLeakyReluSlope(attrs);
-
-    if(lowerClip && upperClip)
-    {
-        // Clamp. MIOpen's CLAMP floors at lower_clip and has no slope parameter, and this
-        // branch wins over the leaky one below, so a non-zero slope would be silently dropped
-        // and the op would compute a flat floor instead of a ramp.
-        if(leaky)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: clamp with a non-zero relu_lower_clip_slope is not "
-                "supported");
-        }
-        return; // Clamp
-    }
-    if(upperClip)
-    {
-        // Clipped ReLU is likewise flat below the knee, so the same reasoning applies.
-        if(leaky)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: clipped relu with a non-zero relu_lower_clip_slope is not "
-                "supported");
-        }
-        return; // Clipped ReLU
-    }
-    if(leaky)
-    {
-        // Leaky ReLU. MIOpen's LEAKYRELU is parameterized by slope alone, with the knee fixed
-        // at 0; it cannot represent a non-zero lower_clip (a shifted knee). Accepting such a
-        // combination here would silently drop the lower_clip and produce incorrect results, so
-        // decline it instead.
-        if(lowerClip && *lowerClip != 0.f)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: leaky relu (relu_lower_clip_slope) with a non-zero "
-                "lower_clip is not supported");
-        }
-        return; // Leaky ReLU
-    }
-    // A non-zero lower_clip alone maps to CLAMP with no upper bound. Otherwise this is a
-    // standard ReLU (including lower_clip == 0.0, which is a no-op lower clip).
-}
-
 // Generic IO-tensor validation shared by every unary pointwise activation:
 // non-virtual, FLOAT/HALF only, matching dtypes, rank in [1, 4], matching element counts,
 // identical dims on input and output, identical memory layout when both are packed, packed
@@ -265,7 +206,7 @@ bool isSupported(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opG
         {
         case PointwiseMode::RELU_FWD:
             opName = "Relu";
-            checkReluParamsSupported(attrs);
+            pointwise_applicability::checkReluParamsSupported(attrs);
             break;
         case PointwiseMode::SIGMOID_FWD:
             opName = "Sigmoid";
