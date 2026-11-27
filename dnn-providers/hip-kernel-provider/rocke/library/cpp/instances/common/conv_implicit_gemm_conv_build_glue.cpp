@@ -956,7 +956,7 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                   ? rocke_b_mul(b, ctx->group_idx, ctx->merged ? ctx->c_gm : ctx->p_cpg)
                   : NULL;
     }
-    ctx->ukd = spec->uniform_k_decode && ctx->split_ab && !spec->problem.is_3d;
+    ctx->ukd = spec->uniform_k_decode && ctx->split_ab;
 
     /* ---- schedule policy + prologue ---- (1029-1032) */
     ctx->schedule

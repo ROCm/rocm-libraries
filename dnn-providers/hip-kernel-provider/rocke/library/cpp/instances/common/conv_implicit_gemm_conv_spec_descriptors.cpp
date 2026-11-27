@@ -1236,15 +1236,14 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
     }
 
     /* Python _fwd_uniform_k_decode_reason: the per-tile decode replaces the
-     * split (y, x, c) addressing of A and B (2-D). */
+     * split (y, x, c) addressing of A and B. */
     if(s->uniform_k_decode)
     {
         const char* what = rocke_conv_problem_is_pointwise(&s->problem)
                                ? "uniform_k_decode is not supported with the pointwise path"
                            : s->group_merge > 1
                                ? "uniform_k_decode is not supported with group_merge"
-                           : s->problem.is_3d ? "uniform_k_decode is 2-D only"
-                                              : NULL;
+                               : NULL;
         if(what != NULL)
         {
             ROCKE_SPEC_FAIL(reason, reason_cap, "%s", what);

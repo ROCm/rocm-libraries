@@ -574,16 +574,15 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
     def test_rejections(self):
         from kernels.common.conv_implicit_gemm import is_valid_spec_for_problem
 
-        for problem, what in (
-            ("3d", "2-D only"),
-            ("pointwise", "pointwise"),
-        ):
+        ok, why = is_valid_spec(
+            _spec(32, 16, problem="pointwise", uniform_k_decode=True), "gfx950"
+        )
+        self.assertFalse(ok)
+        self.assertIn("pointwise", why)
+        for problem in ("3d", "grouped"):
             with self.subTest(problem=problem):
-                ok, why = is_valid_spec(
-                    _spec(32, 16, problem=problem, uniform_k_decode=True), "gfx950"
-                )
-                self.assertFalse(ok)
-                self.assertIn(what, why)
+                spec = _spec(32, 16, problem=problem, uniform_k_decode=True)
+                self.assertTrue(is_valid_spec(spec, "gfx950")[0])
         # A K tile must lie inside one filter tap: cpg % tile_k == 0.
         spec = _spec(32, 16, uniform_k_decode=True)
         self.assertTrue(is_valid_spec_for_problem(spec, spec.problem, "gfx950")[0])
@@ -630,8 +629,9 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
             ok, why = identity_supports_problem(ident, bad, flavor)
             self.assertFalse(ok)
             self.assertIn("uniform_k_decode", why)
-            # The forward per-tile decode is 2-D only: no 3-D copy.
-            self.assertIsNone(aj._lift_3d(job, "gfx950"))
+            # The 3-D copy keeps the decode, with a depth axis.
+            lifted = aj._lift_3d(job, "gfx950")
+            self.assertTrue(lifted.identity.is_3d and lifted.identity.uniform_k_decode)
 
 
 class TestConvFwdTf32OverlappedPrefetch(unittest.TestCase):

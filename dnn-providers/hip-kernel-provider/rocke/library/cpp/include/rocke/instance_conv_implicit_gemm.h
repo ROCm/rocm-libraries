@@ -189,8 +189,8 @@ typedef struct rocke_implicit_gemm_conv_spec
      * (ImplicitGemmConvSpec.nontemporal_store). */
     bool nontemporal_store; /* default false */
     /* Per-tile uniform reduction decode (ImplicitGemmConvSpec.uniform_k_decode):
-     * a K tile lies inside one filter tap, so (y, x, c0) is decoded once per
-     * tile; serves problems with cpg % tile_k == 0 only. */
+     * a K tile lies inside one filter tap, so its tap ((z,) y, x, c0) is
+     * decoded once per tile; serves problems with cpg % tile_k == 0 only. */
     bool uniform_k_decode; /* default false */
 
     /* #8624 vector-sizes-as-args: per-operand load/store vector widths

@@ -2785,9 +2785,6 @@ def _lift_3d(job: BuildJob, arch: str) -> Optional[BuildJob]:
     if job.caps.get("pointwise"):
         # The flat pointwise addressing is 2-D only.
         return None
-    if job.direction == "fwd" and job.identity.uniform_k_decode:
-        # The forward per-tile reduction decode is 2-D only.
-        return None
     if job.direction == "dgrad" and (
         not job.caps.get("tilde")
         or job.caps.get("patch")

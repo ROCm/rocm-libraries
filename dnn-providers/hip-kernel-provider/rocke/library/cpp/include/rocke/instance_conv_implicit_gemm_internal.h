@@ -694,14 +694,11 @@ typedef struct rocke_conv_build_ctx
     /* 3-D only (NULL in 2-D): the depth origin's pad and one filter-depth step. */
     rocke_value_t* split_neg_pD;
     rocke_value_t* split_zstep; /* dD * A_stride_di */
-    /* Python ukd: spec.uniform_k_decode on the 2-D split addressing -- the
-     * descriptors take the tile's uniform (y, x, c0) from k_off_capture, or
-     * from tap_y/tap_x/tap_c when a K loop carries them (Python tap_capture;
-     * NULL otherwise). */
+    /* Python ukd: spec.uniform_k_decode on the split addressing -- the
+     * descriptors take the tile's uniform tap from k_off_capture, or from
+     * tap[] when a K loop carries it (Python tap_capture). */
     bool ukd;
-    rocke_value_t* tap_y;
-    rocke_value_t* tap_x;
-    rocke_value_t* tap_c;
+    rocke_value_t* tap[4]; /* (y, x, c0) or (z, y, x, c0); tap[0] NULL when not carried */
 
     /* ---- W-axis halo K loop (Python whalo / _emit_whalo_loop) ---- *
      * whalo: the kernel carries the halo loop (rocke_conv_fwd_whalo_applies
@@ -756,13 +753,11 @@ rocke_value_t* rocke_conv_mul_u24(rocke_ir_builder_t* b, rocke_value_t* x, rocke
 
 /* Python magic_divmod with runtime Values: *quot = val // dim through the
  * magic pair, *rem = val - quot * dim (rocke_conv_mul_u24 when u24). */
-/* Python k_decode (fwd, 2-D): k -> (y, x, c) through the runtime magic pairs
- * for cpg and X. */
-void rocke_conv_fwd_k_decode(rocke_conv_build_ctx_t* ctx,
-                             rocke_value_t* k_val,
-                             rocke_value_t** y,
-                             rocke_value_t** x,
-                             rocke_value_t** c);
+/* Python tap_decode (fwd): k -> (y, x, c) through the runtime magic pairs for
+ * cpg and X, or (z, y, x, c) in 3-D; returns the count written to out. */
+int rocke_conv_fwd_tap_decode(rocke_conv_build_ctx_t* ctx,
+                              rocke_value_t* k_val,
+                              rocke_value_t** out);
 void rocke_conv_magic_divmod(rocke_ir_builder_t* b,
                              rocke_value_t* val,
                              rocke_value_t* mult,

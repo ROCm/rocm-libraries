@@ -735,7 +735,7 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
     """``uniform_k_decode`` (the tile's filter tap decoded once from the
     uniform K offset) on every register-staged K loop, fp32 and TF32, against
     the fp64 reference. cpg is a multiple of tile_k = 32 (the launch rule):
-    several channel chunks per tap, stride, dilation, a tall filter, groups,
+    several channel chunks per tap, stride, dilation, a tall filter, groups, 3-D,
     padding and image edges, and an odd tile count for the two-tile loops."""
 
     _CASES = (
@@ -790,6 +790,23 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
             X=1,
             pH=2,
             groups=2,
+        ),
+        _Shape(
+            "ukd_3d_N1D4H6W7C64K32",
+            N=1,
+            Hi=6,
+            Wi=7,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=4,
+            Z=3,
+            sD=1,
+            pD=1,
+            dD=1,
         ),
         _Shape(
             "ukd_odd9_N2H8W8C32K32", N=2, Hi=8, Wi=8, C=32, K=32, Y=3, X=3, pH=1, pW=1

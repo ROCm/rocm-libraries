@@ -625,7 +625,7 @@ def _spec_raw(idx: int):
     if 106 <= idx <= 139:
         # Unclaimed: the rejected config 105, so the range runs on to 140.
         return _pgr_spec(105)
-    if 140 <= idx <= 145:
+    if 140 <= idx <= 146:
         return _ukd_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1066,8 +1066,9 @@ def _whalo_spec(idx: int):
 #  141: config 95 (config 86 with the register-prefetch loop)
 #  142: config 104 (TF32 overlapped loop, pre-split tiles)
 #  143: config 97 (TF32 split_k=2, register-prefetch loop)
-#  144: config 102 (3-D): rejected by both engines
+#  144: config 102 (3-D, fp32, after the halo loop)
 #  145: config 98 (fp32 overlapped loop): the carried taps, plain stores
+#  146: config 58 (3-D TF32) on the overlapped loop: four carried taps a tile
 
 
 def _ukd_spec(idx: int):
@@ -1078,8 +1079,11 @@ def _ukd_spec(idx: int):
         143: (_pgr_spec, 97),
         144: (_whalo_spec, 102),
         145: (_pgr_spec, 98),
+        146: (_tf32_spec, 58),
     }[idx]
     spec, arch = make(base)
+    if idx == 146:
+        spec = replace(spec, prefetch_global_regs=True, unroll_k=True)
     return replace(spec, uniform_k_decode=True), arch
 
 
