@@ -131,6 +131,19 @@ per-iteration costs. Refitting it on the `ukd` kernels is left open.
 
 ## Not taken
 
+- **TF32 pre-split under the register-prefetch loop.** Letting the
+  `prefetch_global_regs` loop store its tiles pre-split (and building TF32
+  `pgr` jobs) gave winners on some `K = 32` / `K = 64` layers, but within
+  noise of the carried-offset pre-split kernels; not added to the grid.
+- **What still bounds TF32.** After the decode change the TF32 K loop is
+  VALU-bound on the BF16x3 split itself: every X element is split on its LDS
+  store once per CTA, and with `M = K = 32` each split element feeds only 32
+  output rows, so the split costs more issue cycles than the three BF16
+  MFMAs it feeds. Each X element is also split again by every filter tap's
+  N tile. Splitting X and dY once in global memory (a pre-pass writing the
+  `big` / `small` planes) and loading the planes directly is the remaining
+  large lever; it needs a new operand path and is left open.
+
 - **A 2-D twin.** The 2-D decode divides once less per row and the 2-D
   winners are mostly wide tiles that amortise it; on a sample of the heaviest
   2-D 3x3 layers the twin gained little or nothing. Small-channel stems (C = 3,
