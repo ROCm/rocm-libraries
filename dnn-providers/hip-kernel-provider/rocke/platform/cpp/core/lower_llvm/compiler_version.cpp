@@ -5,7 +5,7 @@
  * version. Retain the queried candidate for stable AUTO selection. A caller that owns
  * compilation must pass its compiler's flavor explicitly; this private handle
  * is not shared with an external compilation stage. */
-#include "compiler_version.h"
+#include "rocke/detail/compiler_version.hpp"
 
 #include <cstdint>
 

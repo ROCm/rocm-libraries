@@ -433,6 +433,36 @@ if(_ROCKE_SHARED_ENGINE_BESIDE_PACKAGE)
 elseif(ROCKE_INSTALL_PROVIDER_CTEST_SUBDIR)
   string(APPEND _ROCKE_INSTALLED_PYTEST " -p rocke.tests.python_engine_only")
 endif()
+# Optional native compiler/launcher. The authoring header and rocke_core have no
+# ROCm development-package dependency. The runtime uses HIP and dlopens COMGR.
+option(ROCKE_BUILD_RUNTIME
+       "Provide the rocke_runtime helper target (needs HIP and COMGR) and build its GPU tests"
+       OFF)
+if(ROCKE_BUILD_RUNTIME)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "ROCKE_BUILD_RUNTIME: the rocke_runtime helper loads COMGR with dlopen "
+                        "and is not available on Windows")
+  endif()
+  find_package(hip CONFIG REQUIRED)
+  find_package(amd_comgr CONFIG REQUIRED)
+  add_library(rocke_runtime INTERFACE)
+  set(_rocke_native_option_header "${CMAKE_CURRENT_BINARY_DIR}/generated/rocke_runtime/detail/compiler_options.hpp")
+  set(_rocke_native_option_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_native_comgr_options.py")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_rocke_native_option_tool}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/runtime/compiler_options.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/runtime/data/compiler_options.json")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${_rocke_native_option_tool}" "${_rocke_native_option_header}"
+                  RESULT_VARIABLE _rocke_native_option_rc)
+  if(NOT _rocke_native_option_rc EQUAL 0)
+    message(FATAL_ERROR "Cannot generate the native COMGR option table")
+  endif()
+  target_include_directories(rocke_runtime INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>")
+  target_include_directories(
+    rocke_runtime INTERFACE $<TARGET_PROPERTY:amd_comgr,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(rocke_runtime INTERFACE rocke_core hip::host ${CMAKE_DL_LIBS})
+  target_compile_features(rocke_runtime INTERFACE cxx_std_20)
+endif()
+
 
 include(CTest)
 
@@ -521,7 +551,13 @@ if(ROCKE_INSTALL_DEVELOPMENT)
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/"
-          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} PATTERN "rocke_runtime" EXCLUDE)
+  if(TARGET rocke_runtime)
+    install(TARGETS rocke_runtime EXPORT ckcRuntimeTargets)
+    install(FILES "${_rocke_native_option_header}" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/rocke_runtime/detail)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/cpp/include/rocke_runtime" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT ckcRuntimeTargets FILE ckcRuntimeTargets.cmake NAMESPACE ckc:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ckc)
+  endif()
   install(EXPORT ckcTargets
           FILE ckcTargets.cmake
           NAMESPACE ckc::
@@ -816,6 +852,15 @@ if(ROCKE_INSTALL_TESTS)
            "add_test(${_test_target} \"${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}\")\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
+
+    if(_test_target STREQUAL "rocke_author_expr_native")
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;native;gpu;standard\"\n"
+             "  SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})\n")
+    else()
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
+    endif()
   endforeach()
 
   if(ROCKE_INSTALL_PYTHON_TESTS)

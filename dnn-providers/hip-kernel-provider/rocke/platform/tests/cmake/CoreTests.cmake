@@ -22,6 +22,24 @@ if(BUILD_TESTING)
   install(TARGETS rocke_author_expr RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS rocke_author_expr)
 
+  # Native compile/load/launch via rocke_runtime (HIP + COMGR). Skips on unsupported hardware.
+  # Only built when ROCKE_BUILD_RUNTIME is enabled; requires HIP and COMGR packages.
+  if(TARGET rocke_runtime)
+    add_executable(rocke_author_expr_native
+                   core/author_expr/device.cpp core/author_expr/expr.cpp)
+    target_link_libraries(rocke_author_expr_native PRIVATE rocke_runtime)
+    add_test(NAME rocke_author_expr_native COMMAND rocke_author_expr_native)
+    set_tests_properties(rocke_author_expr_native
+                         PROPERTIES LABELS "ckc;native;gpu;standard"
+                                    SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK}
+                                    TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+    rocke_cxx_test_installed_name(_rocke_installed_name rocke_author_expr_native)
+    set_target_properties(rocke_author_expr_native PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+    install(TARGETS rocke_author_expr_native RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+    set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS rocke_author_expr_native)
+  endif()
+
+
   # Build-tree artifact-reproduction gate, deliberately separate from pytest.
   # It re-probes the full intrinsic/architecture matrix and therefore has a
   # different timeout, resource, and skip contract from Python unit tests. The

@@ -25,7 +25,7 @@
 #include "rocke/lower_llvm_internal.h"
 #include "rocke/tf32_internal.h"
 
-#include "compiler_version.h"
+#include "rocke/detail/compiler_version.hpp"
 
 #include <stdarg.h>
 #include <stdio.h>

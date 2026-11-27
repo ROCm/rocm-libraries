@@ -2,6 +2,9 @@
 
 **Choose the interface:** include `<rocke/author.hpp>` in a C++20 translation unit and use `rocke::author`. This is a source-level wrapper over the existing C builder, not another engine, compiler or launcher. In a build tree link `rocke_core`; with the installed `ckc` package use `find_package(ckc CONFIG REQUIRED)`, `target_compile_features(your_target PRIVATE cxx_std_20)` and `target_link_libraries(your_target PRIVATE ckc::rocke_core)`. No Python or HIP is needed to build IR. See the [runtime guide](../runtime/comgr_and_hipmodule.md) for compile/load/launch and numeric checks.
 
+To compile and launch in a standalone C++ process, use the optional Linux
+[native runtime component](../architecture/cpp_author_expressions.md#native-compilation-and-launch-no-python-in-the-application).
+
 ## Lookup by intent
 
 | What you want | Public spelling | Emits now? |

@@ -19,3 +19,19 @@ ctest --test-dir /tmp/rocke-author -R '^rocke_author_expr($|_parity$|_numeric$)'
 - `rocke_author_expr_numeric`: run the native executable to lower its own kernels to LLVM IR; the **test harness** compiles that text through COMGR, launches it through HIP, and checks independent CPU references. The builder does not execute Python. A machine without gfx950 skips this numeric test, not the host tests. To require hardware rather than accepting skip 77, run `PYTHONPATH=python python3 tests/core/author_expr/check_numeric.py /tmp/rocke-author/tests/rocke_author_expr --require-device`.
 
 For an out-of-tree consumer, install the development headers and `ckc` package from the same revision, request C++20 and link `ckc::rocke_core`. Only the C API crosses the library ABI. Raw handles and pointer-valued C arguments retain their existing lifetime requirements. `detail` names and the concrete C++ types of lazy expressions are not public API.
+
+## Native compilation and launch (no Python in the application)
+
+On Linux with ROCm development packages, build the SDK with `-DROCKE_BUILD_RUNTIME=ON`.
+The default core-only consumer has no HIP/COMGR dependency. From an external CMake project
+use `find_package(ckc CONFIG REQUIRED COMPONENTS runtime)` and link `ckc::rocke_runtime`.
+Include `<rocke_runtime/kernel.hpp>`. Call `rocke::compile_kernel(ir.kernel, target_id)`,
+construct `rocke::Module` from `artifact.hsaco`, append `rocke::KernelArgs` in parameter order,
+and call `rocke::launch` followed by `rocke::synchronize`. Keep buffers and arguments alive
+and unchanged until completion. Use the HIP target ID including its feature suffixes.
+
+[The native example](../../tests/core/author_expr/device.cpp) builds, compiles, launches and checks
+ordinary GEMM, fused bias + ReLU GEMM and row energy without interpreting Python. Build the
+`rocke_author_expr_native` target and run it with `--require-device` for a non-skipping gfx950
+qualification. The helper uses the COMGR selected by the engine; it rejects LLVM backend options
+that lack a positive entry in the SDK's measured compiler-option table.

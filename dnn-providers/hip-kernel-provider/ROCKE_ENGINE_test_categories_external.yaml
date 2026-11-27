@@ -189,6 +189,7 @@ test_categories:
       - "rocke_author_expr"
       - "rocke_author_expr_parity"
       - "rocke_author_expr_numeric"
+      - "rocke_author_expr_native"
     labels:
       - "standard"
       - "comprehensive"
