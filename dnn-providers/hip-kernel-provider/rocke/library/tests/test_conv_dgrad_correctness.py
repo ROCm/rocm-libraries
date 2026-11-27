@@ -2576,5 +2576,101 @@ class TestConvDgrad3d(unittest.TestCase):
         self._check(ukd=False, epilogue="default", wt=32, k_pack=True)
 
 
+class TestConvDgrad3dWHalo(unittest.TestCase):
+    """The W-axis halo K loop of the 3-D kernel (``dgrad_whalo_applies``)
+    against ``torch.nn.grad.conv3d_input``: several output-channel chunks, an
+    odd W and image and batch edges inside one M tile, depth and height
+    dilation, a partial N tile; on the plain fp32 tiles, the fp32-storage
+    K-outer B tile (K-packed) and the pre-split TF32 tiles."""
+
+    _PROBLEMS = (
+        # (N, Di, Hi, Wi, C, K, dil, groups)
+        (2, 4, 5, 7, 32, 64, 1, 1),
+        (1, 5, 6, 5, 24, 32, 2, 1),
+        (1, 4, 6, 6, 64, 64, 1, 2),
+    )
+
+    def _check(self, *, dtype, kouter):
+        if ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        from builders.common.conv_reference import dgrad_reference
+        from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            dgrad_whalo_applies,
+            is_valid_dgrad_spec,
+        )
+
+        def problem(N, Di, Hi, Wi, C, K, dil, groups):
+            return ConvProblem(
+                N=N,
+                Hi=Hi,
+                Wi=Wi,
+                C=C,
+                K=K,
+                Y=3,
+                X=3,
+                pH=dil,
+                pW=1,
+                dH=dil,
+                groups=groups,
+                Di=Di,
+                Z=3,
+                sD=1,
+                pD=dil,
+                dD=dil,
+            )
+
+        tf32 = dtype == "tf32"
+        for groups in (1, 2):
+            spec = DgradConvSpec(
+                problem=problem(1, 8, 8, 8, 32 * groups, 64 * groups, 1, groups),
+                name="rocke_test_dgrad_3d_whalo",
+                data=ConvDataSpec(
+                    "fp32", "fp32", "fp32", mma_dtype="tf32" if tf32 else None
+                ),
+                tile_m=64,
+                tile_n=32,
+                tile_k=32,
+                warp_m=2,
+                warp_n=2,
+                warp_tile_m=16,
+                warp_tile_n=16,
+                warp_tile_k=32 if tf32 else 4,
+                pipeline="mem",
+                epilogue="cshuffle",
+                vector_size_a=4,
+                vector_size_b=4,
+                vector_size_c=4,
+                uniform_k_decode=True,
+                lds_k_outer=kouter,
+                lds_k_pad=4 if kouter and not tf32 else None,
+            )
+            ok, reason = is_valid_dgrad_spec(spec, ARCH)
+            self.assertTrue(ok, reason)
+            self.assertTrue(dgrad_whalo_applies(spec, ARCH))
+            for shape in self._PROBLEMS:
+                if (shape[-1] > 1) != (groups > 1):
+                    continue
+                p = problem(*shape)
+                with self.subTest(dtype=dtype, kouter=kouter, problem=p.short()):
+                    got, dY, W = _dgrad_run_inprocess(
+                        spec, "fp32", problem=p, return_inputs=True
+                    )
+                    ref = dgrad_reference(dY, W, p).cpu()
+                    err = (got.float() - ref).abs().max().item()
+                    scale = max(ref.abs().max().item(), 1.0)
+                    self.assertLess(err / scale, 1e-4 if tf32 else 1e-5, f"{err}")
+
+    def test_fp32(self):
+        self._check(dtype="fp32", kouter=False)
+
+    def test_fp32_kouter(self):
+        self._check(dtype="fp32", kouter=True)
+
+    def test_tf32_presplit(self):
+        self._check(dtype="tf32", kouter=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

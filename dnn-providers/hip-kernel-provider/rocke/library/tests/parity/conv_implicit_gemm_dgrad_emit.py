@@ -8,6 +8,8 @@
 # build_implicit_gemm_conv_dgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm(arch=<cfg arch>) to stdout so it can be byte-compared
 # with the C emitter conv_implicit_gemm_dgrad_emit.c.
+from dataclasses import replace as dc_replace
+
 from kernels.common.conv_implicit_gemm_dgrad import (
     DgradConvSpec,
     build_implicit_gemm_conv_dgrad,
@@ -1250,6 +1252,8 @@ def _spec(idx: int):
         return _f32_k_pack_spec(idx)
     if 81 <= idx <= 90:
         return _f32_storage_kouter_spec(idx)
+    if 91 <= idx <= 92:
+        return _whalo_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1466,6 +1470,27 @@ def _3d_spec(idx: int):
     if idx == 76:
         base.update(split_k=2)
     return DgradConvSpec(**base), "gfx950"
+
+
+# The W-axis halo K loop of the 3-D kernel (dgrad_whalo_applies) on the
+# K-outer B tiles the gfx950 cache builds; configs 71, 73-75 already carry it
+# on the plain tiles. Keep in lockstep with make_cfg_3d_whalo() in
+# conv_implicit_gemm_dgrad_emit.c.
+#   91: config 71 on TF32 16x16x32 with a K-outer B tile (pre-split tiles)
+#   92: config 71 with an fp32-storage K-outer B tile and row pad 4 (K-packed)
+def _whalo_spec(idx: int):
+    spec, arch = _3d_spec(71)
+    if idx == 91:
+        return (
+            dc_replace(
+                spec,
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                warp_tile_k=32,
+                lds_k_outer=True,
+            ),
+            arch,
+        )
+    return dc_replace(spec, lds_k_outer=True, lds_k_pad=4), arch
 
 
 # fp32 on the native fp32 MFMA atoms: the K-packed MFMA phase on gfx950

@@ -1960,6 +1960,77 @@ def _kouter_frag_reason(spec: DgradConvSpec, arch: str) -> str | None:
     return None
 
 
+# W-axis halo K loop of the 3-D dgrad kernel (``_emit_whalo_loop``). At
+# stride 1 with an input the size of the output, the dY rows a K tile of tap
+# (z, y, x) reads are the dY pixels m + S(z, y) + pW - x of the tile's dX
+# pixels m: one contiguous run per (z, y), shifted by one row per x. The loop
+# stages that run once per (z, y) tap row and output-channel chunk and has
+# every x tap read it at a row shift, so a dY element is loaded and (TF32)
+# split once instead of once per x tap. Built next to the other K loops, which
+# serve every problem it does not (a runtime choice). Mirrors the forward
+# kernel's fwd_whalo_applies.
+_DGRAD_WHALO_ARCHES = ("gfx950",)
+_DGRAD_WHALO_XMAX = 3
+_DGRAD_WHALO_MAX_TILE_N = 64
+
+
+def _dgrad_load_vec_a(spec: DgradConvSpec) -> int:
+    """The A (dY) loader's vector width, as the builder picks it."""
+    if spec.split_k > 1:
+        return 1
+    if spec.vector_size_a is not None:
+        return spec.vector_size_a
+    p = spec.problem
+    _def_vec_a, _, _ = DgradConvSpec.default_vector_sizes(
+        p.cpg, p.kpg, spec.data.dtype_a
+    )
+    return min(
+        _def_vec_a,
+        _choose_load_vec_for(
+            spec.tile_m, spec.tile_n, spec.tile_k, spec.block_size, spec.data.dtype_a
+        ),
+    )
+
+
+def dgrad_whalo_rows(spec: DgradConvSpec) -> int:
+    """Rows the halo loop loads: ``tile_m + _DGRAD_WHALO_XMAX - 1`` rounded up
+    to whole A loader passes. The A tile holds them plus one zero row."""
+    per_pass = max(1, spec.block_size * _dgrad_load_vec_a(spec) // spec.tile_k)
+    need = spec.tile_m + _DGRAD_WHALO_XMAX - 1
+    return -(-need // per_pass) * per_pass
+
+
+def dgrad_whalo_applies(spec: DgradConvSpec, arch: str) -> bool:
+    """Whether the dgrad kernel of ``spec`` carries the W-axis halo K loop:
+    3-D, MFMA, the register-staged K loops (no wavelet, split-K, async DMA or
+    the 2-D tap-outer / halo / patch loops), a narrow N tile, on an arch of
+    ``_DGRAD_WHALO_ARCHES``, and only when the taller A tile still fits the
+    LDS. Mirrors ``rocke_dgrad_whalo_applies`` in the C++ engine."""
+    from rocke.core.arch import ArchTarget
+
+    p = spec.problem
+    if not (
+        arch in _DGRAD_WHALO_ARCHES
+        and p.is_3d
+        and spec.wave_size == 64
+        and spec.pipeline != "wavelet"
+        and spec.split_k == 1
+        and not spec.async_dma
+        and not spec.dy_halo
+        and not spec.tap_outer_k
+        and not spec.patch
+        and spec.tile_n <= _DGRAD_WHALO_MAX_TILE_N
+    ):
+        return False
+    ab_bytes, c_lds, _ = _dgrad_lds_charge(spec)
+    row_bytes = spec.effective_lds_layout().row_stride * (
+        4 if spec.data.dtype_a == "fp32" else 2
+    )
+    extra = (dgrad_whalo_rows(spec) + 1 - spec.tile_m) * row_bytes
+    # Charged without aliasing the C tile onto A/B: an upper bound.
+    return ArchTarget.from_gfx(arch).fits_lds(ab_bytes + extra + c_lds)
+
+
 def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for ``spec`` on ``arch``."""
     from rocke.core.arch import ArchTarget
@@ -2809,14 +2880,17 @@ def _build_tilde_dgrad(
         )
     presplit_col_a = lds_layout.row_stride
     presplit_col_b = block_n + spec.kouter_b_pad
+    # The W-axis halo K loop (dgrad_whalo_applies) stages a taller A tile: its
+    # loaded rows plus one zero row.
+    whalo = dgrad_whalo_applies(spec, arch)
+    whalo_rows = dgrad_whalo_rows(spec) if whalo else block_m
+    a_rows = whalo_rows + 1 if whalo else block_m
     if presplit:
-        A_smem = b.smem_alloc(BF16, (block_m, 2 * presplit_col_a), name_hint="A_smem")
+        A_smem = b.smem_alloc(BF16, (a_rows, 2 * presplit_col_a), name_hint="A_smem")
     else:
         A_smem = b.smem_alloc(
             ir_dtype_a,
-            lds_layout.storage_shape(
-                spec.dy_halo_lds_rows if spec.dy_halo else block_m
-            ),
+            lds_layout.storage_shape(spec.dy_halo_lds_rows if spec.dy_halo else a_rows),
             name_hint="A_smem",
         )
     if presplit:
@@ -4046,6 +4120,157 @@ def _build_tilde_dgrad(
             epi_barriers=_epi_barriers,
         )
         return b.kernel
+
+    def _emit_whalo_loop():
+        """The W-axis halo K loop; returns ``(accs, k_lo)`` for the K loop that
+        follows.
+
+        Runs when the problem allows it (stride 1 in every axis and W dilation
+        1, an input the size of the output, ``kpg % tile_k == 0`` so a K tile
+        is one tap, ``1 < X <= XMAX``, one N tile per group: ``cpg <=
+        tile_n``) and then covers the whole reduction: the loop that follows
+        starts at ``k_hi`` and runs no iteration. Otherwise it runs no
+        iteration.
+
+        At stride 1 the one sub-GEMM's M index is the linear dX pixel, and tap
+        (z, y, x) reads dY pixel m + S(z, y) + pW - x, S(z, y) = (pD - z*dD) *
+        Ho*Wo + (pH - y*dH)*Wo (linear NDHWK pixels of a same-size dY). Per
+        (z, y) and channel chunk, LDS row r of A holds dY pixel q0 + r, q0 = m0
+        + S(z, y) + pW - (X - 1), and tap x reads row i + X - 1 - x for dX row
+        i, or the zero row when its dY pixel (d + pD - z*dD, h + pH - y*dH, w +
+        pW - x) leaves the image.
+        """
+        c1 = b.const_i32(1)
+        c_kd = c_kpg if grouped else c_K
+        c_cs = c_dg_N if grouped else c_C
+        p_pD, p_dD = params["p_pD"], params["p_dD"]
+        ok = b.cmp_eq(params["p_sW"], c1)
+        for cond in (
+            b.cmp_eq(params["p_dW"], c1),
+            b.cmp_eq(params["p_sH"], c1),
+            b.cmp_eq(params["p_sD"], c1),
+            b.cmp_lt(c1, c_X),
+            b.cmp_lt(c_X, b.const_i32(_DGRAD_WHALO_XMAX + 1)),
+            b.cmp_lt(p_cpg, b.const_i32(block_n + 1)),
+            b.cmp_eq(c_Wo, c_Wi),
+            b.cmp_eq(c_Ho, c_Hi),
+            b.cmp_eq(c_Do, c_Di),
+            b.cmp_eq(b.mod(c_kd, c_block_k), c0),
+        ):
+            ok = b.land(ok, cond)
+        n_zy = b.select(ok, b.mul(c_Z, c_Y), c0)
+        rest_lo = b.select(ok, k_hi, k_lo)
+        zero_row = b.const_i32(whalo_rows)
+        real_rows = b.add(b.const_i32(block_m - 1), c_X)
+        hw_o = b.mul(c_Ho, c_Wo)
+        x_m1 = b.sub(c_X, c1)
+        zyx = b.mul(b.mul(c_Z, c_Y), c_X)
+        # Zero row: every thread writes the same zeros (benign); the first
+        # barrier of the loop orders it before any read.
+        row_len = 2 * presplit_col_a if presplit else lds_layout.row_stride
+        zvec = 8 if row_len % 8 == 0 else 4
+        zcol = b.mul(b.mod(tid, b.const_i32(row_len // zvec)), b.const_i32(zvec))
+        b.smem_store_vN(
+            A_smem,
+            [zero_row, zcol],
+            b.zero_vec(BF16 if presplit else ir_dtype_a, zvec),
+            zvec,
+        )
+        halo_loader = CoalescedTileLoader(
+            tile_rows=whalo_rows,
+            tile_cols=block_k,
+            block_size=threads,
+            load_vec=load_vec_a,
+            elem_dtype=ir_dtype_a,
+        )
+        cap: dict = {}
+
+        def halo_dy(b_: IRBuilder, row: Value, col: Value):
+            q = b_.add(cap["q0"], row)
+            valid = b_.land(b_.cmp_ult(q, p_dg_M), b_.cmp_lt(row, real_rows))
+            off = b_.add(b_.add(b_.mul(q, c_K), cap["k_off"]), col)
+            return off, valid
+
+        def w_halo(b_: IRBuilder, row: Value, col: Value):
+            # KZYXC (per-group packed): ((k_abs*Z*Y*X + tap)*Cs + c.
+            c_val = b_.add(block_n_off_v, row)
+            k_abs = b_.add(cap["k_off"], col)
+            off = b_.add(b_.mul(b_.add(b_.mul(k_abs, zyx), cap["tap"]), c_cs), c_val)
+            return off, None
+
+        if spec.lds_k_outer:
+
+            def w_halo_fn(b_: IRBuilder, row: Value, col: Value):
+                return w_halo(b_, col, row)
+
+        else:
+            w_halo_fn = w_halo
+
+        def store_a(staged) -> None:
+            if presplit:
+                _presplit_store(halo_loader, A_smem, staged, presplit_col_a)
+            else:
+                halo_loader.store_lds(b, smem_dst=A_smem, staged=staged)
+
+        def named(tag: str, vals) -> list:
+            return [(f"{name}{tag}", v) for (name, _), v in zip(accs, vals)]
+
+        zy_for = b.scf_for_iter(c0, n_zy, c1, accs, iv_name="zy")
+        with zy_for as (zy, zy_vars):
+            z = b.div(zy, c_Y)
+            y = b.sub(zy, b.mul(z, c_Y))
+            dz = b.sub(p_pD, b.mul(z, p_dD))
+            dy = b.sub(params["p_pH"], b.mul(y, params["p_dH"]))
+            shift_zy = b.add(b.mul(dz, hw_o), b.mul(dy, c_Wo))
+            cap["q0"] = b.sub(
+                b.add(b.add(block_m_off_v, shift_zy), params["p_pW"]), x_m1
+            )
+            tap_zy = b.mul(zy, c_X)
+            cc_for = b.scf_for_iter(
+                c0, c_kd, c_block_k, named("_c", zy_vars), iv_name="cc"
+            )
+            with cc_for as (cc, cc_vars):
+                cap["k_off"] = b.add(cc, k_out_group_base) if grouped else cc
+                a_st = halo_loader.load_global(
+                    b, tid=tid, descriptor=halo_dy, rsrc=dy_rsrc
+                )
+                store_a(a_st)
+                x_for = b.scf_for_iter(c0, c_X, c1, named("_x", cc_vars), iv_name="xt")
+                with x_for as (xt, x_vars):
+                    cap["tap"] = b.add(tap_zy, xt)
+                    b_st = b_sync_loader.load_global(
+                        b, tid=tid, descriptor=w_halo_fn, rsrc=w_rsrc
+                    )
+                    _store_b(B_smem, b_st)
+                    b.sync()
+                    shift_x = b.sub(x_m1, xt)
+                    dw = b.sub(params["p_pW"], xt)
+
+                    def row_map(a_row: Value) -> Value:
+                        m_val = b.add(block_m_off_v, a_row)
+                        _, rem = _magic_divmod(b, m_val, dhw_div)
+                        d_v, rem = _magic_divmod(b, rem, hw_div)
+                        h_v, w_v = _magic_divmod(b, rem, w_div)
+                        ok_ = b.land(
+                            b.land(
+                                b.cmp_ult(b.add(d_v, dz), c_Do),
+                                b.cmp_ult(b.add(h_v, dy), c_Ho),
+                            ),
+                            b.cmp_ult(b.add(w_v, dw), c_Wo),
+                        )
+                        return b.select(ok_, b.add(a_row, shift_x), zero_row)
+
+                    new_accs = emit_mfma_phase(
+                        A_smem, B_smem, list(x_vars), a_row_map=row_map
+                    )
+                    b.sync()
+                    b.scf_yield(*new_accs)
+                b.scf_yield(*x_for.results)
+            b.scf_yield(*cc_for.results)
+        return named("", zy_for.results), rest_lo
+
+    if whalo:
+        accs, k_lo = _emit_whalo_loop()
 
     if spec.dy_halo:
         final_accs = _emit_dy_halo_loop()

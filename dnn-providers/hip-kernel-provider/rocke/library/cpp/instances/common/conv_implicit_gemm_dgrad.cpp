@@ -350,6 +350,64 @@ static void _dgrad_lds_charge(const rocke_dgrad_conv_spec_t* s, long* ab, long* 
     *total = no_alias ? ab_bytes + c_bytes : (ab_bytes > c_bytes ? ab_bytes : c_bytes);
 }
 
+/* Python _DGRAD_WHALO_*: the W-axis halo K loop of the 3-D dgrad kernel. */
+#define ROCKE_DGRAD_WHALO_ARCH "gfx950"
+#define ROCKE_DGRAD_WHALO_XMAX 3
+#define ROCKE_DGRAD_WHALO_MAX_TILE_N 64
+
+/* Python _dgrad_load_vec_a: the A (dY) loader's vector width, as the builder
+ * picks it. */
+static int _dgrad_load_vec_a(const rocke_dgrad_conv_spec_t* spec)
+{
+    if(spec->split_k > 1)
+        return 1;
+    if(spec->has_vector_size_a)
+        return spec->vector_size_a;
+    const bool is_fp32_a = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0);
+    const int kpg = rocke_conv_problem_kpg(&spec->problem);
+    int max_from_K = 1;
+    int kand[] = {is_fp32_a ? 4 : 8, 4, 2, 1};
+    for(int v : kand)
+        if(kpg % v == 0)
+        {
+            max_from_K = v;
+            break;
+        }
+    int safe_vec = max_from_K;
+    rocke_coalesced_tile_loader_choose_vec(
+        spec->tile_m, spec->tile_k, rocke_dgrad_conv_spec_block_size(spec), max_from_K, &safe_vec);
+    return safe_vec;
+}
+
+/* Python dgrad_whalo_rows. */
+static int _dgrad_whalo_rows(const rocke_dgrad_conv_spec_t* spec)
+{
+    int per_pass = rocke_dgrad_conv_spec_block_size(spec) * _dgrad_load_vec_a(spec) / spec->tile_k;
+    if(per_pass < 1)
+        per_pass = 1;
+    const int need = spec->tile_m + ROCKE_DGRAD_WHALO_XMAX - 1;
+    return (need + per_pass - 1) / per_pass * per_pass;
+}
+
+/* Python dgrad_whalo_applies. */
+static bool _dgrad_whalo_applies(const rocke_dgrad_conv_spec_t* spec, const char* arch)
+{
+    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0 || !spec->problem.is_3d
+       || spec->wave_size != 64 || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
+       || spec->split_k != 1 || spec->async_dma || spec->dy_halo || spec->tap_outer_k || spec->patch
+       || spec->tile_n > ROCKE_DGRAD_WHALO_MAX_TILE_N)
+        return false;
+    long ab_bytes, c_bytes, total;
+    _dgrad_lds_charge(spec, &ab_bytes, &c_bytes, &total);
+    const int ab_dtype_bytes = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0) ? 4 : 2;
+    const rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(spec);
+    const long extra
+        = (long)(_dgrad_whalo_rows(spec) + 1 - spec->tile_m) * layout.row_stride * ab_dtype_bytes;
+    const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
+    /* Charged without aliasing the C tile onto A/B: an upper bound. */
+    return target != NULL && rocke_archtarget_fits_lds(target, ab_bytes + extra + c_bytes);
+}
+
 /* Python DgradConvSpec.folds_sub_gemm_record: at stride 1 the only tilde
  * sub-GEMM's record is a function of the kernargs, so the kernel builds it
  * from them instead of searching and loading the record buffer. Keys on the
@@ -2709,6 +2767,73 @@ static rocke_value_t* _halo_dy_descriptor(rocke_ir_builder_t* b_,
     return offset;
 }
 
+/* ---- W-axis halo loop descriptors (Python _emit_whalo_loop halo_dy /
+ * w_halo) ---- */
+struct whalo_dy_ctx_t
+{
+    rocke_value_t* q0; /* first staged dY pixel of the (z, y) tap row */
+    rocke_value_t* npix; /* p_dg_M */
+    rocke_value_t* real_rows;
+    rocke_value_t* c_K;
+    rocke_value_t* k_off; /* channel-chunk base (per chunk) */
+};
+
+static rocke_value_t* _whalo_dy_descriptor(rocke_ir_builder_t* b_,
+                                           rocke_value_t* row,
+                                           rocke_value_t* col,
+                                           rocke_value_t** out_valid,
+                                           void* user)
+{
+    whalo_dy_ctx_t* ctx = (whalo_dy_ctx_t*)user;
+    rocke_value_t* q = rocke_b_add(b_, ctx->q0, row);
+    rocke_value_t* in_tensor = rocke_b_cmp_ult(b_, q, ctx->npix);
+    rocke_value_t* in_run = rocke_b_cmp_lt(b_, row, ctx->real_rows);
+    rocke_value_t* valid = rocke_b_land(b_, in_tensor, in_run);
+    rocke_value_t* q_k = rocke_b_mul(b_, q, ctx->c_K);
+    rocke_value_t* q_kc = rocke_b_add(b_, q_k, ctx->k_off);
+    rocke_value_t* offset = rocke_b_add(b_, q_kc, col);
+    if(out_valid)
+        *out_valid = valid;
+    return offset;
+}
+
+struct whalo_w_ctx_t
+{
+    rocke_value_t* block_n_off;
+    rocke_value_t* k_off; /* channel-chunk base (per chunk) */
+    rocke_value_t* zyx; /* Z*Y*X */
+    rocke_value_t* tap; /* (z*Y + y)*X + x (per tap) */
+    rocke_value_t* c_cs; /* Cs */
+};
+
+/* KZYXC (per-group packed): ((k_abs*Z*Y*X + tap)*Cs + c. */
+static rocke_value_t* _whalo_w_descriptor(rocke_ir_builder_t* b_,
+                                          rocke_value_t* row,
+                                          rocke_value_t* col,
+                                          rocke_value_t** out_valid,
+                                          void* user)
+{
+    whalo_w_ctx_t* ctx = (whalo_w_ctx_t*)user;
+    rocke_value_t* c_val = rocke_b_add(b_, ctx->block_n_off, row);
+    rocke_value_t* k_abs = rocke_b_add(b_, ctx->k_off, col);
+    rocke_value_t* k_taps = rocke_b_mul(b_, k_abs, ctx->zyx);
+    rocke_value_t* k_tap = rocke_b_add(b_, k_taps, ctx->tap);
+    rocke_value_t* k_cs = rocke_b_mul(b_, k_tap, ctx->c_cs);
+    rocke_value_t* offset = rocke_b_add(b_, k_cs, c_val);
+    if(out_valid)
+        *out_valid = NULL;
+    return offset;
+}
+
+static rocke_value_t* _whalo_w_descriptor_kouter(rocke_ir_builder_t* b_,
+                                                 rocke_value_t* row,
+                                                 rocke_value_t* col,
+                                                 rocke_value_t** out_valid,
+                                                 void* user)
+{
+    return _whalo_w_descriptor(b_, col, row, out_valid, user);
+}
+
 // ===========================================================================
 // WMMA tilde direct epilogue (Python _emit_dgrad_tilde_direct_epilogue_wmma)
 // ===========================================================================
@@ -3241,6 +3366,9 @@ static rocke_kernel_def_t*
             {"p_pW", &ctx.p_pW},
             {"p_dH", &ctx.p_dH},
             {"p_dW", &ctx.p_dW},
+            {"p_sD", &ctx.p_sD},
+            {"p_pD", &ctx.p_pD},
+            {"p_dD", &ctx.p_dD},
             {"p_groups", &ctx.p_groups},
             {"p_Ho", &ctx.p_Ho},
             {"p_Wo", &ctx.p_Wo},
@@ -3680,6 +3808,12 @@ static rocke_kernel_def_t*
     const int presplit_col_b = block_n + _dgrad_kouter_b_pad(spec);
     if(presplit)
         a_shape[1] = 2 * presplit_col_a;
+    /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
+     * rows plus one zero row). */
+    const bool whalo = _dgrad_whalo_applies(spec, arch);
+    const int whalo_rows = whalo ? _dgrad_whalo_rows(spec) : block_m;
+    if(whalo)
+        a_shape[0] = whalo_rows + 1;
     /* A stays M-outer; only B flips. Mirrors the Python branch. */
     int b_shape_arr[2] = {block_n, lds_layout.row_stride};
     if(presplit)
@@ -4582,6 +4716,177 @@ static rocke_kernel_def_t*
         rocke_b_sync(b);
         rocke_b_scf_yield(b, new_accs, num_accs);
     };
+
+    /* Python _emit_whalo_loop: the W-axis halo K loop. It covers the whole
+     * reduction when the problem allows it and then hands the K loop below an
+     * empty range (k_lo = k_hi) and its results as the accumulators. */
+    char whalo_names[3][ROCKE_CONV_MAX_ACCS][48];
+    if(whalo)
+    {
+        rocke_value_t* c1 = rocke_b_const_i32(b, 1);
+        rocke_value_t* c_kd = c_kdiv;
+        rocke_value_t* c_cs = c_cstride;
+        rocke_value_t* ok = rocke_b_cmp_eq(b, ctx.p_sW, c1);
+        rocke_value_t* conds[12];
+        int nc = 0;
+        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_dW, c1);
+        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sH, c1);
+        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sD, c1);
+        conds[nc++] = rocke_b_cmp_lt(b, c1, c_X);
+        {
+            rocke_value_t* x_cap = rocke_b_const_i32(b, ROCKE_DGRAD_WHALO_XMAX + 1);
+            conds[nc++] = rocke_b_cmp_lt(b, c_X, x_cap);
+        }
+        {
+            rocke_value_t* n_cap = rocke_b_const_i32(b, block_n + 1);
+            conds[nc++] = rocke_b_cmp_lt(b, ctx.p_cpg, n_cap);
+        }
+        conds[nc++] = rocke_b_cmp_eq(b, c_Wo, c_Wi);
+        conds[nc++] = rocke_b_cmp_eq(b, c_Ho, c_Hi);
+        conds[nc++] = rocke_b_cmp_eq(b, c_Do, c_Di);
+        {
+            rocke_value_t* rem = rocke_b_mod(b, c_kd, c_block_k);
+            conds[nc++] = rocke_b_cmp_eq(b, rem, c0);
+        }
+        for(int i = 0; i < nc; ++i)
+            ok = rocke_b_land(b, ok, conds[i]);
+        rocke_value_t* zy_total = rocke_b_mul(b, c_Z, c_Y);
+        rocke_value_t* n_zy = rocke_b_select(b, ok, zy_total, c0);
+        rocke_value_t* rest_lo = rocke_b_select(b, ok, k_hi, k_lo);
+        rocke_value_t* zero_row = rocke_b_const_i32(b, whalo_rows);
+        rocke_value_t* rows_c = rocke_b_const_i32(b, block_m - 1);
+        rocke_value_t* real_rows = rocke_b_add(b, rows_c, c_X);
+        rocke_value_t* hw_o = rocke_b_mul(b, c_Ho, c_Wo);
+        rocke_value_t* x_m1 = rocke_b_sub(b, c_X, c1);
+        rocke_value_t* zy_c = rocke_b_mul(b, c_Z, c_Y);
+        rocke_value_t* zyx = rocke_b_mul(b, zy_c, c_X);
+        {
+            /* Zero row: every thread writes the same zeros. */
+            const int row_len = presplit ? 2 * presplit_col_a : lds_layout.row_stride;
+            const int zvec = (row_len % 8 == 0) ? 8 : 4;
+            rocke_value_t* chunks = rocke_b_const_i32(b, row_len / zvec);
+            rocke_value_t* chunk = rocke_b_mod(b, tid, chunks);
+            rocke_value_t* zv_c = rocke_b_const_i32(b, zvec);
+            rocke_value_t* zcol = rocke_b_mul(b, chunk, zv_c);
+            rocke_value_t* zeros = rocke_b_zero_vec(b, presplit ? rocke_bf16() : ab_ir, zvec);
+            rocke_value_t* zidx[2] = {zero_row, zcol};
+            rocke_b_smem_store_vN(b, A_smem, zidx, 2, zeros, zvec);
+        }
+        rocke_coalesced_tile_loader_t halo_loader = a_sync_loader;
+        halo_loader.tile_rows = whalo_rows;
+
+        whalo_dy_ctx_t wdy;
+        wdy.q0 = NULL;
+        wdy.npix = ctx.p_dg_M;
+        wdy.real_rows = real_rows;
+        wdy.c_K = c_K;
+        wdy.k_off = NULL;
+        whalo_w_ctx_t ww;
+        ww.block_n_off = block_n_off_v;
+        ww.k_off = NULL;
+        ww.zyx = zyx;
+        ww.tap = NULL;
+        ww.c_cs = c_cs;
+        rocke_loads_descriptor_fn w_desc
+            = spec->lds_k_outer ? _whalo_w_descriptor_kouter : _whalo_w_descriptor;
+
+        rocke_iter_arg_t zy_args[ROCKE_CONV_MAX_ACCS];
+        rocke_iter_arg_t cc_args[ROCKE_CONV_MAX_ACCS];
+        rocke_iter_arg_t x_args[ROCKE_CONV_MAX_ACCS];
+        for(int i = 0; i < num_accs; ++i)
+        {
+            zy_args[i] = iter_args[i];
+            snprintf(whalo_names[0][i], sizeof(whalo_names[0][i]), "%s_c", iter_args[i].name);
+            snprintf(whalo_names[1][i], sizeof(whalo_names[1][i]), "%s_x", iter_args[i].name);
+        }
+        rocke_for_t zy_for
+            = rocke_b_scf_for_iter(b, c0, n_zy, c1, zy_args, num_accs, "zy", false, true);
+        rocke_b_region_enter(b, zy_for.body);
+        {
+            rocke_value_t* zy = zy_for.iv;
+            rocke_value_t* z = rocke_b_div(b, zy, c_Y);
+            rocke_value_t* z_y = rocke_b_mul(b, z, c_Y);
+            rocke_value_t* y = rocke_b_sub(b, zy, z_y);
+            rocke_value_t* z_d = rocke_b_mul(b, z, ctx.p_dD);
+            rocke_value_t* dz = rocke_b_sub(b, ctx.p_pD, z_d);
+            rocke_value_t* y_d = rocke_b_mul(b, y, ctx.p_dH);
+            rocke_value_t* dy = rocke_b_sub(b, ctx.p_pH, y_d);
+            rocke_value_t* sz = rocke_b_mul(b, dz, hw_o);
+            rocke_value_t* sy = rocke_b_mul(b, dy, c_Wo);
+            rocke_value_t* shift_zy = rocke_b_add(b, sz, sy);
+            rocke_value_t* base = rocke_b_add(b, block_m_off_v, shift_zy);
+            rocke_value_t* base_w = rocke_b_add(b, base, ctx.p_pW);
+            wdy.q0 = rocke_b_sub(b, base_w, x_m1);
+            rocke_value_t* tap_zy = rocke_b_mul(b, zy, c_X);
+            for(int i = 0; i < num_accs; ++i)
+            {
+                cc_args[i].name = whalo_names[0][i];
+                cc_args[i].init = zy_for.iter_vars[i];
+            }
+            rocke_for_t cc_for = rocke_b_scf_for_iter(
+                b, c0, c_kd, c_block_k, cc_args, num_accs, "cc", false, true);
+            rocke_b_region_enter(b, cc_for.body);
+            {
+                rocke_value_t* cc = cc_for.iv;
+                rocke_value_t* k_off = grouped ? rocke_b_add(b, cc, k_out_group_base) : cc;
+                wdy.k_off = k_off;
+                ww.k_off = k_off;
+                rocke_ctl_staged_t a_st;
+                rocke_coalesced_tile_loader_load_global(
+                    b, &halo_loader, tid, _whalo_dy_descriptor, &wdy, dy_rsrc, NULL, &a_st);
+                _dgrad_store_staged(b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a);
+                for(int i = 0; i < num_accs; ++i)
+                {
+                    x_args[i].name = whalo_names[1][i];
+                    x_args[i].init = cc_for.iter_vars[i];
+                }
+                rocke_for_t x_for
+                    = rocke_b_scf_for_iter(b, c0, c_X, c1, x_args, num_accs, "xt", false, true);
+                rocke_b_region_enter(b, x_for.body);
+                {
+                    rocke_value_t* xt = x_for.iv;
+                    ww.tap = rocke_b_add(b, tap_zy, xt);
+                    rocke_ctl_staged_t b_st;
+                    rocke_coalesced_tile_loader_load_global(
+                        b, &b_sync_loader, tid, w_desc, &ww, w_rsrc, NULL, &b_st);
+                    _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b);
+                    rocke_b_sync(b);
+                    rocke_value_t* shift_x = rocke_b_sub(b, x_m1, xt);
+                    rocke_value_t* dw = rocke_b_sub(b, ctx.p_pW, xt);
+                    a_row_map_fn map
+                        = [=, &hw_div, &w_div, &dhw_div](rocke_value_t* a_row) -> rocke_value_t* {
+                        rocke_value_t* m = rocke_b_add(b, block_m_off_v, a_row);
+                        rocke_value_t *n_q, *rem, *d_v, *h_v, *w_v;
+                        _magic_divmod(b, m, &dhw_div, &n_q, &rem);
+                        _magic_divmod(b, rem, &hw_div, &d_v, &rem);
+                        _magic_divmod(b, rem, &w_div, &h_v, &w_v);
+                        rocke_value_t* d_s = rocke_b_add(b, d_v, dz);
+                        rocke_value_t* d_ok = rocke_b_cmp_ult(b, d_s, c_Do);
+                        rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
+                        rocke_value_t* h_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
+                        rocke_value_t* dh_ok = rocke_b_land(b, d_ok, h_ok);
+                        rocke_value_t* w_s = rocke_b_add(b, w_v, dw);
+                        rocke_value_t* w_ok = rocke_b_cmp_ult(b, w_s, c_Wo);
+                        rocke_value_t* tap_ok = rocke_b_land(b, dh_ok, w_ok);
+                        rocke_value_t* row = rocke_b_add(b, a_row, shift_x);
+                        return rocke_b_select(b, tap_ok, row, zero_row);
+                    };
+                    rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
+                    emit_mfma_phase_src(x_for.iter_vars, new_accs, B_smem, &map);
+                    rocke_b_sync(b);
+                    rocke_b_scf_yield(b, new_accs, num_accs);
+                }
+                rocke_b_region_leave(b);
+                rocke_b_scf_yield(b, x_for.op->results, num_accs);
+            }
+            rocke_b_region_leave(b);
+            rocke_b_scf_yield(b, cc_for.op->results, num_accs);
+        }
+        rocke_b_region_leave(b);
+        for(int i = 0; i < num_accs; ++i)
+            iter_args[i].init = zy_for.op->results[i];
+        k_lo = rest_lo;
+    }
 
     rocke_value_t* final_accs[ROCKE_CONV_MAX_ACCS];
     int num_final = 0;

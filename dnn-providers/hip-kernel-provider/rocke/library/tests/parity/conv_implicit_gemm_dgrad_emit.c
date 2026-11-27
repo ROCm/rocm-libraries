@@ -384,6 +384,28 @@ static int make_cfg_f32_storage_kouter(int idx, rocke_dgrad_conv_spec_t* spec, c
     return 0;
 }
 
+/* The W-axis halo K loop on the K-outer B tiles. Mirrors _whalo_spec() in
+ * conv_implicit_gemm_dgrad_emit.py.
+ *   91: config 71 on TF32 16x16x32 with a K-outer B tile (pre-split tiles)
+ *   92: config 71 with an fp32-storage K-outer B tile and row pad 4 */
+static int make_cfg_3d_whalo(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_3d(71, spec, arch) != 0)
+        return -1;
+    spec->lds_k_outer = true;
+    if(idx == 91)
+    {
+        spec->mma_dtype = "tf32";
+        spec->warp_tile_k = 32;
+    }
+    else
+    {
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -408,6 +430,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_f32_k_pack(idx, spec, arch);
     if(idx >= 81 && idx <= 90)
         return make_cfg_f32_storage_kouter(idx, spec, arch);
+    if(idx >= 91 && idx <= 92)
+        return make_cfg_3d_whalo(idx, spec, arch);
 
     switch(idx)
     {

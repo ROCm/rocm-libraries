@@ -71,16 +71,34 @@ plain loop with its register prefetch; `X > 1` keeps it off pointwise layers.
   are new.
 * Every timed kernel passed the sweep's `--verify`.
 
+## The same loop in the 3-D dgrad kernel
+
+At stride 1 the tilde decomposition has one sub-GEMM whose M index is the
+linear dX pixel, and tap `(z, y, x)` reads dY pixel `m + S(z, y) + pW - x`,
+`S(z, y) = (pD - z*dD)*Ho*Wo + (pH - y*dH)*Wo`: the same run per `(z, y)`,
+shifted the other way. `_emit_whalo_loop` in `conv_implicit_gemm_dgrad.py`
+(C++ in `conv_implicit_gemm_dgrad.cpp`) stages it per `(z, y)` and
+output-channel chunk, loads each tap's K-outer (or M-outer) W tile, and reads
+A fragment row `i + X - 1 - x`. Static gate `dgrad_whalo_applies` (3-D,
+gfx950, the register-staged plain and `uniform_k_decode` loops, `tile_n <=
+64`, the taller A tile fits even without aliasing the C tile); run-time gate
+as the forward one with `kpg % tile_k == 0` and `cpg <= tile_n`. It runs
+before the existing K loops, which then start at the end of the reduction.
+The TF32 dgrad layers gain most (the dY split is the larger part of their
+VALU); the fp32 ones, close to MFMA-bound, a little. `TestConvDgrad3dWHalo`
+covers the plain, fp32-storage K-outer and pre-split TF32 tiles; parity
+configs 71-75 carry the loop, 91 and 92 add the K-outer forms, and the
+differential golden of 71-75 is re-blessed.
+
 ## Not taken / next
 
-* The halo loop has no register prefetch; each tap's B load and the staged
-  run's load are exposed. A B double buffer with the next tap's load in flight
-  (as the 2-D dgrad `dy_halo=2`) is the next step.
+* A register prefetch of the next tap's B tile inside the halo loop (the
+  register-prefetch loop's form, LDS-only barriers) measured neutral on the
+  TF32 layers and slightly slower on the fp32 ones; not kept. A B double
+  buffer (as the 2-D dgrad `dy_halo=2`) is untried.
 * Extending the run along H (`tile_m + (Y-1)*Wi + X - 1` rows, the 2-D dgrad
   halo) trades LDS for fewer staged rows per tap; on the 160-wide layers the
   row count grows faster than the reuse.
-* The 3-D dgrad (tilde kernel) has the same structure at stride 1 and would
-  take the same loop.
 
 ## Replay
 
