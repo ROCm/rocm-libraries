@@ -522,6 +522,11 @@ CACHE_FWD_SPLIT_K_MFMA_PIPELINES: Tuple[str, ...] = ("mem", "compv3")
 # 16-byte vectors only (8 lanes of a 16-bit dtype, 4 of fp32 / tf32): the
 # layers it serves have deep, channel-aligned rows.
 CACHE_FWD_SPLIT_K_MFMA_LOAD_BYTES = 16
+# Extra output (Stage-1 slab) widths of an fp32-storage MFMA split-K forward
+# kernel, next to the 16-byte one: K = 18 detection heads (and any K that is
+# even but not a multiple of 4) cannot take the 4-wide store, and fall back to
+# an unsplit kernel that leaves most CUs idle.
+CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C: Tuple[int, ...] = (2,)
 # Tallest output tile a one-wave (1x1-warp) MFMA split-K kernel is built at.
 # One wave holding 128 rows sits at the register ceiling, and the split adds
 # the slice bounds and the slab base on top: those binaries spill (to scratch
@@ -1320,6 +1325,18 @@ def _fwd_split_vecs(atom, dtype_a: str) -> Tuple[int, ...]:
     return CACHE_FWD_SPLIT_K_VECS
 
 
+def _fwd_split_vecs_c(atom, dtype_a: str) -> Tuple[int, ...]:
+    """The output widths split-K forward kernels are built at: the load widths
+    (``_fwd_split_vecs``), plus ``CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C`` for
+    fp32-storage (fp32 / TF32) data on MFMA."""
+    vecs = _fwd_split_vecs(atom, dtype_a)
+    if atom.family != "wmma" and storage_dtype(dtype_a) == "fp32":
+        return vecs + tuple(
+            v for v in CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C if v not in vecs
+        )
+    return vecs
+
+
 def _fwd_split_cluster_geometry(geometry: tuple) -> bool:
     """Whether cluster split-K forward kernels are built for ``geometry``."""
     tile_m, tile_n, tile_k, warp_m, warp_n, _wt, pipeline, epilogue, atom = geometry
@@ -1389,7 +1406,7 @@ def _fwd_split_jobs(
     if not _fwd_split_geometry(geometry):
         return
     vecs = _fwd_split_vecs(atom, da)
-    for vec_ab, vec_c in itertools.product(vecs, vecs):
+    for vec_ab, vec_c in itertools.product(vecs, _fwd_split_vecs_c(atom, da)):
         cfg = dict(
             tile_m=tile_m,
             tile_n=tile_n,
@@ -2591,10 +2608,12 @@ def count_jobs(
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
                     split_vecs = _fwd_split_vecs(geo[8], da)
-                    total += len(split_vecs) ** 2
-                    total += sum(
-                        _fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs
-                    ) * len(split_vecs)
+                    split_vecs_c = len(_fwd_split_vecs_c(geo[8], da))
+                    total += len(split_vecs) * split_vecs_c
+                    total += (
+                        sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
+                        * split_vecs_c
+                    )
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
                     total += len(CACHE_FWD_SPLIT_K_CLUSTER_DEGREES)
             elif direction == "wgrad":

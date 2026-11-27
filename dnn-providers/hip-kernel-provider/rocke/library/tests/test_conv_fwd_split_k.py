@@ -909,7 +909,7 @@ class TestSplitKAotScope(unittest.TestCase):
 
     def test_gfx950_fp32_split_jobs_load_16_bytes(self):
         # fp32 storage (plain and TF32 compute) gets the same split geometries
-        # at the 16-byte width of its dtype: 4 lanes.
+        # loading at the 16-byte width of its dtype: 4 lanes.
         from rocke.core.arch import ArchTarget
 
         from kernels.conv import aot_jobs as aj
@@ -935,12 +935,10 @@ class TestSplitKAotScope(unittest.TestCase):
                 self.assertTrue(split)
                 for ident in split:
                     self.assertTrue(ident.two_stage)
-                    vecs = (
-                        ident.vector_size_a,
-                        ident.vector_size_b,
-                        ident.vector_size_c,
-                    )
-                    self.assertEqual(vecs, (4, 4, 4))
+                    self.assertEqual((ident.vector_size_a, ident.vector_size_b), (4, 4))
+                # A 2-wide output next to the 4-wide one: K = 18 heads cannot
+                # take the 4-wide store.
+                self.assertEqual({i.vector_size_c for i in split}, {4, 2})
 
     def test_gfx942_has_no_split_jobs(self):
         from rocke.core.arch import ArchTarget
