@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -597,6 +598,8 @@ namespace TensileLite
         int argsVersion = 0;
         origami::reduction_t reduction = origami::reduction_t::none;
         size_t               grid      = 0;
+        // The dynamic decomposition the launch runs, set on the dynamic-queue path.
+        std::optional<StreamK::Dynamic::KernelArguments> dynamicSplit;
         // StreamK=5 tri-state (0=OFF default/SK3, 1=ON/SK4, 2=AUTO); see
         // hipblasLtStreamKTileSchedulingMode_t. Ignored when streamK != 5.
         int                  smCountTarget = 0; // 0 = use all device CUs; >0 engages origami heuristic when mode is OFF
@@ -874,6 +877,8 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // Threads in one workgroup of the kernel.
+        size_t threadsPerWorkGroup() const;
         // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
         // Every consumer of the dynamic decomposition calls it, so they agree.
         // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
@@ -890,7 +895,7 @@ namespace TensileLite
         // are the launch values; keeping them in step is a maintenance
         // obligation, not a structural guarantee. Also directly callable from
         // unit tests. Existing helpers are reused where
-        // possible (streamK5EffectiveDynamic, getSKReduction, getSKGridImpl,
+        // possible (streamK5EffectiveDynamic, getSKReduction, getPersistentGridImpl,
         // partialTileSize); the makeArgs packing quantities are re-derived. Each
         // Decisions field documents its own provenance (available vs
         // recomputed). Has no effect on the launch beyond producing these values, and
@@ -1121,15 +1126,14 @@ namespace TensileLite
         std::string betaOnlyKernelName(Problem const& problem) const;
 
         template <bool T_Debug, typename KA>
-        void outputConversionCallArgs(Problem const&                  problem,
-                                      ContractionInputs const&        inputs,
-                                      uint32_t const&                 workspaceOffsetInByte,
-                                      KA&                             args,
-                                      Hardware const&                 hardware,
-                                      PersistentLaunchSettings const& launch,
-                                      uint32_t                        autoGsuVal,
-                                      size_t                          resolvedGlobalAccumulation,
-                                      uint32_t additionalPaddingPerBatchGeneralBatch = 0) const;
+        void outputConversionCallArgs(Problem const&           problem,
+                                      ContractionInputs const& inputs,
+                                      uint32_t const&          workspaceOffsetInByte,
+                                      KA&                      args,
+                                      PersistentLaunchSettings const&   launch,
+                                      uint32_t                 autoGsuVal,
+                                      size_t                   resolvedGlobalAccumulation,
+                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0) const;
 
         template <typename KA>
         inline void calculateConversionCallWorkGroupItems(
@@ -1141,11 +1145,10 @@ namespace TensileLite
             KA&                                              args) const;
 
         template <bool T_Debug>
-        KernelInvocation generateOutputConversionCall(Problem const&                  problem,
-                                                      ContractionInputs const&        inputs,
-                                                      Hardware const&                 hardware,
-                                                      PersistentLaunchSettings const& launch,
-                                                      uint32_t                        autoGsuVal,
+        KernelInvocation generateOutputConversionCall(Problem const&           problem,
+                                                      ContractionInputs const& inputs,
+                                                      PersistentLaunchSettings const&   launch,
+                                                      uint32_t                 autoGsuVal,
                                                       size_t resolvedGlobalAccumulation) const;
 
         template <bool T_Debug, typename KA>
@@ -1386,17 +1389,16 @@ namespace TensileLite
                                                Hardware const& hardware,
                                                bool const* effectiveDynamicHint = nullptr) const;
 
-        // streamKDynamicDecomposition() on the dynamic-queue path, else all tiles
-        // whole. Where streamKDynamicSizesPartials() holds, its partial slots
-        // alone size the partials everywhere.
-        StreamK::Dynamic::KernelArguments resolveStreamKDynamicSplit(Problem const&  problem,
-                                                                     Hardware const& hardware,
-                                                                     size_t          tiles,
-                                                                     bool effectiveDynamic) const;
-
-        // Whether the decomposition, not the grid, sizes the partials: true on
-        // the dynamic-queue path, except for handwritten kernels.
-        bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
+        // The dynamic decomposition where it alone sizes the partials, else
+        // nullopt: the dynamic-queue path of a generated kernel, where a work item
+        // is a whole tile, which writes no partial, or one part of a split tile,
+        // which writes one. Its partial slots alone size the partials everywhere.
+        // Handwritten kernels keep the grid rule.
+        std::optional<StreamK::Dynamic::KernelArguments>
+            streamKDynamicPartialsSplit(Problem const&  problem,
+                                        Hardware const& hardware,
+                                        size_t          tiles,
+                                        bool            effectiveDynamic) const;
 
         // The reduction the launch runs: on the dynamic-queue path the
         // decomposition's (StreamK::Dynamic::KernelArguments::reduction()),

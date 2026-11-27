@@ -45,11 +45,9 @@ namespace TensileLite
             /**
              * Compute the static two-tile StreamK split.
              *
-             * Single source of truth for arithmetic that used to be written out twice
-             * in ContractionSolution.cpp (the StreamK=3 packer and the StreamK=5 static
-             * packer) and is now also read by checkUniformSummationOrder(), which
-             * proves a property of exactly this split. A third copy would let the gate
-             * silently start proving a property of a split the kernel does not perform.
+             * Single source of truth for the static split: the StreamK=3 and
+             * StreamK=5 static packers and checkUniformSummationOrder(), which proves
+             * a property of exactly this split, all read it.
              *
              * @param tiles        Batch-inclusive tile count, getNumTiles(sizeMapping, 1).
              * @param itersPerTile getItersPerTile(sizeMapping), clamped to at least 1.
@@ -194,19 +192,20 @@ namespace TensileLite
             struct SplitInputs
             {
                 // Problem shape. totalTiles is batch-inclusive, getNumTiles(sizeMapping, 1);
-                // itersPerTile is at least 1; kGranularity is skKGranularity().
+                // kGranularity is skKGranularity(). computeSplit() clamps itersPerTile
+                // and kGranularity to at least 1.
                 size_t totalTiles   = 0;
                 size_t itersPerTile = 1;
                 size_t kGranularity = 1;
 
-                // Launch limits. maxGrid: workgroups the dynamic grid policy may launch
-                // (CUs x occupancy within flagSlots, see maxGrid()). splitCUs: CUs the
-                // split is sized for, like origami's cu_count for the static grid:
-                // device CUs within maxGrid, capped by smCountTarget. flagSlots:
-                // flag-region entries left after the per-XCD queue counters.
-                size_t maxGrid          = 0;
-                size_t splitCUs         = 0;
+                // Launch limits. residentGrid: workgroups resident at once, see
+                // residentGrid(). flagSlots: flag-region entries left after the
+                // per-XCD queue counters, which bound the grid of launches that
+                // split tiles; 0 leaves it unbounded. splitCUs: CUs the split is
+                // sized for, like origami's cu_count for the static grid.
+                size_t residentGrid     = 0;
                 size_t flagSlots        = 0;
+                size_t splitCUs         = 0;
                 size_t workspaceBytes   = 0;
                 size_t partialTileBytes = 0;
                 // Threads per workgroup of the kernel. Nonzero holds splits to the
@@ -239,9 +238,6 @@ namespace TensileLite
                 int overrideSplit = -1;
             };
 
-            // Fewest iterations per split part (origami MinItersPerCU, grid_k_split_aware).
-            static constexpr size_t MinItersPerWI = 8;
-
             // Split factors origami grid_k_split_aware tries for tree reduction, largest first.
             static constexpr size_t SplitFactors[] = {16, 12, 8, 6, 4, 3, 2};
 
@@ -250,10 +246,10 @@ namespace TensileLite
              *
              * Fewer tiles than splitCUs are split. With allowParallel and
              * parallelSelected, each tile is cut into
-             * min(splitCUs / tiles, itersPerTile / MinItersPerWI) parts that fit the
+             * min(splitCUs / tiles, itersPerTile / MinItersPerPart) parts that fit the
              * workspace, summed by PostGSU (parallel). Otherwise each tile is cut into
              * the largest SplitFactors entry with tiles*split <= splitCUs, at least
-             * MinItersPerWI iterations per part, partials that fit flagSlots and the
+             * MinItersPerPart iterations per part, partials that fit flagSlots and the
              * workspace and a grid within the tree-fixup bounds, or kept whole. Debug
              * overrides replace the rule within the same limits (parallel only when
              * they split every tile).
@@ -281,16 +277,11 @@ namespace TensileLite
                                                                           size_t kGranularity,
                                                                           size_t part);
 
-            // Workgroups the dynamic grid launches at most: as many per CU as the
-            // kernel's occupancy allows, so short whole tiles fill every resident
-            // slot. Bounded by flagSlots, the flag-region entries after the queue
-            // counters, so getSKGrid's backstop clamp of a grid that leaves
-            // tiles % grid != 0 to those entries does not cut it. flagSlots == 0
-            // leaves it unbounded, which is unreachable today: it takes a queue
-            // prefix of StreamKFlagElements (2048) entries or more. Also bounded by
-            // TENSILE_STREAMK_MAX_CUS and a fixed grid (TENSILE_STREAMK_FIXED_GRID).
-            TENSILELITEHOST_EXPORT static size_t
-                maxGrid(AMDGPU const& gpu, int cuOccupancy, size_t flagSlots);
+            // Workgroups resident at once: CUs x the kernel's occupancy, bounded
+            // by TENSILE_STREAMK_MAX_CUS and a fixed grid
+            // (TENSILE_STREAMK_FIXED_GRID). Launches that keep every tile whole use
+            // no per-part flags or arrival counters, so this alone bounds them.
+            TENSILELITEHOST_EXPORT static size_t residentGrid(AMDGPU const& gpu, int cuOccupancy);
 
             // Whether tiles that all split alike keep uniform summation order. The
             // fixup and PostGSU add the parts in part order from the raw accumulator
@@ -444,11 +435,11 @@ namespace TensileLite
             // --- Grid / tiles / split ---
             // available: problem.getNumTiles(sizeMapping, 1), the same call solve() makes.
             size_t tiles = 0;
-            // available: getSKGridImpl out-param -- grid selected by its config/CU/override
+            // available: getPersistentGridImpl out-param -- grid selected by its config/CU/override
             // logic BEFORE the "reset to tiles" clamps (tree-fixup bounds / ForceDPOnly
             // cluster multicast / workspace-DP).
             size_t selectedGrid = 0;
-            // available: getSKGridImpl return -- AFTER the tree-fixup-bounds fallback and
+            // available: getPersistentGridImpl return -- AFTER the tree-fixup-bounds fallback and
             // the ForceDPOnly cluster-multicast clamp, but BEFORE the workspace-DP
             // fallback in computeStreamKDecisions(). Diagnostic intermediate.
             size_t skGridPreFallback = 0;
@@ -563,13 +554,13 @@ namespace TensileLite
             // Keep the reserve-or-not condition in sync with
             // ContractionSolution::requiredWorkspaceSize().
             bool workspaceDPFallbackFired = false;
-            // available: getSKGridImpl out-param (24-bit tree-fixup bounds -> grid=tiles).
+            // available: getPersistentGridImpl out-param (24-bit tree-fixup bounds -> grid=tiles).
             bool treeBoundsFallbackFired = false;
             // DataParallel cluster prefetch clamp: PrefetchAcrossPersistent uses one
             // cluster per padded tile block so prefetch cannot overwrite a peer's LDS.
             // Ordinary persistent clusters keep the selected grid in whole clusters.
             bool clusterDPGridClamped = false;
-            // available: getSKGridImpl out-param (AMDGPU persistentFixedGrid override applied).
+            // available: getPersistentGridImpl out-param (AMDGPU persistentFixedGrid override applied).
             bool fixedGridUsed = false;
         };
 
@@ -606,6 +597,30 @@ namespace TensileLite
             if(kGranularity <= 1 || itersPerTile == 0)
                 return itersPerTile;
             return ((itersPerTile + kGranularity - 1) / kGranularity) * kGranularity;
+        }
+
+        // Fewest iterations per split part (origami MinItersPerCU, grid_k_split_aware).
+        static constexpr size_t MinItersPerPart = 8;
+
+        // Length of each of the `parts` parts a tile padded to whole K units of
+        // `g` iterations is dealt into, before the leftover units.
+        static inline size_t evenSplitBase(size_t padded, size_t g, size_t parts)
+        {
+            return g * (padded / g / parts);
+        }
+
+        // Iterations [start, end) of part `part` of such a tile: `base` iterations
+        // each (evenSplitBase(), or a longer length that leaves no leftover), and
+        // the units left over go one each to the first parts.
+        static inline Static::IterRange
+            evenSplitRange(size_t padded, size_t g, size_t parts, size_t base, size_t part)
+        {
+            const size_t   covered    = parts * base;
+            const size_t   extraUnits = padded > covered ? (padded - covered) / g : 0;
+            Static::IterRange r;
+            r.start = part * base + g * std::min(part, extraUnits);
+            r.end   = r.start + base + (part < extraUnits ? g : size_t{0});
+            return r;
         }
 
         /**

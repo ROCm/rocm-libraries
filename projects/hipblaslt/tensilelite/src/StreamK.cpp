@@ -158,11 +158,10 @@ namespace TensileLite
         {
             const size_t F    = skGrid / tiles;
             const size_t q    = w / F;
-            const size_t s    = w % F;
-            const size_t base = g * (paddedIters / g / F);
-            const size_t remI = (paddedIters - base * F) / g;
-            range.start       = q * paddedIters + s * base + g * std::min(s, remI);
-            range.end         = range.start + base + (s < remI ? g : size_t{0});
+            const size_t base = evenSplitBase(paddedIters, g, F);
+            range             = evenSplitRange(paddedIters, g, F, base, w % F);
+            range.start += q * paddedIters;
+            range.end += q * paddedIters;
             return range;
         }
 
@@ -234,7 +233,7 @@ namespace TensileLite
     // 8-XCD gfx942). Unknown hardware is treated as UNSUPPORTED: the
     // dynamic-queue solution is then excluded from selection and a
     // non-dynamic-queue solution serves the GEMM. That exclusion is what
-    // keeps the flag-region clamp in getSKGrid honest -- it subtracts the
+    // keeps the flag-region clamp in getPersistentGridImpl honest -- it subtracts the
     // work-queue prefix from the grid bound, and on unknown hardware that
     // prefix comes back 0, so the clamp would silently fall through to the
     // full StreamKFlagElements bound and hand the launch grid past the
@@ -328,11 +327,11 @@ namespace TensileLite
         // The tile is measured padded to a whole number of K units and every
         // part is a whole number of them, so every part boundary lands on a unit
         // (see skKGranularity()); the device clamps the last part back to
-        // ItersPerTile. A unit of one changes nothing.
+        // ItersPerTile. A unit of one changes nothing. computeSplit() clamps
+        // in.itersPerTile and in.kGranularity to at least 1.
         size_t dynamicSplitItersPerTile(DynamicSplitInputs const& in)
         {
-            return StreamK::paddedItersPerTile(std::max(size_t{1}, in.itersPerTile),
-                                               std::max(size_t{1}, in.kGranularity));
+            return StreamK::paddedItersPerTile(in.itersPerTile, in.kGranularity);
         }
 
         // skTiles tiles cut into split parts, the rest whole. With uneven parts
@@ -343,15 +342,15 @@ namespace TensileLite
         // exist.
         DynamicSplit splitTiles(DynamicSplitInputs const& in, size_t skTiles, size_t split)
         {
-            const size_t kGran        = std::max(size_t{1}, in.kGranularity);
+            const size_t kGran        = in.kGranularity;
             const size_t itersPerTile = dynamicSplitItersPerTile(in);
             DynamicSplit d;
             split = std::max(size_t{1}, split);
             if(in.unevenParts)
             {
-                const size_t units = itersPerTile / kGran;
-                d.split            = static_cast<uint32_t>(std::min(split, units));
-                d.itersPerWI       = static_cast<uint32_t>(kGran * (units / d.split));
+                d.split = static_cast<uint32_t>(std::min(split, itersPerTile / kGran));
+                d.itersPerWI
+                    = static_cast<uint32_t>(StreamK::evenSplitBase(itersPerTile, kGran, d.split));
             }
             else
             {
@@ -362,8 +361,13 @@ namespace TensileLite
             d.tiles = static_cast<uint32_t>(skTiles);
             d.totalItems
                 = static_cast<uint32_t>((in.totalTiles - skTiles) + skTiles * size_t{d.split});
-            d.grid = static_cast<uint32_t>(
-                in.maxGrid > 0 ? std::min(size_t{d.totalItems}, in.maxGrid) : size_t{d.totalItems});
+            // Whole tiles never touch the flag region, so only split launches
+            // need the grid bounded by the flag slots left after the queue counters.
+            size_t gridBound = in.residentGrid;
+            if(skTiles > 0 && in.flagSlots > 0)
+                gridBound = gridBound > 0 ? std::min(gridBound, in.flagSlots) : in.flagSlots;
+            d.grid = static_cast<uint32_t>(gridBound > 0 ? std::min(size_t{d.totalItems}, gridBound)
+                                                         : size_t{d.totalItems});
             return d;
         }
 
@@ -384,11 +388,10 @@ namespace TensileLite
                    && (d.parallel
                        || (slots <= in.flagSlots
                            && (in.threadsPerWorkGroup == 0
-                               || !StreamK::exceedsTreeFixupBounds(
-                                   in.totalTiles,
-                                   std::max(size_t{1}, in.itersPerTile),
-                                   d.grid,
-                                   in.threadsPerWorkGroup))));
+                               || !StreamK::exceedsTreeFixupBounds(in.totalTiles,
+                                                                   in.itersPerTile,
+                                                                   d.grid,
+                                                                   in.threadsPerWorkGroup))));
         }
 
         // Parallel where the static path selects it, with origami
@@ -401,7 +404,7 @@ namespace TensileLite
             const size_t itersPerTile = dynamicSplitItersPerTile(in);
 
             size_t split = std::min(in.splitCUs / in.totalTiles,
-                                    itersPerTile / StreamK::Dynamic::MinItersPerWI);
+                                    itersPerTile / StreamK::MinItersPerPart);
             if(in.partialTileBytes > 0)
                 split = std::min(split, in.workspaceBytes / (in.totalTiles * in.partialTileBytes));
             if(split < 2)
@@ -423,7 +426,7 @@ namespace TensileLite
             for(const size_t split : StreamK::Dynamic::SplitFactors)
             {
                 if(in.totalTiles * split > in.splitCUs
-                   || itersPerTile / split < StreamK::Dynamic::MinItersPerWI)
+                   || itersPerTile / split < StreamK::MinItersPerPart)
                     continue;
                 const DynamicSplit d = splitTiles(in, in.totalTiles, split);
                 if(d.split >= 2 && partialsFit(in, d))
@@ -433,8 +436,12 @@ namespace TensileLite
         }
     } // namespace
 
-    StreamK::Dynamic::KernelArguments StreamK::Dynamic::computeSplit(SplitInputs const& in)
+    StreamK::Dynamic::KernelArguments StreamK::Dynamic::computeSplit(SplitInputs const& inputs)
     {
+        SplitInputs in = inputs;
+        in.itersPerTile = std::max(size_t{1}, in.itersPerTile);
+        in.kGranularity = std::max(size_t{1}, in.kGranularity);
+
         // Whole tiles are packed with this split.
         constexpr size_t      defaultSplit = 2;
         const KernelArguments allWhole     = splitTiles(in, 0, defaultSplit);
@@ -476,30 +483,24 @@ namespace TensileLite
                                                                size_t                 kGranularity,
                                                                size_t                 part)
     {
-        // Mirrors StreamK.py's dynamicPartRange: the leftover is clamped at zero,
-        // so an equal-parts split decodes as part * itersPerWI.
-        const size_t      g          = std::max(size_t{1}, kGranularity);
-        const size_t      ipt        = std::max(size_t{1}, itersPerTile);
-        const size_t      padded     = StreamK::paddedItersPerTile(ipt, g);
-        const size_t      covered    = size_t{d.split} * d.itersPerWI;
-        const size_t      extraUnits = padded > covered ? (padded - covered) / g : 0;
-        Static::IterRange r;
-        r.start = part * d.itersPerWI + g * std::min(part, extraUnits);
-        r.end   = std::min(r.start + d.itersPerWI + (part < extraUnits ? g : 0), ipt);
+        // Mirrors StreamK.py's dynamicPartRange.
+        const size_t g      = std::max(size_t{1}, kGranularity);
+        const size_t ipt    = std::max(size_t{1}, itersPerTile);
+        const size_t padded = StreamK::paddedItersPerTile(ipt, g);
+        Static::IterRange r = evenSplitRange(padded, g, d.split, d.itersPerWI, part);
+        r.end               = std::min(r.end, ipt);
         return r;
     }
 
-    size_t StreamK::Dynamic::maxGrid(AMDGPU const& gpu, int cuOccupancy, size_t flagSlots)
+    size_t StreamK::Dynamic::residentGrid(AMDGPU const& gpu, int cuOccupancy)
     {
         const size_t occupancy = std::max(cuOccupancy, 1);
-        size_t       maxGrid   = gpu.computeUnitCount * occupancy;
-        if(flagSlots > 0)
-            maxGrid = std::min(maxGrid, flagSlots);
+        size_t       grid      = gpu.computeUnitCount * occupancy;
         if(gpu.persistentMaxCUs > 0)
-            maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentMaxCUs));
+            grid = std::min(grid, static_cast<size_t>(gpu.persistentMaxCUs));
         if(gpu.persistentFixedGrid > 0)
-            maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentFixedGrid));
-        return maxGrid;
+            grid = std::min(grid, static_cast<size_t>(gpu.persistentFixedGrid));
+        return grid;
     }
 
     bool StreamK::Dynamic::keepsSummationOrder(ContractionSolution const& solution)
