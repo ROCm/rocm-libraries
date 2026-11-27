@@ -317,7 +317,7 @@ namespace TensileLite
                 ("world-filter",             po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: run only the problems whose world is listed; empty runs all.")
                 ("fused-a2a-drain-recv",     po::value<int>()->default_value(1), "Runtime drainRecv flag passed to the fused kernel (1=on): the kernel exits only once this card's recv buffer is complete.")
                 ("fused-a2a-drain-send",     po::value<int>()->default_value(1), "Runtime drainSend flag passed to the fused kernel (1=on): the kernel exits only once this card's engines have finished reading D[0:AM), so D can be reused on stream order alone. Independent of --fused-a2a-drain-recv.")
-                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines. Ignored on other architectures, which spread the remote peer queues over the recommended engines. The loopback queue uses engine 0. Defaults to -1.")
+                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 GemmA2A rank opens no queue to the ranks on its own card. Defaults to -1.")
                 ("numa-bind",                po::value<int>(), "nonzero: the process allocates with MPOL_LOCAL (memory stays on the node it is first touched from, out of automatic NUMA balancing); 0: system default policy. Defaults to 1 with --fused-a2a, else 0.")
                 ("use-default-stream",       po::value<bool>()->default_value(false), "Use default Hip stream to run kernels.")
 
@@ -1055,6 +1055,8 @@ int main(int argc, const char* argv[])
     {
         ScopedTimer timer("hip_initialization");
         hardware     = GetHardware(args);
+        const bool fusedA2ADirect = fusedMode == FusedA2A::GemmA2A
+                                    && hardware->archName().find("gfx1250") != std::string::npos;
         size_t world = 1;
         for(int i : problemIdxs)
             world = std::max<size_t>(world, problems[i]->world());
@@ -1120,7 +1122,8 @@ int main(int argc, const char* argv[])
                                                 args["use-default-stream"].as<bool>(),
                                                 fusedA2A ? kCommFlagsBytes : 0,
                                                 fusedA2A ? deviceIds : std::vector<int>{},
-                                                sdmaRotate));
+                                                sdmaRotate,
+                                                fusedA2ADirect));
     }
     std::shared_ptr<DeviceContext>              device0 = devices[0];
     std::vector<std::shared_ptr<DeviceContext>> active;
