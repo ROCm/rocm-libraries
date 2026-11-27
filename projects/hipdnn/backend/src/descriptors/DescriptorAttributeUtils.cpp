@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 
 namespace hipdnn_backend
 {
@@ -94,13 +93,14 @@ void getString(const std::string& source,
                 HIPDNN_STATUS_BAD_PARAM,
                 std::string(errorPrefix) + ": requestedElementCount is negative");
 
-    auto maxSize = static_cast<size_t>(requestedElementCount);
-    hipdnn_data_sdk::utilities::copyMaxSizeWithNullTerminator(
-        static_cast<char*>(arrayOfElements), source.c_str(), maxSize);
+    auto* destination = static_cast<char*>(arrayOfElements);
+    const auto copyCount = std::min(source.size(), static_cast<size_t>(requestedElementCount) - 1);
+    std::memcpy(destination, source.data(), copyCount);
+    destination[copyCount] = '\0';
 
     if(elementCount != nullptr)
     {
-        *elementCount = static_cast<int64_t>(std::min(source.size() + 1, maxSize));
+        *elementCount = static_cast<int64_t>(copyCount + 1);
     }
 }
 

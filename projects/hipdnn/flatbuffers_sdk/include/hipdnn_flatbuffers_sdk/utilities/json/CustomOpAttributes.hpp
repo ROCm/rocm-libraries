@@ -6,13 +6,20 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/custom_op_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Common.hpp>
+#include <stdexcept>
+#include <string>
 
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& j, const CustomOpAttributes& attr)
 {
-    j["custom_op_id"] = attr.custom_op_id()->c_str();
+    const auto* customOpId = attr.custom_op_id();
+    if(customOpId == nullptr || customOpId->empty())
+    {
+        throw std::invalid_argument("Custom operation ID must not be absent or empty");
+    }
+    j["custom_op_id"] = customOpId->str();
     j["input_tensor_uids"] = attr.input_tensor_uids();
     j["output_tensor_uids"] = attr.output_tensor_uids();
     j["data"] = attr.data();
@@ -26,12 +33,20 @@ inline auto to<data_objects::CustomOpAttributes>(flatbuffers::FlatBufferBuilder&
                                                  const nlohmann::json& entry)
 {
     auto customOpId = entry.at("custom_op_id").get<std::string>();
+    if(customOpId.empty())
+    {
+        throw std::invalid_argument("Custom operation ID must not be empty");
+    }
     auto inputUids = entry.at("input_tensor_uids").get<std::vector<int64_t>>();
     auto outputUids = entry.at("output_tensor_uids").get<std::vector<int64_t>>();
     auto data = entry.at("data").get<std::vector<uint8_t>>();
 
-    return data_objects::CreateCustomOpAttributesDirect(
-        builder, customOpId.c_str(), &inputUids, &outputUids, &data);
+    const auto idOffset = builder.CreateString(customOpId);
+    const auto inputsOffset = builder.CreateVector(inputUids);
+    const auto outputsOffset = builder.CreateVector(outputUids);
+    const auto dataOffset = builder.CreateVector(data);
+    return data_objects::CreateCustomOpAttributes(
+        builder, idOffset, inputsOffset, outputsOffset, dataOffset);
 }
 
 }

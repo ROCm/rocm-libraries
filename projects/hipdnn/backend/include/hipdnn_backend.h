@@ -437,6 +437,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  *                                                 descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT  The requestedByteSize is smaller than the
  *                                                     JSON graph size.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED            The graph contains a non-finite floating-point
+ *                                                 value that JSON cannot represent.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR            An internal error occurred during serialization.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t

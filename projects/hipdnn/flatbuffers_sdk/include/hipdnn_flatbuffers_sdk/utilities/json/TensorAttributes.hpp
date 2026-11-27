@@ -6,6 +6,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Common.hpp>
+#include <string>
 
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
@@ -18,7 +19,8 @@ inline void to_json(nlohmann::json& tensorAttrJson,
     tensorAttrJson["data_type"] = tensorAttr.data_type();
     tensorAttrJson["dims"] = tensorAttr.dims();
     tensorAttrJson["strides"] = tensorAttr.strides();
-    tensorAttrJson["name"] = flatbuffers::safeStr(tensorAttr.name());
+    tensorAttrJson["name"]
+        = tensorAttr.name() != nullptr ? tensorAttr.name()->str() : std::string{};
     tensorAttrJson["virtual"] = tensorAttr.virtual_();
     tensorAttrJson["alignment"] = tensorAttr.alignment();
     tensorAttrJson["ragged_offset_multiplier"] = tensorAttr.ragged_offset_multiplier();
@@ -74,7 +76,7 @@ inline auto to<data_objects::TensorAttributes>(flatbuffers::FlatBufferBuilder& b
                                                const nlohmann::json& entry)
 {
     auto uid = entry.at("uid").get<int64_t>();
-    auto name = entry.at("name").get<std::string>();
+    auto name = entry.value("name", std::string{});
     auto dataType = entry.at("data_type").get<data_objects::DataType>();
     auto dims = entry.at("dims").get<std::vector<int64_t>>();
     auto strides = entry.at("strides").get<std::vector<int64_t>>();
@@ -173,20 +175,22 @@ inline auto to<data_objects::TensorAttributes>(flatbuffers::FlatBufferBuilder& b
                                                     raggedOffsetMultiplier);
     }
 
-    // No TensorValue, use the Direct version
-    return data_objects::CreateTensorAttributesDirect(builder,
-                                                      uid,
-                                                      name.c_str(),
-                                                      dataType,
-                                                      &strides,
-                                                      &dims,
-                                                      isVirtual,
-                                                      data_objects::TensorValue::NONE,
-                                                      0,
-                                                      isRuntimePassByValue,
-                                                      raggedOffsetTensorUid,
-                                                      alignment,
-                                                      raggedOffsetMultiplier);
+    const auto nameOffset = builder.CreateString(name);
+    const auto stridesOffset = builder.CreateVector(strides);
+    const auto dimsOffset = builder.CreateVector(dims);
+    return data_objects::CreateTensorAttributes(builder,
+                                                uid,
+                                                nameOffset,
+                                                dataType,
+                                                stridesOffset,
+                                                dimsOffset,
+                                                isVirtual,
+                                                data_objects::TensorValue::NONE,
+                                                0,
+                                                isRuntimePassByValue,
+                                                raggedOffsetTensorUid,
+                                                alignment,
+                                                raggedOffsetMultiplier);
 }
 }
 

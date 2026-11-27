@@ -6,6 +6,7 @@
 #include "DataTypeConversion.hpp"
 #include "DescriptorAttributeUtils.hpp"
 #include "FlatbufferUtilities.hpp"
+#include "GraphJsonText.hpp"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnException.hpp"
 #include "NodeFactory.hpp"
@@ -20,6 +21,7 @@
 #include <logging/GraphLogger.hpp>
 #include <logging/Logging.hpp>
 #include <nlohmann/json.hpp>
+#include <tuple>
 #include <unordered_map>
 
 namespace hipdnn_backend
@@ -520,13 +522,22 @@ void GraphDescriptor::deserializeGraph(const uint8_t* serializedGraph, size_t gr
     std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph;
     flatbuffer_utilities::convertSerializedGraphToGraph(serializedGraph, graphByteSize, graph);
 
-    const auto requiredVersion
-        = hipdnn_plugin_sdk::fromEngineApiVersion(graph->min_required_engine_api_version.get());
-    THROW_IF_TRUE(
-        requiredVersion
-            > hipdnn_data_sdk::utilities::Version{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION},
-        HIPDNN_STATUS_NOT_SUPPORTED,
-        "Serialized graph requires a newer engine plugin API version than this build supports.");
+    // Compare the wire components without narrowing them into the signed Version type.
+    const auto* requiredVersion = graph->min_required_engine_api_version.get();
+    if(requiredVersion != nullptr)
+    {
+        static const auto s_maxSupportedVersion = hipdnn_plugin_sdk::toEngineApiVersion(
+            hipdnn_data_sdk::utilities::Version{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION});
+        const auto required = std::tuple{
+            requiredVersion->major(), requiredVersion->minor(), requiredVersion->patch()};
+        const auto ceiling = std::tuple{s_maxSupportedVersion.major(),
+                                        s_maxSupportedVersion.minor(),
+                                        s_maxSupportedVersion.patch()};
+        THROW_IF_TRUE(required > ceiling,
+                      HIPDNN_STATUS_NOT_SUPPORTED,
+                      "Serialized graph requires a newer engine plugin API version than this build "
+                      "supports.");
+    }
 
     std::optional<std::array<uint8_t, 16>> graphId;
     if(graph->id)
@@ -611,6 +622,11 @@ std::string GraphDescriptor::getSerializedJsonGraph() const
     auto* graph = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::Graph>(
         static_cast<const uint8_t*>(data.ptr));
     const nlohmann::json j = *graph;
+    if(const auto path = graph_json_text::findNonFiniteNumberPath(j))
+    {
+        throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                              "Cannot serialize graph to JSON: non-finite number at " + *path);
+    }
     return j.dump();
 }
 
