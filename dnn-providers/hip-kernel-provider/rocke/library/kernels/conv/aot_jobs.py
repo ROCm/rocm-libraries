@@ -1295,9 +1295,11 @@ def _fwd_store_variants(
         if pgr:
             out.append(dict(prefetch_global_regs=True, nontemporal_store=True))
     # The per-tile uniform reduction decode (``uniform_k_decode``) next to the
-    # plain kernel and each variant above: served to problems whose cpg is a
-    # multiple of tile_k.
-    return out + [dict(v, uniform_k_decode=True) for v in [{}] + out]
+    # register-prefetch variants above (it pays off mostly on that loop):
+    # served to problems whose cpg is a multiple of tile_k.
+    return out + [
+        dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")
+    ]
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1468,8 +1470,9 @@ def _fwd_split_jobs(
         variants = [{}]
         if _fwd_pgr(atom.family, da, epilogue, vec_ab):
             variants.append(dict(prefetch_global_regs=True))
-            # The per-tile uniform reduction decode next to both loops.
-            variants += [dict(v, uniform_k_decode=True) for v in variants]
+            # The per-tile uniform reduction decode next to the
+            # register-prefetch loop.
+            variants.append(dict(prefetch_global_regs=True, uniform_k_decode=True))
         for extra in variants[1:]:
             var_cfg = dict(cfg, **extra)
             yield BuildJob(
@@ -2646,10 +2649,10 @@ def count_jobs(
                     split_vecs = _fwd_split_vecs(geo[8], da)
                     split_vecs_c = len(_fwd_split_vecs_c(geo[8], da))
                     total += len(split_vecs) * split_vecs_c
-                    # The register-prefetch kernel and the uniform-decode
-                    # twins of both loops.
+                    # The register-prefetch kernel and its uniform-decode
+                    # twin.
                     total += (
-                        3
+                        2
                         * sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
                         * split_vecs_c
                     )
