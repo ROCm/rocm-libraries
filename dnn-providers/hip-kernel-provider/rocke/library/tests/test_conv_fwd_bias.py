@@ -213,6 +213,54 @@ class TestFwdBiasSpec(unittest.TestCase):
             "bias", conv_implicit_gemm_spec_to_dict(replace(spec, bias=False))
         )
 
+    def test_unsplit_bias_loaded_before_the_k_loop(self):
+        """The unsplit kernel reads its bias before the K loop (the loads
+        overlap it and the bias kernargs are not live across it); the split
+        owner form still reads it in its fold, after the loop."""
+        from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv
+
+        def flat(region, out):
+            for op in region.ops:
+                out.append(op)
+                for r in op.regions:
+                    flat(r, out)
+            return out
+
+        wmma = dict(wave_size=32, tile=(32, 32, 32, 1, 1, 16, 32))
+        cases = [
+            (_spec(_problem(), pipeline=pipe), "gfx942", True)
+            for pipe in ("mem", "compv3", "compv4")
+        ] + [
+            (_spec(_problem(C=32, K=64, groups=4), dtype="bf16"), "gfx950", True),
+            (_spec(_problem(), dtype="bf16", **wmma), "gfx1250", True),
+            (
+                _spec(_p3_det(), dtype="bf16", tile=_T256, split_k=2, split_det=1),
+                "gfx942",
+                False,
+            ),
+        ]
+        for spec, arch, early in cases:
+            with self.subTest(name=spec.kernel_name(), arch=arch):
+                ops = flat(build_implicit_gemm_conv(spec, arch=arch).body, [])
+                first_loop = next(i for i, o in enumerate(ops) if o.name == "scf.for")
+                rsrcs = {
+                    o.results[0].name
+                    for o in ops
+                    if o.name == "tile.buffer_rsrc"
+                    and "%Bias" in [getattr(v, "name", "") for v in o.operands]
+                }
+                loads = [
+                    i
+                    for i, o in enumerate(ops)
+                    if o.name == "tile.buffer_load"
+                    and getattr(o.operands[0], "name", "") in rsrcs
+                ]
+                self.assertTrue(loads)
+                if early:
+                    self.assertLess(max(loads), first_loop)
+                else:
+                    self.assertGreater(min(loads), first_loop)
+
 
 class TestFwdBiasKernelCache(unittest.TestCase):
     """A cached conv + bias binary (the opt-in ROCKE_AOT_FWD_BIAS axis) is
