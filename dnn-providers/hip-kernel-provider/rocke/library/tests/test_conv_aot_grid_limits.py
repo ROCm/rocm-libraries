@@ -217,4 +217,5 @@ def test_count_jobs_counts_the_3d_copies():
         both = aj.count_jobs(
             dtype="fp32", target=target, directions=(direction,), spatial_dims=(2, 3)
         )
-        assert both == 2 * flat
+        # 3-D wgrad jobs also get their uniform_k_decode twin.
+        assert both == (3 if direction == "wgrad" else 2) * flat

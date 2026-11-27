@@ -386,6 +386,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["nontemporal_store"]  # forward streaming output stores, off
         del fields["ws_replicas"]
         del fields["uniform_k_decode"]  # dgrad's flag, likewise hash-neutral
+        del fields["xcd_tile_order"]  # wgrad's XCD tile walk, off
         del fields["patch"]  # dgrad's patch store, likewise
         del fields["tap_outer_k"]  # dgrad's tap-outer K loop, off
         del fields["dy_halo"], fields["halo_max_wo"]  # dgrad dY halo, off

@@ -2711,9 +2711,11 @@ def count_jobs(
                     )
                 if _is_patch_geometry(geo):
                     total += len(_VECS)
+        # A 3-D wgrad job also gets its uniform_k_decode twin
+        # (_wgrad_ukd_twin), so its 3-D copies count twice.
         ranks = (2 in spatial_dims) + (
             3 in spatial_dims and direction in _3D_DIRECTIONS
-        )
+        ) * (2 if direction == "wgrad" else 1)
         total = before + (total - before) * ranks
     return total
 
