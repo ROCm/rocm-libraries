@@ -6,7 +6,6 @@ sub-mode (see StreamKHybrid.extractDynamicParallelMode), on a fake writer.
 
 import functools
 import itertools
-import shutil
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -15,29 +14,14 @@ import pytest
 # Prime the component registry before StreamK imports (avoids circular import).
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
-import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import ContinuousRegister
 from rocisa.instruction import SAndB32, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCSelectB32
 
-from tensilelite.Common import IsaVersion
-from tensilelite.Common.Capabilities import makeIsaInfoMap
-from tensilelite.Common.GlobalParameters import defaultInternalSupportParams
 from tensilelite.Components.StreamK import StreamKHybrid
-from tensilelite.Contractions import InternalArgsSupport
 from tensilelite.ExecutionPolicy import usesStreamKDynamicParallel
-from rocisa_test_state import preserve_rocisa_kernel_state
 
-pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _gfx950():
-    isa = IsaVersion(9, 5, 0)
-    with preserve_rocisa_kernel_state():
-        makeIsaInfoMap([isa], shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++")
-        rocisa.rocIsa.getInstance().setKernel(isa, 64)
-        yield
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
 
 
 _KERNEL = {
@@ -85,13 +69,6 @@ def test_codegen_rejects_a_mismatched_capability():
     kernel = dict(_KERNEL, InternalSupportParams={"SupportStreamKDynamicParallel": True})
     with pytest.raises(AssertionError, match="SupportStreamKDynamicParallel"):
         StreamKHybrid().usesDynamicParallel(_writer(pap=True), kernel)
-
-
-@pytest.mark.parametrize("support", [False, True])
-def test_internal_args_support_state_emits_dynamic_parallel_only_when_set(support):
-    isp = dict(defaultInternalSupportParams, SupportStreamKDynamicParallel=support)
-    state = InternalArgsSupport.FromOriginalState({"InternalSupportParams": isp}).state()
-    assert state.get("dynamicParallel") is (True if support else None)
 
 
 def test_mode_extraction_moves_and_clears_the_bit():

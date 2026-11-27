@@ -311,6 +311,7 @@ def test_initialization_does_not_extract_the_uso_bit(assignment, processing):
         "TileProcessingStrategy": "StreamK", "WorkAssignment": assignment.__name__,
         "PersistentXCCMapping": 0, "WorkGroupMappingXCC": -1, "WorkQueueStealing": 0,
         "ClusterDim": [1, 1], "WavefrontSize": 64, "MagicDivAlg": 2,
+        "DebugStreamK": 0, "StreamKAtomic": 0,
         "ProblemType": {"NumIndicesC": 3, "NumIndicesFree": 2},
     }
     writer.states.kernel = kernel

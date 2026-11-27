@@ -199,16 +199,15 @@ def skPaddedItersPerTileTmp(writer, kernel, module, sIpt,
 #     in storeBranches) are of this form; SK5's skTileIndex additionally
 #     pre-masks with 0x8000001F for the SKTiles-overlay reason below.
 #   * SK5 aliases sgprSKTiles onto sgprMagicShiftItersPerTile. Every SKTiles
-#     read is on the dynamic arm, where bit 29 selects the parallel
-#     reduction instead (_HYBRID_DYNAMIC_PARALLEL_BIT) and is cleared before any
-#     SKTiles read; the host asserts skTiles clears
-#     StreamK::Slot2Bits::TileReservedMask (bits 29-31, StreamK.hpp) when it
-#     packs it. So the alias only ever sees a clean tile count.
+#     read is on the dynamic arm, where bit 29 is cleared first
+#     (_HYBRID_DYNAMIC_PARALLEL_BIT) and the host asserts skTiles clears
+#     StreamK::Slot2Bits::TileReservedMask when it packs it. So the alias only
+#     ever sees a clean tile count.
 #   * _emitModeExtraction touches bit 30 only.
 _SK_USO_BIT = 29
 
 # Hybrid dynamic sub-mode: the same bit of the same slot selects the parallel
-# (PostGSU) reduction. The static sub-mode, the only USO reader, never sees it.
+# (PostGSU) reduction; the static sub-mode, the only USO reader, never sees it.
 _HYBRID_DYNAMIC_PARALLEL_BIT = _SK_USO_BIT
 # WorkAssignmentMode for the dynamic sub-mode with parallel reduction (static 0,
 # dynamic 1); nonzero, so every "== 0" dispatch still takes the dynamic path.
@@ -4909,12 +4908,10 @@ class StreamKHybrid(StreamK):
         return mod
 
     def usesDynamicParallel(self, writer, kernel):
-        uses = usesStreamKDynamicParallel(kernel.get("DebugStreamK", 0), kernel.get("StreamKAtomic", 0),
+        uses = usesStreamKDynamicParallel(kernel["DebugStreamK"], kernel["StreamKAtomic"],
                                           writer.isPrefetchAcrossPersistentEnabled(kernel))
         # Must match the SupportStreamKDynamicParallel the host sets the bit on.
-        advertised = kernel.get("InternalSupportParams", {}).get("SupportStreamKDynamicParallel")
-        assert advertised is None or bool(advertised) == uses, \
-            "SupportStreamKDynamicParallel=%s disagrees with the emitted dynamic reduction" % advertised
+        _assertAdvertised(kernel, "SupportStreamKDynamicParallel", uses)
         return uses
 
     # ------------------------------------------------------------------
