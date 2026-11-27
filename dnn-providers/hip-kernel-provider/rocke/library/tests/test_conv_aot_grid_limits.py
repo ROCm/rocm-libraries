@@ -120,7 +120,7 @@ def test_gfx950_packed_wgrad_atomics_store_two_wide(dtype):
             assert j.spec_kwargs["vector_size_c"] == j.spec_kwargs["vector_size_b"]
     assert aj._wgrad_vec_c("gfx942", dtype, "cshuffle", 8, 2, False) == 8
     assert aj._wgrad_vec_c("gfx950", dtype, "cshuffle", 8, 2, True) == 8
-    assert aj._wgrad_vec_c("gfx950", "fp32", "cshuffle", 4, 2, False) == 4
+    assert aj._wgrad_vec_c("gfx950", "fp32", "cshuffle", 4, 2, False) == 1
     assert aj._wgrad_vec_c("gfx950", dtype, "default", 8, 2, False) == 1
 
 

@@ -498,6 +498,10 @@ CACHE_WGRAD_SPLIT_KS: Tuple[int, ...] = (1, 2)
 # split CTAs of one tile contend on far fewer L2 atomic transactions.
 # Unlisted arches keep dW tied to the X width.
 CACHE_WGRAD_ATOMIC_VEC_C: Dict[str, int] = {"gfx950": 2}
+# The same for an fp32 dW: one fp32 atomic per lane, a wave on consecutive
+# dwords (at the X width a lane's run spreads a wave's atomics over many
+# lines, each served in several passes).
+CACHE_WGRAD_F32_ATOMIC_VEC_C: Dict[str, int] = {"gfx950": 1}
 
 # Split-K forward (ImplicitGemmConvSpec.split_k): built for the small-M /
 # deep-K layers it exists for, so only small output tiles, the two WMMA
@@ -841,14 +845,22 @@ def _wgrad_vec_c(
     """dW store width of a wgrad kernel (see ``CACHE_WGRAD_ATOMIC_VEC_C``).
 
     The default epilogue (and so every two-stage kernel) stores scalar; a
-    cshuffle kernel stores at the X width, except a packed 16-bit split-K
-    atomic on an arch listed in ``CACHE_WGRAD_ATOMIC_VEC_C``.
+    cshuffle kernel stores at the X width, except a split-K atomic on an
+    arch listed in ``CACHE_WGRAD_ATOMIC_VEC_C`` (packed 16-bit pairs) or
+    ``CACHE_WGRAD_F32_ATOMIC_VEC_C`` (fp32).
     """
     if epilogue == "default":
         return 1
-    vc = CACHE_WGRAD_ATOMIC_VEC_C.get(arch)
-    if vc and split_k > 1 and not two_stage and dtype_d in ("fp16", "bf16"):
-        return vc if vec_bc % vc == 0 else vec_bc
+    if split_k > 1 and not two_stage:
+        vc = (
+            CACHE_WGRAD_ATOMIC_VEC_C.get(arch)
+            if dtype_d in ("fp16", "bf16")
+            else CACHE_WGRAD_F32_ATOMIC_VEC_C.get(arch)
+            if dtype_d == "fp32"
+            else None
+        )
+        if vc:
+            return vc if vec_bc % vc == 0 else vec_bc
     return vec_bc
 
 
