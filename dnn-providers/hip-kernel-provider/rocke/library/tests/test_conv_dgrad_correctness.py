@@ -2672,5 +2672,108 @@ class TestConvDgrad3dWHalo(unittest.TestCase):
         self._check(dtype="tf32", kouter=True)
 
 
+@unittest.skipUnless(_HAS_TORCH and ARCH == "gfx950", "needs a gfx950 GPU + torch")
+class TestConvDgrad2dWHalo(unittest.TestCase):
+    """The W-axis halo K loop of the 2-D kernel (``dgrad_whalo_applies``)
+    against ``torch.nn.grad.conv2d_input``: several output-channel chunks, an
+    odd W and image and batch edges inside one M tile, height dilation, a
+    partial N tile, grouped; in front of the flat (uniform K decode) and the
+    tap-outer K loops, on the plain and K-outer fp32 tiles and the pre-split
+    TF32 tiles."""
+
+    _PROBLEMS = (
+        # (N, Hi, Wi, C, K, Y, X, dil, groups)
+        (3, 5, 7, 32, 64, 3, 3, 1, 1),
+        (2, 6, 5, 24, 32, 3, 3, 2, 1),
+        (2, 4, 9, 32, 64, 1, 3, 1, 1),
+        (1, 6, 6, 64, 64, 3, 3, 1, 2),
+    )
+
+    def _check(self, *, dtype, kouter, tap_outer):
+        if ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        from builders.common.conv_reference import dgrad_reference
+        from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            dgrad_whalo_applies,
+            is_valid_dgrad_spec,
+        )
+
+        def problem(N, Hi, Wi, C, K, Y, X, dil, groups):
+            return ConvProblem(
+                N=N,
+                Hi=Hi,
+                Wi=Wi,
+                C=C,
+                K=K,
+                Y=Y,
+                X=X,
+                pH=dil * (Y // 2),
+                pW=X // 2,
+                dH=dil,
+                groups=groups,
+            )
+
+        tf32 = dtype == "tf32"
+        for groups in (1, 2):
+            spec = DgradConvSpec(
+                problem=problem(1, 8, 8, 32 * groups, 64 * groups, 3, 3, 1, groups),
+                name="rocke_test_dgrad_2d_whalo",
+                data=ConvDataSpec(
+                    "fp32", "fp32", "fp32", mma_dtype="tf32" if tf32 else None
+                ),
+                tile_m=64,
+                tile_n=32,
+                tile_k=32,
+                warp_m=2,
+                warp_n=2,
+                warp_tile_m=16,
+                warp_tile_n=16,
+                warp_tile_k=32 if tf32 else 4,
+                pipeline="mem",
+                epilogue="cshuffle",
+                vector_size_a=4,
+                vector_size_b=4,
+                vector_size_c=4,
+                uniform_k_decode=not tap_outer,
+                tap_outer_k=tap_outer,
+                lds_k_outer=kouter,
+                lds_k_pad=4 if kouter and not tf32 else None,
+            )
+            ok, reason = is_valid_dgrad_spec(spec, ARCH)
+            self.assertTrue(ok, reason)
+            self.assertTrue(dgrad_whalo_applies(spec, ARCH))
+            for shape in self._PROBLEMS:
+                if (shape[-1] > 1) != (groups > 1):
+                    continue
+                if tap_outer and shape[-2] > 1:
+                    continue  # the tap-outer loop is dilation 1 only
+                p = problem(*shape)
+                with self.subTest(
+                    dtype=dtype, kouter=kouter, tap_outer=tap_outer, problem=p.short()
+                ):
+                    got, dY, W = _dgrad_run_inprocess(
+                        spec, "fp32", problem=p, return_inputs=True
+                    )
+                    ref = dgrad_reference(dY, W, p).cpu()
+                    err = (got.float() - ref).abs().max().item()
+                    scale = max(ref.abs().max().item(), 1.0)
+                    self.assertLess(err / scale, 1e-4 if tf32 else 1e-5, f"{err}")
+
+    def test_fp32(self):
+        self._check(dtype="fp32", kouter=False, tap_outer=False)
+
+    def test_fp32_kouter_tap_outer(self):
+        self._check(dtype="fp32", kouter=True, tap_outer=True)
+
+    def test_tf32_presplit(self):
+        self._check(dtype="tf32", kouter=True, tap_outer=False)
+
+    def test_tf32_presplit_tap_outer(self):
+        self._check(dtype="tf32", kouter=True, tap_outer=True)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

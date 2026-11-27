@@ -1021,8 +1021,14 @@ class TestF32KPack(unittest.TestCase):
         spec = _f32_spec(tile_k=32, lds_k_pad=4)
         kernel = build_implicit_gemm_conv_dgrad(spec, arch=_ARCH)
         mfmas = _mfma_ops(kernel)
-        # 2x2 warps of a 64x64 tile: 2x2 16x16 atoms per warp, 8 per K tile.
-        self.assertEqual(len(mfmas), spec.mfmas_per_warp_m * spec.mfmas_per_warp_n * 8)
+        # 2x2 warps of a 64x64 tile: 2x2 16x16 atoms per warp, 8 per K tile,
+        # in the K loop and in the W-axis halo loop built next to it.
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_whalo_applies
+
+        phases = 2 if dgrad_whalo_applies(spec, _ARCH) else 1
+        self.assertEqual(
+            len(mfmas), phases * spec.mfmas_per_warp_m * spec.mfmas_per_warp_n * 8
+        )
         loads = []
 
         def walk(ops):

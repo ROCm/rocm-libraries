@@ -392,9 +392,12 @@ static int _dgrad_whalo_rows(const rocke_dgrad_conv_spec_t* spec)
 /* Python dgrad_whalo_applies. */
 static bool _dgrad_whalo_applies(const rocke_dgrad_conv_spec_t* spec, const char* arch)
 {
-    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0 || !spec->problem.is_3d
-       || spec->wave_size != 64 || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
-       || spec->split_k != 1 || spec->async_dma || spec->dy_halo || spec->tap_outer_k || spec->patch
+    /* 2-D: fp32 storage (fp32 and TF32) only. */
+    const bool fp32_a = spec->dtype_a != NULL && strcmp(spec->dtype_a, "fp32") == 0;
+    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0
+       || !(spec->problem.is_3d || fp32_a) || spec->wave_size != 64
+       || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0) || spec->split_k != 1
+       || spec->async_dma || spec->dy_halo || spec->patch
        || spec->tile_n > ROCKE_DGRAD_WHALO_MAX_TILE_N)
         return false;
     long ab_bytes, c_bytes, total;
@@ -4721,6 +4724,8 @@ static rocke_kernel_def_t*
      * reduction when the problem allows it and then hands the K loop below an
      * empty range (k_lo = k_hi) and its results as the accumulators. */
     char whalo_names[3][ROCKE_CONV_MAX_ACCS][48];
+    /* Whether the halo loop ran (the tap-outer loop then runs no tap). */
+    rocke_value_t* whalo_ran = NULL;
     if(whalo)
     {
         rocke_value_t* c1 = rocke_b_const_i32(b, 1);
@@ -4731,7 +4736,8 @@ static rocke_kernel_def_t*
         int nc = 0;
         conds[nc++] = rocke_b_cmp_eq(b, ctx.p_dW, c1);
         conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sH, c1);
-        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sD, c1);
+        if(is_3d)
+            conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sD, c1);
         conds[nc++] = rocke_b_cmp_lt(b, c1, c_X);
         {
             rocke_value_t* x_cap = rocke_b_const_i32(b, ROCKE_DGRAD_WHALO_XMAX + 1);
@@ -4743,22 +4749,25 @@ static rocke_kernel_def_t*
         }
         conds[nc++] = rocke_b_cmp_eq(b, c_Wo, c_Wi);
         conds[nc++] = rocke_b_cmp_eq(b, c_Ho, c_Hi);
-        conds[nc++] = rocke_b_cmp_eq(b, c_Do, c_Di);
+        if(is_3d)
+            conds[nc++] = rocke_b_cmp_eq(b, c_Do, c_Di);
         {
             rocke_value_t* rem = rocke_b_mod(b, c_kd, c_block_k);
             conds[nc++] = rocke_b_cmp_eq(b, rem, c0);
         }
         for(int i = 0; i < nc; ++i)
             ok = rocke_b_land(b, ok, conds[i]);
-        rocke_value_t* zy_total = rocke_b_mul(b, c_Z, c_Y);
+        whalo_ran = ok;
+        /* 2-D: the tap-row loop runs over Y alone (no depth axis). */
+        rocke_value_t* zy_total = is_3d ? rocke_b_mul(b, c_Z, c_Y) : c_Y;
         rocke_value_t* n_zy = rocke_b_select(b, ok, zy_total, c0);
         rocke_value_t* rest_lo = rocke_b_select(b, ok, k_hi, k_lo);
         rocke_value_t* zero_row = rocke_b_const_i32(b, whalo_rows);
         rocke_value_t* rows_c = rocke_b_const_i32(b, block_m - 1);
         rocke_value_t* real_rows = rocke_b_add(b, rows_c, c_X);
-        rocke_value_t* hw_o = rocke_b_mul(b, c_Ho, c_Wo);
+        rocke_value_t* hw_o = is_3d ? rocke_b_mul(b, c_Ho, c_Wo) : NULL;
         rocke_value_t* x_m1 = rocke_b_sub(b, c_X, c1);
-        rocke_value_t* zy_c = rocke_b_mul(b, c_Z, c_Y);
+        rocke_value_t* zy_c = is_3d ? rocke_b_mul(b, c_Z, c_Y) : c_Y;
         rocke_value_t* zyx = rocke_b_mul(b, zy_c, c_X);
         {
             /* Zero row: every thread writes the same zeros. */
@@ -4804,16 +4813,27 @@ static rocke_kernel_def_t*
         rocke_b_region_enter(b, zy_for.body);
         {
             rocke_value_t* zy = zy_for.iv;
-            rocke_value_t* z = rocke_b_div(b, zy, c_Y);
-            rocke_value_t* z_y = rocke_b_mul(b, z, c_Y);
-            rocke_value_t* y = rocke_b_sub(b, zy, z_y);
-            rocke_value_t* z_d = rocke_b_mul(b, z, ctx.p_dD);
-            rocke_value_t* dz = rocke_b_sub(b, ctx.p_pD, z_d);
-            rocke_value_t* y_d = rocke_b_mul(b, y, ctx.p_dH);
-            rocke_value_t* dy = rocke_b_sub(b, ctx.p_pH, y_d);
-            rocke_value_t* sz = rocke_b_mul(b, dz, hw_o);
-            rocke_value_t* sy = rocke_b_mul(b, dy, c_Wo);
-            rocke_value_t* shift_zy = rocke_b_add(b, sz, sy);
+            rocke_value_t *dz = NULL, *dy, *shift_zy;
+            if(is_3d)
+            {
+                rocke_value_t* z = rocke_b_div(b, zy, c_Y);
+                rocke_value_t* z_y = rocke_b_mul(b, z, c_Y);
+                rocke_value_t* y = rocke_b_sub(b, zy, z_y);
+                rocke_value_t* z_d = rocke_b_mul(b, z, ctx.p_dD);
+                dz = rocke_b_sub(b, ctx.p_pD, z_d);
+                rocke_value_t* y_d = rocke_b_mul(b, y, ctx.p_dH);
+                dy = rocke_b_sub(b, ctx.p_pH, y_d);
+                rocke_value_t* sz = rocke_b_mul(b, dz, hw_o);
+                rocke_value_t* sy = rocke_b_mul(b, dy, c_Wo);
+                shift_zy = rocke_b_add(b, sz, sy);
+            }
+            else
+            {
+                /* 2-D: the tap row is the loop index. */
+                rocke_value_t* y_d = rocke_b_mul(b, zy, ctx.p_dH);
+                dy = rocke_b_sub(b, ctx.p_pH, y_d);
+                shift_zy = rocke_b_mul(b, dy, c_Wo);
+            }
             rocke_value_t* base = rocke_b_add(b, block_m_off_v, shift_zy);
             rocke_value_t* base_w = rocke_b_add(b, base, ctx.p_pW);
             wdy.q0 = rocke_b_sub(b, base_w, x_m1);
@@ -4857,14 +4877,25 @@ static rocke_kernel_def_t*
                         = [=, &hw_div, &w_div, &dhw_div](rocke_value_t* a_row) -> rocke_value_t* {
                         rocke_value_t* m = rocke_b_add(b, block_m_off_v, a_row);
                         rocke_value_t *n_q, *rem, *d_v, *h_v, *w_v;
-                        _magic_divmod(b, m, &dhw_div, &n_q, &rem);
-                        _magic_divmod(b, rem, &hw_div, &d_v, &rem);
-                        _magic_divmod(b, rem, &w_div, &h_v, &w_v);
-                        rocke_value_t* d_s = rocke_b_add(b, d_v, dz);
-                        rocke_value_t* d_ok = rocke_b_cmp_ult(b, d_s, c_Do);
-                        rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
-                        rocke_value_t* h_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
-                        rocke_value_t* dh_ok = rocke_b_land(b, d_ok, h_ok);
+                        rocke_value_t* dh_ok;
+                        if(is_3d)
+                        {
+                            _magic_divmod(b, m, &dhw_div, &n_q, &rem);
+                            _magic_divmod(b, rem, &hw_div, &d_v, &rem);
+                            _magic_divmod(b, rem, &w_div, &h_v, &w_v);
+                            rocke_value_t* d_s = rocke_b_add(b, d_v, dz);
+                            rocke_value_t* d_ok = rocke_b_cmp_ult(b, d_s, c_Do);
+                            rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
+                            rocke_value_t* h_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
+                            dh_ok = rocke_b_land(b, d_ok, h_ok);
+                        }
+                        else
+                        {
+                            _magic_divmod(b, m, &hw_div, &n_q, &rem);
+                            _magic_divmod(b, rem, &w_div, &h_v, &w_v);
+                            rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
+                            dh_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
+                        }
                         rocke_value_t* w_s = rocke_b_add(b, w_v, dw);
                         rocke_value_t* w_ok = rocke_b_cmp_ult(b, w_s, c_Wo);
                         rocke_value_t* tap_ok = rocke_b_land(b, dh_ok, w_ok);
@@ -5123,8 +5154,10 @@ static rocke_kernel_def_t*
         tw.c_yxc = c_yxc;
         tw.w_k = NULL;
 
+        rocke_value_t* n_taps
+            = whalo_ran != NULL ? rocke_b_select(b, whalo_ran, c0, c_taps) : c_taps;
         rocke_for_t tap_for
-            = rocke_b_scf_for_iter(b, c0, c_taps, c1, iter_args, num_accs, "tap", false, true);
+            = rocke_b_scf_for_iter(b, c0, n_taps, c1, iter_args, num_accs, "tap", false, true);
         rocke_b_region_enter(b, tap_for.body);
         {
             rocke_value_t* tap = tap_for.iv;

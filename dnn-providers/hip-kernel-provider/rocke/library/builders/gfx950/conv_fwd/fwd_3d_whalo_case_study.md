@@ -3,7 +3,7 @@ Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 SPDX-License-Identifier: MIT
 -->
 
-# 3-D (NDHWC) implicit-GEMM forward: W-axis halo K loop — gfx950 case study
+# 3-D (NDHWC) and 2-D implicit-GEMM forward / dgrad: W-axis halo K loop — gfx950 case study
 
 Measured numbers are deliberately absent — see `platform/AGENTS.md` §Compliance.
 
@@ -89,6 +89,45 @@ VALU); the fp32 ones, close to MFMA-bound, a little. `TestConvDgrad3dWHalo`
 covers the plain, fp32-storage K-outer and pre-split TF32 tiles; parity
 configs 71-75 carry the loop, 91 and 92 add the K-outer forms, and the
 differential golden of 71-75 is re-blessed.
+
+## 2-D: the same loops, fp32 storage
+
+The 2-D problem is the 3-D one with `z = 0`: the outer loop runs over the `Y`
+tap rows alone, the run of tap row `y` starts at `m0 + (y*dH - pH)*Wi - pW`
+(forward) or `m0 + (pH - y*dH)*Wo + pW - (X - 1)` (dgrad), and the fragment
+rows check height and width only. Both builders take it for 2-D problems
+with fp32 storage (fp32 and TF32, the dtypes measured); 3-D keeps every
+dtype. The 2-D split A address of the plain forward loop also takes the
+unsigned bounds compare of the 3-D one (every dtype).
+
+In the dgrad kernel the 2-D stride-1 binaries run the tap-outer K loop
+(`tap_outer_k`); the halo loop is built in front of it as well and, when it
+ran, the tap loop runs no tap. The `dy_halo` binaries (the whole `(Y-1)*Wo +
+X - 1` halo, baked filter) keep their own loop.
+
+**Wide N tiles.** The many-channel 2-D layers (256 input and output channels,
+3x3, stride 1) are served by 128- and 256-wide N tiles, where the narrow-N
+gate keeps the loop off. Building the loop on every N tile, without the
+one-N-tile runtime condition, and timing the best kernel per layer against
+the plain build (same session, same candidate list): the TF32 forward layers
+were faster on every top layer -- the BF16x3 split of the A tile is a large
+part of the K-loop VALU even next to a wide B tile, and the halo kernels won
+without the register prefetch; the fp32 forward layers were slower (the plain
+loop's register prefetch hides the extra A loads there); fp32 and TF32 dgrad
+were mixed and within noise (the tap-outer loop is already close to its
+bound on those layers). So 2-D TF32 forward takes the loop on any N tile and
+any number of N tiles per group (`_fwd_whalo_any_n`); everything else keeps
+the narrow-N gate.
+
+Correctness: `TestConvFwdWHalo` adds 2-D shapes (batch edges, height
+dilation, a 1x3 filter) and `test_whalo_tf32_wide_n` (128-wide N tiles over
+several N tiles per group); `TestConvDgrad2dWHalo` covers the flat and
+tap-outer loops, plain and K-outer fp32 and pre-split TF32 tiles, grouped.
+The 2-D gfx950 fp32 / TF32 parity configs already carry the loops (forward
+54, 55, 86-88, 93-96, 99-101; dgrad 77-79, 84-88, 90), so no new configs;
+the differential golden of the blessed 2-D forward configs (unsigned compare)
+and dgrad configs 77-79 (halo loop), and the representative IR golden of the
+2-D forward cases and the TF32 stride-1 dgrad case, are re-blessed.
 
 ## Not taken / next
 

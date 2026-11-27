@@ -1960,15 +1960,17 @@ def _kouter_frag_reason(spec: DgradConvSpec, arch: str) -> str | None:
     return None
 
 
-# W-axis halo K loop of the 3-D dgrad kernel (``_emit_whalo_loop``). At
-# stride 1 with an input the size of the output, the dY rows a K tile of tap
-# (z, y, x) reads are the dY pixels m + S(z, y) + pW - x of the tile's dX
-# pixels m: one contiguous run per (z, y), shifted by one row per x. The loop
+# W-axis halo K loop of the dgrad kernel (``_emit_whalo_loop``). At stride 1
+# with an input the size of the output, the dY rows a K tile of tap (z, y, x)
+# reads are the dY pixels m + S(z, y) + pW - x of the tile's dX pixels m: one
+# contiguous run per (z, y), shifted by one row per x (2-D: z = 0). The loop
 # stages that run once per (z, y) tap row and output-channel chunk and has
 # every x tap read it at a row shift, so a dY element is loaded and (TF32)
 # split once instead of once per x tap. Built next to the other K loops, which
-# serve every problem it does not (a runtime choice). Mirrors the forward
-# kernel's fwd_whalo_applies.
+# serve every problem it does not (a runtime choice): in front of the flat and
+# uniform-K-decode loops (which then see an empty K range) and of the 2-D
+# tap-outer loop (which then runs no tap). 3-D for every dtype, 2-D for fp32
+# storage (fp32 and TF32). Mirrors the forward kernel's fwd_whalo_applies.
 _DGRAD_WHALO_ARCHES = ("gfx950",)
 _DGRAD_WHALO_XMAX = 3
 _DGRAD_WHALO_MAX_TILE_N = 64
@@ -2002,8 +2004,9 @@ def dgrad_whalo_rows(spec: DgradConvSpec) -> int:
 
 def dgrad_whalo_applies(spec: DgradConvSpec, arch: str) -> bool:
     """Whether the dgrad kernel of ``spec`` carries the W-axis halo K loop:
-    3-D, MFMA, the register-staged K loops (no wavelet, split-K, async DMA or
-    the 2-D tap-outer / halo / patch loops), a narrow N tile, on an arch of
+    3-D, or 2-D with fp32 storage; MFMA, the register-staged K loops (no
+    wavelet, split-K, async DMA or the 2-D dY halo / patch loops), a narrow N
+    tile, on an arch of
     ``_DGRAD_WHALO_ARCHES``, and only when the taller A tile still fits the
     LDS. Mirrors ``rocke_dgrad_whalo_applies`` in the C++ engine."""
     from rocke.core.arch import ArchTarget
@@ -2011,13 +2014,12 @@ def dgrad_whalo_applies(spec: DgradConvSpec, arch: str) -> bool:
     p = spec.problem
     if not (
         arch in _DGRAD_WHALO_ARCHES
-        and p.is_3d
+        and (p.is_3d or spec.data.dtype_a == "fp32")
         and spec.wave_size == 64
         and spec.pipeline != "wavelet"
         and spec.split_k == 1
         and not spec.async_dma
         and not spec.dy_halo
-        and not spec.tap_outer_k
         and not spec.patch
         and spec.tile_n <= _DGRAD_WHALO_MAX_TILE_N
     ):
@@ -3874,7 +3876,8 @@ def _build_tilde_dgrad(
         else:
             w_tap_fn = w_tap
 
-        tap_for = b.scf_for_iter(c0, c_taps, c1, accs, iv_name="tap")
+        n_taps = c_taps if whalo_ran is None else b.select(whalo_ran, c0, c_taps)
+        tap_for = b.scf_for_iter(c0, n_taps, c1, accs, iv_name="tap")
         with tap_for as (tap, tap_vars):
             ydot = b.div(tap, c_X)
             xdot = b.sub(tap, b.mul(ydot, c_X))
@@ -4122,15 +4125,16 @@ def _build_tilde_dgrad(
         return b.kernel
 
     def _emit_whalo_loop():
-        """The W-axis halo K loop; returns ``(accs, k_lo)`` for the K loop that
-        follows.
+        """The W-axis halo K loop; returns ``(accs, k_lo, ran)`` for the K
+        loop that follows.
 
         Runs when the problem allows it (stride 1 in every axis and W dilation
         1, an input the size of the output, ``kpg % tile_k == 0`` so a K tile
         is one tap, ``1 < X <= XMAX``, one N tile per group: ``cpg <=
         tile_n``) and then covers the whole reduction: the loop that follows
-        starts at ``k_hi`` and runs no iteration. Otherwise it runs no
-        iteration.
+        starts at ``k_hi`` and runs no iteration, the tap-outer loop runs no
+        tap (``ran``). Otherwise it runs no iteration. 2-D is the same with
+        z = 0: the outer loop runs over the Y tap rows alone.
 
         At stride 1 the one sub-GEMM's M index is the linear dX pixel, and tap
         (z, y, x) reads dY pixel m + S(z, y) + pW - x, S(z, y) = (pD - z*dD) *
@@ -4143,28 +4147,34 @@ def _build_tilde_dgrad(
         c1 = b.const_i32(1)
         c_kd = c_kpg if grouped else c_K
         c_cs = c_dg_N if grouped else c_C
-        p_pD, p_dD = params["p_pD"], params["p_dD"]
+        if is_3d:
+            p_pD, p_dD = params["p_pD"], params["p_dD"]
         ok = b.cmp_eq(params["p_sW"], c1)
-        for cond in (
+        conds = [
             b.cmp_eq(params["p_dW"], c1),
             b.cmp_eq(params["p_sH"], c1),
-            b.cmp_eq(params["p_sD"], c1),
+        ]
+        if is_3d:
+            conds.append(b.cmp_eq(params["p_sD"], c1))
+        conds += [
             b.cmp_lt(c1, c_X),
             b.cmp_lt(c_X, b.const_i32(_DGRAD_WHALO_XMAX + 1)),
             b.cmp_lt(p_cpg, b.const_i32(block_n + 1)),
             b.cmp_eq(c_Wo, c_Wi),
             b.cmp_eq(c_Ho, c_Hi),
-            b.cmp_eq(c_Do, c_Di),
-            b.cmp_eq(b.mod(c_kd, c_block_k), c0),
-        ):
+        ]
+        if is_3d:
+            conds.append(b.cmp_eq(c_Do, c_Di))
+        conds.append(b.cmp_eq(b.mod(c_kd, c_block_k), c0))
+        for cond in conds:
             ok = b.land(ok, cond)
-        n_zy = b.select(ok, b.mul(c_Z, c_Y), c0)
+        n_zy = b.select(ok, b.mul(c_Z, c_Y) if is_3d else c_Y, c0)
         rest_lo = b.select(ok, k_hi, k_lo)
         zero_row = b.const_i32(whalo_rows)
         real_rows = b.add(b.const_i32(block_m - 1), c_X)
-        hw_o = b.mul(c_Ho, c_Wo)
+        hw_o = b.mul(c_Ho, c_Wo) if is_3d else None
         x_m1 = b.sub(c_X, c1)
-        zyx = b.mul(b.mul(c_Z, c_Y), c_X)
+        zyx = b.mul(b.mul(c_Z, c_Y), c_X) if is_3d else b.mul(c_Y, c_X)
         # Zero row: every thread writes the same zeros (benign); the first
         # barrier of the loop orders it before any read.
         row_len = 2 * presplit_col_a if presplit else lds_layout.row_stride
@@ -4217,11 +4227,16 @@ def _build_tilde_dgrad(
 
         zy_for = b.scf_for_iter(c0, n_zy, c1, accs, iv_name="zy")
         with zy_for as (zy, zy_vars):
-            z = b.div(zy, c_Y)
-            y = b.sub(zy, b.mul(z, c_Y))
-            dz = b.sub(p_pD, b.mul(z, p_dD))
-            dy = b.sub(params["p_pH"], b.mul(y, params["p_dH"]))
-            shift_zy = b.add(b.mul(dz, hw_o), b.mul(dy, c_Wo))
+            if is_3d:
+                z = b.div(zy, c_Y)
+                y = b.sub(zy, b.mul(z, c_Y))
+                dz = b.sub(p_pD, b.mul(z, p_dD))
+                dy = b.sub(params["p_pH"], b.mul(y, params["p_dH"]))
+                shift_zy = b.add(b.mul(dz, hw_o), b.mul(dy, c_Wo))
+            else:
+                # 2-D: the tap row is the loop index (no depth axis).
+                dy = b.sub(params["p_pH"], b.mul(zy, params["p_dH"]))
+                shift_zy = b.mul(dy, c_Wo)
             cap["q0"] = b.sub(
                 b.add(b.add(block_m_off_v, shift_zy), params["p_pW"]), x_m1
             )
@@ -4248,16 +4263,24 @@ def _build_tilde_dgrad(
 
                     def row_map(a_row: Value) -> Value:
                         m_val = b.add(block_m_off_v, a_row)
-                        _, rem = _magic_divmod(b, m_val, dhw_div)
-                        d_v, rem = _magic_divmod(b, rem, hw_div)
-                        h_v, w_v = _magic_divmod(b, rem, w_div)
-                        ok_ = b.land(
-                            b.land(
-                                b.cmp_ult(b.add(d_v, dz), c_Do),
+                        if is_3d:
+                            _, rem = _magic_divmod(b, m_val, dhw_div)
+                            d_v, rem = _magic_divmod(b, rem, hw_div)
+                            h_v, w_v = _magic_divmod(b, rem, w_div)
+                            ok_ = b.land(
+                                b.land(
+                                    b.cmp_ult(b.add(d_v, dz), c_Do),
+                                    b.cmp_ult(b.add(h_v, dy), c_Ho),
+                                ),
+                                b.cmp_ult(b.add(w_v, dw), c_Wo),
+                            )
+                        else:
+                            _, rem = _magic_divmod(b, m_val, hw_div)
+                            h_v, w_v = _magic_divmod(b, rem, w_div)
+                            ok_ = b.land(
                                 b.cmp_ult(b.add(h_v, dy), c_Ho),
-                            ),
-                            b.cmp_ult(b.add(w_v, dw), c_Wo),
-                        )
+                                b.cmp_ult(b.add(w_v, dw), c_Wo),
+                            )
                         return b.select(ok_, b.add(a_row, shift_x), zero_row)
 
                     new_accs = emit_mfma_phase(
@@ -4267,10 +4290,13 @@ def _build_tilde_dgrad(
                     b.scf_yield(*new_accs)
                 b.scf_yield(*x_for.results)
             b.scf_yield(*cc_for.results)
-        return named("", zy_for.results), rest_lo
+        return named("", zy_for.results), rest_lo, ok
 
+    # Set when the halo loop is built: whether it ran (the tap-outer loop then
+    # runs no tap).
+    whalo_ran = None
     if whalo:
-        accs, k_lo = _emit_whalo_loop()
+        accs, k_lo, whalo_ran = _emit_whalo_loop()
 
     if spec.dy_halo:
         final_accs = _emit_dy_halo_loop()
