@@ -59,6 +59,7 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 | `conv_direct_fwd_wmma.py` | `DirectFwdWmmaSpec` (gfx1250 forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_wmma.py` | `FwdSmallcWmmaSpec`, `FwdSmallkWmmaSpec` (gfx1250 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_mfma.py` | `FwdSmallcMfmaSpec`, `FwdSmallkMfmaSpec` (gfx950 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
+| `conv_dgrad_smallc_mfma.py` | `DgradSmallcMfmaSpec` (gfx950 small-C stem dgrad, fp32 / TF32) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_pp_mfma.py` | `FwdPpMfmaSpec` (gfx950 LDS-DMA ping-pong forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_pp_mfma.py` | `PpMfmaSpec` (the ping-pong pipeline the two specs above share) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_flex_mfma.py` | `FwdFlexMfmaSpec` (gfx950 flattened-pixel implicit-GEMM forward, any filter/stride/dilation/padding) | `library/kernels/conv/docs/convolution.md` |
@@ -260,6 +261,7 @@ From `helpers/README.md`:
 | conv_direct_fwd_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, split barriers, `permlane16` |
 | conv_fwd_small_wmma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds` |
 | conv_fwd_small_mfma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
+| conv_dgrad_smallc_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets, the fp32 / TF32 logical MMA of `conv_direct_grouped` |
 | conv_direct_fwd_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_fwd_flex_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `permlane32_swap`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_dw_fwd_wmma | - | - | - | - | - | yes | - | the windowed depthwise Toeplitz builder of `conv_direct_grouped` (wave32 `fwd` form): `emit_direct_params` (AOT kernargs), buffer loads / stores with sentinel offsets |

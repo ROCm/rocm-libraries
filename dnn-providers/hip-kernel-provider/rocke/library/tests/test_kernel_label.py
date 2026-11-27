@@ -85,12 +85,16 @@ _WAVE32_ONLY = {
 def _direct_cells():
     for variant, (direction, caps_list) in dks.DIRECT_CAPABILITIES.items():
         arch = _WAVE32_ONLY.get(variant, _ARCH)
-        # The wave32-only wgrad variants have no tuning on _ARCH either.
-        if not any(True for _ in dks._knob_grid(variant, arch, "fp16")):
-            arch = "gfx1250"
+        dtype = "fp16"
+        if not any(True for _ in dks._knob_grid(variant, arch, dtype)):
+            if any(True for _ in dks._knob_grid(variant, arch, "fp32")):
+                dtype = "fp32"  # an fp32-storage-only variant
+            else:
+                # The wave32-only wgrad variants have no tuning on _ARCH either.
+                arch = "gfx1250"
         target = ArchTarget.from_gfx(arch)
         for caps in caps_list:
-            yield (arch, target.wave_size, variant, direction, caps, "fp16")
+            yield (arch, target.wave_size, variant, direction, caps, dtype)
 
 
 @pytest.mark.parametrize("direction", ["fwd", "wgrad", "dgrad"])

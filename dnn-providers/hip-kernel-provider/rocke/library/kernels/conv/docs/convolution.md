@@ -1527,6 +1527,33 @@ implicit GEMM), and `FWD_SMALLK_MFMA_KNOBS` over `FWD_SMALLK_LAYERS`
 (variants `direct_fwd_smallc_mfma` / `direct_fwd_smallk_mfma`), filtered per
 problem by tile efficiency.
 
+### Small-C stem dgrad on MFMA (`DgradSmallcMfmaSpec`)
+
+`library/kernels/common/conv_dgrad_smallc_mfma.py` (C++ twin
+`instance_conv_dgrad_smallc_mfma.h`) is the gfx950 fp32 / TF32 sibling of
+`build_dgrad_smallc_wmma`: the dgrad of a stem (`C <= 4` dX channels) as
+`Z[q, (r, s, c)] = dY[q, :] x W[:, (r, s, c)]` over the dY window that
+reaches a block's `out_h x out_w` dX tile, then col2im. Implicit GEMM pads
+`C` to a whole MMA tile and, for a strided stem, re-gathers every dY element
+once per tap; here each dY element of the window is read once per column
+pass and the KRSC weights are the B operand as stored.
+
+- Fragments go straight from global memory into logical 16x16 MMAs of
+  reduction depth 32: 8 consecutive dY channels of one window pixel (two
+  16-byte loads) against 8 weight rows of one GEMM column (exact 16x16x4
+  fp32 atoms, or one TF32 atom).
+- The GEMM columns are computed in passes of `waves_c * tiles_c` column
+  tiles; each pass is staged in LDS (fp32) and overlap-added, phase by phase
+  (dX row / column mod S, compile-time tap lists), into the dX outputs each
+  thread holds in registers. The sums run in a fixed order (deterministic).
+- `K` must be a multiple of 8, `KH >= stride`, `PAD` in 0..KH-1, square
+  filters, one padding, tensors below 2 GiB.
+
+The AOT grid is `DGRAD_SMALLC_MFMA_KNOBS` over `DGRAD_SMALLC_MFMA_STEMS`
+(fp32 / tf32 only; variant `direct_dgrad_smallc_mfma`), filtered per problem
+by tile efficiency. Case study:
+`library/builders/gfx950/conv_dgrad/dgrad_smallc_mfma_case_study.md`.
+
 ### Large dilations (`DirectFwdTapOuterSpec`)
 
 `library/kernels/common/conv_direct_fwd_tapouter_wmma.py` (C++ twin

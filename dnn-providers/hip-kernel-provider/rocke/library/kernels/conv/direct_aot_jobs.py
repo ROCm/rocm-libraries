@@ -26,6 +26,7 @@ from kernels.conv.direct_variants import (
     DIRECT_DGRAD_PATCH_WMMA as _DGRAD_PATCH,
     DIRECT_DGRAD_PP_MFMA as _DGRAD_PP_MFMA,
     DIRECT_DGRAD_SMALLC_WMMA as _DGRAD_SMALLC,
+    DIRECT_DGRAD_SMALLC_MFMA as _DGRAD_SMALLC_MFMA,
     DIRECT_DGRAD_WMMA as _DGRAD_WMMA,
     DIRECT_DEPTHWISE_TILED_DGRAD as _DW_TILED_DGRAD,
     DIRECT_DW_FWD_WMMA as _DW_FWD_WMMA,
@@ -382,6 +383,21 @@ WGRAD_HPB_3X3 = (20, 25, 40, 50, 100)
 DGRAD_PATCH_SIZES = (4, 14, 16)
 # (filter, pad, stride, C) of the overlapping stems the cache serves.
 DGRAD_SMALLC_STEMS = ((3, 1, 1, 4), (3, 1, 2, 3), (7, 3, 2, 3))
+# dgrad_smallc_mfma (gfx950, fp32 / tf32): (filter, pad, stride, C) of the
+# overlapping stems it serves, and its (waves_c, waves_p, tiles_c, tiles_p,
+# out_h, out_w) knobs; each tuple fits one stem's column count and
+# dY window (validated per stem; the rest drop out).
+DGRAD_SMALLC_MFMA_STEMS = ((3, 1, 1, 3), (3, 1, 1, 4), (7, 3, 2, 3))
+DGRAD_SMALLC_MFMA_KNOBS = (
+    (1, 2, 2, 11, 8, 32),
+    (1, 3, 2, 7, 16, 16),
+    (1, 3, 3, 7, 16, 16),
+    (1, 4, 2, 6, 32, 32),
+    (1, 4, 5, 6, 32, 32),
+    (1, 8, 2, 5, 16, 32),
+    (1, 8, 3, 5, 16, 32),
+    (1, 8, 5, 3, 32, 32),
+)
 # dgrad_patch_wmma: (waves_c, waves_p, tiles_c, tiles_p, tile_w, r_blk, ck,
 # prefetch). Each tuple fits one block_c = r_blk*P*C (validated per patch
 # size; the rest drop out): the best few per patch size of a tuning sweep.
@@ -1741,6 +1757,13 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k, pad, st, c in DGRAD_SMALLC_STEMS
         ),
     ),
+    _DGRAD_SMALLC_MFMA: (
+        "dgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=pad, stride=st, cpg=c, kpg=0)
+            for k, pad, st, c in DGRAD_SMALLC_MFMA_STEMS
+        ),
+    ),
     # Tiled wgrad: dense and grouped, channel counts runtime, stride 1.
     "direct_wgrad_tiled": (
         "wgrad",
@@ -2632,6 +2655,23 @@ def _knob_grid(
 
         for bk in BLOCK_K:
             yield dict(block_k=bk)
+    elif variant == _DGRAD_SMALLC_MFMA:
+        from rocke.core.arch import ArchTarget
+
+        # A wave64 kernel of fp32 storage (fp32 / tf32) only.
+        if ArchTarget.from_gfx(arch).wave_size != 64:
+            return
+        if direct_storage_dtype(dtype) != "fp32":
+            return
+        for wc, wp, tc, tp, oh, ow in DGRAD_SMALLC_MFMA_KNOBS:
+            yield {
+                "waves_c": wc,
+                "waves_p": wp,
+                "tiles_c": tc,
+                "tiles_p": tp,
+                "out_h": oh,
+                "out_w": ow,
+            }
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3254,7 +3294,7 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
-    if variant in (_DGRAD_PATCH, _DGRAD_SMALLC):
+    if variant in (_DGRAD_PATCH, _DGRAD_SMALLC, _DGRAD_SMALLC_MFMA):
         # Ungrouped stems: dX channels baked, 64 dY channels, a 64x64 image
         # (whole patches for every patch size up to 16 but 14).
         return DirectConvProblem(
