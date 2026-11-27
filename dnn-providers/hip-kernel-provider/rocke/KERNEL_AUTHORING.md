@@ -18,6 +18,10 @@ conflict. This doc adds the *process* around them (the DoD, the check command,
 change-type checklists, and the attention appendix); it is a workflow map, not
 new policy.
 
+Writing the builder directly in C++? Use the [C++ author API reference](platform/dsl_docs/reference/cpp_author_api.md)
+for the public header, evaluation order, component operations and worked examples. The same
+byte-identity and numeric gates apply.
+
 ---
 
 ## Table of Contents

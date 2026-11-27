@@ -850,6 +850,17 @@ if(ROCKE_INSTALL_TESTS)
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(rocke_python_import_smoke PROPERTIES LABELS \"ckc;python;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
 
+    if(TARGET rocke_author_expr)
+      rocke_cxx_test_installed_name(_rocke_installed_name rocke_author_expr)
+      set(_rocke_author_exe "${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}${CMAKE_EXECUTABLE_SUFFIX}")
+      set(_rocke_author_tests "${ROCKE_TEST_CTEST_REL}tests/core/author_expr")
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "add_test(rocke_author_expr_parity python \"${_rocke_author_tests}/reference.py\" \"${_rocke_author_exe}\")\n"
+             "set_tests_properties(rocke_author_expr_parity PROPERTIES LABELS \"ckc;python;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
+             "add_test(rocke_author_expr_numeric python \"${_rocke_author_tests}/check_numeric.py\" \"${_rocke_author_exe}\")\n"
+             "set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS \"ckc;python;gpu;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})\n")
+    endif()
+
     # The engine modules and the shared engine the build made load from the
     # installed tree, and lower_kernel_to_llvm lowers through the C++ engine:
     # without this entry, losing them turns thousands of installed tests into

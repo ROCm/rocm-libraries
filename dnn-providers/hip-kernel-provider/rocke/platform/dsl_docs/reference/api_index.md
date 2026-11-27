@@ -5,6 +5,9 @@ Top-level re-exports from `rocke` and `rocke.helpers`. Use this as a quick looku
 For `MmaOp` fields, scale layouts, and `MmaCatalog` selection rules, see
 [MMA metadata and queries](mma_metadata.md).
 
+For a native C++20 builder over the same IR, see the
+[C++ expression authoring reference](cpp_author_api.md).
+
 ## `from rocke import ...`
 
 ```text

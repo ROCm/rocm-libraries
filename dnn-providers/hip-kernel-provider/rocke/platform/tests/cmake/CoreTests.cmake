@@ -12,6 +12,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/smoke.cpp")
 endif()
 
 if(BUILD_TESTING)
+  add_executable(rocke_author_expr core/author_expr/host.cpp core/author_expr/flat.cpp
+                 core/author_expr/expr.cpp core/author_expr/attention.cpp)
+  target_link_libraries(rocke_author_expr PRIVATE rocke_core)
+  add_test(NAME rocke_author_expr COMMAND rocke_author_expr)
+  set_tests_properties(rocke_author_expr PROPERTIES LABELS "ckc;unit;host;standard" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_author_expr)
+  set_target_properties(rocke_author_expr PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_author_expr RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS rocke_author_expr)
+
   # Build-tree artifact-reproduction gate, deliberately separate from pytest.
   # It re-probes the full intrinsic/architecture matrix and therefore has a
   # different timeout, resource, and skip contract from Python unit tests. The
@@ -162,6 +172,16 @@ if(BUILD_TESTING)
           TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
           ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python")
     endif()
+    set(_rocke_author_tests "${CMAKE_CURRENT_SOURCE_DIR}/core/author_expr")
+    add_test(NAME rocke_author_expr_parity COMMAND "${Python3_EXECUTABLE}"
+             "${_rocke_author_tests}/reference.py" $<TARGET_FILE:rocke_author_expr>)
+    add_test(NAME rocke_author_expr_numeric COMMAND "${Python3_EXECUTABLE}"
+             "${_rocke_author_tests}/check_numeric.py" $<TARGET_FILE:rocke_author_expr>)
+    set_tests_properties(rocke_author_expr_parity rocke_author_expr_numeric PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python")
+    set_tests_properties(rocke_author_expr_parity PROPERTIES LABELS "ckc;python;host;standard" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+    set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS "ckc;python;gpu;standard"
+                         SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
   else()
     message(WARNING
             "rocKE: Python3 interpreter not found; the Python-driven build-tree "

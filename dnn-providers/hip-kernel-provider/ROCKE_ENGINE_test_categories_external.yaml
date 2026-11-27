@@ -183,6 +183,19 @@ test_categories:
       - "toolchain"
       - "generated-artifact"
 
+  author-standard:
+    description: "rocKE public C++ authoring, parity and device checks"
+    test_patterns:
+      - "rocke_author_expr"
+      - "rocke_author_expr_parity"
+      - "rocke_author_expr_numeric"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "ckc"
+      - "hip-kernel-provider"
+
   python-standard:
     description: "rocKE Python checks that start at the standard tier, not quick"
     test_patterns:
