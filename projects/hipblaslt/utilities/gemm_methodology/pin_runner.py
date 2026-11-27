@@ -8,10 +8,10 @@ solution asked for, one hipblaslt-bench process under rocprofv3 (kernel trace). 
 clock is capped with `gpu-freq-scoped run <MHz> --cap` for the whole run (a holder process keeps
 the cap; the benches keep their own environment) and the clock is sampled while each process runs.
 
-Shape list: CSV with header rows,tokens,K[,ldb] (rows = weight rows = out features, tokens = activation
+Shape list: CSV with header rows,tokens,K[,ldb][,ldd] (rows = weight rows = out features, tokens = activation
 vectors). The GEMM is C[rows x tokens] = A^T[rows x K] * B[K x tokens]: -m rows -n tokens,
 transA T, transB N. Weight rows (lda) are padded to an odd multiple of 128 B; activations and
-output keep their natural strides unless ldb is given.
+output keep their natural strides unless ldb / ldd (elements) are given.
 
 Modes (--mode): pick = the solution the library selects; all = every solution that supports the
 problem, each in its own process (--solutions filters by substring of the name).
@@ -135,15 +135,25 @@ def bench_cmd(c, a):
     lda = odd128(2 * c["K"]) // 2
     ldb = c.get("ldb") or c["K"]
     return lda, [a.bench, "-m", str(c["rows"]), "-n", str(c["tokens"]), "-k", str(c["K"]),
-                 "--lda", str(lda), "--ldb", str(ldb), "--ldc", str(c["rows"]), "--ldd", str(c["rows"]),
+                 "--lda", str(lda), "--ldb", str(ldb), "--ldc", str(c.get("ldd") or c["rows"]), "--ldd", str(c.get("ldd") or c["rows"]),
                  "--transA", "T", "--transB", "N", "--a_type", t, "--b_type", t, "--c_type", t, "--d_type", t,
                  "--compute_type", "f32_r", "--print_kernel_info"]
 
 
-def solutions(cmd, a):
+_ALL = []
+
+
+def solutions(cmd, a, c=None):
     """(index, name) of the solutions to time."""
     if a.mode == "pick":
         return [(None, None)]
+    if c is not None and c.get("sol"):
+        # the shapes file names the kernel of this shape ("sub1&sub2": every part in the solution name); the library's
+        # solution list is read once
+        if not _ALL:
+            p = subprocess.run(cmd + ["--iters", "1", "--cold_iters", "0", "--algo_method", "all"], capture_output=True, text=True)
+            _ALL.extend(dict.fromkeys(re.findall(r"--Solution index:\s+(-?\d+)\s*\n\s*--Solution name:\s+(\S+)", p.stdout + p.stderr)))
+        return [s for s in _ALL if all(x in s[1] for x in c["sol"].split("&"))]
     p = subprocess.run(cmd + ["--iters", "1", "--cold_iters", "0", "--algo_method", "all"], capture_output=True, text=True)
     sols = list(dict.fromkeys(re.findall(r"--Solution index:\s+(-?\d+)\s*\n\s*--Solution name:\s+(\S+)", p.stdout + p.stderr)))
     if a.solutions:
@@ -266,7 +276,7 @@ def main():
     ap.add_argument("--att", action="store_true", help="also one short run under rocprofv3 advanced thread trace per point")
     ap.add_argument("--att-cu", type=int, default=1)
     a = ap.parse_args()
-    cases = [{k: int(v) for k, v in r.items() if v not in ("", None)} for r in csv.DictReader(open(a.shapes))]
+    cases = [{k: (v if k == "sol" else int(v)) for k, v in r.items() if v not in ("", None)} for r in csv.DictReader(open(a.shapes))]
     i, n = (int(x) for x in a.chunk.split("/"))
     cases = cases[i::n]
     holder = pin(a.mhz, a.pin_mode) if a.mhz else None
@@ -281,7 +291,7 @@ def main():
             w.writeheader()
             for j, c in enumerate(cases):
                 lda, cmd = bench_cmd(c, a)
-                for idx, _name in solutions(cmd, a):
+                for idx, _name in solutions(cmd, a, c):
                     for grid in a.grids:
                         for rep in range(a.reps):
                             r = verify_one(cmd, idx, grid, a) if a.verify else time_one(c, cmd, idx, grid, a, clock)

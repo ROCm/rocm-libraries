@@ -106,7 +106,7 @@ s_endpgm
 """
 
 NV = 128  # VGPRs declared: 1536 / 128 = 12 waves fit a SIMD's file
-INIT = "\n".join(f"v_mov_b32 v{i}, 0" for i in range(2, NV)) + "\nv_and_b32 v4, 31, v0\nv_lshlrev_b32 v4, 1, v4" + "\nv_and_b32 v5, 15, v0\nv_lshlrev_b32 v5, 3, v5\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_lshlrev_b32 v6, 12, v6\nv_add_nc_u32 v5, v5, v6" + "\nv_and_b32 v7, 31, v0\nv_lshlrev_b32 v7, 3, v7\nv_and_b32 v8, 15, v0\nv_lshlrev_b32 v8, 3, v8\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_mul_lo_u32 v9, v6, 2560\nv_add_nc_u32 v9, v8, v9\nv_lshlrev_b32 v6, 10, v6\nv_add_nc_u32 v6, v8, v6\nv_mov_b32 v8, v9\nv_mov_b32 v9, v6"
+INIT = "\n".join(f"v_mov_b32 v{i}, 0" for i in range(2, NV)) + "\nv_and_b32 v4, 31, v0\nv_lshlrev_b32 v4, 1, v4" + "\nv_and_b32 v5, 15, v0\nv_lshlrev_b32 v5, 3, v5\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_lshlrev_b32 v6, 12, v6\nv_add_nc_u32 v5, v5, v6" + "\nv_and_b32 v7, 31, v0\nv_lshlrev_b32 v7, 3, v7\nv_and_b32 v8, 15, v0\nv_lshlrev_b32 v8, 3, v8\nv_and_b32 v6, 31, v0\nv_lshrrev_b32 v6, 4, v6\nv_mul_lo_u32 v9, v6, 2560\nv_add_nc_u32 v9, v8, v9\nv_lshlrev_b32 v6, 10, v6\nv_add_nc_u32 v6, v8, v6\nv_mov_b32 v8, v9\nv_mov_b32 v9, v6" + "\nv_and_b32 v10, 15, v0\nv_lshlrev_b32 v10, 3, v10\nv_and_b32 v11, 31, v0\nv_lshrrev_b32 v11, 4, v11\nv_lshlrev_b32 v11, 11, v11\nv_add_nc_u32 v10, v10, v11"
 
 
 def wmma(i, acc=None):
@@ -371,6 +371,126 @@ def stk(v, step): return "\n".join(f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i
 for nm, v, step in (("b64c", 7, 256), ("k2560", 8, 128), ("k1024", 9, 128)):
     add(f"stend4_{nm}", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=stk(v, step) + "\ns_endpgm", grids=[320, 3200, 12800])
 
+# Remedy for the two-column store: the same bytes as two stores of 16 lanes each (EXEC mask), every store in one
+# column; and columns 2048 B and 4096 B apart with one store (which distance costs).
+def stsplit(v):
+    out = []
+    for i in range(24):
+        out += ["s_mov_b32 exec_lo, 0xffff", f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v{v}, s[8:11], 0 offen offset:{128 * i}",
+                "s_mov_b32 exec_lo, 0xffff0000", f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v{v}, s[8:11], 0 offen offset:{128 * i}"]
+    return "\n".join(out + ["s_mov_b32 exec_lo, 0xffffffff"])
+add("stend4_k2560split", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=stsplit(8) + "\ns_endpgm", grids=[320, 3200, 12800])
+add("stend4_k2048", W24, wmma=24, lds=8000, region=16384, fixed_iters=6, tail=stk(10, 128) + "\ns_endpgm", grids=[320, 3200, 12800])
+
+# The kernel's LDS read patterns: A lanes 528 B apart (512 + 16 per 512 B), B lanes 144 B apart (128 + 16 per 128 B).
+for D, BS, P in ((512, 512, 16), (128, 128, 16), (64, 128, 16)):
+    add(f"ldsk_D{D}_BS{BS}_P{P}", lds_layout(D, BS, P, 0), wmma=0, lds=12288, lds_layout=[D, BS, P], grids=[80, 160, 320, 480])
+
+# The same in workgroups of 4 waves with the kernel's LDS size (4 workgroups per WGP): 20, 40, 60, 80 workgroups =
+# 1, 2, 3, 4 waves per SIMD in one round.
+for D, BS, P in ((512, 512, 16), (128, 128, 16)):
+    add(f"ldsk4_D{D}_BS{BS}_P{P}", lds_layout(D, BS, P, 0), wmma=0, waves=4, lds=30720, lds_layout=[D, BS, P], grids=[20, 40, 60, 80])
+add("ldsk4w_D512_BS512_P16", lds_layout(512, 512, 16, 1), wmma=16, waves=4, lds=30720, lds_layout=[512, 512, 16], grids=[20, 40, 60, 80])
+
+# The SourceSwap kernel's real store order: every store writes two 128 B segments in two NEW output columns (2560 B
+# apart), 48 columns per wave; against the same bytes as 24 segments of 256 B, one new column per store.
+def scat(v, step): return "s_mov_b32 s20, 0\n" + "\n".join(f"buffer_store_b64 v[{16 + 2 * i}:{17 + 2 * i}], v{v}, s[8:11], s20 offen offset:0\ns_add_u32 s20, s20, {step}" for i in range(24))
+add("stend4_scat128", W24, wmma=24, lds=8000, region=131072, fixed_iters=6, tail=scat(8, 5120) + "\ns_endpgm", grids=[320, 3200, 12800])
+add("stend4_scat256", W24, wmma=24, lds=8000, region=131072, fixed_iters=6, tail=scat(7, 2560) + "\ns_endpgm", grids=[320, 3200, 12800])
+add("stend4_none2", W24, wmma=24, lds=8000, region=131072, fixed_iters=6, tail="s_endpgm", grids=[320, 3200, 12800])
+
+# First global loads of a round (the prologue's case): 80 workgroups of 4 waves with the kernel's LDS size (one round of
+# MT128x96x64); every wave issues n loads of 512 B and waits for them, once per launch.  "dist": every wave its own bytes
+# (80 * 4 * n * 512 B unique); "same": all the waves read the same n * 512 B (the wait without the bytes).  "c": the
+# launcher moves the region at every launch (cold against the MALL, as the rotating buffers of the bench); "w": the same
+# region every launch (resident in the MALL).  Absolute launch time against first_none.
+def first(n):
+    return "\n".join(f"s_mov_b32 s20, {512 * i}\nbuffer_load_b128 v[{16 + 4 * i}:{19 + 4 * i}], v1, s[8:11], s20 offen offset:0" for i in range(n))
+
+add("first_none", "s_nop 0", waves=4, lds=30720, fixed_iters=1, region=64, grids=[80])
+for n in (1, 4, 14, 28):
+    for cw in ("c", "w"):
+        rot = dict(rotate=1) if cw == "c" else {}
+        add(f"first_dist{n}{cw}", first(n), waves=4, lds=30720, fixed_iters=1, region=4 * n * 512, first=n, grids=[80],
+            _off=f"v_lshrrev_b32 v2, 5, v0\nv_mul_lo_u32 v2, v2, {n * 512}\nv_lshlrev_b32 v1, 4, v1\nv_add_nc_u32 v1, v1, v2", **rot)
+        add(f"first_same{n}{cw}", first(n), waves=4, lds=30720, fixed_iters=1, region=64, first=n, grids=[80], **rot)
+
+# The same shaped as the kernel's first DepthU slice on 1280x768 (stride S between rows): workgroup g is tile (g % 10,
+# g / 10); its 4 waves read 128 B of each of the tile's 128 weight rows (8 loads per wave, 4 rows per load) and of its
+# 96 activation columns (6 loads per wave).  A row is read by the 8 tiles that share it, a column by 10: 2048 unique
+# row segments (262 KB) out of 2.3 MB issued.  PAD: byte offset of the segment in its row (0: whole cache lines).
+def first_rows():
+    a = "\n".join(f"buffer_load_b128 v[{16 + 4 * i}:{19 + 4 * i}], v12, s[8:11], s20 offen offset:0\ns_add_u32 s20, s20, s22" for i in range(8))
+    b = "\n".join(f"buffer_load_b128 v[{48 + 4 * i}:{51 + 4 * i}], v13, s[8:11], s20 offen offset:0\ns_add_u32 s20, s20, s22" for i in range(6))
+    return "s_mov_b32 s20, s21\n" + a + "\ns_mov_b32 s20, s23\n" + b
+
+def first_rows_init(pad):
+    return "\n".join(["s_mov_b32 s8, s4", "s_mov_b32 s9, s5", "s_mul_i32 s12, s2, 6554", "s_lshr_b32 s12, s12, 16", "s_mul_i32 s13, s12, 10",
+        "s_sub_u32 s13, s2, s13", "v_and_b32 v2, 31, v0", "v_lshrrev_b32 v3, 3, v2", "v_mul_lo_u32 v3, v3, s7", "v_and_b32 v2, 7, v2",
+        "v_lshlrev_b32 v2, 4, v2", "v_add_nc_u32 v12, v2, v3"] + ([f"v_add_nc_u32 v12, {pad}, v12"] if pad else []) +
+        ["v_lshrrev_b32 v3, 5, v0", "v_mul_lo_u32 v2, v3, s7", "v_mul_lo_u32 v13, v2, 24", "v_add_nc_u32 v13, v13, v12", "v_lshlrev_b32 v2, 5, v2",
+         "v_add_nc_u32 v12, v12, v2", "s_lshl_b32 s22, s7, 2", "s_mul_i32 s21, s13, 128", "s_mul_i32 s21, s21, s7", "s_mul_i32 s23, s12, 96",
+         "s_mul_i32 s23, s23, s7", "s_add_u32 s23, s23, 0x800000"])
+
+for S in (4224, 128, 4096):
+    for pad in (0, 16):
+        for cw in ("c", "w"):
+            rot = dict(rotate=16 << 20) if cw == "c" else {}
+            add(f"first_rows_S{S}_P{pad}{cw}", first_rows(), waves=4, lds=30720, fixed_iters=1, region=S, grids=[80], init=first_rows_init(pad), **rot)
+add("first_none2", "s_nop 0", waves=4, lds=30720, fixed_iters=1, region=64, grids=[80])
+
+# Variants: first slice of DepthU 32 (64 B per row, 8 rows per load) and of DepthU 128 (256 B per row, 2 rows per load)
+# on the same tiles; and an empty launch that does not load its kernel arguments (the cost of the first scalar load).
+def first_rows_g(seg):
+    n = 512 // seg                     # rows per load
+    na, nb = 32 // n, 24 // n          # loads per wave for the weights and for the activations
+    a = "\n".join(f"buffer_load_b128 v[{16 + 4 * i}:{19 + 4 * i}], v12, s[8:11], s20 offen offset:0\ns_add_u32 s20, s20, s22" for i in range(na))
+    b = "\n".join(f"buffer_load_b128 v[{16 + 4 * (na + i)}:{19 + 4 * (na + i)}], v13, s[8:11], s20 offen offset:0\ns_add_u32 s20, s20, s22" for i in range(nb))
+    return "s_mov_b32 s20, s21\n" + a + "\ns_mov_b32 s20, s23\n" + b
+
+def first_rows_init_g(seg):
+    import math
+    n = 512 // seg; ch = seg // 16
+    return "\n".join(["s_mov_b32 s8, s4", "s_mov_b32 s9, s5", "s_mul_i32 s12, s2, 6554", "s_lshr_b32 s12, s12, 16", "s_mul_i32 s13, s12, 10",
+        "s_sub_u32 s13, s2, s13", "v_and_b32 v2, 31, v0", f"v_lshrrev_b32 v3, {int(math.log2(ch))}, v2", "v_mul_lo_u32 v3, v3, s7", f"v_and_b32 v2, {ch - 1}, v2",
+        "v_lshlrev_b32 v2, 4, v2", "v_add_nc_u32 v12, v2, v3",
+        "v_lshrrev_b32 v3, 5, v0", "v_mul_lo_u32 v2, v3, s7", "v_mul_lo_u32 v13, v2, 24", "v_add_nc_u32 v13, v13, v12", "v_lshlrev_b32 v2, 5, v2",
+        "v_add_nc_u32 v12, v12, v2", f"s_mul_i32 s22, s7, {n}", "s_mul_i32 s21, s13, 128", "s_mul_i32 s21, s21, s7", "s_mul_i32 s23, s12, 96",
+        "s_mul_i32 s23, s23, s7", "s_add_u32 s23, s23, 0x800000"])
+
+for seg in (64, 128, 256):
+    for cw in ("c", "w"):
+        rot = dict(rotate=16 << 20) if cw == "c" else {}
+        add(f"first_seg{seg}{cw}", first_rows_g(seg), waves=4, lds=30720, fixed_iters=1, region=4224, grids=[80], init=first_rows_init_g(seg), **rot)
+add("first_noargs", "s_nop 0", waves=4, lds=30720, fixed_iters=1, region=64, grids=[80], noargs=1)
+add("first_none3", "s_nop 0", waves=4, lds=30720, fixed_iters=1, region=64, grids=[80])
+
+# The first kernel-argument load on the critical path: one round of 8 iterations of 24 WMMAs (about 12 us), with the
+# three argument loads and their wait at the start, against the same kernel with the arguments as constants.
+for nm, na in (("args", 0), ("noargs", 1)):
+    add(f"first_work_{nm}", W24, wmma=24, waves=4, lds=30720, fixed_iters=8, region=64, grids=[80], noargs=na)
+add("first_work_args2", W24, wmma=24, waves=4, lds=30720, fixed_iters=8, region=64, grids=[80])
+
+# WMMA cadence against the loop overhead: 24 and 64 bank-clean WMMAs per iteration (8 accumulators in turn).
+for n in (24, 64):
+    add(f"wbankn_abc{n}", "\n".join(wmma_bank(i % 8, 97, 106) for i in range(n)), wmma=n, grids=[80, 320])
+    add(f"wbankn_same{n}", "\n".join(wmma_bank(i % 8, 96, 104) for i in range(n)), wmma=n, grids=[80, 320])
+
+# The kernel's WMMA pattern: consecutive WMMAs do not read the same A and B registers (B changes at every WMMA, A every
+# fourth); banks A 3, B 2, C 0 as in the generated kernels.  Against wbankn_abc24 (the same A and B for all).
+def wmma_rot(i, rot_a):
+    c = 16 + 8 * (i % 8); a0 = 83 + 8 * ((i // 4) % 2 if rot_a else 0); b0 = 98 + 8 * (i % 3)
+    return f"v_wmma_f32_16x16x16_bf16 v[{c}:{c + 7}], v[{a0}:{a0 + 7}], v[{b0}:{b0 + 7}], v[{c}:{c + 7}]"
+add("wbankr_rotB24", "\n".join(wmma_rot(i, 0) for i in range(24)), wmma=24, grids=[80, 320])
+add("wbankr_rotAB24", "\n".join(wmma_rot(i, 1) for i in range(24)), wmma=24, grids=[80, 320])
+add("wbankr_fix24", "\n".join(f"v_wmma_f32_16x16x16_bf16 v[{16 + 8 * (i % 8)}:{23 + 8 * (i % 8)}], v[83:90], v[98:105], v[{16 + 8 * (i % 8)}:{23 + 8 * (i % 8)}]" for i in range(24)), wmma=24, grids=[80, 320])
+
+# All the layouts with A, B and C on distinct banks (C on bank 0): which ones give 32 cycles.
+for x in (1, 2, 3):
+    for y in (1, 2, 3):
+        if x != y:
+            add(f"wbankp_a{x}b{y}", "\n".join(wmma_bank(i % 8, 80 + x, 96 + y) for i in range(24)), wmma=24, grids=[80])
+
 out = []
 tmp = tempfile.mkdtemp(prefix="ubgen_")
 for b in BENCH:
@@ -406,6 +526,9 @@ for b in BENCH:
     if b.get("rowseg") or b.get("lds_store"):
         b = dict(b, _off=_rowseg_off(b) if b.get("rowseg") else _ldsst_off(b))
     src = HEAD.format(laneoff=(b["_off"] if b.get("_off") else _lds_off(b) if b.get("lds_layout") else "s_lshr_b32 s12, s7, 5\nv_mul_lo_u32 v1, v1, s12" if b.get("lane_stride") else "v_lshlrev_b32 v1, 4, v1"), arch=ARCH, name=name, vgpr=NV, lds=b.get("lds", 1024), flat=32 * b.get("waves", 1), init=INIT + "\n" + b.get("init", ""), body=b["body"], tail=b.get("tail", "s_waitcnt vmcnt(0) lgkmcnt(0)"))
+    if b.get("noargs"):
+        src = src.replace("s_load_b64 s[4:5], s[0:1], 0\ns_load_b32 s6, s[0:1], 8\ns_load_b32 s7, s[0:1], 12\ns_waitcnt lgkmcnt(0)", "s_mov_b32 s4, 0\ns_mov_b32 s5, 0\ns_mov_b32 s6, %d\ns_mov_b32 s7, 0" % b.get("fixed_iters", 1))
+        assert "s_load" not in src
     s, o, co = (os.path.join(tmp, name + e) for e in (".s", ".o", ".co"))
     open(s, "w").write(src)
     subprocess.run([CLANG, "-x", "assembler", "--target=amdgcn-amd-amdhsa", "-mcode-object-version=5", f"-mcpu={ARCH}", "-c", s, "-o", o], check=True)

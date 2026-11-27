@@ -86,8 +86,8 @@ class Hip:
     def unload(self, mod):
         self.l.hipModuleUnload(mod)
 
-    def launch(self, fn, grid, iters, stride, waves=1):
-        a0, a1, a2 = ctypes.c_uint64(self.buf.value), ctypes.c_uint32(iters), ctypes.c_uint32(stride)
+    def launch(self, fn, grid, iters, stride, waves=1, base=0):
+        a0, a1, a2 = ctypes.c_uint64(self.buf.value + base), ctypes.c_uint32(iters), ctypes.c_uint32(stride)
         params = (ctypes.c_void_p * 3)(ctypes.cast(ctypes.byref(a0), ctypes.c_void_p), ctypes.cast(ctypes.byref(a1), ctypes.c_void_p),
                                        ctypes.cast(ctypes.byref(a2), ctypes.c_void_p))
         t0 = time.perf_counter()
@@ -115,8 +115,9 @@ def point(hip, fn, b, grid, a):
     if b.get("fixed_iters"):  # absolute time of a launch at a fixed iteration count (no differencing)
         n, ts, t0 = b["fixed_iters"], [], time.time()
         stride = b["region"] if b.get("region") else 32 * b["lane_stride"] if b.get("lane_stride") else 4096
+        step = (b["rotate"] if b.get("rotate", 0) > 1 else max(4 << 20, -(-2 * grid * stride // (4 << 20)) * (4 << 20))) if b.get("rotate") else 0   # a new region per launch
         while time.time() - t0 < a.point_s or len(ts) < 200:
-            ts.append(hip.launch(fn, grid, n, stride, wv))
+            ts.append(hip.launch(fn, grid, n, stride, wv, base=(len(ts) * step) % (BUF_BYTES - (64 << 20)) if step else 0))
         ts = sorted(ts[len(ts) // 2:])
         return n, stride, {1: (statistics.median(ts), len(ts)), 2: (ts[0], len(ts))}
     # calibrate N for about target-ms per launch
@@ -137,6 +138,22 @@ def point(hip, fn, b, grid, a):
     return n, stride, res
 
 
+def att_run(a, name, grid):
+    """One short run of a bench under rocprofv3 advanced thread trace: gzip + base64 of the largest code.json."""
+    import gzip, shutil, tempfile
+    prof = tempfile.mkdtemp(prefix="ub_att_")
+    rp = shutil.which("rocprofv3") or "rocprofv3"
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(rp))), "lib")
+    q = subprocess.run([rp, "--att", "--att-library-path", lib, "--att-target-cu", "1", "--kernel-include-regex", "ub_", "--att-consecutive-kernels", "1",
+                        "-d", prof, "-o", "att", "--", sys.executable, os.path.abspath(__file__), "--shapes", a.shapes, "--out", os.devnull,
+                        "--att-child", f"{name}:{grid}", "--att-iters", str(a.att_iters), "--mhz", "0"], capture_output=True, text=True)
+    codes = [f for f in glob.glob(os.path.join(prof, "**", "code.json"), recursive=True)]
+    blob = base64.b64encode(gzip.compress(open(max(codes, key=os.path.getsize), "rb").read())).decode() if codes else ""
+    err = "" if codes else (q.stdout + q.stderr)[-400:].replace("\n", " | ")
+    shutil.rmtree(prof, ignore_errors=True)
+    return blob, err
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shapes", required=True)
@@ -153,8 +170,22 @@ def main():
     ap.add_argument("--target-ms", type=float, default=30.0)
     ap.add_argument("--point-s", type=float, default=1.5)
     ap.add_argument("--only", nargs="+")
+    ap.add_argument("--att", action="store_true", help="also one short run of every point under rocprofv3 advanced thread trace")
+    ap.add_argument("--att-iters", type=int, default=2000)
+    ap.add_argument("--att-child", default="", help="internal: <bench>:<grid>, launch it three times and exit")
     a = ap.parse_args()
     spec = json.load(open(a.shapes))
+    if a.att_child:
+        nm, g = a.att_child.rsplit(":", 1)
+        b = [x for x in spec["benches"] if x["name"] == nm][0]
+        hip = Hip()
+        mod, fn = hip.load(base64.b64decode(b["co"]), b["kernel"])
+        n, stride = sized(b, int(g), b.get("fixed_iters") or a.att_iters)
+        if b.get("fixed_iters"):
+            stride = b["region"] if b.get("region") else 32 * b["lane_stride"] if b.get("lane_stride") else 4096
+        for _ in range(3):
+            hip.launch(fn, int(g), n, stride, b.get("waves", 1))
+        return
     benches = [b for b in spec["benches"] if not a.only or any(x in b["name"] for x in a.only)]
     i, n = (int(x) for x in a.chunk.split("/"))
     benches = benches[i::n]
@@ -163,7 +194,7 @@ def main():
     clock.start()
     host = socket.gethostname()
     fields = ["M", "N", "K", "group", "lda", "status", "bench", "grid", "iters", "stride", "us_n", "us_2n", "launches", "ns_iter", "us", "tflops",
-              "clk_min", "clk_med", "clk_max", "mhz", "host", "counts", "error", "solution"]
+              "clk_min", "clk_med", "clk_max", "mhz", "host", "counts", "error", "solution", "att"]
     try:
         hip = Hip()
         with open(a.out, "w", newline="") as f:
@@ -184,6 +215,10 @@ def main():
                                    clk_min=cmin, clk_med=cmed, clk_max=cmax)
                     except RuntimeError as e:
                         row.update(status="fail", error=str(e)[:200])
+                    if a.att and row.get("status") == "ok":
+                        row["att"], err = att_run(a, b["name"], g)
+                        if err:
+                            row["error"] = err
                     w.writerow(row)
                     f.flush()
                 hip.unload(mod)
