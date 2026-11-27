@@ -701,6 +701,7 @@ _TILED_2D_NATIVE_FLAGS = frozenset(
         "use_softmax_mfma_interleave",
         "use_staggered_iter_wait",
         "use_v_double_buffer",
+        "dropout",
     )
 )
 _FASTKV_NATIVE_FLAGS = frozenset(
@@ -717,6 +718,7 @@ _FASTKV_NATIVE_FLAGS = frozenset(
         "use_agpr_alloc_zero",
         "use_grouped_kv2_softmax",
         "emit_lse",
+        "dropout",
     )
 )
 _TILED_3D_NATIVE_FLAGS = frozenset(
@@ -744,6 +746,7 @@ _SELECTOR_PROBLEM_NATIVE_FLAGS = frozenset(
         "use_alibi",
         "use_qq_bias",
         "use_fp8",
+        "dropout",
     )
 )
 _WMMA_FMHA_FWD_V2_NATIVE_FLAGS = frozenset(
@@ -874,6 +877,7 @@ _FLAG_ENTRY_TABLE = (
         frozenset(
             (
                 "causal_top_left",
+                "dropout",
                 "emit_lse",
                 "fp8_fnuz",
                 "use_additive_bias",

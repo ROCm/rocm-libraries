@@ -237,8 +237,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # reads 1-byte fp8 KV and dequants to dtype in the loader (Q stays dtype).
     # Lives here, not on the shared spec: only this arch's loader decodes fp8.
     kv_storage_dtype: str | None = field(default=None, kw_only=True)
-    # Philox dropout on P (hipDNN SEM-015 mask; kernels.common._attention_dropout).
-    # Lives here, not on the shared spec, which the C++ engine mirrors.
+    # Dropout on P (kernels.common._attention_dropout).
     dropout: bool = field(default=False, kw_only=True)
 
     @property
@@ -356,7 +355,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             )
         if self.dropout:
             # Both are inference forms: the KV split serves chunked prefill, and
-            # hipDNN declines dropout with fp8 scaling (SEM-024).
+            # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
             if self.kv_segments != 1:
                 raise ValueError("dropout is not supported with kv_segments > 1")
             if self.kv_storage_dtype is not None:
@@ -3424,6 +3423,8 @@ def run_attention_dense_torch(
         dropout_seed=dropout_seed,
         dropout_offset=dropout_offset,
         dropout_p=dropout_p,
+        q=q,
+        mask_shape=(spec.batch, spec.num_query_heads, spec.seqlen_q, spec.seqlen_kv),
     )
     key = attention_dense_cache_key(spec, arch=arch)
     launcher = _DENSE_LAUNCHER_CACHE.get(key)

@@ -163,7 +163,9 @@ extern "C" {
  *     rocke_build_f64_mma_probe takes the target as a fourth argument
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
- *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950. */
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
+ *     rocke_attention_tiled_2d_spec_t also gained dropout, a bool in its old
+ *     tail padding: size unchanged, but an old caller leaves that byte unset. */
 #define ROCKE_ABI_VERSION 21
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

@@ -126,6 +126,7 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
             s->use_fp8_mfma_pv ? "fp8pv" : "",
             s->use_register_pv ? "regpv" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
+            s->dropout ? "do" : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(
@@ -357,6 +358,13 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
         {
             rocke__fastkv_regp_set_err(
                 b, ROCKE_ERR_VALUE, "fastKV register-P experiment requires transposed R4");
+            return NULL;
+        }
+        /* if spec.dropout: raise ValueError(...) */
+        if(spec->dropout)
+        {
+            rocke__fastkv_regp_set_err(
+                b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support dropout");
             return NULL;
         }
         /* if spec.kv_storage_dtype is not None: raise ValueError(...) */
