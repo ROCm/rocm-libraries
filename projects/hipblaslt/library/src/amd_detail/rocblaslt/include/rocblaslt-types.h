@@ -703,13 +703,15 @@ struct RocblasltContractionProblem
     bool adaptive_sm_count = false;
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // The five below are set post-construction, not through the constructor.
-    // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
-    const struct hipblasLtFusionDescriptor*        fused_epilogue      = nullptr;
-    const struct hipblasLtFusionDescriptor*        fused_prologue      = nullptr;
-    uint32_t                                       fused_a2a_world     = 0;
-    uint32_t                                       fused_a2a_rank      = 0;
-    void* const*                                   fused_a2a_peer_flag = nullptr;
+    // The six below are set post-construction, not through the constructor.
+    // fused_epilogue, fused_prologue, fused_a2a_peer_flag and fused_a2a_direct are
+    // non-owning.
+    const struct hipblasLtFusionDescriptor* fused_epilogue      = nullptr;
+    const struct hipblasLtFusionDescriptor* fused_prologue      = nullptr;
+    uint32_t                                fused_a2a_world     = 0;
+    uint32_t                                fused_a2a_rank      = 0;
+    void* const*                            fused_a2a_peer_flag = nullptr;
+    const bool*                             fused_a2a_direct    = nullptr;
 #endif
 
     // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.

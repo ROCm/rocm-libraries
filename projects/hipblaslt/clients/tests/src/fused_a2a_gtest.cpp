@@ -15,6 +15,8 @@
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 
+#include "rocblaslt_fused_a2a_peers.hpp"
+
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -29,6 +31,15 @@ namespace
     {
         int deviceCount = 0;
         return hipGetDeviceCount(&deviceCount) == hipSuccess && deviceCount > 0;
+    }
+
+    bool onGfx1250()
+    {
+        int             device = 0;
+        hipDeviceProp_t prop{};
+        return hipGetDevice(&device) == hipSuccess
+               && hipGetDeviceProperties(&prop, device) == hipSuccess
+               && std::string(prop.gcnArchName).find("gfx1250") != std::string::npos;
     }
 
     // A zeroed, fine-grained flag region on the current device, sized for
@@ -434,6 +445,55 @@ namespace
     }
 
     /************************************************************************
+     * Empty queue entries: the ranks a gfx1250 epilogue writes directly.
+     ***********************************************************************/
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, OnlyAnAllNullEntryOutsideTheDirectRanksCounts)
+    {
+        hipblasLtSdmaQueue_t partial = fakeQueue(0x30000);
+        partial.queueBuf             = nullptr;
+        const hipblasLtSdmaQueue_t queues[3] = {fakeQueue(0x10000), partial, hipblasLtSdmaQueue_t{}};
+        const bool                 directLast[3]   = {false, false, true};
+        const bool                 directMiddle[3] = {false, true, false};
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(queues, 2, nullptr));
+        EXPECT_TRUE(rocblaslt::emptySdmaQueueOutside(queues, 3, nullptr));
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(queues, 3, directLast));
+        EXPECT_TRUE(rocblaslt::emptySdmaQueueOutside(queues, 3, directMiddle));
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(nullptr, 3, nullptr));
+    }
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, DirectRanksAreSelfAndSameCard)
+    {
+        const hipblasLtPeerRelation_t relation[4] = {HIPBLASLT_PEER_SAME_CARD,
+                                                     HIPBLASLT_PEER_SELF,
+                                                     HIPBLASLT_PEER_SAME_NODE,
+                                                     HIPBLASLT_PEER_SAME_CARD};
+        bool                          direct[4]   = {};
+        rocblaslt::fusedA2ADirectRanks(relation, 4, 1, true, direct);
+        EXPECT_TRUE(direct[0] && direct[1] && !direct[2] && direct[3]);
+        rocblaslt::fusedA2ADirectRanks(relation, 4, 1, false, direct);
+        EXPECT_TRUE(!direct[0] && !direct[1] && !direct[2] && !direct[3]);
+        rocblaslt::fusedA2ADirectRanks(nullptr, 4, 2, true, direct);
+        EXPECT_TRUE(!direct[0] && !direct[1] && direct[2] && !direct[3]);
+        EXPECT_TRUE(rocblaslt::peerRelationsValid(relation, 4, 1));
+        EXPECT_FALSE(rocblaslt::peerRelationsValid(relation, 4, 0));
+        EXPECT_FALSE(rocblaslt::peerRelationsValid(relation + 2, 2, 0));
+    }
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, DirectRanksGetNoQueueKernargs)
+    {
+        void* const flags[2] = {reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000)};
+        void* const recv[2]  = {reinterpret_cast<void*>(0x3000), reinterpret_cast<void*>(0x4000)};
+        const hipblasLtSdmaQueue_t queues[2] = {fakeQueue(0x10000), fakeQueue(0x20000)};
+        const bool                 direct[2] = {false, true};
+        const auto peers = rocblaslt::buildFusedA2APeerFields(flags, recv, 2, 0, queues, direct);
+        EXPECT_EQ(peers[0][TensileLite::FUSED_A2A_SLOT_QUEUE_BUF], queues[0].queueBuf);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_QUEUE_BUF], nullptr);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_DOORBELL], nullptr);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_BUF_PTR], recv[1]);
+    }
+
+    /************************************************************************
      * Communicator registration.
      ***********************************************************************/
 
@@ -481,30 +541,37 @@ namespace
     TEST_F(FusedA2AComm_pre_checkin, RejectsInvalidRankAndWorld)
     {
         void* const one[1] = {flags.ptr};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 1, 1, 1, one), HIPBLAS_STATUS_INVALID_VALUE);
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 0, 1, one), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 1, 1, 1, one, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 0, 1, one, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
         const std::vector<void*> tooMany(HIPBLASLT_DEVICE_COMM_MAX_WORLD + 1, flags.ptr);
         EXPECT_EQ(hipblasLtSetDeviceComm(
-                      handle, 0, HIPBLASLT_DEVICE_COMM_MAX_WORLD + 1, 1, tooMany.data()),
+                      handle, 0, HIPBLASLT_DEVICE_COMM_MAX_WORLD + 1, 1, tooMany.data(), nullptr),
                   HIPBLAS_STATUS_INVALID_VALUE);
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 0, one), HIPBLAS_STATUS_INVALID_VALUE);
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, nullptr), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 0, one, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, nullptr, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
     }
 
     TEST(FusedA2ACommHandle_pre_checkin, RejectsNullHandle)
     {
         void* const one[1] = {reinterpret_cast<void*>(HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT)};
-        EXPECT_EQ(hipblasLtSetDeviceComm(nullptr, 0, 1, 1, one), HIPBLAS_STATUS_NOT_INITIALIZED);
+        EXPECT_EQ(hipblasLtSetDeviceComm(nullptr, 0, 1, 1, one, nullptr),
+                  HIPBLAS_STATUS_NOT_INITIALIZED);
     }
 
     TEST_F(FusedA2AComm_pre_checkin, RegistersOnceAndOnlyOnce)
     {
         void* const one[1] = {flags.ptr};
-        ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one, nullptr), HIPBLAS_STATUS_SUCCESS);
         // A second call fails whether or not its arguments match, which is what
         // makes world immutable.
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one), HIPBLAS_STATUS_INVALID_VALUE);
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 4, one), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 4, one, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
     }
 
     // Every entry is checked, the peer's as well as this rank's own, and a
@@ -514,18 +581,19 @@ namespace
         char* const base = static_cast<char*>(flags.ptr);
 
         void* const nullPeer[2] = {base, nullptr};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, nullPeer), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, nullPeer, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
 
         void* const misalignedOwn[2] = {base + 8, base};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, misalignedOwn),
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, misalignedOwn, nullptr),
                   HIPBLAS_STATUS_INVALID_VALUE);
 
         void* const misalignedPeer[2] = {base, base + HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT / 2};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, misalignedPeer),
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, misalignedPeer, nullptr),
                   HIPBLAS_STATUS_INVALID_VALUE);
 
         void* const one[1] = {base};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one, nullptr), HIPBLAS_STATUS_SUCCESS);
     }
 
     // Only this rank's own entry can be inspected, so a peer entry that is not device memory
@@ -536,7 +604,8 @@ namespace
             host[HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT];
 
         void* const hostOwn[2] = {host, flags.ptr};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, hostOwn), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, hostOwn, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
 
         int deviceCount = 0, device = 0;
         ASSERT_EQ(hipGetDeviceCount(&deviceCount), hipSuccess);
@@ -547,18 +616,39 @@ namespace
             FlagRegion other{1};
             ASSERT_EQ(hipSetDevice(device), hipSuccess);
             void* const otherOwn[1] = {other.ptr};
-            EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, otherOwn),
+            EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, otherOwn, nullptr),
                       HIPBLAS_STATUS_INVALID_VALUE);
         }
 
         void* const hostPeer[2] = {flags.ptr, host};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, hostPeer), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, hostPeer, nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
     }
 
     TEST_F(FusedA2AComm_pre_checkin, MultipleChannelsRegister)
     {
         void* const one[1] = {flags.ptr};
-        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 4, one), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 4, one, nullptr), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    TEST_F(FusedA2AComm_pre_checkin, RejectsPeerRelationsWithoutExactlyOneSelfAtRank)
+    {
+        void* const                   two[2] = {flags.ptr, flags.ptr};
+        const hipblasLtPeerRelation_t noSelf[2]
+            = {HIPBLASLT_PEER_SAME_CARD, HIPBLASLT_PEER_SAME_NODE};
+        const hipblasLtPeerRelation_t twoSelf[2] = {HIPBLASLT_PEER_SELF, HIPBLASLT_PEER_SELF};
+        const hipblasLtPeerRelation_t unknown[2]
+            = {HIPBLASLT_PEER_SELF, static_cast<hipblasLtPeerRelation_t>(3)};
+        const hipblasLtPeerRelation_t valid[2] = {HIPBLASLT_PEER_SELF, HIPBLASLT_PEER_SAME_CARD};
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, two, noSelf),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, two, twoSelf),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, two, unknown),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 1, 2, 1, two, valid),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtSetDeviceComm(handle, 0, 2, 1, two, valid), HIPBLAS_STATUS_SUCCESS);
     }
 
     // Two handles, each a rank owning one region, register against the same pair
@@ -580,7 +670,8 @@ namespace
         {
             hipblasLtHandle_t handle = nullptr;
             ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
-            EXPECT_EQ(hipblasLtSetDeviceComm(handle, r, kWorld, 1, peers), HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtSetDeviceComm(handle, r, kWorld, 1, peers, nullptr),
+                      HIPBLAS_STATUS_SUCCESS)
                 << "rank " << r;
             EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         }
@@ -677,11 +768,12 @@ namespace
                 EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         }
 
-        void registerOneRank()
+        void registerOneRank(const hipblasLtPeerRelation_t* relation = nullptr)
         {
             ASSERT_NE(flags.ptr, nullptr);
             void* const one[1] = {flags.ptr};
-            ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, 1, one, relation),
+                      HIPBLAS_STATUS_SUCCESS);
         }
 
         // A descriptor a one-rank group can actually run, so each test can move
@@ -1138,6 +1230,49 @@ namespace
         EXPECT_EQ(heuristic(), HIPBLAS_STATUS_INVALID_VALUE);
     }
 
+    TEST_F(FusedA2ADispatch_pre_checkin, EmptyQueueEntryIsADirectRankOnGfx1250Only)
+    {
+        const hipblasLtPeerRelation_t self = HIPBLASLT_PEER_SELF;
+        transposeA();
+        registerOneRank(&self);
+        completeAndAttach();
+        makeD();
+
+        hipblasLtMatmulHeuristicResult_t result   = {};
+        int                              returned = 0;
+        ASSERT_EQ(heuristic(&result, &returned), HIPBLAS_STATUS_SUCCESS);
+        if(returned == 0)
+            GTEST_SKIP() << "no fused BF16 TN solution in the loaded library";
+
+        const hipblasLtSdmaQueue_t empty{};
+        ASSERT_EQ(hipblasLtFusionSetAttribute(
+                      fused, HIPBLASLT_FUSION_A2A_SDMA_QUEUES, &empty, sizeof(empty)),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(heuristic(&result, &returned),
+                  onGfx1250() ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    TEST_F(FusedA2ADispatch_pre_checkin, EmptyQueueEntryIsADirectRankWithoutPeerRelations)
+    {
+        transposeA();
+        registerOneRank();
+        completeAndAttach();
+        makeD();
+
+        hipblasLtMatmulHeuristicResult_t result   = {};
+        int                              returned = 0;
+        ASSERT_EQ(heuristic(&result, &returned), HIPBLAS_STATUS_SUCCESS);
+        if(returned == 0)
+            GTEST_SKIP() << "no fused BF16 TN solution in the loaded library";
+
+        const hipblasLtSdmaQueue_t empty{};
+        ASSERT_EQ(hipblasLtFusionSetAttribute(
+                      fused, HIPBLASLT_FUSION_A2A_SDMA_QUEUES, &empty, sizeof(empty)),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(heuristic(&result, &returned),
+                  onGfx1250() ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
     TEST_F(FusedA2ADispatch_pre_checkin, RejectsMissingCommunicator)
     {
         completeAndAttach();
@@ -1367,7 +1502,8 @@ namespace
             flags = std::make_unique<FlagRegion>(channels);
             ASSERT_NE(flags->ptr, nullptr);
             void* const one[1] = {flags->ptr};
-            ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, channels, one), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtSetDeviceComm(handle, 0, 1, channels, one, nullptr),
+                      HIPBLAS_STATUS_SUCCESS);
         }
 
         hipblasStatus_t setPeerBPtrs(const std::vector<void*>& ptrs)

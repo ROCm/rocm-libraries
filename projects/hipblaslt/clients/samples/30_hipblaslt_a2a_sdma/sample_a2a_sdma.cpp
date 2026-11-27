@@ -30,7 +30,7 @@
 // ships in the logic tree. Run with:
 //
 //   HIP_VISIBLE_DEVICES=<kWorld peer-capable cards> \
-//   HIPBLASLT_TENSILE_LIBPATH=<devlib>/library/gfx950 \
+//   HIPBLASLT_TENSILE_LIBPATH=<devlib>/library/<arch> \
 //   ./sample_a2a_sdma
 //
 // Exits 0 and prints a reason when the machine cannot host the run or the loaded
@@ -57,6 +57,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -196,9 +197,10 @@ namespace
 
         // Entry j addresses rank j: the queue this rank pushes over, the buffer
         // it pushes into, and the flag region it signals.
-        hipblasLtSdmaQueue_t queues[kWorld]   = {};
-        void*                recvPtrs[kWorld] = {};
-        void*                flagPtrs[kWorld] = {};
+        hipblasLtSdmaQueue_t    queues[kWorld]   = {};
+        void*                   recvPtrs[kWorld] = {};
+        void*                   flagPtrs[kWorld] = {};
+        hipblasLtPeerRelation_t relation[kWorld] = {};
 
         std::vector<uint16_t> hD;
         std::vector<uint16_t> hRecv;
@@ -318,7 +320,8 @@ namespace
         }
 
         CHECK_LT(hipblasLtCreate(&self.handle));
-        CHECK_LT(hipblasLtSetDeviceComm(self.handle, rank, kWorld, kChannels, self.flagPtrs));
+        CHECK_LT(hipblasLtSetDeviceComm(
+            self.handle, rank, kWorld, kChannels, self.flagPtrs, self.relation));
 
         auto& fused = handles.fused;
         CHECK_LT(hipblasLtFusionCreate(&fused));
@@ -490,16 +493,27 @@ namespace
                 std::printf("skipped: needs %u devices, found %d\n", kWorld, deviceCount);
             return false;
         }
+        std::string arch;
         for(uint32_t d = 0; d < kWorld; ++d)
         {
             hipDeviceProp_t props{};
-            if(hipGetDeviceProperties(&props, int(d)) != hipSuccess
-               || std::strncmp(props.gcnArchName, "gfx950", 6) != 0)
+            std::string     base;
+            if(hipGetDeviceProperties(&props, int(d)) == hipSuccess)
+            {
+                const std::string name = props.gcnArchName;
+                base                   = name.rfind("gfx950", 0) == 0    ? "gfx950"
+                                         : name.rfind("gfx1250", 0) == 0 ? "gfx1250"
+                                                                         : "";
+            }
+            if(base.empty() || (d > 0 && base != arch))
             {
                 if(report)
-                    std::printf("skipped: fused GEMM+A2A is wired for gfx950 only\n");
+                    std::printf("skipped: fused GEMM+A2A needs %u devices that are all gfx950 or "
+                                "all gfx1250\n",
+                                kWorld);
                 return false;
             }
+            arch = base;
         }
         for(uint32_t a = 0; a < kWorld; ++a)
         {
@@ -545,29 +559,69 @@ namespace
         return true;
     }
 
+    bool peerRelations(ProcessContext& ctx)
+    {
+        int pci[kWorld][3] = {};
+        for(uint32_t j = 0; j < kWorld; ++j)
+        {
+            if(hipDeviceGetAttribute(&pci[j][0], hipDeviceAttributePciDomainId, int(j)) != hipSuccess
+               || hipDeviceGetAttribute(&pci[j][1], hipDeviceAttributePciBusId, int(j)) != hipSuccess
+               || hipDeviceGetAttribute(&pci[j][2], hipDeviceAttributePciDeviceId, int(j))
+                      != hipSuccess)
+            {
+                std::printf("failed: PCI address of device %u\n", j);
+                return false;
+            }
+        }
+        for(uint32_t slot = 0; slot < kRanksPerProcess; ++slot)
+        {
+            const uint32_t rank = ctx.rankBase + slot;
+            for(uint32_t j = 0; j < kWorld; ++j)
+                ctx.ranks[slot].relation[j]
+                    = j == rank ? HIPBLASLT_PEER_SELF
+                      : std::memcmp(pci[j], pci[rank], sizeof(pci[j])) == 0
+                          ? HIPBLASLT_PEER_SAME_CARD
+                          : HIPBLASLT_PEER_SAME_NODE;
+        }
+        return true;
+    }
+
+    // On gfx1250 a rank opens no queue to the SELF and SAME_CARD ranks.
     bool createQueues(ProcessContext&                                               ctx,
                       std::vector<std::unique_ptr<TensileLite::Client::SdmaQueue>>& owned)
     {
+        namespace TC = TensileLite::Client;
         try
         {
             owned.reserve(size_t(kRanksPerProcess) * kWorld);
+            std::vector<int> ranks(kWorld);
+            for(uint32_t j = 0; j < kWorld; ++j)
+                ranks[j] = int(j);
             for(uint32_t slot = 0; slot < kRanksPerProcess; ++slot)
             {
-                const uint32_t rank    = ctx.rankBase + slot;
-                const uint32_t srcNode = TensileLite::Client::sdmaNodeIdForDevice(int(rank));
-                size_t         remote  = 0;
-                for(uint32_t j = 0; j < kWorld; ++j)
+                const uint32_t  rank    = ctx.rankBase + slot;
+                const uint32_t  srcNode = TC::sdmaNodeIdForDevice(int(rank));
+                hipDeviceProp_t props{};
+                if(hipGetDeviceProperties(&props, int(rank)) != hipSuccess)
                 {
-                    const uint32_t dstNode = TensileLite::Client::sdmaNodeIdForDevice(int(j));
-                    owned.push_back(std::make_unique<TensileLite::Client::SdmaQueue>(
-                        srcNode,
-                        TensileLite::Client::sdmaQueueEngine(
-                            srcNode, dstNode, j == rank ? 0 : remote++, kSdmaRotate)));
-                    const HsaQueueResource& q  = owned.back()->queueResource();
-                    ctx.ranks[slot].queues[j]  = {owned.back()->ringBase(),
-                                                  (void*)q.Queue_read_ptr_aql,
-                                                  (void*)q.Queue_write_ptr_aql,
-                                                  (void*)q.Queue_DoorBell_aql};
+                    std::printf("failed: properties of device %u\n", rank);
+                    return false;
+                }
+                uint32_t directMask = 0;
+                if(std::strncmp(props.gcnArchName, "gfx1250", 7) == 0)
+                    for(uint32_t j = 0; j < kWorld; ++j)
+                        if(ctx.ranks[slot].relation[j] != HIPBLASLT_PEER_SAME_NODE)
+                            directMask |= 1u << j;
+                for(const TC::SdmaQueuePlan& p : TC::sdmaQueuePlan(ranks, int(rank), directMask))
+                {
+                    const uint32_t dstNode = TC::sdmaNodeIdForDevice(int(p.peer));
+                    owned.push_back(std::make_unique<TC::SdmaQueue>(
+                        srcNode, TC::sdmaPlanEngine(srcNode, dstNode, p, kSdmaRotate)));
+                    const HsaQueueResource& q      = owned.back()->queueResource();
+                    ctx.ranks[slot].queues[p.peer] = {owned.back()->ringBase(),
+                                                      (void*)q.Queue_read_ptr_aql,
+                                                      (void*)q.Queue_write_ptr_aql,
+                                                      (void*)q.Queue_DoorBell_aql};
                 }
             }
         }
@@ -663,7 +717,7 @@ namespace
         const bool report = ctx.rankBase == 0;
         if(!topologyAvailable(report))
             return kStatusSkipped;
-        if(!enablePeerAccess(ctx))
+        if(!enablePeerAccess(ctx) || !peerRelations(ctx))
             return kStatusFailed;
 
         std::vector<std::unique_ptr<TensileLite::Client::SdmaQueue>> owned;

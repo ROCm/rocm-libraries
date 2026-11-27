@@ -25,6 +25,52 @@ namespace rocblaslt
                              == 0,
                   "HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT no longer matches the flag block layout");
 
+    constexpr bool sdmaQueueEmpty(const hipblasLtSdmaQueue_t& q)
+    {
+        return q.queueBuf == nullptr && q.rptr == nullptr && q.wptr == nullptr
+               && q.doorbell == nullptr;
+    }
+
+    // True if an entry of a rank j without direct[j] is all null; a null `direct` has none.
+    inline bool emptySdmaQueueOutside(const hipblasLtSdmaQueue_t* queues,
+                                      uint32_t                    world,
+                                      const bool*                 direct)
+    {
+        for(uint32_t j = 0; queues != nullptr && j < world; ++j)
+            if(!(direct != nullptr && direct[j]) && sdmaQueueEmpty(queues[j]))
+                return true;
+        return false;
+    }
+
+    inline bool
+        peerRelationsValid(const hipblasLtPeerRelation_t* relation, uint32_t world, uint32_t rank)
+    {
+        for(uint32_t j = 0; j < world; ++j)
+            if((relation[j] == HIPBLASLT_PEER_SELF) != (j == rank)
+               || (relation[j] != HIPBLASLT_PEER_SELF && relation[j] != HIPBLASLT_PEER_SAME_CARD
+                   && relation[j] != HIPBLASLT_PEER_SAME_NODE))
+                return false;
+        return true;
+    }
+
+    // direct[j]: a GemmA2A epilogue writes rank j with kernel stores. A null `relation`
+    // is SELF at `rank` and SAME_NODE elsewhere.
+    inline void fusedA2ADirectRanks(const hipblasLtPeerRelation_t* relation,
+                                    uint32_t                       world,
+                                    uint32_t                       rank,
+                                    bool                           sameCardDirect,
+                                    bool*                          direct)
+    {
+        for(uint32_t j = 0; j < world; ++j)
+        {
+            const hipblasLtPeerRelation_t r = relation != nullptr ? relation[j]
+                                              : j == rank         ? HIPBLASLT_PEER_SELF
+                                                                  : HIPBLASLT_PEER_SAME_NODE;
+            direct[j]
+                = sameCardDirect && (r == HIPBLASLT_PEER_SELF || r == HIPBLASLT_PEER_SAME_CARD);
+        }
+    }
+
     // The drain bits this layer asks for. IN_KERNEL_FULL maps to both.
     constexpr uint32_t fusedA2ADrainFor(hipblasLtA2ACompletionMode_t mode)
     {
@@ -34,15 +80,17 @@ namespace rocblaslt
     }
 
     // One group per rank in FUSED_A2A_PEER_FIELDS order. Fills the flag, recv and SDMA
-    // queue slots. Any of the three sources may be null, leaving its slots null. Returns
-    // an all-null table when world does not fit the segment. The flag slot is biased to
-    // the caller's channel within each peer's region.
+    // queue slots. Any of the three sources may be null, leaving its slots null, and the
+    // queue slots of a rank j with direct[j] stay null. Returns an all-null table when
+    // world does not fit the segment. The flag slot is biased to the caller's channel
+    // within each peer's region.
     inline TensileLite::FusedA2APeerTable
         buildFusedA2APeerFields(void* const*                peerFlag,
                                 void* const*                recvPtrs,
                                 uint32_t                    world,
                                 uint32_t                    channel,
-                                const hipblasLtSdmaQueue_t* queues)
+                                const hipblasLtSdmaQueue_t* queues,
+                                const bool*                 direct)
     {
         if(!TensileLite::fusedA2AWorldSizeValid(static_cast<int>(world)))
             return {};
@@ -58,7 +106,7 @@ namespace rocblaslt
                       : nullptr;
             peers[j][TensileLite::FUSED_A2A_SLOT_BUF_PTR]
                 = recvPtrs != nullptr ? recvPtrs[j] : nullptr;
-            if(queues != nullptr)
+            if(queues != nullptr && !(direct != nullptr && direct[j]))
             {
                 peers[j][TensileLite::FUSED_A2A_SLOT_QUEUE_BUF] = queues[j].queueBuf;
                 peers[j][TensileLite::FUSED_A2A_SLOT_RPTR]      = queues[j].rptr;

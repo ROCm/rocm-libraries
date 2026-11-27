@@ -3158,11 +3158,14 @@ namespace
         {
             const auto buffers     = fusedA2ABufferTable(fusedInfo, prob);
             inputs.fusedA2ACounter = prob.Synchronizer;
-            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
-                                                                      buffers.data(),
-                                                                      prob.fused_a2a_world,
-                                                                      fusedInfo.commChannel,
-                                                                      fusedInfo.a2aSdmaQueues);
+            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(
+                prob.fused_a2a_peer_flag,
+                buffers.data(),
+                prob.fused_a2a_world,
+                fusedInfo.commChannel,
+                fusedInfo.a2aSdmaQueues,
+                fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A ? prob.fused_a2a_direct
+                                                                       : nullptr);
             inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
             inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }

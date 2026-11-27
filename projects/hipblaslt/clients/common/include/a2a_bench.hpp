@@ -438,11 +438,12 @@ namespace hipblaslt_bench
         return normError == 0.0 && allClose;
     }
 
-    // Reports only the local outcome.
+    // Reports only the local outcome. directMask: the ranks that get no SDMA queue.
     inline bool setup_rank_resources(const LauncherEnv& env,
                                      const Arguments&   arg,
                                      RankResources&     res,
-                                     int                sdmaRotate)
+                                     int                sdmaRotate,
+                                     uint32_t           directMask)
     {
         CHECK_HIP_RC(hipSetDevice(env.local_rank));
         CHECK_HIP_RC(hipStreamCreate(&res.stream));
@@ -485,21 +486,22 @@ namespace hipblaslt_bench
 
         try
         {
-            const uint32_t srcNode = TensileLite::Client::sdmaNodeIdForDevice(env.local_rank);
-            size_t         remote  = 0;
+            namespace TC           = TensileLite::Client;
+            const uint32_t srcNode = TC::sdmaNodeIdForDevice(env.local_rank);
+            std::vector<int> ranks(arg.a2a_world);
             for(uint32_t j = 0; j < arg.a2a_world; ++j)
+                ranks[j] = int(j);
+            for(const TC::SdmaQueuePlan& p : TC::sdmaQueuePlan(ranks, int(env.rank), directMask))
             {
                 const uint32_t dstNode
-                    = j == env.rank ? srcNode : TensileLite::Client::sdmaNodeIdForDevice(j);
-                res.ownedQueues.push_back(std::make_unique<TensileLite::Client::SdmaQueue>(
-                    srcNode,
-                    TensileLite::Client::sdmaQueueEngine(
-                        srcNode, dstNode, srcNode == dstNode ? 0 : remote++, sdmaRotate)));
+                    = p.peer == env.rank ? srcNode : TC::sdmaNodeIdForDevice(int(p.peer));
+                res.ownedQueues.push_back(std::make_unique<TC::SdmaQueue>(
+                    srcNode, TC::sdmaPlanEngine(srcNode, dstNode, p, sdmaRotate)));
                 const HsaQueueResource& q = res.ownedQueues.back()->queueResource();
-                res.queues[j] = {res.ownedQueues.back()->ringBase(),
-                                 (void*)q.Queue_read_ptr_aql,
-                                 (void*)q.Queue_write_ptr_aql,
-                                 (void*)q.Queue_DoorBell_aql};
+                res.queues[p.peer] = {res.ownedQueues.back()->ringBase(),
+                                      (void*)q.Queue_read_ptr_aql,
+                                      (void*)q.Queue_write_ptr_aql,
+                                      (void*)q.Queue_DoorBell_aql};
             }
         }
         catch(const std::exception& e)
@@ -517,7 +519,35 @@ namespace hipblaslt_bench
                            RankResources&     res,
                            int                sdmaRotate = kSdmaRotateDefault)
     {
-        const bool ready = setup_rank_resources(env, arg, res, sdmaRotate);
+        int mine[3] = {};
+        CHECK_HIP_RC(
+            hipDeviceGetAttribute(&mine[0], hipDeviceAttributePciDomainId, env.local_rank));
+        CHECK_HIP_RC(hipDeviceGetAttribute(&mine[1], hipDeviceAttributePciBusId, env.local_rank));
+        CHECK_HIP_RC(
+            hipDeviceGetAttribute(&mine[2], hipDeviceAttributePciDeviceId, env.local_rank));
+        int peerPci[HIPBLASLT_DEVICE_COMM_MAX_WORLD][3] = {};
+        if(res.rendezvous->allgather(mine, peerPci, sizeof(mine)) != HIPBLAS_STATUS_SUCCESS)
+        {
+            hipblaslt_cerr << "error: allgather of the PCI addresses failed\n";
+            return false;
+        }
+        hipblasLtPeerRelation_t relation[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
+        for(uint32_t j = 0; j < env.world; ++j)
+            relation[j] = j == env.rank ? HIPBLASLT_PEER_SELF
+                          : std::memcmp(peerPci[j], mine, sizeof(mine)) == 0
+                              ? HIPBLASLT_PEER_SAME_CARD
+                              : HIPBLASLT_PEER_SAME_NODE;
+
+        hipDeviceProp_t prop;
+        CHECK_HIP_RC(hipGetDeviceProperties(&prop, env.local_rank));
+        uint32_t directMask = 0;
+        if(res.collective == Collective::GemmA2A
+           && std::string(prop.gcnArchName).find("gfx1250") != std::string::npos)
+            for(uint32_t j = 0; j < env.world; ++j)
+                if(relation[j] != HIPBLASLT_PEER_SAME_NODE)
+                    directMask |= 1u << j;
+
+        const bool ready = setup_rank_resources(env, arg, res, sdmaRotate, directMask);
         if(!make_agreement(*res.rendezvous, env.world).agree(ready, std::logical_and<>{}))
         {
             hipblaslt_cerr << "error: rank-local setup failed on at least one rank\n";
@@ -526,8 +556,9 @@ namespace hipblaslt_bench
 
         if(!exchange_ipc_pointers(env, *res.rendezvous, res.dFlags, res.flagPtrs))
             return false;
-        CHECK_LT_RC(
-            hipblasLtSetDeviceComm(res.handle, env.rank, env.world, kCommChannels, res.flagPtrs));
+
+        CHECK_LT_RC(hipblasLtSetDeviceComm(
+            res.handle, env.rank, env.world, kCommChannels, res.flagPtrs, relation));
 
         const bool a2aGemm = res.collective == Collective::A2AGemm;
         if(a2aGemm)
