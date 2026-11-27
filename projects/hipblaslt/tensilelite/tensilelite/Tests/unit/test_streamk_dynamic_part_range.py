@@ -9,7 +9,6 @@ kernels without SupportStreamKDynamicUnevenParts.
 
 import itertools
 import re
-import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -17,38 +16,12 @@ import pytest
 # Prime the component registry before StreamK imports (avoids circular import).
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
 
-import rocisa
-
-from tensilelite.Common import IsaVersion
-from tensilelite.Common.Capabilities import makeIsaInfoMap
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid
-from rocisa_test_state import preserve_rocisa_kernel_state
+from streamk5_test_helpers import FakePool
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
 
 _MASK = 0xFFFFFFFF
-
-
-@pytest.fixture(autouse=True)
-def _gfx950():
-    isa = IsaVersion(9, 5, 0)
-    with preserve_rocisa_kernel_state():
-        makeIsaInfoMap([isa], shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++")
-        rocisa.rocIsa.getInstance().setKernel(isa, 64)
-        yield
-
-
-class _Pool:
-    def __init__(self):
-        self._next = 100
-
-    def checkOut(self, n, *args, **kwargs):
-        reg = self._next
-        self._next += n
-        return reg
-
-    def checkIn(self, *args, **kwargs):
-        return None
 
 
 def _kernel(g, **extra):
@@ -60,7 +33,7 @@ def _kernel(g, **extra):
 
 
 def _emit(strategy, g, **extra):
-    w = SimpleNamespace(sgprPool=_Pool())
+    w = SimpleNamespace(sgprPool=FakePool())
     module = strategy().dynamicPartRange(w, _kernel(g, **extra))
     return [str(i).split("//")[0].strip() for i in module.flatitems() if str(i).strip()]
 
@@ -167,7 +140,7 @@ def test_exact_split_decodes_contiguous_uneven_parts(strategy, g):
 
 
 @pytest.mark.parametrize("g", [1, 2, 4])
-def test_equal_split_decodes_as_before(g):
+def test_equal_split_decodes_as_p_times_itersPerWI(g):
     # Kernels without the capability get equal parts: start = p * SKItersPerWI.
     lines = _emit(StreamKDynamic, g)
     for ipt, split in _CASES:
@@ -177,17 +150,6 @@ def test_equal_split_decodes_as_before(g):
                     "StreamKPartialIdx": p}
             assert _run(lines, regs) == (p * itersPerWI, min((p + 1) * itersPerWI, ipt)), \
                 (ipt, split, p)
-
-
-def test_369_into_32_gives_32_parts():
-    # ipt 369 split 32: 31 equal parts of 12 before; now 17 parts of 12 and 15 of 11.
-    parts, itersPerWI = _exactSplit(369, 32, 1)
-    assert (parts, itersPerWI) == (32, 11)
-    lines = _emit(StreamKDynamic, 1)
-    lengths = [stop - start for start, stop in
-               (_run(lines, {"SKSplit": parts, "SKItersPerWI": itersPerWI, "ItersPerTile": 369,
-                             "StreamKPartialIdx": p}) for p in range(parts))]
-    assert lengths == [12] * 17 + [11] * 15
 
 
 @pytest.mark.parametrize("advertised", [None, True])

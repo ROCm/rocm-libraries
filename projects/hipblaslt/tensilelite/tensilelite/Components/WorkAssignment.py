@@ -13,7 +13,7 @@ from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
-from ..ExecutionPolicy import hasDynamicAssignment, hasHybridAssignment, isStreamKSpatialCluster
+from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
 class QueuePartition:
@@ -411,7 +411,7 @@ class WorkAssignment(Component):
         rank). Single-queue arches (including current gfx12 targets) always
         select queue 0 regardless of rank. The writer prologue uses this same
         predicate."""
-        return ((hasDynamicAssignment(kernel) or hasHybridAssignment(kernel))
+        return (hasDynamicPath(kernel)
                 and writer.states.archCaps["NumXCD"] > 1
                 and not writer.states.archCaps["WorkGroupIdFromTTM"]
                 and (kernel["WorkGroupMappingXCC"] == -1

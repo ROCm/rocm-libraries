@@ -20,7 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, usesStreamKArrivalFixup
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, usesStreamKArrivalFixup
 from rocisa.enum import CacheScope
 from rocisa.code import Module, Label, RegSet
 from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, DSModifiers, replaceHolder, EXEC, VOP3PModifiers, ContinuousRegister
@@ -85,6 +85,14 @@ def skKGranularity(kernel):
     assert granularity == max(kernel.get("_ScaleReuseA") or 1, kernel.get("_ScaleReuseB") or 1), \
         "scale-epoch granularity disagrees with the kernel's scale reuse factor"
     return granularity
+
+
+def _assertAdvertised(kernel, name, emitted):
+    """The host acts on the capability `name` that the kernel advertises; it
+    must match what the kernel emits."""
+    advertised = kernel.get("InternalSupportParams", {}).get(name)
+    assert advertised is None or bool(advertised) == emitted, \
+        "%s=%s disagrees with the emitted code" % (name, advertised)
 
 
 def skExtraWgCount(module, kernel, dst, src, comment):
@@ -458,7 +466,7 @@ class StreamK(TileProcessingStrategy):
         assert(0)
 
     def tileWork(self, kernel):
-        completion = ("StreamKTileIdx", "StreamKPartialIdx") if hasDynamicAssignment(kernel) or hasHybridAssignment(kernel) else ()
+        completion = ("StreamKTileIdx", "StreamKPartialIdx") if hasDynamicPath(kernel) else ()
         if isStreamKSpatialCluster(kernel):
             completion += ("PersistentPhantomTile",)
         return TileWork("PersistentTileID", "StreamKLocalStart", "StreamKLocalEnd", completion)
@@ -2591,16 +2599,16 @@ class StreamK(TileProcessingStrategy):
     # strategies that have one.
     splitTilesSgpr = None
 
-    def arrivalFixupSupported(self, writer, kernel):
-        """Gate for usesArrivalFixup on the strategies with a dynamic path."""
-        # Gating: see usesStreamKArrivalFixup.
+    def usesArrivalFixup(self, writer, kernel):
+        # Only the strategies with a dynamic path split tiles for it. Gating:
+        # see usesStreamKArrivalFixup.
+        if self.splitTilesSgpr is None:
+            return False
         uses = usesStreamKArrivalFixup(kernel["DebugStreamK"],
                                        writer.states.asmCaps["HasSAtomic"],
                                        writer.isPrefetchAcrossPersistentEnabled(kernel))
         # Must match the SupportStreamKArrivalFixup the host splits on.
-        advertised = kernel.get("InternalSupportParams", {}).get("SupportStreamKArrivalFixup")
-        assert advertised is None or bool(advertised) == uses, \
-            "SupportStreamKArrivalFixup=%s disagrees with the emitted fixup protocol" % advertised
+        _assertAdvertised(kernel, "SupportStreamKArrivalFixup", uses)
         return uses
 
     def dynamicPartRange(self, writer, kernel):
@@ -2613,9 +2621,7 @@ class StreamK(TileProcessingStrategy):
         (SKSplit*SKItersPerWI covers the tile) decodes as PartialIdx*SKItersPerWI.
         """
         # The host packs uneven parts only for kernels that advertise this decode.
-        advertised = kernel.get("InternalSupportParams", {}).get("SupportStreamKDynamicUnevenParts")
-        assert advertised is None or bool(advertised), \
-            "SupportStreamKDynamicUnevenParts=%s on a kernel that decodes uneven parts" % advertised
+        _assertAdvertised(kernel, "SupportStreamKDynamicUnevenParts", True)
         module = Module("StreamK dynamic part range")
         g = skKGranularity(kernel)
         sExtra = writer.sgprPool.checkOut(1, "skExtraUnits")
@@ -2627,9 +2633,7 @@ class StreamK(TileProcessingStrategy):
                            comment="leftover iterations"))
         module.add(SMaxI32(dst=sgpr(sExtra), src0=sgpr(sExtra), src1=0,
                            comment="none for an equal-parts split"))
-        if g > 1:
-            module.add(SLShiftRightB32(dst=sgpr(sExtra), src=sgpr(sExtra), shiftHex=log2(g),
-                                       comment="leftover K units"))
+        skExtraWgCount(module, kernel, sExtra, sExtra, "leftover K units")
         module.add(SMinU32(dst=sgpr(sTmp), src0=sgpr("StreamKPartialIdx"), src1=sgpr(sExtra),
                            comment="earlier parts with an extra unit"))
         if g > 1:
@@ -3982,9 +3986,6 @@ class StreamKTwoTileDPFirst(StreamK):
 class StreamKDynamic(StreamK):
     splitTilesSgpr = "skTiles"
 
-    def usesArrivalFixup(self, writer, kernel):
-        return self.arrivalFixupSupported(writer, kernel)
-
     def queuePartition(self):
         return QueuePartition("skGrid", "TotalItems", "AddressFlags", "StreamKTileIdx", "StreamKStickyEmpty")
 
@@ -4235,13 +4236,13 @@ class StreamKDynamic(StreamK):
         # module.add(SCmpEQU64(src0=sgpr("AddressFlags", 2), src1=hex(0), comment="Check for synchronizer"))
         # module.add(SCBranchSCC1(labelName=skStoreLabel.getLabelName(), comment="Branch if using parallel reduction, go to regular store code"))
 
-        tmpSgpr = writer.sgprPool.checkOut(4, "globalWriteElements")
         # if we did not finish the tile, store partials
         # branch to beta == 0 store path
         module.add(SCmpEQU32(src0=sgpr("StreamKLocalEnd"), src1=sgpr("ItersPerTile"), comment="does wg finish tile?"))
         module.add(writer.longBranchScc0(skPartialsLabel, posNeg=1))
 
         if kernel["DebugStreamK"] & 1 == 0:
+            tmpSgpr = writer.sgprPool.checkOut(4, "globalWriteElements")
             # if we started and finished the tile, regular store code
             # branch to regular store code, skip fixup step
             module.add(SCmpEQU32(src0=sgpr("StreamKLocalStart"), src1=0, comment="does wg start tile?"))
@@ -4346,9 +4347,6 @@ class StreamKDynamic(StreamK):
 class StreamKHybrid(StreamK):
     splitTilesSgpr = "SKTiles"
 
-    def usesArrivalFixup(self, writer, kernel):
-        return self.arrivalFixupSupported(writer, kernel)
-
     def queuePartition(self):
         return QueuePartition("SKGrid", "TotalItems", "AddressFlags", "StreamKTileIdx", "StreamKStickyEmpty", unique_labels=True)
 
@@ -4376,7 +4374,7 @@ class StreamKHybrid(StreamK):
     The host pushes only the 6 args matching the active mode; the inactive
     path's code is dead (never executed at runtime) but still references
     the SK4 names, which are resolved to the SK3 slots via RegSet aliases
-    emitted in KernelWriterAssembly.py (SK5 block, line ~1502).
+    emitted in KernelWriterAssembly.py (SK5 block).
     """
     kernel = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "Hybrid"}
     emitsParallelReductionSgprAliases = True

@@ -107,6 +107,11 @@ def hasHybridAssignment(state):
     return _policy(state).assignment == WorkAssignment.HYBRID
 
 
+def hasDynamicPath(state):
+    """DynamicWorkQueue, or Hybrid (whose sub-mode can be dynamic)."""
+    return hasDynamicAssignment(state) or hasHybridAssignment(state)
+
+
 def usesStreamKArrivalFixup(debugStreamK, hasSAtomic, prefetchAcrossPersistent):
     """Whether a StreamK kernel fixes the split tiles of its dynamic path
     (DynamicWorkQueue, or Hybrid's dynamic sub-mode) up by last arrival. Needs

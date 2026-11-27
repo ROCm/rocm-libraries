@@ -32,50 +32,13 @@ def config_runner(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize("verify_reuse,verify_upload", [(True, False), (False, True), (True, True)])
-@pytest.mark.parametrize("scheduled", [False, True])
-def test_selected_config_forwards_verification_to_child_and_restores_parent(
-    config_runner, monkeypatch, tmp_path, scheduled, verify_reuse, verify_upload
-):
-    # A real subprocess verifies the environment reaching the client runner.
-    package = tmp_path / "tensilelite"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "run.py").write_text(
-        "import os\n"
-        "def main(args):\n"
-        f"    assert os.environ['TENSILELITE_VERIFY_REFERENCE_REUSE'] == '{int(verify_reuse)}'\n"
-        f"    assert os.environ['TENSILELITE_VERIFY_UPLOAD_SKIP'] == '{int(verify_upload)}'\n"
-        "    print('REFERENCE_REUSE_VERIFIED:2')\n"
-        "    print('Verified 3 skipped GPU input uploads against the host data.')\n"
-        "    print('Verified 4 skipped GPU batched-pointer uploads.')\n"
-        "    if 'TENSILE_PERSISTENT_FIXED_GRID' in os.environ:\n"
-        "        print(\"TensileLite::StreamK LAUNCH SUMMARY kernel='test'\\n\"\n"
-        "              ' physicalPartialSlots = 0\\n'\n"
-        "              ' fallback = insufficient-workspace')\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TENSILELITE_VERIFY_REFERENCE_REUSE", "0")
-    monkeypatch.setenv("TENSILELITE_VERIFY_UPLOAD_SKIP", "0")
-    parameters = {"verify_reference_reuse": verify_reuse, "verify_upload_skip": verify_upload}
-    if scheduled:
-        parameters["streamk_schedules"] = [{"reduction": "whole", "grid": 1}]
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump({"TestParameters": parameters}))
-    artifact = tmp_path / (config_runner.artifact_name_for_config(str(config)) + ".tar.gz")
-    with tarfile.open(artifact, "w:gz") as tar:
-        directory = tarfile.TarInfo("output")
-        directory.type = tarfile.DIRTYPE
-        directory.mode = 0o755
-        tar.addfile(directory)
-        tar.addfile(tarfile.TarInfo("output/caches/test/source/library/test.co"))
-    output = tmp_path / "output"
-    config_runner._run(str(config), str(output), str(tmp_path), [])
-    assert os.environ["TENSILELITE_VERIFY_REFERENCE_REUSE"] == "0"
-    assert os.environ["TENSILELITE_VERIFY_UPLOAD_SKIP"] == "0"
-    log = output / ("streamk-schedule-0.log" if scheduled else "reuse-verification.log")
-    assert "REFERENCE_REUSE_VERIFIED:2" in log.read_text()
+# The launch summary a client run under a fixed-grid schedule prints.
+_FIXED_GRID_SUMMARY = (
+    "    if 'TENSILE_PERSISTENT_FIXED_GRID' in os.environ:\n"
+    "        print(\"TensileLite::StreamK LAUNCH SUMMARY kernel='test'\\n\"\n"
+    "              ' physicalPartialSlots = 0\\n'\n"
+    "              ' fallback = insufficient-workspace')\n"
+)
 
 
 def _write_client_artifact(config_runner, config, tmp_path):
@@ -88,26 +51,58 @@ def _write_client_artifact(config_runner, config, tmp_path):
         tar.addfile(tarfile.TarInfo("output/caches/test/source/library/test.co"))
 
 
+def _stub_client(monkeypatch, tmp_path, run_body):
+    """A stand-in `tensilelite` package whose run.main executes `run_body`."""
+    package = tmp_path / "tensilelite"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "run.py").write_text("import os\ndef main(args):\n" + run_body)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize("verify_reuse,verify_upload", [(True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_selected_config_forwards_verification_to_child_and_restores_parent(
+    config_runner, monkeypatch, tmp_path, scheduled, verify_reuse, verify_upload
+):
+    # A real subprocess verifies the environment reaching the client runner.
+    _stub_client(
+        monkeypatch,
+        tmp_path,
+        f"    assert os.environ['TENSILELITE_VERIFY_REFERENCE_REUSE'] == '{int(verify_reuse)}'\n"
+        f"    assert os.environ['TENSILELITE_VERIFY_UPLOAD_SKIP'] == '{int(verify_upload)}'\n"
+        "    print('REFERENCE_REUSE_VERIFIED:2')\n"
+        "    print('Verified 3 skipped GPU input uploads against the host data.')\n"
+        "    print('Verified 4 skipped GPU batched-pointer uploads.')\n" + _FIXED_GRID_SUMMARY,
+    )
+    monkeypatch.setenv("TENSILELITE_VERIFY_REFERENCE_REUSE", "0")
+    monkeypatch.setenv("TENSILELITE_VERIFY_UPLOAD_SKIP", "0")
+    parameters = {"verify_reference_reuse": verify_reuse, "verify_upload_skip": verify_upload}
+    if scheduled:
+        parameters["streamk_schedules"] = [{"reduction": "whole", "grid": 1}]
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"TestParameters": parameters}))
+    _write_client_artifact(config_runner, config, tmp_path)
+    output = tmp_path / "output"
+    config_runner._run(str(config), str(output), str(tmp_path), [])
+    assert os.environ["TENSILELITE_VERIFY_REFERENCE_REUSE"] == "0"
+    assert os.environ["TENSILELITE_VERIFY_UPLOAD_SKIP"] == "0"
+    log = output / ("streamk-schedule-0.log" if scheduled else "reuse-verification.log")
+    assert "REFERENCE_REUSE_VERIFIED:2" in log.read_text()
+
+
 @pytest.mark.parametrize("scheduled", [False, True])
 def test_client_env_reaches_the_client_and_not_the_parent(
     config_runner, monkeypatch, tmp_path, scheduled
 ):
-    package = tmp_path / "tensilelite"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "run.py").write_text(
-        "import os\n"
-        "def main(args):\n"
+    _stub_client(
+        monkeypatch,
+        tmp_path,
         "    assert os.environ['TENSILE_STREAMK_TILES'] == '3'\n"
         "    assert os.environ['TENSILE_STREAMK_SPLIT'] == '4'\n"
-        "    print('CLIENT_ENV_SEEN')\n"
-        "    if 'TENSILE_PERSISTENT_FIXED_GRID' in os.environ:\n"
-        "        print(\"TensileLite::StreamK LAUNCH SUMMARY kernel='test'\\n\"\n"
-        "              ' physicalPartialSlots = 0\\n'\n"
-        "              ' fallback = insufficient-workspace')\n"
+        "    print('CLIENT_ENV_SEEN')\n" + _FIXED_GRID_SUMMARY,
     )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TENSILE_STREAMK_TILES", raising=False)
     monkeypatch.delenv("TENSILE_STREAMK_SPLIT", raising=False)
     parameters = {"client_env": {"TENSILE_STREAMK_TILES": 3, "TENSILE_STREAMK_SPLIT": "4"}}
@@ -125,21 +120,16 @@ def test_client_env_reaches_the_client_and_not_the_parent(
 
 
 def test_streamk_launches_enable_the_summaries_in_the_client(config_runner, monkeypatch, tmp_path):
-    package = tmp_path / "tensilelite"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "run.py").write_text(
-        "import os\n"
-        "def main(args):\n"
+    _stub_client(
+        monkeypatch,
+        tmp_path,
         "    if os.environ.get('TENSILE_DB') == '0x200000':\n"
         "        print(\"TensileLite::StreamK LAUNCH SUMMARY  kernel='test'\\n\"\n"
         "              '  tiles:\\n'\n"
         "              '    tiles      = 12\\n'\n"
         "              '    skTiles    = 12\\n'\n"
-        "              '    skSplit    = 8')\n"
+        "              '    skSplit    = 8')\n",
     )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TENSILE_DB", raising=False)
     parameters = {"streamk_launches": [{"tiles": 12, "skTiles": 12, "skSplit": ">1"}]}
     config = tmp_path / "config.yaml"

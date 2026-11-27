@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
 
 import collections
 import copy
@@ -500,7 +500,7 @@ def _supportStreamKArrivalFixup(state, hasSAtomic):
   """SupportStreamKArrivalFixup: generated StreamK kernels whose dynamic path
   (DynamicWorkQueue, or Hybrid's dynamic sub-mode) uses the arrival fixup
   (usesStreamKArrivalFixup)."""
-  return bool(isStreamK(state) and (hasDynamicAssignment(state) or hasHybridAssignment(state))
+  return bool(isStreamK(state) and hasDynamicPath(state)
               and not isCustomKernelConfig(state)
               and usesStreamKArrivalFixup(state.get("DebugStreamK", 0), hasSAtomic,
                                           state.get("_PrefetchAcrossPersistentEnabled", False)))
@@ -510,8 +510,7 @@ def _supportStreamKDynamicUnevenParts(state):
   """SupportStreamKDynamicUnevenParts: generated StreamK kernels with a dynamic
   path (DynamicWorkQueue, or Hybrid's dynamic sub-mode), all of which decode
   uneven parts (StreamK.dynamicPartRange)."""
-  return bool(isStreamK(state) and (hasDynamicAssignment(state) or hasHybridAssignment(state))
-              and not isCustomKernelConfig(state))
+  return bool(isStreamK(state) and hasDynamicPath(state) and not isCustomKernelConfig(state))
 
 
 def _supportOccupancyProbe(state):
