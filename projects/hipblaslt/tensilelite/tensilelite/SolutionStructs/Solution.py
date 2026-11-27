@@ -3012,10 +3012,13 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if isa[:2] not in ((9, 4), (9, 5)):
+      if fusedA2A == "GemmA2A" and isa[:2] not in ((9, 4), (9, 5), (12, 5)):
         reject(state, printRejectionReason,
-               "FusedA2A=%s requires a gfx94x/gfx95x ISA (the SdmaPacketEmitter "
-               "packet layout is gfx9 only)" % fusedA2A)
+               "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
+        return
+      if fusedA2A != "GemmA2A" and isa[:2] not in ((9, 4), (9, 5)):
+        reject(state, printRejectionReason,
+               "FusedA2A=%s requires a gfx94x/gfx95x ISA" % fusedA2A)
         return
       if isPersistent(state):
         reject(state, printRejectionReason,
@@ -3039,6 +3042,13 @@ class Solution(collections.abc.Mapping):
       if not state["ProblemType"]["DestDataType"].isBFloat16():
         reject(state, printRejectionReason, "FusedA2A=GemmA2A requires a bf16 D")
         return
+      if isa[:2] == (12, 5):
+        if state["StoreRemapVectorWidth"] == -1:
+          state["StoreRemapVectorWidth"] = 0
+        if state["StoreRemapVectorWidth"]:
+          reject(state, printRejectionReason,
+                 "FusedA2A=GemmA2A on gfx1250 does not support StoreRemapVectorWidth")
+          return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
       reject(state, printRejectionReason, "A2ASubRounds > 1 requires FusedA2A=A2AGemm")
