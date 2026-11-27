@@ -696,8 +696,9 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* split_zstep; /* dD * A_stride_di */
     /* Python ukd: spec.uniform_k_decode on the split addressing -- the
      * descriptors take the tile's uniform tap from k_off_capture, or from
-     * tap[] when a K loop carries it (Python tap_capture). */
-    bool ukd;
+     * tap[] when a K loop carries it (Python tap_capture). Named apart from
+     * the wgrad ukd below. */
+    bool split_ukd;
     rocke_value_t* tap[4]; /* (y, x, c0) or (z, y, x, c0); tap[0] NULL when not carried */
 
     /* ---- W-axis halo K loop (Python whalo / _emit_whalo_loop) ---- *

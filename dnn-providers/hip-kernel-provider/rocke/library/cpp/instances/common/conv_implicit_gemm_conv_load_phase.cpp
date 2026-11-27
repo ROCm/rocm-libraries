@@ -359,7 +359,7 @@ rocke_value_t* rocke_conv_a_descriptor(rocke_ir_builder_t* b,
     else
         m_val = rocke_b_add(b, ctx->block_m_off_v, row);
 
-    if(ctx->ukd)
+    if(ctx->split_ukd)
         return conv_a_offset_ukd(ctx, m_val, col, out_valid);
     if(ctx->split_ab && ctx->split_zstep != NULL)
         return conv_a_offset_split_3d(ctx, m_val, k_val, out_valid);
@@ -820,7 +820,7 @@ rocke_value_t* rocke_conv_b_descriptor(rocke_ir_builder_t* b,
         return off;
     }
 
-    if(ctx->ukd)
+    if(ctx->split_ukd)
         return conv_b_offset_ukd(ctx, k_out, col, out_valid);
     if(ctx->split_ab && ctx->split_zstep != NULL)
         return conv_b_offset_split_3d(ctx, k_out, kg, out_valid);

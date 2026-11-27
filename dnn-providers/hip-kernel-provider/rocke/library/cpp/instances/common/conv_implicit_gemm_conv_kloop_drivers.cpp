@@ -612,7 +612,7 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
      * ride along as uniform iteration arguments, decoded one iteration
      * ahead, so no division sits in front of the reads. */
     int n_tap = 0; /* per tile: 3, or 4 in 3-D */
-    if(ctx->ukd)
+    if(ctx->split_ukd)
     {
         rocke_value_t* taps0[CONV_OVERLAP_TAPS];
         n_tap = rocke_conv_fwd_tap_decode(ctx, c_2block_k, taps0);
@@ -679,7 +679,7 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
         for(int i = 0; i < 4; ++i)
             ctx->tap[i] = NULL;
         rocke_value_t* next_taps[CONV_OVERLAP_TAPS];
-        if(ctx->ukd)
+        if(ctx->split_ukd)
         {
             for(int s = 0; s < 2; ++s)
             {
