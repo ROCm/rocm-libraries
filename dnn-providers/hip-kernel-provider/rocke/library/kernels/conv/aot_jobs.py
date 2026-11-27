@@ -914,19 +914,58 @@ def _dgrad_split_ks(
 
 
 # The fp32-storage (fp32 / TF32, 4-wide loads) split-K dgrad cover, same
-# format: small tiles with a deep K slice for the latency-bound layers (a few
-# image rows of a wide layer) whose single-pass kernels leave most CUs idle.
+# format: the latency-bound layers (a few image rows of a wide layer, small
+# batches) whose single-pass kernels leave most CUs idle. Chosen by a greedy
+# cover of a sweep of every mem / compv3 / compv4 geometry up to 64 x 128 at
+# degrees 4..32 over the fp32 and TF32 dgrad layers that split.
 CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32: Tuple[
     Tuple[int, int, int, int, int, int, str, int], ...
 ] = (
-    (16, 32, 64, 1, 2, 16, "mem", 8),
-    (16, 64, 64, 1, 2, 16, "mem", 4),
-    (16, 64, 64, 1, 2, 16, "mem", 8),
+    (16, 32, 64, 1, 2, 16, "mem", 16),
+    (16, 64, 64, 1, 4, 16, "mem", 8),
+    (32, 16, 32, 2, 1, 16, "compv4", 16),
+    (32, 32, 32, 2, 2, 16, "compv4", 16),
+    (32, 32, 64, 2, 2, 16, "compv3", 16),
+    (32, 32, 64, 2, 2, 16, "mem", 4),
     (32, 32, 64, 2, 2, 16, "mem", 8),
-    (32, 32, 64, 2, 2, 16, "mem", 16),
+    (32, 64, 32, 2, 2, 16, "compv4", 8),
+    (32, 64, 32, 2, 2, 16, "mem", 16),
+    (32, 64, 64, 1, 4, 16, "compv4", 4),
+    (32, 64, 64, 1, 4, 16, "mem", 4),
     (32, 64, 64, 1, 4, 16, "mem", 8),
-    (32, 64, 64, 2, 4, 16, "mem", 16),
-    (64, 128, 32, 1, 4, 32, "mem", 8),
+    (32, 64, 64, 2, 2, 16, "compv3", 8),
+    (32, 64, 64, 2, 2, 16, "compv4", 4),
+    (32, 64, 64, 2, 4, 16, "compv4", 16),
+    (64, 16, 32, 4, 1, 16, "compv4", 16),
+    (64, 16, 64, 4, 1, 16, "compv4", 8),
+    (64, 32, 64, 2, 2, 16, "compv3", 4),
+    (64, 32, 64, 2, 2, 16, "mem", 8),
+    (64, 32, 64, 4, 1, 16, "mem", 8),
+    (64, 32, 64, 4, 2, 16, "compv4", 16),
+    (64, 64, 32, 2, 2, 16, "compv3", 4),
+    (64, 64, 32, 2, 2, 16, "compv3", 8),
+    (64, 64, 32, 2, 2, 16, "compv4", 4),
+    (64, 64, 64, 1, 4, 16, "compv4", 4),
+    (64, 64, 64, 1, 4, 16, "compv4", 8),
+    (64, 64, 64, 2, 2, 16, "compv3", 8),
+    (64, 64, 64, 2, 2, 16, "mem", 4),
+    (64, 64, 64, 2, 2, 32, "compv3", 4),
+    (64, 64, 64, 2, 2, 32, "compv3", 8),
+    (64, 64, 64, 2, 4, 16, "compv3", 4),
+    (64, 64, 64, 2, 4, 16, "compv4", 8),
+    (64, 64, 64, 2, 4, 16, "mem", 4),
+    (64, 64, 64, 2, 4, 16, "mem", 8),
+    (64, 64, 64, 4, 2, 16, "compv3", 4),
+    (64, 128, 64, 1, 4, 32, "compv3", 8),
+    (64, 128, 64, 1, 8, 16, "compv3", 4),
+    (64, 128, 64, 1, 8, 16, "compv4", 8),
+    (64, 128, 64, 2, 2, 16, "compv3", 8),
+    (64, 128, 64, 2, 2, 16, "compv4", 8),
+    (64, 128, 64, 2, 2, 32, "compv3", 8),
+    (64, 128, 64, 2, 4, 16, "compv4", 4),
+    (64, 128, 64, 2, 4, 32, "compv4", 4),
+    (64, 128, 64, 2, 8, 16, "mem", 4),
+    (64, 128, 64, 4, 1, 16, "compv3", 4),
 )
 
 
