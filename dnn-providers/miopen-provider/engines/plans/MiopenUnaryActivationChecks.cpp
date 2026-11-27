@@ -273,6 +273,8 @@ bool isSupported(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opG
         case PointwiseMode::TANH_FWD:
             opName = "Tanh";
             break;
+        case PointwiseMode::ELU_FWD:
+            REJECT_WORKAROUND_STANDALONE_ELU_FWD();
         default:
             HIPDNN_PLUGIN_LOG_INFO(
                 GENERIC_OP_NAME

@@ -49,6 +49,12 @@ TEST(TestMiopenUnaryActivationChecks, AcceptsMatchingPackedLayouts)
         {1, 3, 4, 4}, std::vector<int64_t>{48, 1, 12, 3}, std::vector<int64_t>{48, 1, 12, 3})));
 }
 
+TEST(TestMiopenUnaryActivationChecks, DeclinesStandaloneEluForward)
+{
+    const auto builder = createPointwiseGraph(PointwiseGraphSpec::unary(PointwiseMode::ELU_FWD));
+    EXPECT_FALSE(isSupported(builder));
+}
+
 TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentLayouts)
 {
     // Same element count and both packed, but channel-first input against channel-last output:

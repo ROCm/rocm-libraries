@@ -79,6 +79,15 @@
 // the batchnorm activation-mode tests. `git grep WORKAROUND_ISSUE_16803` finds
 // them all.
 // ----------------------------------------------------------------------------
+// On gfx90a, standalone ELU forward returned 0 for FP16 x=-2^-14 with
+// elu_alpha=65504 (reference -3.998046875), and 0 for FP32 x=-2^-30 with
+// elu_alpha=2^30 (reference -1). Decline standalone ELU forward on all
+// architectures. This does not gate fused or backward activation.
+//
+// Once the fix is verified against the MIOpen library the provider loads,
+// remove this block, the macro, and the explicit ELU decline together.
+// `git grep WORKAROUND_STANDALONE_ELU_FWD` finds the definition and call site.
+// ----------------------------------------------------------------------------
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -148,4 +157,13 @@
                 "Batchnorm fused ReLU with a non-zero lower_clip and no upper_clip is not " \
                 "supported (issue 16803).");                                                \
         }                                                                                   \
+    } while(0)
+
+#define REJECT_WORKAROUND_STANDALONE_ELU_FWD()                                            \
+    do                                                                                    \
+    {                                                                                     \
+        HIPDNN_PLUGIN_LOG_INFO(                                                           \
+            "Standalone ELU forward declined: MIOpen returned 0 instead of -3.998046875 " \
+            "on gfx90a for FP16 x=-2^-14 with elu_alpha=65504");                          \
+        return false;                                                                     \
     } while(0)
