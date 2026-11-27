@@ -6332,20 +6332,23 @@ def _4wgqa_alibi_add(b, S_T, u, kv, BN, lane, anchor):
     yields the term in log2 units (hipDNN SEM-021, measured from the query's
     causal diagonal ``anchor``). S^T holds the key on the accumulator element
     (``(i // 4) * 8 + (lane // 32) * 4 + i % 4`` within each 32-key block) and the
-    query on ``lane % 32``. The key offset stays an integer until its use: a
-    float ``u * c_i`` per element would be loop-invariant, and LLVM hoists those
-    products out of the KV loop, which spills these register-bound bodies."""
+    query on ``lane % 32``. The tile's key distance is converted to f32 once and
+    the per-element offsets are added in f32 (exact: distances fit 24 bits),
+    which saves a conversion per element. Folding them into a float ``u * c_i``
+    instead would be loop-invariant, and LLVM hoists those products out of the
+    KV loop, which spills these register-bound bodies."""
     d0 = b.add(
         b.mul(kv, b.const_i32(BN)),
         b.sub(b.mul(b.div(lane, b.const_i32(32)), b.const_i32(4)), anchor),
     )
+    d0f = b.sitofp_f32(d0)
     out = []
     for kt, acc in enumerate(S_T):
         v = acc
         for i in range(16):
             c = kt * 32 + (i // 4) * 8 + i % 4
-            d = b.add(d0, b.const_i32(c)) if c else d0
-            v = b.vec_insert(v, b.fma(u, b.sitofp_f32(d), b.vec_extract(acc, i)), i)
+            d = b.fadd(d0f, b.const_f32(float(c))) if c else d0f
+            v = b.vec_insert(v, b.fma(u, d, b.vec_extract(acc, i)), i)
         out.append(v)
     return out
 

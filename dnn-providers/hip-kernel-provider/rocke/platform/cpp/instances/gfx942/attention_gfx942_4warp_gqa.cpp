@@ -553,10 +553,12 @@ static void fwg_geometry(fwg_ctx_t* c, int BN)
 }
 
 /* _4wgqa_alibi_add: u * (key - anchor) on each QK score (hipDNN SEM-021), with
- * u = slope / scale so the later * scale * log2(e) yields log2 units. The key
- * offset stays an integer until its use: a float u * c_i per element would be
- * loop-invariant, and LLVM hoists those products out of the KV loop, which
- * spills these register-bound bodies. */
+ * u = slope / scale so the later * scale * log2(e) yields log2 units. The
+ * tile's key distance is converted to f32 once and the per-element offsets are
+ * added in f32 (exact: distances fit 24 bits), which saves a conversion per
+ * element. Folding them into a float u * c_i instead would be loop-invariant,
+ * and LLVM hoists those products out of the KV loop, which spills these
+ * register-bound bodies. */
 static void fwg_alibi_add(fwg_ctx_t* c,
                           rocke_value_t* S_T[FWG_MAX_NKEYT],
                           rocke_value_t* u,
@@ -569,6 +571,7 @@ static void fwg_alibi_add(fwg_ctx_t* c,
     rocke_value_t* off = rocke_b_mul(b, half, ci(c, 4));
     off = rocke_b_sub(b, off, anchor);
     rocke_value_t* d0 = rocke_b_add(b, kb, off);
+    rocke_value_t* d0f = rocke_b_sitofp_f32(b, d0);
     for(int kt = 0; kt < c->NKEYT; kt++)
     {
         rocke_value_t* acc = S_T[kt];
@@ -576,10 +579,9 @@ static void fwg_alibi_add(fwg_ctx_t* c,
         for(int i = 0; i < 16; i++)
         {
             int k = kt * 32 + (i / 4) * 8 + i % 4;
-            rocke_value_t* d = d0;
+            rocke_value_t* df = d0f;
             if(k != 0)
-                d = rocke_b_add(b, d0, ci(c, k));
-            rocke_value_t* df = rocke_b_sitofp_f32(b, d);
+                df = rocke_b_fadd(b, d0f, rocke_b_const_f32(b, (double)k));
             rocke_value_t* e = rocke_b_vec_extract(b, acc, i);
             rocke_value_t* t = rocke_b_fma(b, u, df, e);
             v = rocke_b_vec_insert(b, v, t, i);
