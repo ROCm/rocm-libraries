@@ -7,6 +7,10 @@ SdmaPacketEmitter.py and the FusedA2A: GemmA2A store path in
 GlobalWriteBatch.py: the ring goes through VMEM stores and atomics, ring polls
 carry a scope, the PUSH D stores are device scope, and the handshake keeps its
 barrier.
+
+Group 1 of the same config runs under a workgroup cluster, ClusterDim [4, 2] and
+[2, 4]: both kernels assemble and carry the work-group remap, no cluster barrier
+follows the PUSH/local gate, and exactly one of them splits the remap between the AIDs.
 """
 
 import os
@@ -185,3 +189,32 @@ def test_fused_a2a_gfx1250_golden(results, snapshot):
         key=lambda d: d["basename"],
     )
     assert digest == snapshot
+
+
+_REMAP_WAIT = "wait FusedAM for the WG remap"
+_PUSH_GATE = "AM_tiles <= WorkGroup0?"
+
+
+@pytest.fixture(scope="module", params=[[4, 2], [2, 4]], ids=["cluster_dim0", "cluster_dim1"])
+def clustered(request):
+    """(ClusterDim, the two kernels of group 1 emitted with it)."""
+    results = emit_kernels_from_config(_CONFIG, limit=8, arch=_ARCH, cluster_dim=request.param,
+                                       size_group_index=1)
+    assert len(results) == 2, [b for (b, _s, _e) in results]
+    for base, src, err in results:
+        assert err == 0
+        assert_assembles(src, base)
+    return request.param, results
+
+
+def test_fused_a2a_gfx1250_cluster_wg_remap(clustered, snapshot):
+    _cluster_dim, results = clustered
+    aids = []
+    for base, src, _err in results:
+        assert _REMAP_WAIT in src, f"Kernel {base!r}: no work-group remap"
+        epilogue = src[src.index(_PUSH_GATE):]
+        assert not re.search(r"^s_barrier_\w+ -3", epilogue, re.M), (
+            f"Kernel {base!r}: cluster barrier past the PUSH/local gate")
+        aids.append(len(re.findall(r"^s_sendmsg_rtn_b32", src, re.M)))
+    assert sorted(aids) == [0, 1]
+    assert sorted(b for (b, _s, _e) in results) == snapshot
