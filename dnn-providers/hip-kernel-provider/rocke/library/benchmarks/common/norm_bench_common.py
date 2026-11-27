@@ -166,15 +166,71 @@ def time_candidate(
     per-call protocols add -- the like-for-like protocol against MIOpen's
     reported kernel time.
     """
-    launcher = KernelLauncher.from_artifact(artifact)
-    config = LaunchConfig(grid=grid, block=block)
-    if timing == "ext":
-        samples = time_launches_ext(
-            lambda start, stop: launcher.bind(args, config=config, events=(start, stop)),
-            warmup=warmup, iters=iters,
+    return time_sequence(
+        [(artifact, grid, block, args)], warmup=warmup, iters=iters, timing=timing
+    )
+
+
+# One launch of a multi-kernel sequence: artifact, grid, block, kernarg dict.
+Step = Tuple[Any, Tuple[int, int, int], Tuple[int, int, int], Any]
+
+
+def time_sequence(
+    steps: Sequence[Step],
+    *,
+    warmup: int = 5,
+    iters: int = 25,
+    timing: str = "staged",
+) -> float:
+    """Time ``steps`` launched back to back as one sample, in ms.
+
+    The multi-kernel form of :func:`time_candidate` (which is this with one
+    step), for an operator that is several kernels -- the layernorm2d
+    backward's ``dx`` / ``dwdb`` / ``dwdb_reduce``. Every protocol treats
+    the whole sequence as one call; ``timing="ext"`` records the start
+    event on the first kernel's dispatch packet and the stop event on the
+    last's, which is how MIOpen times its own multi-kernel solvers (one
+    event pair spanning every kernel of the invoker).
+    """
+    bound = [
+        (
+            KernelLauncher.from_artifact(artifact),
+            LaunchConfig(grid=grid, block=block),
+            args,
         )
+        for artifact, grid, block, args in steps
+    ]
+    last = len(bound) - 1
+
+    def chain(calls):
+        if len(calls) == 1:
+            return calls[0]
+
+        def run() -> None:
+            for call in calls:
+                call()
+
+        return run
+
+    if timing == "ext":
+
+        def bind(start, stop):
+            return chain(
+                [
+                    launcher.bind(
+                        args,
+                        config=config,
+                        events=(start if i == 0 else None, stop if i == last else None),
+                    )
+                    for i, (launcher, config, args) in enumerate(bound)
+                ]
+            )
+
+        samples = time_launches_ext(bind, warmup=warmup, iters=iters)
         return statistics.median(samples)
-    call_once = launcher.bind(args, config=config)
+    call_once = chain(
+        [launcher.bind(args, config=config) for launcher, config, args in bound]
+    )
 
     if timing == "block":
         return time_launches(call_once, warmup=warmup, iters=iters)
@@ -208,6 +264,11 @@ MIOPEN_BN_RE = re.compile(
 )
 MIOPEN_LN_RE = re.compile(
     r"GPU Kernel Time Forward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
+)
+# ``-F 0`` prints both lines (MIOpenDriver runs forward, then backward); a
+# backward case must read this one, not the forward line above.
+MIOPEN_LN_BWD_RE = re.compile(
+    r"GPU Kernel Time Backward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
 )
 
 
@@ -261,7 +322,7 @@ def miopen_argv(case: Any) -> List[str]:
     return [
         f"layernorm{dtype_token}",
         "-F",
-        "1",
+        "0" if case.mode == "backward" else "1",
         "-N",
         str(dims["rows"]),
         "-C",
@@ -290,7 +351,9 @@ def miopen_argv(case: Any) -> List[str]:
 
 
 def miopen_result_pattern(case: Any):
-    return MIOPEN_BN_RE if case.family == "bnorm" else MIOPEN_LN_RE
+    if case.family == "bnorm":
+        return MIOPEN_BN_RE
+    return MIOPEN_LN_BWD_RE if case.mode == "backward" else MIOPEN_LN_RE
 
 
 def run_miopen_find(case: Any, *, timeout: int = 120) -> Optional[float]:
@@ -396,8 +459,13 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
             if r.ms is not None:
                 _label, artifact, grid, block, call_args = plans[r.index]
                 r.ms = time_candidate(
-                    artifact, grid=grid, block=block, args=call_args,
-                    warmup=args.warmup, iters=args.iters, timing=timing,
+                    artifact,
+                    grid=grid,
+                    block=block,
+                    args=call_args,
+                    warmup=args.warmup,
+                    iters=args.iters,
+                    timing=timing,
                 )
     n_probed = sum(1 for r in ranked if r.probe_ms is not None)
     n_final = sum(1 for r in ranked if r.is_finalist)
