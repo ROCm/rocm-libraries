@@ -38,8 +38,9 @@ enum class RegisterAllocationMode : int {
 /// Who wrote the configuration. It decides the defaults and the accepted keys.
 enum class RegisterAllocationDialect {
     /// A kernel's StinkyTofuRegisterAllocation value, as the pipeline runs it.
-    /// Defaults: mode off, classes vs, allocator
-    /// greedy-compact+greedy-compact-largest+greedy-compact-program. The keys that
+    /// Defaults: mode off, classes auto, allocator
+    /// greedy-compact+greedy-compact-largest+greedy-compact-program, matrix auto
+    /// (pin when a matrix rule is named), quadrant auto, split all. The keys that
     /// only shape diagnostics (report, emitRegisterMap, emitSymbolBreadcrumbs,
     /// dumpBlocks) are refused, because the pipeline sets those itself.
     Kernel,

@@ -31,6 +31,22 @@ constexpr RegClassSet kKernelClasses = RegClassSet::all();
 constexpr const char* kKernelAllocator =
     "greedy-compact+greedy-compact-largest+greedy-compact-program";
 
+// What a kernel gets for every key its configuration does not name: both
+// classes, and the SGPRs alone when that is refused; the compacting chain;
+// matrix operands placed by shape, pinned when that is refused; other VGPR
+// banks at a refusal; and every split that is built. Allocating as many
+// kernels as possible comes first. The canonical spelling leaves these out.
+RegisterAllocationOptions kernelDefaults() {
+    RegisterAllocationOptions options;
+    options.allocate = kKernelClasses;
+    options.allocator = kKernelAllocator;
+    options.scalarsAlone = true;
+    options.matrix = Matrix::Auto;
+    options.quadrant = Quadrant::Auto;
+    options.split = Split::All;
+    return options;
+}
+
 std::string_view trimmed(std::string_view text) {
     const size_t first = text.find_first_not_of(" \t\r\n");
     if (first == std::string_view::npos) return {};
@@ -251,14 +267,14 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
     RegisterAllocationOptions& options = config.options;
     if (kernel) {
         config.mode = Mode::Off;
-        options.allocate = kKernelClasses;
-        options.allocator = kKernelAllocator;
+        options = kernelDefaults();
     } else {
         config.mode = Mode::Shadow;
         options.allocate = RegClassSet::only(RegType::V);
     }
 
     std::optional<std::string> modeWord;
+    bool matrixNamed = false;
     const auto setMode = [&](Mode mode, std::string_view word) -> std::optional<std::string> {
         if (modeWord.has_value() && modeNamed(*modeWord) != mode)
             return "two modes: '" + *modeWord + "' and '" + std::string(word) + "'";
@@ -357,6 +373,7 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             else
                 return badValue("first or best");
         } else if (key == "matrix") {
+            matrixNamed = true;
             std::optional<Matrix> placement;
             for (const Matrix candidate :
                  {Matrix::Pin, Matrix::Accumulators, Matrix::Shape, Matrix::Auto}) {
@@ -416,6 +433,11 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
 
     if (!kernel && config.mode == Mode::Off)
         return Result::Error("mode off runs no register allocation; leave the pass out instead");
+    // Naming a matrix rule is the spelling from before matrix=, which works
+    // under the pin, so a kernel that does so keeps the pin unless it names a
+    // placement as well.
+    if (kernel && !matrixNamed && !namedMatrixRules(options.rules).empty())
+        options.matrix = Matrix::Pin;
     if (options.matrix != Matrix::Pin) {
         if (const std::vector<std::string> named = namedMatrixRules(options.rules);
             !named.empty()) {
@@ -447,18 +469,20 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
     if (config.mode == Mode::Off) return mode;
 
     const RegisterAllocationOptions& options = config.options;
-    const RegisterAllocationOptions defaults;
+    const RegisterAllocationOptions defaults = kernelDefaults();
     std::vector<std::string> words{mode};
 
-    if (options.scalarsAlone)
-        words.push_back("classes=auto");
-    else if (options.allocate != kKernelClasses)
-        words.push_back("classes=" + classesName(options.allocate));
-    if (options.allocator != kKernelAllocator) words.push_back("allocator=" + options.allocator);
+    if (options.scalarsAlone != defaults.scalarsAlone || options.allocate != defaults.allocate) {
+        words.push_back(options.scalarsAlone ? std::string("classes=auto")
+                                             : "classes=" + classesName(options.allocate));
+    }
+    if (options.allocator != defaults.allocator) words.push_back("allocator=" + options.allocator);
     if (options.unbankableOperands != defaults.unbankableOperands)
         words.push_back(std::string("unbankable=") +
                         unbankableOperandsName(options.unbankableOperands));
-    if (options.matrix != defaults.matrix)
+    // A configuration that names a matrix rule reads as the pin without saying so.
+    const Matrix implied = namedMatrixRules(options.rules).empty() ? defaults.matrix : Matrix::Pin;
+    if (options.matrix != implied)
         words.push_back(std::string("matrix=") + matrixPlacementName(options.matrix));
     if (options.quadrant != defaults.quadrant)
         words.push_back(std::string("quadrant=") + quadrantName(options.quadrant));
