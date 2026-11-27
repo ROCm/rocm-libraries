@@ -459,6 +459,8 @@ namespace
             return TensileLite::ActivationType::DRelu;
         case ROCBLASLT_EPILOGUE_SWISH_EXT:
         case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
             return TensileLite::ActivationType::Silu;
         case ROCBLASLT_EPILOGUE_CLAMP_EXT:
         case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
@@ -505,6 +507,7 @@ namespace
         case ROCBLASLT_EPILOGUE_BGRADA:
         case ROCBLASLT_EPILOGUE_BGRADB:
         case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+        case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
         case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
             return true;
             break;
@@ -4583,6 +4586,8 @@ namespace
         TruncateAfterFirst = 4,
         BudgetSpent        = 5,
         ScratchAlloc       = 6,
+        Seeding            = 7,
+        FlushCost          = 8,
     };
 
     std::atomic<int> g_injectedTuningFailure{0};
@@ -4673,6 +4678,9 @@ namespace
             if(bytes <= slot.size && !refuse)
                 return slot.ptr;
 
+            // Taken before the calls below, so an error it sees is the caller's.
+            const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
+
             if(slot.ptr)
                 static_cast<void>(hipFree(slot.ptr));
             slot.ptr  = nullptr;
@@ -4682,8 +4690,11 @@ namespace
             if(hipMalloc(&fresh, refuse ? SIZE_MAX : bytes) != hipSuccess)
             {
                 // The matmul goes on without this search and succeeds, so this
-                // error must not reach the caller's next hipGetLastError.
-                static_cast<void>(hipGetLastError());
+                // error must not reach the caller's next hipGetLastError, unless
+                // it replaced one the caller had: clearing it would then leave
+                // the caller nothing to read.
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 return deny(Denial::Unavailable);
             }
 
@@ -5376,6 +5387,10 @@ namespace
     {
         using TensileLite::TuningAttempt;
 
+        // An error the thread already had is the caller's and stays: the
+        // cleanups below clear the last error only when there was none.
+        const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
+
         // Wall clock from function entry, not the sum of the timed spans.
         // Scratch allocation, rotation seeding, enumeration, support checks,
         // solve() and code-object loading are most of the cost and none of them
@@ -5501,7 +5516,8 @@ namespace
         if(tuningFailureInjected(TuningFailureStage::Setup)
            || hipMemsetAsync(bytes, 0, layout.total, prob.stream) != hipSuccess)
         {
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
             return TuningAttempt::FallbackSetup;
         }
 
@@ -5515,12 +5531,14 @@ namespace
         struct StreamDrain
         {
             hipStream_t stream;
+            bool        keepLastError;
             ~StreamDrain()
             {
                 static_cast<void>(hipStreamSynchronize(stream));
-                static_cast<void>(hipGetLastError());
+                if(!keepLastError)
+                    static_cast<void>(hipGetLastError());
             }
-        } streamDrain{prob.stream};
+        } streamDrain{prob.stream, callerErrorPending};
 
         if(is_grad_enabled(prob.epilogue) && layout.bytesE
            && !rocblaslt::seedGradientAuxiliary(bytes + layout.offsetE,
@@ -5576,10 +5594,12 @@ namespace
                               prob.scaleAlphaVec,
                               layout.bytesScaleAlphaVec));
 
-            if(!seeded || hipStreamSynchronize(prob.stream) != hipSuccess)
+            if(tuningFailureInjected(TuningFailureStage::Seeding) || !seeded
+               || hipStreamSynchronize(prob.stream) != hipSuccess)
             {
                 // Fall back to a single block rather than abandoning the shape.
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 blocks = 1;
             }
         }
@@ -5673,10 +5693,12 @@ namespace
                 return TuningAttempt::FallbackSetup;
 
             search.flush_grid = hipblaslt_bench::flush_icache_grid(props);
-            if(!hipblaslt_bench::flush_cost_us(
+            if(tuningFailureInjected(TuningFailureStage::FlushCost)
+               || !hipblaslt_bench::flush_cost_us(
                    timing.use_gpu_timer, props, events.start, events.stop, stream, timing.flush_us))
             {
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 return TuningAttempt::FallbackSetup;
             }
 
@@ -5708,7 +5730,8 @@ namespace
 
             // Clear any sticky async error so it cannot be attributed to the
             // caller's real launch further down.
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
         };
 
         // Opened as a candidate's timed phase starts and closed by recordMeasurement.
@@ -6304,6 +6327,10 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // Built by whichever of replay and the tuner needs it first.
         std::optional<TensileLite::ProblemOverride> tuningKey;
 
+        // An error the thread already had is the caller's and stays: the
+        // handlers below clear the last error only when there was none.
+        const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
+
         if(!callerSuppliedAlgo && keyed)
         {
             // Cache replay for a call that passed no algo. hipblasLtMatmul
@@ -6328,7 +6355,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             {
                 // The cache is an optimisation: a lookup that throws leaves the
                 // call on default selection rather than failing it.
-                static_cast<void>(hipGetLastError());
+                if(!callerErrorPending)
+                    static_cast<void>(hipGetLastError());
                 algo = nullptr;
             }
         }
@@ -6789,7 +6817,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             // loading, enumeration and solve() can all throw after the call's
             // own algo was chosen. benchmarked stays set, so data->problem is
             // restored below.
-            static_cast<void>(hipGetLastError());
+            if(!callerErrorPending)
+                static_cast<void>(hipGetLastError());
             tunedIndex  = -1;
             servedIndex = -1;
             launchIndex = -1;
