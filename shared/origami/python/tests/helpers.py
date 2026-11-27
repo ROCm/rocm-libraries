@@ -38,18 +38,25 @@ HARDWARE = {
 }
 
 
+# mem_clock_ratio of hardware_t::get_arch_constants (hardware.hpp).
+_MEM_CLOCK_RATIO = {
+    origami.architecture_t.gfx1150: 1.5,
+    origami.architecture_t.gfx1151: 2.9,
+}
+
+
 def _w4a16_device(arch, cus: int, rf_capacity: int, memory_clock_ghz: float) -> origami.hardware_t:
     """A gfx115x device as hipBLASLt reads it from the board.
 
     get_hardware_for_arch derives the MALL and DRAM rates from the compute clock (2.9 GHz) and
-    the architecture's clock ratio (1.5). hipBLASLt uses the memory clock HIP reports for the
-    device instead, which changes both rates.
+    the architecture's mem_clock_ratio. hipBLASLt uses the memory clock HIP reports for the
+    device instead, which changes both rates where the ratio does not match that clock.
     """
     compute_clock_ghz = 2.9
     hardware = origami.get_hardware_for_arch(
         arch, cus, 64 * 1024, rf_capacity, 2 * 1024 * 1024, int(compute_clock_ghz * 1e6)
     )
-    scale = (compute_clock_ghz / 1.5) / memory_clock_ghz
+    scale = (compute_clock_ghz / _MEM_CLOCK_RATIO[arch]) / memory_clock_ghz
     hardware.mem2_perf_ratio *= scale
     hardware.mem3_perf_ratio *= scale
     return hardware
