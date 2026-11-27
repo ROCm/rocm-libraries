@@ -39,18 +39,26 @@ std::string canonical(std::string_view text) {
 
 }  // namespace
 
-TEST(RegisterAllocationConfigTest, AKernelDefaultsToOffWithBothClassesAndTheChain) {
+TEST(RegisterAllocationConfigTest, AKernelDefaultsToOffAndToEveryWayOfRescuingARefusal) {
+    // Allocating as many kernels as possible comes first: both classes with
+    // the SGPRs alone as the fallback, the compacting chain, matrix operands by
+    // shape and then the pin, other banks, and every split that is built.
     const RegisterAllocationConfig config = parsed("");
     EXPECT_EQ(config.mode, Mode::Off);
     EXPECT_EQ(config.options.allocate, RegClassSet::all());
+    EXPECT_TRUE(config.options.scalarsAlone);
     EXPECT_EQ(config.options.allocator,
               "greedy-compact+greedy-compact-largest+greedy-compact-program");
     EXPECT_EQ(config.options.unbankableOperands, Unbankable::Auto);
-    EXPECT_EQ(config.options.quadrant, Quadrant::Any);
-    EXPECT_EQ(config.options.matrix, Matrix::Pin);
+    EXPECT_EQ(config.options.quadrant, Quadrant::Auto);
+    EXPECT_EQ(config.options.matrix, Matrix::Auto);
+    EXPECT_EQ(config.options.split, RegisterAllocationOptions::Split::All);
+    EXPECT_EQ(config.options.occupancy, RegisterAllocationOptions::Occupancy::First);
     EXPECT_FALSE(config.options.applyToOperands);
     EXPECT_TRUE(config.options.verify);
     EXPECT_FALSE(config.options.report);
+    // Every default is left out of the spelling.
+    EXPECT_EQ(canonical("3,classes=auto,matrix=auto,quadrant=auto,split=all"), "3");
 }
 
 TEST(RegisterAllocationConfigTest, TheToolDefaultsToShadowingVgprsWithGreedy) {
@@ -60,6 +68,11 @@ TEST(RegisterAllocationConfigTest, TheToolDefaultsToShadowingVgprsWithGreedy) {
     EXPECT_EQ(config.options.allocator, "greedy");
     EXPECT_EQ(config.options.unbankableOperands, Unbankable::Auto);
     EXPECT_FALSE(config.options.applyToOperands);
+    // The tool colours what it is told, and nothing else.
+    EXPECT_FALSE(config.options.scalarsAlone);
+    EXPECT_EQ(config.options.matrix, Matrix::Pin);
+    EXPECT_EQ(config.options.quadrant, Quadrant::Any);
+    EXPECT_EQ(config.options.split, RegisterAllocationOptions::Split::Off);
 }
 
 TEST(RegisterAllocationConfigTest, AModeIsAWordADigitOrTheModeKey) {
@@ -117,7 +130,7 @@ TEST(RegisterAllocationConfigTest, OccupancyKeepsTheFirstColouringUnlessAskedFor
     EXPECT_EQ(parsed("occupancy=best", Dialect::Tool).options.occupancy, Occupancy::Best);
     EXPECT_EQ(canonical("3,occupancy=first"), "3");
     // After quadrant=.
-    EXPECT_EQ(canonical("occupancy=best,3,quadrant=auto"), "3,quadrant=auto,occupancy=best");
+    EXPECT_EQ(canonical("occupancy=best,3,quadrant=prefer"), "3,quadrant=prefer,occupancy=best");
     EXPECT_NE(errorOf("occupancy=most").find("first or best"), std::string::npos);
 }
 
@@ -126,9 +139,9 @@ TEST(RegisterAllocationConfigTest, SplitLoopCopiesBoundsTheCopiesKeptInLoops) {
     EXPECT_EQ(parsed("splitLoopCopies=0").options.splitLoopCopies, 0u);
     EXPECT_EQ(parsed("split=all,splitLoopCopies=8").options.splitLoopCopies, 8u);
     // After splitCopies=.
-    EXPECT_EQ(canonical("2,splitLoopCopies=8,split=all,splitCopies=8"),
-              "2,split=all,splitCopies=8,splitLoopCopies=8");
-    EXPECT_EQ(canonical("2,split=all,splitLoopCopies=256"), "2,split=all");
+    EXPECT_EQ(canonical("2,splitLoopCopies=8,split=merges,splitCopies=8"),
+              "2,split=merges,splitCopies=8,splitLoopCopies=8");
+    EXPECT_EQ(canonical("2,split=all,splitLoopCopies=256"), "2");
     for (const char* bad : {"splitLoopCopies=", "splitLoopCopies=-1", "splitLoopCopies=many"}) {
         const std::string error = errorOf(bad);
         EXPECT_NE(error.find("a whole number from 0"), std::string::npos) << bad << ": " << error;
@@ -136,14 +149,14 @@ TEST(RegisterAllocationConfigTest, SplitLoopCopiesBoundsTheCopiesKeptInLoops) {
 }
 
 TEST(RegisterAllocationConfigTest, TheQuadrantCanBeChosenAtARefusal) {
-    EXPECT_EQ(parsed("quadrant=auto").options.quadrant, Quadrant::Auto);
+    EXPECT_EQ(parsed("").options.quadrant, Quadrant::Auto);
     EXPECT_EQ(parsed("quadrant=auto", Dialect::Tool).options.quadrant, Quadrant::Auto);
-    EXPECT_EQ(canonical("quadrant=auto,3"), "3,quadrant=auto");
-    EXPECT_EQ(canonical("3,quadrant=any"), "3");
+    EXPECT_EQ(canonical("quadrant=auto,3"), "3");
+    EXPECT_EQ(canonical("3,quadrant=any"), "3,quadrant=any");
 }
 
-TEST(RegisterAllocationConfigTest, TheMatrixPlacementDefaultsToThePin) {
-    EXPECT_EQ(parsed("").options.matrix, Matrix::Pin);
+TEST(RegisterAllocationConfigTest, TheMatrixPlacementDefaultsToAutoInAKernelAndThePinInTheTool) {
+    EXPECT_EQ(parsed("").options.matrix, Matrix::Auto);
     EXPECT_EQ(parsed("", Dialect::Tool).options.matrix, Matrix::Pin);
     EXPECT_EQ(parsed("matrix=pin").options.matrix, Matrix::Pin);
     EXPECT_EQ(parsed("matrix=accumulators").options.matrix, Matrix::Accumulators);
@@ -151,18 +164,31 @@ TEST(RegisterAllocationConfigTest, TheMatrixPlacementDefaultsToThePin) {
     EXPECT_EQ(parsed("matrix=auto", Dialect::Tool).options.matrix, Matrix::Auto);
 }
 
-TEST(RegisterAllocationConfigTest, TheMatrixPlacementIsSpelledOnlyWhenItIsNotThePin) {
-    EXPECT_EQ(canonical("3,matrix=pin"), "3");
+TEST(RegisterAllocationConfigTest, TheMatrixPlacementIsSpelledOnlyWhenItIsNotTheDefault) {
+    EXPECT_EQ(canonical("3,matrix=auto"), "3");
+    EXPECT_EQ(canonical("3,matrix=pin"), "3,matrix=pin");
     EXPECT_EQ(canonical("3,matrix=shape"), "3,matrix=shape");
     EXPECT_EQ(canonical("3,matrix=accumulators"), "3,matrix=accumulators");
     // After unbankable= and before quadrant=, so it reads as the plan spells it.
-    EXPECT_EQ(canonical("quadrant=plan,3,matrix=auto,unbankable=hold"),
-              "3,unbankable=hold,matrix=auto,quadrant=plan");
-    EXPECT_EQ(canonical(canonical("3,matrix=auto,quadrant=plan")), "3,matrix=auto,quadrant=plan");
+    EXPECT_EQ(canonical("quadrant=plan,3,matrix=shape,unbankable=hold"),
+              "3,unbankable=hold,matrix=shape,quadrant=plan");
+    EXPECT_EQ(canonical(canonical("3,matrix=pin,quadrant=plan")), "3,matrix=pin,quadrant=plan");
+}
+
+TEST(RegisterAllocationConfigTest, NamingAMatrixRuleKeepsThePin) {
+    // The spelling from before matrix= removes the pin by name. It works
+    // under the pin, so a kernel that names a matrix rule keeps it, and the
+    // spelling it is given is the shortest one.
+    EXPECT_EQ(parsed("3,noRule=ProducerPinMatrix").options.matrix, Matrix::Pin);
+    EXPECT_EQ(canonical("3,noRule=ProducerPinMatrix"), "3,noRule=ProducerPinMatrix");
+    EXPECT_EQ(canonical("3,matrix=pin,noRule=ProducerPinMatrix"), "3,noRule=ProducerPinMatrix");
+    // A rule outside the matrix roles leaves the default placement alone.
+    EXPECT_EQ(parsed("3,noRule=WmmaAccumulatorReuse").options.matrix, Matrix::Auto);
 }
 
 TEST(RegisterAllocationConfigTest, ClassesAutoColoursBothClassesAndFallsBackToTheScalars) {
-    EXPECT_FALSE(parsed("").options.scalarsAlone);
+    EXPECT_TRUE(parsed("").options.scalarsAlone);
+    EXPECT_FALSE(parsed("", Dialect::Tool).options.scalarsAlone);
     const RegisterAllocationConfig kernel = parsed("3,classes=auto");
     EXPECT_EQ(kernel.options.allocate, RegClassSet::all());
     EXPECT_TRUE(kernel.options.scalarsAlone);
@@ -172,14 +198,15 @@ TEST(RegisterAllocationConfigTest, ClassesAutoColoursBothClassesAndFallsBackToTh
     // The last classes= wins, auto or not.
     EXPECT_FALSE(parsed("classes=auto,classes=vs").options.scalarsAlone);
     EXPECT_TRUE(parsed("classes=v,classes=auto").options.scalarsAlone);
-    EXPECT_EQ(canonical("3,classes=auto"), "3,classes=auto");
-    EXPECT_EQ(canonical("3,classes=vs"), "3");
-    EXPECT_EQ(canonical(canonical("split=merges,2,classes=auto")), "2,classes=auto,split=merges");
+    EXPECT_EQ(canonical("3,classes=auto"), "3");
+    EXPECT_EQ(canonical("3,classes=vs"), "3,classes=vs");
+    EXPECT_EQ(canonical(canonical("split=merges,2,classes=vs")), "2,classes=vs,split=merges");
 }
 
-TEST(RegisterAllocationConfigTest, SplittingIsOffUntilAskedFor) {
+TEST(RegisterAllocationConfigTest, SplittingIsMadeInAKernelAndOffInTheToolUntilAskedFor) {
     using Split = RegisterAllocationOptions::Split;
-    EXPECT_EQ(parsed("").options.split, Split::Off);
+    EXPECT_EQ(parsed("").options.split, Split::All);
+    EXPECT_EQ(parsed("", Dialect::Tool).options.split, Split::Off);
     EXPECT_EQ(parsed("split=off").options.split, Split::Off);
     EXPECT_EQ(parsed("split=report").options.split, Split::Report);
     EXPECT_EQ(parsed("split=merges").options.split, Split::Merges);
@@ -187,8 +214,8 @@ TEST(RegisterAllocationConfigTest, SplittingIsOffUntilAskedFor) {
     // The rounds run inside the allocation pass, so the tool takes it too.
     EXPECT_EQ(parsed("split=merges", Dialect::Tool).options.split, Split::Merges);
     EXPECT_EQ(parsed("split=all", Dialect::Tool).options.split, Split::All);
-    EXPECT_EQ(canonical("2,split=off"), "2");
-    EXPECT_EQ(canonical("split=all,2"), "2,split=all");
+    EXPECT_EQ(canonical("2,split=off"), "2,split=off");
+    EXPECT_EQ(canonical("split=all,2"), "2");
     // After occupancy= and before the rule lists.
     EXPECT_EQ(canonical("split=report,2,rules=A,occupancy=best"),
               "2,occupancy=best,split=report,rules=A");
@@ -209,7 +236,7 @@ TEST(RegisterAllocationConfigTest, SplittingIsBoundedByRoundsAndCopies) {
     // Only what differs, after split=.
     EXPECT_EQ(canonical("2,splitCopies=8,split=merges,splitRounds=16"),
               "2,split=merges,splitCopies=8");
-    EXPECT_EQ(canonical("2,splitCopies=1024,split=all,splitRounds=3"), "2,split=all,splitRounds=3");
+    EXPECT_EQ(canonical("2,splitCopies=1024,split=all,splitRounds=3"), "2,splitRounds=3");
     for (const char* bad : {"splitRounds=0", "splitCopies=", "splitRounds=two", "splitCopies=-1"}) {
         const std::string error = errorOf(bad);
         EXPECT_NE(error.find("a whole number from 1"), std::string::npos) << bad << ": " << error;
@@ -282,11 +309,11 @@ TEST(RegisterAllocationConfigTest, TheToolRefusesModeOff) {
 
 TEST(RegisterAllocationConfigTest, CanonicalSpellingDropsDefaultsAndUsesTheDigit) {
     EXPECT_EQ(canonical("apply"), "2");
-    EXPECT_EQ(canonical("2,classes=vs,allocator=greedy-compact+greedy-compact-largest+"
+    EXPECT_EQ(canonical("2,classes=auto,allocator=greedy-compact+greedy-compact-largest+"
                         "greedy-compact-program"),
               "2");
     EXPECT_EQ(canonical("2,classes=s"), "2,classes=s");
-    EXPECT_EQ(canonical("mode=apply,allocator=greedy-compact,unbankable=auto,quadrant=any"),
+    EXPECT_EQ(canonical("mode=apply,allocator=greedy-compact,unbankable=auto,quadrant=auto"),
               "2,allocator=greedy-compact");
     EXPECT_EQ(canonical("shadow"), "1");
     EXPECT_EQ(canonical("force"), "3");

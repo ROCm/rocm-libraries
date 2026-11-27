@@ -184,10 +184,10 @@ def _register_allocation_warnings(capsys):
 
 def test_register_allocation_configs_with_one_mode_share_a_kernel(capsys):
     # The name records only the mode, so these are one kernel, built with the
-    # first config. classes=vs is the default, and the two spellings of the
+    # first config. classes=auto is the default, and the two spellings of the
     # scalar config are one warning.
     kernels = [_kernel(), _kernel(), _kernel()]
-    kernels[0]["StinkyTofuRegisterAllocation"] = "2,classes=vs"
+    kernels[0]["StinkyTofuRegisterAllocation"] = "2,classes=auto"
     kernels[1]["StinkyTofuRegisterAllocation"] = "2,classes=s"
     kernels[2]["StinkyTofuRegisterAllocation"] = "apply,classes=s"
 

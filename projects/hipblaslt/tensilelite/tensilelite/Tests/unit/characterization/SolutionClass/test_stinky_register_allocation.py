@@ -32,9 +32,14 @@ def make(solution, assembler, isa_info_map):
     ("2,classes=s", "2,classes=s"),
     ("mode=apply,allocator=greedy-compact,unbankable=auto", "2,allocator=greedy-compact"),
     ("off,classes=vs", 0),
-    ("apply,classes=vs", 2),
-    ("classes=vs,2", 2),
-    ("force,unbankable=hold,classes=vs", "3,unbankable=hold"),
+    ("apply,classes=auto", 2),
+    ("classes=auto,2", 2),
+    ("force,unbankable=hold,classes=auto", "3,unbankable=hold"),
+    ("3,classes=auto,matrix=auto,quadrant=auto,split=all", 3),
+    ("apply,classes=vs", "2,classes=vs"),
+    ("2,split=off", "2,split=off"),
+    # The spelling from before matrix=: naming a matrix rule keeps the pin.
+    ("2,matrix=pin,noRule=ProducerPinMatrix", "2,noRule=ProducerPinMatrix"),
 ])
 def test_a_solution_keeps_the_shortest_spelling(make, value, canonical):
     assert make(value)[KEY] == canonical

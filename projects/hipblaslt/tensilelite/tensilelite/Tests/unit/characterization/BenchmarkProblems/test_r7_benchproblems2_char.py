@@ -452,7 +452,7 @@ class TestGenerateForkedSolutions:
         assembler, iim = toolchain
         const = _make_constant_params()
         perms = [
-            {"StinkyTofuRegisterAllocation": "2,classes=vs"},
+            {"StinkyTofuRegisterAllocation": "2,classes=auto"},
             {"StinkyTofuRegisterAllocation": "apply"},
             {"StinkyTofuRegisterAllocation": "2,classes=s"},
         ]
