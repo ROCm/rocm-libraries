@@ -3593,3 +3593,25 @@ TEST_CASE("GEMM: gfx1151 L_mem follows measured memory-only kernels", "[gemm][gf
     REQUIRE(L_mem == Approx(r.memory_only).epsilon(0.20));
   }
 }
+
+TEST_CASE("GEMM: gfx1151 PGR 1 overlaps loads and compute", "[gemm][gfx1151]") {
+  // The measured PGR 1 kernel (37888 x 1606 x 3584) runs at about its compute-only time, so a PGR 1
+  // iteration is modelled like PGR 2, not as loads plus compute as with PGR 0.
+  const auto& r = gfx1151_reference[1];
+  REQUIRE(r.pgr == 1);
+  auto tile = [&](origami::hardware_t::architecture_t arch, int pgr) {
+    const auto hw = origami::hardware_t::get_hardware_for_arch(arch, 40, 65536, 512 * 1024, 2 << 20, 2100000);
+    const auto problem = make_problem(r.m, r.n, r.k);
+    auto config        = gfx1151_reference_config(r);
+    config.tensile().prefetch_global_read = pgr;
+    origami::gemm::context_t ctx(problem, hw, config);
+    return origami::gemm::compute_tile_latency(problem, hw, config, ctx);
+  };
+  using arch_t = origami::hardware_t::architecture_t;
+  CAPTURE(tile(arch_t::gfx1151, 0), tile(arch_t::gfx1151, 1), tile(arch_t::gfx1151, 2));
+  REQUIRE(tile(arch_t::gfx1151, 1) == Approx(tile(arch_t::gfx1151, 2)));
+  REQUIRE(tile(arch_t::gfx1151, 1) < 0.8 * tile(arch_t::gfx1151, 0));
+  // Other architectures keep PGR 1 additive.
+  CAPTURE(tile(arch_t::gfx1150, 1), tile(arch_t::gfx1150, 2));
+  REQUIRE(tile(arch_t::gfx1150, 1) > 1.2 * tile(arch_t::gfx1150, 2));
+}

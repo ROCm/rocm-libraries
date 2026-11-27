@@ -1280,9 +1280,9 @@ static double compute_w4a16_decode_latency(const problem_t& problem,
   // the DRAM stream costs against the waves and against the tiles: 2200 cycles per us, 24%
   // less than the device's 2900.  With the device clock the picks that change get slower,
   // measured 1.04x on gfx1151 and 1.08x on gfx1150 on 1-5 token shapes.  The factor makes up
-  // for the memory rates of hardware_t, which the tile model is calibrated with and which are
-  // wrong on these devices (their DRAM bandwidth is 2.5x too high on gfx1151).  Keep it until
-  // those are fixed, then use the device clock.
+  // for the memory rates of hardware_t that the tile model was calibrated with (DRAM 2.5x too
+  // high on gfx1151 then; corrected since, without refitting the W4A16 constants).  Keep it
+  // until those are refitted, then use the device clock.
   constexpr double CYCLES_PER_US = 2200.0;
   const double m                 = static_cast<double>(problem.size.m);
   const double k                 = static_cast<double>(problem.size.k);
