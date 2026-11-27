@@ -1554,6 +1554,31 @@ The AOT grid is `DGRAD_SMALLC_MFMA_KNOBS` over `DGRAD_SMALLC_MFMA_STEMS`
 by tile efficiency. Case study:
 `library/builders/gfx950/conv_dgrad/dgrad_smallc_mfma_case_study.md`.
 
+### Small-C stem wgrad on MFMA (`WgradSmallcMfmaSpec`)
+
+`library/kernels/common/conv_wgrad_smallc_mfma.py` (C++ twin
+`instance_conv_wgrad_smallc_mfma.h`): the gfx950 fp32 / TF32 weight gradient
+of a stem (`C <= 4` input channels) as one GEMM over the flattened filter,
+`dW[k, (r, s, c)] = sum_q dY[q, k] im2col(X)[q, (r, s, c)]`.
+
+- A block stages the input window of a `tile_h x 32` output tile in LDS once;
+  each lane gathers its X fragment (8 consecutive output pixels of one
+  `(r, s, c)` column, a stride of `S*C`) from it and loads its dY fragment
+  (8 pixels of one dY channel) from global memory.
+- TF32 on an emulated (BF16x3) atom stages the window pre-split: every element
+  is split once into its bf16 `big` / `small` halves, side by side in one
+  dword, and the three physical BF16 MMAs are issued directly (the emulated
+  lowering's values and term order, so the result is bit-for-bit the same).
+- Every wave owns `tiles_m` dY-channel tiles and all column tiles (no
+  cross-wave reduction); a block walks `tiles_per_block` output tiles and adds
+  its accumulators into the fp32 dW with one atomic per element (the caller
+  zeroes dW).
+
+The AOT grid is `WGRAD_SMALLC_MFMA_KNOBS` over `DGRAD_SMALLC_MFMA_STEMS`
+(fp32 / tf32 only; variant `direct_wgrad_smallc_mfma`), filtered per problem
+by tile efficiency. Case study:
+`library/builders/gfx950/conv_wgrad/wgrad_smallc_mfma_case_study.md`.
+
 ### Large dilations (`DirectFwdTapOuterSpec`)
 
 `library/kernels/common/conv_direct_fwd_tapouter_wmma.py` (C++ twin

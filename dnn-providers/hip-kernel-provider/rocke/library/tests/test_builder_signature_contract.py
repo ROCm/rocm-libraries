@@ -352,6 +352,7 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_fwd_small_mfma.FwdSmallcMfmaSpec": ("problem",),
     "kernels.common.conv_fwd_small_mfma.FwdSmallkMfmaSpec": ("problem",),
     "kernels.common.conv_dgrad_smallc_mfma.DgradSmallcMfmaSpec": ("problem",),
+    "kernels.common.conv_wgrad_smallc_mfma.WgradSmallcMfmaSpec": ("problem",),
     "kernels.common.conv_direct_fwd_flex_mfma.FwdFlexMfmaSpec": ("problem",),
     "kernels.common.conv_direct_fwd_pp_mfma.FwdPpMfmaSpec": ("problem",),
     "kernels.common.conv_direct_dw_fwd_wmma.DwFwdWmmaSpec": ("problem",),

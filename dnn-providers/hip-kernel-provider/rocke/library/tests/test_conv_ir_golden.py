@@ -3722,6 +3722,49 @@ def cases():
             build_dgrad_smallc_mfma_case(_prob, **_over),
         )
 
+    # --- conv_wgrad_smallc_mfma: wave64 MFMA small-C stem wgrad (gfx950,
+    # fp32 / tf32, the tf32 window pre-split). No llvm23-gated op, so every
+    # flavor builds them. The C++ twin is gated by
+    # library/tests/parity/conv_wgrad_smallc_mfma_emit.*.
+    def build_wgrad_smallc_mfma_case(prob_kw, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+            from kernels.common.conv_wgrad_smallc_mfma import (
+                WgradSmallcMfmaSpec,
+                build_wgrad_smallc_mfma,
+            )
+
+            p = DirectConvProblem(N=2, H=40, W=48, groups=1, **prob_kw)
+            return build_wgrad_smallc_mfma(
+                WgradSmallcMfmaSpec(problem=p, **spec_kw), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _prob, _over in (
+        (
+            "fp32_c3_k7s2",
+            dict(cpg=3, kpg=64, KH=7, KW=7, PAD=3, stride=2, dtype="fp32"),
+            dict(tile_h=4, tiles_per_block=8),
+        ),
+        (
+            "tf32_c3_k7s2_presplit",
+            dict(cpg=3, kpg=64, KH=7, KW=7, PAD=3, stride=2, dtype="tf32"),
+            dict(tile_h=4, tiles_per_block=32),
+        ),
+        (
+            "fp32_c3_3x3",
+            dict(cpg=3, kpg=64, dtype="fp32"),
+            dict(tile_h=8, tiles_per_block=8),
+        ),
+    ):
+        add(
+            "conv_wgrad_smallc_mfma",
+            f"conv_wgrad_smallc_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_wgrad_smallc_mfma_case(_prob, **_over),
+        )
+
     # --- conv_direct_fwd_tapouter_wmma: tap-outer forward of large dilations
     # (gfx1250). TDM tap windows + wave32 WMMA; every case needs llvm23 (TDM),
     # so the other flavors record them as expected failures. The C++ twin is

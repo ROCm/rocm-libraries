@@ -456,6 +456,34 @@ def conv_dgrad_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     )
 
 
+def conv_wgrad_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`WgradSmallcMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    p = spec.problem
+    return dict(
+        problem=dict(
+            N=p.N,
+            H=p.H,
+            W=p.W,
+            groups=p.groups,
+            cpg=p.cpg,
+            kpg=p.kpg,
+            KH=p.KH,
+            KW=p.KW,
+            PAD=p.PAD,
+            stride=p.stride,
+            dil_h=p.dil_h,
+            dil_w=p.dil_w,
+            dtype=p.dtype,
+        ),
+        name=spec.name,
+        waves=spec.waves,
+        tiles_m=spec.tiles_m,
+        tile_h=spec.tile_h,
+        tiles_per_block=spec.tiles_per_block,
+        wave_size=spec.wave_size,
+    )
+
+
 def conv_dgrad_smallc_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """:class:`DgradSmallcWmmaSpec` -> flat dict (problem nested, dtype included).
     ``sched`` is forwarded as-is; ``None`` means the backend default."""
@@ -1254,6 +1282,42 @@ def lower_conv_dgrad_smallc_mfma(
         py_fn=py_fn,
         cpp_ll_fn=lambda: eng.conv_dgrad_smallc_mfma_lower_llvm(sd, arch=arch),
         cpp_ir_fn=lambda: eng.conv_dgrad_smallc_mfma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_wgrad_smallc_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`WgradSmallcMfmaSpec` (the gfx950 MFMA small-C stem wgrad)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_wgrad_smallc_mfma import build_wgrad_smallc_mfma
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        k = build_wgrad_smallc_mfma(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    eng = import_engine(ENGINE_MODULE)
+    sd = conv_wgrad_smallc_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_wgrad_smallc_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng.conv_wgrad_smallc_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng.conv_wgrad_smallc_mfma_serialize_ir(sd, arch=arch),
         spec_name=name_of(spec),
     )
 

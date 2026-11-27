@@ -165,6 +165,12 @@ bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
                                       bool is_wmma,
                                       bool is_tf32,
                                       const rocke_conv_lds_layout_t* layout);
+/* Python _tf32_presplit_elem: the (big, small) bf16 halves of the fp32
+ * scalar x, with the BF16x3 lowering's values. */
+void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
+                                   rocke_value_t* x,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small);
 void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     rocke_value_t* smem,
                                     rocke_value_t* row,

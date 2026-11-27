@@ -372,10 +372,10 @@ bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
 }
 
 /* Python _tf32_presplit_elem: (big, small) bf16 halves of the fp32 scalar x. */
-static void conv_tf32_presplit_elem(rocke_ir_builder_t* b,
-                                    rocke_value_t* x,
-                                    rocke_value_t** out_big,
-                                    rocke_value_t** out_small)
+void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
+                                   rocke_value_t* x,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small)
 {
     rocke_value_t* rounded = rocke_b_trunc_f32_to_bf16(b, x);
     rocke_value_t* widened = rocke_b_cast_to_f32(b, rounded);
@@ -405,7 +405,7 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
     rocke_value_t* big = NULL;
     rocke_value_t* small = NULL;
     if(n == 1)
-        conv_tf32_presplit_elem(b, v, &big, &small);
+        rocke_conv_tf32_presplit_elem(b, v, &big, &small);
     else
     {
         big = rocke_b_undef_vec(b, rocke_bf16(), n);
@@ -414,7 +414,7 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
         {
             rocke_value_t* hi = NULL;
             rocke_value_t* lo = NULL;
-            conv_tf32_presplit_elem(b, rocke_b_vec_extract(b, v, i), &hi, &lo);
+            rocke_conv_tf32_presplit_elem(b, rocke_b_vec_extract(b, v, i), &hi, &lo);
             big = rocke_b_vec_insert(b, big, hi, i);
             small = rocke_b_vec_insert(b, small, lo, i);
         }

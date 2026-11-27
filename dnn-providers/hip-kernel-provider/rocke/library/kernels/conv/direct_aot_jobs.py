@@ -27,6 +27,7 @@ from kernels.conv.direct_variants import (
     DIRECT_DGRAD_PP_MFMA as _DGRAD_PP_MFMA,
     DIRECT_DGRAD_SMALLC_WMMA as _DGRAD_SMALLC,
     DIRECT_DGRAD_SMALLC_MFMA as _DGRAD_SMALLC_MFMA,
+    DIRECT_WGRAD_SMALLC_MFMA as _WGRAD_SMALLC_MFMA,
     DIRECT_DGRAD_WMMA as _DGRAD_WMMA,
     DIRECT_DEPTHWISE_TILED_DGRAD as _DW_TILED_DGRAD,
     DIRECT_DW_FWD_WMMA as _DW_FWD_WMMA,
@@ -397,6 +398,26 @@ DGRAD_SMALLC_MFMA_KNOBS = (
     (1, 8, 2, 5, 16, 32),
     (1, 8, 3, 5, 16, 32),
     (1, 8, 5, 3, 32, 32),
+)
+# wgrad_smallc_mfma (gfx950, fp32 / tf32): the stems it serves (as
+# DGRAD_SMALLC_MFMA_STEMS) and its (waves, tiles_m, tile_h, tiles_per_block)
+# knobs.
+WGRAD_SMALLC_MFMA_KNOBS = (
+    (4, 1, 2, 2),
+    (4, 1, 2, 4),
+    (4, 1, 2, 8),
+    (4, 1, 2, 16),
+    (4, 1, 2, 32),
+    (4, 1, 4, 2),
+    (4, 1, 4, 4),
+    (4, 1, 4, 8),
+    (4, 1, 4, 16),
+    (4, 1, 4, 32),
+    (4, 1, 8, 2),
+    (4, 1, 8, 4),
+    (4, 1, 8, 8),
+    (4, 1, 8, 16),
+    (4, 1, 8, 32),
 )
 # dgrad_patch_wmma: (waves_c, waves_p, tiles_c, tiles_p, tile_w, r_blk, ck,
 # prefetch). Each tuple fits one block_c = r_blk*P*C (validated per patch
@@ -1764,6 +1785,13 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k, pad, st, c in DGRAD_SMALLC_MFMA_STEMS
         ),
     ),
+    _WGRAD_SMALLC_MFMA: (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=pad, stride=st, cpg=c, kpg=0)
+            for k, pad, st, c in DGRAD_SMALLC_MFMA_STEMS
+        ),
+    ),
     # Tiled wgrad: dense and grouped, channel counts runtime, stride 1.
     "direct_wgrad_tiled": (
         "wgrad",
@@ -2672,6 +2700,16 @@ def _knob_grid(
                 "out_h": oh,
                 "out_w": ow,
             }
+    elif variant == _WGRAD_SMALLC_MFMA:
+        from rocke.core.arch import ArchTarget
+
+        # A wave64 kernel of fp32 storage (fp32 / tf32) only.
+        if ArchTarget.from_gfx(arch).wave_size != 64:
+            return
+        if direct_storage_dtype(dtype) != "fp32":
+            return
+        for w, tm, th, tb in WGRAD_SMALLC_MFMA_KNOBS:
+            yield {"waves": w, "tiles_m": tm, "tile_h": th, "tiles_per_block": tb}
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -3294,7 +3332,7 @@ def probe_problem(
             stride=caps.stride,
             dtype=dtype,
         )
-    if variant in (_DGRAD_PATCH, _DGRAD_SMALLC, _DGRAD_SMALLC_MFMA):
+    if variant in (_DGRAD_PATCH, _DGRAD_SMALLC, _DGRAD_SMALLC_MFMA, _WGRAD_SMALLC_MFMA):
         # Ungrouped stems: dX channels baked, 64 dY channels, a 64x64 image
         # (whole patches for every patch size up to 16 but 14).
         return DirectConvProblem(
