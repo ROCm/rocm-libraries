@@ -1565,6 +1565,29 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     self.assertEqual(trait.skpad, "t")
             self.assertIn("a.hdim_v == 64", pool.render("test"))
 
+    def test_half_qr_tdm_drops_unreachable_unpadded_head(self):
+        for dtype in ("fp16", "bf16"):
+            _, kernels = get_fwd_blobs(
+                ["gfx1250"], f"*_{dtype}_*_qr_tdm_vr_*", 0, [-1], "simplified"
+            )
+            tdm = [k for k in kernels if k.F_pipeline.tag == "qr_tdm"]
+            d32 = [k for k in tdm if k.F_hdim == 32]
+            d192 = [k for k in tdm if k.F_hdim == 192 and k.F_tile.F_bn1 == 128]
+            with self.subTest(dtype=dtype):
+                self.assertTrue(d32 and d192)
+                self.assertEqual(
+                    {(k.F_pipeline.F_dpad, k.F_pipeline.F_dvpad) for k in d32},
+                    {("t", "t")},
+                )
+                self.assertEqual({k.F_pipeline.F_dvpad for k in d192}, {"t"})
+                for hdim in (64, 128, 256):
+                    self.assertTrue(
+                        any(
+                            k.F_pipeline.F_dpad == "f" for k in tdm if k.F_hdim == hdim
+                        ),
+                        hdim,
+                    )
+
     def test_fp16_bf16_d128_sched_emission(self):
         for dtype in ("fp16", "bf16"):
             for receipt, count in ((0, 8), (100, 4), (200, 4), (600, 8)):

@@ -62,6 +62,14 @@ K0_MAX_SUBMAX_MAP = {
 # this; the generic qr fallback keeps the shared rounded map above (160 -> 256).
 TDM_K0_MAX_SUBMAX_MAP = {**K0_MAX_SUBMAX_MAP, 96: 96, 160: 160}
 
+
+def tdm_dv_submax(dtype: str, bk0max: int, bn1: int) -> int:
+    # fp8 qr_tdm checks hdim_v against V's own width (bn1); bk0max is the Q/K head dim and
+    # differs at d192/128. Other dtypes keep the bk0max divisor.
+    width = bn1 if dtype in ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16") else bk0max
+    return TDM_K0_MAX_SUBMAX_MAP[width]
+
+
 # Same RDNA float->bf16 rounding as the CMake targets, for builds that only run generate.py.
 FMHA_FWD_BF16_ROUNDING = """#if !defined(CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT) && (defined(__GFX11__) || defined(__GFX12__))
 #define CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT 5 // CK_TILE_FLOAT_TO_BFLOAT16_STANDARD_CNAN
@@ -507,7 +515,7 @@ class FmhaFwdApiTrait:
                     if self.pipeline_tag == "qr_tdm" and self.dtype in ("fp16", "bf16")
                     else "a.hdim_v % 8 == 0"
                 )
-            return f"a.hdim_v % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
+            return f"a.hdim_v % {tdm_dv_submax(self.dtype, self.bk0max, self.bn1)} == 0"
         elif self.pipeline_tag in [
             "qr",
             "qs",
@@ -2334,6 +2342,23 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return k0_loops == 1
             return k0_loops >= 2
 
+        def check_qr_tdm_unpadded_head_reachable(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            # The unpadded dcheck/dvcheck need hdim % submax == 0, which no head dim in
+            # the bucket meets when submax exceeds the bucket bound (e.g. d32 stored as 64).
+            pipeline, tile = kernel_ctx.pipeline, kernel_ctx.tile
+            if pipeline.tag != "qr_tdm":
+                return True
+            if pipeline.F_dpad == "f" and (
+                TDM_K0_MAX_SUBMAX_MAP[tile.F_bk0max] > problem_ctx.hdim
+            ):
+                return False
+            dv_submax = tdm_dv_submax(problem_ctx.dtype, tile.F_bk0max, tile.F_bn1)
+            if pipeline.F_dvpad == "f" and dv_submax > problem_ctx.hdim_v:
+                return False
+            return True
+
         def check_tile_owner(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
@@ -2347,6 +2372,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         rules.extend(
             [
                 check_gemm0_k,
+                check_qr_tdm_unpadded_head_reachable,
                 check_tile_owner,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
                 check_qr_tdm_sched_codegen_compatibility,
