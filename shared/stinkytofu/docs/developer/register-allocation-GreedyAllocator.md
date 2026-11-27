@@ -295,12 +295,14 @@ The lowest such base wins. Occupants are unbound, counted, and requeued.
 
 Termination needs more than the ordering. Work only ever moves to a block the policy ranks lower, but a requeued block can displace a third one, so a per-block cap plus a global budget of `blocks × kMaxEvictionsPerBlock + 1` bounds the total number of evictions.
 
-With no evictable base the function is refused — there is no splitting and no spilling:
+With no evictable base the function is refused. The allocator neither splits nor spills; under `split=merges`, `RegisterAllocationPass` may split and colour again ([live-range splitting](register-allocation-live-range-splitting.md)):
 
 ```text
-@kernel: no v register is free for %41 and the 3 register(s) tied to it;
-         splitting and spilling are not implemented
+@kernel: no v register is free for %41 and the 3 register(s) tied to it (...);
+         splitting is up to split=, and spilling is not implemented; ...
 ```
+
+When `AllocationContext::splitAdvice` is set, this refusal and the capped phase's also write `SplitAdvice` for a split planner. It names the block that found no base. For every base it could take that values only occupy, the closest first, it also names which values hold them, where each first meets the block, and whether it is pinned. A base that a pinned value holds part of comes last; among the others, fewer registers blocked, fewer values holding them and fewer points shared with the block come first, then the lower base. A run that folded writes none, since its retry is the refusal returned. The design that reads it is [live-range splitting](register-allocation-live-range-splitting.md).
 
 ## 8. Why `greedy` reproduces the input
 

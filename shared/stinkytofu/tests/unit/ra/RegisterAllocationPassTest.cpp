@@ -24,6 +24,7 @@
 
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -904,6 +905,268 @@ TEST_F(RegisterAllocationPassTest, AChainThatEveryAllocatorRefusesNamesEachRefus
     EXPECT_TRUE(func->hasAttachedSSA()) << "nothing was applied";
 }
 
+namespace {
+
+/// Refuses, and when asked says the first value stopped it, as a greedy run
+/// would. Counts the attempts that were asked.
+class AdvisesAndRefuses : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "advises-and-refuses";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        if (context.splitAdvice != nullptr) {
+            ++asked;
+            context.splitAdvice->regClass = RegType::V;
+            context.splitAdvice->width = 1;
+            context.splitAdvice->members.emplace_back(1, 0);
+        }
+        return Expected<AllocationResult>::Error("@" + context.function.getName() + ": refused");
+    }
+    int asked = 0;
+};
+
+/// Runs the pass with \p allocator and the toolchain \p caps, returning what it
+/// wrote to stderr.
+std::string runCapturingRemarks(Function& func, RegisterAllocationOptions options,
+                                std::unique_ptr<RegisterAllocator> allocator,
+                                const AsmCapsConfig& caps = {}) {
+    PassContext passCtx;
+    passCtx.setRemarksEnabled(true);
+    passCtx.setAsmCapsConfig(caps);
+    AnalysisManager am;
+    registerAllAnalyses(am);
+    std::ostringstream captured;
+    std::streambuf* previous = std::cerr.rdbuf(captured.rdbuf());
+    createRegisterAllocationPass(std::move(options), std::move(allocator))->run(func, passCtx, am);
+    std::cerr.rdbuf(previous);
+    return captured.str();
+}
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, SplitReportAdvisesARefusalAndEditsNothing) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    const std::string before = physicalIR(*func);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.split = RegisterAllocationOptions::Split::Report;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<AdvisesAndRefuses>());
+
+    EXPECT_TRUE(contains(text, "missed: RegisterAllocation: @kernel: refused\n")) << text;
+    // The advice names no base, so no kind of split can be planned for it.
+    EXPECT_TRUE(contains(text, "@kernel: split advice for %1 (1 unit): no split, because")) << text;
+    EXPECT_TRUE(contains(text,
+                         "@kernel: split advice: merge 0 (0 ready), region 0, local 0 (0 ready), "
+                         "use 0, none 1"))
+        << text;
+    EXPECT_TRUE(func->hasAttachedSSA()) << "nothing was applied";
+    func->clearAttachedSSA();
+    EXPECT_EQ(physicalIR(*func), before);
+}
+
+TEST_F(RegisterAllocationPassTest, WithoutSplittingNoAllocatorIsAskedWhatStoppedIt) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    auto allocator = std::make_unique<AdvisesAndRefuses>();
+    AdvisesAndRefuses* refusing = allocator.get();
+    PassContext passCtx;
+    passCtx.setRemarksEnabled(true);
+    AnalysisManager am;
+    registerAllAnalyses(am);
+    std::ostringstream captured;
+    std::streambuf* previous = std::cerr.rdbuf(captured.rdbuf());
+    std::unique_ptr<Pass> pass = createRegisterAllocationPass(legacyApply(), std::move(allocator));
+    pass->run(*func, passCtx, am);
+    std::cerr.rdbuf(previous);
+
+    EXPECT_EQ(refusing->asked, 0);
+    EXPECT_FALSE(contains(captured.str(), "split advice")) << captured.str();
+}
+
+TEST_F(RegisterAllocationPassTest, SplitMergesSaysWhyItSplitNothing) {
+    // The advice names no base, so no split is ready. Nothing is inserted, the
+    // refusal says splitting found nothing to make, and a SplitNotKept remark
+    // says why for the one plan.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    const std::string before = physicalIR(*func);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.split = RegisterAllocationOptions::Split::Merges;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<AdvisesAndRefuses>());
+
+    EXPECT_TRUE(contains(text,
+                         "@kernel: refused\n  split: no split the refusals name is built "
+                         "and allowed\n"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "missed: RegisterAllocation: @kernel: did not split %1 (1 unit): "
+                         "no split, because"))
+        << text;
+    EXPECT_FALSE(contains(text, "split advice")) << text;
+    ASSERT_TRUE(func->hasAttachedSSA());
+    func->clearAttachedSSA();
+    EXPECT_EQ(physicalIR(*func), before);
+}
+
+TEST_F(RegisterAllocationPassTest, SplitMergesInAShadowRunOnlyAdvises) {
+    // A shadow run must leave the program alone, so it says what it would
+    // split as split=report does.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.split = RegisterAllocationOptions::Split::Merges;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<AdvisesAndRefuses>());
+
+    EXPECT_TRUE(contains(text, "@kernel: split advice for %1 (1 unit): no split, because")) << text;
+    EXPECT_FALSE(contains(text, "split:")) << text;
+    EXPECT_FALSE(contains(text, "did not split")) << text;
+}
+
+TEST_F(RegisterAllocationPassTest, AChainThatColoursGivesNoSplitAdvice) {
+    AllocatorRegistry::registerAllocator("test-advises-and-refuses",
+                                         [] { return std::make_unique<AdvisesAndRefuses>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-advises-and-refuses+legacy";
+    options.split = RegisterAllocationOptions::Split::Report;
+    const std::string text = runPassCapturingRemarks(*func, options);
+
+    EXPECT_TRUE(contains(text, "with legacy after advises-and-refuses refused")) << text;
+    EXPECT_FALSE(contains(text, "split advice")) << text;
+}
+
+namespace {
+
+/// Refuses whenever VGPRs are in scope, as a crowded vector file would, and
+/// says so when asked; colours what is left with the compacting greedy.
+class RefusesVectors : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "refuses-vectors";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return compacting_.capabilities();
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        if (!context.scope.classes().contains(RegType::V)) return compacting_.allocate(context);
+        if (context.splitAdvice != nullptr) {
+            context.splitAdvice->regClass = RegType::V;
+            context.splitAdvice->width = 1;
+            context.splitAdvice->members.emplace_back(1, 0);
+        }
+        return Expected<AllocationResult>::Error("@" + context.function.getName() +
+                                                 ": no v register is free");
+    }
+
+   private:
+    CompactingGreedyAllocator compacting_;
+};
+
+/// v4, v5 and v6, each read into a scalar made high in the file.
+void buildVectorsReadIntoHighScalars(BasicBlock* entry) {
+    AsmIRBuilder builder(*entry, kRaTestArch);
+    for (const int vgpr : {4, 5, 6}) {
+        StinkyInstruction* mov = builder.create(getMCIDByUOp(GFX::v_mov_b32, kRaTestArch));
+        mov->addDestReg(StinkyRegister("v", vgpr, 1));
+        mov->addSrcReg(StinkyRegister(0));
+    }
+    for (const int vgpr : {4, 5, 6}) {
+        StinkyInstruction* read =
+            builder.create(getMCIDByUOp(GFX::v_readfirstlane_b32, kRaTestArch));
+        read->addDestReg(StinkyRegister("s", 36 + vgpr, 1));
+        read->addSrcReg(StinkyRegister("v", vgpr, 1));
+    }
+}
+
+RegisterAllocationOptions bothClassesApplied() {
+    RegisterAllocationOptions options;
+    options.allocate = RegClassSet::all();
+    options.applyToOperands = true;
+    return options;
+}
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, ClassesAutoColoursTheScalarsAloneWhenBothClassesAreRefused) {
+    // Colouring both classes is refused. classes=auto still colours the
+    // scalars, which compaction moves down, and leaves every vector where the
+    // producer put it.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<RefusesVectors>());
+
+    EXPECT_TRUE(contains(text, "missed: RegisterAllocation: @kernel: no v register is free\n"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "with refuses-vectors, SGPRs alone, since colouring both classes was "
+                         "refused"))
+        << text;
+    EXPECT_FALSE(func->hasAttachedSSA()) << "the scalar colouring was applied";
+    const std::string ir = physicalIR(*func);
+    for (const int vgpr : {4, 5, 6}) {
+        const std::string kept = "v" + std::to_string(vgpr) + " = \"st.v_mov_b32\"(0)";
+        EXPECT_TRUE(contains(ir, kept)) << kept << "\n" << ir;
+        EXPECT_TRUE(contains(ir, "\"st.v_readfirstlane_b32\"(v" + std::to_string(vgpr) + ")"))
+            << ir;
+    }
+    EXPECT_FALSE(contains(ir, "s40")) << ir;
+}
+
+TEST_F(RegisterAllocationPassTest, WithoutClassesAutoAVectorRefusalLeavesTheScalarsAsWritten) {
+    buildVectorsReadIntoHighScalars(block("entry"));
+    const std::string before = physicalIR(*func);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const std::string text =
+        runCapturingRemarks(*func, bothClassesApplied(), std::make_unique<RefusesVectors>());
+
+    EXPECT_TRUE(contains(text, "missed: RegisterAllocation: @kernel: no v register is free\n"))
+        << text;
+    EXPECT_FALSE(contains(text, "SGPRs alone")) << text;
+    ASSERT_TRUE(func->hasAttachedSSA()) << "nothing was applied";
+    func->clearAttachedSSA();
+    EXPECT_EQ(physicalIR(*func), before);
+}
+
+TEST_F(RegisterAllocationPassTest, ClassesAutoSaysWhatSplittingMadeOfTheRefusalFirst) {
+    // Under split=merges the refusal of both classes is planned for first. No
+    // split reaches it, so the scalars are coloured alone, and the remarks say
+    // what was not split, as a refusal's would.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    options.split = RegisterAllocationOptions::Split::Merges;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<RefusesVectors>());
+
+    EXPECT_TRUE(contains(text, "\n  split: no split the refusals name is built and allowed"))
+        << text;
+    EXPECT_TRUE(contains(text, "missed: RegisterAllocation: @kernel: did not split")) << text;
+    EXPECT_TRUE(contains(text, ", SGPRs alone, since colouring both classes was refused")) << text;
+    EXPECT_FALSE(contains(text, "round(s) of splitting")) << text;
+    EXPECT_FALSE(func->hasAttachedSSA());
+}
+
 TEST_F(RegisterAllocationPassTest, TheReportPredictsVgprMsbSwitchesOnlyWhereBanksAreSelected) {
     // In a loop, src1 in bank 2 and then in bank 3: the first instruction sets
     // the word and the second changes it. The legacy colouring is the
@@ -1266,4 +1529,190 @@ TEST_F(RegisterAllocationPassTest, MatrixShapeColoursAsNamingTheGfx1250RulesDoes
     // If the pin ever colours this the same way, the test has stopped telling
     // the placements apart.
     EXPECT_NE(byShape->toString(), pinned->toString());
+}
+
+namespace {
+
+using Quadrant = RegisterAllocationOptions::Quadrant;
+
+/// Colours as the producer did under one bank choice only, read from the
+/// context as the greedy reads it, and records the choice of every attempt.
+class ColoursUnderOneBank : public RegisterAllocator {
+   public:
+    explicit ColoursUnderOneBank(std::optional<Quadrant> colours) : colours_(colours) {}
+    const char* name() const override {
+        return "colours-under-one-bank";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        const Quadrant bank = context.bankCost != nullptr      ? Quadrant::Plan
+                              : context.preferProducerQuadrant ? Quadrant::Prefer
+                                                               : Quadrant::Any;
+        tried.push_back(bank);
+        if (colours_ != bank) {
+            return Expected<AllocationResult>::Error("@" + context.function.getName() +
+                                                     ": no room in the banks");
+        }
+        return createLegacyColoring(context.function);
+    }
+    std::vector<Quadrant> tried;
+
+   private:
+    std::optional<Quadrant> colours_;
+};
+
+AsmCapsConfig withVgprBanks() {
+    AsmCapsConfig caps;
+    caps.vgprMsbMode = VgprMsbMode::Msb16;
+    return caps;
+}
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoTriesPreferAndThenPlanOnlyAfterAnyIsRefused) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+
+    ColoursUnderOneBank planned(Quadrant::Plan);
+    ASSERT_TRUE(allocateRegisters(*func, planned, options).hasValue());
+    EXPECT_EQ(planned.tried,
+              (std::vector<Quadrant>{Quadrant::Any, Quadrant::Prefer, Quadrant::Plan}));
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoIsAnyWhenAnyColours) {
+    // What colours today is coloured the same way.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+
+    ColoursUnderOneBank lowest(Quadrant::Any);
+    ASSERT_TRUE(allocateRegisters(*func, lowest, options).hasValue());
+    EXPECT_EQ(lowest.tried, (std::vector<Quadrant>{Quadrant::Any}));
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoIsAnyAloneWhereNoBankIsSelected) {
+    // Without s_set_vgpr_msb the other choices colour as Any does, so they are
+    // not tried, and the refusal is Any's as it is.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+
+    ColoursUnderOneBank preferred(Quadrant::Prefer);
+    Expected<AllocationResult> result = allocateRegisters(*func, preferred, options);
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.getError(), "@kernel: no room in the banks");
+    EXPECT_EQ(preferred.tried, (std::vector<Quadrant>{Quadrant::Any}));
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoNamesTheRefusalOfEachBankChoice) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+
+    ColoursUnderOneBank never(std::nullopt);
+    Expected<AllocationResult> result = allocateRegisters(*func, never, options);
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.getError(),
+              "@kernel: refused under every bank choice quadrant=auto tries\n"
+              "  quadrant=any: no room in the banks\n"
+              "  quadrant=prefer: no room in the banks\n"
+              "  quadrant=plan: no room in the banks");
+}
+
+namespace {
+
+/// Colours as the producer did, except that the first value an instruction
+/// defines in a VGPR goes to v700, which leaves room for one wave.
+class ColoursHigh : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "colours-high";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        AllocationResult coloured = createLegacyColoring(context.function);
+        const SSAArena& arena = context.function.ssaArena();
+        for (SSAValueID id = 1; id <= coloured.valueCount(); ++id) {
+            const StinkySSAValue* value = arena.get(id);
+            if (value == nullptr || value->defOp() == nullptr || !coloured.isAssigned(id) ||
+                coloured.assignmentOf(id).type != RegType::V)
+                continue;
+            coloured.assign(id, RegKey{RegType::V, 700, RegHalf::NONE});
+            break;
+        }
+        return coloured;
+    }
+};
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, OccupancyBestKeepsTheColouringThatRunsMoreWaves) {
+    AllocatorRegistry::registerAllocator("test-colours-high",
+                                         [] { return std::make_unique<ColoursHigh>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-colours-high+legacy";
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text, "with legacy, for ")) << text;
+    EXPECT_TRUE(contains(text, " waves, since colours-high ran 1\n")) << text;
+    EXPECT_FALSE(func->hasAttachedSSA());
+    EXPECT_FALSE(contains(physicalIR(*func), "v700")) << physicalIR(*func);
+}
+
+TEST_F(RegisterAllocationPassTest, OccupancyFirstKeepsTheFirstColouring) {
+    AllocatorRegistry::registerAllocator("test-colours-high",
+                                         [] { return std::make_unique<ColoursHigh>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-colours-high+legacy";
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text, "with colours-high\n")) << text;
+    EXPECT_TRUE(contains(physicalIR(*func), "v700")) << physicalIR(*func);
+}
+
+TEST_F(RegisterAllocationPassTest, OccupancyBestLooksNoFurtherWhenThePeakIsReached) {
+    // The first colouring runs every wave the peak allows, so nothing else is
+    // tried, and the summary is the one occupancy=first gives.
+    AllocatorRegistry::registerAllocator("test-colours-high",
+                                         [] { return std::make_unique<ColoursHigh>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "legacy+test-colours-high";
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text, "with legacy\n")) << text;
+    EXPECT_FALSE(contains(text, " waves, since ")) << text;
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoSaysWhichBankChoiceColoured) {
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+
+    const std::string text = runCapturingRemarks(
+        *func, options, std::make_unique<ColoursUnderOneBank>(Quadrant::Prefer), withVgprBanks());
+    EXPECT_TRUE(contains(text,
+                         "with colours-under-one-bank, with quadrant=prefer, since "
+                         "quadrant=any refused"))
+        << text;
 }

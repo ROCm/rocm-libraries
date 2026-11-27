@@ -101,6 +101,15 @@ STINKYTOFU_EXPORT const char* unbankableOperandsName(
 /// or "auto".
 STINKYTOFU_EXPORT const char* matrixPlacementName(RegisterAllocationOptions::Matrix placement);
 
+/// How the configuration spells \p quadrant: "any", "prefer", "plan" or "auto".
+STINKYTOFU_EXPORT const char* quadrantName(RegisterAllocationOptions::Quadrant quadrant);
+
+/// How the configuration spells \p occupancy: "first" or "best".
+STINKYTOFU_EXPORT const char* occupancyName(RegisterAllocationOptions::Occupancy occupancy);
+
+/// How the configuration spells \p split: "off", "report", "merges" or "all".
+STINKYTOFU_EXPORT const char* splitName(RegisterAllocationOptions::Split split);
+
 /// Parse a class list such as "vs", "v" or "s". Empty, or any other letter,
 /// is nullopt, so a typo is reported rather than selecting something else.
 STINKYTOFU_EXPORT std::optional<RegClassSet> parseRegClasses(std::string_view spec);

@@ -28,7 +28,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -121,6 +123,44 @@ std::string valueName(SSAValueID id) {
     return "%" + std::to_string(id);
 }
 
+/// The first stretch where \p a and \p b are both live, or an empty segment
+/// when they never are.
+LiveSegment firstOverlap(const LiveRange& a, const LiveRange& b) {
+    const std::span<const LiveSegment> left = a.segments();
+    const std::span<const LiveSegment> right = b.segments();
+    size_t i = 0;
+    size_t j = 0;
+    while (i < left.size() && j < right.size()) {
+        const SlotIndex start = std::max(left[i].start, right[j].start);
+        const SlotIndex end = std::min(left[i].end, right[j].end);
+        if (start < end) return {start, end};
+        if (left[i].end < right[j].end)
+            ++i;
+        else
+            ++j;
+    }
+    return {};
+}
+
+/// How many points \p a and \p b are both live at.
+SlotIndex sharedLength(const LiveRange& a, const LiveRange& b) {
+    const std::span<const LiveSegment> left = a.segments();
+    const std::span<const LiveSegment> right = b.segments();
+    SlotIndex shared = 0;
+    size_t i = 0;
+    size_t j = 0;
+    while (i < left.size() && j < right.size()) {
+        const SlotIndex start = std::max(left[i].start, right[j].start);
+        const SlotIndex end = std::min(left[i].end, right[j].end);
+        if (start < end) shared += end - start;
+        if (left[i].end < right[j].end)
+            ++i;
+        else
+            ++j;
+    }
+    return shared;
+}
+
 class Greedy {
    public:
     /// \p followHints decides whether a block prefers the register it was lifted
@@ -172,6 +212,9 @@ class Greedy {
     }
 
     Expected<AllocationResult> run() {
+        // A run the caller retries may have refused before this one, so its
+        // advice would describe a colouring nobody returns.
+        if (context_.splitAdvice != nullptr) *context_.splitAdvice = {};
         if (context_.function.ssaArena().valueCount() == 0)
             return AllocationResult(context_.function);
 
@@ -796,6 +839,70 @@ class Greedy {
         return detail;
     }
 
+    /// Write down what stopped \p block for a split planner: at every base it
+    /// could reach, which values hold the registers it needs and where they
+    /// meet it, the closest base first. \p capped says it was refused under its
+    /// ceiling.
+    ///
+    /// Skipped for a run that folded, for the reason refusalDetail is: the
+    /// caller retries it without folding, so the advice has to come from the
+    /// run whose refusal is returned.
+    void adviseSplit(const Block& block, bool capped) const {
+        SplitAdvice* advice = context_.splitAdvice;
+        if (advice == nullptr || foldedAny_) return;
+        *advice = {};
+        advice->regClass = block.regClass;
+        advice->width = block.width;
+        advice->ceiling = block.maxIndex;
+        advice->capped = capped;
+        for (const Member& member : block.members)
+            advice->members.emplace_back(member.value, member.offset);
+
+        const std::optional<uint32_t> highest = highestBaseFor(block);
+        if (!highest.has_value()) return;
+        // How close a base came, smallest first: whether a value no split moves
+        // holds part of it, then the registers blocked, the values holding them,
+        // and the points those values share with the block.
+        using Closeness = std::tuple<bool, size_t, size_t, SlotIndex>;
+        const auto distinct = [](auto& items) {
+            std::sort(items.begin(), items.end());
+            return static_cast<size_t>(std::unique(items.begin(), items.end()) - items.begin());
+        };
+        // Bases come in ascending order, so a stable sort keeps the lower of two
+        // equally close bases first.
+        std::vector<std::pair<Closeness, SplitAdvice::Base>> found;
+        for (uint32_t base = 0; base <= *highest; ++base) {
+            if (!reachableAt(block, base)) continue;
+            SplitAdvice::Base candidate{base, {}};
+            bool pinnedAny = false;
+            SlotIndex shared = 0;
+            std::vector<uint32_t> blocked;
+            std::vector<SSAValueID> holding;
+            for (const Member& member : block.members) {
+                const uint32_t index = base + member.offset;
+                std::vector<SSAValueID> holders;
+                matrix_.collectConflicts(block.regClass, index, rangeOf(member.value), holders);
+                for (const SSAValueID holder : holders) {
+                    const size_t owner = blockIndexOf_[holder];
+                    const bool pinned = owner != kNoBlock && blocks_[owner].pinReason != nullptr;
+                    candidate.blockers.push_back(
+                        {member.value, holder, index,
+                         firstOverlap(rangeOf(member.value), rangeOf(holder)), pinned});
+                    pinnedAny = pinnedAny || pinned;
+                    shared += sharedLength(rangeOf(member.value), rangeOf(holder));
+                    blocked.push_back(index);
+                    holding.push_back(holder);
+                }
+            }
+            if (candidate.blockers.empty()) continue;
+            found.emplace_back(Closeness{pinnedAny, distinct(blocked), distinct(holding), shared},
+                               std::move(candidate));
+        }
+        std::stable_sort(found.begin(), found.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& [closeness, base] : found) advice->bases.push_back(std::move(base));
+    }
+
     /// Tightest index any member of \p block may occupy, or nullopt when no
     /// member is limited.
     ///
@@ -960,6 +1067,7 @@ class Greedy {
         for (size_t index : capped) {
             Block& block = blocks_[index];
             if (tryPlace(block)) continue;
+            adviseSplit(block, /*capped=*/true);
             // Distinct from the pressure refusal below: nothing has been placed
             // here except pinned blocks, so the reachable bank really is full
             // rather than merely full by the time this block was reached.
@@ -1021,17 +1129,19 @@ class Greedy {
 
             const std::optional<uint32_t> evictBase = findEvictableBase(block);
             if (!evictBase.has_value() || evictionBudget == 0) {
+                adviseSplit(block, /*capped=*/false);
                 return refuse(block,
                               "no " + regTypeToString(block.regClass) + " register is free for " +
                                   valueName(block.leader) +
                                   (block.width > 1 ? " and the " + std::to_string(block.width - 1) +
                                                          " register(s) tied to it"
                                                    : "") +
-                                  "; splitting and spilling are not implemented" +
                                   // How many bases it ever had, so a reader can tell a
                                   // full file from a shape with almost nowhere to go.
                                   " (" + std::to_string(block.placementFreedom) +
-                                  " legal base(s) before occupancy)" + refusalDetail(block));
+                                  " legal base(s) before occupancy)" +
+                                  "; splitting is up to split=, and spilling is not implemented" +
+                                  refusalDetail(block));
             }
 
             for (size_t occupant : occupantsAt(block, *evictBase)) {

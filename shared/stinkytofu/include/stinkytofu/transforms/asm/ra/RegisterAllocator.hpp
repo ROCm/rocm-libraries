@@ -29,7 +29,11 @@
 // write srcRegs/destRegs. Those belong to AllocationConstraints,
 // AllocationVerifier, and destroyAttachedSSA.
 
+#include <cstddef>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "stinkytofu/Export.hpp"
 #include "stinkytofu/analysis/asm/ssa/SSALiveIntervals.hpp"
@@ -54,6 +58,49 @@ struct PlanOutcome {
     /// Why placing by the plan was refused, when the colouring returned was
     /// made without it.
     std::string dropped;
+};
+
+/// What stopped a refused colouring, in the terms a split planner needs: the
+/// block that found no base and, at every base it could take, which values
+/// hold the registers it needs and where they meet it. Filled by an allocator
+/// that refuses (docs/developer/register-allocation-live-range-splitting.md).
+struct SplitAdvice {
+    /// A value holding a register the failed block needs, at one base.
+    struct Blocker {
+        /// The failed block's value it meets.
+        SSAValueID member = kInvalidSSAValueID;
+        /// The value holding the register.
+        SSAValueID value = kInvalidSSAValueID;
+        uint32_t index = 0;
+        /// Where the two first meet.
+        LiveSegment overlap;
+        /// Pinned or held, so no split moves it.
+        bool pinned = false;
+    };
+
+    /// One base the failed block could take, and what holds it there.
+    struct Base {
+        uint32_t base = 0;
+        std::vector<Blocker> blockers;
+    };
+
+    RegType regClass = RegType::UNKNOWN;
+    /// The failed block's members, each at its offset from the block's base.
+    std::vector<std::pair<SSAValueID, uint32_t>> members;
+    uint32_t width = 0;
+    /// The tightest index any member may occupy.
+    std::optional<uint32_t> ceiling;
+    /// Refused under its ceiling, before the queue, rather than by pressure.
+    bool capped = false;
+    /// Every base it could take that values only occupy, the closest first.
+    /// Bases where a pinned or held value blocks a register come last; then
+    /// fewest registers blocked, fewest values holding them, fewest points
+    /// those values share with the block, and the lowest base.
+    std::vector<Base> bases;
+
+    bool empty() const {
+        return members.empty();
+    }
 };
 
 /// Everything an allocator may read. Const on purpose: no allocator mutates IR.
@@ -86,6 +133,10 @@ struct AllocationContext {
 
     /// Where a policy that plans says what its plan came to. May be null.
     PlanOutcome* planOutcome = nullptr;
+
+    /// Where a policy that refuses says what stopped it, for a split planner.
+    /// May be null. Writing it is not editing IR.
+    SplitAdvice* splitAdvice = nullptr;
 
     /// When non-empty, the file a policy may write its placement table to
     /// (RegisterAllocationOptions::blockDumpPrefix).

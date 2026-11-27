@@ -110,6 +110,38 @@ TEST(RegisterAllocationConfigTest, TheQuadrantCanBePlanned) {
     EXPECT_EQ(canonical("3,quadrant=prefer"), "3,quadrant=prefer");
 }
 
+TEST(RegisterAllocationConfigTest, OccupancyKeepsTheFirstColouringUnlessAskedForTheBest) {
+    using Occupancy = RegisterAllocationOptions::Occupancy;
+    EXPECT_EQ(parsed("").options.occupancy, Occupancy::First);
+    EXPECT_EQ(parsed("occupancy=best").options.occupancy, Occupancy::Best);
+    EXPECT_EQ(parsed("occupancy=best", Dialect::Tool).options.occupancy, Occupancy::Best);
+    EXPECT_EQ(canonical("3,occupancy=first"), "3");
+    // After quadrant=.
+    EXPECT_EQ(canonical("occupancy=best,3,quadrant=auto"), "3,quadrant=auto,occupancy=best");
+    EXPECT_NE(errorOf("occupancy=most").find("first or best"), std::string::npos);
+}
+
+TEST(RegisterAllocationConfigTest, SplitLoopCopiesBoundsTheCopiesKeptInLoops) {
+    EXPECT_EQ(parsed("").options.splitLoopCopies, 256u);
+    EXPECT_EQ(parsed("splitLoopCopies=0").options.splitLoopCopies, 0u);
+    EXPECT_EQ(parsed("split=all,splitLoopCopies=8").options.splitLoopCopies, 8u);
+    // After splitCopies=.
+    EXPECT_EQ(canonical("2,splitLoopCopies=8,split=all,splitCopies=8"),
+              "2,split=all,splitCopies=8,splitLoopCopies=8");
+    EXPECT_EQ(canonical("2,split=all,splitLoopCopies=256"), "2,split=all");
+    for (const char* bad : {"splitLoopCopies=", "splitLoopCopies=-1", "splitLoopCopies=many"}) {
+        const std::string error = errorOf(bad);
+        EXPECT_NE(error.find("a whole number from 0"), std::string::npos) << bad << ": " << error;
+    }
+}
+
+TEST(RegisterAllocationConfigTest, TheQuadrantCanBeChosenAtARefusal) {
+    EXPECT_EQ(parsed("quadrant=auto").options.quadrant, Quadrant::Auto);
+    EXPECT_EQ(parsed("quadrant=auto", Dialect::Tool).options.quadrant, Quadrant::Auto);
+    EXPECT_EQ(canonical("quadrant=auto,3"), "3,quadrant=auto");
+    EXPECT_EQ(canonical("3,quadrant=any"), "3");
+}
+
 TEST(RegisterAllocationConfigTest, TheMatrixPlacementDefaultsToThePin) {
     EXPECT_EQ(parsed("").options.matrix, Matrix::Pin);
     EXPECT_EQ(parsed("", Dialect::Tool).options.matrix, Matrix::Pin);
@@ -127,6 +159,61 @@ TEST(RegisterAllocationConfigTest, TheMatrixPlacementIsSpelledOnlyWhenItIsNotThe
     EXPECT_EQ(canonical("quadrant=plan,3,matrix=auto,unbankable=hold"),
               "3,unbankable=hold,matrix=auto,quadrant=plan");
     EXPECT_EQ(canonical(canonical("3,matrix=auto,quadrant=plan")), "3,matrix=auto,quadrant=plan");
+}
+
+TEST(RegisterAllocationConfigTest, ClassesAutoColoursBothClassesAndFallsBackToTheScalars) {
+    EXPECT_FALSE(parsed("").options.scalarsAlone);
+    const RegisterAllocationConfig kernel = parsed("3,classes=auto");
+    EXPECT_EQ(kernel.options.allocate, RegClassSet::all());
+    EXPECT_TRUE(kernel.options.scalarsAlone);
+    const RegisterAllocationConfig tool = parsed("apply,classes=auto", Dialect::Tool);
+    EXPECT_EQ(tool.options.allocate, RegClassSet::all());
+    EXPECT_TRUE(tool.options.scalarsAlone);
+    // The last classes= wins, auto or not.
+    EXPECT_FALSE(parsed("classes=auto,classes=vs").options.scalarsAlone);
+    EXPECT_TRUE(parsed("classes=v,classes=auto").options.scalarsAlone);
+    EXPECT_EQ(canonical("3,classes=auto"), "3,classes=auto");
+    EXPECT_EQ(canonical("3,classes=vs"), "3");
+    EXPECT_EQ(canonical(canonical("split=merges,2,classes=auto")), "2,classes=auto,split=merges");
+}
+
+TEST(RegisterAllocationConfigTest, SplittingIsOffUntilAskedFor) {
+    using Split = RegisterAllocationOptions::Split;
+    EXPECT_EQ(parsed("").options.split, Split::Off);
+    EXPECT_EQ(parsed("split=off").options.split, Split::Off);
+    EXPECT_EQ(parsed("split=report").options.split, Split::Report);
+    EXPECT_EQ(parsed("split=merges").options.split, Split::Merges);
+    EXPECT_EQ(parsed("split=all").options.split, Split::All);
+    // The rounds run inside the allocation pass, so the tool takes it too.
+    EXPECT_EQ(parsed("split=merges", Dialect::Tool).options.split, Split::Merges);
+    EXPECT_EQ(parsed("split=all", Dialect::Tool).options.split, Split::All);
+    EXPECT_EQ(canonical("2,split=off"), "2");
+    EXPECT_EQ(canonical("split=all,2"), "2,split=all");
+    // After occupancy= and before the rule lists.
+    EXPECT_EQ(canonical("split=report,2,rules=A,occupancy=best"),
+              "2,occupancy=best,split=report,rules=A");
+    EXPECT_NE(errorOf("split=some").find("off, report, merges or all"), std::string::npos);
+    // Designed, but not built: refused by name rather than read as another kind.
+    const std::string loops = errorOf("split=loops");
+    EXPECT_NE(loops.find("not built yet"), std::string::npos) << loops;
+}
+
+TEST(RegisterAllocationConfigTest, SplittingIsBoundedByRoundsAndCopies) {
+    const RegisterAllocationOptions defaults = parsed("").options;
+    EXPECT_EQ(defaults.splitRounds, 16u);
+    EXPECT_EQ(defaults.splitCopies, 1024u);
+    const RegisterAllocationOptions bounded =
+        parsed("split=merges,splitRounds=1,splitCopies=8").options;
+    EXPECT_EQ(bounded.splitRounds, 1u);
+    EXPECT_EQ(bounded.splitCopies, 8u);
+    // Only what differs, after split=.
+    EXPECT_EQ(canonical("2,splitCopies=8,split=merges,splitRounds=16"),
+              "2,split=merges,splitCopies=8");
+    EXPECT_EQ(canonical("2,splitCopies=1024,split=all,splitRounds=3"), "2,split=all,splitRounds=3");
+    for (const char* bad : {"splitRounds=0", "splitCopies=", "splitRounds=two", "splitCopies=-1"}) {
+        const std::string error = errorOf(bad);
+        EXPECT_NE(error.find("a whole number from 1"), std::string::npos) << bad << ": " << error;
+    }
 }
 
 TEST(RegisterAllocationConfigTest, AMatrixPlacementOtherThanThePinCannotNameAMatrixRule) {
@@ -159,8 +246,8 @@ TEST(RegisterAllocationConfigTest, AnUnknownWordIsAnErrorThatNamesIt) {
 
 TEST(RegisterAllocationConfigTest, ABadValueSaysWhatTheKeyTakes) {
     EXPECT_NE(errorOf("unbankable=freeze").find("hold, allocate or auto"), std::string::npos);
-    EXPECT_NE(errorOf("classes=x").find("s, v or vs"), std::string::npos);
-    EXPECT_NE(errorOf("quadrant=strict").find("any, prefer or plan"), std::string::npos);
+    EXPECT_NE(errorOf("classes=x").find("s, v, vs or auto"), std::string::npos);
+    EXPECT_NE(errorOf("quadrant=strict").find("any, prefer, plan or auto"), std::string::npos);
     EXPECT_NE(errorOf("matrix=free").find("pin, accumulators, shape or auto"), std::string::npos);
     EXPECT_NE(errorOf("mode=7").find("0..3"), std::string::npos);
     EXPECT_NE(errorOf("pinReg=x3").find("'x3'"), std::string::npos);
@@ -225,6 +312,7 @@ TEST(RegisterAllocationConfigTest, CanonicalSpellingKeepsTheAllocatorChainInOrde
 TEST(RegisterAllocationConfigTest, CanonicalSpellingParsesBackToItself) {
     for (const char* text : {"apply", "shadow,classes=vs", "force,unbankable=allocate,noVerify",
                              "2,quadrant=prefer,pinReg=s4+s0:1,regionEnd=^loop",
+                             "2,split=merges,splitRounds=2,splitCopies=16",
                              "1,allocator=greedy-compact-freedom+greedy,rules=all,ruleAudit"}) {
         const std::string once = canonical(text);
         EXPECT_EQ(canonical(once), once) << text;

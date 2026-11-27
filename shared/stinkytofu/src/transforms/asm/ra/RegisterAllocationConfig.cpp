@@ -22,7 +22,9 @@ namespace {
 using Mode = RegisterAllocationMode;
 using Unbankable = RegisterAllocationOptions::UnbankableOperands;
 using Quadrant = RegisterAllocationOptions::Quadrant;
+using Occupancy = RegisterAllocationOptions::Occupancy;
 using Matrix = RegisterAllocationOptions::Matrix;
+using Split = RegisterAllocationOptions::Split;
 
 // What a kernel gets when its configuration names no classes or allocator.
 constexpr RegClassSet kKernelClasses = RegClassSet::all();
@@ -105,6 +107,23 @@ bool isToolOnlyKey(std::string_view key) {
            key == "dumpBlocks";
 }
 
+/// \p text as a count of at least 1, or nullopt.
+std::optional<uint32_t> wholeCount(std::string_view text) {
+    if (text.empty() || text.size() > 9) return std::nullopt;
+    uint32_t count = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        count = count * 10 + static_cast<uint32_t>(c - '0');
+    }
+    return count;
+}
+
+std::optional<uint32_t> positiveCount(std::string_view text) {
+    const std::optional<uint32_t> count = wholeCount(text);
+    if (count == 0) return std::nullopt;
+    return count;
+}
+
 /// Set \p config's mode, and with it whether the pass writes the colouring.
 void setModeOf(RegisterAllocationConfig& config, Mode mode) {
     config.mode = mode;
@@ -137,6 +156,38 @@ const char* matrixPlacementName(Matrix placement) {
             return "auto";
     }
     return "pin";
+}
+
+const char* quadrantName(Quadrant quadrant) {
+    switch (quadrant) {
+        case Quadrant::Any:
+            return "any";
+        case Quadrant::Prefer:
+            return "prefer";
+        case Quadrant::Plan:
+            return "plan";
+        case Quadrant::Auto:
+            return "auto";
+    }
+    return "any";
+}
+
+const char* occupancyName(Occupancy occupancy) {
+    return occupancy == Occupancy::Best ? "best" : "first";
+}
+
+const char* splitName(Split split) {
+    switch (split) {
+        case Split::Off:
+            return "off";
+        case Split::Report:
+            return "report";
+        case Split::Merges:
+            return "merges";
+        case Split::All:
+            return "all";
+    }
+    return "off";
 }
 
 std::optional<RegClassSet> parseRegClasses(std::string_view spec) {
@@ -267,9 +318,15 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             if (std::optional<std::string> problem = setMode(*mode, value))
                 return Result::Error(*problem);
         } else if (key == "classes") {
-            const std::optional<RegClassSet> classes = parseRegClasses(value);
-            if (!classes.has_value()) return badValue("s, v or vs");
-            options.allocate = *classes;
+            if (value == "auto") {
+                options.allocate = RegClassSet::all();
+                options.scalarsAlone = true;
+            } else {
+                const std::optional<RegClassSet> classes = parseRegClasses(value);
+                if (!classes.has_value()) return badValue("s, v, vs or auto");
+                options.allocate = *classes;
+                options.scalarsAlone = false;
+            }
         } else if (key == "allocator") {
             const std::vector<std::string> chain = splitList(value, '+');
             if (chain.empty()) return badValue("an allocator name, or several joined with '+'");
@@ -285,14 +342,20 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             if (!policy.has_value()) return badValue("hold, allocate or auto");
             options.unbankableOperands = *policy;
         } else if (key == "quadrant") {
-            if (value == "any")
-                options.quadrant = Quadrant::Any;
-            else if (value == "prefer")
-                options.quadrant = Quadrant::Prefer;
-            else if (value == "plan")
-                options.quadrant = Quadrant::Plan;
+            std::optional<Quadrant> quadrant;
+            for (const Quadrant candidate :
+                 {Quadrant::Any, Quadrant::Prefer, Quadrant::Plan, Quadrant::Auto}) {
+                if (value == quadrantName(candidate)) quadrant = candidate;
+            }
+            if (!quadrant.has_value()) return badValue("any, prefer, plan or auto");
+            options.quadrant = *quadrant;
+        } else if (key == "occupancy") {
+            if (value == "first")
+                options.occupancy = Occupancy::First;
+            else if (value == "best")
+                options.occupancy = Occupancy::Best;
             else
-                return badValue("any, prefer or plan");
+                return badValue("first or best");
         } else if (key == "matrix") {
             std::optional<Matrix> placement;
             for (const Matrix candidate :
@@ -301,6 +364,26 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             }
             if (!placement.has_value()) return badValue("pin, accumulators, shape or auto");
             options.matrix = *placement;
+        } else if (key == "split") {
+            std::optional<Split> split;
+            for (const Split candidate : {Split::Off, Split::Report, Split::Merges, Split::All}) {
+                if (value == splitName(candidate)) split = candidate;
+            }
+            if (!split.has_value() && value == "loops") {
+                return Result::Error(
+                    "'split=loops' is designed but not built yet; split=report says what "
+                    "it would do");
+            }
+            if (!split.has_value()) return badValue("off, report, merges or all");
+            options.split = *split;
+        } else if (key == "splitRounds" || key == "splitCopies") {
+            const std::optional<uint32_t> count = positiveCount(value);
+            if (!count.has_value()) return badValue("a whole number from 1");
+            (key == "splitRounds" ? options.splitRounds : options.splitCopies) = *count;
+        } else if (key == "splitLoopCopies") {
+            const std::optional<uint32_t> count = wholeCount(value);
+            if (!count.has_value()) return badValue("a whole number from 0");
+            options.splitLoopCopies = *count;
         } else if (key == "rules" || key == "noRule") {
             const std::vector<std::string> names = splitList(value, '+');
             if (names.empty()) return badValue("rule names joined with '+'");
@@ -367,7 +450,9 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
     const RegisterAllocationOptions defaults;
     std::vector<std::string> words{mode};
 
-    if (options.allocate != kKernelClasses)
+    if (options.scalarsAlone)
+        words.push_back("classes=auto");
+    else if (options.allocate != kKernelClasses)
         words.push_back("classes=" + classesName(options.allocate));
     if (options.allocator != kKernelAllocator) words.push_back("allocator=" + options.allocator);
     if (options.unbankableOperands != defaults.unbankableOperands)
@@ -376,7 +461,17 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
     if (options.matrix != defaults.matrix)
         words.push_back(std::string("matrix=") + matrixPlacementName(options.matrix));
     if (options.quadrant != defaults.quadrant)
-        words.push_back(options.quadrant == Quadrant::Plan ? "quadrant=plan" : "quadrant=prefer");
+        words.push_back(std::string("quadrant=") + quadrantName(options.quadrant));
+    if (options.occupancy != defaults.occupancy)
+        words.push_back(std::string("occupancy=") + occupancyName(options.occupancy));
+    if (options.split != defaults.split)
+        words.push_back(std::string("split=") + splitName(options.split));
+    if (options.splitRounds != defaults.splitRounds)
+        words.push_back("splitRounds=" + std::to_string(options.splitRounds));
+    if (options.splitCopies != defaults.splitCopies)
+        words.push_back("splitCopies=" + std::to_string(options.splitCopies));
+    if (options.splitLoopCopies != defaults.splitLoopCopies)
+        words.push_back("splitLoopCopies=" + std::to_string(options.splitLoopCopies));
 
     std::vector<std::string> activate = sortedUnique(options.rules.activate);
     if (options.rules.activateAll) activate.insert(activate.begin(), "all");

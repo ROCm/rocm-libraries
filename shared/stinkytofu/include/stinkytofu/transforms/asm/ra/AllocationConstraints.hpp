@@ -91,6 +91,10 @@ struct OperandGroups {
 /// lifted-DWORD walk as tuple collection.
 OperandGroups operandGroupsOf(const StinkyInstruction& instruction, const RegClassSet& classes);
 
+/// Wavefront size of \p function, which selects the EXEC register an
+/// exec-span walk (execMaskedInstructions) looks for.
+uint32_t wavefrontSizeOf(const Function& function);
+
 /// Stamp every entry live-in the dispatch does not fill as undefined.
 ///
 /// Recorded on the value because three consumers need it: pinning and affinity
