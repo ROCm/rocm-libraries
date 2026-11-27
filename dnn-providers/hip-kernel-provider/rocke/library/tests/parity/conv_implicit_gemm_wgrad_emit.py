@@ -100,8 +100,9 @@
 #         register-prefetch K loop across mem/compv3/compv4, M-outer and
 #         K-outer, the cshuffle epilogue with split_k = 1 and the packed fp16 /
 #         bf16 atomic, two-stage into fp16 and bf16 dW, and the 16x16x32 atom
-#         on a 128x128 tile; 96-100 pair it with async_dma, unroll_k,
-#         prefetch_addr, WMMA and stream-K, which both engines must reject.
+#         on a 128x128 tile; 96 and 98-100 pair it with async_dma,
+#         prefetch_addr, WMMA and stream-K, which both engines must reject;
+#         97 with unroll_k, the overlapped two-buffer loop.
 #   101-105 -- more prefetch_global_regs=True (see _PGR_BASES): bf16 A/B operands on
 #         the K-outer cshuffle base (101), compv4 two-stage into bf16 dW (102)
 #         and scalar loads (103, vector_size_a = vector_size_b = 1), so the
@@ -136,6 +137,12 @@
 #   125-127 -- xcd_tile_order=True (the XCD-contiguous tile walk): on config
 #         120 (split-K atomic, ukd), on config 121 (two-stage, register
 #         prefetch), and with chiplet_swizzle, which both engines must reject.
+#   128-131 -- the pre-split tiles on the overlapped register-prefetch loop
+#         (prefetch_global_regs + unroll_k; next tile split between the
+#         MFMAs, two LDS buffers): the plain loop over an odd tile count
+#         (128), split-K atomic (129, the zero-filled redirect past the slice
+#         end), two-stage under compv3 on the 16x16x32 atom (130) and 3-D
+#         split-K into the cshuffle epilogue (131).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -216,7 +223,7 @@ _PGR_BASES = {
         },
     ),
     96: (12, {}),  # + async_dma: rejected
-    97: (18, {}),  # + unroll_k: rejected
+    97: (18, {}),  # + unroll_k: the overlapped two-buffer loop
     98: (0, {"prefetch_addr": True}),  # + prefetch_addr: rejected
     99: (5, {}),  # WMMA gfx1151: rejected
     100: (21, {}),  # stream-K: rejected
@@ -1181,6 +1188,8 @@ def _spec(idx: int):
         spec, arch = _ukd_spec({125: 120, 126: 121, 127: 120}[idx])
         extra = {"chiplet_swizzle": True} if idx == 127 else {}
         return replace(spec, xcd_tile_order=True, **extra), arch
+    if 128 <= idx <= 131:
+        return _tf32_overlap_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1329,6 +1338,28 @@ def _ukd_spec(idx: int):
             unroll_k=True,
         )
     return replace(spec, uniform_k_decode=True), arch
+def _tf32_overlap_spec(idx: int):
+    """Configs 128-131: config 87 (TF32 K-outer, pre-split) on the overlapped
+    register-prefetch loop (prefetch_global_regs + unroll_k)."""
+    spec, arch = _tf32_spec(87)
+    ov = dict(prefetch_global_regs=True, unroll_k=True)
+    kw = {
+        128: dict(ov),
+        129: dict(ov, split_k=4),
+        130: dict(
+            ov,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            split_k=4,
+            two_stage=True,
+            pipeline="compv3",
+        ),
+        131: dict(ov, problem=_TF32_P3, split_k=2, epilogue="cshuffle"),
+    }[idx]
+    from dataclasses import replace
+
+    return replace(spec, **kw), arch
 
 
 # (problem kwargs, data dtypes (a/b, d), atom edge, streamk, reduction, ctas, arch)

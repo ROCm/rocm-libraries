@@ -3604,6 +3604,43 @@ class TestConvWgradTf32(unittest.TestCase):
                 two_stage=True, pipeline="compv3", prefetch_addr=True,
             )  # fmt: skip
 
+    def test_lds_k_outer_overlapped_loop(self):
+        """gfx950: the pre-split K-outer tiles on the overlapped
+        register-prefetch loop (prefetch_global_regs + unroll_k): odd and even
+        tile counts, split-K atomic (the zero-filled redirect past each slice
+        end), two-stage, and the same bits as the plain pre-split loop (on the
+        deterministic paths)."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        import torch
+
+        ov = dict(lds_k_outer=True, prefetch_global_regs=True, unroll_k=True)
+        for shape in (_SHAPES[0], _SHAPES[2]):
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/kouter/overlap", **ov)
+            self._check(p, f"{shape.id}/kouter/overlap/spk3", split_k=3, **ov)
+            self._check(
+                p, f"{shape.id}/kouter/overlap/two_stage", split_k=4,
+                two_stage=True, pipeline="compv3", **ov,
+            )  # fmt: skip
+        # N=2, 8x8: K_gemm = 128 = 4 tiles of 32; N=1 makes it 2, N=3 makes 6
+        # and a 7x7 image makes an odd count (98 -> 4 tiles, last one partial).
+        for n, hw in ((2, 8), (3, 8), (1, 7)):
+            p = _tf32_problem(_SHAPES[0])
+            from dataclasses import replace
+
+            p = replace(p, N=n, Hi=hw, Wi=hw)
+            for atom in _TF32_ATOMS[GPU_ARCH]:
+                # Two-stage, not atomic, split-K: the atomics' order is not
+                # deterministic, the workspace reduce is.
+                for kw in (dict(), dict(split_k=3, two_stage=True)):
+                    with self.subTest(n=n, hw=hw, atom=atom, **kw):
+                        got, _ = _run_tf32(_tf32_spec(p, atom, **ov, **kw), GPU_ARCH)
+                        ref, _ = _run_tf32(
+                            _tf32_spec(p, atom, lds_k_outer=True, **kw), GPU_ARCH
+                        )
+                        self.assertTrue(torch.equal(got, ref))
+
     def test_presplit_matches_the_emulated_kernel_bit_for_bit(self):
         """The pre-split K-outer tiles feed the three BF16 MFMAs the split
         values the emulated (M-outer) kernel computes per fragment, in the same

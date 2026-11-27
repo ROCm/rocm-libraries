@@ -274,8 +274,9 @@ int rocke_wgrad_conv_spec_mfmas_per_warp_n(const rocke_implicit_gemm_conv_wgrad_
  * K-outer fragments are read in place rather than through a transpose read. */
 bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 /* Python _wgrad_tf32_presplit: TF32 with the K-outer tiles, wave64, on the
- * register-staged loops (not async, not the register-prefetch loop): the tiles
- * are staged pre-split (rocke_conv_tf32_presplit_*) and read by the 16-bit
+ * register-staged loops (not async; the register-prefetch loop only in its
+ * overlapped unroll_k form): the tiles are staged pre-split
+ * (rocke_conv_tf32_presplit_*) and read by the 16-bit
  * transpose read. */
 bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 

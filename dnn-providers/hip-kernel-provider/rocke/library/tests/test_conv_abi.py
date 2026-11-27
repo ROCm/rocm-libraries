@@ -2013,8 +2013,9 @@ def test_count_jobs_matches_the_generators(monkeypatch, directions):
 def test_aot_wgrad_fp32_kouter_and_register_prefetch(monkeypatch, dtype):
     """gfx950 fp32-storage wgrad caches the K-outer tile on the atoms of its
     math (fp32, or the TF32 BF16x3 ones); fp32 also gets the register-prefetch
-    loop of each widest-vector (4 / 4) two-stage or cshuffle kernel. TF32 does
-    not. ``count_jobs`` counts exactly what the walk yields."""
+    loop of each widest-vector (4 / 4) two-stage or cshuffle kernel. TF32 gets
+    only its overlapped form (with unroll_k), next to every (4 / 4) K-outer
+    kernel. ``count_jobs`` counts exactly what the walk yields."""
     from rocke.core.arch import ArchTarget
 
     _shrink_sweep_grid(monkeypatch)
@@ -2034,7 +2035,13 @@ def test_aot_wgrad_fp32_kouter_and_register_prefetch(monkeypatch, dtype):
         assert i.lds_k_outer == ((i.warp_tile_m, i.warp_tile_k) in atoms)
     assert any(j.identity.lds_k_outer for j in jobs)
     if dtype == "tf32":
-        assert not pgr
+        assert pgr and all(
+            i.unroll_k
+            and i.lds_k_outer
+            and (i.vector_size_a, i.vector_size_b) == (4, 4)
+            and not i.prefetch_addr
+            for i in pgr
+        )
         return
     assert pgr and all(
         i.lds_k_outer

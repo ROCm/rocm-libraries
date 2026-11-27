@@ -126,6 +126,27 @@ split-K, two-stage and stream-K loops; not the async direct load nor the
 register-prefetch loop (fp32 only in the cache). Parity configs 87 and 115-119.
 See also [`../conv_dgrad/dgrad_tf32_case_study.md`](../conv_dgrad/dgrad_tf32_case_study.md).
 
+**The overlapped register-prefetch loop.** On the large 3x3 layers the
+pre-split kernels still issued their MFMAs at a fraction of the atom rate:
+`rocprofv3` showed no LDS bank conflicts left (after the row pad of 16) and
+the ISA of the plain loop waits for each tile's global reads, splits and
+stores the tile, and only then runs its MFMAs between two barriers -- the
+read latency and the split VALU both sit outside the MFMA stream.
+`prefetch_global_regs` together with `unroll_k` (previously rejected) now
+builds the forward kernel's overlapped loop on two LDS buffers: the phase of
+tile t issues tile t+2's reads into VGPRs, then runs tile t's MFMAs out of one
+buffer while it splits and stores the tile t+1 it carries into the other, the
+stores placed between the MFMA steps (`emit_mfma_phase(between_steps=...)`,
+the C++ build context's `between_steps`); one LDS-only barrier per phase.
+Unlike the forward loop it runs under split-K: as in the `unroll_k` loop, a
+read past the slice end is sent to the zero-filled `wg_K`. The MFMA order is
+the plain loop's, so the result is the same bits on the deterministic paths
+(`test_lds_k_outer_overlapped_loop`). The AOT grid builds it next to every
+gfx950 TF32 (4, 4) K-outer kernel (`_wgrad_tf32_overlap`); on the large 3x3
+layers the 256 x 256 tile with it was the fastest kernel measured, while the
+pointwise layers kept the single-buffer kernels. Parity configs 97 (fp16,
+now built) and 128-131.
+
 ## Finding 5: short-reduction pointwise layers pay for the decode and the workspace
 
 Once the LDS was clean, the remaining gap to the reference kernel was on 1x1

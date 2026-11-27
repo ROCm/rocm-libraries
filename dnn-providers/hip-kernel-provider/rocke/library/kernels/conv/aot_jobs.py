@@ -1802,6 +1802,19 @@ def _wgrad_jobs(
                         kcfgs.append(
                             dict(kcfg, prefetch_addr=False, prefetch_global_regs=True)
                         )
+                    if _wgrad_tf32_overlap(arch, kcfg, dtype):
+                        # The overlapped register-prefetch loop
+                        # (prefetch_global_regs + unroll_k), next to it: the
+                        # next tile's BF16x3 split shares the issue with this
+                        # tile's MFMAs. It replaces the carried-offset loop.
+                        kcfgs.append(
+                            dict(
+                                kcfg,
+                                prefetch_addr=False,
+                                prefetch_global_regs=True,
+                                unroll_k=True,
+                            )
+                        )
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(
@@ -2039,6 +2052,50 @@ def _wgrad_kouter_fp32_geometry(target, dtype: str, geometry: tuple) -> bool:
             wave_size=target.wave_size,
             warp_tile_k=geometry[8].k,
         )
+    )
+
+
+def _wgrad_kouter_tf32_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a TF32 wgrad geometry builds the K-outer (pre-split) tile, and
+    so gets the overlapped register-prefetch kernels (for :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "tf32"
+        and target.wave_size == 64
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+            tf32=True,
+        )
+    )
+
+
+def _wgrad_tf32_overlap(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a TF32 wgrad job also gets the overlapped register-prefetch
+    K loop (``prefetch_global_regs`` + ``unroll_k``).
+
+    TF32 on the K-outer tile at the widest fp32 vectors (4 / 4), every
+    geometry and split-K stage, on the gfx950 register-prefetch archs: the
+    pre-split tiles split each element on the LDS store, and this loop places
+    the next tile's split between the current tile's MFMAs instead of between
+    two barriers. Its two LDS buffers keep it off the tiles that do not fit
+    twice (the spec validity check rejects them).
+    """
+    return (
+        arch in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "tf32"
+        and bool(cfg.get("lds_k_outer"))
+        and cfg.get("wave_size", 64) == 64
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and not cfg.get("unroll_k")
     )
 
 
@@ -2681,6 +2738,10 @@ def count_jobs(
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                     )
+                if 4 in _VECS and _wgrad_kouter_tf32_geometry(target, dtype, geo):
+                    # The overlapped register-prefetch twins of the (4, 4)
+                    # TF32 kernels, every stage.
+                    total += layouts * stages
                 if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.

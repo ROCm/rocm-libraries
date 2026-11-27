@@ -134,7 +134,7 @@ bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* 
 bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
 {
     return rocke_conv_data_is_tf32(s->mma_dtype) && s->lds_k_outer && s->wave_size == 64
-           && !s->async_dma && !s->prefetch_global_regs;
+           && !s->async_dma && (!s->prefetch_global_regs || s->unroll_k);
 }
 
 int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
@@ -1383,10 +1383,11 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
         return false;
     }
 
-    /* prefetch_global_regs rewrites the plain single-buffer synchronous K loop; the
-     * async_dma ping-pong, the unroll_k loop and the prefetch_addr loop never
-     * reach it. Mirrors Python _prefetch_global_regs_conflict. */
-    if(s->prefetch_global_regs && (s->async_dma || s->unroll_k || s->prefetch_addr))
+    /* prefetch_global_regs rewrites the plain single-buffer synchronous K loop
+     * (and, with unroll_k, builds the overlapped two-buffer loop); the
+     * async_dma ping-pong and the prefetch_addr loop never reach it. Mirrors
+     * Python _prefetch_global_regs_conflict. */
+    if(s->prefetch_global_regs && (s->async_dma || s->prefetch_addr))
     {
         if(reason && reason_cap)
         {
@@ -1395,11 +1396,6 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
                          reason_cap,
                          "prefetch_global_regs is not supported with async_dma: the direct "
                          "global->LDS ping-pong has its own K loop");
-            else if(s->unroll_k)
-                snprintf(reason,
-                         reason_cap,
-                         "prefetch_global_regs is not supported with unroll_k: the "
-                         "double-buffered K loop has its own prefetch");
             else
                 snprintf(reason,
                          reason_cap,
@@ -4624,6 +4620,276 @@ static void wgrad_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx)
         ctx->final_accs[i] = for_op.op->results[i];
 }
 
+// ---------------------------------------------------------------------------
+// Overlapped register-prefetch K loop (prefetch_global_regs + unroll_k)
+// ---------------------------------------------------------------------------
+
+/* One staged chunk of the overlapped loop: the operand (0 = A, 1 = B), the LDS
+ * buffer it goes to and the carried vector. */
+typedef struct wgrad_overlap_work
+{
+    int t;
+    rocke_value_t* dst;
+    rocke_ctl_staged_vec_t vec;
+} wgrad_overlap_work_t;
+
+typedef struct wgrad_overlap_phase
+{
+    wgrad_overlap_work_t work[2 * ROCKE_CTL_MAX_VECS_PER_THREAD];
+    int count;
+    int done;
+} wgrad_overlap_phase_t;
+
+/* loader.store_lds(b, smem_dst=dst, staged=[item]) of the (pre-split) loader. */
+static void wgrad_overlap_store_chunk(rocke_conv_build_ctx_t* ctx, const wgrad_overlap_work_t* w)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    const rocke_coalesced_tile_loader_t* loader = w->t ? &ctx->b_sync_loader : &ctx->a_sync_loader;
+    if(ctx->tf32_presplit_kouter)
+    {
+        const int small_col = w->t ? ctx->presplit_kouter_col_b : ctx->presplit_kouter_col_a;
+        rocke_conv_tf32_presplit_store(
+            b, w->dst, w->vec.row, w->vec.col, w->vec.v, loader->load_vec, small_col);
+        return;
+    }
+    rocke_ctl_staged_t one;
+    one.count = 1;
+    one.vecs[0] = w->vec;
+    rocke_coalesced_tile_loader_store_lds(b, loader, w->dst, &one);
+}
+
+static void
+wgrad_overlap_store_until(rocke_conv_build_ctx_t* ctx, wgrad_overlap_phase_t* ph, int end)
+{
+    while(ph->done < end)
+    {
+        wgrad_overlap_store_chunk(ctx, &ph->work[ph->done]);
+        ++ph->done;
+    }
+}
+
+static void wgrad_overlap_between(rocke_conv_build_ctx_t* ctx, int step, int steps)
+{
+    wgrad_overlap_phase_t* ph = (wgrad_overlap_phase_t*)ctx->between_steps_user;
+    wgrad_overlap_store_until(ctx, ph, (ph->count * (step + 1)) / steps);
+}
+
+/* _chunks(staged, A_dst, B_dst): A's chunks, then B's. */
+static void wgrad_overlap_chunks(wgrad_overlap_phase_t* ph,
+                                 const rocke_ctl_staged_t* a_st,
+                                 const rocke_ctl_staged_t* b_st,
+                                 rocke_value_t* A_dst,
+                                 rocke_value_t* B_dst)
+{
+    ph->count = 0;
+    ph->done = 0;
+    for(int i = 0; i < a_st->count; ++i)
+    {
+        wgrad_overlap_work_t* w = &ph->work[ph->count++];
+        w->t = 0;
+        w->dst = A_dst;
+        w->vec = a_st->vecs[i];
+    }
+    for(int i = 0; i < b_st->count; ++i)
+    {
+        wgrad_overlap_work_t* w = &ph->work[ph->count++];
+        w->t = 1;
+        w->dst = B_dst;
+        w->vec = b_st->vecs[i];
+    }
+}
+
+/* _overlapped_phase(bufs, accs_in, staged) */
+static void wgrad_overlap_phase(rocke_conv_build_ctx_t* ctx,
+                                rocke_value_t* A_src,
+                                rocke_value_t* B_src,
+                                rocke_value_t* A_dst,
+                                rocke_value_t* B_dst,
+                                rocke_value_t* const* accs_in,
+                                const rocke_ctl_staged_t* a_st,
+                                const rocke_ctl_staged_t* b_st,
+                                rocke_value_t** accs_out)
+{
+    wgrad_overlap_phase_t ph;
+    wgrad_overlap_chunks(&ph, a_st, b_st, A_dst, B_dst);
+    ctx->between_steps = wgrad_overlap_between;
+    ctx->between_steps_user = &ph;
+    rocke_conv_emit_mfma_phase(ctx, A_src, B_src, accs_in, ctx->num_accs, accs_out);
+    ctx->between_steps = NULL;
+    ctx->between_steps_user = NULL;
+    wgrad_overlap_store_until(ctx, &ph, ph.count);
+}
+
+/* _clamp(k_next): a read past the slice end goes to the zero-filled wg_K. */
+static rocke_value_t* wgrad_overlap_clamp(rocke_conv_build_ctx_t* ctx, rocke_value_t* k_next)
+{
+    if(ctx->kloop_k_zero_fill == NULL)
+        return k_next;
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* in_slice = rocke_b_cmp_lt(b, k_next, ctx->c_K_gemm);
+    return rocke_b_select(b, in_slice, k_next, ctx->kloop_k_zero_fill);
+}
+
+/* _load_regs(k_off) */
+static void wgrad_overlap_load_regs(rocke_conv_build_ctx_t* ctx,
+                                    rocke_value_t* k_off,
+                                    rocke_ctl_staged_t* a_st,
+                                    rocke_ctl_staged_t* b_st)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    ctx->k_off_capture = k_off;
+    a_st->count = 0;
+    b_st->count = 0;
+    rocke_coalesced_tile_loader_load_global(
+        b, &ctx->a_sync_loader, ctx->tid, ctx->a_descriptor_fn, ctx, ctx->a_rsrc, NULL, a_st);
+    rocke_coalesced_tile_loader_load_global(
+        b, &ctx->b_sync_loader, ctx->tid, ctx->b_descriptor_fn, ctx, ctx->b_rsrc, NULL, b_st);
+}
+
+/* Mirrors the Python ``if spec.prefetch_global_regs and spec.unroll_k:`` K-loop
+ * branch: the forward kernel's overlapped register-prefetch loop on two LDS
+ * buffers, with the unroll_k loop's split-K redirect. The phase of tile t
+ * issues tile t+2's global reads, then runs tile t's MFMAs out of one buffer
+ * while it stores (splits, pre-split) the carried tile t+1 into the other,
+ * the stores placed between the MFMA steps through the between_steps hook.
+ * One LDS-only barrier per phase. */
+static void wgrad_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    const int num_accs = ctx->num_accs;
+    const int block_k = ctx->block_k;
+    rocke_value_t* c_2block_k = rocke_b_const_i32(b, 2 * block_k);
+    rocke_value_t* k_lo = (ctx->kloop_k_lo != NULL) ? ctx->kloop_k_lo : ctx->c0;
+
+    /* Prologue: tile k_lo into buffer 0, tile k_lo + 1 in flight in VGPRs. */
+    rocke_ctl_staged_t a0;
+    rocke_ctl_staged_t b0;
+    wgrad_overlap_load_regs(ctx, k_lo, &a0, &b0);
+    if(!rocke_ir_builder_ok(b))
+        return;
+    {
+        wgrad_overlap_phase_t ph;
+        wgrad_overlap_chunks(&ph, &a0, &b0, ctx->A_smem, ctx->B_smem);
+        wgrad_overlap_store_until(ctx, &ph, ph.count);
+    }
+    rocke_ctl_staged_t a1;
+    rocke_ctl_staged_t b1;
+    wgrad_overlap_load_regs(
+        ctx, wgrad_overlap_clamp(ctx, rocke_b_add(b, k_lo, ctx->c_block_k)), &a1, &b1);
+    rocke_b_sync_lds_only(b);
+    if(!rocke_ir_builder_ok(b))
+        return;
+
+    const int n_a = a1.count;
+    const int n_v = a1.count + b1.count;
+    if(num_accs + n_v > WGRAD_PFA_MAX_ITER_ARGS)
+    {
+        rocke_i_set_err(
+            b,
+            ROCKE_ERR_VALUE,
+            "prefetch_global_regs: %d accumulators + %d staged vectors exceed %d iter args",
+            num_accs,
+            n_v,
+            WGRAD_PFA_MAX_ITER_ARGS);
+        return;
+    }
+
+    rocke_iter_arg_t iter_args[WGRAD_PFA_MAX_ITER_ARGS];
+    char reg_names[WGRAD_PFA_MAX_ITER_ARGS][24];
+    for(int i = 0; i < num_accs; ++i)
+    {
+        iter_args[i].name = ctx->acc_names[i];
+        iter_args[i].init = ctx->acc_inits[i];
+    }
+    for(int i = 0; i < n_a; ++i)
+    {
+        snprintf(reg_names[i], sizeof(reg_names[i]), "pgra%d", i);
+        iter_args[num_accs + i].name = reg_names[i];
+        iter_args[num_accs + i].init = a1.vecs[i].v;
+    }
+    for(int i = 0; i < b1.count; ++i)
+    {
+        snprintf(reg_names[n_a + i], sizeof(reg_names[n_a + i]), "pgrb%d", i);
+        iter_args[num_accs + n_a + i].name = reg_names[n_a + i];
+        iter_args[num_accs + n_a + i].init = b1.vecs[i].v;
+    }
+
+    rocke_for_t for_op = rocke_b_scf_for_iter(b,
+                                              k_lo,
+                                              ctx->c_K_gemm,
+                                              c_2block_k,
+                                              iter_args,
+                                              num_accs + n_v,
+                                              "k_unroll",
+                                              /*unroll=*/false,
+                                              /*elide_trailing_barrier=*/true);
+    if(!rocke_ir_builder_ok(b))
+        return;
+
+    rocke_b_region_enter(b, for_op.body);
+    {
+        /* The (row, col) of each chunk depends only on tid, so the prologue's
+         * slots address the carried values of every tile. */
+        rocke_ctl_staged_t a_car = a1;
+        rocke_ctl_staged_t b_car = b1;
+        for(int i = 0; i < n_a; ++i)
+            a_car.vecs[i].v = for_op.iter_vars[num_accs + i];
+        for(int i = 0; i < b1.count; ++i)
+            b_car.vecs[i].v = for_op.iter_vars[num_accs + n_a + i];
+        rocke_value_t* k_odd = rocke_b_add(b, for_op.iv, ctx->c_block_k);
+
+        /* Phase A: tile k out of buffer 0, tile k+1 into buffer 1. */
+        rocke_ctl_staged_t a_ld;
+        rocke_ctl_staged_t b_ld;
+        wgrad_overlap_load_regs(
+            ctx, wgrad_overlap_clamp(ctx, rocke_b_add(b, for_op.iv, c_2block_k)), &a_ld, &b_ld);
+        ctx->k_off_capture = for_op.iv;
+        rocke_value_t* accs_a[ROCKE_CONV_MAX_ACCS];
+        wgrad_overlap_phase(ctx,
+                            ctx->A_smem,
+                            ctx->B_smem,
+                            ctx->A_smem2,
+                            ctx->B_smem2,
+                            for_op.iter_vars,
+                            &a_car,
+                            &b_car,
+                            accs_a);
+        rocke_b_sync_lds_only(b);
+
+        /* Phase B: the buffers swap roles. */
+        rocke_value_t* c_3block_k = rocke_b_const_i32(b, 3 * block_k);
+        wgrad_overlap_load_regs(ctx,
+                                wgrad_overlap_clamp(ctx, rocke_b_add(b, for_op.iv, c_3block_k)),
+                                &a_car,
+                                &b_car);
+        ctx->k_off_capture = k_odd;
+        rocke_value_t* yields[WGRAD_PFA_MAX_ITER_ARGS];
+        wgrad_overlap_phase(ctx,
+                            ctx->A_smem2,
+                            ctx->B_smem2,
+                            ctx->A_smem,
+                            ctx->B_smem,
+                            accs_a,
+                            &a_ld,
+                            &b_ld,
+                            yields);
+        rocke_b_sync_lds_only(b);
+        for(int i = 0; i < a_car.count; ++i)
+            yields[num_accs + i] = a_car.vecs[i].v;
+        for(int i = 0; i < b_car.count; ++i)
+            yields[num_accs + n_a + i] = b_car.vecs[i].v;
+        rocke_b_scf_yield(b, yields, num_accs + n_v);
+    }
+    rocke_b_region_leave(b);
+    if(!rocke_ir_builder_ok(b))
+        return;
+
+    /* final_accs = for_op.results[:n_acc] */
+    ctx->num_final_accs = num_accs;
+    for(int i = 0; i < num_accs; ++i)
+        ctx->final_accs[i] = for_op.op->results[i];
+}
+
 rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
     rocke_ir_builder_t* b, const rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char* arch)
 {
@@ -5083,7 +5349,9 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
     }
 
     /* --- K-loop --- */
-    if(spec->unroll_k)
+    if(spec->prefetch_global_regs && spec->unroll_k)
+        wgrad_emit_kloop_prefetch_overlap(&ctx);
+    else if(spec->unroll_k)
         rocke_conv_emit_kloop_unroll(&ctx);
     else if(spec->prefetch_global_regs)
         wgrad_emit_kloop_prefetch_global_regs(&ctx);
