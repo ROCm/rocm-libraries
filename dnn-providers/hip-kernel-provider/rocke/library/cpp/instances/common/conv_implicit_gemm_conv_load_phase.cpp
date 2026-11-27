@@ -56,6 +56,14 @@ static rocke_value_t* conv_b_offset_split_3d(rocke_conv_build_ctx_t* ctx,
                                              rocke_value_t* k_out,
                                              rocke_value_t* kg,
                                              rocke_value_t** out_valid);
+static rocke_value_t* conv_a_offset_ukd(rocke_conv_build_ctx_t* ctx,
+                                        rocke_value_t* m_val,
+                                        rocke_value_t* col,
+                                        rocke_value_t** out_valid);
+static rocke_value_t* conv_b_offset_ukd(rocke_conv_build_ctx_t* ctx,
+                                        rocke_value_t* k_out,
+                                        rocke_value_t* col,
+                                        rocke_value_t** out_valid);
 
 /* ===================================================================== *
  *  _choose_load_vec -- pick the widest fp16 load vector width.
@@ -351,6 +359,8 @@ rocke_value_t* rocke_conv_a_descriptor(rocke_ir_builder_t* b,
     else
         m_val = rocke_b_add(b, ctx->block_m_off_v, row);
 
+    if(ctx->ukd)
+        return conv_a_offset_ukd(ctx, m_val, col, out_valid);
     if(ctx->split_ab && ctx->split_zstep != NULL)
         return conv_a_offset_split_3d(ctx, m_val, k_val, out_valid);
     if(ctx->split_ab)
@@ -439,6 +449,32 @@ static void conv_k_decode(rocke_conv_build_ctx_t* ctx,
         b, k_val, ctx->p_magic_k_cpg_mult, ctx->p_magic_k_cpg_shift, ctx->p_cpg, true, &q_c, c);
     rocke_conv_magic_divmod(
         b, q_c, ctx->p_magic_k_X_mult, ctx->p_magic_k_X_shift, ctx->p_X, true, y, x);
+}
+
+void rocke_conv_fwd_k_decode(rocke_conv_build_ctx_t* ctx,
+                             rocke_value_t* k_val,
+                             rocke_value_t** y,
+                             rocke_value_t** x,
+                             rocke_value_t** c)
+{
+    conv_k_decode(ctx, k_val, y, x, c);
+}
+
+/* Python tile_tap: the tile's (y, x, c0) -- carried by the K loop, or decoded
+ * from the uniform k_off. */
+static void conv_tile_tap(rocke_conv_build_ctx_t* ctx,
+                          rocke_value_t** y,
+                          rocke_value_t** x,
+                          rocke_value_t** c)
+{
+    if(ctx->tap_y != NULL)
+    {
+        *y = ctx->tap_y;
+        *x = ctx->tap_x;
+        *c = ctx->tap_c;
+        return;
+    }
+    conv_k_decode(ctx, ctx->k_off_capture, y, x, c);
 }
 
 /* Python k_decode_3d: k -> (z, y, x, c) through the runtime magic pairs for
@@ -542,13 +578,13 @@ static rocke_value_t* conv_b_offset_split_3d(rocke_conv_build_ctx_t* ctx,
     return off;
 }
 
-/* Python a_offset_split: the row part (m -> (n, ho, wo), the (hi, wi) origin,
- * the base offset) and the k part (y, x, c), with the strides distributed so
- * the row part is loop-invariant. */
-static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
-                                          rocke_value_t* m_val,
-                                          rocke_value_t* k_val,
-                                          rocke_value_t** out_valid)
+/* Python a_row_split: the row part of A's split offset -- m -> (n, ho, wo),
+ * the (hi, wi) origin and the base offset, all loop-invariant per loader row. */
+static void conv_a_row_split(rocke_conv_build_ctx_t* ctx,
+                             rocke_value_t* m_val,
+                             rocke_value_t** out_hi0,
+                             rocke_value_t** out_wi0,
+                             rocke_value_t** out_base)
 {
     rocke_ir_builder_t* b = ctx->b;
     rocke_value_t *q_wo, *wo, *n, *ho;
@@ -567,6 +603,21 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
     base = rocke_b_add(b, base, wi_off);
     if(ctx->split_group_base != NULL)
         base = rocke_b_add(b, base, ctx->split_group_base);
+    *out_hi0 = hi0;
+    *out_wi0 = wi0;
+    *out_base = base;
+}
+
+/* Python a_offset_split: the row part (conv_a_row_split) and the k part
+ * (y, x, c), with the strides distributed so the row part is loop-invariant. */
+static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
+                                          rocke_value_t* m_val,
+                                          rocke_value_t* k_val,
+                                          rocke_value_t** out_valid)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t *hi0, *wi0, *base;
+    conv_a_row_split(ctx, m_val, &hi0, &wi0, &base);
 
     rocke_value_t *y, *x, *c;
     conv_k_decode(ctx, k_val, &y, &x, &c);
@@ -610,6 +661,60 @@ static rocke_value_t* conv_b_offset_split(rocke_conv_build_ctx_t* ctx,
     return off;
 }
 
+/* Python a_offset_ukd (uniform_k_decode): a K tile lies inside one filter
+ * tap, so the tile's (y, x, c0) is decoded once from the uniform k_off and the
+ * offset is the loop-invariant row base plus the column plus the uniform tap
+ * offset. 0 <= hi < Hi as one unsigned compare; y < Y bounds a tile past the
+ * reduction. */
+static rocke_value_t* conv_a_offset_ukd(rocke_conv_build_ctx_t* ctx,
+                                        rocke_value_t* m_val,
+                                        rocke_value_t* col,
+                                        rocke_value_t** out_valid)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t *hi0, *wi0, *base;
+    conv_a_row_split(ctx, m_val, &hi0, &wi0, &base);
+    rocke_value_t *y, *x, *c;
+    conv_tile_tap(ctx, &y, &x, &c);
+    rocke_value_t* y_dh = rocke_b_mul(b, y, ctx->p_dH);
+    rocke_value_t* hi = rocke_b_add(b, hi0, y_dh);
+    rocke_value_t* x_dw = rocke_b_mul(b, x, ctx->p_dW);
+    rocke_value_t* wi = rocke_b_add(b, wi0, x_dw);
+    rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
+    rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, ctx->p_Wi);
+    rocke_value_t* ok = rocke_b_land(b, hi_ok, wi_ok);
+    rocke_value_t* y_ok = rocke_b_cmp_lt(b, y, ctx->p_Y);
+    *out_valid = rocke_b_land(b, ok, y_ok);
+    rocke_value_t* y_off = rocke_b_mul(b, y, ctx->split_ystep);
+    rocke_value_t* x_off = rocke_b_mul(b, x, ctx->split_xstep);
+    rocke_value_t* tap = rocke_b_add(b, y_off, x_off);
+    tap = rocke_b_add(b, tap, c);
+    rocke_value_t* off = rocke_b_add(b, base, col);
+    return rocke_b_add(b, off, tap);
+}
+
+/* Python b_offset_ukd: k_out*stride_k + col plus the tile's uniform tap
+ * offset y*stride_y + x*stride_x + c0. */
+static rocke_value_t* conv_b_offset_ukd(rocke_conv_build_ctx_t* ctx,
+                                        rocke_value_t* k_out,
+                                        rocke_value_t* col,
+                                        rocke_value_t** out_valid)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* base = rocke_b_mul(b, k_out, ctx->p_B_stride_k);
+    rocke_value_t *y, *x, *c;
+    conv_tile_tap(ctx, &y, &x, &c);
+    /* Uniform (scalar) products: full-width multiplies, no 24-bit masks. */
+    rocke_value_t* y_off = rocke_b_mul(b, y, ctx->p_B_stride_y);
+    rocke_value_t* x_off = rocke_b_mul(b, x, ctx->p_B_stride_x);
+    rocke_value_t* tap = rocke_b_add(b, y_off, x_off);
+    tap = rocke_b_add(b, tap, c);
+    rocke_value_t* off = rocke_b_add(b, base, col);
+    off = rocke_b_add(b, off, tap);
+    *out_valid = rocke_b_cmp_lt(b, y, ctx->p_Y);
+    return off;
+}
+
 /* ===================================================================== *
  *  b_descriptor -- the B global-address closure.
  *
@@ -646,6 +751,8 @@ rocke_value_t* rocke_conv_b_descriptor(rocke_ir_builder_t* b,
         return off;
     }
 
+    if(ctx->ukd)
+        return conv_b_offset_ukd(ctx, k_out, col, out_valid);
     if(ctx->split_ab && ctx->split_zstep != NULL)
         return conv_b_offset_split_3d(ctx, k_out, kg, out_valid);
     if(ctx->split_ab)

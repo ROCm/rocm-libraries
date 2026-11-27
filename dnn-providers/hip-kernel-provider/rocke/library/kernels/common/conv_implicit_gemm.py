@@ -376,6 +376,19 @@ class ImplicitGemmConvSpec:
     # outputs) gain; compute-bound ones may not, so the AOT grid builds it as a
     # variant. False (the default) emits the plain store.
     nontemporal_store: bool = False
+    # Per-tile uniform reduction decode. The plain addressing splits every
+    # load chunk's k = k_off + col into (y, x, c) with two magic divisions and
+    # forms the A offset and bounds from runtime-stride products: per chunk,
+    # per K tile, in VALU next to the loads. When cpg is a multiple of tile_k
+    # a K tile never straddles a filter tap, so (y, x) is the tile's and c is
+    # its first channel plus the column: the decode runs once per tile on the
+    # uniform k_off (scalar), and each chunk adds a uniform tap offset to a
+    # loop-invariant per-thread one. There is no fallback in the binary: the
+    # kernel serves only problems with cpg % tile_k == 0 (checked by
+    # is_valid_spec_for_problem and identity_supports_problem). Not with the
+    # pointwise or group-merged addressing. False (the default) emits none of
+    # this; tags the name ``ukd``.
+    uniform_k_decode: bool = False
 
     @property
     def block_size(self) -> int:
@@ -482,6 +495,7 @@ class ImplicitGemmConvSpec:
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
                 "nts": self.nontemporal_store,
+                "ukd": self.uniform_k_decode,
                 # TF32 compute keeps fp32 storage, so nothing else in the name
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
@@ -851,6 +865,10 @@ def is_valid_spec_for_problem(
         _why = fwd_split_k_cluster_problem_reason(problem)
         if _why is not None:
             return False, _why
+    if spec.uniform_k_decode:
+        _why = fwd_uniform_k_decode_problem_reason(spec.tile_k, problem)
+        if _why is not None:
+            return False, _why
 
     # caps gridDim.y (and .x/.z) at 65535. The M-tile axis maps
     # to gridDim.y so reject specs whose grid would silently truncate and
@@ -911,6 +929,38 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
     _no_alias = spec.cshuffle_no_alias or spec.pipeline == "wavelet"
     _total_lds = (_ab_lds + _c_lds) if _no_alias else max(_ab_lds, _c_lds)
     return _total_lds, _ab_bytes, _c_lds, _double
+
+
+def _fwd_uniform_k_decode_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.uniform_k_decode`` cannot be honoured, or ``""``.
+
+    The per-tile decode replaces the split (y, x, c) addressing of A and B:
+    the pointwise and group-merged paths address differently.
+    """
+    if not spec.uniform_k_decode:
+        return ""
+    if spec.problem.is_pointwise:
+        return "uniform_k_decode is not supported with the pointwise path"
+    if spec.group_merge > 1:
+        return "uniform_k_decode is not supported with group_merge"
+    if spec.problem.is_3d:
+        return "uniform_k_decode is 2-D only"
+    return ""
+
+
+def fwd_uniform_k_decode_problem_reason(
+    spec_tile_k: int, problem: ConvProblem
+) -> Optional[str]:
+    """Why a ``uniform_k_decode`` binary cannot run ``problem``, or ``None``.
+
+    Every K tile has to lie inside one filter tap: cpg % tile_k == 0.
+    """
+    if problem.cpg % max(1, spec_tile_k):
+        return (
+            f"uniform_k_decode needs cpg % tile_k == 0; cpg={problem.cpg}, "
+            f"tile_k={spec_tile_k}"
+        )
+    return None
 
 
 def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
@@ -1047,6 +1097,9 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _pgr_why = _fwd_prefetch_global_regs_reason(spec)
     if _pgr_why:
         return False, _pgr_why
+    _ukd_why = _fwd_uniform_k_decode_reason(spec)
+    if _ukd_why:
+        return False, _ukd_why
     if spec.nontemporal_store and (
         spec.epilogue != "cshuffle" or spec.data.dtype_d != "fp32"
     ):
@@ -1951,6 +2004,8 @@ def _build_implicit_gemm_conv_impl(
             if m_index_fn is not None
             else b_.add(block_m_off_v, row)
         )
+        if ukd:
+            return a_offset_ukd(b_, m_val, col)
         if split_ab and p.is_3d:
             return a_offset_split_3d(b_, m_val, k_val)
         if split_ab:
@@ -2007,6 +2062,8 @@ def _build_implicit_gemm_conv_impl(
             k_ok = b_.cmp_lt(n_val, _c_K_ir)
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
+        if ukd:
+            return b_offset_ukd(b_, k_out, col)
         if split_ab and p.is_3d:
             return b_offset_split_3d(b_, k_out, kg)
         if split_ab:
@@ -2251,8 +2308,9 @@ def _build_implicit_gemm_conv_impl(
         )
         return y, x, c
 
-    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
-        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+    def a_row_split(b_: IRBuilder, m_val: Value) -> Tuple[Value, Value, Value]:
+        """Row part of A's split offset: m -> (n, ho, wo), the (hi, wi)
+        origin and the base offset, all loop-invariant per loader row."""
         q_wo, wo = magic_divmod(
             b_,
             m_val,
@@ -2275,6 +2333,11 @@ def _build_implicit_gemm_conv_impl(
         )
         if grouped:
             base = b_.add(base, a_group_base)
+        return hi0, wi0, base
+
+    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+        hi0, wi0, base = a_row_split(b_, m_val)
         # k part.
         y, x, c = k_decode(b_, k_val)
         # Plain multiplies on purpose: masking these two kept extra values
@@ -2299,6 +2362,48 @@ def _build_implicit_gemm_conv_impl(
             c,
         )
         return off, b_.cmp_lt(y, p_Y)
+
+    # uniform_k_decode: a K tile lies inside one filter tap (cpg % tile_k ==
+    # 0, a launch rule), so the tile's (y, x, c0) is decoded once from the
+    # uniform k_off and every chunk adds the uniform tap offset to its
+    # loop-invariant row/filter base plus column.
+    ukd = spec.uniform_k_decode and split_ab and not p.is_3d
+
+    # A K loop that carries the decoded taps of its tiles sets this around
+    # its loads; otherwise the descriptors decode k_off.
+    tap_capture: List[Optional[Tuple[Value, Value, Value]]] = [None]
+
+    def tile_tap(b_: IRBuilder) -> Tuple[Value, Value, Value]:
+        if tap_capture[0] is not None:
+            return tap_capture[0]
+        return k_decode(b_, k_off_capture[0])
+
+    def a_offset_ukd(b_: IRBuilder, m_val: Value, col: Value):
+        hi0, wi0, base = a_row_split(b_, m_val)
+        y, x, c = tile_tap(b_)
+        hi = b_.add(hi0, b_.mul(y, p_dH))
+        wi = b_.add(wi0, b_.mul(x, p_dW))
+        # 0 <= hi < Hi as one unsigned compare (Hi is non-negative); y < Y
+        # bounds a tile past the reduction.
+        ok = b_.land(
+            b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi)),
+            b_.cmp_lt(y, p_Y),
+        )
+        tap = b_.add(b_.add(b_.mul(y, a_ystep), b_.mul(x, a_xstep)), c)
+        return b_.add(b_.add(base, col), tap), ok
+
+    def b_offset_ukd(b_: IRBuilder, k_out: Value, col: Value):
+        base = b_.mul(k_out, params["p_B_stride_k"])
+        y, x, c = tile_tap(b_)
+        # Uniform (scalar) products: full-width multiplies, no 24-bit masks.
+        tap = b_.add(
+            b_.add(
+                b_.mul(y, params["p_B_stride_y"]),
+                b_.mul(x, params["p_B_stride_x"]),
+            ),
+            c,
+        )
+        return b_.add(b_.add(base, col), tap), b_.cmp_lt(y, p_Y)
 
     schedule = SchedulePolicy.for_pipeline(
         "async_dma" if spec.async_dma else spec.pipeline
@@ -3116,14 +3221,24 @@ def _build_implicit_gemm_conv_impl(
             + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a1)]
             + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b1)]
         )
+        _n_regs = len(_iter)
+        if ukd:
+            # uniform_k_decode: the (y, x, c0) of the two tiles an iteration
+            # reads ride along as uniform iteration arguments, decoded one
+            # iteration ahead, so no division sits in front of the reads.
+            _taps0 = [*k_decode(b, c_2block_k), *k_decode(b, b.const_i32(3 * block_k))]
+            _iter += [(f"ukd{i}", v) for i, v in enumerate(_taps0)]
         for_op = b.scf_for_iter(c0, c_K_gemm, c_2block_k, _iter, iv_name="k_unroll")
         with for_op as (k_unroll, iter_vars):
             carried = (
                 _with_values(_a1, iter_vars[_n_acc : _n_acc + _n_a]),
-                _with_values(_b1, iter_vars[_n_acc + _n_a :]),
+                _with_values(_b1, iter_vars[_n_acc + _n_a : _n_regs]),
             )
+            _taps = list(iter_vars[_n_regs:])
             k_odd = b.add(k_unroll, c_block_k)
             # Phase A: tile k out of buffer 0, tile k+1 into buffer 1.
+            if ukd:
+                tap_capture[0] = tuple(_taps[:3])
             loaded = _load_regs(b.add(k_unroll, c_2block_k))
             k_off_capture[0] = k_unroll
             accs_a = _overlapped_phase(
@@ -3131,14 +3246,24 @@ def _build_implicit_gemm_conv_impl(
             )
             b.sync_lds_only()
             # Phase B: the buffers swap roles.
+            if ukd:
+                tap_capture[0] = tuple(_taps[3:])
             carried = _load_regs(b.add(k_unroll, b.const_i32(3 * block_k)))
+            tap_capture[0] = None
+            _next = []
+            if ukd:
+                for step in (4, 5):
+                    _next += k_decode(b, b.add(k_unroll, b.const_i32(step * block_k)))
             k_off_capture[0] = k_odd
             accs_b = _overlapped_phase(
                 (A_smem2, B_smem2, A_smem, B_smem), accs_a, loaded
             )
             b.sync_lds_only()
             b.scf_yield(
-                *accs_b, *[v for _, _, v in carried[0]], *[v for _, _, v in carried[1]]
+                *accs_b,
+                *[v for _, _, v in carried[0]],
+                *[v for _, _, v in carried[1]],
+                *_next,
             )
         final_accs = list(for_op.results)[:_n_acc]
     elif spec.unroll_k:

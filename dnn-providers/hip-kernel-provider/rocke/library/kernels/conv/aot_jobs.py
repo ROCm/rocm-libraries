@@ -1294,7 +1294,10 @@ def _fwd_store_variants(
         out.append(dict(nontemporal_store=True))
         if pgr:
             out.append(dict(prefetch_global_regs=True, nontemporal_store=True))
-    return out
+    # The per-tile uniform reduction decode (``uniform_k_decode``) next to the
+    # plain kernel and each variant above: served to problems whose cpg is a
+    # multiple of tile_k.
+    return out + [dict(v, uniform_k_decode=True) for v in [{}] + out]
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1462,8 +1465,13 @@ def _fwd_split_jobs(
             spec_kwargs=cfg,
             caps=dict(grouped=True),
         )
+        variants = [{}]
         if _fwd_pgr(atom.family, da, epilogue, vec_ab):
-            pgr_cfg = dict(cfg, prefetch_global_regs=True)
+            variants.append(dict(prefetch_global_regs=True))
+            # The per-tile uniform reduction decode next to both loops.
+            variants += [dict(v, uniform_k_decode=True) for v in variants]
+        for extra in variants[1:]:
+            var_cfg = dict(cfg, **extra)
             yield BuildJob(
                 identity=KernelIdentity(
                     arch=arch,
@@ -1475,10 +1483,10 @@ def _fwd_split_jobs(
                     dtype_d=dd,
                     grouped=True,
                     two_stage=True,
-                    **pgr_cfg,
+                    **var_cfg,
                 ),
                 direction="fwd",
-                spec_kwargs=pgr_cfg,
+                spec_kwargs=var_cfg,
                 caps=dict(grouped=True),
             )
 
@@ -2638,8 +2646,11 @@ def count_jobs(
                     split_vecs = _fwd_split_vecs(geo[8], da)
                     split_vecs_c = len(_fwd_split_vecs_c(geo[8], da))
                     total += len(split_vecs) * split_vecs_c
+                    # The register-prefetch kernel and the uniform-decode
+                    # twins of both loops.
                     total += (
-                        sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
+                        3
+                        * sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
                         * split_vecs_c
                     )
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
@@ -2773,6 +2784,9 @@ def _lift_3d(job: BuildJob, arch: str) -> Optional[BuildJob]:
         return None
     if job.caps.get("pointwise"):
         # The flat pointwise addressing is 2-D only.
+        return None
+    if job.direction == "fwd" and job.identity.uniform_k_decode:
+        # The forward per-tile reduction decode is 2-D only.
         return None
     if job.direction == "dgrad" and (
         not job.caps.get("tilde")

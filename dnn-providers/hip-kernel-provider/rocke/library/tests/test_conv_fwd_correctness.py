@@ -731,6 +731,104 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
 
 
 @unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdUniformKDecode(unittest.TestCase):
+    """``uniform_k_decode`` (the tile's filter tap decoded once from the
+    uniform K offset) on every register-staged K loop, fp32 and TF32, against
+    the fp64 reference. cpg is a multiple of tile_k = 32 (the launch rule):
+    several channel chunks per tap, stride, dilation, a tall filter, groups,
+    padding and image edges, and an odd tile count for the two-tile loops."""
+
+    _CASES = (
+        _Shape(
+            "ukd_3x3_N2H14W14C64K32",
+            N=2,
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+        ),
+        _Shape(
+            "ukd_3x3_s2_N2H9W11C32K32",
+            N=2,
+            Hi=9,
+            Wi=11,
+            C=32,
+            K=32,
+            Y=3,
+            X=3,
+            sH=2,
+            sW=2,
+            pH=1,
+            pW=1,
+        ),
+        _Shape(
+            "ukd_3x3_d2_N1H13W10C32K48",
+            N=1,
+            Hi=13,
+            Wi=10,
+            C=32,
+            K=48,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=2,
+            dH=2,
+            dW=2,
+        ),
+        _Shape(
+            "ukd_5x1_g2_N2H8W8C64K64",
+            N=2,
+            Hi=8,
+            Wi=8,
+            C=64,
+            K=64,
+            Y=5,
+            X=1,
+            pH=2,
+            groups=2,
+        ),
+        _Shape(
+            "ukd_odd9_N2H8W8C32K32", N=2, Hi=8, Wi=8, C=32, K=32, Y=3, X=3, pH=1, pW=1
+        ),
+    )
+
+    def test_k_loops(self):
+        if not _IS_MFMA:
+            self.skipTest("fp32/TF32 forward coverage is MFMA-only here")
+        ran = 0
+        for pipeline, knobs in (
+            ("mem", {}),
+            ("compv4", {}),
+            ("compv3", {"prefetch_global_regs": True}),
+            ("mem", {"unroll_k": True}),
+            ("compv4", {"prefetch_global_regs": True, "unroll_k": True}),
+            ("mem", {"async_dma": True}),
+        ):
+            for dtype in _FP32_DTYPES:
+                for shape in self._CASES:
+                    for epilogue in _EPILOGUES:
+                        label = f"{shape.id} {dtype} {pipeline}/{epilogue} {knobs}"
+                        with self.subTest(label=label):
+                            ok, why = _run_one(
+                                GPU_ARCH,
+                                shape,
+                                dtype,
+                                pipeline,
+                                epilogue,
+                                uniform_k_decode=True,
+                                **knobs,
+                            )
+                            self.assertTrue(ok, f"FAIL {label} on {GPU_ARCH}: {why}")
+                            if not why.startswith("skip"):
+                                ran += 1
+        self.assertGreater(ran, 0)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
 class TestConvFwdWHalo(unittest.TestCase):
     """The W-axis halo K loop of the 2-D and 3-D forward kernels (fwd_whalo_applies)
     against an fp64 reference: several channel chunks, an odd W and image

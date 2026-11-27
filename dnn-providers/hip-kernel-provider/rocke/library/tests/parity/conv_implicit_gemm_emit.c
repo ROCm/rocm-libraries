@@ -911,6 +911,28 @@ static int make_cfg_whalo(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
     return 0;
 }
 
+/* The per-tile uniform reduction decode. Mirrors _ukd_spec() in
+ * conv_implicit_gemm_emit.py.
+ *  140: config 86 (fp32 16x16x4, mem/cshuffle, K-packed)
+ *  141: config 95 (config 86 with the register-prefetch loop)
+ *  142: config 104 (TF32 overlapped loop, pre-split tiles)
+ *  143: config 97 (TF32 split_k=2, register-prefetch loop)
+ *  144: config 102 (3-D): rejected by both engines
+ *  145: config 98 (fp32 overlapped loop): the carried taps, plain stores */
+static int make_cfg_ukd(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    int rc = (idx == 140)   ? make_cfg_fp32_k_pack(86, spec, arch)
+             : (idx == 141) ? make_cfg_pgr(95, spec, arch)
+             : (idx == 142) ? make_cfg_pgr(104, spec, arch)
+             : (idx == 143) ? make_cfg_pgr(97, spec, arch)
+             : (idx == 144) ? make_cfg_whalo(102, spec, arch)
+                            : make_cfg_pgr(98, spec, arch);
+    if(rc != 0)
+        return -1;
+    spec->uniform_k_decode = true;
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -971,6 +993,17 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 104 && idx <= 105)
     {
         if(make_cfg_pgr(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 106 && idx <= 139)
+    {
+        /* Unclaimed: the rejected config 105, so the range runs on to 140. */
+        if(make_cfg_pgr(105, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 140 && idx <= 145)
+    {
+        if(make_cfg_ukd(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

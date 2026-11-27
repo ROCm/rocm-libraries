@@ -549,6 +549,91 @@ class TestConvFwdNontemporalStore(unittest.TestCase):
             aj.job_for_identity(ident)
 
 
+class TestConvFwdUniformKDecode(unittest.TestCase):
+    """``uniform_k_decode``: the per-tile (y, x, c0) decode on the uniform
+    tile offset, its validation and launch rule, and the AOT variants."""
+
+    def test_loads_take_no_per_lane_division(self):
+        # The plain addressing divides each lane's k by cpg and X (two
+        # magic multiplies per operand); the uniform decode divides the
+        # tile offset once, with no lane term in it.
+        for kw in ({}, {"prefetch_global_regs": True}):
+            with self.subTest(**kw):
+                spec = _spec(32, 16, **kw)
+                plain = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(spec, arch="gfx950"), arch="gfx950"
+                )
+                ukd_spec = replace(spec, uniform_k_decode=True)
+                ukd = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(ukd_spec, arch="gfx950"), arch="gfx950"
+                )
+                self.assertNotEqual(plain, ukd)
+                self.assertEqual(ukd_spec.kernel_name().count("ukd"), 1)
+                self.assertNotIn("ukd", spec.kernel_name())
+
+    def test_rejections(self):
+        from kernels.common.conv_implicit_gemm import is_valid_spec_for_problem
+
+        for problem, what in (
+            ("3d", "2-D only"),
+            ("pointwise", "pointwise"),
+        ):
+            with self.subTest(problem=problem):
+                ok, why = is_valid_spec(
+                    _spec(32, 16, problem=problem, uniform_k_decode=True), "gfx950"
+                )
+                self.assertFalse(ok)
+                self.assertIn(what, why)
+        # A K tile must lie inside one filter tap: cpg % tile_k == 0.
+        spec = _spec(32, 16, uniform_k_decode=True)
+        self.assertTrue(is_valid_spec_for_problem(spec, spec.problem, "gfx950")[0])
+        odd = ConvProblem(N=2, Hi=14, Wi=14, C=48, K=64, Y=3, X=3, pH=1, pW=1)
+        ok, why = is_valid_spec_for_problem(spec, odd, "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("cpg % tile_k", why)
+
+    def test_aot_variants_and_launch_rule(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import (
+            KernelIdentity,
+            identity_supports_problem,
+        )
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        ukd = [j for j in jobs if j.identity.uniform_k_decode]
+        plain = {
+            replace(j.identity, uniform_k_decode=True)
+            for j in jobs
+            if not j.identity.uniform_k_decode
+            and not j.identity.async_dma
+            and j.identity.vector_size_a == 4
+        }
+        # One twin next to every 16-byte register-staged kernel, split-K too.
+        self.assertEqual({j.identity for j in ukd}, plain)
+        self.assertTrue(any(j.identity.split_k > 1 for j in ukd))
+        good = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=128, Y=3, X=3, pH=1, pW=1)
+        bad = replace(good, C=48)
+        for job in ukd[:4]:
+            ident = job.identity
+            self.assertIn("-ukd-", ident.label())
+            self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+            self.assertEqual(aj.job_for_identity(ident), job)
+            flavor = ident.llvm_flavor
+            self.assertTrue(identity_supports_problem(ident, good, flavor)[0])
+            ok, why = identity_supports_problem(ident, bad, flavor)
+            self.assertFalse(ok)
+            self.assertIn("uniform_k_decode", why)
+            # The forward per-tile decode is 2-D only: no 3-D copy.
+            self.assertIsNone(aj._lift_3d(job, "gfx950"))
+
+
 class TestConvFwdTf32OverlappedPrefetch(unittest.TestCase):
     """The overlapped register-prefetch K loop (``prefetch_global_regs`` with
     ``unroll_k``): validity and the AOT grid variant."""

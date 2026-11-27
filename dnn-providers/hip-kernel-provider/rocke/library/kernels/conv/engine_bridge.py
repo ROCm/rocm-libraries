@@ -128,6 +128,8 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         prefetch_global_regs=spec.prefetch_global_regs,
         # Non-temporal fp32 output stores: a different store instruction.
         nontemporal_store=spec.nontemporal_store,
+        # The per-tile uniform reduction decode: different A/B addressing.
+        uniform_k_decode=spec.uniform_k_decode,
         # The wavelet load-wave count changes the launch block and the loaders.
         num_load_waves=spec.num_load_waves,
         # The fused accumulator epilogue changes the emitted epilogue (and

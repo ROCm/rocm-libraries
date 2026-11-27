@@ -305,6 +305,7 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.split_k_cluster = 0;
     s.prefetch_global_regs = false;
     s.nontemporal_store = false;
+    s.uniform_k_decode = false;
 
     /* #8624 vector-sizes-as-args: default None => auto-select. */
     s.has_vector_size_a = false;
@@ -402,8 +403,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char gm_buf[24];
     char skc_buf[24];
     const char* parts[6];
-    const char* flag_names[9];
-    int flag_on[9];
+    const char* flag_names[10];
+    int flag_on[10];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -463,13 +464,15 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     flag_on[6] = s->prefetch_global_regs ? 1 : 0;
     flag_names[7] = "nts";
     flag_on[7] = s->nontemporal_store ? 1 : 0;
+    flag_names[8] = "ukd";
+    flag_on[8] = s->uniform_k_decode ? 1 : 0;
     /* TF32 compute keeps fp32 storage, so nothing else in the name tells it
      * from an fp32 kernel with the same atom shape. Last, and only when set,
      * so every existing name is unchanged. */
-    flag_names[8] = "tf32";
-    flag_on[8] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    flag_names[9] = "tf32";
+    flag_on[9] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 9, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 10, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1229,6 +1232,22 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
         {
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "prefetch_global_regs is not supported with %s", what);
+        }
+    }
+
+    /* Python _fwd_uniform_k_decode_reason: the per-tile decode replaces the
+     * split (y, x, c) addressing of A and B (2-D). */
+    if(s->uniform_k_decode)
+    {
+        const char* what = rocke_conv_problem_is_pointwise(&s->problem)
+                               ? "uniform_k_decode is not supported with the pointwise path"
+                           : s->group_merge > 1
+                               ? "uniform_k_decode is not supported with group_merge"
+                           : s->problem.is_3d ? "uniform_k_decode is 2-D only"
+                                              : NULL;
+        if(what != NULL)
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s", what);
         }
     }
 

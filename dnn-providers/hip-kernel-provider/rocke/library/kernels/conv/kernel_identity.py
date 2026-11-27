@@ -152,8 +152,10 @@ class KernelIdentity:
     # dgrad (DgradConvSpec.uniform_k_decode): the per-tile reduction decode K
     # loop. wgrad (WgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode of the dY / X loads, which serves only problems with
-    # Wo >= tile_k (see identity_supports_problem). Left out of the hash
-    # while False, like prefetch_addr.
+    # Wo >= tile_k. fwd (ImplicitGemmConvSpec.uniform_k_decode): the per-tile
+    # uniform reduction decode, served only to problems with cpg % tile_k ==
+    # 0 (see identity_supports_problem for both). Left out of the hash while
+    # False, like prefetch_addr.
     uniform_k_decode: bool = False
     # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
     # Left out of the hash while False, like prefetch_addr.
@@ -559,6 +561,17 @@ def identity_supports_problem(
         )
 
         why = fwd_split_k_cluster_problem_reason(problem)
+        if why is not None:
+            return False, why
+
+    # The forward per-tile reduction decode has no fallback: every K tile
+    # must lie inside one filter tap.
+    if identity.direction == "fwd" and identity.uniform_k_decode:
+        from kernels.common.conv_implicit_gemm import (
+            fwd_uniform_k_decode_problem_reason,
+        )
+
+        why = fwd_uniform_k_decode_problem_reason(identity.tile_k, problem)
         if why is not None:
             return False, why
 

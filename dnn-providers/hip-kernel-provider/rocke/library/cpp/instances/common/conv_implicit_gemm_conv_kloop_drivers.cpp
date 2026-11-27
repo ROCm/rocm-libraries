@@ -296,6 +296,10 @@ void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx)
  * the last iteration are never stored.
  * ===================================================================== */
 #define CONV_PGR_MAX_ITER_ARGS (ROCKE_CONV_MAX_ACCS + 2 * ROCKE_CTL_MAX_VECS_PER_THREAD)
+/* The overlapped loop under uniform_k_decode also carries (y, x, c0) of two
+ * tiles. */
+#define CONV_OVERLAP_TAPS 6
+#define CONV_OVERLAP_MAX_ITER_ARGS (CONV_PGR_MAX_ITER_ARGS + CONV_OVERLAP_TAPS)
 
 static void conv_pgr_load_regs(rocke_conv_build_ctx_t* ctx,
                                rocke_value_t* k_off,
@@ -585,8 +589,8 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
         return;
     }
 
-    rocke_iter_arg_t iter_args[CONV_PGR_MAX_ITER_ARGS];
-    char reg_names[CONV_PGR_MAX_ITER_ARGS][24];
+    rocke_iter_arg_t iter_args[CONV_OVERLAP_MAX_ITER_ARGS];
+    char reg_names[CONV_OVERLAP_MAX_ITER_ARGS][24];
     for(int i = 0; i < num_accs; ++i)
     {
         iter_args[i].name = ctx->acc_names[i];
@@ -604,13 +608,30 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
         iter_args[num_accs + n_a + i].name = reg_names[n_a + i];
         iter_args[num_accs + n_a + i].init = b1.vecs[i].v;
     }
+    /* uniform_k_decode: the (y, x, c0) of the two tiles an iteration reads
+     * ride along as uniform iteration arguments, decoded one iteration
+     * ahead, so no division sits in front of the reads. */
+    const int n_taps = ctx->ukd ? CONV_OVERLAP_TAPS : 0;
+    if(ctx->ukd)
+    {
+        rocke_value_t* taps0[CONV_OVERLAP_TAPS];
+        rocke_conv_fwd_k_decode(ctx, c_2block_k, &taps0[0], &taps0[1], &taps0[2]);
+        rocke_value_t* c_3bk = rocke_b_const_i32(b, 3 * block_k);
+        rocke_conv_fwd_k_decode(ctx, c_3bk, &taps0[3], &taps0[4], &taps0[5]);
+        for(int i = 0; i < CONV_OVERLAP_TAPS; ++i)
+        {
+            snprintf(reg_names[n_v + i], sizeof(reg_names[n_v + i]), "ukd%d", i);
+            iter_args[num_accs + n_v + i].name = reg_names[n_v + i];
+            iter_args[num_accs + n_v + i].init = taps0[i];
+        }
+    }
 
     rocke_for_t for_op = rocke_b_scf_for_iter(b,
                                               ctx->c0,
                                               ctx->c_K_gemm,
                                               c_2block_k,
                                               iter_args,
-                                              num_accs + n_v,
+                                              num_accs + n_v + n_taps,
                                               "k_unroll",
                                               /*unroll=*/false,
                                               /*elide_trailing_barrier=*/true);
@@ -629,7 +650,15 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
             b_car.vecs[i].v = for_op.iter_vars[num_accs + n_a + i];
         rocke_value_t* k_odd = rocke_b_add(b, for_op.iv, ctx->c_block_k);
 
+        rocke_value_t* const* taps = for_op.iter_vars + num_accs + n_v;
+
         /* Phase A: tile k out of buffer 0, tile k+1 into buffer 1. */
+        if(ctx->ukd)
+        {
+            ctx->tap_y = taps[0];
+            ctx->tap_x = taps[1];
+            ctx->tap_c = taps[2];
+        }
         rocke_ctl_staged_t a_ld;
         rocke_ctl_staged_t b_ld;
         conv_pgr_load_regs(ctx, rocke_b_add(b, for_op.iv, c_2block_k), &a_ld, &b_ld);
@@ -647,10 +676,33 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
         rocke_b_sync_lds_only(b);
 
         /* Phase B: the buffers swap roles. */
+        if(ctx->ukd)
+        {
+            ctx->tap_y = taps[3];
+            ctx->tap_x = taps[4];
+            ctx->tap_c = taps[5];
+        }
         rocke_value_t* c_3block_k = rocke_b_const_i32(b, 3 * block_k);
         conv_pgr_load_regs(ctx, rocke_b_add(b, for_op.iv, c_3block_k), &a_car, &b_car);
+        ctx->tap_y = NULL;
+        ctx->tap_x = NULL;
+        ctx->tap_c = NULL;
+        rocke_value_t* next_taps[CONV_OVERLAP_TAPS];
+        if(ctx->ukd)
+        {
+            for(int s = 0; s < 2; ++s)
+            {
+                rocke_value_t* c_step = rocke_b_const_i32(b, (4 + s) * block_k);
+                rocke_value_t* k_step = rocke_b_add(b, for_op.iv, c_step);
+                rocke_conv_fwd_k_decode(ctx,
+                                        k_step,
+                                        &next_taps[3 * s],
+                                        &next_taps[3 * s + 1],
+                                        &next_taps[3 * s + 2]);
+            }
+        }
         ctx->k_off_capture = k_odd;
-        rocke_value_t* yields[CONV_PGR_MAX_ITER_ARGS];
+        rocke_value_t* yields[CONV_OVERLAP_MAX_ITER_ARGS];
         conv_overlap_phase(ctx,
                            ctx->A_smem2,
                            ctx->B_smem2,
@@ -665,7 +717,9 @@ void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx)
             yields[num_accs + i] = a_car.vecs[i].v;
         for(int i = 0; i < b_car.count; ++i)
             yields[num_accs + n_a + i] = b_car.vecs[i].v;
-        rocke_b_scf_yield(b, yields, num_accs + n_v);
+        for(int i = 0; i < n_taps; ++i)
+            yields[num_accs + n_v + i] = next_taps[i];
+        rocke_b_scf_yield(b, yields, num_accs + n_v + n_taps);
     }
     rocke_b_region_leave(b);
     if(!rocke_ir_builder_ok(b))
