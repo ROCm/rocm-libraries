@@ -1172,7 +1172,12 @@ class TestF32StorageKOuter(unittest.TestCase):
             with self.subTest(dtype=dtype, wt=wt, tile_n=tile_n):
                 wide = [j for j in jobs if j.identity.vector_size_b > 1]
                 self.assertTrue(wide)
-                self.assertEqual({j.identity.lds_k_outer for j in wide}, {want})
+                # fp32 K-outer kernels also get their M-outer twin.
+                twin = dtype == "fp32" and want
+                self.assertEqual(
+                    {j.identity.lds_k_outer for j in wide},
+                    {want, False} if twin else {want},
+                )
                 for j in wide:
                     self.assertEqual(
                         aj.job_for_identity(j.identity).identity, j.identity

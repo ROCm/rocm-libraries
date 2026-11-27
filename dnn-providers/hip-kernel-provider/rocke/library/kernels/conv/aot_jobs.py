@@ -2163,6 +2163,12 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
     )
 
 
+def _dgrad_m_outer_twin(dtype_b: str, lds_k_outer: bool) -> bool:
+    """Whether an fp32 dgrad kernel whose B tile defaults to K-outer also gets
+    its M-outer (uniform-decode) twin."""
+    return lds_k_outer and dtype_b == "fp32"
+
+
 def _dgrad_jobs(
     arch,
     dtype,
@@ -2281,6 +2287,43 @@ def _dgrad_jobs(
                     ),
                     direction="dgrad",
                     spec_kwargs=cfg,
+                    caps=caps,
+                )
+            if _dgrad_m_outer_twin(db, lds_k_outer):
+                # The M-outer B tile next to the fp32 K-outer default: the
+                # wide-vector uniform-decode kernel still wins some small
+                # problems, so fast-rank gets to choose.
+                m_pad = DgradConvSpec.default_lds_k_pad(
+                    arch=arch,
+                    tile_k=tile_k,
+                    dtype_a=da,
+                    dtype_b=db,
+                    lds_k_outer=False,
+                    wave_size=wave_size,
+                    pipeline=pipeline,
+                )
+                mcfg = {k: v for k, v in base_cfg.items() if k != "lds_k_pad"}
+                mcfg["lds_k_outer"] = False
+                if m_pad is not None:
+                    mcfg["lds_k_pad"] = m_pad
+                yield BuildJob(
+                    identity=KernelIdentity(
+                        arch=arch,
+                        direction="dgrad",
+                        algorithm="implicit_gemm",
+                        llvm_flavor=flavor,
+                        dtype_a=da,
+                        dtype_b=db,
+                        dtype_d=dd,
+                        grouped=grouped,
+                        stride_h=caps.get("stride", 0),
+                        stride_w=caps.get("stride", 0),
+                        dilation_h=caps.get("dilation", 0),
+                        dilation_w=caps.get("dilation", 0),
+                        **mcfg,
+                    ),
+                    direction="dgrad",
+                    spec_kwargs=mcfg,
                     caps=caps,
                 )
             for sk in _dgrad_split_ks(
@@ -2759,9 +2802,28 @@ def count_jobs(
                     )
                 )
             elif direction == "dgrad":
+                from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
                 total += vecs * sum(
                     len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
                     for caps in _dgrad_caps()
+                )
+                total += len(_dgrad_caps()) * sum(
+                    _dgrad_m_outer_twin(
+                        db,
+                        DgradConvSpec.default_lds_k_outer(
+                            arch=target.gfx,
+                            dtype_b=storage_dtype(db),
+                            warp_tile_n=geo[5],
+                            cpg=vec_bc,
+                            wave_size=wave_size,
+                            pipeline=pipeline,
+                            tf32=db == "tf32",
+                            tile_n=geo[1],
+                        ),
+                    )
+                    for vec_a in _VECS
+                    for vec_bc in _VECS
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
                 f32s = storage_dtype(db) == "fp32"
