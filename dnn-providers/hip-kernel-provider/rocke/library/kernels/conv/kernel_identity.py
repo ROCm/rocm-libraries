@@ -149,8 +149,11 @@ class KernelIdentity:
     # fwd only (ImplicitGemmConvSpec.nontemporal_store): non-temporal fp32
     # output stores. Left out of the hash while False, like prefetch_addr.
     nontemporal_store: bool = False
-    # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
-    # decode K loop. Left out of the hash while False, like prefetch_addr.
+    # dgrad (DgradConvSpec.uniform_k_decode): the per-tile reduction decode K
+    # loop. wgrad (WgradConvSpec.uniform_k_decode): the per-tile reduction
+    # decode of the dY / X loads, which serves only problems with
+    # Wo >= tile_k (see identity_supports_problem). Left out of the hash
+    # while False, like prefetch_addr.
     uniform_k_decode: bool = False
     # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
@@ -702,6 +705,19 @@ def identity_supports_problem(
                     f"problem has Wo={wo}"
                 )
 
+    # The wgrad per-tile decode lets a K tile cross at most one output row.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and identity.uniform_k_decode
+    ):
+        wo = int(getattr(problem, "Wo", 0))
+        if wo < identity.tile_k:
+            return False, (
+                f"uniform_k_decode wgrad needs Wo >= tile_k; Wo={wo}, "
+                f"tile_k={identity.tile_k}"
+            )
+
     if not identity.is_direct:
         ok, why = _grid_fits(identity, problem)
         if not ok:
@@ -770,6 +786,7 @@ IDENTITY_CAPABILITY_FIELDS = (
     "async_chunk_b",
     "max_sub_gemms",
     "tap_outer_k",
+    "uniform_k_decode",
     "dy_halo",
     "halo_max_wo",
 )

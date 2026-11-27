@@ -712,6 +712,19 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* whalo_zero_row;
     rocke_value_t* whalo_wo[ROCKE_CONV_MAX_ACCS];
     rocke_value_t* whalo_dh_ok[ROCKE_CONV_MAX_ACCS];
+
+    /* ---- wgrad uniform_k_decode (Python ukd block after k_off_capture) ----
+     * Set only when spec.uniform_k_decode; the dY / X closures then form their
+     * offsets from the K tile's uniform row pair (computed on the first
+     * closure call of each tile, keyed by k_off_capture) plus a lane term. */
+    bool ukd;
+    rocke_value_t* ukd_s_dy[4]; /* n, [do,] ho, wo dY strides (n_dig entries) */
+    rocke_value_t* ukd_s_x[4]; /* n, [sD*di,] sH*hi, sW*wi X strides */
+    int ukd_n_dig; /* 4 in 3-D, 3 in 2-D */
+    rocke_value_t* ukd_c1;
+    rocke_value_t* ukd_k0; /* the k_off_capture the cached uniforms belong to */
+    /* thr, dy0, dy1, x0, x1, w0, w1, h0, h1, d0, d1 (d* 3-D only) */
+    rocke_value_t* ukd_u[11];
 } rocke_conv_build_ctx_t;
 
 /* Python fwd_whalo_rows: tile_m + XMAX - 1 rounded up to whole A loader

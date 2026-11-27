@@ -234,6 +234,15 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * existing aggregate initialisers keep their layout.
      * Default false: every existing config emits byte-identical IR. */
     bool prefetch_global_regs; /* default false */
+    /* uniform_k_decode: decode the reduction index per K tile (uniform digits
+     * of the tile base, scalar) instead of per loaded row; each row then sits
+     * on the base's output row or the next one, picked by one compare. Serves
+     * problems with Wo >= tile_k only. Rejected for pointwise problems,
+     * group_merge > 1, stream-K, async_dma and wave32. Mirrors
+     * WgradConvSpec.uniform_k_decode. Appended last so existing aggregate
+     * initialisers keep their layout.
+     * Default false: every existing config emits byte-identical IR. */
+    bool uniform_k_decode; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

@@ -95,6 +95,11 @@
  *         prefetch_addr (112), the cshuffle fp32 split-K atomic (113) and an
  *         explicit lds_k_pad, which both engines must reject (114), and TF32
  *         on the 16x16x32 atom (115). Must match the Python _KOUTER_FP32.
+ * 120-124  uniform_k_decode (per-tile reduction decode): 3-D fp32 K-outer
+ *         split-K atomic, compv4 + prefetch_addr (120), 2-D fp32 two-stage
+ *         register-prefetch (121), 3-D TF32 pre-split prefetch_addr (122),
+ *         stride-2 3-D fp16 M-outer unroll_k (123), and Wo < tile_k, which
+ *         both engines must reject (124). Must match the Python _ukd_spec.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -425,8 +430,52 @@ static int
     return 0;
 }
 
+/* uniform_k_decode, configs 120-124. Mirrors the Python _ukd_spec. */
+static int make_ukd_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    switch(idx)
+    {
+    case 120:
+    case 124:
+        if(make_kouter_fp32_cfg(109, spec, arch) != 0)
+            return -1;
+        spec->problem = rocke_conv_problem_make_3d(
+            1, 4, 5, idx == 120 ? 20 : 8, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        spec->split_k = 2;
+        spec->two_stage = false;
+        spec->pipeline = "compv4";
+        spec->prefetch_addr = true;
+        break;
+    case 121:
+        if(make_kouter_fp32_cfg(109, spec, arch) != 0)
+            return -1;
+        spec->pipeline = "compv3";
+        spec->prefetch_global_regs = true;
+        break;
+    case 122:
+        if(make_cfg_tf32_presplit(116, spec, arch) != 0)
+            return -1;
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 5, 6, 40, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        break;
+    case 123:
+        if(make_base_cfg(8, spec, arch) != 0)
+            return -1;
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 9, 9, 130, 16, 32, 3, 3, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1);
+        spec->unroll_k = true;
+        break;
+    default:
+        return -1;
+    }
+    spec->uniform_k_decode = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 120 && idx <= 124)
+        return make_ukd_cfg(idx, spec, arch);
     if(idx >= 116 && idx <= 119)
         return make_cfg_tf32_presplit(idx, spec, arch);
     if(idx >= 109 && idx <= 115)

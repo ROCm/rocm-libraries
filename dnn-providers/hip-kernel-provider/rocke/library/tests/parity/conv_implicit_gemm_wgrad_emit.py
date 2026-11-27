@@ -127,6 +127,12 @@
 #         the gfx950 cache builds: prefetch_addr (116), its compv3
 #         register_prefetch form (117), two-stage split-K under compv3 and
 #         prefetch_addr on the 16x16x32 atom (118), and 3-D split-K atomic (119).
+#   120-124 -- uniform_k_decode=True (the per-tile reduction decode of the dY /
+#         X loads, see _ukd_spec): 3-D fp32 K-outer split-K atomic under compv4
+#         and prefetch_addr (120), 2-D fp32 two-stage under the register-
+#         prefetch loop (121), 3-D TF32 pre-split under prefetch_addr (122), a
+#         stride-2 3-D fp16 M-outer unroll_k tile (123), and Wo < tile_k, which
+#         both engines must reject (124).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -142,7 +148,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-119, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-124, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -1164,6 +1170,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 116 <= idx <= 119:
         return _tf32_presplit_spec(idx)
+    if 120 <= idx <= 124:
+        return _ukd_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1259,6 +1267,59 @@ def _tf32_presplit_spec(idx: int):
     from dataclasses import replace
 
     return replace(spec, **kw), arch
+
+
+_UKD_P3 = ConvProblem(
+    N=1, Di=4, Hi=5, Wi=20, C=16, K=32, Z=3, Y=3, X=3, pD=1, sD=1, dD=1, pH=1, pW=1
+)
+
+
+def _ukd_spec(idx: int):
+    """Configs 120-124: uniform_k_decode on the loops the gfx950 cache builds.
+    Keep in lockstep with make_ukd_cfg() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    if idx in (120, 124):
+        spec, arch = _kouter_fp32_spec(109)
+        spec = replace(
+            spec,
+            problem=_UKD_P3 if idx == 120 else replace(_UKD_P3, Wi=8),
+            split_k=2,
+            two_stage=False,
+            pipeline="compv4",
+            prefetch_addr=True,
+        )
+    elif idx == 121:
+        spec, arch = _kouter_fp32_spec(109)
+        spec = replace(spec, pipeline="compv3", prefetch_global_regs=True)
+    elif idx == 122:
+        spec, arch = _tf32_presplit_spec(116)
+        spec = replace(spec, problem=replace(_TF32_P3, Wi=40))
+    else:
+        spec, arch = _spec(8)
+        spec = replace(
+            spec,
+            problem=ConvProblem(
+                N=1,
+                Di=9,
+                Hi=9,
+                Wi=130,
+                C=16,
+                K=32,
+                Z=3,
+                Y=3,
+                X=3,
+                sD=2,
+                sH=2,
+                sW=2,
+                pD=1,
+                pH=1,
+                pW=1,
+                dD=1,
+            ),
+            unroll_k=True,
+        )
+    return replace(spec, uniform_k_decode=True), arch
 
 
 # (problem kwargs, data dtypes (a/b, d), atom edge, streamk, reduction, ctas, arch)

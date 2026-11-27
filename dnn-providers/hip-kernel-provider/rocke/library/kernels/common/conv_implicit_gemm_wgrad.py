@@ -138,6 +138,7 @@ from kernels.common._conv_implicit_gemm_common import (
     make_b_descriptor_dynamic,
     spatial_unmerge_dynamic,
     vector_width_reason,
+    magic_divmod,
 )
 
 
@@ -591,6 +592,20 @@ class WgradConvSpec:
     # byte-identical IR and keeps its kernel name.
     prefetch_global_regs: bool = False
 
+    # Decode the reduction index per K tile instead of per loaded row: the
+    # tile base k0 is uniform, so its (n, [do,] ho, wo) digits come from
+    # scalar divisions, and every row of the tile lies on k0's output row or
+    # the next one (one compare picks which). Each load offset is then a
+    # uniform part plus a loop-invariant lane part -- no per-row division or
+    # vector multiply in the K loop. Requires Wo >= tile_k (a K tile spans at
+    # most one wo carry): the binary is shape-generic, so the problems it
+    # serves are filtered by that rule (validate() checks the spec's own
+    # problem). Non-pointwise, ungrouped-merge, wave64, synchronous K loops.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``ukd``.
+    uniform_k_decode: bool = False
+
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
     chiplet_num_xcds: int = 8
@@ -816,6 +831,8 @@ class WgradConvSpec:
                 "rpf": self.register_prefetch,
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
+                # A different load-address decode; only tagged when set.
+                "ukd": self.uniform_k_decode,
                 # Stream-K changes the grid decode, the K ranges and the
                 # epilogue, and the launch mode and the reduction both change
                 # the emitted body. The CTA pool does not: like the split-K
@@ -1039,6 +1056,9 @@ class WgradConvSpec:
         _pgr_why = _prefetch_global_regs_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
+        _ukd_why = _uniform_k_decode_conflict(self)
+        if _ukd_why:
+            raise ValueError(_ukd_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1429,6 +1449,36 @@ def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
                     f"global loads per thread per operand; the {operand} tile "
                     f"needs {n} (use a wider vector or a smaller tile)"
                 )
+    return ""
+
+
+def _uniform_k_decode_conflict(spec: "WgradConvSpec") -> str:
+    """Why ``spec.uniform_k_decode`` cannot be honoured, or ``""`` if it can.
+
+    The per-tile decode replaces the implicit-GEMM dY / X descriptors of the
+    synchronous wave64 loaders. The pointwise flat addressing, the group-merged
+    channel decode, stream-K's per-item K ranges and the async loaders do not
+    take those descriptors, so the flag would only rename their kernels. A K
+    tile may cross at most one output row, so the problem needs Wo >= tile_k.
+    Shared by ``validate`` and ``is_valid_wgrad_spec``.
+    """
+    if not spec.uniform_k_decode:
+        return ""
+    if spec.problem.is_pointwise:
+        return "uniform_k_decode does not apply to the pointwise flat addressing"
+    if spec.group_merge > 1:
+        return "uniform_k_decode is not supported with group_merge > 1"
+    if spec.streamk != "off":
+        return "uniform_k_decode is not supported with stream-K"
+    if spec.async_dma:
+        return "uniform_k_decode is not supported with async_dma"
+    if spec.wave_size != 64:
+        return "uniform_k_decode is implemented for the wave64 MFMA loaders only"
+    if spec.problem.Wo < spec.tile_k:
+        return (
+            f"uniform_k_decode needs Wo >= tile_k; Wo={spec.problem.Wo}, "
+            f"tile_k={spec.tile_k}"
+        )
     return ""
 
 
@@ -2404,6 +2454,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _pgr_why = _prefetch_global_regs_conflict(spec)
     if _pgr_why:
         return False, _pgr_why
+    _ukd_why = _uniform_k_decode_conflict(spec)
+    if _ukd_why:
+        return False, _ukd_why
     # The wgrad builder has no load/math wave split, so a "wavelet" spec built
     # silently as "mem" under another name. Reject it instead of benchmarking
     # one kernel twice.
@@ -3066,6 +3119,165 @@ def build_implicit_gemm_conv_wgrad(
 
     k_off_capture: List[Optional[Value]] = [None]
 
+    # uniform_k_decode: the reduction index k_wg = k0 + r of a loaded row
+    # (r < tile_k <= Wo, the row's offset inside the K tile) is the K tile's
+    # base k0 -- uniform, so its digits (n, [do,] ho, wo) come from scalar
+    # magic divisions once per tile -- plus at most one wo carry, which moves
+    # the row onto the next output row. Both candidate rows' offsets and
+    # coordinates are uniform, so a row picks its pair with one compare
+    # (r >= Wo - wo0) and adds a loop-invariant lane term: no vector multiply
+    # is left in the K loop. The binary serves problems with Wo >= tile_k.
+    ukd = spec.uniform_k_decode
+    if ukd:
+        is3 = p.is_3d
+        p_sH = params["p_sH"]
+        p_sW = params["p_sW"]
+        s_dy = [params["p_dY_stride_n"]]
+        s_x = [params["p_X_stride_n"]]
+        if is3:
+            s_dy.append(params["p_dY_stride_do"])
+            s_x.append(b.mul(params["p_sD"], params["p_X_stride_di"]))
+        s_dy += [params["p_dY_stride_ho"], params["p_dY_stride_wo"]]
+        s_x += [
+            b.mul(p_sH, params["p_X_stride_hi"]),
+            b.mul(p_sW, params["p_X_stride_wi"]),
+        ]
+        c1_ukd = b.const_i32(1)
+        # (k0 Value, tile uniforms): computed on the first descriptor call of
+        # each K tile and shared by every slot of both operands.
+        ukd_tile: List[Optional[object]] = [None, None]
+
+        def _ukd_dot(b_: IRBuilder, digits, st) -> Value:
+            acc = b_.mul(digits[0], st[0])
+            for d_, s_ in zip(digits[1:], st[1:]):
+                acc = b_.add(acc, b_.mul(d_, s_))
+            return acc
+
+        def _ukd_uniforms(b_: IRBuilder):
+            k0 = k_off_capture[0]
+            if ukd_tile[0] is k0:
+                return ukd_tile[1]
+            q_wo, wo0 = magic_divmod(
+                b_, k0, params["p_magic_k_Wo_mult"], params["p_magic_k_Wo_shift"], p_Wo
+            )
+            if is3:
+                q_ho, ho0 = magic_divmod(
+                    b_,
+                    q_wo,
+                    params["p_magic_k_Ho_mult"],
+                    params["p_magic_k_Ho_shift"],
+                    p_Ho,
+                )
+                n0, do0 = magic_divmod(
+                    b_,
+                    q_ho,
+                    params["p_magic_k_Do_mult"],
+                    params["p_magic_k_Do_shift"],
+                    params["p_Do"],
+                )
+            else:
+                n0, ho0 = magic_divmod(
+                    b_,
+                    q_wo,
+                    params["p_magic_k_Ho_mult"],
+                    params["p_magic_k_Ho_shift"],
+                    p_Ho,
+                )
+            # The next output row: ho + 1, carried into do (3-D) and n.
+            ho1 = b_.add(ho0, c1_ukd)
+            c_ho = b_.cmp_ge(ho1, p_Ho)
+            ho1 = b_.select(c_ho, c0, ho1)
+            if is3:
+                do1 = b_.add(do0, b_.zext(c_ho, I32))
+                c_do = b_.cmp_ge(do1, params["p_Do"])
+                do1 = b_.select(c_do, c0, do1)
+                n1 = b_.add(n0, b_.zext(c_do, I32))
+            else:
+                n1 = b_.add(n0, b_.zext(c_ho, I32))
+            # A row past the carry has wo = wo0 + r - Wo.
+            wo1 = b_.sub(wo0, p_Wo)
+            if is3:
+                row0 = [n0, do0, ho0, wo0]
+                row1 = [n1, do1, ho1, wo1]
+            else:
+                row0 = [n0, ho0, wo0]
+                row1 = [n1, ho1, wo1]
+            u = dict(
+                thr=b_.sub(p_Wo, wo0),
+                dy0=_ukd_dot(b_, row0, s_dy),
+                dy1=_ukd_dot(b_, row1, s_dy),
+                x0=_ukd_dot(b_, row0, s_x),
+                x1=_ukd_dot(b_, row1, s_x),
+                w0=b_.mul(wo0, p_sW),
+                w1=b_.mul(wo1, p_sW),
+                h0=b_.mul(ho0, p_sH),
+                h1=b_.mul(ho1, p_sH),
+            )
+            if is3:
+                u["d0"] = b_.mul(do0, params["p_sD"])
+                u["d1"] = b_.mul(do1, params["p_sD"])
+            ukd_tile[0], ukd_tile[1] = k0, u
+            return u
+
+        def dy_offset_ukd(b_: IRBuilder, k_out: Value, r: Value):
+            u = _ukd_uniforms(b_)
+            nxt = b_.cmp_ge(r, u["thr"])
+            off = b_.add(b_.select(nxt, u["dy1"], u["dy0"]), b_.mul(r, s_dy[-1]))
+            return b_.add(off, k_out), None
+
+        def x_offset_ukd(b_: IRBuilder, n_wg: Value, r: Value):
+            # The filter tap and channel of this column (loop-invariant).
+            q_c, c = magic_divmod(
+                b_,
+                n_wg,
+                params["p_magic_n_cpg_mult"],
+                params["p_magic_n_cpg_shift"],
+                p_cpg,
+            )
+            q_x, x = magic_divmod(
+                b_, q_c, params["p_magic_n_X_mult"], params["p_magic_n_X_shift"], p_X
+            )
+            if is3:
+                z, y = magic_divmod(
+                    b_, q_x, params["p_magic_n_Y_mult"], params["p_magic_n_Y_shift"], p_Y
+                )
+            else:
+                y = q_x
+            yo = b_.sub(b_.mul(y, params["p_dH"]), params["p_pH"])
+            xo = b_.sub(b_.mul(x, params["p_dW"]), params["p_pW"])
+            if grouped:
+                c = b_.add(b_.mul(group_v, p_cpg), c)
+            tap = b_.add(
+                b_.add(
+                    b_.mul(yo, params["p_X_stride_hi"]),
+                    b_.mul(xo, params["p_X_stride_wi"]),
+                ),
+                c,
+            )
+            if is3:
+                zo = b_.sub(b_.mul(z, params["p_dD"]), params["p_pD"])
+                tap = b_.add(b_.mul(zo, params["p_X_stride_di"]), tap)
+            u = _ukd_uniforms(b_)
+            nxt = b_.cmp_ge(r, u["thr"])
+            off = b_.add(
+                b_.add(b_.select(nxt, u["x1"], u["x0"]), b_.mul(r, s_x[-1])), tap
+            )
+            # Bounds: each coordinate is the picked row's uniform part plus the
+            # tap's offset, in range iff below the extent as unsigned.
+            wi = b_.add(
+                b_.add(b_.select(nxt, u["w1"], u["w0"]), b_.mul(r, p_sW)), xo
+            )
+            hi = b_.add(b_.select(nxt, u["h1"], u["h0"]), yo)
+            ok = b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi))
+            if is3:
+                di = b_.add(b_.select(nxt, u["d1"], u["d0"]), zo)
+                ok = b_.land(b_.cmp_ult(di, params["p_Di"]), ok)
+                # Columns past N_wg decode to z >= Z.
+                ok = b_.land(ok, b_.cmp_lt(z, params["p_Z"]))
+            else:
+                ok = b_.land(ok, b_.cmp_lt(y, p_Y))
+            return off, ok
+
     def dy_descriptor(b_: IRBuilder, row: Value, col: Value):
         k_out = b_.add(block_m_off_v, row)
         if grouped:
@@ -3080,6 +3292,8 @@ def build_implicit_gemm_conv_wgrad(
             kred_ok = b_.cmp_lt(k_wg_red, _c_wgK_ir)
             kout_ok = b_.cmp_lt(k_out, _c_wgM_ir)
             return off, b_.land(kred_ok, kout_ok)
+        if ukd:
+            return dy_offset_ukd(b_, k_out, col)
         return dY_desc.offset(b_, k_wg=k_wg_red, k_out=k_out)
 
     def x_descriptor(b_: IRBuilder, row: Value, col: Value):
@@ -3091,6 +3305,8 @@ def build_implicit_gemm_conv_wgrad(
             kwg_ok = b_.cmp_lt(m_val, _c_wgK_ir)
             nwg_ok = b_.cmp_lt(k_val, _c_wgN_ir)
             return off, b_.land(kwg_ok, nwg_ok)
+        if ukd:
+            return x_offset_ukd(b_, k_val, col)
         if grouped:
             # X (NHWC, full C): the grouped make_a_descriptor selects the group's
             # channel slab via the ``group`` embed (c = group*cpg + c_in_group).

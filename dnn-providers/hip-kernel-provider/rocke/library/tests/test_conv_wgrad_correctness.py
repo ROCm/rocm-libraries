@@ -3679,5 +3679,90 @@ class TestConvWgradTf32(unittest.TestCase):
             )  # fmt: skip
 
 
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"uniform_k_decode is exercised on gfx950 (got {GPU_ARCH})",
+)
+class TestConvWgradUniformKDecode(unittest.TestCase):
+    """GPU numerics for ``uniform_k_decode`` (the per-tile reduction decode).
+
+    A K tile of 16 rows starts anywhere in an output row, so the shapes put
+    the wo carry inside the tile (Wo not a multiple of tile_k), chain it into
+    ho, do and n (small Ho / Do), meet Wo == tile_k exactly, stride by 2 and
+    run grouped and 2-D, across the K loops the gfx950 cache builds.
+    """
+
+    @staticmethod
+    def _p3(**kw):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        base = dict(
+            N=2, Di=5, Hi=4, Wi=20, C=16, K=32, Z=3, Y=3, X=3,
+            sD=1, pD=1, dD=1, pH=1, pW=1,
+        )  # fmt: skip
+        base.update(kw)
+        return ConvProblem(**base)
+
+    def _check(self, problem, label: str, tol: float = 1e-5, **kw) -> None:
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        opts = dict(
+            data=ConvDataSpec("fp32", "fp32", "fp32"),
+            tile_k=16,
+            lds_k_outer=True,
+            uniform_k_decode=True,
+        )
+        opts.update(kw)
+        atom = opts.pop("atom", (16, 4))
+        spec = _tf32_spec(problem, atom, **opts)
+        with self.subTest(case=label):
+            ok, why = is_valid_wgrad_spec(spec, GPU_ARCH)
+            self.assertTrue(ok, f"{label}: {why}")
+            out, ref = _run_tf32(spec, GPU_ARCH)
+            rel = _tf32_rel_err(out, ref)
+            self.assertLess(rel, tol, f"{label}: rel_err={rel:.3e}")
+
+    def test_carries(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        cases = {
+            "wo20_ho4_do5": self._p3(),
+            "wo16_exact": self._p3(Wi=16),
+            "stride2_wo19": self._p3(N=1, Di=7, Hi=7, Wi=37, sD=2, sH=2, sW=2),
+            "grouped2": self._p3(C=32, K=64, groups=2),
+            "2d_wo18": ConvProblem(N=2, Hi=6, Wi=18, C=32, K=32, Y=3, X=3, pH=1, pW=1),
+        }
+        for name, p in cases.items():
+            self._check(p, f"{name}/mem")
+            self._check(p, f"{name}/spk4_pfa", split_k=4, prefetch_addr=True)
+
+    def test_k_loops(self):
+        p = self._p3()
+        self._check(
+            p, "pgr/two_stage", split_k=4, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True,
+        )  # fmt: skip
+        self._check(p, "compv4/pfa/32x32", prefetch_addr=True, pipeline="compv4",
+                    atom=(32, 2))  # fmt: skip
+        self._check(p, "unroll_k", unroll_k=True, pipeline="compv4")
+
+    def test_tf32_presplit(self):
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+        p = self._p3(Wi=40)
+        for atom in _TF32_ATOMS["gfx950"]:
+            self._check(
+                p,
+                f"tf32/{atom}",
+                tol=tf32_reference_tol(GPU_ARCH),
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                tile_k=32,
+                prefetch_addr=True,
+                split_k=2,
+                atom=atom,
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

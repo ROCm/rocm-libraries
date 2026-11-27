@@ -2834,6 +2834,39 @@ def _spatial_jobs(
         lifted = _lift_3d(job, arch)
         if lifted is not None:
             yield lifted
+            twin = _wgrad_ukd_twin(lifted)
+            if twin is not None:
+                yield twin
+
+
+def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
+    """The ``uniform_k_decode`` copy of a 3-D wgrad job, or ``None``.
+
+    WgradConvSpec.uniform_k_decode decodes the reduction index once per K
+    tile instead of once per loaded row, which takes the per-row divisions
+    and vector multiplies out of the 3-D K loop; the binary serves problems
+    with Wo >= tile_k (identity_supports_problem). Built next to the plain
+    kernel so the sweep ranks the two per problem: synchronous wave64
+    loaders, not stream-K, not group-merged.
+    """
+    ident = job.identity
+    if (
+        job.direction != "wgrad"
+        or not ident.is_3d
+        or ident.is_pointwise
+        or ident.wave_size != 64
+        or ident.async_dma
+        or ident.streamk != "off"
+        or ident.group_merge > 1
+        or ident.uniform_k_decode
+    ):
+        return None
+    return BuildJob(
+        identity=replace(ident, uniform_k_decode=True),
+        direction=job.direction,
+        spec_kwargs=dict(job.spec_kwargs, uniform_k_decode=True),
+        caps=dict(job.caps, ukd=True),
+    )
 
 
 def _geometry_list(target, dtype: str, direction: Optional[str] = None) -> List[tuple]:
@@ -2853,6 +2886,10 @@ def _geometry_list(target, dtype: str, direction: Optional[str] = None) -> List[
 # We use a small canonical one.
 
 
+# Probe width of the uniform_k_decode wgrad kernels: Wo >= every tile_k.
+_UKD_PROBE_WI = 160
+
+
 def _probe_problem(direction: str, caps: Optional[dict] = None):
     """A canonical problem to build against.
 
@@ -2865,6 +2902,10 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
     from kernels.common._conv_implicit_gemm_common import ConvProblem
 
     caps = caps or {}
+    if caps.get("ukd"):
+        # The per-tile wgrad decode needs Wo >= tile_k: a wide probe.
+        flat = _probe_problem(direction, {k: v for k, v in caps.items() if k != "ukd"})
+        return replace(flat, Wi=_UKD_PROBE_WI)
     if caps.get("is_3d"):
         # The 3-D binary: the same probe with a depth axis that mirrors H.
         flat = _probe_problem(
