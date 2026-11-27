@@ -613,8 +613,9 @@ class TestConvFwdUniformKDecode(unittest.TestCase):
             if not j.identity.uniform_k_decode
             and not j.identity.async_dma
             and j.identity.vector_size_a == 4
+            and j.identity.prefetch_global_regs
         }
-        # One twin next to every 16-byte register-staged kernel, split-K too.
+        # One twin next to every 16-byte register-prefetch kernel, split-K too.
         self.assertEqual({j.identity for j in ukd}, plain)
         self.assertTrue(any(j.identity.split_k > 1 for j in ukd))
         good = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=128, Y=3, X=3, pH=1, pW=1)
