@@ -2845,10 +2845,13 @@ def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
     WgradConvSpec.uniform_k_decode decodes the reduction index once per K
     tile instead of once per loaded row, which takes the per-row divisions
     and vector multiplies out of the 3-D K loop; the binary serves problems
-    with Wo >= tile_k (identity_supports_problem). Built next to the plain
-    kernel so the sweep ranks the two per problem: synchronous wave64
-    loaders, not stream-K, not group-merged.
+    with Wo >= tile_k (identity_supports_problem). Where the target has one
+    the twin also walks its tiles XCD-contiguous (xcd_tile_order). Built
+    next to the plain kernel so the sweep ranks the two per problem:
+    synchronous wave64 loaders, not stream-K, not group-merged.
     """
+    from kernels.common.conv_implicit_gemm_wgrad import _WGRAD_XCD_TILE_ORDER_ARCHES
+
     ident = job.identity
     if (
         job.direction != "wgrad"
@@ -2861,10 +2864,13 @@ def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
         or ident.uniform_k_decode
     ):
         return None
+    # On the targets with an XCD-contiguous tile walk the twin takes it too:
+    # the split-K grid's N tiles of one K slice share their dY and X rows.
+    xcd = ident.arch in _WGRAD_XCD_TILE_ORDER_ARCHES and not ident.chiplet_swizzle
     return BuildJob(
-        identity=replace(ident, uniform_k_decode=True),
+        identity=replace(ident, uniform_k_decode=True, xcd_tile_order=xcd),
         direction=job.direction,
-        spec_kwargs=dict(job.spec_kwargs, uniform_k_decode=True),
+        spec_kwargs=dict(job.spec_kwargs, uniform_k_decode=True, xcd_tile_order=xcd),
         caps=dict(job.caps, ukd=True),
     )
 

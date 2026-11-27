@@ -243,6 +243,13 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * initialisers keep their layout.
      * Default false: every existing config emits byte-identical IR. */
     bool uniform_k_decode; /* default false */
+    /* xcd_tile_order: remap the flat launch id so each XCD walks one
+     * contiguous range of (z, m, n) tiles (rocke_xcd_remap_contiguous) and
+     * decode the tile and z from it. On ROCKE_WGRAD_XCD_TILE_ORDER_ARCH only;
+     * rejected with stream-K and chiplet_swizzle. Mirrors
+     * WgradConvSpec.xcd_tile_order. Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool xcd_tile_order; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

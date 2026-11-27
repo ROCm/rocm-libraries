@@ -56,6 +56,33 @@ two-stage path.
 
 ## Changelog
 
+### Per-tile reduction decode (`uniform_k_decode`, MFMA)
+
+Every loaded row's reduction index `k_wg = k0 + r` was decoded on its own:
+three magic divisions into `(n, [do,] ho, wo)` and the dY / X offsets and X's
+bounds built from the digits, all in vector registers inside the K loop. On
+the 3-D fp32 K-outer tiles those quarter-rate vector multiplies outnumber the
+MFMAs, and the loop is VALU-bound.
+
+- `uniform_k_decode=True` decodes the K tile's base `k0` once (uniform, so on
+  the scalar unit) together with the next output row (`ho + 1`, carried into
+  `do` and `n`). With `Wo >= tile_k` every row of the tile lies on one of the
+  two rows, picked by `r >= Wo - wo0`; its offsets are that row's uniform
+  part plus a loop-invariant lane part, and X's bounds are one unsigned
+  compare per coordinate. Every synchronous K loop reads the descriptors, so
+  plain, `prefetch_addr`, register-prefetch and `unroll_k` all take it.
+- The binary serves problems with `Wo >= tile_k` only:
+  `identity_supports_problem` filters the cache, `validate()` checks a spec's
+  own problem. Rejected for pointwise problems, `group_merge > 1`, stream-K,
+  `async_dma` and wave32. Tagged `ukd`.
+- The AOT grid builds a `ukd` twin of every 3-D wgrad job (against a wide
+  probe), and the sweep ranks it against the plain kernel per problem.
+- `xcd_tile_order=True` (tag `xcd`, gfx950) remaps the flat launch id so each
+  XCD walks one contiguous range of `(z, m, n)` tiles (`helpers.grid.xcd_remap`,
+  `mode="contiguous"`): the split-K N tiles of one K slice share their dY and
+  X rows through one L2. The 3-D `ukd` twin carries it on gfx950.
+- See `builders/gfx950/conv_wgrad/wgrad_3d_uniform_k_decode_case_study.md`.
+
 ### Register-prefetch K loop (`prefetch_global_regs`, MFMA)
 
 The plain synchronous K loop waited for each tile's global reads before its

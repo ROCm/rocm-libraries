@@ -133,6 +133,9 @@
 #         prefetch loop (121), 3-D TF32 pre-split under prefetch_addr (122), a
 #         stride-2 3-D fp16 M-outer unroll_k tile (123), and Wo < tile_k, which
 #         both engines must reject (124).
+#   125-127 -- xcd_tile_order=True (the XCD-contiguous tile walk): on config
+#         120 (split-K atomic, ukd), on config 121 (two-stage, register
+#         prefetch), and with chiplet_swizzle, which both engines must reject.
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -148,7 +151,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-124, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-127, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -1172,6 +1175,12 @@ def _spec(idx: int):
         return _tf32_presplit_spec(idx)
     if 120 <= idx <= 124:
         return _ukd_spec(idx)
+    if 125 <= idx <= 127:
+        from dataclasses import replace
+
+        spec, arch = _ukd_spec({125: 120, 126: 121, 127: 120}[idx])
+        extra = {"chiplet_swizzle": True} if idx == 127 else {}
+        return replace(spec, xcd_tile_order=True, **extra), arch
     raise SystemExit(f"unknown config index {idx}")
 
 

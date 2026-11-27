@@ -3736,6 +3736,12 @@ class TestConvWgradUniformKDecode(unittest.TestCase):
         for name, p in cases.items():
             self._check(p, f"{name}/mem")
             self._check(p, f"{name}/spk4_pfa", split_k=4, prefetch_addr=True)
+            # The XCD tile walk permutes (z, m, n): grouped, split-K and two
+            # or more M tiles (tile_m=16 over K=32 / 64).
+            self._check(
+                p, f"{name}/spk3_xcd", split_k=3, xcd_tile_order=True, tile_m=16,
+                warp_m=1, prefetch_addr=True,
+            )  # fmt: skip
 
     def test_k_loops(self):
         p = self._p3()
@@ -3746,6 +3752,10 @@ class TestConvWgradUniformKDecode(unittest.TestCase):
         self._check(p, "compv4/pfa/32x32", prefetch_addr=True, pipeline="compv4",
                     atom=(32, 2))  # fmt: skip
         self._check(p, "unroll_k", unroll_k=True, pipeline="compv4")
+        self._check(
+            p, "pgr/two_stage/xcd", split_k=5, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True, xcd_tile_order=True,
+        )  # fmt: skip
 
     def test_tf32_presplit(self):
         from kernels.common._conv_implicit_gemm_common import ConvDataSpec

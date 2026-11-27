@@ -137,9 +137,9 @@ extern "C" {
  *     workgroup tile (block_tile_m, block_tile_n) right after M, N, K, which
  *     changes its size and the offsets of its fields; rocke_mx_gemm_block_size
  *     returns long long (it returned int), which changes its signature.
- * 21: rocke_implicit_gemm_conv_wgrad_spec_t gained uniform_k_decode in its
- *     old tail padding: size unchanged, but an old caller leaves that byte
- *     unset. */
+ * 21: rocke_implicit_gemm_conv_wgrad_spec_t gained uniform_k_decode and
+ *     xcd_tile_order in its old tail padding: size unchanged, but an old
+ *     caller leaves those bytes unset. */
 #define ROCKE_ABI_VERSION 21
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

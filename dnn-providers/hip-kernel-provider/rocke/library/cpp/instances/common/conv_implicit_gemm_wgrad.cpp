@@ -46,6 +46,11 @@
 #include "rocke/ir_internal.h"
 #include "rocke/lower_llvm.h"
 
+/* The target with an XCD-contiguous wgrad tile walk and its XCD count.
+ * Mirrors Python _WGRAD_XCD_TILE_ORDER_ARCHES. */
+#define ROCKE_WGRAD_XCD_TILE_ORDER_ARCH "gfx950"
+#define ROCKE_WGRAD_XCD_TILE_ORDER_XCDS 8
+
 // ---------------------------------------------------------------------------
 // Pure-arithmetic spec properties  (Python WgradConvSpec @property)
 // ---------------------------------------------------------------------------
@@ -80,6 +85,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t rocke_implicit_gemm_conv_wgrad_spec_defaul
     s.register_prefetch = false;
     s.prefetch_global_regs = false;
     s.uniform_k_decode = false;
+    s.xcd_tile_order = false;
     s.streamk = "off";
     s.streamk_reduction = "linear";
     s.streamk_ctas = -1;
@@ -515,6 +521,10 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     /* uniform_k_decode is a different load-address decode; only tagged when set. */
     flag_names[n_flags] = "ukd";
     flag_on[n_flags] = s->uniform_k_decode ? 1 : 0;
+    n_flags++;
+    /* xcd_tile_order is a different tile walk; only tagged when set. */
+    flag_names[n_flags] = "xcd";
+    flag_on[n_flags] = s->xcd_tile_order ? 1 : 0;
     n_flags++;
     /* Stream-K tags, in the Python flag order: sk, skpers, skr<reduction>
      * (the last only when not the default "linear"). The CTA pool is a launch
@@ -1457,6 +1467,24 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
                          "uniform_k_decode needs Wo >= tile_k; Wo=%d, tile_k=%d",
                          wo,
                          s->tile_k);
+            return false;
+        }
+    }
+
+    /* XCD-contiguous tile walk. Mirrors Python _xcd_tile_order_conflict. */
+    if(s->xcd_tile_order)
+    {
+        const char* why = NULL;
+        if(wgrad_streamk_on(s))
+            why = "xcd_tile_order is not supported with stream-K (its own tile walk)";
+        else if(s->chiplet_swizzle)
+            why = "xcd_tile_order and chiplet_swizzle both remap the tile grid";
+        else if(arch == NULL || strcmp(arch, ROCKE_WGRAD_XCD_TILE_ORDER_ARCH) != 0)
+            why = "xcd_tile_order is evaluated on ['gfx950'] only";
+        if(why != NULL)
+        {
+            if(reason && reason_cap)
+                snprintf(reason, reason_cap, "%s", why);
             return false;
         }
     }
@@ -3487,11 +3515,40 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     /* Stream-K launches a one-dimensional grid and folds the group into its
      * linear tile index, so it skips this decode and binds both per work
      * item (wgrad_emit_streamk). */
+    /* XCD-contiguous tile walk (Python: the `if spec.xcd_tile_order` block
+     * before the K-slice decode): remap the flat launch id (x fastest, then y,
+     * then z) and decode the N tile, the M tile and z from it. */
+    rocke_value_t* xcd_z = NULL;
+    if(spec->xcd_tile_order && !wgrad_streamk_on(spec))
+    {
+        rocke_value_t* n_xy = rocke_b_mul(b, ctx->p_num_pid_n, ctx->p_num_pid_m);
+        rocke_value_t* n_z = spec->problem.groups > 1
+                                 ? rocke_b_mul(b, ctx->p_groups, ks_count_param)
+                                 : ks_count_param;
+        rocke_value_t* bz = rocke_b_block_id_z(b);
+        rocke_value_t* t_z = rocke_b_mul(b, bz, n_xy);
+        rocke_value_t* by = rocke_b_block_id_y(b);
+        rocke_value_t* t_y = rocke_b_mul(b, by, ctx->p_num_pid_n);
+        rocke_value_t* flat = rocke_b_add(b, t_z, t_y);
+        flat = rocke_b_add(b, flat, rocke_b_block_id_x(b));
+        rocke_value_t* num_wgs = rocke_b_mul(b, n_xy, n_z);
+        rocke_value_t* remapped
+            = rocke_xcd_remap_contiguous(b, flat, num_wgs, ROCKE_WGRAD_XCD_TILE_ORDER_XCDS);
+        rocke_value_t* tile_id = rocke_b_to_sgpr_u32(b, remapped);
+        rocke_value_t* tile_n = rocke_b_mod(b, tile_id, ctx->p_num_pid_n);
+        rocke_value_t* tile_mz = rocke_b_div(b, tile_id, ctx->p_num_pid_n);
+        rocke_value_t* tile_m = rocke_b_mod(b, tile_mz, ctx->p_num_pid_m);
+        xcd_z = rocke_b_to_sgpr_u32(b, rocke_b_div(b, tile_mz, ctx->p_num_pid_m));
+        rocke_value_t* bm = rocke_b_mul(b, tile_m, rocke_b_const_i32(b, ctx->block_m));
+        rocke_value_t* bn = rocke_b_mul(b, tile_n, rocke_b_const_i32(b, ctx->block_n));
+        ctx->grid.block_m_off = bm;
+        ctx->grid.block_n_off = bn;
+    }
     rocke_value_t* k_lo = c0_node;
     rocke_value_t* k_hi_v = c_wg_K;
     if(!wgrad_streamk_on(spec))
     {
-        rocke_value_t* z_id = rocke_b_block_id_z(b);
+        rocke_value_t* z_id = xcd_z != NULL ? xcd_z : rocke_b_block_id_z(b);
         rocke_value_t* slice_id = rocke_b_mod(b, z_id, ks_count_param);
         rocke_value_t* mul_lo = rocke_b_mul(b, slice_id, ks_param);
         k_lo = rocke_b_to_sgpr_u32(b, mul_lo);

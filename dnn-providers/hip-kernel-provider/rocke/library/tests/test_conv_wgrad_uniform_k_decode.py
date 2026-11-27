@@ -163,19 +163,36 @@ class TestWgradUniformKDecodeServing(unittest.TestCase):
                 self.assertEqual(identity_supports_problem(ident, p)[0], served)
                 self.assertTrue(identity_supports_problem(plain, p)[0])
 
+    def test_xcd_tile_order_gate(self):
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        on = _spec(uniform_k_decode=True, xcd_tile_order=True)
+        self.assertTrue(on.kernel_name().endswith("_ukd_xcd"))
+        self.assertTrue(is_valid_wgrad_spec(on, "gfx950")[0])
+        self.assertFalse(is_valid_wgrad_spec(on, "gfx942")[0])
+        bad = replace(on, chiplet_swizzle=True)
+        self.assertFalse(is_valid_wgrad_spec(bad, "gfx950")[0])
+        with self.assertRaises(ValueError):
+            bad.validate()
+
     def test_aot_grid_builds_a_3d_twin(self):
         from kernels.conv.aot_jobs import job_for_identity, spec_for_job
 
         plain = self._identity()
-        twin = replace(plain, uniform_k_decode=True)
+        twin = replace(plain, uniform_k_decode=True, xcd_tile_order=True)
+        self.assertIn("-ukd-xcd-", twin.label())
         job = job_for_identity(twin)
         self.assertTrue(job.spec_kwargs["uniform_k_decode"])
+        self.assertTrue(job.spec_kwargs["xcd_tile_order"])
         spec = spec_for_job(job, "fp32")
         self.assertTrue(spec.uniform_k_decode)
         self.assertGreaterEqual(spec.problem.Wo, 64)
         # 2-D jobs get no twin.
         with self.assertRaises(LookupError):
             job_for_identity(replace(twin, is_3d=False))
+        # The gfx950 twin always takes the XCD walk.
+        with self.assertRaises(LookupError):
+            job_for_identity(replace(twin, xcd_tile_order=False))
 
 
 if __name__ == "__main__":

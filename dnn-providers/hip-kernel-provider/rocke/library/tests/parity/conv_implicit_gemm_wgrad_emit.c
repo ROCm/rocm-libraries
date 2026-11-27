@@ -100,6 +100,8 @@
  *         register-prefetch (121), 3-D TF32 pre-split prefetch_addr (122),
  *         stride-2 3-D fp16 M-outer unroll_k (123), and Wo < tile_k, which
  *         both engines must reject (124). Must match the Python _ukd_spec.
+ * 125-127  xcd_tile_order on configs 120 (125) and 121 (126), and with
+ *         chiplet_swizzle, which both engines must reject (127).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,6 +476,15 @@ static int make_ukd_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, co
 
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 125 && idx <= 127)
+    {
+        if(make_ukd_cfg(idx == 126 ? 121 : 120, spec, arch) != 0)
+            return -1;
+        spec->xcd_tile_order = true;
+        if(idx == 127)
+            spec->chiplet_swizzle = true;
+        return 0;
+    }
     if(idx >= 120 && idx <= 124)
         return make_ukd_cfg(idx, spec, arch);
     if(idx >= 116 && idx <= 119)

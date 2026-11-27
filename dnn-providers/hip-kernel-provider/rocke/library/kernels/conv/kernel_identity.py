@@ -155,6 +155,9 @@ class KernelIdentity:
     # Wo >= tile_k (see identity_supports_problem). Left out of the hash
     # while False, like prefetch_addr.
     uniform_k_decode: bool = False
+    # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
+    # Left out of the hash while False, like prefetch_addr.
+    xcd_tile_order: bool = False
     # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
     # identity_supports_problem). Left out of the hash while False.
@@ -265,6 +268,8 @@ class KernelIdentity:
             del fields["nontemporal_store"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
+        if not fields["xcd_tile_order"]:
+            del fields["xcd_tile_order"]
         if not fields["patch"]:
             del fields["patch"]
         if not fields["tap_outer_k"]:

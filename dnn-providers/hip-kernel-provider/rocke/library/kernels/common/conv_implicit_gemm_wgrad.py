@@ -606,6 +606,21 @@ class WgradConvSpec:
     # byte-identical IR and keeps its kernel name. Tagged ``ukd``.
     uniform_k_decode: bool = False
 
+    # XCD-contiguous tile walk. The hardware hands workgroups to the XCDs
+    # round-robin in launch order (blockIdx.x fastest), and each XCD has its
+    # own L2, so the N tiles of one K slice -- which read the same dY rows and
+    # overlapping X rows -- land on different XCDs and every XCD refetches
+    # them. With the flag the flat (x, y, z) launch id is remapped so each XCD
+    # walks one contiguous range of (z, m, n) tiles (helpers.grid.xcd_remap,
+    # mode "contiguous"), and the tile and the K slice / group are decoded
+    # from the remapped id. A pure permutation of the tiles: the result is the
+    # plain kernel's. Targets in _WGRAD_XCD_TILE_ORDER_ARCHES only; rejected
+    # with stream-K (its own 1-D walk) and chiplet_swizzle (another remap).
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``xcd``.
+    xcd_tile_order: bool = False
+
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
     chiplet_num_xcds: int = 8
@@ -833,6 +848,8 @@ class WgradConvSpec:
                 "pgr": self.prefetch_global_regs,
                 # A different load-address decode; only tagged when set.
                 "ukd": self.uniform_k_decode,
+                # A different tile walk; only tagged when set.
+                "xcd": self.xcd_tile_order,
                 # Stream-K changes the grid decode, the K ranges and the
                 # epilogue, and the launch mode and the reduction both change
                 # the emitted body. The CTA pool does not: like the split-K
@@ -1059,6 +1076,9 @@ class WgradConvSpec:
         _ukd_why = _uniform_k_decode_conflict(self)
         if _ukd_why:
             raise ValueError(_ukd_why)
+        _xcd_why = _xcd_tile_order_conflict(self)
+        if _xcd_why:
+            raise ValueError(_xcd_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1479,6 +1499,28 @@ def _uniform_k_decode_conflict(spec: "WgradConvSpec") -> str:
             f"uniform_k_decode needs Wo >= tile_k; Wo={spec.problem.Wo}, "
             f"tile_k={spec.tile_k}"
         )
+    return ""
+
+
+# Targets whose wgrad kernels can walk their tiles XCD-contiguous
+# (WgradConvSpec.xcd_tile_order), and the XCD count of each. Evaluated on
+# gfx950 only. Mirrors ROCKE_WGRAD_XCD_TILE_ORDER_ARCH.
+_WGRAD_XCD_TILE_ORDER_ARCHES = {"gfx950": 8}
+
+
+def _xcd_tile_order_conflict(spec: "WgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.xcd_tile_order`` cannot be honoured, or ``""`` if it can.
+
+    ``validate`` calls it arch-free, ``is_valid_wgrad_spec`` with the arch.
+    """
+    if not spec.xcd_tile_order:
+        return ""
+    if spec.streamk != "off":
+        return "xcd_tile_order is not supported with stream-K (its own tile walk)"
+    if spec.chiplet_swizzle:
+        return "xcd_tile_order and chiplet_swizzle both remap the tile grid"
+    if arch is not None and arch not in _WGRAD_XCD_TILE_ORDER_ARCHES:
+        return f"xcd_tile_order is evaluated on {sorted(_WGRAD_XCD_TILE_ORDER_ARCHES)} only"
     return ""
 
 
@@ -2457,6 +2499,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _ukd_why = _uniform_k_decode_conflict(spec)
     if _ukd_why:
         return False, _ukd_why
+    _xcd_why = _xcd_tile_order_conflict(spec, arch)
+    if _xcd_why:
+        return False, _xcd_why
     # The wgrad builder has no load/math wave split, so a "wavelet" spec built
     # silently as "mem" under another name. Reject it instead of benchmarking
     # one kernel twice.
@@ -2909,8 +2954,41 @@ def build_implicit_gemm_conv_wgrad(
     # Stream-K launches a one-dimensional grid and folds the group into its
     # linear tile index, so it skips this decode and binds both per work item.
     c_ks = _ks_param
+    # XCD-contiguous tile walk: remap the flat launch id (x fastest, then y,
+    # then z) so each XCD walks one contiguous range, and decode the N tile,
+    # the M tile and z (group * ks_count + slice) from the remapped id.
+    xcd_z = None
+    if spec.xcd_tile_order and not _is_streamk:
+        from rocke.helpers.grid import xcd_remap
+
+        n_xy = b.mul(p_num_pid_n, p_num_pid_m)
+        n_z = b.mul(p_groups, _ks_count_param) if grouped else _ks_count_param
+        flat = b.add(
+            b.add(
+                b.mul(b.block_id_z(), n_xy), b.mul(b.block_id_y(), p_num_pid_n)
+            ),
+            b.block_id_x(),
+        )
+        tile_id = b.to_sgpr_u32(
+            xcd_remap(
+                b,
+                flat,
+                num_wgs=b.mul(n_xy, n_z),
+                num_xcds=_WGRAD_XCD_TILE_ORDER_ARCHES[arch],
+                mode="contiguous",
+            )
+        )
+        tile_n = b.mod(tile_id, p_num_pid_n)
+        tile_mz = b.div(tile_id, p_num_pid_n)
+        tile_m = b.mod(tile_mz, p_num_pid_m)
+        xcd_z = b.to_sgpr_u32(b.div(tile_mz, p_num_pid_m))
+        grid = dc_replace(
+            grid,
+            block_m_off=b.mul(tile_m, b.const_i32(block_m)),
+            block_n_off=b.mul(tile_n, b.const_i32(block_n)),
+        )
     if not _is_streamk:
-        z_id = b.block_id_z()
+        z_id = b.block_id_z() if xcd_z is None else xcd_z
         if grouped:
             group_v = b.to_sgpr_u32(b.div(z_id, _ks_count_param))
             slice_id = b.mod(z_id, _ks_count_param)
