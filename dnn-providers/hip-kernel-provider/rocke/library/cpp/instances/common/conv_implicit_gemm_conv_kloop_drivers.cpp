@@ -771,6 +771,13 @@ void rocke_conv_emit_kloop_wavelet(rocke_conv_build_ctx_t* ctx)
 #define CONV_FWD_WHALO_XMAX 3
 #define CONV_FWD_WHALO_MAX_TILE_N 64
 
+/* Python _fwd_whalo_any_n: 2-D TF32 takes the loop on every N tile and every
+ * number of N tiles. */
+static bool conv_fwd_whalo_any_n(const rocke_implicit_gemm_conv_spec_t* spec)
+{
+    return !spec->problem.is_3d && rocke_conv_data_is_tf32(spec->mma_dtype);
+}
+
 int rocke_conv_fwd_whalo_rows(const rocke_implicit_gemm_conv_spec_t* spec)
 {
     const int load_vec_a
@@ -786,11 +793,14 @@ bool rocke_conv_fwd_whalo_applies(const rocke_implicit_gemm_conv_spec_t* spec, c
 {
     const rocke_conv_problem_t* p = &spec->problem;
     const char* pipe = spec->pipeline != NULL ? spec->pipeline : "";
-    if(arch == NULL || strcmp(arch, "gfx950") != 0 || !p->is_3d
+    /* 2-D: fp32 storage (fp32 and TF32) only. */
+    const bool fp32_a = spec->dtype_a != NULL && strcmp(spec->dtype_a, "fp32") == 0;
+    if(arch == NULL || strcmp(arch, "gfx950") != 0 || !(p->is_3d || fp32_a)
        || rocke_conv_problem_is_pointwise(p) || spec->wave_size != 64 || spec->async_dma
        || spec->unroll_k
        || !(strcmp(pipe, "mem") == 0 || strcmp(pipe, "compv3") == 0 || strcmp(pipe, "compv4") == 0)
-       || spec->group_merge != 1 || spec->split_k != 1 || spec->tile_n > CONV_FWD_WHALO_MAX_TILE_N)
+       || spec->group_merge != 1 || spec->split_k != 1
+       || !(conv_fwd_whalo_any_n(spec) || spec->tile_n <= CONV_FWD_WHALO_MAX_TILE_N))
         return false;
     /* Python implicit_gemm_lds_bytes (single A/B copy: no async DMA or
      * unroll_k here) plus the halo rows. */
@@ -856,6 +866,7 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
     const int num_accs = ctx->num_accs;
     rocke_value_t* c0 = ctx->c0;
 
+    const bool is_3d = spec->problem.is_3d;
     rocke_value_t* c1 = rocke_b_const_i32(b, 1);
     rocke_value_t* ok = rocke_b_cmp_eq(b, ctx->p_sW, c1);
     /* Python builds the whole condition tuple before the land chain. */
@@ -863,19 +874,22 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
     int nc = 0;
     conds[nc++] = rocke_b_cmp_eq(b, ctx->p_dW, c1);
     conds[nc++] = rocke_b_cmp_eq(b, ctx->p_sH, c1);
-    conds[nc++] = rocke_b_cmp_eq(b, ctx->p_sD, c1);
+    if(is_3d)
+        conds[nc++] = rocke_b_cmp_eq(b, ctx->p_sD, c1);
     conds[nc++] = rocke_b_cmp_lt(b, c1, ctx->p_X);
     {
         rocke_value_t* x_cap = rocke_b_const_i32(b, CONV_FWD_WHALO_XMAX + 1);
         conds[nc++] = rocke_b_cmp_lt(b, ctx->p_X, x_cap);
     }
+    if(!conv_fwd_whalo_any_n(spec))
     {
         rocke_value_t* n_cap = rocke_b_const_i32(b, ctx->block_n + 1);
         conds[nc++] = rocke_b_cmp_lt(b, ctx->p_kpg, n_cap);
     }
     conds[nc++] = rocke_b_cmp_eq(b, ctx->p_Wo, ctx->p_Wi);
     conds[nc++] = rocke_b_cmp_eq(b, ctx->p_Ho, ctx->p_Hi);
-    conds[nc++] = rocke_b_cmp_eq(b, ctx->p_Do, ctx->p_Di);
+    if(is_3d)
+        conds[nc++] = rocke_b_cmp_eq(b, ctx->p_Do, ctx->p_Di);
     {
         rocke_value_t* rem = rocke_b_mod(b, ctx->p_cpg, ctx->c_block_k);
         conds[nc++] = rocke_b_cmp_eq(b, rem, c0);
@@ -884,17 +898,22 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
         rocke_value_t* s_hi = rocke_b_mul(b, ctx->p_Wi, ctx->p_A_stride_wi);
         conds[nc++] = rocke_b_cmp_eq(b, ctx->p_A_stride_hi, s_hi);
     }
+    if(is_3d)
     {
         rocke_value_t* s_di = rocke_b_mul(b, ctx->p_Hi, ctx->p_A_stride_hi);
         conds[nc++] = rocke_b_cmp_eq(b, ctx->p_A_stride_di, s_di);
-    }
-    {
         rocke_value_t* s_n = rocke_b_mul(b, ctx->p_Di, ctx->p_A_stride_di);
+        conds[nc++] = rocke_b_cmp_eq(b, ctx->p_A_stride_n, s_n);
+    }
+    else
+    {
+        rocke_value_t* s_n = rocke_b_mul(b, ctx->p_Hi, ctx->p_A_stride_hi);
         conds[nc++] = rocke_b_cmp_eq(b, ctx->p_A_stride_n, s_n);
     }
     for(int i = 0; i < nc; ++i)
         ok = rocke_b_land(b, ok, conds[i]);
-    rocke_value_t* zy_total = rocke_b_mul(b, ctx->p_Z, ctx->p_Y);
+    /* 2-D: the tap-row loop runs over Y alone (no depth axis). */
+    rocke_value_t* zy_total = is_3d ? rocke_b_mul(b, ctx->p_Z, ctx->p_Y) : ctx->p_Y;
     rocke_value_t* n_zy = rocke_b_select(b, ok, zy_total, c0);
     rocke_value_t* plain_lo = rocke_b_select(b, ok, ctx->c_K_gemm, c0);
     rocke_value_t* zero_row = rocke_b_const_i32(b, ctx->whalo_rows);
@@ -902,7 +921,7 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
         rocke_value_t* rows_c = rocke_b_const_i32(b, ctx->block_m - 1);
         ctx->whalo_real_rows = rocke_b_add(b, rows_c, ctx->p_X);
     }
-    rocke_value_t* hw_i = rocke_b_mul(b, ctx->p_Hi, ctx->p_Wi);
+    rocke_value_t* hw_i = is_3d ? rocke_b_mul(b, ctx->p_Hi, ctx->p_Wi) : NULL;
     rocke_value_t* x_cpg = rocke_b_mul(b, ctx->p_X, ctx->p_cpg);
 
     /* Zero row: every thread writes the same zeros. */
@@ -948,14 +967,16 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
                                     false,
                                     &q_ho,
                                     &ho);
-            rocke_conv_magic_divmod(b,
-                                    q_ho,
-                                    ctx->p_magic_m_Do_mult,
-                                    ctx->p_magic_m_Do_shift,
-                                    ctx->p_Do,
-                                    false,
-                                    &q_do,
-                                    &dout);
+            dout = NULL;
+            if(is_3d)
+                rocke_conv_magic_divmod(b,
+                                        q_ho,
+                                        ctx->p_magic_m_Do_mult,
+                                        ctx->p_magic_m_Do_shift,
+                                        ctx->p_Do,
+                                        false,
+                                        &q_do,
+                                        &dout);
             frag_do[mi] = dout;
             frag_ho[mi] = ho;
             ctx->whalo_wo[mi] = wo;
@@ -996,25 +1017,44 @@ void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx)
     rocke_b_region_enter(b, zy_for.body);
     {
         rocke_value_t* zy = zy_for.iv;
-        rocke_value_t* z = rocke_b_div(b, zy, ctx->p_Y);
-        rocke_value_t* z_y = rocke_b_mul(b, z, ctx->p_Y);
-        rocke_value_t* y = rocke_b_sub(b, zy, z_y);
-        rocke_value_t* z_d = rocke_b_mul(b, z, ctx->p_dD);
-        rocke_value_t* dz = rocke_b_sub(b, z_d, ctx->p_pD);
-        rocke_value_t* y_d = rocke_b_mul(b, y, ctx->p_dH);
-        rocke_value_t* dy = rocke_b_sub(b, y_d, ctx->p_pH);
-        rocke_value_t* sz = rocke_b_mul(b, dz, hw_i);
-        rocke_value_t* sy = rocke_b_mul(b, dy, ctx->p_Wi);
-        rocke_value_t* shift_zy = rocke_b_add(b, sz, sy);
+        rocke_value_t *dz = NULL, *dy, *shift_zy;
+        if(is_3d)
+        {
+            rocke_value_t* z = rocke_b_div(b, zy, ctx->p_Y);
+            rocke_value_t* z_y = rocke_b_mul(b, z, ctx->p_Y);
+            rocke_value_t* y = rocke_b_sub(b, zy, z_y);
+            rocke_value_t* z_d = rocke_b_mul(b, z, ctx->p_dD);
+            dz = rocke_b_sub(b, z_d, ctx->p_pD);
+            rocke_value_t* y_d = rocke_b_mul(b, y, ctx->p_dH);
+            dy = rocke_b_sub(b, y_d, ctx->p_pH);
+            rocke_value_t* sz = rocke_b_mul(b, dz, hw_i);
+            rocke_value_t* sy = rocke_b_mul(b, dy, ctx->p_Wi);
+            shift_zy = rocke_b_add(b, sz, sy);
+        }
+        else
+        {
+            /* 2-D: the tap row is the loop index. */
+            rocke_value_t* y_d = rocke_b_mul(b, zy, ctx->p_dH);
+            dy = rocke_b_sub(b, y_d, ctx->p_pH);
+            shift_zy = rocke_b_mul(b, dy, ctx->p_Wi);
+        }
         rocke_value_t* base = rocke_b_add(b, ctx->block_m_off_v, shift_zy);
         ctx->whalo_q0 = rocke_b_sub(b, base, ctx->p_pW);
         for(int mi = 0; mi < ctx->mfmas_m; ++mi)
         {
-            rocke_value_t* di = rocke_b_add(b, frag_do[mi], dz);
-            rocke_value_t* d_ok = rocke_b_cmp_ult(b, di, ctx->p_Di);
-            rocke_value_t* hi = rocke_b_add(b, frag_ho[mi], dy);
-            rocke_value_t* h_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
-            ctx->whalo_dh_ok[mi] = rocke_b_land(b, d_ok, h_ok);
+            if(is_3d)
+            {
+                rocke_value_t* di = rocke_b_add(b, frag_do[mi], dz);
+                rocke_value_t* d_ok = rocke_b_cmp_ult(b, di, ctx->p_Di);
+                rocke_value_t* hi = rocke_b_add(b, frag_ho[mi], dy);
+                rocke_value_t* h_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
+                ctx->whalo_dh_ok[mi] = rocke_b_land(b, d_ok, h_ok);
+            }
+            else
+            {
+                rocke_value_t* hi = rocke_b_add(b, frag_ho[mi], dy);
+                ctx->whalo_dh_ok[mi] = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
+            }
         }
         rocke_value_t* k_zy = rocke_b_mul(b, zy, x_cpg);
         conv_whalo_names(ctx, "_c", zy_for.iter_vars, cc_names, cc_args);

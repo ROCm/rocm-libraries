@@ -711,8 +711,9 @@ typedef struct rocke_conv_build_ctx
 int rocke_conv_fwd_whalo_rows(const rocke_implicit_gemm_conv_spec_t* spec);
 
 /* Python fwd_whalo_applies: whether the forward kernel of spec carries the
- * W-axis halo K loop (3-D, MFMA register-staged plain loop, gfx950, narrow N
- * tile, and the taller A tile still fits the LDS). */
+ * W-axis halo K loop (3-D, or 2-D with fp32 storage; MFMA register-staged
+ * plain loop, gfx950, narrow N tile unless 2-D TF32, and the taller A tile
+ * still fits the LDS). */
 bool rocke_conv_fwd_whalo_applies(const rocke_implicit_gemm_conv_spec_t* spec, const char* arch);
 
 /* Python _emit_whalo_loop: emits the halo loop, then points ctx->acc_inits at

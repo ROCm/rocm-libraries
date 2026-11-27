@@ -417,10 +417,15 @@ class TestConvFwdFp32KPack(unittest.TestCase):
                 # The direct epilogue, so every LDS read is a fragment read.
                 spec = self._f32(m, k, pipeline=pipeline, epilogue="default")
                 kernel = build_implicit_gemm_conv(spec, arch="gfx950")
-                # Every atom of every K tile is still issued.
+                # Every atom of every K tile is still issued, in the plain
+                # K loop and in the W-axis halo loop built next to it.
+                from kernels.common.conv_implicit_gemm import fwd_whalo_applies
+
+                phases = 2 if fwd_whalo_applies(spec, "gfx950") else 1
                 self.assertEqual(
                     len(_logical_mmas(kernel)),
-                    spec.mfmas_per_warp_m
+                    phases
+                    * spec.mfmas_per_warp_m
                     * spec.mfmas_per_warp_n
                     * spec.k_atoms_per_tile_k,
                 )

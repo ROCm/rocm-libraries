@@ -56,8 +56,9 @@ the 3-D K loop: `0 <= di < Di` and the same for `hi` and `wi`, two signed
 compares each plus the mask combines, for every loaded vector. Each pair is now
 one unsigned compare (`di <u Di`; the extents are non-negative), which drops
 three compares per loaded vector and most of the scalar mask arithmetic. The
-2-D split form keeps its two-sided compares for now (its emission, and the
-representative IR goldens, are unchanged).
+2-D split form takes the same unsigned compare for `hi` and `wi` (every dtype;
+the representative IR goldens of the 2-D forward cases and the differential
+golden of the 2-D forward parity configs moved with it).
 
 ## Kernel selection: the seeded 3-D list
 

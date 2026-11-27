@@ -729,7 +729,7 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
 
 @unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
 class TestConvFwdWHalo(unittest.TestCase):
-    """The W-axis halo K loop of the 3-D forward kernel (fwd_whalo_applies)
+    """The W-axis halo K loop of the 2-D and 3-D forward kernels (fwd_whalo_applies)
     against an fp64 reference: several channel chunks, an odd W and image
     and batch edges inside one M tile, depth / height dilation, a partial N
     tile, on the K-packed fp32 and the pre-split TF32 phases."""
@@ -793,6 +793,21 @@ class TestConvFwdWHalo(unittest.TestCase):
             pD=0,
             dD=1,
         ),
+        _Shape("2d_N3H5W7C64K32", N=3, Hi=5, Wi=7, C=64, K=32, Y=3, X=3, pH=1, pW=1),
+        _Shape(
+            "2d_dil2_N2H6W5C64K16",
+            N=2,
+            Hi=6,
+            Wi=5,
+            C=64,
+            K=16,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=1,
+            dH=2,
+        ),
+        _Shape("2d_1x3_N2H4W9C128K24", N=2, Hi=4, Wi=9, C=128, K=24, Y=1, X=3, pH=0, pW=1),
     )
 
     def test_whalo(self):
@@ -848,6 +863,26 @@ class TestConvFwdWHalo(unittest.TestCase):
                             )
                             self.assertTrue(ok, why)
                             self.assertFalse(why.startswith("skip"), why)
+
+    def test_whalo_tf32_wide_n(self):
+        """2-D TF32 takes the loop on wide N tiles and with several N tiles
+        per group (_fwd_whalo_any_n): a 128-wide N tile over 160 and 256
+        output channels."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        shapes = (
+            _Shape("2d_N2H5W7C64K160", N=2, Hi=5, Wi=7, C=64, K=160, Y=3, X=3, pH=1, pW=1),
+            _Shape("2d_N1H6W9C64K256", N=1, Hi=6, Wi=9, C=64, K=256, Y=3, X=3, pH=1, pW=1),
+        )
+        for tile in ((64, 128, 32, 2, 2, 32), (128, 128, 64, 2, 4, 32)):
+            for shape in shapes:
+                for pipeline in ("mem", "compv4"):
+                    with self.subTest(tile=tile, shape=shape.id, pipeline=pipeline):
+                        ok, why = _run_one(
+                            GPU_ARCH, shape, "tf32", pipeline, "cshuffle", tile=tile
+                        )
+                        self.assertTrue(ok, why)
+                        self.assertFalse(why.startswith("skip"), why)
 
 
 @unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")

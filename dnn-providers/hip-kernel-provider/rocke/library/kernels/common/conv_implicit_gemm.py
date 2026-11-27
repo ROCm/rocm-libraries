@@ -931,20 +931,34 @@ def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
     return ""
 
 
-# W-axis halo K loop of the 3-D forward kernel (``_emit_whalo_loop``). At
-# stride 1 with an output the size of the input, the A rows a K tile of tap
-# (z, y, x) reads are the input pixels m + S(z, y) + x - pW of the tile's
-# output pixels m: one contiguous run per (z, y), shifted by one row per x.
+# W-axis halo K loop of the forward kernel (``_emit_whalo_loop``). At stride
+# 1 with an output the size of the input, the A rows a K tile of tap (z, y, x)
+# reads are the input pixels m + S(z, y) + x - pW of the tile's output pixels
+# m: one contiguous run per (z, y), shifted by one row per x (2-D: z = 0).
 # The loop stages that run once per (z, y) tap row and channel chunk and has
 # every x tap read it at a row shift, so an A element is loaded and (TF32)
 # split once instead of once per x tap. Built next to the plain K loop, which
 # serves every problem the halo loop does not (a runtime choice), on the
-# arches it was measured on; filters up to _FWD_WHALO_XMAX wide.
+# arches it was measured on; filters up to _FWD_WHALO_XMAX wide. 3-D for
+# every dtype, 2-D for fp32 storage (fp32 and TF32), the dtypes it was
+# measured on.
 _FWD_WHALO_ARCHES = ("gfx950",)
 _FWD_WHALO_XMAX = 3
 # The loop pays off where A dominates the K tile: narrow N tiles, and (a
-# runtime condition) one N tile covering every output channel of a group.
+# runtime condition) one N tile covering every output channel of a group;
+# 2-D TF32 is the exception (_fwd_whalo_any_n).
 _FWD_WHALO_MAX_TILE_N = 64
+
+
+def _fwd_whalo_any_n(spec: ImplicitGemmConvSpec) -> bool:
+    """2-D TF32: the loop on every N tile and every number of N tiles.
+
+    There the BF16x3 split of the A tile is a large part of the K-loop VALU
+    even on the wide N tiles of the many-channel layers, and staging it once
+    per tap row pays off there too; the fp32 wide tiles were faster with the
+    plain loop's register prefetch.
+    """
+    return not spec.problem.is_3d and spec.data.is_tf32
 
 
 def fwd_whalo_rows(spec: ImplicitGemmConvSpec) -> int:
@@ -958,9 +972,10 @@ def fwd_whalo_rows(spec: ImplicitGemmConvSpec) -> int:
 def fwd_whalo_applies(spec: ImplicitGemmConvSpec, arch: str) -> bool:
     """Whether the forward kernel of ``spec`` carries the W-axis halo K loop.
 
-    3-D, the MFMA register-staged plain K loop (no async DMA, unroll_k,
-    wavelet, split-K, group merge or pointwise path) on an arch of
-    ``_FWD_WHALO_ARCHES``, and only when the taller A tile still fits the
+    3-D, or 2-D with fp32 storage; the MFMA register-staged plain K loop (no
+    async DMA, unroll_k, wavelet, split-K, group merge or pointwise path) on
+    an arch of ``_FWD_WHALO_ARCHES``; a narrow N tile unless
+    :func:`_fwd_whalo_any_n`; and only when the taller A tile still fits the
     LDS, so the spec's validity never depends on it. Mirrors
     ``rocke_conv_fwd_whalo_applies`` in the C++ engine.
     """
@@ -969,7 +984,7 @@ def fwd_whalo_applies(spec: ImplicitGemmConvSpec, arch: str) -> bool:
     p = spec.problem
     if not (
         arch in _FWD_WHALO_ARCHES
-        and p.is_3d
+        and (p.is_3d or spec.data.dtype_a == "fp32")
         and not p.is_pointwise
         and spec.wave_size == 64
         and not spec.async_dma
@@ -977,7 +992,7 @@ def fwd_whalo_applies(spec: ImplicitGemmConvSpec, arch: str) -> bool:
         and spec.pipeline in ("mem", "compv3", "compv4")
         and spec.group_merge == 1
         and spec.split_k == 1
-        and spec.tile_n <= _FWD_WHALO_MAX_TILE_N
+        and (_fwd_whalo_any_n(spec) or spec.tile_n <= _FWD_WHALO_MAX_TILE_N)
     ):
         return False
     total, ab_bytes, c_lds, double = implicit_gemm_lds_bytes(spec)
@@ -2259,10 +2274,9 @@ def _build_implicit_gemm_conv_impl(
         # live and pushed large tiles past an occupancy step.
         hi = b_.add(hi0, b_.mul(y, p_dH))
         wi = b_.add(wi0, b_.mul(x, p_dW))
-        ok = b_.land(
-            b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
-            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
-        )
+        # 0 <= hi < Hi as one unsigned compare (Hi is non-negative), and the
+        # same for wi.
+        ok = b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi))
         ok = b_.land(ok, b_.cmp_lt(y, p_Y))
         off = b_.add(b_.add(b_.add(base, b_.mul(y, a_ystep)), b_.mul(x, a_xstep)), c)
         return off, ok
@@ -2829,9 +2843,10 @@ def _build_implicit_gemm_conv_impl(
         """The W-axis halo K loop; returns ``(accs, k_lo)`` for the plain loop.
 
         Runs when the problem allows it (stride 1 in every axis and W
-        dilation 1, an output the size of the input, packed NDHWC input,
+        dilation 1, an output the size of the input, packed N[D]HWC input,
         ``cpg % tile_k == 0`` so a K tile is one tap, ``1 < X <= XMAX``, one
-        N tile per group: ``kpg <= tile_n``) and
+        N tile per group: ``kpg <= tile_n``, which 2-D TF32 does not ask)
+        and
         then covers the whole reduction: the plain loop that follows starts
         at ``K_gemm`` and runs no iteration. Otherwise it runs no iteration
         and the plain loop starts at 0.
@@ -2843,32 +2858,52 @@ def _build_implicit_gemm_conv_impl(
         output row i. A row whose input pixel (do + z*dD - pD, ho + y*dH -
         pH, wo + x - pW) leaves the image reads the zero row instead: the
         bounds are per fragment row, the staged run itself is only bounded
-        by the tensor.
+        by the tensor. 2-D is the same with z = 0: the outer loop runs over
+        the Y tap rows alone.
         """
         c1 = b.const_i32(1)
+        is_3d = p.is_3d
         ok = b.cmp_eq(p_sW, c1)
-        for cond in (
-            b.cmp_eq(p_dW, c1),
-            b.cmp_eq(p_sH, c1),
-            b.cmp_eq(p_sD, c1),
-            b.cmp_lt(c1, p_X),
-            b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
-            b.cmp_lt(p_kpg, b.const_i32(block_n + 1)),
-            b.cmp_eq(p_Wo, p_Wi),
-            b.cmp_eq(p_Ho, p_Hi),
-            b.cmp_eq(p_Do, p_Di),
-            b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
-            b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
-            b.cmp_eq(p_A_stride_di, b.mul(p_Hi, p_A_stride_hi)),
-            b.cmp_eq(p_A_stride_n, b.mul(p_Di, p_A_stride_di)),
-        ):
+        if is_3d:
+            conds = (
+                b.cmp_eq(p_dW, c1),
+                b.cmp_eq(p_sH, c1),
+                b.cmp_eq(p_sD, c1),
+                b.cmp_lt(c1, p_X),
+                b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
+                b.cmp_lt(p_kpg, b.const_i32(block_n + 1)),
+                b.cmp_eq(p_Wo, p_Wi),
+                b.cmp_eq(p_Ho, p_Hi),
+                b.cmp_eq(p_Do, p_Di),
+                b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
+                b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
+                b.cmp_eq(p_A_stride_di, b.mul(p_Hi, p_A_stride_hi)),
+                b.cmp_eq(p_A_stride_n, b.mul(p_Di, p_A_stride_di)),
+            )
+        else:
+            conds = [
+                b.cmp_eq(p_dW, c1),
+                b.cmp_eq(p_sH, c1),
+                b.cmp_lt(c1, p_X),
+                b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
+            ]
+            if not _fwd_whalo_any_n(spec):
+                conds.append(b.cmp_lt(p_kpg, b.const_i32(block_n + 1)))
+            conds += [
+                b.cmp_eq(p_Wo, p_Wi),
+                b.cmp_eq(p_Ho, p_Hi),
+                b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
+                b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
+                b.cmp_eq(p_A_stride_n, b.mul(p_Hi, p_A_stride_hi)),
+            ]
+        for cond in conds:
             ok = b.land(ok, cond)
-        n_zy = b.select(ok, b.mul(p_Z, p_Y), c0)
+        n_zy = b.select(ok, b.mul(p_Z, p_Y) if is_3d else p_Y, c0)
         plain_lo = b.select(ok, c_K_gemm, c0)
         zero_row = b.const_i32(whalo_rows)
         # The rows a tile really needs; the loader's last pass may run past.
         real_rows = b.add(b.const_i32(block_m - 1), p_X)
-        hw_i = b.mul(p_Hi, p_Wi)
+        hw_i = b.mul(p_Hi, p_Wi) if is_3d else None
         x_cpg = b.mul(p_X, p_cpg)
         # Zero row: every thread writes the same zeros (benign); the first
         # barrier of the loop orders it before any read, and the loader never
@@ -2900,13 +2935,16 @@ def _build_implicit_gemm_conv_impl(
                 params["p_magic_m_Ho_shift"],
                 p_Ho,
             )
-            _, do = magic_divmod(
-                b,
-                q_ho,
-                params["p_magic_m_Do_mult"],
-                params["p_magic_m_Do_shift"],
-                p_Do,
-            )
+            if is_3d:
+                _, do = magic_divmod(
+                    b,
+                    q_ho,
+                    params["p_magic_m_Do_mult"],
+                    params["p_magic_m_Do_shift"],
+                    p_Do,
+                )
+            else:
+                do = None
             frag_pix.append((do, ho, wo))
         halo_loader = CoalescedTileLoader(
             tile_rows=whalo_rows,
@@ -2937,16 +2975,26 @@ def _build_implicit_gemm_conv_impl(
 
         zy_for = b.scf_for_iter(c0, n_zy, c1, accs_in, iv_name="zy")
         with zy_for as (zy, zy_vars):
-            z = b.div(zy, p_Y)
-            y = b.sub(zy, b.mul(z, p_Y))
-            dz = b.sub(b.mul(z, p_dD), p_pD)
-            dy = b.sub(b.mul(y, p_dH), p_pH)
-            shift_zy = b.add(b.mul(dz, hw_i), b.mul(dy, p_Wi))
+            if is_3d:
+                z = b.div(zy, p_Y)
+                y = b.sub(zy, b.mul(z, p_Y))
+                dz = b.sub(b.mul(z, p_dD), p_pD)
+                dy = b.sub(b.mul(y, p_dH), p_pH)
+                shift_zy = b.add(b.mul(dz, hw_i), b.mul(dy, p_Wi))
+            else:
+                # 2-D: the tap row is the loop index (no depth axis).
+                dy = b.sub(b.mul(zy, p_dH), p_pH)
+                shift_zy = b.mul(dy, p_Wi)
             cap["q0"] = b.sub(b.add(block_m_off_v, shift_zy), p_pW)
-            dh_ok = [
-                b.land(b.cmp_ult(b.add(do, dz), p_Di), b.cmp_ult(b.add(ho, dy), p_Hi))
-                for do, ho, _ in frag_pix
-            ]
+            if is_3d:
+                dh_ok = [
+                    b.land(
+                        b.cmp_ult(b.add(do, dz), p_Di), b.cmp_ult(b.add(ho, dy), p_Hi)
+                    )
+                    for do, ho, _ in frag_pix
+                ]
+            else:
+                dh_ok = [b.cmp_ult(b.add(ho, dy), p_Hi) for _, ho, _ in frag_pix]
             k_zy = b.mul(zy, x_cpg)
             cc_for = b.scf_for_iter(
                 c0, p_cpg, c_block_k, named("_c", zy_vars), iv_name="cc"
