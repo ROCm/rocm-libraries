@@ -191,8 +191,8 @@ TEST_CASE("GEMM: compute_tile_latency", "[gemm]") {
   }
 }
 
-// gfx1151 (Strix Halo, 40 CUs) as Origami derives it from the device: the W4A16
-// Stream-K terms are priced with its MALL bandwidth.
+// gfx1151 (Strix Halo, 40 CUs) as hipBLASLt's device path builds it (2900 / 1000 MHz): L2, MALL
+// and DRAM in bytes per compute cycle (2470, 1133 and 215 GB/s).
 static origami::hardware_t make_w4a16_gfx1151_hardware() {
   return origami::hardware_t(origami::hardware_t::architecture_t::gfx1151,
                              40,
@@ -200,12 +200,37 @@ static origami::hardware_t make_w4a16_gfx1151_hardware() {
                              786432,
                              1,
                              851.72,
-                             755.63,
-                             215.0,
+                             1.21875121875121875122 * 930.0 / 2.9,
+                             215.0 / 2.9,
                              2097152,
                              2.9,
                              2,
                              std::make_tuple(0.0, 0.22, 0.0));
+}
+
+TEST_CASE("GEMM: gfx1151 W4A16 tiles keep the memory model they were fitted with", "[gemm][w4a16][gfx1151]") {
+  // The W4A16 constants were fitted without the gfx1151 load latency and PGR 1 overlap (and with
+  // the earlier MALL/DRAM rates, which test_w4a16_ranking_regression checks): both stay off for
+  // W4A16 and on for other problems.
+  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+  auto latencies     = [&](origami::data_type_t a_dtype, int pgr) {
+    auto problem    = make_problem(4096, 16, 4096);
+    problem.a_dtype = a_dtype;
+    problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+    auto config     = make_config(64, 96, 128, 16, 16, 16, false, 1, 2, 0, 0, 0);
+    config.tensile().prefetch_global_read = pgr;
+    origami::gemm::context_t ctx(problem, gfx1151, config);
+    return std::make_pair(origami::gemm::compute_memory_latency(problem, gfx1151, config, ctx),
+                          origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx));
+  };
+  // A small W4A16 tile: its L2 transfer alone is well below the load latency.
+  const auto w4 = latencies(origami::data_type_t::Int4, 2);
+  CAPTURE(w4.first, w4.second, latencies(origami::data_type_t::Int4, 1).second);
+  REQUIRE(w4.first < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
+  // PGR 1 adds loads and compute for W4A16, overlaps them (as PGR 2) otherwise.
+  REQUIRE(latencies(origami::data_type_t::Int4, 1).second > w4.second * 1.01);
+  REQUIRE(latencies(origami::data_type_t::BFloat16, 1).second ==
+          Approx(latencies(origami::data_type_t::BFloat16, 2).second));
 }
 
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {

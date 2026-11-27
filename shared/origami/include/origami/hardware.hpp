@@ -870,9 +870,9 @@ class ORIGAMI_EXPORT hardware_t {
   size_t lds_capacity;  ///< Capacity of Local Data Share (LDS) in bytes
   size_t rf_capacity;   ///< Capacity of Register File (RF) in bytes
 
-  double mem1_perf_ratio;  ///< L1/shared memory performance ratio (microbenchmarked)
-  double mem2_perf_ratio;  ///< L2 cache performance ratio (microbenchmarked)
-  double mem3_perf_ratio;  ///< MALL/HBM performance ratio (microbenchmarked)
+  double mem1_perf_ratio;  ///< L2 bandwidth, bytes per compute cycle
+  double mem2_perf_ratio;  ///< MALL bandwidth, bytes per compute cycle
+  double mem3_perf_ratio;  ///< DRAM/HBM bandwidth, bytes per compute cycle
 
   size_t L2_capacity;   ///< Capacity of one L2 cache (one XCD's on CDNA, one AID's on gfx1250) in bytes
   size_t l1_capacity;   ///< Capacity of L1 data cache per CU in bytes (shared across all SIMDs in a CU)
