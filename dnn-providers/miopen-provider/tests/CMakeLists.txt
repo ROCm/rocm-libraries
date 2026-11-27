@@ -37,6 +37,7 @@ add_executable(
     engines/plans/TestMiopenConvPlanBuilder.cpp
     engines/plans/TestMiopenConvWrwPlan.cpp
     engines/plans/TestMiopenPointwiseTensorChecks.cpp
+    engines/plans/TestMiopenRMSNormFwdChecks.cpp
     engines/plans/TestMiopenReductionChecks.cpp
     engines/plans/TestMiopenReductionPlan.cpp
     engines/plans/TestMiopenReductionPlanBuilder.cpp

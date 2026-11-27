@@ -54,6 +54,9 @@
 // MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
 // `git grep WORKAROUND_ISSUE_16024` finds them all.
 // ----------------------------------------------------------------------------
+// ALMIOPEN-3569 — T5LayerNorm forward exceeds the launch grid limit at 2^24 rows.
+// Decline those rows until MIOpen fixes the launch.
+// ----------------------------------------------------------------------------
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -108,3 +111,6 @@
             return false;                                                                    \
         }                                                                                    \
     } while(0)
+
+#define WORKAROUND_ALMIOPEN_3569_DECLINES_ROWS(rows) \
+    (static_cast<int64_t>(rows) >= (int64_t{1} << 24))

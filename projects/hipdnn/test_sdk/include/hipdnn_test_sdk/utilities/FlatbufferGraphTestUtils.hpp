@@ -4,8 +4,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
@@ -2372,6 +2377,179 @@ inline flatbuffers::FlatBufferBuilder
         flatbuffers::nullopt,
         overrideShapeEnabled);
     builder.Finish(graphOffset);
+    return builder;
+}
+
+/// Tensor attributes for a configurable RMSNorm forward test graph.
+struct RMSNormTensorSpec
+{
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+    RMSNormTensorSpec(int64_t tensorUid,
+                      DataType tensorDataType,
+                      std::vector<int64_t> tensorDims,
+                      std::optional<double> value = std::nullopt)
+        : uid(tensorUid)
+        , dataType(tensorDataType)
+        , dims(std::move(tensorDims))
+        , bakedValue(value)
+    {
+    }
+
+    int64_t uid = 0;
+    DataType dataType = DataType::FLOAT;
+    std::vector<int64_t> dims;
+    std::optional<std::vector<int64_t>> strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    bool isVirtual = false;
+    bool omitDims = false;
+    bool isRuntimePassByValue = false;
+    std::optional<double> bakedValue;
+    bool bakedValueAsDouble = false;
+    std::optional<int64_t> raggedOffsetTensorUid;
+    bool inGraph = true;
+};
+
+/// Defaults to packed FP32 inference with baked epsilon and no saved statistics.
+struct RMSNormFwdGraphSpec
+{
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using NormFwdPhase = hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
+
+    RMSNormTensorSpec x{1, DataType::FLOAT, {2, 3, 4, 4}};
+    RMSNormTensorSpec scale{2, DataType::FLOAT, {1, 3, 4, 4}};
+    RMSNormTensorSpec y{4, DataType::FLOAT, {}};
+    RMSNormTensorSpec epsilon{3, DataType::FLOAT, {1}, 1e-5};
+    std::optional<RMSNormTensorSpec> bias;
+    std::optional<RMSNormTensorSpec> invRms;
+    NormFwdPhase phase = NormFwdPhase::INFERENCE;
+    DataType computeType = DataType::FLOAT;
+    bool overrideShape = false;
+    bool addSecondNode = false;
+};
+
+/// Builds an RMSNorm graph directly so tests can exercise invalid tensor and node attributes.
+inline flatbuffers::FlatBufferBuilder createRMSNormFwdGraph(const RMSNormFwdGraphSpec& spec = {})
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    using data_objects::DataType;
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
+    tensors.reserve(6);
+    std::array<int64_t, 6> seen{};
+    size_t seenCount = 0;
+    const auto addTensor = [&](const RMSNormTensorSpec& tensor,
+                               const char* name,
+                               const RMSNormTensorSpec* defaults = nullptr) {
+        if(!tensor.inGraph)
+        {
+            return;
+        }
+        for(size_t i = 0; i < seenCount; ++i)
+        {
+            if(seen[i] == tensor.uid)
+            {
+                return;
+            }
+        }
+        seen[seenCount++] = tensor.uid;
+        auto type = data_objects::TensorValue::NONE;
+        flatbuffers::Offset<void> value;
+        if(tensor.bakedValue.has_value())
+        {
+            const auto v = *tensor.bakedValue;
+            if(tensor.bakedValueAsDouble || tensor.dataType == DataType::DOUBLE)
+            {
+                type = data_objects::TensorValue::Float64Value;
+                value = builder.CreateStruct(data_objects::Float64Value(v)).Union();
+            }
+            else if(tensor.dataType == DataType::HALF)
+            {
+                type = data_objects::TensorValue::Float16Value;
+                value = builder.CreateStruct(data_objects::Float16Value(static_cast<float>(v)))
+                            .Union();
+            }
+            else if(tensor.dataType == DataType::BFLOAT16)
+            {
+                type = data_objects::TensorValue::BFloat16Value;
+                value = builder.CreateStruct(data_objects::BFloat16Value(static_cast<float>(v)))
+                            .Union();
+            }
+            else if(tensor.dataType == DataType::INT32)
+            {
+                type = data_objects::TensorValue::Int32Value;
+                value = builder.CreateStruct(data_objects::Int32Value(static_cast<int32_t>(v)))
+                            .Union();
+            }
+            else
+            {
+                type = data_objects::TensorValue::Float32Value;
+                value = builder.CreateStruct(data_objects::Float32Value(static_cast<float>(v)))
+                            .Union();
+            }
+        }
+        const bool useDefaultDims = defaults != nullptr && tensor.dims.empty() && !tensor.omitDims;
+        const auto& dims = useDefaultDims ? defaults->dims : tensor.dims;
+        // An empty stride vector inherits x's strides; nullopt still omits the field.
+        const auto& strides = useDefaultDims && tensor.strides && tensor.strides->empty()
+                                  ? defaults->strides
+                                  : tensor.strides;
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       tensor.uid,
+                                                       name,
+                                                       tensor.dataType,
+                                                       strides ? &*strides : nullptr,
+                                                       tensor.omitDims ? nullptr : &dims,
+                                                       tensor.isVirtual,
+                                                       type,
+                                                       value,
+                                                       tensor.isRuntimePassByValue,
+                                                       tensor.raggedOffsetTensorUid));
+    };
+    addTensor(spec.x, "x");
+    addTensor(spec.scale, "scale");
+    addTensor(spec.epsilon, "epsilon");
+    addTensor(spec.y, "y", &spec.x);
+    if(spec.bias)
+    {
+        addTensor(*spec.bias, "bias");
+    }
+    if(spec.invRms)
+    {
+        addTensor(*spec.invRms, "inv_rms");
+    }
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    const size_t nodeCount = spec.addSecondNode ? 2 : 1;
+    nodes.reserve(nodeCount);
+    for(size_t i = 0; i < nodeCount; ++i)
+    {
+        const auto attrs = data_objects::CreateRMSNormAttributes(
+            builder,
+            spec.x.uid,
+            spec.scale.uid,
+            spec.epsilon.uid,
+            spec.y.uid,
+            spec.bias ? flatbuffers::Optional<int64_t>(spec.bias->uid) : flatbuffers::nullopt,
+            spec.invRms ? flatbuffers::Optional<int64_t>(spec.invRms->uid) : flatbuffers::nullopt,
+            spec.phase);
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           "rmsnorm",
+                                           spec.computeType,
+                                           data_objects::NodeAttributes::RMSNormAttributes,
+                                           attrs.Union()));
+    }
+    const auto graph = data_objects::CreateGraphDirect(builder,
+                                                       "test",
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       &tensors,
+                                                       &nodes,
+                                                       flatbuffers::nullopt,
+                                                       spec.overrideShape);
+    builder.Finish(graph);
     return builder;
 }
 
