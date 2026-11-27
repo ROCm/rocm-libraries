@@ -1708,16 +1708,22 @@ def _kouter_storage_pad(spec: "WgradConvSpec", tile_mn: int, warp_tile_mn: int) 
     """Row pad of an fp32-storage K-outer tile: :func:`_kouter_fp32_pad` for
     fp32 math, 0 for TF32 read in place (its 8-row fragments meet every
     stride alike), and for the pre-split TF32 tile (:func:`_wgrad_tf32_presplit`)
-    the 16-bit transpose read's pad, so a row of ``tile_mn + pad`` dwords is
-    not a multiple of the bank period."""
+    the transpose read's pad (:data:`_PRESPLIT_KOUTER_PAD`)."""
     if _wgrad_tf32_presplit(spec):
         return _PRESPLIT_KOUTER_PAD
     return 0 if spec.data.is_tf32 else _kouter_fp32_pad(tile_mn, warp_tile_mn)
 
 
 # Row pad (fp32 elements) of the pre-split TF32 K-outer tiles. Mirrors
-# ROCKE_WGRAD_PRESPLIT_KOUTER_PAD.
-_PRESPLIT_KOUTER_PAD = 8
+# ROCKE_WGRAD_PRESPLIT_KOUTER_PAD. A bf16 row holds both halves, 2 * (tile_mn
+# + pad) elements, so its stride is 4 * (tile_mn + pad) bytes. One 32-lane
+# phase of the 32-wide atom's transpose read covers four consecutive K rows
+# of 64 bytes each, which land in four distinct 64-byte bank groups (of the
+# 256-byte bank period) when the stride is 64 modulo 128 bytes: a pad of 16
+# for every tile width that is a multiple of 32. The 16-wide atom's phase
+# holds two groups of four rows eight rows apart, which no row stride keeps
+# apart; it stays two-way at this pad as at the previous one (8).
+_PRESPLIT_KOUTER_PAD = 16
 
 
 def _wgrad_tf32_presplit(spec: "WgradConvSpec") -> bool:

@@ -55,8 +55,9 @@
  * wide store. Mirrors _KOUTER_PAD in conv_implicit_gemm_wgrad.py. */
 #define ROCKE_WGRAD_KOUTER_PAD 8
 /* Row pad (fp32 elements) of the pre-split TF32 K-outer tiles (Python
- * _PRESPLIT_KOUTER_PAD). */
-#define ROCKE_WGRAD_PRESPLIT_KOUTER_PAD 8
+ * _PRESPLIT_KOUTER_PAD): a row stride of 64 modulo 128 bytes keeps the four K
+ * rows of one transpose-read phase of the 32-wide atom on distinct banks. */
+#define ROCKE_WGRAD_PRESPLIT_KOUTER_PAD 16
 
 /* The wave64 regime's arch. The K-outer tile is fed by an LDS transpose read
  * that exists in two regimes: ds_read_tr16_b64 on gfx950 (wave64) and

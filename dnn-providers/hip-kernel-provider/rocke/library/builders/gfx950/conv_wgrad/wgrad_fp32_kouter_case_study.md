@@ -114,9 +114,11 @@ MFMAs. `_wgrad_tf32_presplit` now stages both K-outer tiles pre-split with the
 forward kernel's shared helpers (`_tf32_presplit_store`,
 `_emit_tf32_presplit_mma`; C++ `rocke_conv_tf32_presplit_*`): each element is
 split once on the LDS store, every K row holds `big` at columns `[0, S)` and
-`small` at `[S, 2 S)` (`S` = tile width + 8, so a row is not a multiple of the
-bank period), both halves are read with the 16-bit transpose read the bf16
-kernels use, and the MFMA phase issues the three physical BF16 MFMAs in the
+`small` at `[S, 2 S)` (`S` = tile width + 16: a row stride of 64 modulo 128
+bytes puts the four K rows of one transpose-read phase of the 32-wide atom on
+distinct banks, which the earlier pad of 8 left two-way conflicted; see
+`_PRESPLIT_KOUTER_PAD`), both halves are read with the 16-bit transpose read
+the bf16 kernels use, and the MFMA phase issues the three physical BF16 MFMAs in the
 lowering's order -- results equal the emulated kernel bit for bit
 (`test_presplit_matches_the_emulated_kernel_bit_for_bit`). It covers the plain,
 carried-offset (`prefetch_addr`, with and without `register_prefetch`),
