@@ -457,6 +457,59 @@ def _validateMXFreePhaseReadOffset(state, printRejectionReason):
   return True
 
 
+def papBankGapEpilogueOffset(state, epilogueSize):
+  """LDS offset for the PAP vector-epilogue scratch inside the unused tail of
+  compute bank 0, or None to append it after every bank.
+
+  While the epilogue runs, PAP's prefetched next tile is being written into one
+  compute bank (either one, depending on parity), so the scratch must avoid both
+  banks. Only the ordinary two-bank layout is handled: [A|MXSA|MXSB|Metadata|B]
+  repeated at stride LdsOffsetA_Blk, which may be rounded up to a power of two
+  and leave a gap after bank 0's data.
+  """
+  if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
+      or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
+      or state["LDSSegmentInterleave"] == 1 or state["LDSSegInterleaveOffsets"]
+      or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
+      or decouplePGRBlocks(state)[0]):
+    return None
+  stride = state["LdsOffsetA_Blk"]
+  regions = []
+  for tc in ("A", "MXSA", "MXSB", "Metadata", "B"):
+    size = state["LdsNumElementsAligned%s" % tc]
+    if size > 0:
+      base = state["LdsOffset%s" % tc]
+      regions.extend((base + bank * stride, base + bank * stride + size) for bank in (0, 1))
+  if not regions:
+    return None
+  bank0End = max(end for start, end in regions if start < stride)
+  start = int(math.ceil(bank0End / 16) * 16)
+  end = start + int(epilogueSize)
+  if end > stride or any(start < hi and lo < end for lo, hi in regions):
+    return None
+  return start
+
+
+def assertSeparateEpilogueLdsDisjoint(state, epilogueSize):
+  """Check the PAP vector-epilogue scratch [LdsOffsetBias, +epilogueSize)
+  misses the data range of compute banks 0 and 1 (the prefetched next tile
+  may write either while the epilogue runs) and the AmaxD reduction region
+  [LdsBytesNoAmax, LdsNumBytes).
+
+  A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
+  padding included. The alignment round-up to LdsNumElementsAlignedB after
+  bank 1 is never written, and the append fallback may start inside it."""
+  start = state["LdsOffsetBias"]
+  end = start + int(epilogueSize)
+  stride = state["LdsOffsetA_Blk"]
+  bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
+  ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
+  for name, lo, hi in ranges:
+    assert not (start < hi and lo < end), \
+      "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -7911,7 +7964,11 @@ class Solution(collections.abc.Mapping):
     state["_SeparateEpilogueLds"] = bool(
       state["_PersistentVectorEpilogueLds"] and state["PrefetchAcrossPersistent"])
     if state["_SeparateEpilogueLds"]:
-      epilogueOffset = int(math.ceil(ldsNumBytes / 16) * 16)
+      # Prefer the unused tail of compute bank 0 (below bank 1's power-of-two
+      # stride) so the scratch does not grow LDS; else append after all banks.
+      epilogueOffset = papBankGapEpilogueOffset(state, epilogueSize)
+      if epilogueOffset is None:
+        epilogueOffset = int(math.ceil(ldsNumBytes / 16) * 16)
       state["LdsOffsetBias"] = epilogueOffset
       state["LdsOffsetBiasNonGSU"] = epilogueOffset
       state["LdsOffsetBiasGSU"] = epilogueOffset
@@ -7970,6 +8027,8 @@ class Solution(collections.abc.Mapping):
         return
 
     state["LdsNumBytes"] = ldsNumBytes
+    if state["_SeparateEpilogueLds"]:
+      assertSeparateEpilogueLdsDisjoint(state, epilogueSize)
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
