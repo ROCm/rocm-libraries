@@ -121,6 +121,7 @@ from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCu
 
 from .KernelWriter import KernelWriter, ABMatrixInfo
 from .SolutionStructs.Naming import getKernelFileBase
+from .SolutionStructs.Utilities import ldsXorSwzKeyPeriod
 from .Toolchain.Component import Assembler
 
 import rocisa.instruction as _rocisaInstr
@@ -16882,8 +16883,7 @@ class KernelWriterAssembly(KernelWriter):
               if kernel["LdsXorSwizzle"]:
                 # LocalWriteAddr is pre-swizzled in lwaFirstOffset; valid only while the
                 # per-store offset leaves the chunk and key bits untouched.
-                nChunk, keyShift = self.ldsXorSwzGeometry(kernel, tc)
-                assert paramList[1] % (1 << (keyShift + log2(nChunk))) == 0, \
+                assert paramList[1] % ldsXorSwzKeyPeriod(kernel["_LdsXorSwzRowBytes%s" % tc]) == 0, \
                   "LdsXorSwizzle: write offset %u changes the swizzle key" % paramList[1]
               ds        = DSModifiers(na=1, offset=paramList[1])
               writeInst = LocalWriteX(dstAddr=vgpr(olwa), src=paramList[0], ds=ds, comment=commentWithMemToken)

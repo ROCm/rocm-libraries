@@ -94,7 +94,8 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
-from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
+from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar, \
+                       ldsXorSwzKeyPeriod
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
@@ -1871,6 +1872,35 @@ class Solution(collections.abc.Mapping):
 
     return True
 
+
+  @staticmethod
+  def ldsXorSwzLayoutSupported(state, printRejectionReason: bool) -> bool:
+    """Reject LdsXorSwizzle configs whose LDS addressing the swizzled layout cannot express.
+
+    Read bases are XOR-ed once from a LocalReadAddr whose chunk bits are 0 and LDS immediates
+    must leave the chunk and key bits unchanged (KernelWriterAssembly/LocalRead assert this).
+    """
+    if state["LocalSplitU"] > 1:
+      # The LSU K offset lands in the chunk bits of LocalReadAddr before the bases are XOR-ed.
+      reject(state, printRejectionReason, "LdsXorSwizzle: LocalSplitU>1 unsupported")
+      return False
+    if state["PrefetchLocalRead"] >= 2:
+      # Reads prefetched across a loop iteration use immediates past the LDS row.
+      reject(state, printRejectionReason, "LdsXorSwizzle: PrefetchLocalRead>=2 unsupported")
+      return False
+    for tc in ("A", "B"):
+      period = ldsXorSwzKeyPeriod(state["_LdsXorSwzRowBytes%s" % tc])
+      # TLU=0: coalesced loads step along K inside one row, perpendicular loads step LSP rows.
+      if state["NumLoadsCoalesced%s" % tc] != 1:
+        reject(state, printRejectionReason, "LdsXorSwizzle: requires NumLoadsCoalesced%s=1" % tc)
+        return False
+      if state["NumLoadsPerpendicular%s" % tc] > 1 and \
+          (state["LSP%s" % tc] * state["_LdsXorSwzRowBytes%s" % tc]) % period != 0:
+        reject(state, printRejectionReason,
+               "LdsXorSwizzle: LDS write stride LSP%s(%u) rows x %u B is not a multiple of the key period %u B"
+               % (tc, state["LSP%s" % tc], state["_LdsXorSwzRowBytes%s" % tc], period))
+        return False
+    return True
 
   ##############################################
   # check and calculate Wave Separate Global Read
@@ -7560,6 +7590,9 @@ class Solution(collections.abc.Mapping):
     # StoreSwapAddr swap updates the swizzled read bases; only the immediate/XOR swap does.
     if state["LdsXorSwizzle"] and (numLdsBlk >= 3 or state["StoreSwapAddr"]):
       reject(state, printRejectionReason, "LdsXorSwizzle: NumLdsBlk>=3 (IncLdsBufSwitch) or StoreSwapAddr unsupported")
+      return
+    if state["LdsXorSwizzle"] and not Solution.ldsXorSwzLayoutSupported(state, printRejectionReason):
+      return
 
     # Defer resolving if the oracle only blocked on an unresolved 1LDSBuffer(-1) (resolved later, then re-evaluated).
     _segRequested = state["LDSSegmentInterleave"]

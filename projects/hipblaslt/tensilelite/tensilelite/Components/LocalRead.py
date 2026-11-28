@@ -34,6 +34,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
 from ..Common import log2
 from ..Component import LocalRead
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxReadVectorWidth, mxsbRotateSplit
+from ..SolutionStructs.Utilities import ldsXorSwzKeyPeriod
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -2048,10 +2049,10 @@ class LocalReadMFMA(LocalRead):
                             if kernel["LdsXorSwizzle"]:
                                 assert numOffsets == 1, "LdsXorSwizzle expects numOffsets==1"
                                 assert addrIdx == 0, "LdsXorSwizzle: read immediate > 64KB (addrIdx>0) unsupported"
-                                nChunk, keyShift = writer.ldsXorSwzGeometry(kernel, tc)
+                                nChunk, _ = writer.ldsXorSwzGeometry(kernel, tc)
                                 c = (paramList[0] >> 4) & (nChunk - 1)
                                 paramList[0] -= (c << 4)
-                                assert paramList[0] % (1 << (keyShift + log2(nChunk))) == 0, \
+                                assert paramList[0] % ldsXorSwzKeyPeriod(kernel["_LdsXorSwzRowBytes%s" % tc]) == 0, \
                                     "LdsXorSwizzle: read offset %u changes the swizzle key" % paramList[0]
                                 srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, c))
 
