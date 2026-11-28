@@ -424,7 +424,7 @@ def bwd_kernel_dk_dv_compact_fp32_s512(
         (HEAD_DIM_MAX == 128 and BLOCK == 16) or (HEAD_DIM_MAX == 32 and BLOCK == 32)
     )
     HEADS: tl.constexpr = 8 if HEAD_DIM_MAX == 128 else 16
-    QUERY_TILE: tl.constexpr = 16 if HEAD_DIM_MAX == 128 else 64
+    QUERY_TILE: tl.constexpr = 32 if HEAD_DIM_MAX == 128 else 64
     base, stats_base = _compact_fp32_s512_bases(HEADS, HEAD_DIM_MAX)
     n = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     kv_offsets = _compact_fp32_bshd_tile(n, HEADS, HEAD_DIM_MAX)
@@ -465,7 +465,7 @@ def bwd_kernel_dq_compact_fp32_s512(
         (HEAD_DIM_MAX == 128 and BLOCK == 16) or (HEAD_DIM_MAX == 32 and BLOCK == 32)
     )
     HEADS: tl.constexpr = 8 if HEAD_DIM_MAX == 128 else 16
-    KEY_TILE: tl.constexpr = 16 if HEAD_DIM_MAX == 128 else 64
+    KEY_TILE: tl.constexpr = 64
     base, stats_base = _compact_fp32_s512_bases(HEADS, HEAD_DIM_MAX)
     m = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     q_offsets = _compact_fp32_bshd_tile(m, HEADS, HEAD_DIM_MAX)

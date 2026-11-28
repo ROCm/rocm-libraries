@@ -201,8 +201,9 @@ For unmasked FP32 packed BSHD with B64, Hq=Hkv=8, S64, and D128,
 the catalog keeps the existing Stats/Delta stage and uses compact 32-bit
 operand addressing in both gradient stages. The dQ tile covers 32 rows.
 The catalog also uses compact addressing for unmasked FP32 packed BSHD
-with B64 and Sq=Sk=512: Hq=Hkv=8 at D128 uses 16-row tiles in both
-dimensions; Hq=Hkv=16 at D32 uses 32 output rows and 64 reduction rows
+with B64 and Sq=Sk=512: Hq=Hkv=8 at D128 uses 16 output rows per
+tile, with 32 query rows per dK/dV reduction step and 64 key rows per
+dQ reduction step. Hq=Hkv=16 at D32 uses 32 output rows and 64 reduction rows
 per tile. Other layouts and geometries retain the general schedules.
 
 The reusable long dense BF16 D128/D256 candidates are **off by default in
