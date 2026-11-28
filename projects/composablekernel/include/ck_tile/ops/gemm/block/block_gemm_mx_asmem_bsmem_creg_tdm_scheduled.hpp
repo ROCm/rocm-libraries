@@ -19,8 +19,7 @@ namespace ck_tile {
 /// fragments and scales and a range of its B fragments (LocalPrefetchScales and
 /// LocalPrefetchARows the scales and a range of A rows alone), and Run issues a range of the
 /// WMMAs of a range of B fragments, as V1's hot loop does: half B issues each half's WMMAs after
-/// that half's reads, GroupLdsReads a K step's WMMAs in L-order chunks, and HoldRegisters keeps a
-/// K step's registers until its last WMMA.
+/// that half's reads, and GroupLdsReads a K step's WMMAs in L-order chunks.
 ///
 /// With PackMNIter, V1's M (N) index is (warp, repeat, atom row): the fragment order of the
 /// policy's MakeLdsBlockDescriptor. The reads go through word windows whose distribution keeps
@@ -246,34 +245,6 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
                     a.bs.get_thread_buffer()[number<nIter>{}]);
 
             c_vec = c_warp_tensor.get_thread_buffer().template get_as<CVec>()[number<0>{}];
-        });
-    }
-
-    /// An empty asm after a K step's last WMMA on the A rows and B fragments (with their scales)
-    /// whose last WMMA is in a chunk a read group follows: none of their registers frees before
-    /// it, so no read of the next K step lands in a register a WMMA of the step may still read
-    /// (under expert scheduling such a read waits for every WMMA issued). The other rows and
-    /// fragments stay live through the last chunk, which follows the step's last read. Emits no
-    /// instruction.
-    CK_TILE_DEVICE static void HoldRegisters(const ATile& a, const BTile& b)
-    {
-        constexpr index_t last_read_chunk = Policy::template GetGroupWmmaChunk<Problem>(
-            Policy::template GetReadGroups<Problem>() - 1);
-        static_for<0, kRm, 1>{}([&](auto r) {
-            if constexpr(Policy::template GetLastWmmaChunk<Problem, true>(decltype(r)::value) <=
-                         last_read_chunk)
-            {
-                detail::use_vgprs(a.a[r]);
-                detail::use_vgprs(a.as.get_thread_buffer()[r]);
-            }
-        });
-        static_for<0, kRn, 1>{}([&](auto r) {
-            if constexpr(Policy::template GetLastWmmaChunk<Problem, false>(decltype(r)::value) <=
-                         last_read_chunk)
-            {
-                detail::use_vgprs(b.b[r]);
-                detail::use_vgprs(a.bs.get_thread_buffer()[r]);
-            }
         });
     }
 

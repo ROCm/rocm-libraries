@@ -8,9 +8,8 @@
 #include "ck_tile/core.hpp"
 
 // Value-preserving helpers that steer how LLVM generates code: each returns what plain C++
-// would (use_vgprs returns nothing), but in a form that blocks one transformation a
-// hand-scheduled kernel cannot afford. Used by MxGemmPipelineAgBgCrCompTDMScheduled and its
-// block GEMM.
+// would, but in a form that blocks one transformation a hand-scheduled kernel cannot afford.
+// Used by MxGemmPipelineAgBgCrCompTDMScheduled and its block GEMM.
 
 namespace ck_tile {
 namespace detail {
@@ -24,27 +23,6 @@ CK_TILE_DEVICE index_t opaque_scalar(index_t v)
     asm("" : "+s"(v));
 #endif
     return v;
-}
-
-/// An empty asm that reads v's VGPRs: v stays live up to this point, so LLVM cannot give its
-/// registers to a value defined before it. Emits no instruction; no builtin extends a live
-/// range. An input that a VALU produced (a register copy included) makes expert scheduling wait
-/// for the VALUs and WMMAs before it, so pass load results and keep the operands few.
-template <typename T>
-CK_TILE_DEVICE void use_vgprs(const T& v)
-{
-#if defined(__gfx12__)
-    asm volatile("" ::"v"(v));
-#else
-    ignore = v;
-#endif
-}
-
-/// use_vgprs of each element (an operand of more than one vector, such as FP6's three).
-template <typename T, index_t N>
-CK_TILE_DEVICE void use_vgprs(const array<T, N>& v)
-{
-    static_for<0, N, 1>{}([&](auto i) { use_vgprs(v[i]); });
 }
 
 /// c ? a : b as a bit-mask select. Clang emits ?: on pointers as a branch, LLVM then sinks one

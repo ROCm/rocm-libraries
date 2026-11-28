@@ -612,23 +612,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         return min_i(g, max_i(GetReadGroups<Problem>() - 2, 0));
     }
 
-    /// The WMMA chunk (GetWmmaChunkBegin) of the last L-order WMMA of a K step on A row r (IsA)
-    /// or B fragment r.
-    template <typename Problem, bool IsA>
-    CK_TILE_HOST_DEVICE static constexpr index_t GetLastWmmaChunk(index_t r)
-    {
-        const index_t rm = GetWaveRepeatM<Problem>();
-        const index_t rn = GetWaveRepeatN<Problem>();
-        index_t last     = 0;
-        for(index_t i = 0; i < rm * rn; ++i)
-        {
-            const WmmaPos w = GetLOrderWmma<Problem>(i);
-            if((IsA ? w.m : w.n) == r)
-                last = i;
-        }
-        return last / min_i(rm, rn);
-    }
-
     /// LDS reads of read group g: the scales (group 0), A row g (g < rm) and B fragment g
     /// (g < rn), with GetLdsReads' counts; the groups' reads add up to GetLdsReads.
     template <typename Problem>

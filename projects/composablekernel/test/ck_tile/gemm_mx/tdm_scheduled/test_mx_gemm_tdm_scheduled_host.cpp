@@ -421,8 +421,7 @@ void check_read_groups(index_t rm,
 // A0 and B0, A1 and B1, B2, B3), FP6 128x64x128 (4 x 2: groups 2 and 3 read A alone), the FP6 MED
 // tile (4 x 4), FP8 256x16x256 4x1 (4 x 1, FP8's 4 reads per fragment), two groups (2 x 2, both
 // after chunk 0), one group (1 x 1) and 16 groups (FP6 256x256x128 4x1, 4 x 16: 65 reads, above
-// the clamp); the L order of the SM and 128x64 tiles; and the chunks of the last WMMAs, which
-// decide the registers BlockGemm::HoldRegisters keeps.
+// the clamp); and the L order of the SM and 128x64 tiles and of the MED tile's last part.
 TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
 {
     using Rg = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
@@ -456,15 +455,15 @@ TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
         EXPECT_EQ(tall.m, want_tall[i][0]) << i;
         EXPECT_EQ(tall.n, want_tall[i][1]) << i;
     }
-    // The chunk of each A row's and B fragment's last L-order WMMA: the SM tile's A rows end in
-    // the last chunk and B fragment r in chunk r; the MED tile's B fragments 0 to 2 in chunk 2.
-    for(index_t r = 0; r < 2; ++r)
-        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Sm, true>(r)), 3) << r;
-    for(index_t r = 0; r < 4; ++r)
-        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Sm, false>(r)), r) << r;
-    for(index_t r = 0; r < 3; ++r)
-        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Med, false>(r)), 2) << r;
-    EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Med, false>(3)), 3);
+    // Part 3 of the MED tile (4 x 4), WMMAs 9 to 15, has no row or fragment left out: A row 3
+    // with B fragments 0 to 3, then B fragment 3 with A rows 0 to 2.
+    const index_t want_med[7][2] = {{3, 0}, {3, 1}, {3, 2}, {3, 3}, {0, 3}, {1, 3}, {2, 3}};
+    for(index_t i = 0; i < 7; ++i)
+    {
+        const auto med = Rg::GetLOrderWmma<Fp6Med>(9 + i);
+        EXPECT_EQ(med.m, want_med[i][0]) << i;
+        EXPECT_EQ(med.n, want_med[i][1]) << i;
+    }
 }
 
 // The GL2 prefetch's lines of rows that straddle 256 B lines (FP6: 96, 192 and 384 B at tile_k

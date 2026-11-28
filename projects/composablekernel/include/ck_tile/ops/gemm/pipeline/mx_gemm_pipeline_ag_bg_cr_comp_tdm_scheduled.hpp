@@ -1215,11 +1215,12 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
 
         /// PrefetchLdsRead with GroupLdsReads: K step s's WMMAs run in L order in kReadGroups
         /// WMMA chunks, and K step s + 1's read groups follow them (the policy's
-        /// GetGroupWmmaChunk), none after the last of two or more chunks; BlockGemm::HoldRegisters
-        /// then keeps the registers of step s that a read could reuse up to its last WMMA. In the
-        /// last K step the groups read the next tile's K step 0, and the refill follows group 0
-        /// (its s_wait_dscnt counts group 0's reads); with kSplitCluster the refill's arrival is at
-        /// the top of the step (publish_next_tile) and its wait and TDM follow the step's WMMAs.
+        /// GetGroupWmmaChunk), none after the last of two or more chunks. A read may land in the
+        /// registers of an A row or B fragment of step s whose last WMMA is in an earlier chunk;
+        /// under expert scheduling it then waits for every WMMA issued before it. In the last K
+        /// step the groups read the next tile's K step 0, and the refill follows group 0 (its
+        /// s_wait_dscnt counts group 0's reads); with kSplitCluster the refill's arrival is at the
+        /// top of the step (publish_next_tile) and its wait and TDM follow the step's WMMAs.
         /// gl2_address_wait follows each GL2 prefetch.
         template <index_t Steps, index_t StaticParity>
         CK_TILE_DEVICE void k_tile_grouped(AccTile& acc,
@@ -1293,9 +1294,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         }
                     });
                 });
+                // Ends the K step's region: its WMMAs and read groups stay in it.
                 if constexpr(!kSourceOrder)
                     __builtin_amdgcn_sched_barrier(0);
-                BlockGemm::HoldRegisters(cur, cur_b);
                 if constexpr(last && kSplitCluster)
                     fill_wait(refill);
             });
