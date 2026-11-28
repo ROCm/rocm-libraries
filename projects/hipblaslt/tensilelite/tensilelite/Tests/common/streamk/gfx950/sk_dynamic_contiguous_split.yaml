@@ -4,8 +4,8 @@
 # Dynamic StreamK (Hybrid, DynamicWorkQueue sub-path) with split tiles on the
 # per-XCD work queues, launched several times per solution. The host splits
 # every size below without env overrides. The kernel renumbers the popped
-# item to a contiguous per-queue range (StreamK._contiguousQueueItem) when
-# TotalItems <= SKGrid, whatever the split.
+# item to a contiguous per-queue range (StreamK._contiguousQueueItem) when the
+# runtime WGMXCC is the queue count and the split is not K-coherent.
 #
 # Grids are for gfx950 (256 CUs, 8 queues): the MT192x160x64 kernel runs 1
 # workgroup per CU, the MT64x64 kernel 3 per CU (768 slots). The host splits
