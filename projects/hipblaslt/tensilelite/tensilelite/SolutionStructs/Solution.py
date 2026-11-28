@@ -4812,7 +4812,9 @@ class Solution(collections.abc.Mapping):
       if state["LdsXorSwizzle"]:
         if not state["EnableMatrixInstruction"] or not isaInfoMap[isa].asmCaps["HasWMMA_V1"]:
           reject(state, printRejectionReason, "LdsXorSwizzle: only gfx11 WMMA_V1 supported"); return
-        if state["ProblemType"]["DataType"].toChar() not in ('B', 'H'):
+        # Every operand and LDS element type: mixed inputs (e.g. F8 A with ConvertAfterDS) change bpeDS.
+        if any(state["ProblemType"][t].toChar() not in ('B', 'H') for t in \
+            ("DataType", "DataTypeA", "DataTypeB", "MacDataTypeA", "MacDataTypeB")):
           reject(state, printRejectionReason, "LdsXorSwizzle: bf16/fp16 only"); return
         if state["ProblemType"]["TLUA"] or state["ProblemType"]["TLUB"]:
           reject(state, printRejectionReason, "LdsXorSwizzle: requires UnrollMajorLDS (TLU=0 both)"); return
@@ -4832,6 +4834,8 @@ class Solution(collections.abc.Mapping):
           rowBytes = int(state["_DepthU%s" % tc] * state["ProblemType"][ldsType].numBytes())
           # The read key is derived from Serial%16 (the lane's row in a 16-row WMMA tile).
           if rowBytes not in (32, 64, 128, 256):
+            # Depends on DepthU only: let the DepthU=-1 search try the next candidate.
+            state["ValidDepthU"] = False
             reject(state, printRejectionReason, "LdsXorSwizzle: needs an LDS row (_DepthU%s*bpeDS) of 32..256 B" % tc); return
           state["_LdsXorSwzRowBytes%s" % tc] = rowBytes
 
@@ -7586,13 +7590,6 @@ class Solution(collections.abc.Mapping):
                  "%s 2D workgroup phase (MacroTile not aligned to MXBlockFree) does not support "
                  "%u LDS buffers" % (mxTc, numLdsBlk))
           return
-    # Neither the NumLdsBlk>=3 buffer switch (IncLdsBufSwitch) nor the register-based
-    # StoreSwapAddr swap updates the swizzled read bases; only the immediate/XOR swap does.
-    if state["LdsXorSwizzle"] and (numLdsBlk >= 3 or state["StoreSwapAddr"]):
-      reject(state, printRejectionReason, "LdsXorSwizzle: NumLdsBlk>=3 (IncLdsBufSwitch) or StoreSwapAddr unsupported")
-      return
-    if state["LdsXorSwizzle"] and not Solution.ldsXorSwzLayoutSupported(state, printRejectionReason):
-      return
 
     # Defer resolving if the oracle only blocked on an unresolved 1LDSBuffer(-1) (resolved later, then re-evaluated).
     _segRequested = state["LDSSegmentInterleave"]
@@ -7707,6 +7704,15 @@ class Solution(collections.abc.Mapping):
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}
+
+    # Runs once 1LDSBuffer and StoreSwapAddr (incl. the paired interleave layout) are final.
+    # Neither the NumLdsBlk>=3 buffer switch (IncLdsBufSwitch) nor the register-based
+    # StoreSwapAddr swap updates the swizzled read bases; only the immediate/XOR swap does.
+    if state["LdsXorSwizzle"] and (numLdsBlk >= 3 or state["StoreSwapAddr"]):
+      reject(state, printRejectionReason, "LdsXorSwizzle: NumLdsBlk>=3 (IncLdsBufSwitch) or StoreSwapAddr unsupported")
+      return
+    if state["LdsXorSwizzle"] and not Solution.ldsXorSwzLayoutSupported(state, printRejectionReason):
+      return
 
     # lds size is the greater of the two
     ldsNumBytes = max(ldsNumBytesAB, ldsNumBytesReduction, ldsNumBytesOccupancy)
