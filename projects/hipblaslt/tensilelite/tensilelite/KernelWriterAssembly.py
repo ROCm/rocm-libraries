@@ -1260,6 +1260,44 @@ class KernelWriterAssembly(KernelWriter):
     # User must not add the UNDEF code module except it is the last one.
     return self._undefDirective(name)
 
+  def checkedOutSgprTags(self):
+    """Tag of every checked-out SGPR allocation, once each, in pool order.
+
+    Only InUse entries name a live allocation. When checkOutAligned grows the
+    pool it gives the alignment gap in front of the new allocation that
+    allocation's tag but leaves it Available, so a tag run can begin with an
+    Available entry and must not be judged by its first entry.
+
+    Each tag is listed once, on purpose. A name defined twice has two InUse
+    runs, but undefineSgpr can check in only self.sgprs[name] (the later
+    allocation) and must emit one UNDEF per name, so a second entry would only
+    check the same allocation in again. The earlier allocation stays InUse,
+    as it did when each run was released separately."""
+    return list(dict.fromkeys(reg.tag for reg in self.sgprPool.getPool()
+                              if reg.status == RegisterPool.Status.InUse))
+
+  def releaseTailLoadSgprs(self, tagList):
+    """Check in the tagList SGPRs before the tail loop's global loads, except
+    the nonPostLoopSgpr tags. Returns the UNDEF directives."""
+    module = Module("releaseTailLoadSgprs")
+    for regTag in self.checkedOutSgprTags():
+      if (regTag not in self.states.nonPostLoopSgpr) and (regTag in tagList):
+        module.add(self.undefineSgpr(regTag))
+    return module
+
+  def releasePostLoopSgprs(self, keptSgprs, emit=True):
+    """Check in every SGPR the store path does not need: all but the
+    nonPostLoopSgpr tags and keptSgprs. Returns the UNDEF directives, or an
+    empty module when emit is False (the OptNLL copy, which is not the last)."""
+    module = Module("releasePostLoopSgprs")
+    for regTag in self.checkedOutSgprTags():
+      if regTag in keptSgprs or regTag in self.states.nonPostLoopSgpr:
+        continue
+      undef = self.undefineSgpr(regTag)
+      if emit:
+        module.add(undef)
+    return module
+
   def setSgprToFreeState(self, name):
     self.sgprPool.addFromCheckOut(self.sgprs[name])
     # undefine a sgpr string twice will cause compiler error.
@@ -8878,18 +8916,9 @@ class KernelWriterAssembly(KernelWriter):
       tagList += ["GlobalReadIncsMXSB", "ShadowLimitMXSB"]
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       tagList = []
-    lastRegTag = None
-    spool = self.sgprPool.getPool()
     if tagList:
       imod.addComment1("release sgprs that will not be used")
-    for i in range(0, self.sgprPool.size()):
-      regTag = spool[i].tag
-      if regTag != lastRegTag:
-        lastRegTag = regTag
-        if (lastRegTag not in self.states.nonPostLoopSgpr) and \
-           (spool[i].status == RegisterPool.Status.InUse) and \
-           (lastRegTag in tagList):
-          imod.add(self.undefineSgpr(regTag))
+    imod.add(self.releaseTailLoadSgprs(tagList))
 
     loadALabel  = Label(label="LoadA", comment="")
     loadBLabel  = Label(label="LoadB", comment="")
@@ -11597,20 +11626,7 @@ class KernelWriterAssembly(KernelWriter):
     # FP32 to FP8 SR without v_prng_b32 needs RNDSeed sgpr preserved
     if kernel["ProblemType"]["DestDataType"].is8bitFloat() and kernel["ProblemType"]["StochasticRounding"] and not self.states.asmCaps["v_prng_b32"]:
       keptSgprs.append("RNDSeed")
-    lastRegTag=None
-
-    spool = self.sgprPool.getPool()
-    for i in range(0, self.sgprPool.size()):
-      regTag = spool[i].tag
-      if regTag != lastRegTag:
-        lastRegTag = regTag
-        if lastRegTag in keptSgprs:
-          continue
-        if (lastRegTag not in self.states.nonPostLoopSgpr) and (spool[i].status == RegisterPool.Status.InUse):
-          if label == "Summation_End_OptNLL":
-            self.undefineSgpr(regTag)
-          else:
-            module.add(self.undefineSgpr(regTag))
+    module.add(self.releasePostLoopSgprs(keptSgprs, emit=(label != "Summation_End_OptNLL")))
 
     if self.db["InitVgpr"] & 0x2:
       module.add(self.vgprPool.initTmps(self.consts.initVgprValue,start=0, stop=100))
