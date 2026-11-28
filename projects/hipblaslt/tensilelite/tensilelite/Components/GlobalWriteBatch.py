@@ -1903,7 +1903,7 @@ class GlobalWriteBatchWriter:
     module.add(endLabel)
     self.parentWriter.states.bpeGate = savedBpe
 
-  def _emitGateCvtAllPhase(self, module: Module):
+  def _emitGateCvtAllPhase(self, module: Module, interleaveStoreVmcnt: bool):
     """Wait for hoisted single-dtype Gate loads, or convert all multi-dtype
     Gate values under one GateType dispatch."""
     if not (self.ss.emitGateResidual and
@@ -1911,7 +1911,11 @@ class GlobalWriteBatchWriter:
       return
     gateList = list(self.kernel["ProblemType"].get("GateResidualDataTypeList", []))
     if len(gateList) <= 1:
-      if self.ss.optSingleColVgpr:
+      # Hoisted Gate loads are issued after all C/E loads, but globalStoreWait
+      # counts them as interleaved per element. When Gate is the only global
+      # load in the batch the two orders match, so the per-element wait is exact.
+      gateOnlyLoads = interleaveStoreVmcnt and not self.beta and not self.loadE
+      if self.ss.optSingleColVgpr and not gateOnlyLoads:
         module.add(SWaitCnt(vlcnt=0, comment="GateResidual: wait for hoisted single-dtype gate loads"))
       return
 
@@ -1976,7 +1980,7 @@ class GlobalWriteBatchWriter:
         vgprRND = self.parentWriter.vgprPool.checkOut(3, tag="_emitNonatomicAdd_vgprRND2")
 
     # Multi-dtype Gate: branch-once cvt of all loaded gate values to f32.
-    self._emitGateCvtAllPhase(module)
+    self._emitGateCvtAllPhase(module, interleaveStoreVmcnt)
 
     module.addComment1("apply mask, calc new C and issue writes")
     # module.add(self.getBomb()) # can see store addresses just before the store inst
