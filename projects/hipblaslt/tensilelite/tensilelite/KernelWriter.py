@@ -8095,11 +8095,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # MX PAP on the canonical buffer-load path cannot afford the borrowed
     # stagger-state checkpoint. Current MX PAP configs use StaggerU=0 here.
     disableStaggerForMxPap = kernel["PrefetchAcrossPersistent"] and hasMx and not (usesTDM or usesDTL)
+    # The host writes the runtime stagger field only for SupportCustomStaggerU, so
+    # with StaggerU=0 as well the stagger amount is always 0 and the code is dead.
+    # Custom main-loop schedules (gfx950) slot the stagger-path increments one by
+    # one, so they keep it.
+    noStagger = kernel["StaggerU"] == 0 and not kernel["InternalSupportParams"]["SupportCustomStaggerU"] \
+                and not kernel["UseCustomMainLoopSchedule"]
     # remove staggerU code for the following cases
     # - tailloopInNll (cannot support staggerU)
     # - StreamK + MX (not enough sgpr. gfx950 only for now)
     # - BufferLoad=0 (stagger uses SRD increment which only exists in buffer mode)
     # - MX PAP without TDM/DTL (not enough sgpr)
+    # - no stagger at compile time or at run time
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
@@ -8109,6 +8116,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
        (isPersistent(kernel) and \
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
+       noStagger or \
        kernel["UseSubtileImpl"] or \
        clusterEnabled(kernel["ClusterDim"]):
       self.states.staggerUCode = False
