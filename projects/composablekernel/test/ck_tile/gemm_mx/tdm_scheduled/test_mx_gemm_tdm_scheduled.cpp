@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // comp_tdm_scheduled on gfx1250 against reference_mx_gemm_tdm_scheduled, bit for bit on the
-// sparse check inputs: every type and output, both atoms and wave groups, each schedule variant,
-// clusters, K paths (even and odd tile counts, the tile count modulo 3 with 3 LDS buffers, K
-// tails, K a multiple of 32 only), edges and FP8 saturation. E goes through LDS and is stored by
-// TDM. Needs a gfx1250 device.
+// sparse check inputs: every type and output, both atoms and wave groups, each schedule variant
+// (grouped reads included), clusters, K paths (even and odd tile counts, the tile count modulo 3
+// with 3 LDS buffers, K tails, K a multiple of 32 only), edges and FP8 saturation. E goes through
+// LDS and is stored by TDM. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -301,6 +301,150 @@ TEST(MxGemmTdmScheduled, Fp4ThreeBuffers)
                           Shape<false, false, 0>>;
     for(index_t tiles = 1; tiles <= 3; ++tiles)
         check<Fp4Lb3>(1024, 1024, tiles * 512);
+}
+
+// GroupLdsReads: a K step's WMMAs in L-order chunks, the next K step's reads in groups between
+// them. The SM tuning with 3 buffers and its 4x4 cluster (the split cluster barrier) at tile
+// counts 1 to 7 (every remainder modulo 3), and at 1 to 4 tiles: the SM tuning with 2 buffers and
+// no cluster (the refill after group 0), the MED tile (4 x 4 repeats, 3 buffers, 2x4 cluster),
+// FP8 (4 reads per fragment, 2x2 cluster) and FP4 with the 16x16 atom.
+using Fp6SmRgTu = Tu<4, 4, 2, true, false, false, 3, true>;
+
+TEST(MxGemmTdmScheduled, GroupedReadsTileCounts)
+{
+    using S     = Shape<false, false, 0>;
+    using SmLb2 = Fp6Sm<Tu<1, 1, 2, true, false, false, 2, true>, S>;
+    using Med   = Kernel<pk_fp6x16_t,
+                         pk_fp6x16_t,
+                         bf16_t,
+                         128,
+                         128,
+                         512,
+                         2,
+                         2,
+                         16,
+                         Tu<2, 4, 4, true, false, false, 3, true>,
+                         S>;
+    using Fp8   = Kernel<fp8_t,
+                         fp8_t,
+                         fp8_t,
+                         128,
+                         128,
+                         256,
+                         2,
+                         2,
+                         16,
+                         Tu<2, 2, 4, true, false, false, 2, true>,
+                         S>;
+    using Fp4   = Kernel<pk_fp4_t,
+                         pk_fp4_t,
+                         fp8_t,
+                         128,
+                         128,
+                         512,
+                         2,
+                         2,
+                         16,
+                         Tu<1, 1, 4, true, false, false, 2, true>,
+                         S>;
+    for(index_t tiles = 1; tiles <= 7; ++tiles)
+        check<Fp6Sm<Fp6SmRgTu, S>>(256, 2048, tiles * 512);
+    for(index_t tiles = 1; tiles <= 4; ++tiles)
+    {
+        check<SmLb2>(256, 2048, tiles * 512);
+        check<Med>(512, 256, tiles * 512);
+        check<Fp8>(512, 512, tiles * 256);
+        check<Fp4>(512, 512, tiles * 512);
+    }
+}
+
+// Grouped reads with K tails: one K step after each remainder modulo 3 of the whole tiles, with
+// the 4x4 cluster and, with edges, without a cluster, and a partial last K step (K a multiple of
+// 32 only); TailNumber::Full without a cluster at tile counts 1 to 6, with and without a K tail;
+// a partial last tile of every K step, run in the loop.
+TEST(MxGemmTdmScheduled, GroupedReadsKTail)
+{
+    using RgNoCluster = Tu<1, 1, 2, true, false, false, 3, true>;
+    using SmTail1     = Fp6Sm<Fp6SmRgTu, Shape<false, false, 1>>;
+    using SmEdge      = Fp6Sm<RgNoCluster, Shape<true, true, 1>>;
+    using SmFull      = Fp6Sm<RgNoCluster, Shape<false, false, 0>>;
+    using SmFullTail  = Fp6Sm<RgNoCluster, Shape<false, false, 1>>;
+    for(index_t tiles = 1; tiles <= 3; ++tiles)
+    {
+        check<SmTail1>(256, 2048, tiles * 512 + 128);
+        check<SmEdge>(64 + 41, 128 + 67, (tiles + 3) * 512 + 128);
+    }
+    for(index_t tiles = 1; tiles <= 6; ++tiles)
+    {
+        check_kernel<SmFull>(256, 2048, tiles * 512, kSparseScaleShift);
+        check_kernel<SmFullTail>(256, 2048, tiles * 512 + 128, kSparseScaleShift);
+    }
+    check<SmTail1>(256, 2048, 2048 + 32);
+    check<Fp6Sm<Fp6SmRgTu, Shape<false, false, 0>>>(256, 2048, 1024 + 416);
+}
+
+// Grouped reads on more repeat shapes and K step counts, each on a tile the other tests run
+// without them: tile_k 128 (one K step, whose refill follows group 0 in the step of the first
+// chunk) with FP8 and FP6 without a cluster and FP6 with the split cluster barrier (4 x 4
+// repeats); FP6 128x16x512 4x1 (2 x 1 repeats: two groups, both after chunk 0, group 1 reading A
+// alone) with a 1x2 cluster and 3 buffers; and FP4 64x16x512 4x1 (1 x 1: one group, after the
+// only chunk), no cluster. Tile counts 1 to 4.
+TEST(MxGemmTdmScheduled, GroupedReadsTiles)
+{
+    using S          = Shape<false, false, 0>;
+    using Fp8Step1   = Kernel<fp8_t,
+                              fp8_t,
+                              fp8_t,
+                              128,
+                              128,
+                              128,
+                              2,
+                              2,
+                              16,
+                              Tu<1, 1, 4, true, false, true, 2, true>,
+                              S>;
+    using Fp6Step1   = Kernel<pk_fp6x16_t,
+                              pk_fp6x16_t,
+                              bf16_t,
+                              128,
+                              128,
+                              128,
+                              2,
+                              2,
+                              16,
+                              Tu<1, 1, 4, true, false, false, 2, true>,
+                              S>;
+    using Fp6Step1C2 = Kernel<pk_fp6x16_t,
+                              pk_fp6x16_t,
+                              bf16_t,
+                              128,
+                              128,
+                              128,
+                              2,
+                              2,
+                              16,
+                              Tu<2, 2, 4, true, false, true, 2, true>,
+                              S>;
+    using Narrow     = Fp6Narrow<Tu<1, 2, 0, true, false, false, 3, true>, S>;
+    using Fp4One     = Kernel<pk_fp4_t,
+                              pk_fp4_t,
+                              fp8_t,
+                              64,
+                              16,
+                              512,
+                              4,
+                              1,
+                              16,
+                              Tu<1, 1, 4, true, false, true, 2, true>,
+                              S>;
+    for(index_t tiles = 1; tiles <= 4; ++tiles)
+    {
+        check<Fp8Step1>(512, 512, tiles * 128);
+        check<Fp6Step1>(512, 512, tiles * 128);
+        check<Fp6Step1C2>(512, 512, tiles * 128);
+        check<Narrow>(512, 16, tiles * 512);
+        check<Fp4One>(512, 16, tiles * 512);
+    }
 }
 
 // Partial M and N tiles with both tunings, the SM one with a K tail. A and B load in iterate mode

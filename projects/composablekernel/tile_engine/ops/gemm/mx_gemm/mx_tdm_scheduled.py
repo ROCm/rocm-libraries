@@ -52,7 +52,8 @@ LDS_BUFFERS = (2, 3)
 GL2_LINE_BYTES = 256
 
 #: The tuning knobs and their defaults: the cluster and the policy's template parameters
-#: (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers).
+#: (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
+#: GroupLdsReads).
 TUNING_DEFAULTS: Dict[str, object] = {
     "cluster_dim": (4, 4, 1),
     "gl2_prefetch_distance": 4,
@@ -60,6 +61,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "split_b_lds_read": True,
     "interleave_lds_regions": True,
     "lds_buffers": 2,
+    "group_lds_reads": False,
 }
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits): an
@@ -88,6 +90,7 @@ REASONS = (
     "k_short",
     "k_long",
     "split_b_read",
+    "grouped_reads",
     "gl2_distance",
     "lds_buffers",
     "lds_buffers_row",
@@ -222,6 +225,7 @@ class MxTdmScheduledSpec:
     split_b_lds_read: bool = True
     interleave_lds_regions: bool = True
     lds_buffers: int = 2
+    group_lds_reads: bool = False
     mma: str = "32x16"
     a_dtype: str = "fp4"
     b_dtype: str = "fp4"
@@ -630,6 +634,10 @@ class MxTdmScheduledSpec:
                 return "k_long"
         if self.split_b_lds_read and (not self.prefetch_lds_read or rn % 2):
             return "split_b_read"
+        if self.group_lds_reads and (
+            not self.prefetch_lds_read or self.split_b_lds_read or self.atom_m != 16
+        ):
+            return "grouped_reads"
         if self.gl2_prefetch_distance != 0 and not 2 <= self.gl2_prefetch_distance <= 8:
             return "gl2_distance"
         if self.lds_buffers not in LDS_BUFFERS:
@@ -697,6 +705,8 @@ class MxTdmScheduledSpec:
             name += "_lsi0"
         if self.lds_buffers != 2:
             name += f"_lb{self.lds_buffers}"
+        if self.group_lds_reads:
+            name += "_rg"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -717,7 +727,12 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
     out["cluster_dim"] = tuple(out["cluster_dim"])
     if len(out["cluster_dim"]) == 2:
         out["cluster_dim"] = (*out["cluster_dim"], 1)
-    for key in ("prefetch_lds_read", "split_b_lds_read", "interleave_lds_regions"):
+    for key in (
+        "prefetch_lds_read",
+        "split_b_lds_read",
+        "interleave_lds_regions",
+        "group_lds_reads",
+    ):
         out[key] = bool(out[key])
     buffers = out["lds_buffers"]
     if isinstance(buffers, bool) or int(buffers) != buffers:
@@ -737,8 +752,8 @@ def is_default_tuning(tuning: Optional[Dict]) -> bool:
 
 def schedule_tunings() -> List[Dict[str, object]]:
     """Tunings that reach every tile-dependent outcome of validate() (the defaults first): the
-    knobs a tile's validity turns on are SplitBLdsRead, PrefetchLdsRead, InterleaveLdsRegions
-    and LdsBuffers.
+    knobs a tile's validity turns on are SplitBLdsRead, PrefetchLdsRead, InterleaveLdsRegions,
+    LdsBuffers and GroupLdsReads.
     """
     return [
         normalize_tuning(
@@ -747,10 +762,11 @@ def schedule_tunings() -> List[Dict[str, object]]:
                 "prefetch_lds_read": prefetch,
                 "interleave_lds_regions": interleave,
                 "lds_buffers": buffers,
+                "group_lds_reads": grouped,
             }
         )
-        for buffers, split_b, prefetch, interleave in itertools.product(
-            LDS_BUFFERS, (True, False), (True, False), (True, False)
+        for grouped, buffers, split_b, prefetch, interleave in itertools.product(
+            (False, True), LDS_BUFFERS, (True, False), (True, False), (True, False)
         )
     ]
 
@@ -816,6 +832,7 @@ def spec_from_tile(
         split_b_lds_read=t["split_b_lds_read"],
         interleave_lds_regions=t["interleave_lds_regions"],
         lds_buffers=t["lds_buffers"],
+        group_lds_reads=t["group_lds_reads"],
         mma=mma,
         a_dtype=a_dtype,
         b_dtype=b_dtype or a_dtype,
@@ -854,16 +871,22 @@ def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
 
 
 def cpp_policy_type(tuning: Optional[Dict]) -> str:
-    """The MxGemmPipelineAgBgCrCompTDMScheduledPolicy<...> spelling of a tuning's other knobs;
-    LdsBuffers only when it is not its default, 2."""
+    """The MxGemmPipelineAgBgCrCompTDMScheduledPolicy<...> spelling of a tuning's other knobs.
+    The defaulted parameters after InterleaveLdsRegions (LdsBuffers 2, GroupLdsReads false) are
+    spelled up to the last one that is not its default, as C++ fills in the rest."""
     t = normalize_tuning(tuning)
     knobs = ("prefetch_lds_read", "split_b_lds_read", "interleave_lds_regions")
-    flags = ", ".join("true" if t[k] else "false" for k in knobs)
-    buffers = "" if t["lds_buffers"] == 2 else f", {t['lds_buffers']}"
-    return (
-        f"ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<{t['gl2_prefetch_distance']}, "
-        f"{flags}{buffers}>"
-    )
+    args = [str(t["gl2_prefetch_distance"])]
+    args += ["true" if t[k] else "false" for k in knobs]
+    # (spelling, default spelling) of the defaulted parameters, in the policy's order.
+    defaulted = [
+        (str(t["lds_buffers"]), "2"),
+        ("true" if t["group_lds_reads"] else "false", "false"),
+    ]
+    while defaulted and defaulted[-1][0] == defaulted[-1][1]:
+        defaulted.pop()
+    args += [spelling for spelling, _ in defaulted]
+    return f"ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<{', '.join(args)}>"
 
 
 def cpp_kernel_traits(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:

@@ -97,14 +97,16 @@ float launch(const ck_tile::stream_config& s, const typename K::KernelArgs& karg
 }
 
 /// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's knobs with its defaults:
-/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers.
+/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
+/// GroupLdsReads.
 template <index_t CX,
           index_t CY,
           index_t Gl2        = 4,
           bool LdsPrefetch   = true,
           bool SplitB        = true,
           bool Interleave    = true,
-          index_t LdsBuffers = 2>
+          index_t LdsBuffers = 2,
+          bool GroupReads    = false>
 struct Tu
 {
     using Cluster = ck_tile::sequence<CY, CX, 1>;
@@ -112,7 +114,8 @@ struct Tu
                                                                         LdsPrefetch,
                                                                         SplitB,
                                                                         Interleave,
-                                                                        LdsBuffers>;
+                                                                        LdsBuffers,
+                                                                        GroupReads>;
 };
 
 // Whole M and N tiles, no K tail.
@@ -761,6 +764,19 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            16,
                            Tu<4, 4, 2, true, false, false>,
                            Whole>>}},
+            {"sm_fp6_rg",
+             {"sm_fp6 with GroupLdsReads",
+              run<Pipeline<pk_fp6x16_t,
+                           pk_fp6x16_t,
+                           bf16_t,
+                           64,
+                           128,
+                           512,
+                           2,
+                           2,
+                           16,
+                           Tu<4, 4, 2, true, false, false, 3, true>,
+                           Whole>>}},
             {"mab_fp6",
              {"mxfp6 t256x16x512 wave 4x1, 16x16 atom, c1x2, no GL2 prefetch or "
               "PrefetchLdsRead, bf16 out (MAB)",
@@ -814,6 +830,19 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            16,
                            Tu<2, 4, 4, true, false, false, 3>,
+                           Whole>>}},
+            {"med_fp6_rg",
+             {"med_fp6 with GroupLdsReads",
+              run<Pipeline<pk_fp6x16_t,
+                           pk_fp6x16_t,
+                           bf16_t,
+                           128,
+                           128,
+                           512,
+                           2,
+                           2,
+                           16,
+                           Tu<2, 4, 4, true, false, false, 3, true>,
                            Whole>>}},
         };
     return m;

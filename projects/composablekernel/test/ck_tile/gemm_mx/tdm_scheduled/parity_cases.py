@@ -52,6 +52,7 @@ T128X16X512 = _tile(128, 16, 512, 4, 1, 16)
 T128X128X256 = _tile(128, 128, 256, 2, 2, 16)
 T64X128X512 = _tile(64, 128, 512, 2, 2, 16)
 T256X16X512 = _tile(256, 16, 512, 4, 1, 16)
+T128X128X512 = _tile(128, 128, 512, 2, 2, 16)
 NO_CLUSTER = {"cluster_dim": (1, 1)}
 #: The FP6 tunings of 64x128x512 (SM: GL2 distance 2, PrefetchLdsRead, no SplitBLdsRead, regions
 #: not interleaved) and 256x16x512 4x1 (MAB: 1x2 cluster, no GL2 prefetch, no PrefetchLdsRead, no
@@ -66,6 +67,14 @@ FP6_MAB = {
     "gl2_prefetch_distance": 0,
     "prefetch_lds_read": False,
     "split_b_lds_read": False,
+}
+#: The FP6 tuning of 128x128x512 (MED: 2x4 cluster, PrefetchLdsRead, no SplitBLdsRead, regions
+#: not interleaved, 3 LDS buffers).
+FP6_MED = {
+    "cluster_dim": (2, 4),
+    "split_b_lds_read": False,
+    "interleave_lds_regions": False,
+    "lds_buffers": 3,
 }
 
 
@@ -272,6 +281,83 @@ PARITY_CASES = [
             "lds_buffers": 3,
         },
         mnk=(32, 32, 2147482624),
+    ),
+    # GroupLdsReads: the FP6 SM (3 buffers) and MED tunings with grouped reads, each at the problem
+    # it is tuned for, FP8, and FP4 with the 16x16 atom; rejected without PrefetchLdsRead (the FP6
+    # MAB tuning), with SplitBLdsRead and with the 32x16 atom. The rule sits after SplitBRead (a
+    # tuning breaking both reports split_b_read) and before Gl2Distance (a tuning breaking both
+    # reports grouped_reads).
+    _row(
+        "fp6_sm_lb3_rg_256x2048x2048",
+        T64X128X512,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_SM, "lds_buffers": 3, "group_lds_reads": True},
+        mnk=(256, 2048, 2048),
+    ),
+    _row(
+        "fp6_med_rg",
+        T128X128X512,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_MED, "group_lds_reads": True},
+    ),
+    _row(
+        "fp6_med_rg_2048x2048x65536",
+        T128X128X512,
+        "ok",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_MED, "group_lds_reads": True},
+        mnk=(2048, 2048, 65536),
+    ),
+    _row(
+        "fp8_rg",
+        T128X128X256,
+        "ok",
+        a="fp8",
+        tuning={"split_b_lds_read": False, "group_lds_reads": True},
+    ),
+    _row(
+        "rg_no_prefetch",
+        T256X16X512,
+        "grouped_reads",
+        a="fp6",
+        out="bf16",
+        tuning={**FP6_MAB, "group_lds_reads": True},
+    ),
+    _row(
+        "rg_split_b",
+        T128X128X256,
+        "grouped_reads",
+        a="fp8",
+        tuning={"group_lds_reads": True},
+    ),
+    _row(
+        "rg_fp4_32x16",
+        T256X256X512,
+        "grouped_reads",
+        tuning={"split_b_lds_read": False, "group_lds_reads": True},
+    ),
+    _row(
+        "fp4_16x16_rg",
+        T128X128X512,
+        "ok",
+        tuning={"split_b_lds_read": False, "group_lds_reads": True},
+    ),
+    _row(
+        "rg_split_b_no_prefetch",
+        T256X256X512,
+        "split_b_read",
+        tuning={"prefetch_lds_read": False, "group_lds_reads": True},
+    ),
+    _row(
+        "rg_gl2_1",
+        T256X256X512,
+        "grouped_reads",
+        tuning={"gl2_prefetch_distance": 1, "group_lds_reads": True},
     ),
 ]
 

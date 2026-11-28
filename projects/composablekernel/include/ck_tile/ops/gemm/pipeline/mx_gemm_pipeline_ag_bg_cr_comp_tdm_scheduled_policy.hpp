@@ -37,6 +37,7 @@ enum class MxTdmScheduledReason : int
     KShort,
     KLong,
     SplitBRead,
+    GroupedReads,
     Gl2Distance,
     LdsBuffers,
     LdsBuffersRow,
@@ -71,6 +72,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_code(MxTdmSche
     case MxTdmScheduledReason::KShort: return "k_short";
     case MxTdmScheduledReason::KLong: return "k_long";
     case MxTdmScheduledReason::SplitBRead: return "split_b_read";
+    case MxTdmScheduledReason::GroupedReads: return "grouped_reads";
     case MxTdmScheduledReason::Gl2Distance: return "gl2_distance";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers";
     case MxTdmScheduledReason::LdsBuffersRow: return "lds_buffers_row";
@@ -116,6 +118,8 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
                "tiles) must fit in i32";
     case MxTdmScheduledReason::SplitBRead:
         return "SplitBLdsRead needs PrefetchLdsRead and an even N wave repeat";
+    case MxTdmScheduledReason::GroupedReads:
+        return "GroupLdsReads needs PrefetchLdsRead, no SplitBLdsRead and the 16x16 atom";
     case MxTdmScheduledReason::Gl2Distance:
         return "gl2_prefetch_distance must be 0 (off) or 2..8 tiles";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers must be 2 or 3";
@@ -336,12 +340,21 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              have LdsBuffers - 1 tiles of compute to land. A and B rows that
  *                              divide a GL2 line (64 or 128 B) need 2: their GL2 prefetch
  *                              follows the parity of the tile index (GetGl2DataLines).
+ * @tparam GroupLdsReads        A K step's WMMAs run in L order (GetLOrderWmma) in GetReadGroups
+ *                              WMMA chunks, and the next K step's reads go out in as many groups:
+ *                              group g after chunk g and the last group after the same chunk as
+ *                              the one before it, so that none follows the last of two or more
+ *                              chunks (GetGroupWmmaChunk). Group g reads A row g and B fragment g,
+ *                              group 0 the scales first. Off: the hot loop hints spread the reads
+ *                              over the WMMAs (one block in the source order). Needs
+ *                              PrefetchLdsRead, no SplitBLdsRead and the 16x16 atom.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
           bool SplitBLdsRead          = true,
           bool InterleaveLdsRegions   = true,
-          index_t LdsBuffers          = 2>
+          index_t LdsBuffers          = 2,
+          bool GroupLdsReads          = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -349,6 +362,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     static constexpr bool kSplitBLdsRead          = SplitBLdsRead;
     static constexpr bool kInterleaveLdsRegions   = InterleaveLdsRegions;
     static constexpr index_t kLdsBuffers          = LdsBuffers;
+    static constexpr bool kGroupLdsReads          = GroupLdsReads;
 
     /// K of the scaled WMMA atom, the warp tile's K.
     static constexpr index_t kAtomK = 128;
@@ -528,6 +542,104 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         return kPrefetchLdsRead && kSplitBLdsRead;
     }
 
+    /// Whether a K step's WMMAs run in L-order chunks with the next K step's reads in groups
+    /// between them: GroupLdsReads with PrefetchLdsRead and B read whole.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool GetGroupLdsReads()
+    {
+        return kPrefetchLdsRead && !kSplitBLdsRead && kGroupLdsReads;
+    }
+
+    /// Read groups of a K step with GroupLdsReads, as many as its WMMA chunks: max(rm, rn), group
+    /// g with A row g and B fragment g.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetReadGroups()
+    {
+        return max_i(GetWaveRepeatM<Problem>(), GetWaveRepeatN<Problem>());
+    }
+
+    /// A WMMA of a K step: its A row and B fragment.
+    struct WmmaPos
+    {
+        index_t m;
+        index_t n;
+    };
+
+    /// WMMA i of a K step in L order: part p is A row p with B fragments 0 .. p, then B fragment
+    /// p with A rows 0 .. p - 1 (rows and fragments past the repeats left out), so part p needs
+    /// only A rows and B fragments 0 .. p, read groups 0 .. p. {-1, -1} for i past the K step's
+    /// rm * rn WMMAs.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr WmmaPos GetLOrderWmma(index_t i)
+    {
+        const index_t rm = GetWaveRepeatM<Problem>();
+        const index_t rn = GetWaveRepeatN<Problem>();
+        for(index_t p = 0; p < max_i(rm, rn); ++p)
+        {
+            if(p < rm)
+            {
+                const index_t row_wmmas = min_i(p + 1, rn);
+                if(i < row_wmmas)
+                    return {p, i};
+                i -= row_wmmas;
+            }
+            if(p < rn)
+            {
+                const index_t column_wmmas = min_i(p, rm);
+                if(i < column_wmmas)
+                    return {i, p};
+                i -= column_wmmas;
+            }
+        }
+        return {-1, -1};
+    }
+
+    /// The first L-order WMMA of WMMA chunk c: the GetReadGroups chunks hold min(rm, rn) WMMAs
+    /// each (rm * rn = max(rm, rn) * min(rm, rn)); c = GetReadGroups gives rm * rn, the end of the
+    /// last chunk. A WMMA chunk is a slice of a K step's WMMAs, not a lane's K chunk
+    /// (GetChunkBytes).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetWmmaChunkBegin(index_t c)
+    {
+        return c * min_i(GetWaveRepeatM<Problem>(), GetWaveRepeatN<Problem>());
+    }
+
+    /// The WMMA chunk read group g follows: min(g, max(chunks - 2, 0)), so that with two or more
+    /// chunks no group follows a K step's last chunk (with one or two chunks, chunk 0).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetGroupWmmaChunk(index_t g)
+    {
+        return min_i(g, max_i(GetReadGroups<Problem>() - 2, 0));
+    }
+
+    /// The WMMA chunk (GetWmmaChunkBegin) of the last L-order WMMA of a K step on A row r (IsA)
+    /// or B fragment r.
+    template <typename Problem, bool IsA>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetLastWmmaChunk(index_t r)
+    {
+        const index_t rm = GetWaveRepeatM<Problem>();
+        const index_t rn = GetWaveRepeatN<Problem>();
+        index_t last     = 0;
+        for(index_t i = 0; i < rm * rn; ++i)
+        {
+            const WmmaPos w = GetLOrderWmma<Problem>(i);
+            if((IsA ? w.m : w.n) == r)
+                last = i;
+        }
+        return last / min_i(rm, rn);
+    }
+
+    /// LDS reads of read group g: the scales (group 0), A row g (g < rm) and B fragment g
+    /// (g < rn), with GetLdsReads' counts; the groups' reads add up to GetLdsReads.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetGroupReads(index_t g)
+    {
+        const index_t scales   = g == 0 ? GetScaleReads<Problem>() : 0;
+        const index_t a_halves = g < GetWaveRepeatM<Problem>() ? GetAtomM<Problem>() / 16 : 0;
+        const index_t b_frags  = g < GetWaveRepeatN<Problem>() ? 1 : 0;
+        return scales + GetReadsPerFragment<Problem>() * (a_halves + b_frags);
+    }
+
     /// LDS reads of a K step, clamped to the 6-bit s_wait_dscnt immediate. Above the clamp (FP8
     /// and BF8 tiles with 16 repeats or 8 x 8, FP6 tiles with 16 x 4) each wait also drains the
     /// oldest reads of the next K step before the WMMAs: still correct, but less read latency is
@@ -629,6 +741,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         const index_t rn = GetWaveRepeatN<Problem>();
         if(kSplitBLdsRead && (!kPrefetchLdsRead || rn % 2))
             return R::SplitBRead;
+        if(kGroupLdsReads && (!kPrefetchLdsRead || kSplitBLdsRead || wt_m != 16))
+            return R::GroupedReads;
         if(kGl2PrefetchDistance != 0 && !(2 <= kGl2PrefetchDistance && kGl2PrefetchDistance <= 8))
             return R::Gl2Distance;
         if(kLdsBuffers != 2 && kLdsBuffers != 3)
@@ -1222,8 +1336,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
      * @brief The tuning part of a kernel name: the cluster, then every value that is not its
      *        default, each with a leading "_": the out dtype, the wave group, pf<N> (a GL2
      *        prefetch distance other than 4), lp0 (PrefetchLdsRead off), hplrnone (SplitBLdsRead
-     *        off), lsi0 (InterleaveLdsRegions off), lb<N> (LdsBuffers other than 2) and mma16 (the
-     *        16x16 atom, any type).
+     *        off), lsi0 (InterleaveLdsRegions off), lb<N> (LdsBuffers other than 2), rg
+     *        (GroupLdsReads on) and mma16 (the 16x16 atom, any type).
      *
      * @param with_shape_parts  Include the out dtype, wave group and mma16, which a CK kernel name
      *                          already carries in its tile and type fields.
@@ -1253,6 +1367,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
             name += "_lsi0";
         if(kLdsBuffers != 2)
             name += "_lb" + std::to_string(kLdsBuffers);
+        if(kGroupLdsReads)
+            name += "_rg";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
@@ -1320,13 +1436,22 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         return t == 16 || t == 32 || t == 64 || t == 128 || t == 256;
     }
 
-    /// LDS reads of one K step: scales, then GetReadsPerFragment for each A row and B fragment.
+    /// LDS reads of one K step's A and B scales: a lane's word per repeat, up to four words
+    /// (16 B) per read, at least one read each.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetScaleReads()
+    {
+        return max_i(1, GetWaveRepeatM<Problem>() / 4) + max_i(1, GetWaveRepeatN<Problem>() / 4);
+    }
+
+    /// LDS reads of one K step: GetScaleReads, then GetReadsPerFragment for each A row and B
+    /// fragment.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsReads()
     {
         const index_t rm = GetWaveRepeatM<Problem>();
         const index_t rn = GetWaveRepeatN<Problem>();
-        return max_i(1, rm / 4) + max_i(1, rn / 4) +
+        return GetScaleReads<Problem>() +
                GetReadsPerFragment<Problem>() * (GetAtomM<Problem>() / 16 * rm + rn);
     }
 

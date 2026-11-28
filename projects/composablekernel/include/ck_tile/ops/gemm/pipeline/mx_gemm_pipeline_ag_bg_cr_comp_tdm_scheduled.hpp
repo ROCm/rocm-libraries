@@ -96,15 +96,16 @@ struct BaseMxGemmPipelineAgBgCrCompTDMScheduled
  *
  * PipelineImpl has five roles: TdmLoader (descriptors built once, each tile patches only its LDS
  * address, global address and remaining sizes; even waves load one B component, odd waves one A
- * component), Gl2Prefetcher, LdsReader (16 B reads; FP6 8 B), TileCompute (PrefetchLdsRead and
- * SplitBLdsRead) and Pipeline (PrefetchStages B, the policy's LdsBuffers: tile k refills its own
- * buffer with tile k+B once the cluster has read it; tile k+1 is waited for at tile k's last K
- * step).
+ * component), Gl2Prefetcher, LdsReader (16 B reads; FP6 8 B), TileCompute (PrefetchLdsRead,
+ * SplitBLdsRead and GroupLdsReads) and Pipeline (PrefetchStages B, the policy's LdsBuffers: tile k
+ * refills its own buffer with tile k+B once the cluster has read it; tile k+1 is waited for at tile
+ * k's last K step).
  *
  * The schedule is one intrawave loop, so Problem::Scheduler must be
  * GemmPipelineScheduler::Intrawave. The machine scheduler orders each region (a half K step, a K
- * step) with V1-style hot loop hints that spread the next K step's LDS reads over the WMMAs;
- * fences pin the barriers and TDM loads, whose descriptors are computed a region ahead.
+ * step) with V1-style hot loop hints that spread the next K step's LDS reads over the WMMAs (with
+ * GroupLdsReads, hints that keep the read groups between the WMMA chunks); fences pin the
+ * barriers and TDM loads, whose descriptors are computed a region ahead.
  * CK_TILE_TDM_SCHEDULED_SOURCE_ORDER keeps the source order instead. The tuning knobs are the
  * policy's (MxGemmPipelineAgBgCrCompTDMScheduledPolicy).
  *
@@ -287,6 +288,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr index_t kAtomM            = BlockGemmShape::WarpTile::at(number<0>{});
     static constexpr bool kPrefetchLdsRead     = Policy::template GetPrefetchLdsRead<Problem>();
     static constexpr bool kSplitBLdsRead       = Policy::template GetSplitBLdsRead<Problem>();
+    static constexpr bool kGroupLdsReads       = Policy::template GetGroupLdsReads<Problem>();
     static constexpr index_t kHalf             = kRn / 2;
     static constexpr bool kHasCluster          = Policy::template HasCluster<Problem>();
     static constexpr index_t kClusterX         = BlockGemmShape::kclusterN;
@@ -326,6 +328,12 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr index_t kPendingHalfB = kReadsHalfB < 63 ? kReadsHalfB : 63;
     static_assert(min(kReadsA + kReadsBFrag * kRn, index_t{63}) == kReadsPerStep,
                   "comp_tdm_scheduled: the read counts are the policy's GetReadsPerStep");
+    /// GroupLdsReads: the read groups of a K step (and its WMMA chunks), and the s_wait_dscnt of a
+    /// refill after group 0, which in the last K step reads the next buffer.
+    static constexpr index_t kReadGroups =
+        kGroupLdsReads ? Policy::template GetReadGroups<Problem>() : 0;
+    static constexpr index_t kPendingGroup0 =
+        kGroupLdsReads ? min(Policy::template GetGroupReads<Problem>(0), index_t{63}) : 0;
     using BlockGemm  = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
     using CBlockTile = typename BlockGemm::CBlockTile;
     using AccTile    = typename BlockGemm::AccTile;
@@ -953,14 +961,32 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                                                             kGl2Distance * kTileK);
         }
 
+        /// s_wait_alu depctr_vm_vsrc(0): every memory instruction issued so far has read its VGPR
+        /// operands. Under expert scheduling the kernel keeps a write of a VGPR behind any memory
+        /// instruction that reads it. LLVM inserts this wait when a VALU overwrites a register a
+        /// GL2 prefetch reads, but not when a WMMA does, and with GroupLdsReads the register
+        /// allocator may give a pending prefetch's address registers to WMMA accumulators: each
+        /// group of GroupLdsReads' GL2 prefetches ends with it.
+        CK_TILE_DEVICE static void gl2_address_wait()
+        {
+#if defined(__gfx12__)
+            asm volatile("s_wait_alu 0xff83"); // depctr_vm_vsrc(0)
+#endif
+        }
+
         /// The GL2 prefetch ahead of tile k0, then (with local prefetch) the wait and barrier that
         /// publish tile k0 + 1 before its first read.
         /// Gl2: the GL2 prefetch is here, not a region earlier (gl2_early).
-        template <index_t StaticParity, bool Gl2 = true>
+        /// Gl2AddressWait: gl2_address_wait follows the GL2 prefetch (GroupLdsReads).
+        template <index_t StaticParity, bool Gl2 = true, bool Gl2AddressWait = false>
         CK_TILE_DEVICE void publish_next_tile(index_t k0) const
         {
             if constexpr(Gl2)
+            {
                 PrefetchAhead<StaticParity>(k0);
+                if constexpr(Gl2AddressWait && kGl2Distance != 0)
+                    gl2_address_wait();
+            }
             sched_fence<kBarrierFence>();
             if constexpr(kPrefetchLdsRead)
             {
@@ -1162,6 +1188,119 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             });
         }
 
+        /// The WMMAs of WMMA chunk Chunk of a K step in L order (the policy's GetWmmaChunkBegin).
+        template <index_t Chunk>
+        CK_TILE_DEVICE void gemm_chunk(AccTile& acc, const ATile& a, const BTile& b) const
+        {
+            block_gemm.template Run<0,
+                                    kRn,
+                                    false,
+                                    Policy::template GetWmmaChunkBegin<Problem>(Chunk),
+                                    Policy::template GetWmmaChunkBegin<Problem>(Chunk + 1),
+                                    true>(acc, a, b);
+        }
+
+        /// Read group Group of K step `step` in LDS buffer `buffer`: the scales (group 0), A row
+        /// Group (Group < kRm) and B fragment Group (Group < kRn).
+        template <index_t Group>
+        CK_TILE_DEVICE void read_group(ATile& a, BTile& b, index_t buffer, index_t step) const
+        {
+            if constexpr(Group == 0)
+                block_gemm.LocalPrefetchScales(a, buffer, step);
+            if constexpr(Group < kRm)
+                block_gemm.template LocalPrefetchARows<Group, 1>(a, buffer, step);
+            if constexpr(Group < kRn)
+                block_gemm.template LocalPrefetchB<Group, 1>(b, buffer, step);
+        }
+
+        /// PrefetchLdsRead with GroupLdsReads: K step s's WMMAs run in L order in kReadGroups
+        /// WMMA chunks, and K step s + 1's read groups follow them (the policy's
+        /// GetGroupWmmaChunk), none after the last of two or more chunks; BlockGemm::HoldRegisters
+        /// then keeps the registers of step s that a read could reuse up to its last WMMA. In the
+        /// last K step the groups read the next tile's K step 0, and the refill follows group 0
+        /// (its s_wait_dscnt counts group 0's reads); with kSplitCluster the refill's arrival is at
+        /// the top of the step (publish_next_tile) and its wait and TDM follow the step's WMMAs.
+        /// gl2_address_wait follows each GL2 prefetch.
+        template <index_t Steps, index_t StaticParity>
+        CK_TILE_DEVICE void k_tile_grouped(AccTile& acc,
+                                           ATile& a_tile,
+                                           BTile& b_tile,
+                                           index_t k0,
+                                           index_t parity,
+                                           index_t buffer,
+                                           index_t next_buffer) const
+        {
+            Refill refill;
+            static_for<0, Steps, 1>{}([&](auto s) {
+                constexpr index_t step        = decltype(s)::value;
+                constexpr bool last           = step + 1 == Steps;
+                const ATile cur               = a_tile;
+                const BTile cur_b             = b_tile;
+                const index_t source          = last ? next_buffer : buffer;
+                constexpr index_t source_step = last ? 0 : step + 1;
+                if constexpr(last)
+                {
+                    // The refill's descriptors are prepared with the GL2 prefetch: here when it
+                    // is at the publish, else in gl2_early's step below.
+                    if constexpr(gl2_at_publish<Steps>)
+                        refill = prepare_fill(k0, parity);
+                    publish_next_tile<StaticParity, gl2_at_publish<Steps>, true>(k0);
+                }
+                if constexpr(gl2_early<Steps, step>)
+                {
+                    PrefetchAhead<StaticParity>(k0);
+                    if constexpr(kGl2Distance != 0)
+                    {
+                        // No WMMA moves above the wait.
+                        gl2_address_wait();
+                        sched_fence<kAluMayCross>();
+                    }
+                    refill = prepare_fill(k0, parity);
+                }
+                step_wait<kReadsPerStep>();
+                static_for<0, kReadGroups, 1>{}([&](auto c) {
+                    constexpr index_t chunk = decltype(c)::value;
+                    gemm_chunk<chunk>(acc, cur, cur_b);
+                    if constexpr(!kSourceOrder)
+                        __builtin_amdgcn_sched_group_barrier(
+                            LLVMSchedGroupMask::MFMA,
+                            Policy::template GetWmmaChunkBegin<Problem>(chunk + 1) -
+                                Policy::template GetWmmaChunkBegin<Problem>(chunk),
+                            0);
+                    // The groups that follow this chunk form one range: GetGroupWmmaChunk(g) is
+                    // min(g, last), so a chunk before `last` takes its own group and chunk `last`
+                    // every group from `last` on.
+                    constexpr index_t group_end =
+                        chunk == Policy::template GetGroupWmmaChunk<Problem>(kReadGroups - 1)
+                            ? kReadGroups
+                            : chunk + 1;
+                    static_for<chunk, group_end, 1>{}([&](auto g) {
+                        constexpr index_t group = decltype(g)::value;
+                        if constexpr(Policy::template GetGroupWmmaChunk<Problem>(group) == chunk)
+                        {
+                            read_group<group>(a_tile, b_tile, source, source_step);
+                            if constexpr(!kSourceOrder)
+                                __builtin_amdgcn_sched_group_barrier(
+                                    LLVMSchedGroupMask::DS_READ,
+                                    Policy::template GetGroupReads<Problem>(group),
+                                    0);
+                            if constexpr(last && group == 0 && !kSplitCluster)
+                            {
+                                if constexpr(!kSourceOrder)
+                                    __builtin_amdgcn_sched_barrier(0);
+                                fill_stage<kPendingGroup0>(refill);
+                            }
+                        }
+                    });
+                });
+                if constexpr(!kSourceOrder)
+                    __builtin_amdgcn_sched_barrier(0);
+                BlockGemm::HoldRegisters(cur, cur_b);
+                if constexpr(last && kSplitCluster)
+                    fill_wait(refill);
+            });
+        }
+
         /// PrefetchLdsRead, B whole.
         template <index_t Steps, index_t StaticParity>
         CK_TILE_DEVICE void k_tile_full(AccTile& acc,
@@ -1279,6 +1418,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             else if constexpr(kSplitBLdsRead)
                 k_tile_half_b<Steps, StaticParity>(
                     acc, a_tile, b_tile, k0, parity, buffer, next_buffer);
+            else if constexpr(kGroupLdsReads)
+                k_tile_grouped<Steps, StaticParity>(
+                    acc, a_tile, b_tile, k0, parity, buffer, next_buffer);
             else
                 k_tile_full<Steps, StaticParity>(
                     acc, a_tile, b_tile, k0, parity, buffer, next_buffer);
@@ -1335,6 +1477,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 [&](auto ahead) {
                     prefetch_for_tdm_cluster<decltype(ahead)::value % 2>(ahead * kTileK);
                 });
+            if constexpr(kGroupLdsReads && kGl2Distance > kLdsBuffers)
+                gl2_address_wait();
             if constexpr(kPrefetchLdsRead)
                 wait_next_tile();
             clear_tile(acc);
@@ -1345,6 +1489,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             {
                 a_tile = block_gemm.LocalPrefetchA(BufferBase(0), 0);
                 block_gemm.template LocalPrefetchB<0, kRn>(b_tile, BufferBase(0), 0);
+                // A sched_group_barrier takes its instructions from all those of its type above it
+                // in its scheduling region: with GroupLdsReads these reads end the region, so they
+                // fill none of the first K step's read groups.
+                if constexpr(kGroupLdsReads && !kSourceOrder)
+                    __builtin_amdgcn_sched_barrier(0);
             }
             if constexpr(kLdsBuffers == 2)
             {

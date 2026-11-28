@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // Host-only checks of MxGemmPipelineAgBgCrCompTDMScheduled's compile-time rules: the LDS layout of
-// the tuned instances, the lane chunks of a K step, and the policy building and rejecting Problems
-// and policies.
+// the tuned instances, the lane chunks of a K step, GroupLdsReads' L order, WMMA chunks and read
+// groups, and the policy building and rejecting Problems and policies.
 
 #include <algorithm>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -349,6 +350,14 @@ TEST(MxGemmTdmScheduledHost, PolicyDerivesTheScheduleFromProblemAndParameters)
     static_assert(SmTune3::GetSmemSize<Fp6Sm>() == 233472);
     EXPECT_EQ((PipelineOf<Fp6Sm, SmTune3>::GetKernelName()),
               "mx_gemm_tdm_scheduled_mxfp6_t64x128x512_c4x4_bf16_pf2_hplrnone_lsi0_lb3_mma16");
+    // With GroupLdsReads: rg in the name; the reads per K step and the LDS size are SmTune3's.
+    using SmTune3Rg =
+        ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
+    EXPECT_EQ(SmTune3Rg::Validate<Fp6Sm>(), nullptr);
+    EXPECT_EQ(SmTune3Rg::GetReadsPerStep<Fp6Sm>(), 20);
+    EXPECT_EQ(SmTune3Rg::GetSmemSize<Fp6Sm>(), SmTune3::GetSmemSize<Fp6Sm>());
+    EXPECT_EQ((PipelineOf<Fp6Sm, SmTune3Rg>::GetKernelName()),
+              "mx_gemm_tdm_scheduled_mxfp6_t64x128x512_c4x4_bf16_pf2_hplrnone_lsi0_lb3_rg_mma16");
 
     // FP6 MAB: 2 scale reads and 3 reads for each of 4 A fragments and 1 B fragment.
     using Fp6Mab  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 256, 16, 512, 4, 1, 16, 1, 2>;
@@ -364,6 +373,98 @@ TEST(MxGemmTdmScheduledHost, PolicyDerivesTheScheduleFromProblemAndParameters)
     EXPECT_EQ(Default::Validate<Fp8Clamped>(), nullptr);
     EXPECT_EQ(Default::GetReadsPerStep<Fp6Clamped>(), 63);
     EXPECT_EQ(Default::GetReadsPerStep<Fp8Clamped>(), 63);
+}
+
+// GroupLdsReads of a Problem with rm x rn wave repeats: the L order lists every WMMA once, part
+// by part (part p: A row p with B fragments 0 .. p, then B fragment p with A rows 0 .. p - 1);
+// the WMMA chunks are max(rm, rn) slices of min(rm, rn) WMMAs each (rm * rn is a multiple of
+// max(rm, rn)); group g follows chunk want_chunks[g] and issues want_reads[g] reads, which add
+// up to GetReadsPerStep below its clamp (kDscntMax).
+template <typename P, typename Policy>
+void check_read_groups(index_t rm,
+                       index_t rn,
+                       const std::vector<index_t>& want_chunks,
+                       const std::vector<index_t>& want_reads)
+{
+    SCOPED_TRACE("rm " + std::to_string(rm) + " rn " + std::to_string(rn));
+    EXPECT_EQ((Policy::template Validate<P>()), nullptr);
+    EXPECT_EQ(Policy::template GetWaveRepeatM<P>(), rm);
+    EXPECT_EQ(Policy::template GetWaveRepeatN<P>(), rn);
+    const index_t groups = std::max(rm, rn);
+    EXPECT_EQ(Policy::template GetReadGroups<P>(), groups);
+    ASSERT_EQ(static_cast<index_t>(want_chunks.size()), groups);
+    ASSERT_EQ(static_cast<index_t>(want_reads.size()), groups);
+    std::set<std::pair<index_t, index_t>> seen;
+    index_t part = 0;
+    for(index_t i = 0; i < rm * rn; ++i)
+    {
+        const auto w = Policy::template GetLOrderWmma<P>(i);
+        ASSERT_TRUE(0 <= w.m && w.m < rm && 0 <= w.n && w.n < rn) << i;
+        EXPECT_TRUE(seen.insert({w.m, w.n}).second) << i;
+        EXPECT_GE(std::max(w.m, w.n), part) << i;
+        part = std::max(w.m, w.n);
+    }
+    EXPECT_EQ(static_cast<index_t>(seen.size()), rm * rn);
+    for(index_t c = 0; c <= groups; ++c)
+        EXPECT_EQ(Policy::template GetWmmaChunkBegin<P>(c), c * std::min(rm, rn)) << c;
+    index_t reads = 0;
+    for(index_t g = 0; g < groups; ++g)
+    {
+        EXPECT_EQ(Policy::template GetGroupWmmaChunk<P>(g), want_chunks[g]) << g;
+        EXPECT_EQ(Policy::template GetGroupReads<P>(g), want_reads[g]) << g;
+        reads += Policy::template GetGroupReads<P>(g);
+    }
+    EXPECT_EQ(std::min(reads, Policy::kDscntMax), Policy::template GetReadsPerStep<P>());
+}
+
+// GroupLdsReads at the FP6 SM tile (2 x 4 repeats; chunks of 2 WMMAs; groups of 2 scale reads plus
+// A0 and B0, A1 and B1, B2, B3), FP6 128x64x128 (4 x 2: groups 2 and 3 read A alone), the FP6 MED
+// tile (4 x 4), FP8 256x16x256 4x1 (4 x 1, FP8's 4 reads per fragment), two groups (2 x 2, both
+// after chunk 0), one group (1 x 1) and 16 groups (FP6 256x256x128 4x1, 4 x 16: 65 reads, above
+// the clamp); the L order of the SM and 128x64 tiles; and the chunks of the last WMMAs, which
+// decide the registers BlockGemm::HoldRegisters keeps.
+TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
+{
+    using Rg = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
+    using Fp6Sm   = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
+    using Fp6Tall = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 64, 128, 2, 2, 16, 1, 1>;
+    using Fp6Med  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 128, 512, 2, 2, 16, 2, 4>;
+    using Fp8Tall = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 16, 256, 4, 1, 16, 1, 1>;
+    using Fp6Pair = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 64, 512, 2, 2, 16, 1, 1>;
+    using Fp6Small = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 32, 32, 512, 2, 2, 16, 1, 1>;
+    using Fp6Wide = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 256, 256, 128, 4, 1, 16, 1, 1>;
+    check_read_groups<Fp6Sm, Rg>(2, 4, {0, 1, 2, 2}, {8, 6, 3, 3});
+    check_read_groups<Fp6Tall, Rg>(4, 2, {0, 1, 2, 2}, {8, 6, 3, 3});
+    check_read_groups<Fp6Med, Rg>(4, 4, {0, 1, 2, 2}, {8, 6, 6, 6});
+    check_read_groups<Fp8Tall, Rg>(4, 1, {0, 1, 2, 2}, {10, 4, 4, 4});
+    check_read_groups<Fp6Pair, Rg>(2, 2, {0, 0}, {8, 6});
+    check_read_groups<Fp6Small, Rg>(1, 1, {0}, {8});
+    check_read_groups<Fp6Wide, Rg>(4,
+                                   16,
+                                   {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14},
+                                   {11, 6, 6, 6, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3});
+    // Part 2 of the SM tile is B2 with A rows 0 and 1; of 128x64, A row 2 with B0 and B1.
+    const index_t want_sm[8][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}};
+    const index_t want_tall[8][2] = {
+        {0, 0}, {1, 0}, {1, 1}, {0, 1}, {2, 0}, {2, 1}, {3, 0}, {3, 1}};
+    for(index_t i = 0; i < 8; ++i)
+    {
+        const auto sm   = Rg::GetLOrderWmma<Fp6Sm>(i);
+        const auto tall = Rg::GetLOrderWmma<Fp6Tall>(i);
+        EXPECT_EQ(sm.m, want_sm[i][0]) << i;
+        EXPECT_EQ(sm.n, want_sm[i][1]) << i;
+        EXPECT_EQ(tall.m, want_tall[i][0]) << i;
+        EXPECT_EQ(tall.n, want_tall[i][1]) << i;
+    }
+    // The chunk of each A row's and B fragment's last L-order WMMA: the SM tile's A rows end in
+    // the last chunk and B fragment r in chunk r; the MED tile's B fragments 0 to 2 in chunk 2.
+    for(index_t r = 0; r < 2; ++r)
+        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Sm, true>(r)), 3) << r;
+    for(index_t r = 0; r < 4; ++r)
+        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Sm, false>(r)), r) << r;
+    for(index_t r = 0; r < 3; ++r)
+        EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Med, false>(r)), 2) << r;
+    EXPECT_EQ((Rg::GetLastWmmaChunk<Fp6Med, false>(3)), 3);
 }
 
 // The GL2 prefetch's lines of rows that straddle 256 B lines (FP6: 96, 192 and 384 B at tile_k

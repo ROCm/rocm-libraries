@@ -16,9 +16,11 @@ namespace ck_tile {
 /// and B in shared memory, C in registers).
 ///
 /// The pipeline calls it per K step: LocalPrefetchA and LocalPrefetchB read a K step's A
-/// fragments and scales and a range of its B fragments, and Run issues a range of the WMMAs of a
-/// range of B fragments, as V1's hot loop does: half B issues each half's WMMAs after that half's
-/// reads.
+/// fragments and scales and a range of its B fragments (LocalPrefetchScales and
+/// LocalPrefetchARows the scales and a range of A rows alone), and Run issues a range of the
+/// WMMAs of a range of B fragments, as V1's hot loop does: half B issues each half's WMMAs after
+/// that half's reads, GroupLdsReads a K step's WMMAs in L-order chunks, and HoldRegisters keeps a
+/// K step's registers until its last WMMA.
 ///
 /// With PackMNIter, V1's M (N) index is (warp, repeat, atom row): the fragment order of the
 /// policy's MakeLdsBlockDescriptor. The reads go through word windows whose distribution keeps
@@ -167,14 +169,42 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
             [&](auto rn) { b.b[rn] = LdsFragment<false>(buffer, rn, step); });
     }
 
+    /// A K step's A and B scales into a.
+    CK_TILE_DEVICE void LocalPrefetchScales(ATile& a, index_t buffer, index_t step) const
+    {
+        a.as = LdsScales<true>(buffer, step);
+        a.bs = LdsScales<false>(buffer, step);
+    }
+
+    /// A rows First .. First + Count - 1 of a K step into a's repeats First ...
+    template <index_t First, index_t Count>
+    CK_TILE_DEVICE void LocalPrefetchARows(ATile& a, index_t buffer, index_t step) const
+    {
+        // Protects a.a[rm]: the rows are among the K step's kRm A rows.
+        static_assert(0 <= First && 0 <= Count && First + Count <= kRm,
+                      "comp_tdm_scheduled: the A rows are within the A repeats");
+        static_for<First, First + Count, 1>{}(
+            [&](auto rm) { a.a[rm] = LdsFragment<true>(buffer, rm, step); });
+    }
+
     /// WMMAs [IssueBegin, IssueEnd) of the kRm x NCount WMMAs of B fragments [NFirst, NFirst +
-    /// NCount): half-B order (rn outer, rm inner) with NOuter, else rm outer. The body is V1's
-    /// scaled hot loop with the K step's scales.
-    template <index_t NFirst, index_t NCount, bool NOuter, index_t IssueBegin, index_t IssueEnd>
+    /// NCount): half-B order (rn outer, rm inner) with NOuter, else rm outer; with LOrder the
+    /// policy's L order (GetLOrderWmma) of all kRn B fragments. The body is V1's scaled hot loop
+    /// with the K step's scales.
+    template <index_t NFirst,
+              index_t NCount,
+              bool NOuter,
+              index_t IssueBegin,
+              index_t IssueEnd,
+              bool LOrder = false>
     CK_TILE_DEVICE void Run(AccTile& c, const ATile& a, const BTile& b) const
     {
         static_assert(0 <= IssueBegin && IssueBegin <= IssueEnd && IssueEnd <= kRm * NCount,
                       "comp_tdm_scheduled: the WMMA range is within the B fragments' WMMAs");
+        // Protects the L order's indices: they span every B fragment of the K step, in their own
+        // order rather than NOuter's.
+        static_assert(!LOrder || (NFirst == 0 && NCount == kRn && !NOuter),
+                      "comp_tdm_scheduled: the L order runs all B fragments");
         using AWarpTensor = typename WarpGemm::AWarpTensor;
         using BWarpTensor = typename WarpGemm::BWarpTensor;
         using CWarpTensor = typename WarpGemm::CWarpTensor;
@@ -186,8 +216,17 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
 
         static_for<IssueBegin, IssueEnd, 1>{}([&](auto i) {
             constexpr index_t issued = decltype(i)::value;
-            constexpr index_t mIter  = NOuter ? issued % kRm : issued / NCount;
-            constexpr index_t nIter  = NFirst + (NOuter ? issued / kRm : issued % NCount);
+            // In a constant expression ?: evaluates only the selected operand, so only the LOrder
+            // instantiations evaluate the L order.
+            constexpr index_t mIter = LOrder ? Policy::template GetLOrderWmma<Problem>(issued).m
+                                             : (NOuter ? issued % kRm : issued / NCount);
+            constexpr index_t nIter = LOrder ? Policy::template GetLOrderWmma<Problem>(issued).n
+                                             : NFirst + (NOuter ? issued / kRm : issued % NCount);
+            // Protects a.a[mIter], b.b[nIter] and accumulator slot mIter * kRn + nIter:
+            // GetLOrderWmma returns {-1, -1} past the policy's repeats.
+            static_assert(0 <= mIter && mIter < kRm && 0 <= nIter && nIter < kRn,
+                          "comp_tdm_scheduled: the WMMA's A row and B fragment are repeats of the "
+                          "K step");
 
             AWarpTensor a_warp_tensor;
             a_warp_tensor.get_thread_buffer().template set_as<AFrag>(number<0>{}, a.a[mIter]);
@@ -207,6 +246,34 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
                     a.bs.get_thread_buffer()[number<nIter>{}]);
 
             c_vec = c_warp_tensor.get_thread_buffer().template get_as<CVec>()[number<0>{}];
+        });
+    }
+
+    /// An empty asm after a K step's last WMMA on the A rows and B fragments (with their scales)
+    /// whose last WMMA is in a chunk a read group follows: none of their registers frees before
+    /// it, so no read of the next K step lands in a register a WMMA of the step may still read
+    /// (under expert scheduling such a read waits for every WMMA issued). The other rows and
+    /// fragments stay live through the last chunk, which follows the step's last read. Emits no
+    /// instruction.
+    CK_TILE_DEVICE static void HoldRegisters(const ATile& a, const BTile& b)
+    {
+        constexpr index_t last_read_chunk = Policy::template GetGroupWmmaChunk<Problem>(
+            Policy::template GetReadGroups<Problem>() - 1);
+        static_for<0, kRm, 1>{}([&](auto r) {
+            if constexpr(Policy::template GetLastWmmaChunk<Problem, true>(decltype(r)::value) <=
+                         last_read_chunk)
+            {
+                detail::use_vgprs(a.a[r]);
+                detail::use_vgprs(a.as.get_thread_buffer()[r]);
+            }
+        });
+        static_for<0, kRn, 1>{}([&](auto r) {
+            if constexpr(Policy::template GetLastWmmaChunk<Problem, false>(decltype(r)::value) <=
+                         last_read_chunk)
+            {
+                detail::use_vgprs(b.b[r]);
+                detail::use_vgprs(a.bs.get_thread_buffer()[r]);
+            }
         });
     }
 

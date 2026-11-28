@@ -104,14 +104,16 @@ using Kernel =
     KernelOf<Pipeline<A, B, O, TileM, TileN, TileK, WarpM, WarpN, AtomM, Tuning, Traits>>;
 
 /// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's knobs with its defaults:
-/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers.
+/// GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
+/// GroupLdsReads.
 template <index_t CX,
           index_t CY,
           index_t Gl2        = 4,
           bool LdsPrefetch   = true,
           bool SplitB        = true,
           bool Interleave    = true,
-          index_t LdsBuffers = 2>
+          index_t LdsBuffers = 2,
+          bool GroupReads    = false>
 struct Tu
 {
     using Cluster = ck_tile::sequence<CY, CX, 1>;
@@ -119,7 +121,8 @@ struct Tu
                                                                         LdsPrefetch,
                                                                         SplitB,
                                                                         Interleave,
-                                                                        LdsBuffers>;
+                                                                        LdsBuffers,
+                                                                        GroupReads>;
 };
 
 template <bool EdgeM, bool EdgeN, index_t TailSteps>

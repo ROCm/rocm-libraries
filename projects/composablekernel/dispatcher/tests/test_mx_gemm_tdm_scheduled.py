@@ -186,6 +186,33 @@ class TestTuning(unittest.TestCase):
             sched.instance_name_suffix(spec3, {**t3, "edge": False}),
             "_c2x2_lsi0_lb3_noedge",
         )
+        # GroupLdsReads is spelled only when on, and then LdsBuffers before it, even when 2.
+        trg = {**t, "split_b_lds_read": False, "group_lds_reads": True}
+        specrg = sched.spec_from_tile(
+            {**TILE, "warp_tile_m": 16}, trg, out_dtype="fp16"
+        )
+        self.assertEqual(
+            sched.cpp_policy_type(trg),
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false, false, 2, true>",
+        )
+        self.assertEqual(
+            sched.instance_name_suffix(specrg, {**trg, "edge": False}),
+            "_c2x2_hplrnone_lsi0_rg_noedge",
+        )
+        # With 3 buffers (the FP6 SM instance of test_mx_gemm_tdm_scheduled_host.cpp): the buffer
+        # count reaches the fifth argument, and _rg follows _lb3 and precedes _mma16, as
+        # GetTuningName spells it.
+        trg3 = {**parity_cases.FP6_SM, "lds_buffers": 3, "group_lds_reads": True}
+        self.assertEqual(
+            sched.cpp_policy_type(trg3),
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>",
+        )
+        self.assertEqual(
+            sched.spec_from_tile(
+                parity_cases.T64X128X512, trg3, a_dtype="fp6", out_dtype="bf16"
+            ).tuning_name(),
+            "_c4x4_bf16_pf2_hplrnone_lsi0_lb3_rg_mma16",
+        )
 
 
 class TestParity(unittest.TestCase):
@@ -821,6 +848,25 @@ class TestDispatcher(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lds_capacity"):
             codegen.kernel_name(_cfg(lds_buffers=3))
 
+    def test_grouped_lds_reads(self):
+        # The top-level group_lds_reads key reaches the name (_rg) and the policy's sixth
+        # argument, LdsBuffers spelled before it; the 32x16 atom refuses it.
+        cfg = _cfg(
+            group_lds_reads=True,
+            split_b_lds_read=False,
+            tile_config={**TILE, "tile_m": 128, "tile_n": 128, "warp_tile_m": 16},
+        )
+        with tempfile.TemporaryDirectory() as out:
+            path = codegen.generate_kernel(Path(out), cfg)
+            header = path.read_text()
+        self.assertTrue(path.name.endswith("_c4x4_hplrnone_rg.hpp"), path.name)
+        self.assertIn(
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false, true, 2, true>",
+            header,
+        )
+        with self.assertRaisesRegex(ValueError, "grouped_reads"):
+            codegen.kernel_name(_cfg(group_lds_reads=True, split_b_lds_read=False))
+
     def test_kernel_config(self):
         cfg = _kernel_config(
             tuning={"cluster_dim": (2, 2), "gl2_prefetch_distance": 2}
@@ -879,8 +925,12 @@ class TestDispatcher(unittest.TestCase):
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
         self.assertEqual({c.epilogue for c in cfgs}, {"tdm"})
-        # Both buffer counts survive the rules, so the unique names below include _lb3.
-        self.assertEqual({c.tuning["lds_buffers"] for c in cfgs}, {2, 3})
+        # Every value the sweep lists survives the rules on some tile, so no value is dead and
+        # the unique names below include each value's suffix (_lb3 and the others).
+        for key, entry in tuning_config.items():
+            with self.subTest(key=key):
+                want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
+                self.assertEqual({c.tuning[key] for c in cfgs}, want)
         names = [c.name for c in cfgs]
         self.assertEqual(len(set(names)), len(names))
         problems = json.loads(
