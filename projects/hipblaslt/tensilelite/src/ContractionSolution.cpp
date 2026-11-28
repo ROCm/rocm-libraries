@@ -7122,10 +7122,10 @@ namespace TensileLite
 
         // Only a handwritten custom kernel can carry a stagger the host cannot
         // reach. A generated kernel takes StaggerU exclusively from the packed
-        // internal argument: the solution's StaggerU survives code generation
-        // only as an SGPR-pool sizing input, so two solutions differing only in
-        // StaggerU -- or only in SupportCustomStaggerU -- emit byte-identical
-        // assembly, and every generated wrap site unpacks the runtime value.
+        // internal argument: every generated wrap site unpacks the runtime
+        // value. The solution's StaggerU and SupportCustomStaggerU only decide
+        // whether stagger code is emitted at all (none when both are off, as
+        // the field then always stays 0) and size the SGPR pool.
         // The clamp above therefore does reach it, and !internalArgsSupport
         // .staggerU says nothing about whether the kernel staggers; it only
         // says the host declines to write the field, which leaves it 0.
