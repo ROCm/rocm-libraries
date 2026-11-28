@@ -1880,6 +1880,12 @@ class Solution(collections.abc.Mapping):
     Read bases are XOR-ed once from a LocalReadAddr whose chunk bits are 0 and LDS immediates
     must leave the chunk and key bits unchanged (KernelWriterAssembly/LocalRead assert this).
     """
+    if len(state["ProblemType"]["IndicesSummation"]) > 1:
+      # After the tail loop, closeLoop rewinds only LocalReadAddr+0 by a byte offset ("remove lro
+      # damage"); the next outer summation iteration would read through broken bases. Persistent
+      # kernels take the same path but rebuild all bases per tile.
+      reject(state, printRejectionReason, "LdsXorSwizzle: more than one summation index unsupported")
+      return False
     if state["LocalSplitU"] > 1:
       # The LSU K offset lands in the chunk bits of LocalReadAddr before the bases are XOR-ed.
       reject(state, printRejectionReason, "LdsXorSwizzle: LocalSplitU>1 unsupported")
@@ -4816,7 +4822,9 @@ class Solution(collections.abc.Mapping):
         if any(state["ProblemType"][t].toChar() not in ('B', 'H') for t in \
             ("DataType", "DataTypeA", "DataTypeB", "MacDataTypeA", "MacDataTypeB")):
           reject(state, printRejectionReason, "LdsXorSwizzle: bf16/fp16 only"); return
-        if state["ProblemType"]["TLUA"] or state["ProblemType"]["TLUB"]:
+        # TransposeLDS=0 makes the LDS MT-major even for TLU=0; the row geometry needs unroll-major.
+        if state["ProblemType"]["TLUA"] or state["ProblemType"]["TLUB"] \
+            or not state["UnrollMajorLDSA"] or not state["UnrollMajorLDSB"]:
           reject(state, printRejectionReason, "LdsXorSwizzle: requires UnrollMajorLDS (TLU=0 both)"); return
         if state["ProblemType"]["Sparse"] or state["DirectToVgprA"] or state["DirectToVgprB"] \
             or state["DirectToLdsA"] or state["DirectToLdsB"]:
