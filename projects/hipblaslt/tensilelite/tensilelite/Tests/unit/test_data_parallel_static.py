@@ -100,6 +100,9 @@ class _SKWriter:
     KernelWriterAssembly TDM StreamK-offset helpers, for both DP-only (constant
     fold / early return) and non-DP-only (partial-tile) paths."""
 
+    def tileReg(self, name):
+        return name
+
     def __init__(self):
         self.labels = _StubLabels()
         self.sgprPool = _SimpleSgprPool()
@@ -669,6 +672,7 @@ def test_rap_tile_a_identity_reads_the_pending_tile_without_claiming_it(monkeypa
         "WavefrontSize": 32,
         "WorkGroupMappingXCC": 1,
         "ClusterDim": [1, 1],
+        "ISA": (12, 5, 0),
     })
 
     monkeypatch.setattr(kw_module.Component.TileProcessingStrategy, "find", lambda writer: _processing())

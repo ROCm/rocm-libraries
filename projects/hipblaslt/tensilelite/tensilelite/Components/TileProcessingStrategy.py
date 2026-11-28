@@ -15,6 +15,7 @@ import abc
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 from .WorkAssignment import StaticPartition
 from .ClusterTileMapping import ClusterTileMapping
+from .TileDecode import execFreeDecode, udiv32
 
 @dataclass(frozen=True)
 class TileWork:
@@ -74,15 +75,24 @@ class TileProcessingStrategy(Component):
         module = Module('Persistent tileIndexToWorkGroup')
         module.addComment0('Map persistent tile index to wg0/1/2')
         module.add(SMulI32(dst=sgpr(sTmp + 1), src0=sgpr('NumWorkGroups0'), src1=sgpr('NumWorkGroups1'), comment='Total tiles'))
-        tmpVgpr = writer.vgprPool.checkOut(2, 'div')
-        tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
-        module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup2', dReg=sTmp, divReg=sTmp + 1, rReg=sTmp + 2, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='TileID // nWG0*nWG1'))
+        if not execFreeDecode(kernel):
+            tmpVgpr = writer.vgprPool.checkOut(2, 'div')
+            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+            module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup2', dReg=sTmp, divReg=sTmp + 1, rReg=sTmp + 2, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='TileID // nWG0*nWG1'))
+            if kernel['SpaceFillingAlgo']:
+                module.add(SNop(waitState=1, comment=''))
+                module.add(SMovB32(dst=sgpr('PersistentTileID'), src=sgpr(sTmp + 2), comment=''))
+            module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup1', dReg=sTmp + 2, divReg='NumWorkGroups0', rReg='WorkGroup0', tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='TileID // nWG0'))
+            writer.vgprPool.checkIn(tmpVgpr)
+            module.addSpaceLine()
+            return module
+        vTmp = writer.vgprPool.checkOut(2, 'udiv32')
+        # SGPR scratch: WorkGroup1, then the dead tile index; both are rewritten here.
+        module.add(udiv32('WorkGroup2', sTmp + 2, sTmp, sTmp + 1, vTmp, 'WorkGroup1', comment='TileID // nWG0*nWG1'))
         if kernel['SpaceFillingAlgo']:
-            module.add(SNop(waitState=1, comment=''))
             module.add(SMovB32(dst=sgpr('PersistentTileID'), src=sgpr(sTmp + 2), comment=''))
-        module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup1', dReg=sTmp + 2, divReg='NumWorkGroups0', rReg='WorkGroup0', tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='TileID // nWG0'))
-        tmpVgprRes = None
-        writer.vgprPool.checkIn(tmpVgpr)
+        module.add(udiv32('WorkGroup1', 'WorkGroup0', sTmp + 2, 'NumWorkGroups0', vTmp, sTmp, comment='TileID // nWG0'))
+        writer.vgprPool.checkIn(vTmp)
         module.addSpaceLine()
         return module
 
