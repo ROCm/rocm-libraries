@@ -21,7 +21,7 @@ from copy import deepcopy
 import rocisa
 
 from ..Common import Path, print1, printExit, printWarning, BENCHMARK_DATA_DIR
-from ..Common.GlobalParameters import globalParameters
+from ..Common.GlobalParameters import defaultSolution, globalParameters
 from ..Common.TimingInstrumentation import record_timing, timing_context
 from ..SolutionStructs.Naming import getKernelFileBase, getSolutionNameMin
 from ..KernelWriterAssembly import KernelWriterAssembly
@@ -31,6 +31,7 @@ from .base import OptimizationBackend
 
 from ..ductile import config as ductile_config
 from ..ductile.core import SearchSpace, Selection, Crossover, Mutation, Mating, Survival
+from ..ductile.core.population import Individual
 from ..ductile.algorithm import GeneticAlgorithm
 
 
@@ -119,6 +120,129 @@ def _generate_ga_solutions(problemType, constantParams, individuals, assembler, 
             solutions.append(None)
 
     return solutions
+
+
+_UNSET = object()
+
+# Solution parameters Tensile reads with state.get(name, default) that defaultSolution leaves out.
+_IMPLICIT_DEFAULTS = {"TDMFuse": 0, "PrefetchGlobalReadA": -1, "PrefetchGlobalReadB": -1}
+
+
+def _tensile_default(name: str):
+    return defaultSolution.get(name, _IMPLICIT_DEFAULTS.get(name, _UNSET))
+
+
+def _seed_value(seed: Dict[str, Any], name: str):
+    """The seed's value of ``name``, Tensile's default when the seed leaves it out, else _UNSET."""
+    return seed[name] if name in seed else _tensile_default(name)
+
+
+def _entry_matches(seed: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    return all(_seed_value(seed, p) is _UNSET or _seed_value(seed, p) == v for p, v in entry.items())
+
+
+def _widen_for_seeds(fork_params: Dict[str, list], param_groups: List[List[Dict[str, Any]]],
+                     constant_params: Dict[str, Any], weights, seeds: List[Dict[str, Any]], tile_params=()):
+    """Widen the search space so that it holds every seed. Updates fork_params in place and returns the param
+    groups and weights to use, with a list of what was added.
+
+    A forked parameter gains the seed's value, and a constant the seed differs from becomes a forked parameter with
+    both values. A parameter the seed leaves out stands for Tensile's default, which the seeded kernel uses, so a
+    forked parameter gains it and a constant that differs from it is forked with both values. A
+    group without a matching entry gains one with the seed's values, copied from an entry with the same
+    MatrixInstruction so its other parameters stay valid, and weighted like the least likely entry. Seed values of
+    ``tile_params`` are offered only on the seed's tile: an entry of the MatrixInstruction group that carries them.
+    """
+    groups = [list(group) for group in param_groups]
+    weights = [dict(w) for w in (weights or [])]
+    grouped = {p for group in groups for entry in group for p in entry}
+    tile_group = next((i for i, group in enumerate(groups) if any("MatrixInstruction" in e for e in group)), None)
+    added = []
+    for seed in seeds:
+        on_tile = {}
+        for name, value in seed.items():
+            if name in grouped:
+                continue
+            if name in fork_params:
+                offered = list(fork_params[name])
+            elif name in constant_params:
+                offered = [constant_params[name]]
+            else:
+                offered = [] if _tensile_default(name) is _UNSET else [_tensile_default(name)]
+            if value in offered:
+                continue
+            if tile_group is not None and (name in tile_params or not offered):
+                on_tile[name] = value
+            else:
+                fork_params[name] = offered + [value]
+                added.append(f"{name}={fork_params[name]}")
+        for name, values in list(fork_params.items()):
+            default = _tensile_default(name)
+            if name not in seed and name not in grouped and default is not _UNSET and default not in values:
+                fork_params[name] = list(values) + [default]
+                added.append(f"{name}={fork_params[name]}")
+        for name, value in constant_params.items():
+            default = _tensile_default(name)
+            if (name not in seed and name not in grouped and name not in fork_params and default is not _UNSET
+                    and value != default):
+                fork_params[name] = [value, default]
+                added.append(f"{name}={fork_params[name]}")
+        for i, group in enumerate(groups):
+            extra = on_tile if i == tile_group else {}
+            matches = [entry for entry in group if _entry_matches(seed, entry)]
+            if matches:
+                entry = {**max(matches, key=len), **extra}
+            else:
+                mi = _seed_value(seed, "MatrixInstruction")
+                same_mi = [e for e in group if e.get("MatrixInstruction") == mi]
+                entry = dict(same_mi[0] if same_mi else group[0])
+                entry.update({p: _seed_value(seed, p) for p in entry if _seed_value(seed, p) is not _UNSET})
+                entry.update(extra)
+            if entry in group:
+                continue
+            group.append(entry)
+            added.append(f"group_{i}+={entry}")
+            for w in weights:
+                if f"group_{i}" in w and len(w[f"group_{i}"]) == len(group) - 1:
+                    w[f"group_{i}"] = list(w[f"group_{i}"]) + [max(w[f"group_{i}"])]
+    return groups, weights, added
+
+
+def _seed_individuals(space_map: Dict[str, list], seeds: List[Dict[str, Any]]):
+    """Turn known kernels into GA individuals for the first generation.
+
+    Each seed maps Tensile parameter names to values, e.g. a tuned kernel's fork parameters; a parameter it leaves
+    out takes Tensile's default. A plain variable takes the seed's value; a ``group_<i>`` variable takes the entry
+    whose parameters all equal the seed's, the one with the most parameters when several match; a plain variable
+    that entry sets is overridden by it and takes its first value. Raises ValueError when a seed holds a value the
+    search space does not offer.
+    """
+    individuals = []
+    for n, seed in enumerate(seeds):
+        X, problems, from_groups = {}, [], set()
+        for var, values in space_map.items():
+            if var.startswith("group_"):
+                matches = [i for i, entry in enumerate(values) if _entry_matches(seed, entry)]
+                if matches:
+                    X[var] = max(matches, key=lambda i: len(values[i]))
+                    from_groups.update(values[X[var]])
+                else:
+                    problems.append(f"{var}: no entry matches")
+        for var, values in space_map.items():
+            if var.startswith("group_"):
+                continue
+            if var in from_groups:
+                X[var] = 0
+            elif _seed_value(seed, var) is _UNSET:
+                problems.append(f"{var}: missing")
+            elif _seed_value(seed, var) in values:
+                X[var] = values.index(_seed_value(seed, var))
+            else:
+                problems.append(f"{var}={_seed_value(seed, var)!r} not in {values}")
+        if problems:
+            raise ValueError(f"DuctileBackend: seed {n} does not fit the search space: {'; '.join(problems)}")
+        individuals.append(Individual(X))
+    return individuals
 
 
 def _read_and_validate_scores_csv(results_filename: str, expected_cols: List[str]) -> np.ndarray:
@@ -237,6 +361,15 @@ class DuctileBackend(OptimizationBackend):
 
         # Merge once per run from defaults.yaml + overrides.
         merged_config = ductile_config.update(backend_config)
+
+        seeds = merged_config.get("seeds") or []
+        if seeds:
+            param_groups, merged_config["weights"], added = _widen_for_seeds(
+                fork_params, param_groups, constant_params, merged_config.get("weights"), seeds,
+                merged_config.get("seed_tile_params") or (),
+            )
+            if added:
+                print1(f"# DuctileBackend: Widened the search space for {len(seeds)} seed(s): {'; '.join(added)}")
 
         # Apply group_x logic from Ductile/BenchmarkProblems.py.
         for i, group in enumerate(param_groups):
@@ -408,6 +541,7 @@ class DuctileBackend(OptimizationBackend):
             weight_beta=merged_config["weight_beta"],
             auto_pop_size=merged_config.get("auto_pop_size", True),
             on_generation_end=_save_iteration_csv,
+            seeds=_seed_individuals(space.map, seeds) if seeds else None,
         )
         record_timing("python_ductile_setup", (time.perf_counter_ns() - setup_start_ns) / 1e6)
 
@@ -431,9 +565,28 @@ class DuctileBackend(OptimizationBackend):
         verify_start_ns = time.perf_counter_ns()
         verify_evaluate_before_ns = evaluate_ns[0]
         netv_original = globalParameters.get("NumElementsToValidate", 128)
+        # The GA's fitness comes from short benchmark bursts. With rerank.top_k > 1, the last evaluation, whose
+        # results Tensile picks the winner from, measures that many of the best distinct candidates under
+        # rerank.global_parameters (for example longer syncs) instead of the GA's best alone.
+        rerank = merged_config.get("rerank") or {}
+        top_k = int(rerank.get("top_k") or 0)
+        candidates = []
+        if top_k > 1:
+            candidates = list(best) + [x for x in ga.top(top_k) if x not in best]
+            candidates = candidates[:max(top_k, len(best))]
+            # Candidates that differ only in runtime arguments share a kernel, which is benchmarked once.
+            built = _generate_ga_solutions(problem_type, constant_params, candidates, assembler, debug_config,
+                                           isa_info_map)
+            candidates = [x for x, solution in zip(candidates, built) if solution is not None]
+        overrides = dict(rerank.get("global_parameters") or {}) if candidates else {}
+        globals_before = {k: globalParameters[k] for k in overrides if k in globalParameters}
+        if candidates:
+            print1(f"# DuctileBackend: Re-ranking the {len(candidates)} best candidates with {overrides}")
+            best = candidates
         try:
             # Temporarily override validation
             globalParameters["NumElementsToValidate"] = merged_config.get("n_elements_to_validate", 0)
+            globalParameters.update(overrides)
             
             # Re-evaluate best solutions
             res = ga.evaluate(best)
@@ -454,10 +607,22 @@ class DuctileBackend(OptimizationBackend):
                     
                     # Re-evaluate filtered set
                     res = ga.evaluate(best)
-            
+
+            # A single objective keeps one kernel for all sizes: the candidate with the best mean relative score.
+            scores = np.atleast_2d(res)
+            if candidates and merged_config.get("soo") and len(best) > 1 and scores.shape[0] > 1:
+                relative = scores / np.maximum(scores.max(axis=1, keepdims=True), 1e-30)
+                best = [best[int(np.argmax(relative.mean(axis=0)))]]
+                res = ga.evaluate(best)
+
         finally:
             # Always restore original validation setting
             globalParameters["NumElementsToValidate"] = netv_original
+            for k in overrides:
+                if k in globals_before:
+                    globalParameters[k] = globals_before[k]
+                else:
+                    globalParameters.pop(k, None)
             # Post-optimization verification, minus the evaluations (timed by their own timers).
             record_timing(
                 "python_ductile_verification",

@@ -1545,3 +1545,237 @@ def test_multistep_uses_step_indexed_log_filename(monkeypatch, tmp_path):
     backend.run({}, cfg, lambda *a, **kw: (str(csv_path), 0))
 
     assert any("step-01" in p for p in log_paths)
+
+
+_SEED_SPACE = {
+    "DepthU": [64, 128],
+    "WorkGroupMapping": [1, 8, 16],
+    "group_0": [
+        {"MatrixInstruction": [16, 16, 32, 1, 1, 4, 4, 2, 2]},
+        {"MatrixInstruction": [16, 16, 32, 1, 1, 8, 8, 2, 2]},
+        {"MatrixInstruction": [16, 16, 32, 1, 1, 8, 8, 2, 2], "ClusterDim": [4, 4]},
+    ],
+}
+
+
+def test_seed_individuals_maps_parameters_onto_variables():
+    seed = {"DepthU": 128, "WorkGroupMapping": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 8, 2, 2],
+            "ClusterDim": [4, 4], "TransposeLDS": 1}
+    (ind,) = ductile_backend_mod._seed_individuals(_SEED_SPACE, [seed])
+    assert ind.X == {"DepthU": 1, "WorkGroupMapping": 0, "group_0": 2}
+
+
+def test_seed_individuals_prefers_the_most_specific_group_entry():
+    seed = {"DepthU": 64, "WorkGroupMapping": 8, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 8, 2, 2]}
+    (ind,) = ductile_backend_mod._seed_individuals(_SEED_SPACE, [seed])
+    assert ind.X["group_0"] == 1
+
+
+def test_seed_individuals_takes_tensile_defaults_for_parameters_a_seed_leaves_out():
+    space = {"WorkGroupMapping": [1, ductile_backend_mod.defaultSolution["WorkGroupMapping"]]}
+    (ind,) = ductile_backend_mod._seed_individuals(space, [{}])
+    assert ind.X == {"WorkGroupMapping": 1}
+
+
+@pytest.mark.parametrize("seed, problem", [
+    ({"WorkGroupMapping": 8, "MatrixInstruction": [16, 16, 32, 1, 1, 4, 4, 2, 2], "DepthU": None}, "DepthU=None not in"),
+    ({"DepthU": 32, "WorkGroupMapping": 8, "MatrixInstruction": [16, 16, 32, 1, 1, 4, 4, 2, 2]}, "DepthU=32 not in"),
+    ({"DepthU": 64, "WorkGroupMapping": 8, "MatrixInstruction": [32, 16, 128, 1, 1, 8, 4, 2, 2]},
+     "group_0: no entry matches"),
+])
+def test_seed_individuals_rejects_a_seed_outside_the_space(seed, problem):
+    with pytest.raises(ValueError, match=problem):
+        ductile_backend_mod._seed_individuals(_SEED_SPACE, [seed])
+
+
+def test_seed_individuals_takes_defaults_tensile_reads_without_a_table_entry():
+    (ind,) = ductile_backend_mod._seed_individuals({"TDMFuse": [1, 0]}, [{}])
+    assert ind.X == {"TDMFuse": 1}
+
+
+def test_seed_individuals_reports_a_variable_without_seed_value_or_default():
+    with pytest.raises(ValueError, match="NotATensileParameter: missing"):
+        ductile_backend_mod._seed_individuals({"NotATensileParameter": [1, 2]}, [{}])
+
+
+_MI_A = [16, 16, 32, 1, 1, 4, 4, 2, 2]
+_MI_B = [16, 16, 32, 1, 1, 8, 8, 2, 2]
+
+
+def _widen(seed, fork=None, groups=None, constants=None, weights=None, tile_params=()):
+    fork = {"DepthU": [64, 128]} if fork is None else fork
+    groups = [[{"MatrixInstruction": _MI_A, "SourceSwap": 1}, {"MatrixInstruction": _MI_B, "SourceSwap": 1}]] \
+        if groups is None else groups
+    seed = {"DepthU": 64, "MatrixInstruction": _MI_A, "SourceSwap": 1, **seed}
+    new_groups, new_weights, added = ductile_backend_mod._widen_for_seeds(
+        fork, groups, constants or {}, weights, [seed], tile_params)
+    return fork, new_groups, new_weights, added
+
+
+def test_widen_for_seeds_adds_a_seed_value_to_a_forked_parameter():
+    fork, groups, _, added = _widen({"DepthU": 256})
+    assert fork["DepthU"] == [64, 128, 256]
+    assert len(groups[0]) == 2 and added == ["DepthU=[64, 128, 256]"]
+
+
+def test_widen_for_seeds_forks_a_constant_the_seed_differs_from():
+    fork, _, _, _ = _widen({"StaggerU": 0}, constants={"StaggerU": 32})
+    assert fork["StaggerU"] == [32, 0]
+
+
+def test_widen_for_seeds_offers_tensile_default_for_a_forked_parameter_the_seed_leaves_out():
+    default = ductile_backend_mod.defaultSolution["WorkGroupMapping"]
+    fork, _, _, _ = _widen({}, fork={"DepthU": [64], "WorkGroupMapping": [default + 1, default + 2]})
+    assert fork["WorkGroupMapping"] == [default + 1, default + 2, default]
+
+
+def test_widen_for_seeds_forks_a_constant_that_differs_from_the_default_a_seed_leaves_out():
+    default = ductile_backend_mod.defaultSolution["SwInstructionPrefetch"]
+    fork, _, _, _ = _widen({}, constants={"SwInstructionPrefetch": default + 1, "DepthU": 64})
+    assert fork["SwInstructionPrefetch"] == [default + 1, default]
+
+
+def test_widen_for_seeds_adds_the_seed_tile_with_the_least_likely_weight():
+    mi = [16, 16, 32, 1, 1, 8, 4, 2, 2]
+    _, groups, weights, _ = _widen({"MatrixInstruction": mi}, weights=[{"group_0": [1.0, 3.0]}])
+    assert groups[0][-1] == {"MatrixInstruction": mi, "SourceSwap": 1}
+    assert weights == [{"group_0": [1.0, 3.0, 3.0]}]
+
+
+def test_widen_for_seeds_keeps_tile_parameters_on_the_seed_tile():
+    fork, groups, _, _ = _widen({"InitCIterWmma": 0}, fork={"DepthU": [64, 128], "InitCIterWmma": [-1, 1]},
+                                   tile_params={"InitCIterWmma"})
+    assert fork["InitCIterWmma"] == [-1, 1]
+    assert groups[0][-1] == {"MatrixInstruction": _MI_A, "SourceSwap": 1, "InitCIterWmma": 0}
+    assert len(groups[0]) == 3
+
+
+def test_widen_for_seeds_leaves_a_space_that_holds_the_seed_alone():
+    fork, groups, weights, added = _widen({}, weights=[{"group_0": [1.0, 2.0]}])
+    assert fork == {"DepthU": [64, 128]} and len(groups[0]) == 2 and weights == [{"group_0": [1.0, 2.0]}]
+    assert added == []
+
+
+def test_widened_space_maps_the_seed():
+    seed = {"DepthU": 256, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 4, 2, 2], "SourceSwap": 1, "InitCIterWmma": 0}
+    fork = {"DepthU": [64, 128], "InitCIterWmma": [-1, 1]}
+    groups, _, _ = ductile_backend_mod._widen_for_seeds(
+        fork, [[{"MatrixInstruction": _MI_A, "SourceSwap": 1}, {"MatrixInstruction": _MI_B, "SourceSwap": 1}]],
+        {}, None, [seed], {"InitCIterWmma"})
+    (ind,) = ductile_backend_mod._seed_individuals({**fork, "group_0": groups[0]}, [seed])
+    assert fork["DepthU"][ind.X["DepthU"]] == 256
+    assert groups[0][ind.X["group_0"]] == {"MatrixInstruction": seed["MatrixInstruction"], "SourceSwap": 1,
+                                           "InitCIterWmma": 0}
+
+
+@pytest.mark.parametrize("top_k, expect_rerank", [(0, False), (1, False), (3, True)])
+def test_verification_reranks_the_top_candidates_under_the_given_globals(monkeypatch, tmp_path, top_k, expect_rerank):
+    csv_path = tmp_path / "results.csv"
+    _write_csv(csv_path, {"Cijk_0": [5.0]})
+    verified = []
+    top_requests = []
+
+    class FakeGA:
+        def __init__(self, *a, **kw):
+            self._evaluate = kw["evaluate"]
+
+        def optimize(self):
+            self._evaluate([{"a": 0}])
+            return [{"a": 0}], np.array([1.0], dtype=np.float32)
+
+        def top(self, k):
+            top_requests.append(k)
+            return [{"a": i} for i in range(k)]
+
+        def evaluate(self, best):
+            verified.append((list(best), ductile_backend_mod.globalParameters.get("SleepPercent"),
+                             "RerankOnlyKey" in ductile_backend_mod.globalParameters))
+            return np.zeros(len(best), dtype=np.float32)
+
+    monkeypatch.setattr("tensilelite.backends.ductile_backend.GeneticAlgorithm", FakeGA)
+    monkeypatch.setattr("tensilelite.backends.ductile_backend._generate_ga_solutions",
+                        lambda _pt, _cp, inds, *a, **kw: [types.SimpleNamespace() for _ in inds])
+    monkeypatch.setitem(ductile_backend_mod.globalParameters, "SleepPercent", 50)
+    config = _base_merged_config()
+    config["rerank"] = {"top_k": top_k, "global_parameters": {"SleepPercent": 0, "RerankOnlyKey": 1}}
+    _patch_primitives(monkeypatch, config)
+
+    DuctileBackend().run({}, _make_benchmark_config(tmp_path), lambda *a, **kw: (str(csv_path), 0))
+
+    if expect_rerank:
+        assert top_requests == [3]
+        assert verified == [([{"a": 0}, {"a": 1}, {"a": 2}], 0, True)]
+    else:
+        assert top_requests == []
+        assert verified == [([{"a": 0}], 50, False)]
+    assert ductile_backend_mod.globalParameters["SleepPercent"] == 50
+    assert "RerankOnlyKey" not in ductile_backend_mod.globalParameters
+
+
+def test_verification_rerank_keeps_one_kernel_for_a_single_objective(monkeypatch, tmp_path):
+    csv_path = tmp_path / "results.csv"
+    _write_csv(csv_path, {"Cijk_0": [5.0, 5.0]})
+    verified = []
+
+    class FakeGA:
+        def __init__(self, *a, **kw):
+            self._evaluate = kw["evaluate"]
+
+        def optimize(self):
+            self._evaluate([{"a": 0}])
+            return [{"a": 0}], np.array([1.0], dtype=np.float32)
+
+        def top(self, k):
+            return [{"a": 1}, {"a": 0}, {"a": 2}][:k]
+
+        def evaluate(self, best):
+            verified.append(list(best))
+            # Two sizes; {"a": 2} has the best mean relative score.
+            table = {0: [10.0, 4.0], 1: [4.0, 10.0], 2: [9.0, 9.0]}
+            return np.array([[table[x["a"]][size] for x in best] for size in range(2)], dtype=np.float32)
+
+    monkeypatch.setattr("tensilelite.backends.ductile_backend.GeneticAlgorithm", FakeGA)
+    monkeypatch.setattr("tensilelite.backends.ductile_backend._generate_ga_solutions",
+                        lambda _pt, _cp, inds, *a, **kw: [types.SimpleNamespace() for _ in inds])
+    config = _base_merged_config()
+    config["soo"] = True
+    config["rerank"] = {"top_k": 3, "global_parameters": {}}
+    _patch_primitives(monkeypatch, config)
+
+    DuctileBackend().run({}, _make_benchmark_config(tmp_path), lambda *a, **kw: (str(csv_path), 0))
+
+    assert verified == [[{"a": 0}, {"a": 1}, {"a": 2}], [{"a": 2}]]
+
+
+def test_verification_rerank_measures_a_shared_kernel_once(monkeypatch, tmp_path):
+    csv_path = tmp_path / "results.csv"
+    _write_csv(csv_path, {"Cijk_0": [5.0]})
+    verified = []
+
+    class FakeGA:
+        def __init__(self, *a, **kw):
+            self._evaluate = kw["evaluate"]
+
+        def optimize(self):
+            self._evaluate([{"a": 0}])
+            return [{"a": 0}], np.array([1.0], dtype=np.float32)
+
+        def top(self, k):
+            return [{"a": 0}, {"a": 1}, {"a": 2}][:k]
+
+        def evaluate(self, best):
+            verified.append(list(best))
+            return np.ones(len(best), dtype=np.float32)
+
+    # {"a": 1} differs from {"a": 0} only in a runtime argument, so it builds no kernel of its own.
+    monkeypatch.setattr("tensilelite.backends.ductile_backend.GeneticAlgorithm", FakeGA)
+    monkeypatch.setattr("tensilelite.backends.ductile_backend._generate_ga_solutions",
+                        lambda _pt, _cp, inds, *a, **kw: [None if x == {"a": 1} else types.SimpleNamespace()
+                                                          for x in inds])
+    config = _base_merged_config()
+    config["rerank"] = {"top_k": 3, "global_parameters": {}}
+    _patch_primitives(monkeypatch, config)
+
+    DuctileBackend().run({}, _make_benchmark_config(tmp_path), lambda *a, **kw: (str(csv_path), 0))
+
+    assert verified == [[{"a": 0}, {"a": 2}]]
