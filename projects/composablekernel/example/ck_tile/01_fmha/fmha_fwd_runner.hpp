@@ -1183,7 +1183,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
         // - long ranges, where the paged instances run every warp on tiles of its own
         //   (8 tiles or more a split): a grid of at most 256 workgroups, or half of it when
         //   that makes the splits long enough; 512 workgroups while a split has 10 to 32
-        //   tiles (longer splits are bound by memory, which more workgroups do not help);
+        //   tiles (longer splits are bound by memory, which more workgroups do not help)
+        //   and would have 28 or more on the narrower grid;
         // - very long ranges of a few sequences leave most of that grid idle: there the paged
         //   instances take several clusters a tile, with 8 tiles or more a split.
         // The linear instances have the cooperative loop of qr_tdm_pingpong only: they take
@@ -1194,18 +1195,19 @@ fwd_result fmha_fwd_run(mode_enum mode,
            mode == mode_enum::batch && (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
            nhead_merged < nhead && p_drop == 0.0f && 1 < max_cluster)
         {
-            constexpr int kN0            = 64;
-            constexpr int kMaxWorkgroup  = 512;
-            constexpr int kLongWorkgroup = 256;
-            constexpr int kLongTiles     = 8;  // a split
-            constexpr int kWideTiles     = 10; // a split, from which the grid may be wide
-            constexpr int kWideTilesEnd  = 32;
-            constexpr int kGroupedTiles  = 512;
-            constexpr int kMaxClusters   = 8; // a tile
-            const int num_kv_tiles       = ck_tile::integer_divide_ceil(seqlen_k_in_mask, kN0);
-            const int num_m_blocks       = ck_tile::integer_divide_ceil(max_seqlen_q_merged, 16);
-            const int num_heads          = batch * nhead_merged * num_m_blocks;
-            const auto power_of_two      = [](int limit) {
+            constexpr int kN0                = 64;
+            constexpr int kMaxWorkgroup      = 512;
+            constexpr int kLongWorkgroup     = 256;
+            constexpr int kLongTiles         = 8;  // a split
+            constexpr int kWideTiles         = 10; // a split, from which the grid may be wide
+            constexpr int kWideTilesEnd      = 32;
+            constexpr int kWideFromLongTiles = 28; // a split on the 256-workgroup grid
+            constexpr int kGroupedTiles      = 512;
+            constexpr int kMaxClusters       = 8; // a tile
+            const int num_kv_tiles           = ck_tile::integer_divide_ceil(seqlen_k_in_mask, kN0);
+            const int num_m_blocks  = ck_tile::integer_divide_ceil(max_seqlen_q_merged, 16);
+            const int num_heads     = batch * nhead_merged * num_m_blocks;
+            const auto power_of_two = [](int limit) {
                 int n = 1;
                 while(2 * n <= limit)
                     n *= 2;
@@ -1235,6 +1237,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
             if(kv_vec5d && 1 < clusters && kGroupedTiles <= num_kv_tiles)
                 num_splits = clusters * max_cluster;
             else if(kv_vec5d && kWideTiles * wide_splits <= num_kv_tiles &&
+                    kWideFromLongTiles * long_splits <= num_kv_tiles &&
                     num_kv_tiles < kWideTilesEnd * wide_splits)
                 num_splits = wide_splits;
             else if(kv_vec5d)
