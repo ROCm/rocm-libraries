@@ -22,7 +22,7 @@ def test_geometry(rowBytes, nChunk, keyShift, period):
 
 def _state(**over):
     # Shipped gfx1151 solution 376: MT128x128x64 bf16, 256 threads, GRVW 8 -> 8 rows per load pass.
-    state = {"LocalSplitU": 1, "PrefetchLocalRead": 1}
+    state = {"LocalSplitU": 1, "PrefetchLocalRead": 1, "ProblemType": {"IndicesSummation": [3]}}
     for tc in ("A", "B"):
         state.update({
             "_LdsXorSwzRowBytes%s" % tc: 128,
@@ -47,6 +47,7 @@ def test_shipped_geometry_supported():
 @pytest.mark.parametrize(
     "over",
     [
+        {"ProblemType": {"IndicesSummation": [3, 4]}},
         {"LocalSplitU": 2},
         {"PrefetchLocalRead": 2},
         {"PrefetchLocalRead": 3},
@@ -54,7 +55,7 @@ def test_shipped_geometry_supported():
         # MT64x32 DepthU128: 256 B rows, 8 rows per store pass -> 2048 B < 4096 B key period.
         {"_LdsXorSwzRowBytesA": 256, "LSPA": 8, "NumLoadsPerpendicularA": 8},
     ],
-    ids=["lsu2", "plr2", "plr3", "nlcB2", "store_stride_below_key_period"],
+    ids=["two_summation_indices", "lsu2", "plr2", "plr3", "nlcB2", "store_stride_below_key_period"],
 )
 def test_rejected(over):
     state = _state(**over)
