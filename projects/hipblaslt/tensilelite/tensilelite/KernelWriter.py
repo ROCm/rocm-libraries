@@ -71,7 +71,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
-from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
+from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode, ldsXorSwzGeometry
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
   read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup
 from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
@@ -12227,8 +12227,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # (_DepthU x bpeDS, derived in Solution.py). Returns (nChunk, keyShift).
   ##############################################################################
   def ldsXorSwzGeometry(self, kernel, tc):
-    rowBytes = kernel["_LdsXorSwzRowBytes%s" % tc]
-    return rowBytes // 16, max(7, log2(rowBytes))
+    return ldsXorSwzGeometry(kernel["_LdsXorSwzRowBytes%s" % tc])
 
   ##############################################################################
   # Local Write Addresses: First Offset A/B

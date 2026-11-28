@@ -122,3 +122,17 @@ def getRealDataTypeB(dataType):
         return DataType(DataTypeEnum.Float8_fnuz)
     else:
         return dataType
+
+
+def ldsXorSwzGeometry(rowBytes):
+  """LdsXorSwizzle (nChunk, keyShift) for an LDS row of rowBytes (power of two).
+
+  Chunk c (16 B) of a row is stored at c ^ ((addr >> keyShift) & (nChunk-1)).
+  """
+  return rowBytes // 16, max(7, rowBytes.bit_length() - 1)
+
+
+def ldsXorSwzKeyPeriod(rowBytes):
+  """Smallest LDS byte offset that leaves the swizzle chunk and key bits unchanged."""
+  nChunk, keyShift = ldsXorSwzGeometry(rowBytes)
+  return nChunk << keyShift
