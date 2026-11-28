@@ -22,8 +22,9 @@ from tensilelite.Components.WorkAssignment import StaticPartition
 from tensilelite.Components.StreamK import StreamKDynamic
 from tensilelite.Components.TileProcessingStrategy import TileWork
 from tensilelite.Components.WorkAssignment import DynamicWorkQueue, Hybrid, StaticGrid
+from tensilelite.Common.Architectures import gfxToIsa
 from gpu_test_helpers import (
-    GPU_MARKS, assemble_kernel, generate_kernel_asm, generate_load_params,
+    GFX_TARGET, GPU_MARKS, assemble_kernel, generate_kernel_asm, generate_load_params,
     init_rocisa, run_on_gpu, run_scalar_kernel,
 )
 
@@ -93,7 +94,9 @@ class _Writer(PersistentKernelState):
 
 
 def _kernel(assignment="StaticGrid"):
-    return {"TileProcessingStrategy": "DataParallel" if assignment == "StaticGrid" else "StreamK",
+    # The ISA the kernel is assembled and run for, as init_rocisa sets it.
+    return {"ISA": tuple(gfxToIsa(GFX_TARGET)),
+            "TileProcessingStrategy": "DataParallel" if assignment == "StaticGrid" else "StreamK",
             "WorkAssignment": assignment, "ClusterDim": [1, 1], "SpaceFillingAlgo": [],
             "NumThreads": 64, "WavefrontSize": 64, "PrefetchGlobalRead": 0, "ReuseAcrossPersistent": 0,
             "enableTDMA": False, "enableTDMB": False, "HalfPLR": False,
