@@ -544,6 +544,11 @@ _CONFIG_OPTIONAL_COMMON = {
     "DATA_INIT": None,
     "CLUSTER": 0,
     "DUCTILE_VALIDATION_PROFILE": 1,
+    # Path of a Tensile tuning config whose kernel seeds the Ductile GA (seed_kernels.py).
+    "DUCTILE_SEED": None,
+    # How many of the GA's best candidates to measure again under DUCTILE_RERANK_GLOBAL_PARAMETERS before
+    # the winner is picked. None takes the arch's SEARCH_SPACE_GA_BUDGET value; 0 or 1 turns it off.
+    "DUCTILE_RERANK_TOP_K": None,
 }
 
 # Config fields that can be overridden by environment variables (if set). Used in _apply_env_config_overrides.
@@ -571,6 +576,8 @@ LIST_FORWARDED_KEYS = (
     "DATA_INIT",
     "CLUSTER",
     "DUCTILE_VALIDATION_PROFILE",
+    "DUCTILE_SEED",
+    "DUCTILE_RERANK_TOP_K",
 )
 
 _CMS_DEFAULTS_GFX950 = {"CMS": True, "CMS_PRIORITY": False}
@@ -617,8 +624,14 @@ SEARCH_SPACE_GA_BUDGET = {
     # Keyed per ARCH, so every gfx1250 revision/partition variant needs an entry --
     # a missing one silently emits no n_gen and no auto_pop_size: False, which is
     # exactly the halving pathology described above.
+    #
+    # rerank_top_k: the GA scores kernels on short bursts, which can rank them
+    # differently from longer runs, so this many of its best are measured again
+    # under DUCTILE_RERANK_GLOBAL_PARAMETERS and that run picks the winner.
+    # seed_tile_params: a seed's InitCIterWmma 0 hung the benchmark client on
+    # other tiles, so it is offered only on the seed's own tile.
     **{
-        (a, "generic"): {"n_gen": 30, "pop_size": 512}
+        (a, "generic"): {"n_gen": 30, "pop_size": 512, "rerank_top_k": 8, "seed_tile_params": ["InitCIterWmma"]}
         for a in (
             "gfx1250",
             "gfx1250_96cu",
@@ -629,3 +642,7 @@ SEARCH_SPACE_GA_BUDGET = {
         )
     },
 }
+
+# GlobalParameters of the re-rank run: long syncs as in a hand-written Tensile config, with Tensile's default
+# SleepPercent, instead of the GA's short bursts.
+DUCTILE_RERANK_GLOBAL_PARAMETERS = {"EnqueuesPerSync": 2000, "NumWarmups": 200, "SleepPercent": 300}

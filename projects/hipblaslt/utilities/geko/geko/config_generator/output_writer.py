@@ -17,6 +17,7 @@ The driver may call (1) in parallel, then (2) in index order so aggregate files 
 Serializes ForkParameter objects directly to YAML in a single pass with no post-processing.
 """
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -238,7 +239,9 @@ class TuningConfigWriter:
             return lines
         
         simple = {k: v for k, v in backend["Config"].items() if k != 'weights'}
-        lines.extend(['  Config:\n'] + self._write_mapping(simple, indent=4))
+        # Nested values (seeds, rerank) as JSON, which YAML reads as flow collections.
+        format_val = lambda v: json.dumps(v) if isinstance(v, (dict, list)) else self._format_scalar(v)
+        lines.extend(['  Config:\n'] + self._write_mapping(simple, indent=4, format_val=format_val))
 
         if "weights" not in backend["Config"]:
             return lines
