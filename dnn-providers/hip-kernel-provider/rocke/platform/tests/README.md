@@ -311,6 +311,7 @@ CTests. Legacy violations remain tracked as TESTING.md gap G9.
 | CTest entry | Scope | Tier / resources |
 |---|---|---|
 | `rocke_library_attention_cpu_pytest` | Existing attention host units; new counted/resource contracts remain source-only until CI enrollment has capacity | standard and higher |
+| `rocke_library_attention_bwd_cpu_pytest` | Attention backward host units (`-m "not gpu"`): the backward tuning registries and serving policy, the plan, tile and worklist models, the host checks and refusals, and the dense backward kernel's IR. Takes the compiler environment, so a missing `llvm-objdump` fails instead of skipping. The backward cases it does not run stay recorded in `rocke.tests.pending_lanes`: the slow and the GPU-only files, the device cases of the files it runs (no backward GPU entry exists yet), the files with cases that skip on every CI runner, and the compile-cache cases, whose cache roots assume the source tree (`test_attention_bwd_hsaco_cache.py`, and the one case of `test_attention_bwd_compile.py` the entry deselects). Not registered on Windows | standard and higher; four workers |
 | `rocke_library_runner_contract_pytest` | Affordable-lane selection, resource defaults, and gate verdict policy | comprehensive and full; excluded from quick/standard pre-merge and post-merge runs |
 | `rocke_library_worker_integration_pytest` | Real file-worker subprocess, timeout, signal, package-identity, and process-ownership lifecycle | comprehensive and full; excluded from quick/standard pre-merge and post-merge runs |
 | `rocke_library_counted_structural_gate` | Exhaustive counted-wait IR model, LDS hazards, step equivalence, lowering and mirror-edge refusal coverage | comprehensive and full; host-only structural gate |
@@ -409,13 +410,14 @@ ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py --only attention_de
 The installed standard entry `rocke_library_gfx950_dense_builder_pytest` shards
 the matrix **by config**, separately from the other attention CPU checks.
 It compares native and Python serialized IR and all four LLVM flavors against
-each other and checks the library differential hashes. The test build compiles
-the `.c` emitter with a C11-capable C compiler and links the C++ library. CTest
+each other and checks the library differential hashes. The C emitter writes
+the engine bytes unchanged, including line endings on Windows. The test build
+compiles the `.c` emitter with a C11-capable C compiler and links the C++ library. CTest
 supplies the installed executable via `ROCKE_GFX950_DENSE_EMITTER`; no compiler
 or pybind is needed at test time. A missing executable fails. One additional
 item checks that both emitters reject the first index outside the matrix.
-The quick Python-only golden entries do not duplicate this standard matrix
-when its native emitter is built. Regenerate intended output changes with
+The Python-only differential golden entries do not duplicate this matrix when
+its native emitter is built. Regenerate intended output changes with
 `python tools/golden.py rerecord differential --only attention_dense_gfx950`
 from the rocKE root. `rocke_gfx950_attention_dense_builder_host` separately
 checks native refusal precedence and arena reuse/concurrent builds. These are

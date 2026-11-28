@@ -28,15 +28,18 @@ when such an entry covers a collected item, after the test modules are
 imported, and the compiler before the GPU: probing the GPU loads HIP, which
 maps its own COMGR, and a process with a COMGR mapped loads no different one.
 A compiler that cannot be identified (no COMGR loads here) is none of the
-named ones, so its tests run. ``ROCKE_QUARANTINE=ignore`` runs every
+named ones, so its tests run. An entry past its expiry still holds its test
+out until someone re-decides it, and adds ``(expired <date>)`` to the reason,
+so every run's report shows that the record is due. ``ROCKE_QUARANTINE=ignore`` runs every
 quarantined test, to debug or fix it.
 """
 
 from __future__ import annotations
 
+import datetime
 import functools
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
@@ -47,12 +50,15 @@ from .pending_lanes import (
     QUARANTINE_SKIP_PREFIX,
     QUARANTINE_TREES,
     QUARANTINED,
+    QuarantinedTest,
     quarantined_test,
+    utc_today,
 )
 
 __all__ = [
     "QUARANTINE_ENV",
     "quarantine_plugin_name",
+    "quarantine_skip_reason",
     "register_quarantine",
     "skip_quarantined_items",
 ]
@@ -127,6 +133,7 @@ def skip_quarantined_items(
     }
     if not files:
         return
+    today = utc_today()
     resolved: dict[Path, Path] = {}
     for item in items:
         item_path = Path(item.path)
@@ -138,23 +145,47 @@ def skip_quarantined_items(
         entry = quarantined_test(path, item.nodeid.partition("::")[2])
         if entry is None:
             continue
-        # The compiler first: probing the GPU loads HIP (see the docstring).
-        build = _loaded_compiler_build() if entry.compilers else None
-        if build is not None and not entry.holds_out_with(build):
-            continue
-        arch = _device_arch() if entry.arches else None
-        if not entry.holds_out_on(arch):
-            continue
-        reason = f"{QUARANTINE_SKIP_PREFIX}{entry.issue}"
-        if entry.arches:
-            reason += f" on {arch}"
-        if build is not None:
-            reason += (
-                f" with llvm-project {build.llvm_commit}"
-                if build.llvm_commit
-                else f" with LLVM {build.llvm_major}"
-            )
-        item.add_marker(pytest.mark.skip(reason=reason))
+        reason = quarantine_skip_reason(
+            entry,
+            device_arch=_device_arch,
+            compiler_build=_loaded_compiler_build,
+            today=today,
+        )
+        if reason is not None:
+            item.add_marker(pytest.mark.skip(reason=reason))
+
+
+def quarantine_skip_reason(
+    entry: QuarantinedTest,
+    *,
+    device_arch: Callable[[], str | None],
+    compiler_build: Callable[[], CompilerBuild],
+    today: datetime.date,
+) -> str | None:
+    """The reason ``entry`` skips the items it covers in this process, or None
+    where it does not hold them out. ``device_arch`` (None: no GPU) and
+    ``compiler_build`` probe this process; each is called only when ``entry``
+    names arches or compilers, the compiler first (see the module docstring).
+    An entry whose expiry is before ``today`` still holds them out, and the
+    reason says it expired. The decision under :func:`skip_quarantined_items`."""
+    build = compiler_build() if entry.compilers else None
+    if build is not None and not entry.holds_out_with(build):
+        return None
+    arch = device_arch() if entry.arches else None
+    if not entry.holds_out_on(arch):
+        return None
+    reason = f"{QUARANTINE_SKIP_PREFIX}{entry.issue}"
+    if entry.arches:
+        reason += f" on {arch}"
+    if build is not None:
+        reason += (
+            f" with llvm-project {build.llvm_commit}"
+            if build.llvm_commit
+            else f" with LLVM {build.llvm_major}"
+        )
+    if entry.expiry_date < today:
+        reason += f" (expired {entry.expires})"
+    return reason
 
 
 @functools.cache

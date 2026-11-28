@@ -55,7 +55,7 @@ from rocke.assets import platform_root
 from rocke.tests import in_tree_suites, pending_lanes
 from rocke.tests.comgr import CompilerBuild
 from rocke.tests.ctest_listing import (
-    configure_installed_ctest,
+    PROVIDER_CTEST_SUBDIR,
     list_ctest_entries,
     list_installed_ctest_entries,
 )
@@ -100,6 +100,7 @@ from rocke.tests.pending_lanes import (
     QuarantinedTest,
     measured_budget_kernels,
     measured_scratch_allowance,
+    quarantined_test,
     tree_test_files,
     utc_today,
     waiting_entry,
@@ -107,6 +108,7 @@ from rocke.tests.pending_lanes import (
 from rocke.tests.provider_categories import provider_category_labels
 from rocke.tests.quarantine import (
     quarantine_plugin_name,
+    quarantine_skip_reason,
     register_quarantine,
     skip_quarantined_items,
 )
@@ -114,12 +116,12 @@ from rocke.tests.reference_artifacts import (
     ARTIFACT_CLI,
     published_reference_variants,
 )
+from rocke.tests.run_records import RECORDS_DIR_ENV, read_run_records
+from rocke.tests.subprocess_launcher import rocke_subprocess_env
 
 ROCKE = platform_root().parent
 # The tiers pull-request and push CI select.
 CI_TIERS = frozenset({"quick", "standard"})
-# The provider build installs rocKE's CTest entries into bin/<this>.
-PROVIDER_CTEST_SUBDIR = "hip_kernel_provider"
 # The tests that run other test files as child pytest processes, so no CTest
 # command names those files.
 IN_TREE_RUNNER = "platform/tests/in_tree/test_in_tree_suites.py"
@@ -166,12 +168,10 @@ def run_by_another_test() -> dict[str, str]:
     return runners
 
 
-def ci_selected_files(scratch: Path) -> set[str]:
+def ci_selected_files(build: Path, installed_ctest: Path, scratch: Path) -> set[str]:
     """The test files, relative to the rocke directory, that pull-request and
-    push CI run."""
-    build, installed_ctest = configure_installed_ctest(
-        scratch, f"-DROCKE_INSTALL_PROVIDER_CTEST_SUBDIR={PROVIDER_CTEST_SUBDIR}"
-    )
+    push CI run, read from the provider-configured ``build`` and its
+    ``installed_ctest`` (the ``provider_ctest_layout`` fixture)."""
     install = InstallLayout(
         [
             rule
@@ -841,8 +841,10 @@ def test_a_zero_context_diff_names_the_lines_it_changes():
 def test_the_change_base_is_the_fork_point_of_the_first_base_given(monkeypatch):
     head = _git("rev-parse", "HEAD")
     tree = _git("rev-parse", "HEAD^{tree}")
-    if head is None or tree is None:
-        pytest.skip("this checkout is not a git work tree")
+    assert head is not None and tree is not None, (
+        f"change_base failed - cwd={ROCKE}, expected git rev-parse HEAD to succeed "
+        "(the registry tests run in a git checkout)"
+    )
     monkeypatch.delenv("ROCKE_CHANGE_BASE", raising=False)
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD")
     assert change_base() == head
@@ -1302,6 +1304,274 @@ def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
     assert " passed" not in result.stdout and " failed" not in result.stdout
 
 
+def _never_probed() -> None:
+    raise AssertionError("probed a fact the quarantine entry does not name")
+
+
+def _probe(fact: object) -> Callable[[], object]:
+    """A probe of this process that finds ``fact``."""
+    return lambda: fact
+
+
+def test_a_quarantine_skip_reason_names_the_scope_it_holds_its_test_out_in():
+    """An entry holds its test out only on the arches and with the compilers
+    it names, says which in the reason, and probes only what it names."""
+    gfx950_build = CompilerBuild(24, "424729dba65359a5e521ab2e729af131c8a5b0d4")
+    unscoped = _quarantined("library/tests/test_x.py::test_y", issue="AICK-1")
+    assert (
+        quarantine_skip_reason(
+            unscoped,
+            device_arch=_never_probed,
+            compiler_build=_never_probed,
+            today=utc_today(),
+        )
+        == "quarantined: AICK-1"
+    )
+    on_gfx950 = _quarantined(
+        "library/tests/test_x.py::test_y", issue="AICK-2", arches=("gfx950",)
+    )
+    assert (
+        quarantine_skip_reason(
+            on_gfx950,
+            device_arch=_probe("gfx950"),
+            compiler_build=_never_probed,
+            today=utc_today(),
+        )
+        == "quarantined: AICK-2 on gfx950"
+    )
+    for arch in ("gfx942", None):
+        assert (
+            quarantine_skip_reason(
+                on_gfx950,
+                device_arch=_probe(arch),
+                compiler_build=_never_probed,
+                today=utc_today(),
+            )
+            is None
+        )
+    with_build = _quarantined(
+        "library/tests/test_x.py::test_y",
+        issue="AICK-3",
+        arches=("gfx950",),
+        compilers=Compilers(llvm_commits=("424729dba653",)),
+    )
+    assert (
+        quarantine_skip_reason(
+            with_build,
+            device_arch=_probe("gfx950"),
+            compiler_build=_probe(gfx950_build),
+            today=utc_today(),
+        )
+        == f"quarantined: AICK-3 on gfx950 with llvm-project {gfx950_build.llvm_commit}"
+    )
+    # Another compiler, or one that cannot be identified, holds nothing out
+    # and leaves the GPU unprobed.
+    for other_build in (
+        CompilerBuild(24, "d6f6cb691863e9258034ab48c1dfce21689d5606"),
+        CompilerBuild(None, None),
+    ):
+        assert (
+            quarantine_skip_reason(
+                with_build,
+                device_arch=_never_probed,
+                compiler_build=_probe(other_build),
+                today=utc_today(),
+            )
+            is None
+        )
+    by_major = _quarantined(
+        "library/tests/test_x.py::test_y",
+        issue="AICK-4",
+        compilers=Compilers(llvm_major=24),
+    )
+    assert (
+        quarantine_skip_reason(
+            by_major,
+            device_arch=_never_probed,
+            compiler_build=_probe(CompilerBuild(24, None)),
+            today=utc_today(),
+        )
+        == "quarantined: AICK-4 with LLVM 24"
+    )
+
+
+def test_an_expired_quarantine_still_skips_and_says_it_expired():
+    """An entry past its expiry holds its test out until it is re-decided (a
+    date alone turns no run red), and its reason says it expired, so every
+    report shows the record is due; on its expiry date it is not yet expired."""
+    entry = _quarantined(
+        "library/tests/test_x.py::test_y", issue="AICK-5", expires="2026-12-18"
+    )
+    expiry = datetime.date(2026, 12, 18)
+    assert (
+        quarantine_skip_reason(
+            entry,
+            device_arch=_never_probed,
+            compiler_build=_never_probed,
+            today=expiry,
+        )
+        == "quarantined: AICK-5"
+    )
+    assert (
+        quarantine_skip_reason(
+            entry,
+            device_arch=_never_probed,
+            compiler_build=_never_probed,
+            today=expiry + datetime.timedelta(days=1),
+        )
+        == "quarantined: AICK-5 (expired 2026-12-18)"
+    )
+
+
+def _names_cases(node: str, params: tuple[str, ...] = ()) -> bool:
+    """Whether a record's test node names cases by their parameter ids."""
+    return "[" in node or bool(params)
+
+
+# The pending entries that name cases by their parameter ids.
+_PENDING_CASES = tuple(
+    entry for entry in PENDING if entry.node and _names_cases(entry.node)
+)
+
+
+@pytest.fixture(scope="module")
+def collected_cases(tmp_path_factory) -> dict[str, set[str]]:
+    """The cases the test files of every quarantine, and of every pending
+    entry that names cases, collect (:func:`_collected_cases`), once."""
+    return _collected_cases(
+        tmp_path_factory.mktemp("collected_cases"),
+        [entry.path for entry in (*QUARANTINED, *_PENDING_CASES)],
+    )
+
+
+def _collected_cases(tmp_path: Path, paths: Iterable[str]) -> dict[str, set[str]]:
+    """The pytest node names a ``--collect-only`` run collects from each of the
+    test files ``paths`` (relative to the rocke directory), as its run records
+    (``rocke.tests.run_records``) name them."""
+    paths = sorted(set(paths))
+    records = tmp_path / "records"
+    records.mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "rocke.tests.run_records",
+            f"--basetemp={tmp_path / 'basetemp'}",
+            "--collect-only",
+            "-q",
+            *paths,
+        ],
+        cwd=ROCKE,
+        env={**rocke_subprocess_env(), RECORDS_DIR_ENV: str(records)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    root = ROCKE.resolve().as_posix()
+    cases: dict[str, set[str]] = {path: set() for path in paths}
+    for record in read_run_records(records):
+        if record.event == "collected":
+            cases[record.file.removeprefix(f"{root}/")].add(record.node)
+    return cases
+
+
+def test_every_record_that_names_cases_covers_a_collected_case(collected_cases):
+    """A record that names cases by their parameter ids (``test_x[id]``, or a
+    quarantine's ``params``) covers at least one case its file collects: a
+    renamed parameter leaves a record that covers nothing, which the check of
+    the test function's name alone accepts."""
+    quarantines = [
+        entry for entry in QUARANTINED if _names_cases(entry.node_name, entry.params)
+    ]
+    assert quarantines or _PENDING_CASES, "no record names cases; drop this check"
+    dead = [
+        entry.test_id
+        for entry in quarantines
+        if not any(
+            entry.covers(entry.path, case) for case in collected_cases[entry.path]
+        )
+    ] + [
+        f"{entry.path}::{entry.node}"
+        for entry in _PENDING_CASES
+        if entry.node not in collected_cases[entry.path]
+    ]
+    assert not dead, f"records that name cases no file collects: {dead}"
+
+
+def test_a_registered_quarantine_skips_its_collected_cases_in_its_scope(
+    collected_cases,
+):
+    """Each recorded quarantine, on the cases its file collects: the cases it
+    covers are found as its own and skipped where it holds them out (on an
+    arch it names, with a compiler it names), and kept elsewhere; the cases of
+    its file it does not cover are not its own."""
+    unidentified = CompilerBuild(None, None)
+    other_arch = next(
+        arch
+        for arch in ("gfx942", "gfx1100")
+        if arch not in {named for entry in QUARANTINED for named in entry.arches}
+    )
+    for entry in QUARANTINED:
+        covered = [
+            case
+            for case in collected_cases[entry.path]
+            if entry.covers(entry.path, case)
+        ]
+        assert covered, f"{entry.test_id} covers no collected case"
+        for case in collected_cases[entry.path]:
+            found = quarantined_test(entry.path, case)
+            assert (found is entry) == (case in covered), (entry.test_id, case)
+        build = (
+            CompilerBuild(
+                entry.compilers.llvm_major,
+                (
+                    entry.compilers.llvm_commits[0]
+                    if entry.compilers.llvm_commits
+                    else None
+                ),
+            )
+            if entry.compilers
+            else unidentified
+        )
+        arch = entry.arches[0] if entry.arches else other_arch
+        reason = quarantine_skip_reason(
+            entry,
+            device_arch=_probe(arch),
+            compiler_build=_probe(build),
+            today=utc_today(),
+        )
+        assert reason is not None and reason.startswith(
+            f"quarantined: {entry.issue}"
+        ), (entry.test_id, reason)
+        if entry.arches:
+            assert f" on {arch}" in reason, reason
+            assert (
+                quarantine_skip_reason(
+                    entry,
+                    device_arch=_probe(other_arch),
+                    compiler_build=_probe(build),
+                    today=utc_today(),
+                )
+                is None
+            ), entry.test_id
+        if entry.compilers:
+            assert (
+                quarantine_skip_reason(
+                    entry,
+                    device_arch=_probe(arch),
+                    compiler_build=_probe(unidentified),
+                    today=utc_today(),
+                )
+                is None
+            ), entry.test_id
+
+
 def _defines_test(test_file: Path, node_name: str) -> bool:
     """Whether ``test_file`` defines the test function, or the test class,
     ``node_name`` names last."""
@@ -1616,19 +1886,25 @@ def test_codeowners_rules_give_a_path_the_teams_of_its_last_directory_rule():
     assert codeowners_teams(codeowners, "group/other/x.py") == set()
 
 
-def _codeowners() -> str | None:
+def _codeowners() -> str:
     """The repository's CODEOWNERS, from the checkout or, in a sparse one,
-    from git; None when neither has it."""
+    from git. Fails when neither has it: a skip would pass the registry hook
+    having checked no team."""
     file = ROCKE.parents[2] / ".github" / "CODEOWNERS"
     if file.is_file():
         return file.read_text(encoding="utf-8")
-    return _git("show", "HEAD:.github/CODEOWNERS")
+    codeowners = _git("show", "HEAD:.github/CODEOWNERS")
+    if codeowners is None:
+        pytest.fail(
+            f"_codeowners failed - file={file}, expected it in the checkout or "
+            "readable with git show HEAD:.github/CODEOWNERS",
+            pytrace=False,
+        )
+    return codeowners
 
 
 def test_every_record_names_a_team_that_owns_its_test():
     codeowners = _codeowners()
-    if codeowners is None:
-        pytest.skip("this checkout has no .github/CODEOWNERS, in the tree or in git")
     prefix = ROCKE.relative_to(ROCKE.parents[2]).as_posix()
     records = [
         *((entry.path, entry.team) for entry in PENDING),
@@ -1665,18 +1941,18 @@ def test_every_quarantined_test_is_current(request):
     )
 
 
-@pytest.mark.skipif(
-    shutil.which("cmake") is None or shutil.which("ctest") is None,
-    reason="CMake and CTest required",
-)
 # The provider's install paths this audit maps back to the source are POSIX
 # paths only; the registration it audits is the same on every platform.
 @pytest.mark.skipif(
     sys.platform == "win32", reason="the provider's install paths are POSIX paths"
 )
-def test_every_test_file_is_assigned_to_a_ci_entry_or_has_a_recorded_reason(tmp_path):
+def test_every_test_file_is_assigned_to_a_ci_entry_or_has_a_recorded_reason(
+    provider_ctest_layout, tmp_path
+):
     in_limbo, stale = audit(
-        tree_test_files(ROCKE), ci_selected_files(tmp_path), PENDING
+        tree_test_files(ROCKE),
+        ci_selected_files(*provider_ctest_layout, tmp_path),
+        PENDING,
     )
     assert not in_limbo, (
         f"{len(in_limbo)} test files are assigned to no CI entry and are not in "
@@ -1692,9 +1968,10 @@ def test_every_test_file_is_assigned_to_a_ci_entry_or_has_a_recorded_reason(tmp_
 # The template platform/CMakeLists.txt registers each published operation and
 # architecture's GPU reference entry with, and the test file the entry runs.
 _REFERENCE_ENTRY_TEMPLATE = re.compile(
-    r"add_test\((rocke_\$\{_operation\}_gpu_\$\{_arch\}_pytest) \S+ "
-    r'\\"\$\{ROCKE_TEST_CTEST_REL\}tests/'
-    r'(library/tests/test_\$\{_operation\}_pinned_reference\.py)\\"'
+    r"rocke_installed_pytest_entry\(\S+ "
+    r"(rocke_\$\{_operation\}_gpu_\$\{_arch\}_pytest)\b[^)]*?"
+    r'TESTS "\$\{ROCKE_TEST_CTEST_REL\}tests/'
+    r'(library/tests/test_\$\{_operation\}_pinned_reference\.py)"'
 )
 
 
