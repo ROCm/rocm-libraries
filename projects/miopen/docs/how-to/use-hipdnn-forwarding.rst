@@ -79,6 +79,8 @@ When forwarding is on, MIOpen passes these functions to hipDNN:
 * ``miopenConvolutionBackwardData``
 * ``miopenConvolutionBackwardWeights``
 * ``miopenConvolutionBiasActivationForward``
+* ``miopenPoolingForward``
+* ``miopenPoolingBackward``
 
 All other MIOpen functions always run in MIOpen.
 
@@ -200,6 +202,19 @@ What changes when a call is forwarded
 * **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator
   set with ``miopenSetAllocator``, and it doesn't work with HIP stream capture.
+* **Pooling.** The pooling descriptor calls and ``miopenPoolingGetWorkSpaceSizeV2`` always run in
+  MIOpen, and the workspace you size with them is the one hipDNN fills. A forwarded
+  ``miopenPoolingForward`` with ``do_backward`` set writes max-pool indices into that workspace
+  at the width of the descriptor's index type, so a later ``miopenPoolingBackward`` reads them,
+  whichever of the two MIOpen runs. These pooling calls are declined as well:
+
+  * max pooling with an index in mask mode (the default for 2D pooling); call
+    ``miopenSetPoolingWorkSpaceIndexMode`` with ``miopenPoolingWorkspaceIndexImage``
+  * max pooling with an index on NHWC or NDHWC tensors
+  * an index type other than ``miopenIndexUint8`` or ``miopenIndexUint32``
+  * tensors that are not packed NCHW, NHWC, NCDHW or NDHWC, or ``y`` of another shape than the one
+    ``miopenGetPoolingNdForwardOutputDim`` returns
+  * a window larger than the padded input, and max pooling with a pad of the window or more
 
 .. _hipdnn-forwarding-tell-apart:
 
