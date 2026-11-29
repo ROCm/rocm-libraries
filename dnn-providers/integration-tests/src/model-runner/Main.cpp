@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <argparse.hpp>
+#include <hip/hip_runtime.h>
 
 #include "common/PlatformUtils.hpp"
 #include "model-runner/CaseExecutor.hpp"
@@ -47,6 +48,8 @@ namespace
 {
 
 constexpr int EXIT_USAGE = 2;
+// CTest SKIP_RETURN_CODE of the runner tests.
+constexpr int EXIT_SKIP = 77;
 
 const auto PROGRAM_START = std::chrono::steady_clock::now();
 
@@ -890,6 +893,17 @@ int main(int argc, char** argv)
     if(!options)
     {
         return EXIT_USAGE;
+    }
+    const bool needsGpu = !options->list && (options->fuzz || !options->tier.empty());
+    if(needsGpu)
+    {
+        int deviceCount = 0;
+        const hipError_t deviceStatus = hipGetDeviceCount(&deviceCount);
+        if(deviceStatus == hipErrorNoDevice || deviceCount == 0)
+        {
+            std::cout << "No HIP devices available; skipping " << argv[0] << "\n";
+            return EXIT_SKIP;
+        }
     }
     try
     {

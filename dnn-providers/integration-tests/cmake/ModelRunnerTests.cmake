@@ -54,7 +54,8 @@ function(_hipdnn_model_runner_stage_install test_name install_bin install_args l
     endforeach()
     string(APPEND _install_cmd ")\n")
     string(APPEND _install_cmd
-        "set_tests_properties(\"${test_name}\" PROPERTIES LABELS \"${labels}\")\n")
+        "set_tests_properties(\"${test_name}\" PROPERTIES LABELS \"${labels}\""
+        " SKIP_RETURN_CODE 77)\n")
     set_property(GLOBAL APPEND_STRING
         PROPERTY "EXTERNAL_TEST_INSTALL_STAGING_${subdir}"
         "${_install_cmd}")
@@ -132,7 +133,7 @@ function(hipdnn_add_model_runner_test)
     endif()
 
     add_test(NAME ${_test_name} COMMAND hipdnn_model_runner_tests ${_args})
-    set_tests_properties(${_test_name} PROPERTIES LABELS "${_labels}")
+    set_tests_properties(${_test_name} PROPERTIES LABELS "${_labels}" SKIP_RETURN_CODE 77)
 
     _hipdnn_model_runner_stage_install("${_test_name}" "${_install_bin}" "${_install_args}"
         "${_labels}" "${ARG_INSTALL_SUBDIR}")
