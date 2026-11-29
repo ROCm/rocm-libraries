@@ -223,7 +223,9 @@ bool PopulateGraph(const ConvProblem& problem, fe::graph::Graph& graph)
     case GraphKind::BnFwdInference:
     case GraphKind::BnFwdInferenceInvVar:
     case GraphKind::BnBackward:
-    case GraphKind::BnBackwardActivation: break;
+    case GraphKind::BnBackwardActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
 
     if(out == nullptr)

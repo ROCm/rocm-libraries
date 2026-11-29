@@ -431,7 +431,9 @@ miopenStatus_t CheckSolverExists(const BnProblem& problem)
     case GraphKind::ConvFprop:
     case GraphKind::ConvDgrad:
     case GraphKind::ConvWgrad:
-    case GraphKind::ConvBiasActivation: break;
+    case GraphKind::ConvBiasActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     if(limitsActivation && !IsSolverActivation(problem.act))
         return RecordFailure(miopenStatusNotImplemented,
@@ -744,7 +746,9 @@ bool PopulateGraph(const BnProblem& problem, fe::graph::Graph& graph)
     case GraphKind::ConvFprop:
     case GraphKind::ConvDgrad:
     case GraphKind::ConvWgrad:
-    case GraphKind::ConvBiasActivation: break;
+    case GraphKind::ConvBiasActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     return false;
 }

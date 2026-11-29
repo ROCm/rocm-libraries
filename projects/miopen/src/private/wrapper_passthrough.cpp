@@ -930,42 +930,6 @@ extern "C" miopenStatus_t miopenPoolingGetWorkSpaceSizeV2(const miopenPoolingDes
     return miopenPoolingGetWorkSpaceSizeV2_impl(poolDesc, yDesc, workSpaceSize);
 }
 
-extern "C" miopenStatus_t miopenPoolingForward(miopenHandle_t handle,
-                                               const miopenPoolingDescriptor_t poolDesc,
-                                               const void* alpha,
-                                               const miopenTensorDescriptor_t xDesc,
-                                               const void* x,
-                                               const void* beta,
-                                               const miopenTensorDescriptor_t yDesc,
-                                               void* y,
-                                               bool do_backward,
-                                               void* workSpace,
-                                               size_t workSpaceSize)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenPoolingForward);
-    return miopenPoolingForward_impl(
-        handle, poolDesc, alpha, xDesc, x, beta, yDesc, y, do_backward, workSpace, workSpaceSize);
-}
-
-extern "C" miopenStatus_t miopenPoolingBackward(miopenHandle_t handle,
-                                                const miopenPoolingDescriptor_t poolDesc,
-                                                const void* alpha,
-                                                const miopenTensorDescriptor_t yDesc,
-                                                const void* y,
-                                                const miopenTensorDescriptor_t dyDesc,
-                                                const void* dy,
-                                                const miopenTensorDescriptor_t xDesc,
-                                                const void* x,
-                                                const void* beta,
-                                                const miopenTensorDescriptor_t dxDesc,
-                                                void* dx,
-                                                void* workSpace)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenPoolingBackward);
-    return miopenPoolingBackward_impl(
-        handle, poolDesc, alpha, yDesc, y, dyDesc, dy, xDesc, x, beta, dxDesc, dx, workSpace);
-}
-
 extern "C" miopenStatus_t miopenDestroyPoolingDescriptor(miopenPoolingDescriptor_t poolDesc)
 {
     MIOPEN_WRAPPER_DISPATCH(miopenDestroyPoolingDescriptor);
