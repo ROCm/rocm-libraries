@@ -1632,9 +1632,11 @@ _ATTENTION_BUILDS = "library/tests/test_attention_builds.py"
 _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of two LLVM 24 compiler builds: the one CI pins, and
-# one a ROCm install ships.
+# The llvm-project commits of three LLVM 24 compiler builds: the one CI pinned
+# when most records here were measured, the one CI uses since its TheRock
+# update to 38faae63e02b, and one a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
+_LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
@@ -1753,14 +1755,18 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         ),
     ),
     # Keyed by MlaPrefillSpec.fwd_kernel_identity(), the name without the
-    # device's XCD count: the 6- and 8-XCD variants spill the same bytes.
+    # device's XCD count: the 6- and 8-XCD variants spill the same bytes. Keyed
+    # by LLVM major, not commit: CI's compiler moves with each TheRock update,
+    # and two of its builds spill the same bytes.
     *_measured(
         _MLA_PREFILL,
-        _LLVM_24_CI,
+        _LLVM_24,
         "gfx942 bf16 MLA prefill forward, the shipped layout (4 waves, VGPR cap "
-        f"256): {_COMPILER_24} spills this many bytes; the LLVM 24 build of "
-        f"llvm-project {_LLVM_24_ROCM_INSTALL_COMMIT} compiles it with no scratch, "
-        "and LLVM 20 does not accept the -amdgpu-mfma-vgpr-form option it needs",
+        f"256): the LLVM 24 builds of llvm-project {_LLVM_24_CI_COMMIT} and "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT} (CI's, before and after a TheRock "
+        "update) spill this many bytes; the build of "
+        f"{_LLVM_24_ROCM_INSTALL_COMMIT} compiles it with no scratch, and LLVM 20 "
+        "does not accept the -amdgpu-mfma-vgpr-form option it needs",
         (
             "mla_prefill_fwd_gfx942_h128_n128r64v128_rkv512_q32k16_rt32_w4_hpw2_qpw2_bf16",
             12,
