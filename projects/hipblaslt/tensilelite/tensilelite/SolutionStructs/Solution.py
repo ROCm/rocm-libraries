@@ -3521,6 +3521,9 @@ class Solution(collections.abc.Mapping):
       return
 
     if isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
+      # No nt bit here: resolve auto NonTemporalGate to 0 before the scope check reads its bits.
+      if state["NonTemporalGate"] == -1:
+        state["NonTemporalGate"] = 0
       reservedLoadHints = [
         "TemporalHint%s"%ch for ch in _cacheHintLoadTensors
         if state["TemporalHint%s"%ch] == 7
@@ -8787,6 +8790,25 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+
+    # NonTemporalGate -1 (auto): `nt` evicts a line after its first L2 request, so use it only when
+    # every Gate dtype reads a full cache line per request. Otherwise, and without Gate, resolve to 0.
+    if state["NonTemporalGate"] == -1:
+      full = False
+      asmCaps = isaInfoMap[isa].asmCaps
+      if state["ProblemType"]["UseGateResidual"] and state["EnableMatrixInstruction"] \
+          and asmCaps["HasNTModifier"] and not asmCaps.get("HasTHModifier", False):
+        gateList = state["ProblemType"]["GateResidualDataTypeList"] or [state["ProblemType"]["DestDataType"]]
+        lineBytes = isaInfoMap[isa].archCaps["CacheLineBytes"]
+        lanes = state["MatrixInstM"] if state["SourceSwap"] else state["WavefrontSize"] // state["MatrixInstM"]
+        svw = state["StoreVectorWidth"] if state["_VectorStore"] else 1
+        # SourceSwap lanes are VectorWidthA elements apart, so a smaller store width leaves gaps.
+        full = not (state["SourceSwap"] and svw < state["VectorWidthA"])
+        for gate in gateList:
+          laneBytes = svw * gate.numBytes()
+          if min(lineBytes, lanes * laneBytes) * min(1, 16 / laneBytes) < lineBytes:
+            full = False
+      state["NonTemporalGate"] = 4 if full else 0
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
