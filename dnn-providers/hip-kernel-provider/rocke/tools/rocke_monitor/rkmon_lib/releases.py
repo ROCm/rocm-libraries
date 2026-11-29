@@ -19,9 +19,10 @@ container may, so `rk code install` and `rk code back` in the container only ref
 - `root_steps() -> module`: docker/rk_root.py, the container's root steps, loaded once by its path from this package
   (one of code_volume.IMAGE_RUNS: a release's copy is its image's): the code volume's check, as the entry point's root
   step makes it at each start (Volume.problems), and its fix (VOLUME_FIX), which the doctor's row says too.
-- `new_image_fix(then=()) -> Steps`: the fix for code that needs a new image: an image built from the new package
-  (QUICK_BUILD_GUIDE.md), and image.tag set to its tag in your deploy settings file (rkmon_lib/image.py tag_step);
-  THEN, the parts of more steps after those (`rkmon package update`'s next line is the state's).
+- `new_image_fix(then=(), name="") -> Steps`: the fix for code that needs a new image: an image built from the new
+  package (QUICK_BUILD_GUIDE.md), and image.tag set to its tag in your deploy settings file, with image.name set
+  first while NAME, the image name your settings give, is the earlier package's (rkmon_lib/image.py key_steps); THEN,
+  the parts of more steps after those (`rkmon package update`'s next line is the state's).
 - `host_commands(back, environ=os.environ) -> str`: the host's commands that change the container's code, as the
   operator types them (doctor.wrapper_name): `<wrapper> package update`, then `<wrapper> confirm` and `<wrapper>
   apply`, which install a newer package's code, or with BACK `<wrapper> rollback`, which goes back to the code kept.
@@ -80,14 +81,14 @@ def root_steps():
     return module
 
 
-def new_image_fix(then=()) -> Steps:
+def new_image_fix(then=(), name: str = "") -> Steps:
     """The fix for code that needs a new image: see the module's docstring."""
     from . import image
 
     return Steps(
         (
             "build an image from the new package (QUICK_BUILD_GUIDE.md), then",
-            image.tag_step(),
+            *image.key_steps(name),
             *then,
         )
     )

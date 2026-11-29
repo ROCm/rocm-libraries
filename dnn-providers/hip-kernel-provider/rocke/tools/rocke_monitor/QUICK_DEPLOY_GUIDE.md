@@ -97,7 +97,7 @@ repository, read "Several deployments", below, first.
 | 2 | The package, the same version as the image, unpacked in a folder of its own | the image builder | step 4 |
 | 3 | On a host with another deployment: a package folder, a container name and a port of your own (one package folder runs one deployment). On a repository with another deployment: whether this one runs the merge queue (one per repository), an automated reviewer name of its own, and a GitHub account of its own ("Several deployments") | `docker compose ls --all`; `ss -ltn`; the repository's other deployers | step 2 |
 | 4 | The repository, `<org>/<repo>`, which must be public; the folder your project lives in there, from the repository's root (`repository.folder`, such as `projects/my-project`); and your team's scope labels | `gh label list -R <org>/<repo>`; the repository's maintainers | step 2 |
-| 5 | Your GitHub account, and two fine-grained tokens that `<org>` owns, made as [Make the GitHub tokens](#make-the-github-tokens) says: a read-only one and, for live, one that may write. Ask early: `<org>` may have to approve them | GitHub, your account's developer settings | step 5 |
+| 5 | Your GitHub account, and two fine-grained tokens that `<org>` owns, made as [Make the GitHub tokens](#make-the-github-tokens) says: a read-only one and, for live, one that may write, or in its place gh's own sign-in, as that section says. Ask early: `<org>` may have to approve them | GitHub, your account's developer settings | step 5 |
 | 6 | With review automation: an Anthropic API key, or your gateway's address, a token for it, and the header it takes the token in. Each deployment pays for its own reviews: a key or token of its own | the Anthropic Console, or the gateway's owners | steps 5 and 7 |
 | 7 | With tickets: the JIRA site's address, the project's key, the issue type when it is not "Task", and a login that may create tickets there | your JIRA admins | steps 2 and 5 |
 | 8 | With alerts: a Teams Workflows webhook for the channel (the monitor sends Adaptive Cards) | the channel's owner | step 5 |
@@ -123,7 +123,7 @@ again.
 | Expiration | the longest `<org>` allows | the longest `<org>` allows |
 | Repository access | Only select repositories: `<org>/<repo>` | Only select repositories: `<org>/<repo>`, and the develop guard's issue repository when `features.merge_queue.develop_guard.issue_repository` names another one |
 | Repository permissions | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: Read-only | Contents, Issues, Pull requests: Read and write; Metadata: Read-only |
-| Organization permissions | Members: Read-only (who is in the code-owner teams) | none |
+| Organization permissions | Members: Read-only (who is in the code-owner teams), where the token page offers it | none |
 
 The develop guard's issue repository, when it is not `<org>/<repo>`, must be public too, and one that `<org>` owns.
 The read-only token reads the develop issues there as every token reads a public repository, so it is not selected
@@ -132,13 +132,20 @@ needs Issues: Read and write there, and a token can be given only its resource o
 
 When a token expires, its row in `./rkmon doctor` (`GitHub read login` or `GitHub write login`) fails, and its `fix:`
 line names the command that sets it again. Make a new token as this section says, then set it as at step 5:
-`./rkmon login github_read`, or `./rkmon login github_write --with-token`
+`./rkmon login github_read`, or `./rkmon login github_write --with-token`. A write login made with gh's sign-in is set
+again with `./rkmon login github_write`
 ([docs/FAQ.md, "What if a token or login expires?"](docs/FAQ.md#what-if-a-token-or-login-expires)).
 
-`<org>` may require its owners to approve each token: ask early. Until they do, the token reads only public data, and
-the monitor cannot read who is in the code-owner teams. A monitor that has read them keeps the last list, and tries
-again a day later. With no list yet, when the repository's CODEOWNERS file names a team, the first start stops at
-seeding the monitor's state: run `./rkmon start` again once the token is approved.
+`<org>` may require its owners to approve each token: ask early. Until they do, the token reads only public data.
+Where the token page does not offer Members, or until `<org>` approves the read-only token, the monitor cannot read
+who is in the code-owner teams: it keeps the code-owner list it has, and with none it reads code-owner approval from
+GitHub's review decision.
+
+If `<org>` does not approve the token that may write, the write login can be gh's own sign-in instead, as long as
+`<org>` allows the GitHub CLI app: an organization can block it in its settings for third-party apps. That sign-in can
+write to every repository your GitHub account can write to, while the token reaches only the repositories selected for
+it: the token is the narrower choice when `<org>` approves it. Switching later is one command:
+`./rkmon login github_write --with-token` for a token, `./rkmon login github_write` for gh's sign-in.
 
 ## With Claude Code
 
@@ -257,9 +264,11 @@ When the file's image has another tag than your settings name, the load checks i
 It fails when there is no file at IMAGE_FILE, when the image was not built from this package's image recipe, or when
 this network's TLS fails inside it: a FAIL row with its fix, then `FAILED` and the same command again (exit 4). The
 image recipe's fix is `fix: build an image from the new package (QUICK_BUILD_GUIDE.md), then set image.tag in your
-deploy settings file to its tag`. When the file has no image of the name your settings give, there is no row: `FAILED`
-names the images the file has, and its `fix:` line says to set `image.name` to that name and run `./rkmon confirm`, or
-to load the file the build path saved (exit 4). It ends with exit 1 when docker could not load or pull the image.
+deploy settings file to its tag`. When the file has no image of the name your confirmed settings give, there is no
+row: `FAILED` names the images the file has, its `fix:` line says to set `image.name` to that name and run
+`./rkmon confirm`, or to load the file the build path saved, and its `next:` line names what `./rkmon next` names:
+the confirm while a change of your file waits for it (exit 4). It ends with exit 1 when docker could not load or pull
+the image.
 Before step 3, `image load` loads the file and checks nothing: its `next:` line names the step still to do.
 
 ## Step 5: login
@@ -271,19 +280,23 @@ Before step 3, `image load` loads the file and checks nothing: its `next:` line 
 It shows each login and secret your confirmed settings may need, in the order of the table below, each as a row:
 
 - `PASS`: it is set.
-- `FAIL`: it is missing or wrong, and the features its row names need it. Its `fix:` line is the command that sets it.
+- `FAIL`: it is missing or wrong, and the features its row names need it. Its `fix:` line is the command that sets it. A
+  row that says `not known` is a `FAIL` too: its check could not tell, such as whether the read login can push when
+  GitHub's answer says neither. Its `fix:` line names `./rkmon login`, which checks again. One that says
+  `the image's rk logins does not list it` is in an image this package did not build: its `fix:` line names an image
+  built by this package to run.
 - `OFF`: nothing that is on needs it. When a feature in prototype would need it, the row says so, such as
   `features.alerts.mode is prototype: nothing goes out until it is live`.
 - `WARN`: the `atlassian` login, while ticket creation is in prototype and the login is not set. Its row says what the
   login does meanwhile: tickets are prepared without it, and with it `./rkmon check` reads your JIRA project's required
   fields early. Its `fix:` line is `./rkmon login atlassian`.
 
-On a terminal, it asks about each `FAIL` row in turn, such as `claude: set it now?`, and on a yes runs its fix there and
-then: you type the value, or paste it, and nothing is shown; then it shows that row again. `./rkmon login --no-input`
-asks nothing and sets nothing, on a terminal too (with a NAME, `--no-input` is a usage error). It checks the logins
-in the image your confirmed settings name. Once the first start has made the container, the doctor's login rows that
-warn or fail follow, under `The doctor, on the logins:`. After a new confirm, until `./rkmon apply`, one line says
-instead that they come with apply, since the container still runs your earlier settings.
+On a terminal, it asks about each `FAIL` row in turn, such as `claude: set it now?` (not one that says `not known`), and
+on a yes runs its fix there and then: you type the value, or paste it, and nothing is shown; then it shows that row
+again. `./rkmon login --no-input` asks nothing and sets nothing, on a terminal too (with a NAME, `--no-input` is a usage
+error). It checks the logins in the image your confirmed settings name. Once the first start has made the container, the
+doctor's login rows that warn or fail follow, under `The doctor, on the logins:`. After a new confirm, until
+`./rkmon apply`, one line says instead that they come with apply, since the container still runs your earlier settings.
 
 <!-- BEGIN GENERATED: logins
      source: rkmon_lib/secrets_registry.py
@@ -292,7 +305,7 @@ instead that they come with apply, since the container still runs your earlier s
 | Type | Name | Kept for | Installed by | Needed by |
 |---|---|---|---|---|
 | login | `github_read` | the monitor | `rkmon login github_read` | the monitor, always |
-| login | `github_write` | the writer | `rkmon login github_write` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
+| login | `github_write` | the writer | `rkmon login github_write --with-token` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
 | login | `atlassian` | the writer | `rkmon login atlassian` | follow-up tickets; out-of-scope issue tickets |
 | login | `claude` | the monitor | `rkmon login claude` | Claude session |
 | secret | `admin_access_token` | the monitor | `rkmon secret admin_access_token --generate` | admin dashboard |
@@ -302,7 +315,7 @@ instead that they come with apply, since the container still runs your earlier s
 
 | Login | What to make | Repository permissions | Organization permissions |
 |---|---|---|---|
-| `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo> and \<org>'s team members | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
+| `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo>, and \<org>'s team members where the token page offers it | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
 | `github_write` | you: gh's own sign-in, or a fine-grained token you make on GitHub with \<org> as its resource owner, for \<org>/\<repo> and the develop guard's issue repository | Contents, Issues, Pull requests: write; Metadata: read | none |
 
 The monitor watches public repositories: no fine-grained token can read a private repository's check runs.
@@ -332,8 +345,11 @@ say whether the token can write (a server error, a timeout, no network), it ends
 A refusal or an `ERROR` changes nothing; a token that is taken replaces the earlier read login whole.
 
 `./rkmon login github_write --with-token` takes the token that may write, typed without echo or given on stdin.
-Without `--with-token`, it runs gh's own sign-in in place of a token: that login can write to every repository your
-GitHub account can write to.
+Without `--with-token`, it runs gh's own sign-in in place of a token
+([Make the GitHub tokens](#make-the-github-tokens) says how the two differ). Run `./rkmon login github_write`: it
+prints a one-time code, such as `ABCD-EFGH`, and the address to enter it at, `https://github.com/login/device`, then
+waits. Open that address in a browser on any computer, signed in to GitHub as the account the monitor's reviews and
+notices should come from, enter the code, and approve "GitHub CLI". The command then ends with its `SET` line.
 
 `./rkmon login claude` makes one test call with the key, sent as the Claude session sends its requests, and shows its
 row: `PASS` when the call is answered. If the call fails, the outcome is `ERROR`, and the key stays set. In
@@ -350,9 +366,9 @@ a `FAIL`. When a host's own keys change, [README.md, "The hosts' own keys"](READ
 do.
 
 Success: `PASSED: every login and secret your settings need is set`, then `next: step 6, start: ./rkmon start`; with
-`WARN` rows, `PASSED` counts them, such as `(1 warning)`. A login or secret still missing or wrong ends with `FAILED`
-(exit 4), then the same command again; a no to each one left ends with `CANCELLED` (exit 1), then the step to do next.
-Each row names the command that sets it.
+`WARN` rows, `PASSED` counts them, such as `(1 warning)`. A login or secret still missing, wrong or not known ends with
+`FAILED` (exit 4), then the same command again; a no to each one left ends with `CANCELLED` (exit 1), then the step to
+do next. Each row names the command that sets it, or for one not known, the one that checks again or the image to run.
 
 ## Step 6: start
 
@@ -474,7 +490,8 @@ container name, its volumes and the secrets the older package kept in them, and 
 step 6. Do the steps in order. Where a step runs a command of the existing package, it says so; every other command
 is the new package's. Below, FOLDER is the existing package folder, and NEW the new package's folder. To move the
 monitor to another machine, or to run the new deployment beside the existing one first, follow
-"Beside the old monitor, on this host or another machine", below.
+"Beside the old monitor, on this host or another machine", below. A deployment of this package moves to a newer one
+as [QUICK_USER_GUIDE.md, "Move to a new version"](QUICK_USER_GUIDE.md#move-to-a-new-version) says, not by these steps.
 
 1. A deploy settings file. From `FOLDER/docker`, write one from the running monitor, with the existing package's own
    command: `(umask 077; ./rkmon rk settings export > ~/rkmon-deploy.yaml)` (the umask makes the file yours only).
@@ -487,18 +504,21 @@ monitor to another machine, or to run the new deployment beside the existing one
    into a file only you can read, delete the `secret_values` section, and run it again. Step 5 installs them.
 4. The image, then deploy steps 2 and 3. The new package runs on an image built from it
    ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md)), not on the existing monitor's. Set `image.tag` in your file to its
-   tag, and load it first, `./rkmon image load IMAGE_FILE`: the confirm reads the older package's Claude settings with
-   it. Then `./rkmon check --settings ~/rkmon-deploy.yaml` and `./rkmon confirm --settings ~/rkmon-deploy.yaml`, and
-   fix what the confirm's `Claude Code` rows say.
+   tag, and `image.name` to `rocke-monitor` when it names the older package's image. Load the image first,
+   `./rkmon image load IMAGE_FILE`: with no settings confirmed in this package yet, the load only loads it, and the
+   confirm reads the older package's Claude settings with it. Then `./rkmon check --settings ~/rkmon-deploy.yaml` and
+   `./rkmon confirm --settings ~/rkmon-deploy.yaml`, and fix what the confirm's `Claude Code` rows say.
 5. `./rkmon login`. It lists each login and secret still missing, such as the admin dashboard's access token, and
    installs each one. A secret the older package kept under another name counts as set: a start of the container
    copies it, once, to where this package keeps it
    ([README.md, "The one-time move's copies"](README.md#the-one-time-moves-copies)).
-6. `./rkmon apply`. It drains the existing monitor, then makes the container again from this package, on its image,
-   with your settings. The new monitor's start makes the one-time move: it splits the existing monitor's
-   `config.json` by owner, once, and puts the monitor in standby, where it works and sends nothing, even for a feature
-   that is live. The move's report, which shows no private value, is in `./rkmon logs`. Then deploy steps 7 and 8, as
-   the `next:` lines say: `./rkmon doctor` and `./rkmon first-tick`.
+6. `./rkmon apply`. It drains the existing monitor first: it waits for the work in flight to finish, for 60 minutes at
+   most. `./rkmon apply --no-drain` does not wait: the work in flight stops, and starts again later, which suits a
+   monitor in standby, as it sends nothing. Then apply makes the container again from this package, on its image, with
+   your settings. The new monitor's start makes the one-time move: it splits the existing monitor's `config.json` by
+   owner, once, and puts the monitor in standby, where it works and sends nothing, even for a feature that is live. The
+   move's report, which shows no private value, is in `./rkmon logs`. Then deploy steps 7 and 8, as the `next:` lines
+   say: `./rkmon doctor` and `./rkmon first-tick`.
 7. Watch it for a day: `./rkmon status`, `./rkmon doctor`, and the admin dashboard with its "Not sent" list. Then run
    `./rkmon standby off`. That ends the move: `config.json` becomes `config.json.migrated`, read-only, and each older
    copy of a secret goes once that secret is set where this package keeps it; the end names each copy it keeps, with

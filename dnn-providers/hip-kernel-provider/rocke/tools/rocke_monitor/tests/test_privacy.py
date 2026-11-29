@@ -217,6 +217,11 @@ MORE = {
         "closed INC" + "-2026-11-04-9 at 05:40Z",
         '"id": "INC' + '-2026-10-29-5"',
     ],
+    # GitHub's own pages pass one by one, each as its whole path (privacy.GITHUB_PAGES): a page beside one fails
+    privacy.P_URL: [
+        "see https" + "://github.com/login/device/x",
+        "see https" + "://github.com/login/oauth",
+    ],
 }
 # Lines like the narratives above that are facts, data or ranges: none fails.
 CLEAN_DATED = (
@@ -243,6 +248,7 @@ CLEAN = (
     "the admin dashboard http://127.0.0.1:18613/, a lesson L-526, finding N3, SHA-256 and UTF-8, "
     "the incident INC-2026-01-01-7, a <JIRA_PROJECT>-NNNN tag, /home/<user>/x and the team rocke-platform, "
     "gfx942 and gfx950, a CSS colour --muted:#898781, the release github.com/cli/cli/releases, "
+    "GitHub's device page https://github.com/login/device, `https://github.com/login/device`, "
     "a @dataclass, @pytest.mark.slow, jq's @tsv, @dev-a and @acme/team-p, rkmon@localhost, 1.3x faster, a 30 s "
     "timeout, the model GLM-5.3-Flash, | https://cli.github.com | a table cell |."
 )

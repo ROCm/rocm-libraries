@@ -25,7 +25,7 @@ from rkmon_lib.store import Store, empty_state  # noqa: E402
 
 
 HEAD = "a" * 40
-NO_LOGIN = "the GitHub write login is not set (the login github_write: rkmon login github_write)"
+NO_LOGIN = "the GitHub write login is not set (the login github_write: rkmon login github_write --with-token)"
 
 
 def config(mode: str) -> dict:

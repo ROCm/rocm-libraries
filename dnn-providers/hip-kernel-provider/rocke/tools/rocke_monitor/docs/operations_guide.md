@@ -199,7 +199,7 @@ Scripts do the polling, ordering, gates, builds and tests, so an idle tick costs
 | Tell the team channel about a CI-red break with no fix; send the Needs-you decisions | File a proposed ticket (the operator's Approve on the admin dashboard) | Write to JIRA outside its ticket features |
 | Arm auto-merge for a cleared, validated pull request; start an in-depth review the operator approved | Start gate jobs by hand; approve or decline an in-depth review | Ticket CI runner infrastructure (another team owns it) |
 | Post overlap, drift and GPU-test notices; record the owner a posted review proposed | Approve or decline another team's priority request | Push to a git remote |
-| File follow-up tickets for our should-fix items still open on develop after a merge, assigned to the pull request's author | Update the monitor, or move it onto a new image (`rkmon package update`, `rkmon image load`, `rkmon confirm`, `rkmon apply`) | Put a secret in a file the package, git or a log holds |
+| File follow-up tickets for our should-fix items still open on develop after a merge, assigned to the pull request's author | Update the monitor, or move it onto a new image (`rkmon package update`, `rkmon confirm`, `rkmon image load`, `rkmon apply`) | Put a secret in a file the package, git or a log holds |
 
 ---
 
@@ -432,7 +432,7 @@ These are the standing rules, in general form. They always hold.
 23. **Overlapping work has one owner.** When open pull requests add the same code, the posted review proposes one owner, it is recorded, and every other copy gets one overlap notice with the landing order and the rebase that removes it.
 24. **Follow-up tickets.** Our non-trivial 🔴/🟠 items still open on develop after their pull request merged, and agreed follow-up items, get a follow-up ticket, assigned to the pull request's author and linked to the pull request and our comment; a failing test or red CI is a develop issue instead, and nits get nothing. They are filed without asking once confirmed on develop, and only from posted reviews.
 25. **Priority requests wait for the operator.** A request from another team changes nothing until the operator approves it. The monitor never approves or declines one by itself.
-26. **Updates come from a shell.** `rkmon package update`, `rkmon image load`, `rkmon confirm` and `rkmon apply` are the operator's, never the Claude session's.
+26. **Updates come from a shell.** `rkmon package update`, `rkmon confirm`, `rkmon image load` and `rkmon apply` are the operator's, never the Claude session's.
 
 <a id="glossary"></a>
 ## Glossary

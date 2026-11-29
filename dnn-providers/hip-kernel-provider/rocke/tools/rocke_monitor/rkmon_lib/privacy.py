@@ -119,6 +119,9 @@ GITHUB_ORG = "ROCm"
 GITHUB_PUBLIC = (
     "cli/cli",
 )  # the GitHub CLI's official releases, which the image build fetches gh from (deploy.GH_RELEASES)
+# GitHub's own public pages the package names, each as its whole path: the device page, where the one-time code of gh's
+# own sign-in is entered (QUICK_DEPLOY_GUIDE.md, step 5).
+GITHUB_PAGES = ("login/device",)
 # Hosts that are never internal: this machine, the reserved example names (RFC 2606, RFC 6761) and the reserved
 # documentation addresses (RFC 5737: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24).
 LOCAL_HOSTS = re.compile(
@@ -1213,13 +1216,13 @@ def _value_rx(label: str, value: str) -> re.Pattern:
 
 def _public_url(host: str, path: str) -> bool:
     """Whether a URL's HOST, with its PATH, names nothing private: this machine, a reserved example name or
-    documentation address (LOCAL_HOSTS), a public site (PUBLIC_SITES), or GitHub's own organisation or a public
-    repository there (GITHUB_ORG, GITHUB_PUBLIC). A host built at run time (a format field, a shell variable, a
-    pattern: TEMPLATED) names none. A host with a <placeholder> in it names nothing when its fixed part names nothing:
-    with its placeholders and its port taken out, what remains is nothing or a top-level domain alone (`<host>`,
-    `<host>:<port>`, `<company>.com`), or its placeholder is the site's label in an internal product's domain
-    (`<site>.atlassian.net`, INTERNAL_PRODUCTS). Any other is the host its fixed part names, and is checked as that
-    host: `<site>.example.com` is example.com, `<site>.corp-example.net` is corp-example.net.
+    documentation address (LOCAL_HOSTS), a public site (PUBLIC_SITES), or GitHub's own organisation, a public repository
+    there or one of its own public pages (GITHUB_ORG, GITHUB_PUBLIC, GITHUB_PAGES). A host built at run time (a format
+    field, a shell variable, a pattern: TEMPLATED) names none. A host with a <placeholder> in it names nothing when its
+    fixed part names nothing: with its placeholders and its port taken out, what remains is nothing or a top-level
+    domain alone (`<host>`, `<host>:<port>`, `<company>.com`), or its placeholder is the site's label in an internal
+    product's domain (`<site>.atlassian.net`, INTERNAL_PRODUCTS). Any other is the host its fixed part names, and is
+    checked as that host: `<site>.example.com` is example.com, `<site>.corp-example.net` is corp-example.net.
     """
     h = host.lower().split("@")[-1]
     if HOST_PLACEHOLDER.search(h):
@@ -1239,9 +1242,11 @@ def _public_url(host: str, path: str) -> bool:
     if h in ("github.com", "www.github.com", "raw.githubusercontent.com"):
         first = (path.split("/")[1:2] or [""])[0]
         two = "/".join(path.split("/")[1:3])
+        page = path.rstrip(".,;:").strip("/")  # a sentence's stop is not the path's
         return (
             first == GITHUB_ORG
             or two in GITHUB_PUBLIC
+            or page in GITHUB_PAGES
             or path in ("", "/")
             or bool(TEMPLATED.search(first))
         )

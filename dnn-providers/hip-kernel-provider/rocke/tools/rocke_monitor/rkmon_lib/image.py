@@ -226,13 +226,40 @@ def new_image_steps(program_name: str) -> tuple:
     return (tag_step(), ", then", Command((program_name, "confirm")))
 
 
+def _deploy_edit(key: str, value):
+    """An edit of KEY in your deploy settings file, to VALUE (rkmon_lib/checks.py Edit; deploy_tree.FILE's words)."""
+    from .checks import Edit
+    from .deploy_tree import FILE
+
+    return Edit(key, FILE, value)
+
+
 def tag_step():
     """The step that names a new image to a deployment: image.tag set to its tag in your deploy
     settings file (rkmon_lib/checks.py Edit), the one home of its words for every fix that leads to a new image
-    (new_image_steps; rkmon_lib/releases.py new_image_fix)."""
-    from .checks import Described, Edit
+    (new_image_steps; key_steps)."""
+    from .checks import Described
 
-    return Edit("image.tag", "your deploy settings file", Described("its tag"))
+    return _deploy_edit("image.tag", Described("its tag"))
+
+
+def earlier_name(name: str) -> bool:
+    """Whether NAME, the image name a deployment's settings give (image.name), is the name the earlier package gave
+    its images (from_layout1.IMAGE_NAME), which no image of this package has: a new image needs image.name too.
+    """
+    from .from_layout1 import IMAGE_NAME
+
+    return name == IMAGE_NAME
+
+
+def key_steps(name: str = "") -> tuple:
+    """The steps that name a new image of this package to a deployment whose settings give the image name NAME ("":
+    not known), each key with the value to set: image.name set to DEFAULT_NAME while NAME is the earlier package's
+    (earlier_name), then image.tag set to its tag (tag_step). The parts of a checks.Steps (rkmon_lib/releases.py
+    new_image_fix)."""
+    if not earlier_name(name):
+        return (tag_step(),)
+    return (_deploy_edit("image.name", DEFAULT_NAME), "and", tag_step())
 
 
 def describe(labels: dict) -> str:

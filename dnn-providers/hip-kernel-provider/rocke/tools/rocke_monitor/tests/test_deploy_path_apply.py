@@ -1193,28 +1193,31 @@ class TestApply(DeployPathCase):
 
     def test_a_drain_that_runs_out_of_time_changes_nothing(self):
         """A drain that runs out of time (--timeout-minutes; rk drain lifts it then): ERROR, exit 1, nothing changed,
-        and the command with twice the time, or later."""
+        and the command with twice the time, or later; while the monitor says it is in standby, which sends nothing,
+        apply --no-drain."""
         rows, made, was = self.change_waits()
         timeout = (
-            "drain: nothing new starts; the work in flight finishes first (up to 0 minutes): 2 reviews\n"
-            "DRAIN TIMEOUT after 0 minutes: 2 reviews still in flight; the drain is lifted"
+            "drain: nothing new starts; the work in flight finishes first (up to 0.0001 minutes): 2 reviews\n"
+            "DRAIN TIMEOUT after 0.0001 minutes: 2 reviews still in flight; the drain is lifted"
         )
-        self.answer([[r"rk drain --timeout-minutes 0.0001$", timeout, 1], *rows])
+        drained = [r"rk drain --timeout-minutes 0.0001$", timeout, 1]
+        self.answer([drained, *rows])
         dotenv = self.pkg / deliver.ENV_FILE
         ran = dotenv.read_text(encoding="utf-8")
+        error = "ERROR: the work in flight did not finish within 0.0001 minutes; the drain is lifted; nothing changed"
         rc, out, err = self.rkmon(
             "apply", "--timeout-minutes", "0.0001", **self.running()
         )
         self.assertEqual(rc, 1, out + err)
         self.assertIn(
-            "\n  DRAIN TIMEOUT after 0 minutes: 2 reviews still in flight; the drain is lifted\n",
+            "\n  drain: nothing new starts; the work in flight finishes first (up to 0.0001 minutes): 2 reviews\n"
+            "  DRAIN TIMEOUT after 0.0001 minutes: 2 reviews still in flight; the drain is lifted\n",
             out,
         )
         self.assertTrue(
             out.endswith(
                 finished(
-                    "ERROR: the work in flight did not finish within 0.0001 minutes; the drain is lifted; nothing "
-                    "changed",
+                    error,
                     f"next: {self.w} apply --timeout-minutes 0.0002, or {self.w} apply later",
                 )
             ),
@@ -1224,6 +1227,25 @@ class TestApply(DeployPathCase):
         self.assertEqual(self.called(*none), [-1] * len(none))
         self.assertEqual(dotenv.read_text(encoding="utf-8"), ran)
         self.assertIsNone(records.read(self.pkg).under_way)
+        # In standby: apply --no-drain is the way on.
+        standby = {"applied": {"fingerprint": was.fingerprint}, "standby": True}
+        self.answer([drained, [r"rk applied --json$", json.dumps(standby), 0], *rows])
+        rc, out, err = self.rkmon(
+            "apply", "--timeout-minutes", "0.0001", **self.running()
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertTrue(
+            out.endswith(
+                finished(
+                    error,
+                    f"next: {self.w} apply --no-drain (the monitor is in standby and sends nothing: the work in "
+                    "flight stops, and starts again later)",
+                )
+            ),
+            out,
+        )
+        self.assertEqual(self.called(*none), [-1] * len(none))
+        self.assertEqual(dotenv.read_text(encoding="utf-8"), ran)
 
     def test_apply_with_no_drain_drains_nothing(self):
         """apply --no-drain (apply's step 2): no drain, so the reviews in flight stop with the restart and start again

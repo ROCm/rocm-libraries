@@ -294,7 +294,7 @@ class TestNext(DeployPathCase):
             [r"compose ps -a -q rkmon$", "0123456789ab", 0],
             [r"compose ps -q rkmon$", "0123456789ab", 0],
             [r"inspect --format \{\{\.State\.StartedAt\}\}", "2026-11-15T09:00:00Z", 0],
-            [r"rk logins --json", "[]", 0],
+            [r"rk logins --json", json.dumps(self.login_rows()), 0],
             [r"rk stopped$", "", 1],
         ]
 

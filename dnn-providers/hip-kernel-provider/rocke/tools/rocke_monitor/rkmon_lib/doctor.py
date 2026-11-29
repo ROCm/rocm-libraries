@@ -227,14 +227,17 @@ def clone_fix(cfg: dict, environ=os.environ) -> Steps:
     )
 
 
-def gh_login_fix(side: str, environ=os.environ) -> Command:
-    """The command that logs in the GitHub login of SIDE (gh's READ or WRITE), as the operator types it on the host:
-    that login's own (`<wrapper> login github_read`, `<wrapper> login github_write`: secrets_registry.set_command).
-    The session and its agents read with the read login (gh.settings)."""
+def gh_login_fix(side: str, environ=os.environ, words: str = ""):
+    """The fix that logs in the GitHub login of SIDE (gh's READ or WRITE), as the operator types it on the host: that
+    login's own command (`<wrapper> login github_read`, `<wrapper> login github_write --with-token`:
+    secrets_registry.set_command), then WORDS about it, and for the write login its other way in, gh's own sign-in
+    (secrets_registry.command_fix); the Command alone when nothing follows it. The session and its agents read with
+    the read login (gh.settings)."""
     from . import secrets_registry as sr
 
     (name,) = [n for n, s in sr.GH_SIDES.items() if s == side]
-    return Command((wrapper_name(environ), *sr.set_command(sr.entry({}, name))))
+    command = Command((wrapper_name(environ), *sr.set_command(sr.entry({}, name))))
+    return sr.command_fix(command, *((words,) if words else ()))
 
 
 def check_again(environ=os.environ) -> Command:
@@ -698,7 +701,7 @@ def prerequisites(cfg: dict | None) -> list[Check]:
     )  # the read login: every read of the toolkit, the session's and the jobs'
     dirs = gh_mod.login_dirs(cfg or {})
     split = bool(dirs["read"]) and not dirs.get("unsplit")
-    login = (gh_login_fix(gh_mod.READ if split else gh_mod.WRITE),)
+    side = gh_mod.READ if split else gh_mod.WRITE
     if not g["found"]:
         out.append(
             _pre(
@@ -737,13 +740,13 @@ def prerequisites(cfg: dict | None) -> list[Check]:
         )
         fix = None
         if not g["logged_in"]:
-            fix = Steps(login)
+            fix = gh_login_fix(side)
         elif me and g["login"] != me:
             found += f"; the configured login is {me}"
             fix = Steps(
                 (
-                    *login,
-                    f"to log in as {me}; or",
+                    *gh_login_fix(side, words=f"to log in as {me}").parts,
+                    "; or",
                     *settings_parts("operator.github_login", g["login"]),
                 )
             )
@@ -2028,17 +2031,16 @@ def gh_split_checks(cfg: dict, check=None) -> list[Check]:
             )
         ]
     out = []
-    logins = {side: gh_login_fix(side) for side in gh_mod.BOTH}
     may = " and ".join(ghlogins.ABILITY[k] for k in ghlogins.write_needs(cfg))
     fixes = {
-        "read": Steps((logins["read"], "with a read-only token (the repo read only)")),
-        "session": Steps(
-            (
-                logins["read"],
-                "with a read-only token (the session and its agents read with the read login)",
-            )
+        "read": gh_login_fix(
+            gh_mod.READ, words="with a read-only token (the repo read only)"
         ),
-        "write": Steps((logins["write"], f"with a token that may {may}")),
+        "session": gh_login_fix(
+            gh_mod.READ,
+            words="with a read-only token (the session and its agents read with the read login)",
+        ),
+        "write": gh_login_fix(gh_mod.WRITE, words=f"with a token that may {may}"),
     }
     needs = {  # what a side with no login blocks, and the write side while its login may not comment
         "read": "every GitHub read",
@@ -2055,8 +2057,8 @@ def gh_split_checks(cfg: dict, check=None) -> list[Check]:
                 Check(
                     name,
                     "OFF",
-                    "none: nothing that is on writes to GitHub (the write login is needed once review automation or the "
-                    f"merge queue goes live: {logins['write']})",
+                    "none: nothing that is on writes to GitHub; the write login is needed once review automation or the "
+                    f"merge queue goes live: {gh_login_fix(gh_mod.WRITE)}",
                 )
             )
             continue

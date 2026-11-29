@@ -166,7 +166,7 @@ class TestLogins(Base):
         text = logins.text(list(r.values()), "./rkmon")
         for fix in (
             "login github_read",
-            "login github_write",
+            "login github_write --with-token (or gh's own sign-in: the same command without --with-token)",
             "login claude",
             "secret admin_access_token --generate",
             "secret teams_webhook",
@@ -220,6 +220,84 @@ class TestLogins(Base):
                 "writer can push but not comment: rk post and every other write fail"
             ),
             r["found"],
+        )
+
+    def test_a_github_login_whose_check_cannot_tell_is_a_to_do(self):
+        """A GitHub login whose probe cannot tell what it is judged by is UNKNOWN, a to-do: its row says what is not
+        known, then the probe's answers, and its fix is deploy step 5, which checks again; the summary counts it, as
+        not known, and rk logins exits 1. The read login: whether it can push while GitHub refuses the comment and says
+        nothing of the push, whether it can comment or push while it says nothing of either. The write login: what it
+        is judged by that GitHub says nothing of; whether it can push is not asked while nothing that is on pushes.
+        """
+        shape = "HTTP 422 for the request's shape: it says nothing of the login"
+        why = f"a comment: HTTP 403: refused; a push: {shape}"
+        read = {
+            "login": "reader",
+            "can_comment": False,
+            "can_push": None,
+            "can_write": None,
+            "why": why,
+        }
+        r = self.rows({"read": read})["github_read"]
+        self.assertEqual(
+            (r["state"], r["found"]), ("UNKNOWN", f"whether reader can push: {why}")
+        )
+        self.assertEqual(
+            logins.text([r], "./rkmon"),
+            f"1. UNKNOWN    github_read: {r['what']}; needed by {sr.ALWAYS_WORDS}\n"
+            f"   whether reader can push: {why}\n"
+            "   fix: ./rkmon login checks again\n"
+            "\n1 to do: github_read (not known)",
+        )
+        cfg = dict(self.cfg, features={})
+        with mock.patch.object(
+            ghlogins, "check", return_value=({"sides": {"read": read}}, True)
+        ), mock.patch.object(
+            atlassian, "status", return_value={"found": False, "logged_in": False}
+        ), mock.patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as out:
+            self.assertEqual(logins.main(cfg, wrapper="./rkmon"), 1)
+        self.assertTrue(
+            out.getvalue().endswith(
+                "to do: github_read (not known), claude, admin_access_token\n"
+            ),
+            out.getvalue(),
+        )
+        silent = dict(read, can_comment=None, why="gh did not run: no such file: gh")
+        r = self.rows({"read": silent})["github_read"]
+        self.assertEqual(
+            (r["state"], r["found"]),
+            (
+                "UNKNOWN",
+                "whether reader can comment or push: gh did not run: no such file: gh",
+            ),
+        )
+        write = {
+            "login": "writer",
+            "can_comment": True,
+            "can_push": None,
+            "can_write": True,
+            "why": f"a comment: HTTP 422 (Validation Failed): allowed; a push: {shape}",
+        }
+        sides = {"read": dict(read, can_push=False, can_write=False), "write": write}
+        merging = {
+            "review_automation": {"mode": "live"},
+            "merge_queue": {"enabled": True, "mode": "live", "auto_merge": "enabled"},
+        }
+        r = self.rows(sides, merging)
+        self.assertEqual(r["github_read"]["state"], "SET")
+        self.assertEqual(
+            (r["github_write"]["state"], r["github_write"]["found"]),
+            ("UNKNOWN", f"whether writer can push: {write['why']}"),
+        )
+        self.assertIn(
+            "github_write (not known)", logins.text(list(r.values()), "./rkmon")
+        )
+        r = self.rows(sides, {"review_automation": {"mode": "live"}})["github_write"]
+        self.assertEqual(
+            (r["state"], r["found"]),
+            ("SET", "writer can comment; whether it can push is not known"),
         )
 
     def test_an_ssh_key_is_wrong_while_its_host_s_own_key_is_not_recorded(self):
@@ -594,7 +672,7 @@ class TestSecretSet(Base):
         for name, why in (
             (
                 "github_write",
-                "github_write is a login: rkmon login github_write sets it",
+                "github_write is a login: rkmon login github_write --with-token sets it",
             ),
             ("github_read", "github_read is a login: rkmon login github_read sets it"),
             (
@@ -911,7 +989,7 @@ class TestReadLogin(Base):
         self.assertIn(
             "op-login can write to acme/widgets (HTTP 422 (validation): writes are allowed); the read login must "
             "not fix: on GitHub, make a fine-grained token with acme as its resource owner that only reads "
-            "acme/widgets and acme's team members, then ./rkmon login github_read",
+            "acme/widgets, and acme's team members where the token page offers it, then ./rkmon login github_read",
             said,
         )
         self.assertEqual(len(logged), 1)

@@ -134,7 +134,9 @@ class TestImage(DeployPathCase):
         """Deploy step 4: an image that is not here, was not built from this package's image recipe (its
         own copies of the files an image keeps are not this package's: code_volume.IMAGE_BOUND), or does not trust
         this network's TLS is FAILED, exit 4, with the command again; a file that has no image of the name the
-        settings give is FAILED too, its fix naming the key and the name of the image in it.
+        settings give is FAILED too, its fix naming the key and the name of the image in it, then the confirm, which a
+        new name takes effect with, and its next line the state's, as rkmon next's: with nothing left to confirm, the
+        start.
         """
         self.confirmed()
         self.answer([[r"image inspect", "", 1]])
@@ -211,7 +213,7 @@ class TestImage(DeployPathCase):
         self.assertEqual(rc, 4, out + err)
         said = one_line(out)
         self.assertIn(
-            f"FAILED: {other} has no rocke-monitor image (ubuntu:26.04): your deploy settings name "
+            f"FAILED: {other} has no rocke-monitor image (ubuntu:26.04): the settings you confirmed name "
             "rocke-monitor (image.name)",
             said,
         )
@@ -220,9 +222,10 @@ class TestImage(DeployPathCase):
             "file the build path saved (QUICK_BUILD_GUIDE.md)",
             said,
         )
-        self.assertTrue(
-            out.endswith("\n" + finished(f"next: {self.w} image load {other}")), out
-        )
+        # The wrong file loaded, and nothing left to confirm: the next line is the state's, as rkmon next's.
+        then = one_line(self.rkmon("next")[1]).rsplit(" next: ", 1)[1]
+        self.assertEqual(then, f"step 6, start: {self.w} start")
+        self.assertTrue(out.endswith("\n" + finished(f"next: {then}")), out)
 
     def test_the_image_check_changes_nothing(self):
         """rkmon image check checks the image here and changes nothing: PASSED, then the state's next line,
@@ -369,7 +372,7 @@ class TestImage(DeployPathCase):
         self.assertEqual(rc, 4, out + err)
         said = one_line(out)
         self.assertIn(
-            "has no team/rkmon image (rocke-monitor:rkmon-test): your deploy settings name team/rkmon "
+            "has no team/rkmon image (rocke-monitor:rkmon-test): the settings you confirmed name team/rkmon "
             "(image.name)",
             said,
         )
@@ -412,6 +415,37 @@ class TestImage(DeployPathCase):
         rc, out, err = self.rkmon("image", "check", FAKE_DOCKER_RUNNING="1")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("PASSED: team/rkmon:new suits this package", out)
+
+    def test_a_load_before_the_confirm_of_a_new_name_names_the_confirm(self):
+        """A load looks for the image your confirmed settings name, so image.name edited in your file and not confirmed
+        yet fails the load: FAILED, exit 4, its next line the confirm, as rkmon next's, with the confirm's step until
+        deploy step 8 has passed, and without it after.
+        """
+        self.confirmed()
+        self.write_settings(image_name="team/rkmon")
+        (self.home / "img.tar.gz").write_text("x")
+        for ticked, then in (
+            (False, f"step 3, confirm: {self.w} confirm"),
+            (True, f"{self.w} confirm"),
+        ):
+            with self.subTest(ticked=ticked):
+                if ticked:
+                    records.first_tick(
+                        self.pkg, records.FirstTick("2026-01-01T00:00:00Z")
+                    )
+                self.answer([[r"^load -i", "Loaded image: team/rkmon:rkmon-test", 0]])
+                rc, out, err = self.rkmon(
+                    "image", "load", str(self.home / "img.tar.gz")
+                )
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn(
+                    "has no rocke-monitor image (team/rkmon:rkmon-test): the settings you confirmed name "
+                    "rocke-monitor (image.name)",
+                    one_line(out),
+                )
+                self.assertTrue(out.endswith("\n" + finished(f"next: {then}")), out)
+                rc, out, err = self.rkmon("next")
+                self.assertIn(rewrapped(f"next: {then}"), out)
 
     def test_each_image_command_ends_with_one_outcome(self):
         """Deploy step 4's other outcomes: a load before any confirm is LOADED, then the state's next line;

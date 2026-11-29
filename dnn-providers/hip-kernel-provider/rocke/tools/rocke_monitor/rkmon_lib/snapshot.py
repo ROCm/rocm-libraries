@@ -682,8 +682,8 @@ def _codeowners_refused(cfg: dict, exc: Exception) -> str:
     org = codeowner_org(cfg)
     return (
         f"FEATURE_SKIPPED code-owner approvals: the read login cannot read {org}'s team members ({str(exc)[:160]}): "
-        f"it needs Members: read on {org}; until then the queue knows a PR's code-owner approvals only from GitHub's "
-        f"review decision (fix: {ghlogins.read_token_fix(cfg['repo'])})"
+        "until it can, the queue knows a PR's code-owner approvals only from GitHub's review decision "
+        f"(fix: {ghlogins.read_token_fix(cfg['repo'])})"
     )
 
 

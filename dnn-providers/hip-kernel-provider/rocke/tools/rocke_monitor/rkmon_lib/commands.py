@@ -760,7 +760,7 @@ _BUILT_SETTINGS = Option(
 )
 _WALK_CODES = (
     "0 every login and secret your settings need is set; 1 you said no to each one left, or the logins could not be "
-    "read; 2 usage error; 3 there is no image yet; 4 a login or secret is missing or wrong"
+    "read; 2 usage error; 3 there is no image yet; 4 a login or secret is missing, wrong or not known"
 )
 
 TABLE = (
@@ -1261,8 +1261,8 @@ TABLE = (
             ),
             Option(
                 ("--with-token",),
-                "a GitHub login's token, from stdin or typed without echo: github_write's in place of its browser "
-                "flow; github_read takes one either way",
+                "a GitHub login's token, from stdin or typed without echo: github_write's in place of gh's own "
+                "sign-in; github_read takes one either way",
             ),
         ),
         usage="[--no-input | NAME [--with-token]]",
@@ -1272,7 +1272,9 @@ TABLE = (
             "each one comes from your confirmed settings, read here, and its state from the volumes. One that only a "
             "feature in prototype would need is off, and its row says prototype; but one used meanwhile, the "
             "atlassian login while ticket creation is in prototype, is a warning while it is not set, and its row "
-            "says what for. On a terminal, unless --no-input, it offers to set each missing one, then shows its row "
+            "says what for. One whose check cannot tell, such as whether the read login can push when GitHub's "
+            "answer says neither, is not known: it is left to do, and its fix, {program} login, checks again. On a "
+            "terminal, unless --no-input, it offers to set each missing one, then shows its row "
             "again; for an ssh key that is set while its host's own key is not "
             "recorded, as one the one-time move copies, it shows that key, and records it once you accept it. Its rk "
             "commands run in a one-off container of the image "
@@ -1294,6 +1296,10 @@ TABLE = (
                 "the read login: a token that can only read, typed or from stdin",
             ),
             ("login github_write --with-token", "the write login, from a token"),
+            (
+                "login github_write",
+                "the write login, by gh's own sign-in: it prints a one-time code and the address to enter it at",
+            ),
         ),
         exit=(
             _WALK_CODES
@@ -1481,8 +1487,8 @@ TABLE = (
             Option(
                 ("--from",),
                 "the newer package: a folder, or a tarball the package build made; FOLDER.prev goes back to the "
-                "package it replaced (default: the newest commit of the branch your settings file's updates section "
-                "names)",
+                "package kept there, the way back (default: the newest commit of the branch your settings file's "
+                "updates section names)",
                 metavar="DIR|TARBALL",
             ),
             Option(
@@ -1498,10 +1504,11 @@ TABLE = (
         ),
         details=(
             "It puts the newer package in the folder's place and keeps the folder it replaced beside it, as "
-            "FOLDER.prev: the way back. Your docker/.env, the override, the host's records and the other local files "
-            "of docker/ come along as they are. With no --from, git on this host fetches the package's folder alone, "
-            "from the newest commit of the branch the updates section of your settings file names ({program} "
-            "template section updates prints it).\n\n"
+            "FOLDER.prev: the way back. While the container still runs the package in FOLDER.prev, not the "
+            "folder's, as before the apply of an update, FOLDER.prev stays the way back instead. Your docker/.env, "
+            "the override, the host's records and the other local files of docker/ come along as they are. With no "
+            "--from, git on this host fetches the package's folder alone, from the newest commit of the branch the "
+            "updates section of your settings file names ({program} template section updates prints it).\n\n"
             "It says when the new package needs a new image. The new code runs once {program} confirm and {program} "
             "apply have put it in place: the next line names the command to run first."
         ),
@@ -1510,7 +1517,7 @@ TABLE = (
             ("package update --from ~/package.tgz", "from a newer package's tarball"),
             (
                 "package update --from ~/rocke_monitor.prev",
-                "back to the package it replaced",
+                "back to the package kept there",
             ),
             (
                 "package update --from .. --folder ~/rocke_monitor",

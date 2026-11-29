@@ -134,7 +134,7 @@ runs):
 | To stop | `docker/rkmon stop` | Stops the monitor, then the container, which stays stopped, across reboots too, until `docker/rkmon start` |
 | To stop after the work in flight | `docker/rkmon stop --drain` | Lets the work in flight finish, then stops as `docker/rkmon stop` does |
 | To start | `docker/rkmon start` | Starts the container with the settings you confirmed: [QUICK_DEPLOY_GUIDE.md, "Step 6: start"](../QUICK_DEPLOY_GUIDE.md#step-6-start) |
-| To change the image | `docker/rkmon image load IMAGE_FILE` (or `image pull`), `image.tag` set to its tag, then `docker/rkmon confirm` and `docker/rkmon apply` | Makes the container again on the new image, or puts back what ran before (`ROLLED BACK`) |
+| To change the image | `image.tag` set to its tag, `docker/rkmon confirm`, `docker/rkmon image load IMAGE_FILE` (or `image pull`), then `docker/rkmon apply` | Makes the container again on the new image, or puts back what ran before (`ROLLED BACK`) |
 | To kill | `docker/rkmon rk kill` | `rk kill` in the container; the container stays up, and nothing comes back by itself |
 | To remove | `docker/rkmon remove` | Removes the container; its volumes stay, unless `--delete-data` |
 

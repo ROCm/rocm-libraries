@@ -73,6 +73,8 @@ DRAIN = r"rkmon\.py drain( |$)"
 # which the host does not import: its imports are the container's), which tells that exit 1 from a traceback's
 # (Wrapper.drain)
 UNDRAINED = "UNDRAINED"
+# Why apply --no-drain is the way on for a monitor in standby, once its drain ran out of time (Wrapper.drain)
+NO_DRAIN_IN_STANDBY = "the monitor is in standby and sends nothing: the work in flight stops, and starts again later"
 # How long apply and rollback wait for rk provision in the running container (Wrapper.provision_now), in minutes: long
 # enough for its longest step, the repository cloned again when its clone has gone missing, on a slow network, then the
 # local review loop's checks (about two minutes). The start's own run has no limit.
@@ -96,6 +98,12 @@ LOGIN_IN_USE = {
     "atlassian": "the next JIRA call uses it",
     "claude": "the Claude session reads it when it next starts",
 }
+# The words after `gh-write auth login` with which `rkmon login github_write` logs the writer in to GitHub (GH_HOST):
+# with --with-token, the token on stdin; else gh's own sign-in (GH_SIGN_IN), given each answer gh would ask for: git
+# over HTTPS, the browser's flow and the scopes the monitor needs (doctor.gh_needed_scopes). Both run with no terminal,
+# so gh asks nothing: the sign-in prints a one-time code and the address to enter it at, and waits until it is entered.
+GH_HOST = ("--hostname", "github.com")
+GH_SIGN_IN = (*GH_HOST, "--git-protocol", "https", "--web", "--scopes", "read:org,repo")
 
 
 def quote(word: str) -> str:
@@ -1459,10 +1467,11 @@ class Wrapper:
 
     def monitor_answer(self, ask=None):
         """What the running monitor says it runs (state_facts.Monitor), as `rk applied --json` answers: the
-        fingerprint of its applied record, whether it is in standby, and whether a pause you set is on. An older
-        package's rk, which has no such command (older_rk), runs none of your confirmed settings, and has no
-        standby: ("", False, False). NoAnswer when rk refuses (its applied record cannot be read) or gives no answer it
-        can read. ASK: what asks rk, a function of its words that returns (exit code, output); quiet_inside by default.
+        fingerprint of its applied record, whether it is in standby, whether a pause you set is on, and the record's
+        package version. An older package's rk, which has no such command (older_rk), runs none of your confirmed
+        settings, and has no standby: ("", False, False, ""). NoAnswer when rk refuses (its applied record cannot be
+        read) or gives no answer it can read. ASK: what asks rk, a function of its words that returns (exit code,
+        output); quiet_inside by default.
         """
         rc, out = (ask or self.quiet_inside)("rk", "applied", "--json")
         if older_rk(rc, out):
@@ -1475,19 +1484,40 @@ class Wrapper:
             str(applied.get("fingerprint") or ""),
             bool(said.get("standby")),
             bool(said.get("paused")),
+            str(applied.get("package_version") or ""),
         )
 
-    def says_standby(self) -> bool:
+    def says_standby(self, running: bool = False) -> bool:
         """Whether the monitor says it is in standby (monitor_answer), asked in a one-off container of the logins'
         walk (walk_inside), as rk web-host-install runs: before the first start too, and with the container stopped,
-        where the deployment's state does not show standby. False with no answer it can read. Read-only, and not
-        printed.
+        where the deployment's state does not show standby; RUNNING: in the running container, as a drain that ran out
+        of time asks (drain). False with no answer it can read. Read-only, and not printed.
         """
+        ask = None if running else (lambda *a: self.walk_inside(*a, quiet=True))
         try:
-            answer = self.monitor_answer(lambda *a: self.walk_inside(*a, quiet=True))
+            answer = self.monitor_answer(ask)
         except NoAnswer:
             return False
         return answer.standby
+
+    def applied_answer(self):
+        """What this folder's running container last applied, for package update (package_update.update's APPLIED):
+        the fingerprint and the package version of its applied record (monitor_answer), as package_update.Applied;
+        package_update.OLDER while it runs an older package's code (older_rk); an empty Applied while that is not
+        known: no container of this folder's runs (none is asked then), or its answer cannot be read. Read-only, and
+        not printed.
+        """
+        pu = self.lib("package_update")
+        if self.whose() != self.lib("identity").OURS or not self.running():
+            return pu.Applied()
+        said = self.quiet_inside("rk", "applied", "--json")
+        if older_rk(*said):
+            return pu.OLDER
+        try:
+            answer = self.monitor_answer(lambda *words: said)
+        except NoAnswer:
+            return pu.Applied()
+        return pu.Applied(answer.loaded_fingerprint, answer.loaded_version)
 
     def abspath(self, path: str) -> str:
         path = os.path.expanduser(path)
@@ -2319,8 +2349,7 @@ class Wrapper:
         ):
             rows = self.logins_rows()
             if rows is not None:
-                unset = self.lib("confirm").UNSET
-                left = [r["name"] for r in rows if r["state"] in unset]
+                left = self.lib("logins").to_do(rows)
                 checks.append(
                     ck.Check(
                         "logins",
@@ -3060,15 +3089,16 @@ class Wrapper:
         )
 
     def drain(self, minutes: float, options=()):
-        """apply's step 2, rollback's, and stop --drain's: `rk drain --timeout-minutes MINUTES` in the running
-        container (rkmon_lib/drain.py), its lines said as they come, indented, then `drain: done`. None once drained
-        (under --dry-run, once the command is shown); else, its other lines said, the outcome, with the drain lifted
-        and nothing changed: ERROR when the work in flight is still there after MINUTES (next: the command with
-        OPTIONS, those it keeps, and twice as long, when it takes --timeout-minutes, or later) or another command lifted
-        the drain meanwhile (rk drain's UNDRAINED line says so); REFUSED while another command's drain is on; ERROR,
-        with its exit code and its last line, when it ends any other way (a traceback, which exits 1 too). A Ctrl-C
-        meanwhile goes on to the caller (KeyboardInterrupt), which lifts the drain (undrain), once rk drain in the
-        container has ended by SIGINT (DRAIN), its own way, its drain lifted, so that it sets none after.
+        """apply's step 2, rollback's, and stop --drain's: `rk drain --timeout-minutes MINUTES` in the running container
+        (rkmon_lib/drain.py), its lines said as they come, indented, then `drain: done`. None once drained (under
+        --dry-run, once the command is shown); else, its other lines said, the outcome, with the drain lifted and
+        nothing changed: ERROR when the work in flight is still there after MINUTES (next: the command with OPTIONS,
+        those it keeps, and twice as long, when it takes --timeout-minutes, or later; while the running monitor says it
+        is in standby, which sends nothing, the command with --no-drain, when it takes that: NO_DRAIN_IN_STANDBY) or
+        another command lifted the drain meanwhile (rk drain's UNDRAINED line says so); REFUSED while another command's
+        drain is on; ERROR, with its exit code and its last line, when it ends any other way (a traceback, which exits 1
+        too). A Ctrl-C meanwhile goes on to the caller (KeyboardInterrupt), which lifts the drain (undrain), once rk
+        drain in the container has ended by SIGINT (DRAIN), its own way, its drain lifted, so that it sets none after.
         """
         oc, ck = self.lib("outcome"), self.lib("checks")
         started, kept = time.monotonic(), []
@@ -3109,6 +3139,10 @@ class Wrapper:
                 twice = ("--timeout-minutes", f"{2 * minutes:g}")
                 longer = ck.Command((self.program, self.cmd, *options, *twice))
                 next_line = self.next_of(f"{longer}, or {later} later")
+            takes = any("--no-drain" in o.flags for o in self.row.options)
+            if takes and self.says_standby(running=True):
+                skip = ck.Command((self.program, self.cmd, *options, "--no-drain"))
+                next_line = self.next_of(f"{skip} ({NO_DRAIN_IN_STANDBY})")
             return oc.finish(
                 "ERROR",
                 f"the work in flight did not finish within {minutes:g} minutes; the drain is lifted; nothing "
@@ -4399,10 +4433,11 @@ class Wrapper:
 
     def cmd_image_load(self, ns) -> int:
         """The deploy path's step 4, from a file: docker load of IMAGE_FILE, then the checks of image check on the
-        image of the name your deploy settings give that the file brought (image_check). LOADED NAME:TAG, exit 0, then
-        the state's next line (state_next_line), before any confirm too; no file at IMAGE_FILE: its FAIL row, then
-        FAILED, exit 4, under --dry-run too; no image of that name in the file: FAILED, exit 4; docker load fails:
-        ERROR, exit 1.
+        image of the name your confirmed deploy settings give that the file brought (image_check). LOADED NAME:TAG,
+        exit 0, then the state's next line (state_next_line), before any confirm too; no file at IMAGE_FILE: its FAIL
+        row, then FAILED, exit 4, under --dry-run too; no image of that name in the file: FAILED, exit 4, with
+        image.name to set and the confirm as its fix, since a name takes effect once confirmed, and the state's next
+        line, which names the confirm while a change of your file waits for it; docker load fails: ERROR, exit 1.
         """
         st, out, ck = self.lib("steps"), self.lib("outcome"), self.lib("checks")
         key = self.lib("deployment").image_key("name")
@@ -4471,20 +4506,21 @@ class Wrapper:
             if len(names) == 1
             else ck.Described("the name of the image in the file")
         )
+        confirm = st.command_line(st.command_name(st.DEPLOY_STEPS[2].command))
         fix = ck.Steps(
             (
                 ck.Edit(key, self.lib("settings_file").shown(file), value),
                 ", then run",
-                st.command_line("confirm"),
+                confirm,
                 "; or load the file the build path saved (QUICK_BUILD_GUIDE.md)",
             )
         )
         return out.finish(
             "FAILED",
-            f"{src} has no {name} image ({', '.join(loaded) or 'none'}): your deploy settings name {name} "
+            f"{src} has no {name} image ({', '.join(loaded) or 'none'}): the settings you confirmed name {name} "
             f"({key})",
             fix=fix,
-            next=self.again_line(),
+            next=self.state_next_line(),
         )
 
     def registry(self) -> str:
@@ -4777,7 +4813,7 @@ class Wrapper:
             return self.read_login(what)
         if side == "write":
             # The write login: as the write user, into /secrets-write/gh (no other user reads it); with --with-token, a
-            # token in place of gh's browser flow.
+            # token in place of gh's own sign-in. No terminal either way (GH_SIGN_IN).
             token = ""
             if with_token and self.dry != 1:
                 token, ended = self.login_token(
@@ -4789,13 +4825,9 @@ class Wrapper:
                 "gh-write",
                 "auth",
                 "login",
-                *(
-                    ["--hostname", "github.com", "--with-token"]
-                    if with_token
-                    else ["--scopes", "read:org,repo"]
-                ),
+                *((*GH_HOST, "--with-token") if with_token else GH_SIGN_IN),
                 stdin=(token + "\n").encode() if token else None,
-                tty="-T" if with_token else None,
+                tty="-T",
             )
         elif what == "atlassian":
             # The atlassian login: as the writer, into /secrets-write/atlassian (no other user reads it).
@@ -5351,15 +5383,25 @@ class Wrapper:
         rows = first_json(out, "[")
         return rows if isinstance(rows, list) else None
 
-    def login_check(self, row):
-        """One entry of the login walk's list (confirm.walk_list) as its check row: SET is a PASS; MISSING and
-        WRONG (confirm.UNSET) a FAIL, UNKNOWN a WARN, each with the command that sets it as its fix, or for the ssh key
-        of a host whose own key is not recorded (its host_key), `login`, which shows that key and records it once you
-        accept it (host_keys.record_fix). NOT NEEDED is OFF, naming the modes it waits for, but for one used
-        meanwhile (its use: the atlassian login, while tickets are only prepared), a WARN with the command that sets
-        it.
+    @staticmethod
+    def row_command(row) -> list:
+        """The words after the program's name of the command an entry of the login walk's list names (its command:
+        confirm.walk_list): the one its fix shows (login_check), and the one the walk runs (logins_walk).
         """
-        ck = self.lib("checks")
+        return str(row.get("command") or "").split()
+
+    def login_check(self, row):
+        """One entry of the login walk's list (confirm.walk_list) as its check row: SET is a PASS; MISSING and WRONG
+        (logins.UNSET) a FAIL, with the command that sets it as its fix (secrets_registry.command_fix: the write login's
+        names gh's own sign-in too), or for the ssh key of a host whose own key is not recorded (its host_key), `login`,
+        which shows that key and records it once you accept it (host_keys.record_fix); UNKNOWN, `not known`
+        (logins.NOT_KNOWN: it could not be checked, or its check could not tell), a FAIL too, whose fix is this walk,
+        which checks again (logins.check_again), but for one the image's rk logins does not list (its in_image), which
+        asking that image again tells no more of, an image this package built (image.own_image_fix). NOT NEEDED is OFF,
+        naming the modes it waits for, but for one used meanwhile (its use: the atlassian login, while tickets are only
+        prepared), a WARN with the command that sets it. Any other state is a WARN.
+        """
+        ck, lg = self.lib("checks"), self.lib("logins")
         state, found, what = row.get("state"), row.get("found") or "", row.get("what")
         name, waiting = row["name"], row.get("waiting") or ""
         if state == "SET":
@@ -5367,7 +5409,9 @@ class Wrapper:
         fix = (
             self.lib("host_keys").record_fix(self.program)
             if row.get("host_key")
-            else ck.Command((self.program, *str(row.get("command") or "").split()))
+            else self.lib("secrets_registry").command_fix(
+                ck.Command((self.program, *self.row_command(row)))
+            )
         )
         if state == "NOT NEEDED":
             if row.get("use"):
@@ -5377,13 +5421,18 @@ class Wrapper:
             return ck.Check(
                 name, ck.Status.OFF, off + (f" yet ({waiting})" if waiting else "")
             )
-        said = {"MISSING": "not set", "WRONG": "wrong", "UNKNOWN": "not checked"}
+        said = {"MISSING": "not set", "WRONG": "wrong", lg.NOT_KNOWN: "not known"}
         text = said.get(state, str(state)) + (f" ({found})" if found else "")
         needs = ", ".join(row.get("needed_by") or ()) or "nothing that is on"
-        unset = state in self.lib("confirm").UNSET
+        if state == lg.NOT_KNOWN:
+            fix = (
+                lg.check_again(self.program)
+                if row.get("in_image", True)
+                else self.lib("image").own_image_fix(self.program)
+            )
         return ck.Check(
             name,
-            ck.Status.FAIL if unset else ck.Status.WARN,
+            ck.Status.FAIL if state in lg.TO_DO else ck.Status.WARN,
             f"{text}: {what}, needed by {needs}",
             fix,
         )
@@ -5391,24 +5440,25 @@ class Wrapper:
     def logins_walk(self, no_input: bool = False) -> int:
         """The deploy path's step 5: each login and secret something that is on may need, as a check row with the
         command that sets it as its fix (login_check), from the login walk's list, which state 7 reads too
-        (confirm.walk_list): what needs each one read from your confirmed settings, here on the host, and its state
-        from rk logins in the walk's one-off container, which reads the volumes (walk_inside), before the first start
-        too; when rk logins gives no rows, its own words, then ERROR. On a terminal, unless NO_INPUT (--no-input) or
-        --dry-run, it offers to run each FAIL row's command in turn, and shows that row again after it, unless the
-        command showed it itself (claude's test row: shown); for the ssh key of a host, set while the host's own key is
-        not recorded (as one the one-time move copies), it asks nothing first: it shows that key, and records it once
-        you accept it (host_key). Then, once the first start has made the container (deployed), the doctor's findings
-        on them while the container runs your confirmed settings (confirm_applied); until you apply them, one line says
-        that the doctor's findings on them come with apply: the container still runs your earlier ones. And one
-        outcome: PASSED once no row fails, then the state's next line (state_next_line: step 6's before the first
-        start); CANCELLED when you said no to each one left, at its question or at the command's own (an outcome
-        CANCELLED: walked); else FAILED, then the command again. A row whose command failed counts as left, though it
-        may pass now (claude's key is set when its test call fails). It runs once this deployment's image is here (step
-        4): without it, REFUSED, with the state's fix and next line; as `login`, in that command's states
-        (state_guard).
+        (confirm.walk_list): what needs each one read from your confirmed settings, here on the host, and its state from
+        rk logins in the walk's one-off container, which reads the volumes (walk_inside), before the first start too;
+        when rk logins gives no rows, its own words, then ERROR. On a terminal, unless NO_INPUT (--no-input) or
+        --dry-run, it offers to run each FAIL row's command in turn, but a row not known's (logins.NOT_KNOWN), whose fix
+        is this walk or an image (login_check), and shows that row again after it, unless the command showed it itself
+        (claude's test row: shown); for the ssh key of a host, set while the host's own key is not recorded (as one the
+        one-time move copies), it asks nothing first: it shows that key, and records it once you accept it (host_key).
+        Then, once the first start has made the container (deployed), the doctor's findings on them while the container
+        runs your confirmed settings (confirm_applied); until you apply them, one line says that the doctor's findings
+        on them come with apply: the container still runs your earlier ones. And one outcome: PASSED once no row fails,
+        then the state's next line (state_next_line: step 6's before the first start); CANCELLED when you said no to
+        each one left, at its question or at the command's own (an outcome CANCELLED: walked); else FAILED, with how
+        many are missing or wrong and how many are not known, then the command again. A row whose command failed counts
+        as left, though it may pass now (claude's key is set when its test call fails). It runs once this deployment's
+        image is here (step 4): without it, REFUSED, with the state's fix and next line; as `login`, in that command's
+        states (state_guard).
         """
         d, st, ck = self.lib("deployment"), self.lib("steps"), self.lib("checks")
-        cf = self.lib("confirm")
+        cf, lg = self.lib("confirm"), self.lib("logins")
         say(st.banner(st.DEPLOY_STEPS[4], self.dry == 1))
         self.probe_unknown("the logins")
         self.state_guard()
@@ -5430,14 +5480,18 @@ class Wrapper:
         if checks:
             say(ck.render(checks))
         declined, failed = set(), set()
-        offers = [c for c in checks if c.status == ck.Status.FAIL]
+        unknown = {r["name"] for r in listed if r["state"] == lg.NOT_KNOWN}
+        offers = [
+            c for c in checks if c.status == ck.Status.FAIL and c.name not in unknown
+        ]
         recording = {r["name"] for r in listed if r.get("host_key")}
+        commands = {r["name"]: self.row_command(r) for r in listed}
         if offers and not no_input and self.dry != 1 and self.interactive():
             say("")
             for c in offers:
                 # an ssh key that is set: host_key asks its own question, once it shows the host's keys
                 if c.name not in recording:
-                    verb = "make" if "--generate" in c.fix.argv else "set"
+                    verb = "make" if "--generate" in commands[c.name] else "set"
                     if not self.confirm(f"{c.name}: {verb} it now?"):
                         declined.add(c.name)
                         continue
@@ -5446,7 +5500,7 @@ class Wrapper:
                     if c.name in recording:
                         self.host_key(c.name)
                     else:
-                        self.run_words(c.fix.argv[1:])
+                        self.run_words(commands[c.name])
                 finally:
                     self.walking = False
                 # a no at the command's own question, or nothing given to it, is your no too; a command that failed
@@ -5490,10 +5544,20 @@ class Wrapper:
             if warned:
                 text += f" ({w.counted(warned, 'warning')})"
             return oc.finish("PASSED", text, next=self.state_next_line())
-        n, needed = len(left), sum(1 for r in listed if r.get("needed_by"))
-        text = (
-            f"of the logins and secrets your settings need, {n} of {needed} "
-            f"{'is' if n == 1 else 'are'} missing or wrong"
+        needed = sum(1 for r in listed if r.get("needed_by"))
+        unknown = {r["name"] for r in listed if r["state"] == lg.NOT_KNOWN}
+        unsure = sum(1 for c in left if c.name in unknown)
+        counts = [
+            (k, said)
+            for k, said in (
+                (len(left) - unsure, "missing or wrong"),
+                (unsure, "not known"),
+            )
+            if k
+        ]
+        text = "of the logins and secrets your settings need, " + ", and ".join(
+            f"{k}{f' of {needed}' if i == 0 else ''} {'is' if k == 1 else 'are'} {said}"
+            for i, (k, said) in enumerate(counts)
         )
         if all(c.name in declined for c in left):
             return oc.finish(
@@ -6715,6 +6779,9 @@ class Wrapper:
         from before it moves it until the command ends (package_update.update's HOLD; hold_folder), and refuses as
         for FOLDER's while another command holds one. Run by FOLDER.prev's own rkmon, it holds that folder's lock
         itself: the refusal's next line names the update by FOLDER's own rkmon, without --folder (hold_folder's OWN).
+        Of this folder, it asks the running container what it last applied (applied_answer: the update's APPLIED), so
+        that FOLDER.prev stays the way back while it has the package the container runs and FOLDER has not; of
+        another folder it asks nothing.
         It prints the update's rows, then its outcome and its next line:
         the update's own, else FOLDER's state's (next_line_of); after a refusal or a failure, the rows that say why,
         then this command again. Ctrl-C: INTERRUPTED (update_interrupted); once the update has ended, a Ctrl-C ends
@@ -6744,6 +6811,7 @@ class Wrapper:
                 dry_run=self.dry == 1,
                 named=ns.folder is not None,
                 hold=lambda moved: self.hold_folder(moved, exclusive=True, own=own),
+                applied=self.applied_answer if here else None,
             )
         except KeyboardInterrupt:
             return self.update_interrupted(folder, before, here)

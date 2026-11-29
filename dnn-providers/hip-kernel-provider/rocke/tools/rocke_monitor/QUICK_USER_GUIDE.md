@@ -94,7 +94,8 @@ with no confirm. A change of the image itself, such as its ROCm or its tools, is
 
 ## Turn on a feature
 
-Each feature is a section under `features` in your deploy settings file.
+Each feature is a section under `features` in your deploy settings file. To turn one off, set its `enabled` to false,
+as a change of setting.
 
 1. If the section in your file has only its `enabled` line (alerts and ticket creation have one for each type),
    print the whole section with `./rkmon template section KEY`, and paste it over the section in your file, from the
@@ -106,8 +107,6 @@ Each feature is a section under `features` in your deploy settings file.
    `./rkmon next` says `./rkmon login`.
 4. A feature that sends starts in prototype; its `mode` key's comment says what it keeps instead of sending. Take it
    live when that reads right ("Go live").
-
-To turn a feature off, set its `enabled` to false, as a change of setting.
 
 ## Go live
 
@@ -181,14 +180,16 @@ command runs in either folder, naming each one and since when. While it runs, th
 |---|---|
 | A newer package that runs on the image you have | `./rkmon package update --from NEW`, then `./rkmon confirm` and `./rkmon apply` |
 | A newer package with a new layout of the deploy settings file | `./rkmon package update --from NEW`, `./rkmon migrate --settings FILE`, then `./rkmon confirm` and `./rkmon apply` |
-| A newer package that needs a new image: the dry run's `image` row is a `WARN` | `./rkmon package update --from NEW`; an image built from it ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md)) and loaded, as below; then `./rkmon confirm` and `./rkmon apply` |
-| The same package, rebuilt with a tag of its own ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md#rebuilding-the-same-package-with-a-tag-of-its-own)) | No package update: the image loaded, as below, then `./rkmon confirm` and `./rkmon apply` |
+| A newer package that needs a new image: the dry run's `image` row is a `WARN` | `./rkmon package update --from NEW`; an image built from it ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md)); then, as below, its tag in FILE, `./rkmon confirm`, the image loaded and `./rkmon apply` |
+| The same package, rebuilt with a tag of its own ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md#rebuilding-the-same-package-with-a-tag-of-its-own)) | No package update: as below, its tag in FILE, `./rkmon confirm`, the image loaded and `./rkmon apply` |
 
 A new image needs a tag of its own: loaded under the tag your settings name already, it changes nothing that apply sees.
-`./rkmon image load IMAGE_FILE` loads it, then names its tag as `image.tag` and `./rkmon confirm`; `./rkmon apply`
-follows. From a registry: `image.tag` first, then `./rkmon confirm`, `./rkmon image pull` and `./rkmon apply`.
+Set `image.tag` in FILE to its tag, and `image.name` when the update's `image` row names it; then `./rkmon confirm`,
+`./rkmon image load IMAGE_FILE` (or `./rkmon image pull`), which brings the image you confirmed, and `./rkmon apply`.
 
-The package update keeps the folder it replaced, as `<folder>.prev`, and `./rkmon package update --from <folder>.prev`
+`./rkmon apply` first waits for the work in flight to finish, for 60 minutes at most; `./rkmon apply --no-drain` does
+not wait, which suits a monitor in standby, as it sends nothing. The update keeps a way back, `<folder>.prev`: the
+folder it replaced, or the one whose package the container still runs. `./rkmon package update --from <folder>.prev`
 puts it back; `./rkmon rollback` undoes the last apply ([README.md, "Updating"](README.md#updating)).
 
 ## Use another model for a pass
@@ -250,11 +251,10 @@ log, and `./rkmon logs --since 1h` its last hour; `./rkmon shell` opens a shell 
 
 `./rkmon remove` alone removes the container and keeps its volumes; with no container, it says `NOTHING TO DO`, and
 whether data stays. `--delete-data` asks first; with no terminal to ask on, it removes nothing (exit 2) unless you add
-`--yes`. Success: `REMOVED: the container and its volumes`, or before the first start,
-`REMOVED: this deployment's volumes`. A volume that another deployment on this host uses stays, and the line names it.
-Volumes belong to the container's name, not to a folder: what an earlier deployment of the same `container.name` left
-from another package folder goes too. When docker cannot remove one, `ERROR` says what is gone and what stays, then the
-command again.
+`--yes`. Success: `REMOVED: the container and its volumes`, or `REMOVED: this deployment's volumes` before the first
+start. A volume that another deployment on this host uses stays, and the line names it. Volumes belong to the
+container's name, not to a folder: what an earlier deployment of the same `container.name` left from another package
+folder goes too. When docker cannot remove one, `ERROR` says what is gone and what stays, then the command again.
 
 What stays is yours to delete: the package folder, with the files `./rkmon` wrote in its `docker/` folder, and your
 deploy settings file. The tokens the logins used stay valid until you revoke them where you made them.

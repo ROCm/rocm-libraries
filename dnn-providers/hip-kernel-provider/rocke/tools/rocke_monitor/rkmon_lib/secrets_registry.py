@@ -61,17 +61,25 @@ whose folder keeps it and where, when it is needed and, for a GitHub login, the 
   _key (gw_key: gw_api_key; glm: glm_api_key); else NAME. The translation of layout 1's files gives the same
   (from_layout1.api_key_secret_name).
 - `entry(cfg, name)`: the entry named NAME among `entries(cfg)`; None when there is none.
-- `set_command(entry)`: the command that sets it, as its words after rkmon's name: `login NAME` for a login,
-  `secret NAME --generate` for a value made here, and `secret NAME` for any other secret.
+- `set_command(entry)`: the command that sets it, as its words after rkmon's name: `login NAME` for a login, but
+  `login github_write --with-token` for the write login (`WITH_TOKEN`: a token, the deploy guide's main path and the
+  narrower of its two ways in, so a fix followed never swaps a token for gh's own sign-in, which reaches every
+  repository the account can write to); `secret NAME --generate` for a value made here, and `secret NAME` for any
+  other secret.
 - `typed_set_command(entry, environ=None)`: that command as the operator types it where ENVIRON says the text is
   shown (the process's environment when None): rkmon's name on the host, and in the container the name of the wrapper
   that runs it there (doctor.wrapper_name); a Command (rkmon_lib/checks.py). Each text and fix that names the command
   takes it from here.
 - `how_to_set(entry)`: the entry and that command, in words for a list of what a feature lacks: `the secret NAME:
   rkmon secret NAME` (a login's: `the login NAME: rkmon login NAME`).
+- `command_fix(command, *words)`: the fix that runs COMMAND, a set command as the operator types it, then WORDS about
+  it, and, for one that gives `WITH_TOKEN`, the write login's other way in (`SIGN_IN_TOO`: gh's own sign-in, the same
+  command without it), so a sign-in user knows theirs; COMMAND alone when nothing follows it. Each fix that names a
+  set command is made here: `set_fix`'s, doctor.gh_login_fix's, the login walk's rows (docker/rkmon login_check) and
+  rk logins' (logins.text).
 - `set_fix(entry, environ=None)`: the fix that sets it (rkmon_lib/checks.py): that command as the operator types it
   where ENVIRON says the fix is shown (`typed_set_command`), and, for a value you give with `rkmon login` or
-  `rkmon secret`, what to give.
+  `rkmon secret`, what to give (`command_fix`).
 - `claude_env_fix(parts)`: the fix of a thing CLAUDE_ENV's shape has that no setting carries, from its parts
   (claude_env_shape.Cannot's FIX: each a text, or an Edit of one of its variables): each Edit an edit of CLAUDE_ENV,
   to what its words say, or taking the variable out; the one part, else Steps. The translation's stops show it.
@@ -130,8 +138,8 @@ whose folder keeps it and where, when it is needed and, for a GitHub login, the 
   is not kept (rkmon_lib/derived.py). It names no other file (private_files.folder_only): a link in a secret's place
   is removed, the link alone, and the command run again.
 - `for_repo(text, repo)`: TEXT for the repository REPO, <org>/<repo>: REPO in the place of `<org>/<repo>`, its owner
-  in the place of `<org>` and its name in the place of `<repo>`. rk read-login's refusal of a token that can write
-  says READ_TOKEN so (ghlogins.set_read).
+  in the place of `<org>` and its name in the place of `<repo>`. The read login's token fix says READ_TOKEN so
+  (ghlogins.read_token_fix).
 - `binding_key_file(cfg, name)`: where a model binding whose `api_key_secret` is NAME reads its key
   (bindings.binding_by_name; the local worker's, the derived key worker.api_key_file): `path` of the entry named
   NAME; "" when NAME is no entry's name, or no secrets folder is known.
@@ -244,11 +252,21 @@ PUSH_NEEDS = tuple(
 BINDING_NEED = ("review-drafts",)
 # gh's two logins, by their side in gh.login_dirs, which reads their folders from here.
 GH_SIDES = {"github_write": "write", "github_read": "read"}
-# The read login's token, in plain words: github_read's made_by says it, and rk read-login's refusal of a token that can
-# write names it as the other token to make, for the repository (ghlogins.set_read, `for_repo`).
+# The option of `rkmon login` that takes a GitHub login's token, typed without echo or from stdin (docker/rkmon
+# cmd_login): the read login takes a token either way, the write login in place of gh's own sign-in. set_command gives
+# the write login it, and each fix that names that command ends with the other way in (command_fix).
+WITH_TOKEN = "--with-token"
+SIGN_IN_TOO = f"(or gh's own sign-in: the same command without {WITH_TOKEN})"
+# Where the read login's token is given Members on the organization (who is in the code-owner teams): GitHub's token
+# page may not offer it, and the monitor does without it (snapshot.refresh_codeowners: it keeps the code-owner list it
+# has, and with none it reads code-owner approval from GitHub's review decision).
+WHERE_OFFERED = "where the token page offers it"
+# The read login's token, in plain words: github_read's made_by says it, and the fix of a read login whose token can
+# write, or cannot read what the monitor reads, names it as the other token to make, for the repository
+# (ghlogins.read_token_fix, `for_repo`).
 READ_TOKEN = (
-    "a fine-grained token with <org> as its resource owner that only reads <org>/<repo> and "
-    "<org>'s team members"
+    "a fine-grained token with <org> as its resource owner that only reads <org>/<repo>, and "
+    f"<org>'s team members {WHERE_OFFERED}"
 )
 # The Claude session's key, the login `rkmon login claude` sets (rkmon_lib/orchestrator.py reads it).
 CLAUDE_LOGIN = "claude"
@@ -638,7 +656,8 @@ def _problem(shape: str, value: str) -> str:
 def set_command(entry: Secret) -> tuple:
     """The command that sets the entry, as its words after rkmon's name (the module's docstring)."""
     if entry.shape == LOGIN:
-        return ("login", entry.name)
+        token = (WITH_TOKEN,) if GH_SIDES.get(entry.name) == "write" else ()
+        return ("login", entry.name, *token)
     return ("secret", entry.name) + (
         ("--generate",) if entry.made_by == GENERATED else ()
     )
@@ -659,12 +678,18 @@ def how_to_set(entry: Secret) -> str:
     return f"the {kind} {entry.name}: {typed_set_command(entry)}"
 
 
+def command_fix(command: Command, *words: str):
+    """The fix that runs COMMAND, a set command as the operator types it, then WORDS (the module's docstring)."""
+    parts = (*words, *((SIGN_IN_TOO,) if WITH_TOKEN in command.argv else ()))
+    return Steps((command, *parts)) if parts else command
+
+
 def set_fix(entry: Secret, environ=None):
     """The fix that sets the entry (the module's docstring)."""
     command = typed_set_command(entry, environ)
     if entry.made_by == GENERATED:
-        return command
-    return Steps((command, f", and give {SHAPE_WORDS[entry.shape]}"))
+        return command_fix(command)
+    return command_fix(command, f", and give {SHAPE_WORDS[entry.shape]}")
 
 
 def claude_env_fix(parts: tuple):

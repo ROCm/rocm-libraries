@@ -309,6 +309,18 @@ class EntriesTest(unittest.TestCase):
             [n for n, x in e.items() if x.permissions], ["github_read", "github_write"]
         )
 
+    def test_the_read_token_asks_for_the_team_members_only_where_the_token_page_offers_them(
+        self,
+    ):
+        """GitHub's token page may not offer Members, and the monitor does without it (snapshot.refresh_codeowners):
+        the read token github_read's made_by names, as the read login's token fix does (ghlogins.read_token_fix), asks
+        for the team members only where the page offers them."""
+        self.assertEqual(
+            by_name()["github_read"].made_by,
+            "you, on GitHub: a fine-grained token with <org> as its resource owner that only reads <org>/<repo>, "
+            "and <org>'s team members where the token page offers it",
+        )
+
     def test_one_entry_per_secret_a_binding_names(self):
         cfg = {
             "worker": {"api_key_secret": sr.FIRST_PASS_KEY},
@@ -536,7 +548,7 @@ class SetCommandTest(unittest.TestCase):
             {e.name: " ".join(sr.set_command(e)) for e in sr.entries(cfg)},
             {
                 "github_read": "login github_read",
-                "github_write": "login github_write",
+                "github_write": "login github_write --with-token",
                 "atlassian": "login atlassian",
                 "claude": "login claude",
                 "admin_access_token": "secret admin_access_token --generate",
@@ -551,7 +563,10 @@ class SetCommandTest(unittest.TestCase):
         e = by_name()
         for name, words in (
             ("teams_webhook", "the secret teams_webhook: rkmon secret teams_webhook"),
-            ("github_write", "the login github_write: rkmon login github_write"),
+            (
+                "github_write",
+                "the login github_write: rkmon login github_write --with-token",
+            ),
             ("claude", "the login claude: rkmon login claude"),
             (
                 "admin_access_token",
@@ -572,7 +587,8 @@ class SetCommandTest(unittest.TestCase):
             ),
             (
                 "github_write",
-                f"rkmon login github_write, and give {sr.SHAPE_WORDS[sr.LOGIN]}",
+                f"rkmon login github_write --with-token, and give {sr.SHAPE_WORDS[sr.LOGIN]} (or gh's own "
+                "sign-in: the same command without --with-token)",
             ),
             ("claude", f"rkmon login claude, and give {sr.SHAPE_WORDS[sr.LOGIN]}"),
             ("admin_access_token", "rkmon secret admin_access_token --generate"),
@@ -591,6 +607,37 @@ class SetCommandTest(unittest.TestCase):
                 str(sr.set_fix(e[webserve.ACCESS_SECRET])),
             )
 
+    def test_the_write_login_s_fixes_name_gh_s_own_sign_in_too(self):
+        """The write login's command gives it a token (--with-token), the narrower of its two ways in, so a fix
+        followed never swaps a token for gh's own sign-in; each fix that names that command ends with the sign-in's
+        own (command_fix): the same command without --with-token. No other command gets those words.
+        """
+        from rkmon_lib import doctor, gh
+
+        e = by_name()
+        sign_in = "(or gh's own sign-in: the same command without --with-token)"
+        write = sr.typed_set_command(e["github_write"])
+        self.assertEqual(write.argv[1:], ("login", "github_write", "--with-token"))
+        self.assertEqual(sr.command_fix(write), checks.Steps((write, sign_in)))
+        self.assertEqual(
+            str(sr.command_fix(write, "with a token that may comment")),
+            f"{write} with a token that may comment {sign_in}",
+        )
+        self.assertTrue(str(sr.set_fix(e["github_write"])).endswith(sign_in))
+        self.assertEqual(
+            str(doctor.gh_login_fix(gh.WRITE, {"RKMON_WRAPPER": "rkmon"})),
+            f"rkmon login github_write --with-token {sign_in}",
+        )
+        for name in ("github_read", "claude", "teams_webhook", "admin_access_token"):
+            with self.subTest(name=name):
+                command = sr.typed_set_command(e[name])
+                self.assertEqual(sr.command_fix(command), command)
+                self.assertNotIn("sign-in", str(sr.set_fix(e[name])))
+        self.assertEqual(
+            doctor.gh_login_fix(gh.READ, {"RKMON_WRAPPER": "rkmon"}),
+            checks.Command(("rkmon", "login", "github_read")),
+        )
+
     def test_the_command_is_named_as_the_operator_types_it(self):
         """In the container, the name of the wrapper that runs the command there (doctor.wrapper_name); on the
         host, the name rkmon was run by."""
@@ -602,7 +649,7 @@ class SetCommandTest(unittest.TestCase):
             )
             self.assertEqual(
                 sr.how_to_set(e["github_write"]),
-                "the login github_write: ./rkmon login github_write",
+                "the login github_write: ./rkmon login github_write --with-token",
             )
         with mock.patch.dict(os.environ), mock.patch.object(
             program, "name", return_value="../docker/rkmon"

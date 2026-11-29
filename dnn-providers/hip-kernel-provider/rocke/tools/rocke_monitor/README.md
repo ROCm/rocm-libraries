@@ -1267,10 +1267,18 @@ host, in the package folder's `docker/`:
    that needs a login takes git logged in to it): the one folder of the branch's newest commit with a package in it.
    The update stops when that commit has none, or more than one.
 2. `rkmon package update --from NEW` puts the newer package in this package folder's place. Your private files and
-   every other local file of `docker/` go with it, and the folder it replaced stays beside it as `<folder>.prev`.
-   When the files the image keeps its own copies of differ, its `image` row is a WARN: the newer package needs a new
-   image, built from it ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md)) and named by `image.tag`. Its next line names
-   the step after it: `rkmon migrate` when your deploy settings file needs the newer layout, else `rkmon confirm`.
+   every other local file of `docker/` go with it, and the folder it replaced stays beside it as `<folder>.prev`, the
+   way back. `<folder>.prev` stays the way back instead, and the folder replaced goes, when the container never ran
+   the package replaced: it was never confirmed, as after an update or a move in place with no confirm since. It
+   stays too when the running container says that it runs the package in `<folder>.prev`, not this folder's, as when
+   an update was confirmed and not applied yet. The update asks only this folder's own container, and only while it
+   runs: not while it is stopped, nor for another folder (`--folder`). When it cannot tell, as when it asks nothing or
+   cannot read the answer, the folder replaced takes the place of `<folder>.prev`, as ever, and the outcome line names
+   the earlier package that went. The outcome line says when `<folder>.prev` stays, and why. When the files the image
+   keeps its own copies of differ, its `image` row is a WARN: the newer package needs a new image, built from it
+   ([QUICK_BUILD_GUIDE.md](QUICK_BUILD_GUIDE.md)) and named by `image.tag`, and by `image.name` too when yours names
+   the earlier package's image. The row's fix gives each key with the value to set. Its next line names the step after
+   it: `rkmon migrate` when your deploy settings file needs the newer layout, else `rkmon confirm`.
 3. `rkmon confirm` shows the change of package, `This package: <version> -> <version>`, with
    `(other code under the same version)` when only the code changed, and each setting the newer package changes.
 4. `rkmon apply` makes the change: the doctor; a drain, so that the work in flight finishes; the newer code
@@ -1284,7 +1292,7 @@ package: it moves by a new deployment beside it, as
 says.
 
 `rkmon rollback` puts back the code and the settings from before the last apply, and
-`rkmon package update --from <folder>.prev` the package folder from before the update. Each command's options:
+`rkmon package update --from <folder>.prev` the package folder the update kept as the way back. Each command's options:
 [The container's wrapper](#the-containers-wrapper-dockerrkmon).
 
 **The code in the container.** The image keeps its own code in `/opt/rocke_monitor`, and the code volume, `/code`,
@@ -1340,8 +1348,8 @@ kept where [Where things live](#where-things-live) says:
   A token with no organization access cannot read organization data. The tick then reads each pull request's requested
   reviewers over REST, kept per pull request in the working folder's `cache/review_requests.json` until the pull request
   changes. The code-owner teams' members keep the last list read, tried again a day later; while none has been read yet,
-  each tick stops at that read, with `!! CRITICAL TOOL failure:` and GitHub's refusal, until the token can read the
-  organization's members (Members: read).
+  the queue knows a pull request's code-owner approvals only from GitHub's review decision, and a `FEATURE_SKIPPED`
+  line says so once, with its fix.
 - **The write login**: the login the monitor posts under. Only rk's guarded GitHub write commands use it (`rk post`,
   `rk notice`, `rk arm`, `rk issue-file`, ...: the writes in `rkmon_lib/post.py`), after their guards; none of them
   approves, merges at once or dismisses a review. Log it in with `rkmon login github_write` ([QUICK_DEPLOY_GUIDE.md,
@@ -2085,8 +2093,9 @@ Setup and checks (they work before the configuration is complete):
                        with deploy the container's (QUICK_DEPLOY_GUIDE.md); README.md beside them is the full reference
   logins [--json]      every login and secret something may need, in the secrets registry's order
                        (rkmon_lib/secrets_registry.py), each with what needs it among what is on, its state (SET,
-                       MISSING, WRONG, NOT NEEDED, or UNKNOWN when it could not be checked yet) and the command that
-                       sets it; exit 1 while one that is needed is missing or wrong (docker/rkmon login walks them)
+                       MISSING, WRONG, NOT NEEDED, or UNKNOWN when it could not be checked, or its check could not
+                       tell) and the command that sets it, for one UNKNOWN the command that checks again; exit 1
+                       while one that is needed is missing, wrong or not known (docker/rkmon login walks them)
   secret-set NAME [--remove]
                        a secret from stdin into its file (mode 600), never printed, nor its length; NAME is any secret
                        the secrets registry lists (a login is rkmon login NAME's); an empty input, or one that is not
@@ -2531,7 +2540,7 @@ tokens"](QUICK_DEPLOY_GUIDE.md#make-the-github-tokens) says how to make the two 
 | Type | Name | Kept for | Installed by | Needed by |
 |---|---|---|---|---|
 | login | `github_read` | the monitor | `rkmon login github_read` | the monitor, always |
-| login | `github_write` | the writer | `rkmon login github_write` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
+| login | `github_write` | the writer | `rkmon login github_write --with-token` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
 | login | `atlassian` | the writer | `rkmon login atlassian` | follow-up tickets; out-of-scope issue tickets |
 | login | `claude` | the monitor | `rkmon login claude` | Claude session |
 | secret | `admin_access_token` | the monitor | `rkmon secret admin_access_token --generate` | admin dashboard |
@@ -2541,7 +2550,7 @@ tokens"](QUICK_DEPLOY_GUIDE.md#make-the-github-tokens) says how to make the two 
 
 | Login | What to make | Repository permissions | Organization permissions |
 |---|---|---|---|
-| `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo> and \<org>'s team members | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
+| `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo>, and \<org>'s team members where the token page offers it | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
 | `github_write` | you: gh's own sign-in, or a fine-grained token you make on GitHub with \<org> as its resource owner, for \<org>/\<repo> and the develop guard's issue repository | Contents, Issues, Pull requests: write; Metadata: read | none |
 
 The monitor watches public repositories: no fine-grained token can read a private repository's check runs.

@@ -120,17 +120,20 @@ the load takes it there (rkmon_lib/derived.py), "" for a place that cannot be kn
 keeps it in that the one-time move copies to its own (secrets_registry.older_places), which counts as set until the
 move ends: state 7): the Claude session, say, runs in the container while review automation is enabled.
 
-The login walk's list, which deploy step 5 shows and state 7 reads (`walk_list(values, rows)`): each entry
-the walk lists (secrets_registry.walk_entries), as {name, what, needed_by, waiting, use, state, found, command,
-host_key}. What needs it is read from the configuration VALUES, your confirmed settings, here on the host, as the
+The login walk's list, which deploy step 5 shows and state 7 reads (`walk_list(values, rows)`): each entry the walk
+lists (secrets_registry.walk_entries), as {name, what, needed_by, waiting, use, state, found, command, host_key,
+in_image}. What needs it is read from the configuration VALUES, your confirmed settings, here on the host, as the
 container reads them; its state from ROWS, `rk logins --json` in the container, which reads the volumes. NOT NEEDED
 while nothing that is on needs it and it is not set; MISSING when the container's own reading did not need it (its NOT
-NEEDED: not set); UNKNOWN, and why, while ROWS does not list it. WAITING: the modes it waits for while nothing that is
-on needs it (secrets_registry.waiting_words); USE: what it is used for meanwhile, with the program's name
-(secrets_registry's prototype_use). COMMAND: the command that sets it, after the program's name, but `login` for the
-ssh key of a host whose own key is not recorded (HOST_KEY, from ROWS). VALUES None: ROWS as they are. `UNSET`: the
-states of one that is needed and not set as it must be, MISSING and WRONG: the walk's FAIL rows, and the logins state 7
-says are missing.
+NEEDED: not set); UNKNOWN, and why, while ROWS does not list it. IN_IMAGE: whether ROWS lists it; the image's rk logins
+does not list one when this package did not build the image (an older package's), whose own logins it lists, so asking
+it again tells no more. WAITING: the modes it waits for while nothing that is on needs it
+(secrets_registry.waiting_words); USE: what it is used for meanwhile, with the program's name (secrets_registry's
+prototype_use). COMMAND: the command that sets it, after the program's name, but `login` for the ssh key of a host whose
+own key is not recorded (HOST_KEY, from ROWS). VALUES None: ROWS as they are, each IN_IMAGE. `UNSET`: the states of one
+that is needed and not set as it must be, MISSING and WRONG (logins.UNSET): the logins state 7 says are missing. The
+walk's FAIL rows are those and the ones not known (logins.TO_DO). State 7 leaves out one not known: it would refuse
+apply and start while GitHub cannot be reached, the apply of a settings fix that reaches it too.
 
 After the first start:
 - `change_lines(plan, values=None) -> (lines, count)`: what changes, from PLAN (change_plan.ChangePlan), and how
@@ -183,6 +186,7 @@ from . import (
     deploy_tree,
     container_layout,
     deployment as d,
+    logins,
     program,
     releases,
     secrets_registry,
@@ -436,9 +440,9 @@ def login_rows(values: dict, rows: list | None) -> list:
     return out
 
 
-# The states of a login or secret that something that is on needs and that is not set as it must be: the walk's FAIL
-# rows, and the logins state 7 says are missing (walk_list).
-UNSET = ("MISSING", "WRONG")
+# The states of a login or secret that something that is on needs and that is not set as it must be: the logins state 7
+# says are missing (walk_list; the module's docstring).
+UNSET = logins.UNSET
 
 
 def walk_list(values: dict | None, rows: list | None) -> list[dict]:
@@ -446,7 +450,7 @@ def walk_list(values: dict | None, rows: list | None) -> list[dict]:
     sr = secrets_registry
     rows = [r for r in rows or [] if isinstance(r, dict)]
     if values is None:
-        return [{"waiting": "", "use": "", **r} for r in rows]
+        return [{"waiting": "", "use": "", "in_image": True, **r} for r in rows]
     have = {r.get("name"): r for r in rows}
     out = []
     with _as_the_container():
@@ -454,9 +458,12 @@ def walk_list(values: dict | None, rows: list | None) -> list[dict]:
             row = have.get(e.name)
             needs = sr.needed_by(values, e)
             if row is None:
-                state, found = "UNKNOWN", "the image's rk logins does not list it"
+                state, found = (
+                    logins.NOT_KNOWN,
+                    "the image's rk logins does not list it",
+                )
             else:
-                state = str(row.get("state") or "UNKNOWN")
+                state = str(row.get("state") or logins.NOT_KNOWN)
                 found = str(row.get("found") or "")
             if not needs and state != "SET":
                 state = "NOT NEEDED"
@@ -476,6 +483,7 @@ def walk_list(values: dict | None, rows: list | None) -> list[dict]:
                     "found": found,
                     "command": "login" if host_key else " ".join(sr.set_command(e)),
                     "host_key": host_key,
+                    "in_image": row is not None,
                 }
             )
     return out

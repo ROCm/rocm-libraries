@@ -61,6 +61,8 @@ WRAPPER = HERE.parent / "docker" / "rkmon"
 DOCKER_DIR = str(WRAPPER.parent)
 ENTRY = f"{container_layout.IMAGE_CODE}/docker/entrypoint.sh"
 PS = "compose ps --status running --quiet rkmon"  # the read-only question: is the monitor's container up?
+# The write login's sign-in, gh's own, given each answer gh would ask for (docker/rkmon's GH_SIGN_IN)
+SIGN_IN = "gh-write auth login --hostname github.com --git-protocol https --web --scopes read:org,repo"
 # The first line of start, doctor and first-tick under --dry-run: their steps' banners.
 START = steps.banner(steps.DEPLOY_STEPS[5], dry_run=True)
 DOCTOR = steps.banner(steps.DEPLOY_STEPS[6], dry_run=True)
@@ -301,7 +303,7 @@ class TestWrapper(unittest.TestCase):
         start = f"next: step 6, start: {self.w} start"
         cases = {
             ("login", "github_write"): [
-                "docker compose run --rm -T -e RKMON_AS=rkwrite rkmon gh-write auth login --scopes read:org,repo",
+                f"docker compose run --rm -T -e RKMON_AS=rkwrite rkmon {SIGN_IN}",
                 *self.dry_run_end(
                     "the login github_write can be set", "login", "github_write"
                 ),
@@ -563,7 +565,7 @@ class TestWrapper(unittest.TestCase):
             (
                 ("login", "github_write"),
                 [
-                    f"docker compose exec -T --user rkwrite rkmon {ENTRY} gh-write auth login --scopes read:org,repo",
+                    f"docker compose exec -T --user rkwrite rkmon {ENTRY} {SIGN_IN}",
                     *self.dry_run_end(
                         "the login github_write can be set", "login", "github_write"
                     ),
@@ -2197,7 +2199,7 @@ class TestWrapper(unittest.TestCase):
             (("secret", "teams_webhook", "a", "b"), f"{unknown} b\n"),
             (
                 ("secret", "github_write"),
-                f"{self.w} secret: github_write is a login: {self.w} login github_write sets it{usage}",
+                f"{self.w} secret: github_write is a login: {self.w} login github_write --with-token sets it{usage}",
             ),
             (
                 ("secret", "webhost_ed25519"),

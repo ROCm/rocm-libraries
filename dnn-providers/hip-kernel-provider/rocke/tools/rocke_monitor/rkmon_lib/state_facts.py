@@ -53,9 +53,9 @@ so that the facts ask docker nothing of their own.
     says (rkmon_lib/provision.py); False while it waits for its first start (it was started some other way).
   - `layer(project) -> str | None`: the delivered layer's text, deliver.LAYER_FILE in the settings volume; None when
     none is delivered.
-  - `monitor(project) -> Monitor(loaded_fingerprint, standby, paused)`: what the running monitor says: the
-    fingerprint of the layer it last loaded, its applied record's ("" for none), and whether standby and a pause are
-    on.
+  - `monitor(project) -> Monitor(loaded_fingerprint, standby, paused, loaded_version)`: what the running monitor
+    says: the fingerprint of the layer it last loaded, its applied record's ("" for none), whether standby and a pause
+    are on, and the version of the package that layer was confirmed with, its applied record's too ("" for none).
 - `asks_docker(owner) -> bool`: whether docker's answers are asked (step 3 above): while OWNER, whose the confirmed
   container.name is, is identity's NONE or OURS; never while it is another deployment's or unknown.
 - `monitor_asked(facts) -> bool`: whether FACTS hold the running monitor's answer (DOCKER.monitor: what it loaded, and
@@ -66,6 +66,9 @@ so that the facts ask docker nothing of their own.
   above state 10's next line names the failure.
 - `layer_fingerprint(layer_text) -> str`: the fingerprint the delivered layer's text LAYER_TEXT was made from, which
   state 11 holds against the confirmed one; "" for none, or a layer that does not say.
+- `package_changed(package, confirmed) -> bool`: whether the package in the folder PACKAGE is not the one the record
+  CONFIRMED (records.Confirmed) was confirmed with: its version, or, under the same version, its code (step 2); an
+  update reads it too, for the folder whose package the container last applied (rkmon_lib/package_update.py).
 - `NoLayout`: a package whose deploy schema fixes no layout of its deploy file (a ValueError); its message names the
   package's folder.
 
@@ -113,6 +116,7 @@ class Monitor(NamedTuple):
     loaded_fingerprint: str
     standby: bool
     paused: bool
+    loaded_version: str = ""
 
 
 def monitor_asked(facts) -> bool:
@@ -194,9 +198,9 @@ def _put_back(record, confirmed) -> tuple:
     return words, record.fix
 
 
-def _package_changed(package, confirmed) -> bool:
-    """Whether the package in the folder PACKAGE is not the one the record CONFIRMED was confirmed with: its version,
-    or under the same version its code."""
+def package_changed(package, confirmed) -> bool:
+    """Whether the package in the folder PACKAGE is not the one CONFIRMED was confirmed with: see the module's
+    docstring."""
     if image.package_version(package) != confirmed.package_version:
         return True
     return image.code_sha256(package) != confirmed.code_sha256
@@ -247,7 +251,7 @@ def gather(
         first_apply=records.first_apply(kept),
         file_layout=layout,
         file_changed=changed,
-        package_changed=_package_changed(package, c),
+        package_changed=package_changed(package, c),
         put_back=put_back,
         put_back_fix=fix,
     )

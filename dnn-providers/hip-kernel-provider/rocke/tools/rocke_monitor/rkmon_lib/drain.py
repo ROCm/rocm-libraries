@@ -22,15 +22,15 @@ A pause you set yourself (rk pause) is no drain: a drain neither sets it nor lif
   another drain is in force: one whose process runs, or one left in place by another command (a flag WHY's command left
   in place, once drained, is taken over).
 - `lift(store, why) -> dict | None`: lift WHY's flag; the record lifted, None when WHY's flag did not hold.
-- `wait(cfg, store, why, timeout_min, poll_s, keep=False, say=print, sleep=time.sleep, clock=time.monotonic) ->
-  Waited`: set WHY's flag (`hold`: Busy) and wait for the work in flight, advancing the parallel reviews meanwhile so
-  that they finish without a tick, for at most TIMEOUT_MIN minutes. Drained, the flag stays for the caller to lift.
-  Past the limit, the flag is lifted, unless KEEP: then it stays for the caller too (`rk stop --drain`, whose stop
-  lifts it as it records itself, so that nothing starts in between); and the wait ends, with nothing to lift, when
-  another command lifts or replaces the flag. A stop (rk stop, rk kill) ends it at its next look, the flag lifted: a
-  stop holds more than a drain, as nothing runs under it and nothing starts until rk start, which ends a drain too;
-  the reviews never advance under it. Anything that ends the wait early (an error, Ctrl-C, or SIGTERM under
-  procs.signals_exit) lifts the flag before it goes on.
+- `wait(cfg, store, why, timeout_min, poll_s, keep=False, say=print, sleep=time.sleep, clock=time.monotonic) -> Waited`:
+  set WHY's flag (`hold`: Busy) and wait for the work in flight, advancing the parallel reviews meanwhile so that they
+  finish without a tick, for at most TIMEOUT_MIN minutes; its first line names what is in flight and that limit, as
+  given. Drained, the flag stays for the caller to lift. Past the limit, the flag is lifted, unless KEEP: then it stays
+  for the caller too (`rk stop --drain`, whose stop lifts it as it records itself, so that nothing starts in between);
+  and the wait ends, with nothing to lift, when another command lifts or replaces the flag. A stop (rk stop, rk kill)
+  ends it at its next look, the flag lifted: a stop holds more than a drain, as nothing runs under it and nothing starts
+  until rk start, which ends a drain too; the reviews never advance under it. Anything that ends the wait early (an
+  error, Ctrl-C, or SIGTERM under procs.signals_exit) lifts the flag before it goes on.
 - `outcome_line(waited) -> str`: the outcome line of a wait that no other command lifted, `rk drain`'s and `rk stop
   --drain`'s, each adding what follows from it: DRAINED, nothing is left to drain, with the stop's words, when a stop
   ended the wait; DRAINED, nothing is in flight, and after how many minutes when it took one or more; DRAIN TIMEOUT,
@@ -196,7 +196,7 @@ def outcome_line(waited: Waited) -> str:
         return f"{DRAINED}: nothing is in flight" + (
             f" after {minutes} minutes" if minutes else ""
         )
-    return f"{DRAIN_TIMEOUT} after {waited.limit:.0f} minutes: {_listed(waited.left)} still in flight"
+    return f"{DRAIN_TIMEOUT} after {waited.limit:g} minutes: {_listed(waited.left)} still in flight"
 
 
 def wait(
@@ -240,7 +240,7 @@ def wait(
             limit = (end - start) / 60
             if said is None:
                 say(
-                    f"drain: nothing new starts; the work in flight finishes first (up to {limit:.0f} minutes): "
+                    f"drain: nothing new starts; the work in flight finishes first (up to {timeout_min:g} minutes): "
                     f"{_listed(left)}"
                     if left
                     else "drain: nothing new starts; nothing is in flight"

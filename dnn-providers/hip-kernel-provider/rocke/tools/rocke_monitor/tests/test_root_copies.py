@@ -145,7 +145,9 @@ class TableTest(unittest.TestCase):
         ]
         self.assertEqual(
             sorted(found),
-            sorted([*ours, (rk_root.OLD, rk_root.NEW, "login github_write")]),
+            sorted(
+                [*ours, (rk_root.OLD, rk_root.NEW, "login github_write --with-token")]
+            ),
         )
         claude = sr.entry({}, sr.CLAUDE_LOGIN)
         self.assertEqual(

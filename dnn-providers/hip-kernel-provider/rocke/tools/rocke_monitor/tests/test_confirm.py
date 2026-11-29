@@ -769,7 +769,7 @@ class TestWalkList(unittest.TestCase):
         )
         self.assertEqual(
             [listed[n]["command"] for n in ("github_write", "admin_access_token")],
-            ["login github_write", "secret admin_access_token --generate"],
+            ["login github_write --with-token", "secret admin_access_token --generate"],
         )
 
     def test_one_a_feature_in_prototype_waits_for_names_the_mode(self):
@@ -815,7 +815,9 @@ class TestWalkList(unittest.TestCase):
 
     def test_one_the_rows_do_not_list(self):
         """An entry rk logins does not list (an older image's) is UNKNOWN, and says so, while something needs it, and
-        NOT NEEDED while nothing does; with no settings (VALUES None), the rows as they are.
+        NOT NEEDED while nothing does, each not in the image (its in_image), which its fix reads (docker/rkmon
+        login_check); one the rows list is in it, UNKNOWN too. With no settings (VALUES None), the rows as they are,
+        each in the image.
         """
         values = read().run.values
         listed = self.listed(values, [])
@@ -824,10 +826,18 @@ class TestWalkList(unittest.TestCase):
             ("UNKNOWN", "the image's rk logins does not list it"),
         )
         self.assertEqual(listed["gpu_ssh_key"]["state"], "NOT NEEDED")
+        self.assertEqual({r["in_image"] for r in listed.values()}, {False})
+        unsure = {"name": "github_read", "state": "UNKNOWN", "found": "no answer"}
+        listed = self.listed(values, [unsure])
+        self.assertEqual(
+            (listed["github_read"]["state"], listed["github_read"]["in_image"]),
+            ("UNKNOWN", True),
+        )
+        self.assertFalse(listed["claude"]["in_image"])
         row = {"name": "github_read", "state": "MISSING", "found": ""}
         self.assertEqual(
             confirm.walk_list(None, [row, "not a row"]),
-            [{"waiting": "", "use": "", **row}],
+            [{"waiting": "", "use": "", "in_image": True, **row}],
         )
 
     def test_the_ssh_key_of_a_host_whose_own_key_is_not_recorded(self):

@@ -1,9 +1,11 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """`rkmon package update`: the package folder FOLDER replaced by a newer package, every local
-file of its docker/ folder brought along, and the folder it replaced kept beside it as FOLDER.prev, the way back.
+file of its docker/ folder brought along, and the folder it replaced kept beside it as FOLDER.prev, the way back,
+unless FOLDER's package was never confirmed, or FOLDER.prev has the package the container last applied and FOLDER has
+not: then FOLDER.prev stays the way back.
 
-- `update(folder, source=None, *, dry_run=False, named=False, hold=None) -> Done`: FOLDER, a package folder
+- `update(folder, source=None, *, dry_run=False, named=False, hold=None, applied=None) -> Done`: FOLDER, a package folder
   (paths.is_package; resolved, so that a link to it goes on pointing at it), replaced by the package in SOURCE, a
   folder or a tarball the package build made, or, with no SOURCE, by the one fetched (`fetch`) from the repository
   and branch that the updates section of your settings file names (`updates_of`), at its GitHub address
@@ -11,10 +13,10 @@ file of its docker/ folder brought along, and the folder it replaced kept beside
   carries `--folder FOLDER` and updates FOLDER too, and each command after it is named by FOLDER's own rkmon
   (`rkmon_of`), which runs it there. In order:
   1. ASIDE beside FOLDER, which a way back that stopped part-way left, is refused, its fix the rename that puts it
-     where it belongs; FOLDER is a package (when it is gone and FOLDER.prev has one, as when an update's renames
-     stopped after FOLDER became FOLDER.prev, the refusal's fix puts that in its place); what an earlier update left
-     beside it goes: STAGE, FETCHED, UNPACKED, and OLD, which is FOLDER.prev again when that is missing (the renames
-     stopped after their first);
+     where it belongs; FOLDER is a package (when it is gone and DROP or else FOLDER.prev has one, as when an update's
+     renames stopped after FOLDER became DROP or FOLDER.prev, the refusal's fix puts that in its place); what an
+     earlier update left beside it goes: STAGE, FETCHED, UNPACKED, DROP, and OLD, which is FOLDER.prev again when that
+     is missing (the renames stopped after their first);
   2. with SOURCE the folder FOLDER.prev, a package: the way back. The two folders change places by three renames
      through ASIDE, each with its own local files, so the earlier package comes back exactly as it was;
   3. FOLDER passes the place rule of the package's own private files (private_files.carry's, checked on FOLDER: carry
@@ -33,20 +35,30 @@ file of its docker/ folder brought along, and the folder it replaced kept beside
      earlier step): a link to a file outside the new package, which the copy would bring in (before the copy); a
      private file that no package includes in STAGE, by its name or its header (deployment.stray_rows), in a row. Then
      the image row, a WARN, when the files the image keeps its own copies of (code_volume.IMAGE_BOUND) differ between
-     FOLDER and STAGE (the first code_volume.MOST of them, then how many more): the new package needs a new image, its
-     fix releases.new_image_fix. A dry run stops next,
+     FOLDER and STAGE (the first code_volume.MOST of them, then how many more): the new package needs a new image,
+     which image.tag must name, and image.name too while FOLDER's last confirm names the earlier package's image
+     (image.earlier_name); its fix releases.new_image_fix, each of those keys with the value to set. Then whether
+     the update keeps FOLDER.prev (step 9). A dry run stops next,
      PASSED, with the rows of step 8 as they would be (carry's checks run, nothing is set, and only STAGE, which goes,
      gets the other local files, so that the next line reads the code the update would put in FOLDER), the image row
-     and its next line (`next_line`);
+     and its next line (`next_line`); its text says what would become of FOLDER.prev, as step 9's outcome does;
   8. FOLDER's own private files carried into STAGE (private_files.carry: each at 600, a looser one set to 600 where
      it is too, as its row says); then each other local file of FOLDER's docker/ where STAGE has nothing (`others`),
-     as it is. Each other file of FOLDER's docker/ that the update leaves in FOLDER.prev alone (`left`) gets a row
-     too, which says where it is;
-  9. the renames: an earlier FOLDER.prev to OLD, FOLDER to FOLDER.prev, STAGE to FOLDER; then OLD goes.
+     as it is. Each other file of FOLDER's docker/ that the update does not take along (`left`) gets a row too, which
+     says where it is: left in FOLDER.prev alone, or removed with FOLDER when the update keeps FOLDER.prev;
+  9. the renames: an earlier FOLDER.prev to OLD, FOLDER to FOLDER.prev, STAGE to FOLDER; then OLD goes, and when the
+     update cannot tell whether the container runs the package that was in FOLDER.prev (APPLIED, below), the
+     outcome's text names that package. It keeps FOLDER.prev, a package, without asking APPLIED, when FOLDER's
+     package was never confirmed, so the container never applied it: FOLDER's records keep no confirm of it (none, or
+     one of another package: state_facts.package_changed), and it is no older package's (`_older`), which may run
+     without one; as after an update or a move in place with no confirm since. It keeps it too when FOLDER.prev has the package
+     the container last applied and FOLDER has not (APPLIED). Then: FOLDER to DROP, STAGE to FOLDER; then DROP goes,
+     and the outcome's text says FOLDER.prev stays the way back, and why.
   FETCHED, UNPACKED and STAGE go whatever the outcome. A failure or an interrupt renames back what was renamed, so
   nothing changes but a looser private file set to 600; a rename back that fails is an ERROR whose fix is that rename.
   A dry run leaves nothing past step 1. Returns Done: UPDATED, with the PASS row of each file carried, naming its
-  place in FOLDER, and of each file left, naming its place in FOLDER.prev, then the image row, and the state's next
+  place in FOLDER, and of each file left, naming its place in FOLDER.prev (or saying it went with FOLDER, when the
+  update keeps FOLDER.prev), then the image row, and the state's next
   line (`next_line`), which the way back's UPDATED has too; NOTHING TO DO; PASSED for a dry run, the way back's too,
   with a dry run's rows and next line. Raises Stopped for a refusal or a failure, and lets private_files.Refused,
   settings_file.Refused and records.Unreadable through as they come; nothing changed.
@@ -59,6 +71,17 @@ file of its docker/ folder brought along, and the folder it replaced kept beside
   has a lock, which moves with it into FOLDER's place: from the renames on, FOLDER's lock is the update's until it
   ends, its clean-up and next line included. A dry run calls it too, so that it refuses as the update would. What
   HOLD raises, as for a hold refused, goes through as it comes; nothing changed.
+  APPLIED, a function of no arguments (rkmon's asks the running monitor, for an update of its own folder; None:
+  nothing is asked), gives what the container last applied: the mark of its applied record (`Applied`), or OLDER
+  while the container runs an older package's code, which keeps no such record. It is called once, in step 7, and
+  only while FOLDER.prev has a package and FOLDER's package was confirmed (step 9). A folder has the package the
+  container last applied when its records' last confirm, of the package in it (state_facts.package_changed), has the
+  record's fingerprint. When neither folder's has it, as after a confirm not applied (your settings confirmed again,
+  or a change an apply put back), FOLDER.prev has it when its package has the record's version and FOLDER's has not.
+  While the container runs an older package's code, FOLDER.prev has it when its package is an older package's and
+  FOLDER's is not (`_older`). The update cannot tell whether the container runs the package in FOLDER.prev while
+  nothing is asked (None) or the answer is not known (an empty Applied), nor when neither last confirm has the
+  record's fingerprint and both packages have its version.
 - `next_line(folder, named=False) -> str`: the next line of the state that FOLDER is in once an update has put another
   package in it (state 4 when your file is in another layout, else 5; 2 when none is confirmed), as the state
   table gives it (states.next_line), from the host's records of FOLDER and the settings file they name, for the
@@ -116,7 +139,12 @@ file of its docker/ folder brought along, and the folder it replaced kept beside
 - `Stopped`: outcome.Stopped, for an update refused (REFUSED) or failed (ERROR), with the FAIL rows that say why;
   nothing changed, unless its text says what did.
 - `FetchFailed`: a fetch that gave no package; its message says why.
-- PREVIOUS, STAGE, FETCHED, UNPACKED, ASIDE and OLD: the endings of the folders beside FOLDER that take its name.
+- `Applied(fingerprint="", package_version="")`: APPLIED's answer from a container that keeps an applied record: its
+  mark (runtime_config.APPLIED_MARK), the fingerprint of the settings the container last applied
+  (deploy_plan.fingerprint, made with the package and its code) and the version of the package they were confirmed
+  with; both "" when that is not known.
+- PREVIOUS, STAGE, FETCHED, UNPACKED, ASIDE, OLD and DROP: the endings of the folders beside FOLDER that take its
+  name. OLDER: APPLIED's answer while the container runs an older package's code.
 
 Standard library only, on the host's Python (deployment.HOST_PYTHON): rkmon runs it on the host.
 """
@@ -136,6 +164,7 @@ from . import (
     deployment,
     derived,
     file_types,
+    image,
     migrate,
     outcome,
     package_files,
@@ -159,6 +188,8 @@ FETCHED = ".update-fetch"  # git's clone of the repository
 UNPACKED = ".update-unpack"  # the tarball SOURCE, unpacked
 ASIDE = ".update-aside"  # FOLDER, while the way back's renames run
 OLD = ".update-old"  # the earlier FOLDER.prev, while an update's renames run
+DROP = ".update-drop"  # FOLDER, once an update that keeps FOLDER.prev has renamed it, until it goes
+OLDER = "older"  # APPLIED's answer while the container runs an older package's code
 # What only a package in use has, never a package: the host's records' folder and the package's own private files.
 NOT_PACKAGE = (records.FOLDER, *private_files.PACKAGE_FILES)
 # The folder of a package folder whose local files an update carries.
@@ -180,6 +211,14 @@ class Done:
     text: str
     rows: tuple = ()
     next: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Applied:
+    """APPLIED's answer from a container that keeps an applied record: see the module's docstring."""
+
+    fingerprint: str = ""
+    package_version: str = ""
 
 
 class FetchFailed(Exception):
@@ -480,12 +519,13 @@ def _aside_left(folder, prev, aside) -> Stopped:
     return Stopped("REFUSED", text, fix=Steps((move, then)))
 
 
-def _not_package(folder, prev) -> Stopped:
-    """The refusal while FOLDER has no package: when FOLDER is gone and PREV has a package, its fix puts that in
-    FOLDER's place; else it names the folder to update."""
-    if not os.path.lexists(folder) and paths.is_package(prev):
-        text = f"{_shown(folder)} is gone, and {_shown(prev)} has a package; nothing changed"
-        move = Command(("mv", _shown(prev), _shown(folder)))
+def _not_package(folder, prev, drop) -> Stopped:
+    """The refusal while FOLDER has no package: when FOLDER is gone and DROP, or else PREV, has a package, its fix puts
+    that in FOLDER's place; else it names the folder to update."""
+    back = next((p for p in (drop, prev) if paths.is_package(p)), None)
+    if not os.path.lexists(folder) and back is not None:
+        text = f"{_shown(folder)} is gone, and {_shown(back)} has a package; nothing changed"
+        move = Command(("mv", _shown(back), _shown(folder)))
         return Stopped("REFUSED", text, fix=Steps((move, "puts it in its place")))
     text = (
         f"{_shown(folder)} has no package: no rkmon.py and rkmon_lib/; nothing changed"
@@ -496,8 +536,8 @@ def _not_package(folder, prev) -> Stopped:
 
 
 def _leftovers(folder, prev, made, old) -> None:
-    """What an earlier update left beside FOLDER, gone: the folders an update MADE (STAGE, FETCHED and UNPACKED), and
-    OLD, which is PREV again when that is missing."""
+    """What an earlier update left beside FOLDER, gone: MADE, the folders an update makes (STAGE, FETCHED and
+    UNPACKED) and DROP, and OLD, which is PREV again when that is missing."""
     try:
         if os.path.lexists(old) and not os.path.lexists(prev):
             os.rename(old, prev)
@@ -629,17 +669,34 @@ def _staged(
         raise Stopped("REFUSED", text, rows=rows)
 
 
+def _image_name(folder) -> str:
+    """The image name FOLDER's last confirm recorded (records.Confirmed's image), its records read as the carry
+    leaves them; "" when none is recorded, or the records do not read."""
+    try:
+        confirmed = records.read(folder, carried=True).confirmed
+    except (records.Unreadable, private_files.Refused, OSError):
+        return ""
+    return confirmed.image.name if confirmed is not None else ""
+
+
 def _image_rows(folder, stage, words: str) -> list:
     """The image row, when the package from WORDS, copied to STAGE, needs a new image: the files the image keeps its
-    own copies of (code_volume.IMAGE_BOUND) differ between it and FOLDER; else none."""
+    own copies of (code_volume.IMAGE_BOUND) differ between it and FOLDER; else none. It names each key the new image
+    needs, with the value to set: image.tag, and image.name too while FOLDER's last confirm names the earlier
+    package's image (image.earlier_name)."""
     bound = code_volume.image_changes(folder, stage)
     if not bound:
         return []
+    name = _image_name(folder)
+    earlier = image.earlier_name(name)
+    keys = "image.name and image.tag" if earlier else "image.tag"
     found = (
-        f"the package from {words} needs a new image: it changes files the image keeps its own copies of: "
-        f"{code_volume.listed(bound)}"
+        f"the package from {words} needs a new image, which {keys} must name: it changes files the image keeps its "
+        f"own copies of: {code_volume.listed(bound)}"
     )
-    return [Check(IMAGE_ROW, Status.WARN, found, releases.new_image_fix())]
+    if earlier:
+        found += f"; image.name is {name}, and this package's images are {image.DEFAULT_NAME}"
+    return [Check(IMAGE_ROW, Status.WARN, found, releases.new_image_fix(name=name))]
 
 
 def _what_next(folder, package, carried=False, by=None) -> tuple:
@@ -732,10 +789,15 @@ def _carried(folder: pathlib.Path, stage: pathlib.Path, dry_run=False) -> list:
 
 
 def _left_rows(
-    folder: pathlib.Path, stage: pathlib.Path, prev: pathlib.Path, dry_run=False
+    folder: pathlib.Path,
+    stage: pathlib.Path,
+    prev: pathlib.Path,
+    dry_run=False,
+    keeps=False,
 ) -> list:
-    """The PASS row of each file of FOLDER's docker/ that the update to STAGE leaves in PREV alone (`left`),
-    naming its place there and why. With DRY_RUN, each row says what would be."""
+    """The PASS row of each file of FOLDER's docker/ that the update to STAGE does not take along (`left`), saying
+    why: left in PREV alone, naming its place there, or, when the update KEEPS PREV, gone with FOLDER. With DRY_RUN,
+    each row says what would be."""
     rows = []
     for rel in left(folder, stage):
         why = (
@@ -743,28 +805,129 @@ def _left_rows(
             if local(rel)
             else "the new package has none, and an update never carries a script, the image's recipe or the wrapper"
         )
-        found = f"{'would be left' if dry_run else 'left'} in {prev / rel}, which the next update removes: {why}"
+        if keeps:
+            found = f"{'would go' if dry_run else 'gone'} with the package it replaced: {why}"
+        else:
+            found = f"{'would be left' if dry_run else 'left'} in {prev / rel}, which the next update removes: {why}"
         rows.append(Check(rel, Status.PASS, found))
     return rows
 
 
+def _applied_in(package, fingerprint: str) -> bool:
+    """Whether the folder PACKAGE has the package the container last applied: its records' last confirm, of the
+    package in it (state_facts.package_changed), has FINGERPRINT, the applied record's. False when they do not read.
+    """
+    try:
+        confirmed = records.read(package, carried=True).confirmed
+        return (
+            confirmed is not None
+            and confirmed.fingerprint == fingerprint
+            and not state_facts.package_changed(package, confirmed)
+        )
+    except (records.Unreadable, private_files.Refused, OSError):
+        return False
+
+
+def _older(package) -> bool:
+    """Whether the package in the folder PACKAGE is an older package's: it reads an earlier layout of the deploy
+    settings file than this package, or none (settings_file.FileType.layout_in)."""
+    return (file_types.DEPLOY.layout_in(package) or 0) < file_types.DEPLOY.version
+
+
+def _unconfirmed(folder, prev) -> bool:
+    """Whether the update keeps PREV, a package, the way back, as the package in FOLDER was never confirmed, so the
+    container never applied it: FOLDER's records keep no confirm of it, none or one of another package
+    (state_facts.package_changed). Never for an older package's (`_older`), which may run without one; False when the
+    records do not read. See step 9 in the module's docstring."""
+    if not paths.is_package(prev) or _older(folder):
+        return False
+    try:
+        confirmed = records.read(folder, carried=True).confirmed
+    except (records.Unreadable, private_files.Refused, OSError):
+        return False
+    return confirmed is None or state_facts.package_changed(folder, confirmed)
+
+
+def _keeps(folder, prev, applied) -> tuple:
+    """(whether the update keeps PREV, the way back, as PREV has the package the container last applied and FOLDER
+    has not, by APPLIED's answer; whether it can tell which of them has that package, if either). See APPLIED in the
+    module's docstring."""
+    if not paths.is_package(prev):
+        return False, True
+    answer = Applied() if applied is None else applied()
+    if answer == OLDER:
+        return _older(prev) and not _older(folder), True
+    if not answer.fingerprint:
+        return False, False
+    if _applied_in(folder, answer.fingerprint):
+        return False, True
+    if _applied_in(prev, answer.fingerprint):
+        return True, True
+    # neither last confirm has it, as after a confirm not applied: the folder whose package has the record's version
+    version = answer.package_version
+    has = [
+        bool(version) and image.package_version(p) == version for p in (prev, folder)
+    ]
+    return has == [True, False], has != [True, True]
+
+
+def _way_back_words(prev, dry_run, unconfirmed, keeps, went) -> str:
+    """What the outcome's text of an update says of PREV, the way back, after `the one it replaced` (DRY_RUN: of a
+    dry run, after `can replace FOLDER`): it stays, as the package replaced was never confirmed (UNCONFIRMED) or as
+    PREV has the package the container runs (KEEPS); else the folder replaced takes its place, and WENT, the package
+    in PREV that goes, is named when the update cannot tell whether the container runs it ("": not named).
+    """
+    shown = _shown(prev)
+    runs = f"{shown}, which has the package the container runs,"
+    if dry_run:
+        if unconfirmed:
+            return f"; the one it replaces was never confirmed, so {shown} would stay the way back"
+        if keeps:
+            return f"; {runs} would stay the way back"
+        if went:
+            return f"; {went} in {shown} would go, as the update cannot tell whether the container runs it"
+        return ""
+    if unconfirmed:
+        return f" was never confirmed, so it is gone, and {shown} stays the way back"
+    if keeps:
+        return f" is gone, and {runs} stays the way back"
+    if went:
+        return (
+            f" is {shown}, and {went} that was there is gone, as the update could not tell whether the container "
+            "runs it"
+        )
+    return f" is {shown}"
+
+
+def _package_named(package) -> str:
+    """The package in the folder PACKAGE as a message names it: by its version, when it has one."""
+    version = image.package_version(package)
+    return f"the package {version}" if version else "the package"
+
+
 def update(
-    folder, source=None, *, dry_run: bool = False, named: bool = False, hold=None
+    folder,
+    source=None,
+    *,
+    dry_run: bool = False,
+    named: bool = False,
+    hold=None,
+    applied=None,
 ) -> Done:
     """FOLDER replaced by a newer package: see the module's docstring."""
     folder = private_files.real(folder)
     shown = _shown(folder) if named else None
     by = rkmon_of(folder) if named else None
     source = None if source is None else private_files.real(source)
-    prev, stage, fetched, unpacked, aside, old = (
+    prev, stage, fetched, unpacked, aside, old, drop = (
         folder.parent / (folder.name + ending)
-        for ending in (PREVIOUS, STAGE, FETCHED, UNPACKED, ASIDE, OLD)
+        for ending in (PREVIOUS, STAGE, FETCHED, UNPACKED, ASIDE, OLD, DROP)
     )
     if os.path.lexists(aside):
         raise _aside_left(folder, prev, aside)
     if not paths.is_package(folder):
-        raise _not_package(folder, prev)
-    _leftovers(folder, prev, (stage, fetched, unpacked), old)
+        raise _not_package(folder, prev, drop)
+    _leftovers(folder, prev, (stage, fetched, unpacked, drop), old)
     # an update moves FOLDER.prev to OLD, which goes; the way back puts it in FOLDER's place
     if hold is not None:
         hold(prev)
@@ -782,15 +945,22 @@ def update(
             if os.path.isdir(folder / records.FOLDER):
                 (stage / records.FOLDER).mkdir(mode=0o700, parents=True, exist_ok=True)
             hold(stage)
-        image = _image_rows(folder, stage, words)
-        left_rows = _left_rows(folder, stage, prev, dry_run)
-        rows = _carried(folder, stage, dry_run) + left_rows + image
+        image_row = _image_rows(folder, stage, words)
+        unconfirmed = _unconfirmed(folder, prev)
+        keeps, told = (True, True) if unconfirmed else _keeps(folder, prev, applied)
+        said = (unconfirmed, keeps, "" if told else _package_named(prev))
+        left_rows = _left_rows(folder, stage, prev, dry_run, keeps)
+        rows = _carried(folder, stage, dry_run) + left_rows + image_row
         if dry_run:
             text = f"the package from {words} can replace {_shown(folder)}"
+            text += _way_back_words(prev, True, *said)
             line = _dry_next(source, folder, stage, carried=True, named=shown, by=by)
             return Done("PASSED", text, tuple(rows), line)
-        earlier = [(prev, old)] if os.path.lexists(prev) else []
-        _renames([*earlier, (folder, prev), (stage, folder)])
+        if keeps:
+            _renames([(folder, drop), (stage, folder)])
+        else:
+            earlier = [(prev, old)] if os.path.lexists(prev) else []
+            _renames([*earlier, (folder, prev), (stage, folder)])
     except OSError as exc:
         text = f"the update of {_shown(folder)} stopped: {_why(exc)}; nothing changed"
         raise Stopped("ERROR", text) from None
@@ -798,7 +968,9 @@ def update(
         for p in (fetched, unpacked, stage):
             with contextlib.suppress(OSError):
                 _clear(p)
-    with contextlib.suppress(OSError):
-        _clear(old)
-    text = f"{_shown(folder)} has the package from {words}; the one it replaced is {_shown(prev)}"
+    for p in (old, drop):
+        with contextlib.suppress(OSError):
+            _clear(p)
+    text = f"{_shown(folder)} has the package from {words}; the one it replaced"
+    text += _way_back_words(prev, False, *said)
     return Done("UPDATED", text, tuple(rows), next_line(folder, named))

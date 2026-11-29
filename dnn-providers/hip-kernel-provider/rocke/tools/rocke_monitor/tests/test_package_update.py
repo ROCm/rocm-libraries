@@ -10,9 +10,9 @@ of the test's, of the package's own folder alone, and its refusals; the image ro
 image, and the next line of the state the update leaves, as the package now in the folder reads it, by its version or
 its code (the local files carried with it among them), a deploy step's command with its step's words, since the update
 asks nothing of the container; with --folder, the update each fix and dry run names carries it, and the folder's own
-rkmon names the command after it; what an update that an interrupt stopped changed; and the lock of each folder
+rkmon names the command after it; what an update that an interrupt stopped changed; the lock of each folder
 the update moves or makes, held as rkmon holds it from before the update moves it until it ends, a hold refused
-changing nothing.
+changing nothing; and the way back an update keeps while the container runs the package in it, not the folder's.
 """
 
 import ast
@@ -42,6 +42,7 @@ from rkmon_lib import (  # noqa: E402
     deploy_plan,
     derived,
     file_types,
+    from_layout1,
     image,
     package_files,
     package_lock,
@@ -210,6 +211,25 @@ class Case(unittest.TestCase):
             return None if name == "git" else real(name, *args, **kwargs)
 
         return mock.patch("shutil.which", which)
+
+    def renaming(self, fails):
+        """os.rename, but for the renames FAILS ((from, to) -> what it raises: an exception, or AFTER for an interrupt
+        once the rename is done)."""
+        real = os.rename
+
+        def rename(src, dst):
+            what = fails.get((pathlib.Path(src), pathlib.Path(dst)))
+            if what is None:
+                return real(src, dst)
+            if what == "after":
+                real(src, dst)
+                raise KeyboardInterrupt
+            raise what
+
+        return mock.patch("os.rename", rename)
+
+    def denied(self, path):
+        return PermissionError(errno.EACCES, "Permission denied", str(path))
 
 
 class TestUpdate(Case):
@@ -599,25 +619,6 @@ class TestUpdate(Case):
             "~/rocke_monitor.prev has no package, so there is no way back; nothing changed",
             "rkmon package update --from DIR, DIR being an earlier package",
         )
-
-    def renaming(self, fails):
-        """os.rename, but for the renames FAILS ((from, to) -> what it raises: an exception, or AFTER for an interrupt
-        once the rename is done)."""
-        real = os.rename
-
-        def rename(src, dst):
-            what = fails.get((pathlib.Path(src), pathlib.Path(dst)))
-            if what is None:
-                return real(src, dst)
-            if what == "after":
-                real(src, dst)
-                raise KeyboardInterrupt
-            raise what
-
-        return mock.patch("os.rename", rename)
-
-    def denied(self, path):
-        return PermissionError(errno.EACCES, "Permission denied", str(path))
 
     def test_a_failed_rename_changes_nothing(self):
         earlier = snapshot(make_package(self.prev, "0.9"))
@@ -1799,9 +1800,11 @@ class TestWhatComesNext(Case):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(settings_file.dump(doc(changes)))
 
-    def confirm(self, version: str, code: str = "") -> None:
+    def confirm(
+        self, version: str, code: str = "", name: str = image.DEFAULT_NAME
+    ) -> None:
         """~/rkmon-deploy.yaml, as it is now, confirmed here with the package VERSION and the code CODE ("": the
-        code of ~/rocke_monitor, image.code_sha256)."""
+        code of ~/rocke_monitor, image.code_sha256), the image NAME:VERSION."""
         values = settings_file.read(self.file, file_types.DEPLOY)
         confirmed = records.Confirmed(
             str(self.file),
@@ -1811,7 +1814,7 @@ class TestWhatComesNext(Case):
             version,
             code or image.code_sha256(self.folder),
             "rocke-monitor",
-            records.Image("", "rocke-monitor", version),
+            records.Image("", name, version),
             0,
         )
         records.confirm(self.folder, confirmed)
@@ -1856,13 +1859,14 @@ class TestWhatComesNext(Case):
         self.assertEqual((done.word, done.next), ("UPDATED", "next: rkmon confirm"))
 
     def test_a_new_image(self):
+        """Settings that name this package's images: the image row names image.tag alone."""
         write(self.new / "docker/Dockerfile", "FROM base:2\n")
         write(self.new / "requirements/base.txt", "tool==2\n")
         expected = (
             package_update.IMAGE_ROW,
             Status.WARN,
-            "the package from ~/new needs a new image: it changes files the image keeps its own copies of: "
-            "docker/Dockerfile, requirements/base.txt",
+            "the package from ~/new needs a new image, which image.tag must name: it changes files the image keeps "
+            "its own copies of: docker/Dockerfile, requirements/base.txt",
             "build an image from the new package (QUICK_BUILD_GUIDE.md), then set image.tag in your deploy settings "
             "file to its tag",
         )
@@ -1885,6 +1889,30 @@ class TestWhatComesNext(Case):
         self.assertEqual(
             (done.word, done.next), ("UPDATED", f"next: {CONFIRM_WORDS} rkmon confirm")
         )
+
+    def test_a_new_image_under_the_earlier_package_s_image_name(self):
+        """Settings that name the earlier package's image (from_layout1.IMAGE_NAME), which no image of this package
+        has: the image row names image.name and image.tag, each with the value to set, the dry run's too.
+        """
+        self.confirm("1.0", name=from_layout1.IMAGE_NAME)
+        write(self.new / "docker/Dockerfile", "FROM base:2\n")
+        expected = (
+            package_update.IMAGE_ROW,
+            Status.WARN,
+            "the package from ~/new needs a new image, which image.name and image.tag must name: it changes files "
+            "the image keeps its own copies of: docker/Dockerfile; image.name is "
+            f"{from_layout1.IMAGE_NAME}, and this package's images are rocke-monitor",
+            "build an image from the new package (QUICK_BUILD_GUIDE.md), then set image.name in your deploy settings "
+            'file to "rocke-monitor" and set image.tag in your deploy settings file to its tag',
+        )
+        dry = package_update.update(self.folder, self.new, dry_run=True)
+        done = package_update.update(self.folder, self.new)
+        for name, outcome in (("the dry run", dry), ("the update", done)):
+            with self.subTest(name):
+                row = outcome.rows[-1]
+                self.assertEqual(
+                    (row.name, row.status, row.found, str(row.fix)), expected
+                )
 
     def test_a_named_folder_s_next_lines(self):
         """With --folder (NAMED), there and back: the dry run's next line runs the update of that folder from here,
@@ -2055,6 +2083,330 @@ class TestWhatComesNext(Case):
         with mock.patch.object(state_facts, "gather", side_effect=denied):
             done = self.update(self.new)
         self.assertEqual((done.word, done.next), ("UPDATED", "next: rkmon next"))
+
+
+class TestTheWayBackToWhatTheContainerRuns(Case):
+    """An update whose APPLIED (package_update.update) says that the container runs the package in
+    ~/rocke_monitor.prev, and not ~/rocke_monitor's, as after an update confirmed and not applied: ~/rocke_monitor.prev
+    stays the way back, and the package the update replaced goes. Each folder's records keep a confirm of the package
+    in it (`confirm`), whose fingerprint names it; the container runs the package 1.0, confirmed in ~/rocke_monitor
+    (`applied`, RUNS). ~/newer (3.0) comes after ~/new (2.0), which has a script that ~/newer lacks, and both read this
+    package's layout of the deploy settings file.
+    """
+
+    STAYS = "~/rocke_monitor.prev, which has the package the container runs,"
+    RUNS = package_update.Applied("sha256:1.0", "1.0")
+
+    def setUp(self):
+        super().setUp()
+        (self.folder / records.FILE).unlink()
+        self.confirm(self.folder, "sha256:1.0")
+        write(self.new / "docker/two.sh", "#!/bin/sh\n", 0o755)
+        self.newer = make_package(self.home / "newer", "3.0")
+        for top in (self.new, self.newer):
+            schema(top)
+        self.drop = self.home / f"rocke_monitor{package_update.DROP}"
+        self.asked = 0
+
+    def confirm(self, folder: pathlib.Path, fingerprint: str) -> None:
+        """FOLDER's records: a confirm of the package in it, its fingerprint FINGERPRINT."""
+        confirmed = records.Confirmed(
+            str(self.home / "rkmon-deploy.yaml"),
+            fingerprint,
+            records.timestamp(),
+            "sha256:file",
+            image.package_version(folder),
+            image.code_sha256(folder),
+            "rocke-monitor",
+            records.Image("", image.DEFAULT_NAME, "t"),
+            0,
+        )
+        records.confirm(folder, confirmed)
+
+    def applied(self, answer=RUNS):
+        """APPLIED, whose answer is ANSWER, each call counted in `asked`."""
+
+        def ask():
+            self.asked += 1
+            return answer
+
+        return ask
+
+    def updated_to_2(self) -> dict:
+        """The update to ~/new, with no way back yet, so APPLIED is not asked; then what ~/rocke_monitor.prev holds,
+        the package the container runs."""
+        done = package_update.update(self.folder, self.new, applied=self.applied())
+        self.assertEqual((done.word, self.asked), ("UPDATED", 0))
+        return snapshot(self.prev)
+
+    def test_a_plain_update(self):
+        """The container runs the package in ~/rocke_monitor: the update moves it to ~/rocke_monitor.prev, the way
+        back, in the place of the earlier package there."""
+        make_package(self.prev, "0.9")
+        self.confirm(self.prev, "sha256:0.9")
+        before = snapshot(self.folder)
+        done = package_update.update(self.folder, self.new, applied=self.applied())
+        self.assertEqual(
+            (done.word, done.text, self.asked),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/new; the one it replaced is ~/rocke_monitor.prev",
+                1,
+            ),
+        )
+        self.assertEqual(snapshot(self.prev), before)
+        self.assert_home("new", "newer", "rocke_monitor", "rocke_monitor.prev")
+
+    def test_a_second_update_before_apply_and_the_way_back_after_it(self):
+        """The update to ~/new, confirmed and not applied, then the one to ~/newer: ~/rocke_monitor.prev stays the way
+        back, as the dry run says first, and the package 2.0 goes, with the script the update does not take along, as
+        its row says; ~/rocke_monitor keeps the records it had. The way back then gives the package the container
+        runs, as it was."""
+        applied = self.updated_to_2()
+        self.confirm(self.folder, "sha256:2.0")
+        before = snapshot(self.folder)
+        dry = package_update.update(
+            self.folder, self.newer, dry_run=True, applied=self.applied()
+        )
+        self.assertEqual(
+            (dry.word, dry.text),
+            (
+                "PASSED",
+                f"the package from ~/newer can replace ~/rocke_monitor; {self.STAYS} would stay the way back",
+            ),
+        )
+        self.assertIn(
+            (
+                "docker/two.sh",
+                Status.PASS,
+                f"would go with the package it replaced: {NOT_CARRIED}",
+            ),
+            rows(dry),
+        )
+        self.assertEqual(
+            (snapshot(self.folder), snapshot(self.prev)), (before, applied)
+        )
+        done = package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(
+            (done.word, done.text, self.asked),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/newer; the one it replaced is gone, and "
+                f"{self.STAYS} stays the way back",
+                2,
+            ),
+        )
+        self.assertIn(
+            (
+                "docker/two.sh",
+                Status.PASS,
+                f"gone with the package it replaced: {NOT_CARRIED}",
+            ),
+            rows(done),
+        )
+        self.assertEqual(snapshot(self.prev), applied)
+        self.assertEqual(records.read(self.folder).confirmed.fingerprint, "sha256:2.0")
+        self.assert_home("new", "newer", "rocke_monitor", "rocke_monitor.prev")
+        package_update.update(self.folder, self.prev)
+        self.assertEqual(snapshot(self.folder), applied)
+        self.assertEqual((self.prev / "VERSION").read_text(encoding="utf-8"), "3.0\n")
+
+    def two_updates_keep(self) -> None:
+        """The update to ~/new, confirmed and not applied, then the one to ~/newer, while ~/rocke_monitor's last confirm
+        before them was not applied: neither folder's last confirm has the applied record's fingerprint, and only
+        ~/rocke_monitor.prev has its package, 1.0. It stays the way back, as it was."""
+        applied = self.updated_to_2()
+        self.confirm(self.folder, "sha256:2.0")
+        done = package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(
+            (done.word, done.text),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/newer; the one it replaced is gone, and "
+                f"{self.STAYS} stays the way back",
+            ),
+        )
+        self.assertEqual(snapshot(self.prev), applied)
+
+    def test_settings_confirmed_again_and_not_applied_before_the_updates(self):
+        """Your settings changed, confirmed again in ~/rocke_monitor and not applied before the updates: the container
+        runs the package 1.0 with the settings of its last apply, which no confirm kept has.
+        """
+        self.confirm(self.folder, "sha256:1.0-edited")
+        self.two_updates_keep()
+
+    def test_a_change_put_back_before_the_updates(self):
+        """A change confirmed in ~/rocke_monitor, which its apply put back (records.PutBack): the container runs the
+        package 1.0 with the settings from before it, and ~/rocke_monitor's last confirm stays the change's.
+        """
+        self.confirm(self.folder, "sha256:1.0-changed")
+        back = records.PutBack(
+            "sha256:1.0-changed", "load", records.timestamp(), "the load failed", None
+        )
+        records.put_back(self.folder, back)
+        self.two_updates_keep()
+
+    def test_an_update_of_a_package_never_confirmed(self):
+        """~/rocke_monitor's package, which the update to ~/new put there, was never confirmed, so the container never
+        applied it: the update to ~/newer keeps ~/rocke_monitor.prev, the way back, as it was, without asking APPLIED.
+        """
+        applied = self.updated_to_2()
+        done = package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(
+            (done.word, done.text, self.asked),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/newer; the one it replaced was never confirmed, so it is gone, "
+                "and ~/rocke_monitor.prev stays the way back",
+                0,
+            ),
+        )
+        self.assertEqual(snapshot(self.prev), applied)
+
+    def test_an_update_that_cannot_tell_names_the_package_that_went(self):
+        """~/rocke_monitor's package confirmed, and nothing asked (None), as for another folder or with the container
+        stopped: the update to ~/newer moves ~/rocke_monitor to ~/rocke_monitor.prev, as ever, and its outcome names
+        the package that went from there, which the container may run."""
+        self.updated_to_2()
+        self.confirm(self.folder, "sha256:2.0")
+        done = package_update.update(self.folder, self.newer)
+        self.assertEqual(
+            (done.word, done.text),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/newer; the one it replaced is ~/rocke_monitor.prev, and the "
+                "package 1.0 that was there is gone, as the update could not tell whether the container runs it",
+            ),
+        )
+        self.assertEqual((self.prev / "VERSION").read_text(encoding="utf-8"), "2.0\n")
+
+    def test_two_packages_of_one_version(self):
+        """Neither last confirm has the applied record's fingerprint, and both packages have its version, as two
+        builds of one version may: the update cannot tell which one the container runs, so ~/rocke_monitor would take
+        ~/rocke_monitor.prev's place, as ever, and the dry run names the package that would go.
+        """
+        same = make_package(self.home / "same", "1.0", {"rkmon_lib/more.py": "\n"})
+        schema(same)
+        package_update.update(self.folder, same)
+        self.confirm(self.folder, "sha256:same")
+        answer = package_update.Applied("sha256:1.0-edited", "1.0")
+        dry = package_update.update(
+            self.folder, self.newer, dry_run=True, applied=self.applied(answer)
+        )
+        self.assertEqual(
+            (dry.text, self.asked),
+            (
+                "the package from ~/newer can replace ~/rocke_monitor; the package 1.0 in ~/rocke_monitor.prev would "
+                "go, as the update cannot tell whether the container runs it",
+                1,
+            ),
+        )
+
+    def test_what_keeps_the_way_back(self):
+        """The dry run of the update to ~/newer after the one to ~/new. ~/rocke_monitor.prev stays the way back, without
+        asking APPLIED, while ~/rocke_monitor's package was never confirmed (no confirm since the update); then, by
+        APPLIED's answer, while it has the package the container runs and ~/rocke_monitor has not: a confirm not
+        applied; when neither last confirm has the applied record's fingerprint, while its package has the record's
+        version; while the container runs an older package's code (OLDER), while it has an older package and
+        ~/rocke_monitor has not. Else the update moves ~/rocke_monitor there, as ever: the container runs
+        ~/rocke_monitor's package (its last confirm has the fingerprint, whether or not ~/rocke_monitor.prev's has it
+        too), or another; and when what it runs is not known (an empty Applied) or nothing is asked (None), the dry
+        run names the package that would go.
+        """
+        self.updated_to_2()
+        can = "the package from ~/newer can replace ~/rocke_monitor"
+        kept = f"{can}; {self.STAYS} would stay the way back"
+        untold = (
+            f"{can}; the package 1.0 in ~/rocke_monitor.prev would go, as the update cannot tell whether the "
+            "container runs it"
+        )
+        dry = package_update.update(
+            self.folder, self.newer, dry_run=True, applied=self.applied()
+        )
+        self.assertEqual(
+            (dry.text, self.asked),
+            (
+                f"{can}; the one it replaces was never confirmed, so ~/rocke_monitor.prev would stay the way back",
+                0,
+            ),
+        )
+        edited = package_update.Applied("sha256:1.0-edited", "1.0")
+        # (what is checked, APPLIED's answer, the fingerprint of a confirm made in ~/rocke_monitor first ("": none),
+        # whether ~/rocke_monitor.prev reads this package's layout, the dry run's text), in turn
+        for name, answer, confirmed, layout, text in (
+            ("a confirm not applied", self.RUNS, "sha256:2.0", False, kept),
+            ("neither last confirm has it", edited, "", False, kept),
+            (
+                "a confirm applied",
+                package_update.Applied("sha256:2.0", "2.0"),
+                "sha256:2.0",
+                False,
+                can,
+            ),
+            ("both last confirms have it", self.RUNS, "sha256:1.0", False, can),
+            (
+                "another package runs",
+                package_update.Applied("sha256:0.9", "0.9"),
+                "",
+                False,
+                can,
+            ),
+            ("not known", package_update.Applied(), "", False, untold),
+            ("an older package's code", package_update.OLDER, "", False, kept),
+            (
+                "an older package's code, no older package",
+                package_update.OLDER,
+                "",
+                True,
+                can,
+            ),
+        ):
+            with self.subTest(name):
+                if confirmed:
+                    self.confirm(self.folder, confirmed)
+                if layout:
+                    schema(self.prev)
+                asked = self.asked
+                dry = package_update.update(
+                    self.folder, self.newer, dry_run=True, applied=self.applied(answer)
+                )
+                self.assertEqual((dry.text, self.asked), (text, asked + 1))
+        dry = package_update.update(self.folder, self.newer, dry_run=True)
+        self.assertEqual(dry.text, untold)
+
+    def test_an_update_that_keeps_the_way_back_and_stops_part_way(self):
+        """It renames ~/rocke_monitor to DROP, then the new package to ~/rocke_monitor, then DROP goes. A failure or an
+        interrupt renames back what was renamed: nothing changed. Stopped after its first rename, ~/rocke_monitor
+        gone, the update names the rename that puts DROP back; DROP left once the renames were done goes with the next
+        update."""
+        applied = self.updated_to_2()
+        before = snapshot(self.folder)
+        fails = {(self.stage, self.folder): self.denied(self.stage)}
+        with self.renaming(fails), self.assertRaises(Stopped) as caught:
+            package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(caught.exception.word, "ERROR")
+        with self.renaming({(self.folder, self.drop): "after"}):
+            with self.assertRaises(KeyboardInterrupt):
+                package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(
+            (snapshot(self.folder), snapshot(self.prev)), (before, applied)
+        )
+        self.assert_home("new", "newer", "rocke_monitor", "rocke_monitor.prev")
+        os.rename(self.folder, self.drop)
+        with self.assertRaises(Stopped) as caught:
+            package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assert_stopped(
+            caught,
+            "REFUSED",
+            "~/rocke_monitor is gone, and ~/rocke_monitor.update-drop has a package; nothing changed",
+            "mv ~/rocke_monitor.update-drop ~/rocke_monitor puts it in its place",
+        )
+        os.rename(self.drop, self.folder)
+        write(self.drop / "x.txt", "left\n")
+        done = package_update.update(self.folder, self.newer, applied=self.applied())
+        self.assertEqual(done.word, "UPDATED")
+        self.assertEqual(snapshot(self.prev), applied)
+        self.assert_home("new", "newer", "rocke_monitor", "rocke_monitor.prev")
 
 
 if __name__ == "__main__":

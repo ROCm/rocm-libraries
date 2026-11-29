@@ -11,7 +11,13 @@ States: SET (in place and right, or, until the one-time move ends, under an olde
 it is judged by, comment, and push while something that is on turns auto-merge on or off (ghlogins.write_lacks), an
 atlassian site the login does not reach, the ssh key of a host whose own key the state does not record:
 host_keys.recorded, its fix `login`, which shows that key and records it once you accept it), NOT NEEDED (nothing that
-is on uses it), UNKNOWN (it could not be checked here). Never a secret's value: only whether it is set, and where.
+is on uses it), UNKNOWN (NOT_KNOWN: it could not be checked here, or its check could not tell, as when GitHub's answer
+says neither whether a GitHub login may push). Never a secret's value: only whether it is set, and where.
+
+UNSET: the states of one that something that is on needs and that is not set as it must be, MISSING and WRONG, its fix
+the command that sets it. TO_DO: those and NOT_KNOWN, each a to-do, which `text` counts and `main` exits 1 on; the fix
+of one not known is `check_again`. `to_do(rows)`: the to-dos of ROWS by name, `NAME (not known)` for one not known, as
+`text` ends with them and `rkmon check`'s logins row lists them (docker/rkmon deploy_checks).
 
 - `look(cfg, entry, environ=None)`: whether this process finds the entry in its place (secrets_registry.path, in
   ENVIRON): {"set": whether it holds it (secrets_registry.held); "where": that place, or why there is
@@ -23,6 +29,9 @@ is on uses it), UNKNOWN (it could not be checked here). Never a secret's value: 
   reads (`here`), else the writer's answer (writer.kept), with "set" None and NOT_SAID in "where" when it gives none.
 - `said(got)`: `found`'s answer in a word: set, missing, or not known.
 - `writer_secrets(cfg)`: `rk writer-secrets`, the writer's answer: {name: look(...)} for each entry the writer keeps.
+- `check_again(program)`: the fix of a row not known, as a checks.Steps: `PROGRAM login checks again`, deploy step 5,
+  which checks every login again; PROGRAM is the name the operator types the container's command by (the login walk's
+  row gives it too: docker/rkmon login_check).
 """
 
 from __future__ import annotations
@@ -33,6 +42,10 @@ import pathlib
 from . import secrets_registry as sr
 
 NOT_SAID = "the writer did not say; rk writer-secrets asks it"
+# UNSET, NOT_KNOWN and TO_DO: the module's docstring; state 7 counts UNSET alone (confirm.UNSET)
+UNSET = ("MISSING", "WRONG")
+NOT_KNOWN = "UNKNOWN"
+TO_DO = (*UNSET, NOT_KNOWN)
 
 
 def look(cfg: dict, entry, environ=None) -> dict:
@@ -139,13 +152,15 @@ def state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
 
 
 def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
-    """(state, what was found) for one entry, from its own place."""
+    """(state, what was found) for one entry, from its own place. A GitHub login whose probe could not tell what it
+    is judged by is NOT_KNOWN, saying what is not known (whether it can comment, push, or either: ghlogins.ABILITY) and
+    the probe's answers (gh.probe's why)."""
     gh_side = sr.GH_SIDES.get(entry.name)
     if gh_side:
         side = gh_sides.get(gh_side) if gh_sides else None
         if not side:
             return (
-                ("UNKNOWN", "no repository in the configuration yet")
+                (NOT_KNOWN, "no repository in the configuration yet")
                 if not cfg.get("repo")
                 else (
                     "MISSING",
@@ -160,9 +175,9 @@ def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
                 "MISSING",
                 f"no login ({side.get('why') or side.get('dir') or 'none'})",
             )
-        if gh_side == "write":
-            from . import ghlogins
+        from . import ghlogins
 
+        if gh_side == "write":
             refused, unknown = ghlogins.write_lacks(cfg, side)
             if refused:
                 return (
@@ -181,10 +196,11 @@ def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
                     "WRONG",
                     f"{login or '?'} can write{why}: log a read-only token in",
                 )
+            unknown = [k for k in ghlogins.ABILITY if side.get(k) is None]
+        does = " or ".join(ghlogins.ABILITY[k] for k in unknown or ghlogins.ABILITY)
         return (
-            ("MISSING", "no login")
-            if not login
-            else ("UNKNOWN", side.get("why") or "not known")
+            NOT_KNOWN,
+            f"whether {login} can {does}: {side.get('why') or 'no answer'}",
         )
     if entry.name == "atlassian":
         from . import atlassian, doctor, writer
@@ -211,7 +227,7 @@ def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
     f = found(cfg, entry)
     where = f["where"]
     if f["set"] is None:
-        return "UNKNOWN", where
+        return NOT_KNOWN, where
     if not f["set"]:
         return "MISSING", where
     return _set(cfg, entry, where)
@@ -262,8 +278,31 @@ def rows(cfg: dict, probe=None) -> list[dict]:
     return out
 
 
+def check_again(program: str):
+    """The fix of a row not known (the module's docstring)."""
+    from . import steps
+    from .checks import Command, Steps
+
+    return Steps((Command((program, steps.DEPLOY_STEPS[4].command)), "checks again"))
+
+
+def to_do(rs: list[dict]) -> list[str]:
+    """The to-dos of the rows RS (`rows`' or `rk logins --json`'s), by name, one not known saying so (the module's
+    docstring)."""
+    return [
+        r["name"] + (" (not known)" if r["state"] == NOT_KNOWN else "")
+        for r in rs
+        if r["state"] in TO_DO
+    ]
+
+
 def text(rs: list[dict], wrapper: str = "rkmon") -> str:
+    """`rk logins`' text: each row, then the to-dos (`to_do`), how many and which. A to-do's
+    row ends with its fix: the command that sets it (secrets_registry.command_fix); for the ssh key of a host whose own
+    key is not recorded, `login` (host_keys.record_fix); for one not known, `check_again`.
+    """
     from . import host_keys
+    from .checks import Command
 
     lines = []
     for i, r in enumerate(rs, 1):
@@ -273,21 +312,19 @@ def text(rs: list[dict], wrapper: str = "rkmon") -> str:
         )
         if r["found"]:
             lines.append(f"   {r['found']}")
-        if r["state"] in ("MISSING", "WRONG"):
+        if r["state"] == NOT_KNOWN:
+            lines.append(f"   fix: {check_again(wrapper)}")
+        elif r["state"] in UNSET:
             fix = (
                 host_keys.record_fix(wrapper)
                 if r.get("host_key")
-                else f"{wrapper} {r['command']}"
+                else sr.command_fix(Command((wrapper, *r["command"].split())))
             )
             lines.append(f"   fix: {fix}")
-    todo = [r for r in rs if r["state"] in ("MISSING", "WRONG")]
+    todo = to_do(rs)
     lines.append(
         f"\n{len(todo)} to do"
-        + (
-            ": " + ", ".join(r["name"] for r in todo)
-            if todo
-            else ": every login the settings need is in"
-        )
+        + (": " + ", ".join(todo) if todo else ": every login the settings need is in")
     )
     return "\n".join(lines)
 
@@ -298,4 +335,4 @@ def main(cfg: dict, as_json: bool = False, wrapper: str = "") -> int:
     wrapper = wrapper or doctor.wrapper_name()
     rs = rows(cfg)
     print(json.dumps(rs, indent=1) if as_json else text(rs, wrapper))
-    return 1 if any(r["state"] in ("MISSING", "WRONG") for r in rs) else 0
+    return 1 if any(r["state"] in TO_DO for r in rs) else 0

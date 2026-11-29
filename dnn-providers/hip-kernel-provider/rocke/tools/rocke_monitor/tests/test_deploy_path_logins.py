@@ -47,6 +47,7 @@ from rkmon_lib import (  # noqa: E402
     secrets_registry,
     settings_file,
 )
+from rkmon_lib.image import own_image_fix  # noqa: E402
 
 # What a feature needs set while it is on, beside its switch (the confirm fails each one blank), as PUBLISHED is
 # the team dashboard's: the remote GPU tests' cluster and nodes, the develop guard's labels (once the merge queue
@@ -70,6 +71,19 @@ DEVELOP_GUARD = {
 }
 TICKETS = {"project_key": "PROJ", "follow_up_tickets": {"enabled": True}}
 JIRA_SITE = {"atlassian_cli": {"jira_url": "https://jira.example.com"}}
+# The write login's sign-in, gh's own, given each answer gh would ask for (docker/rkmon's GH_SIGN_IN)
+SIGN_IN = "gh-write auth login --hostname github.com --git-protocol https --web --scopes read:org,repo"
+
+
+def write_login_fix(w: str):
+    """The write login's fix, as the program W is typed: its command with a token, then gh's own sign-in, the other
+    way in (secrets_registry.command_fix)."""
+    return checks.Steps(
+        (
+            checks.Command((w, "login", "github_write", "--with-token")),
+            "(or gh's own sign-in: the same command without --with-token)",
+        )
+    )
 
 
 class TestLogins(DeployPathCase):
@@ -374,16 +388,7 @@ class TestLogins(DeployPathCase):
             "RKMON_TAG": "rkmon-test",
         }
         handed = dict(image, **{name: deliver.texts(made)[2]})
-        rows = [
-            {
-                "name": "github_read",
-                "what": "the read login",
-                "needed_by": ["review automation"],
-                "state": "SET",
-                "found": "reads acme/widgets",
-                "command": "login github_read",
-            }
-        ]
+        rows = self.login_rows(github_read=("SET", "reads acme/widgets"))
         one_off = rf"^compose run --rm -T -e {name} -e RKMON_WRAPPER=\S+ rkmon rk "
         walk = [
             [one_off + "logins --json$", json.dumps(rows), 0, handed],
@@ -491,12 +496,14 @@ class TestLogins(DeployPathCase):
     def test_the_login_walk_shows_check_rows_and_ends_with_one_outcome(self):
         """Deploy step 5: each login and secret as a check row, the command that sets it as its fix. What needs
         each one comes from your confirmed settings, read here on the host, and its state from rk logins: SET is a
-        PASS, MISSING a FAIL, one it could not check a WARN; one that only a feature in prototype would need is OFF,
+        PASS, MISSING a FAIL; one that only a feature in prototype would need is OFF,
         its row naming the mode, but the atlassian login is a WARN while ticket creation is in prototype, with the
         command that sets it. With --no-input it asks nothing, on a terminal too. On a terminal it offers each
         FAIL row's command in turn, and shows that row again after it. PASSED once none fails, then step 6; else
         FAILED, exit 4, then the command again; CANCELLED, exit 1, when you said no to each one left, then the
-        deployment state's next line, here state 7's. `rkmon login` runs in the deployment states once the
+        deployment state's next line, here state 7's. One whose check could not tell, the read login's whether it can
+        push, is not known: a FAIL whose fix is the walk, which checks again; it is not offered, and holds the step as
+        one missing does, FAILED, counted apart. `rkmon login` runs in the deployment states once the
         image is here: without it, the state's refusal (state 6). `rkmon logins` is no command: its error names
         the walk, and that of `logins --check` names --no-input, which goes with no NAME.
         """
@@ -523,7 +530,7 @@ class TestLogins(DeployPathCase):
             "github_write",
             "FAIL",
             f"not set: {what['github_write']}, needed by review posting",
-            checks.Command((w, "login", "github_write")),
+            write_login_fix(w),
         )
         shown = checks.render(
             [
@@ -537,12 +544,7 @@ class TestLogins(DeployPathCase):
                     checks.Command((w, "login", "atlassian")),
                 ),
                 checks.Check("claude", "PASS", "set"),
-                checks.Check(
-                    "admin_access_token",
-                    "WARN",
-                    f"not checked: {what['admin_access_token']}, needed by admin dashboard",
-                    checks.Command((w, "secret", "admin_access_token", "--generate")),
-                ),
+                checks.Check("admin_access_token", "PASS", "set"),
                 checks.Check(
                     "teams_webhook",
                     "OFF",
@@ -572,11 +574,7 @@ class TestLogins(DeployPathCase):
                 ]
             )
 
-        answer(
-            self.login_rows(
-                github_read=read, github_write="MISSING", admin_access_token="UNKNOWN"
-            )
-        )
+        answer(self.login_rows(github_read=read, github_write="MISSING"))
         left = (
             "of the logins and secrets your settings need, 1 of 4 is missing or wrong"
         )
@@ -610,13 +608,41 @@ class TestLogins(DeployPathCase):
             out,
         )
         self.assertFalse([c for c in self.calls() if "auth login" in c])
-        # A yes runs the row's command, then shows its row again in place of that command's outcome: here it is
-        # still not set, so FAILED.
-        rc, out = sandbox.on_a_terminal([w, "login"], self.home, self.env, typed=b"y\n")
-        self.assertEqual(rc, 4, out)
-        self.assertEqual(
-            len([c for c in self.calls() if "gh-write auth login" in c]), 1
+        # A yes runs the row's command, which asks for the write login's token without echo: an empty answer
+        # changes nothing and is your no too, CANCELLED, with no gh login run.
+        asked = b"the GitHub token for the write login (not shown): "
+        rc, out = sandbox.on_a_terminal(
+            [w, "login"], self.home, self.env, typed=b"y\n", replies=[(asked, b"\n")]
         )
+        self.assertEqual(rc, 1, out)
+        self.assertIn(asked.decode(), out)
+        self.assertTrue(
+            out.endswith(
+                finished(
+                    f"CANCELLED: you said no; {left}", f"next: step 5, login: {w} login"
+                ).replace("\n", "\r\n")
+            ),
+            out,
+        )
+        self.assertFalse([c for c in self.calls() if "auth login" in c])
+        # A token typed goes to gh on its stdin, in no word of the command; the row then shows again in place of
+        # that command's outcome: here it is still not set, so FAILED.
+        rc, out = sandbox.on_a_terminal(
+            [w, "login"],
+            self.home,
+            self.env,
+            typed=b"y\n",
+            replies=[(asked, b"test-write-token-value\n")],
+        )
+        self.assertEqual(rc, 4, out)
+        (signed_in,) = [c for c in self.calls() if "gh-write auth login" in c]
+        self.assertTrue(
+            signed_in.endswith(
+                " -T -e RKMON_AS=rkwrite rkmon gh-write auth login --hostname github.com --with-token"
+            ),
+            signed_in,
+        )
+        self.assertNotIn("test-write-token-value", out + "".join(self.calls()))
         self.assertNotIn("SET: github_write", out)
         again = checks.render([write_fails])
         self.assertIn(
@@ -631,18 +657,94 @@ class TestLogins(DeployPathCase):
             out,
         )
         # None fails: PASSED, with the warnings counted, then step 6.
-        answer(self.login_rows(github_read=read, admin_access_token="UNKNOWN"))
+        answer(self.login_rows(github_read=read))
         rc, out, err = self.rkmon("login")
         self.assertEqual((rc, err), (0, ""), out)
         self.assertTrue(
             out.endswith(
                 finished(
-                    "PASSED: every login and secret your settings need is set (2 warnings)",
+                    "PASSED: every login and secret your settings need is set (1 warning)",
                     f"next: step 6, start: {w} start",
                 )
             ),
             out,
         )
+        # The read login whose check cannot tell whether it can push: not known, a FAIL whose fix checks again; it
+        # holds the step, FAILED, and is not offered; one missing beside it is, and a no to that one is no CANCELLED.
+        why = "a comment: HTTP 403: refused; a push: HTTP 422 for the request's shape: it says nothing of the login"
+        unsure = ("UNKNOWN", f"whether reader can push: {why}")
+        not_known = checks.Check(
+            "github_read",
+            "FAIL",
+            f"not known (whether reader can push: {why}): {what['github_read']}, needed by "
+            f"{secrets_registry.ALWAYS_WORDS}",
+            checks.Steps((checks.Command((w, "login")), "checks again")),
+        )
+        answer(self.login_rows(github_read=unsure))
+        rc, out, err = self.rkmon("login")
+        self.assertEqual((rc, err), (4, ""), out)
+        self.assertIn(checks.render([not_known]) + "\n", out)
+        self.assertTrue(
+            out.endswith(
+                finished(
+                    "FAILED: of the logins and secrets your settings need, 1 of 4 is not known (fix each FAIL above)",
+                    f"next: {w} login",
+                )
+            ),
+            out,
+        )
+        # rkmon check's logins row counts it too
+        self.answer(
+            [
+                *delivered,
+                [r"image inspect", GOOD, 0],
+                [
+                    r"rk logins --json",
+                    json.dumps(self.login_rows(github_read=unsure)),
+                    0,
+                ],
+                [r"^version", "29.0.0", 0],
+                [r"compose version", "2.40.0", 0],
+            ]
+        )
+        rc, out, err = self.rkmon("check")
+        self.assertIn(
+            "\n  WARN  logins: to do: github_read (not known)\n"
+            f"        fix: {w} login\n",
+            out,
+        )
+        answer(self.login_rows(github_read=unsure, github_write="MISSING"))
+        rc, out = sandbox.on_a_terminal([w, "login"], self.home, self.env, typed=b"n\n")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("github_write: set it now? [Y/n] ", out)
+        self.assertNotIn("github_read: set it now?", out)
+        self.assertTrue(
+            out.endswith(
+                finished(
+                    "FAILED: of the logins and secrets your settings need, 1 of 4 is missing or wrong, and 1 is not "
+                    "known (fix each FAIL above)",
+                    f"next: {w} login",
+                ).replace("\n", "\r\n")
+            ),
+            out,
+        )
+        # An image whose rk logins does not list the read login, as one this package did not build: not known, a FAIL
+        # whose fix is an image this package built, since checking again would ask the same image; it is not offered.
+        unlisted = checks.Check(
+            "github_read",
+            "FAIL",
+            f"not known (the image's rk logins does not list it): {what['github_read']}, needed by "
+            f"{secrets_registry.ALWAYS_WORDS}",
+            own_image_fix(w),
+        )
+        answer([r for r in self.login_rows() if r["name"] != "github_read"])
+        rc, out, err = self.rkmon("login")
+        self.assertEqual((rc, err), (4, ""), out)
+        self.assertIn(checks.render([unlisted]) + "\n", out)
+        self.assertNotIn("checks again", out)
+        rc, out = sandbox.on_a_terminal([w, "login"], self.home, self.env, typed=b"")
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn("it now?", out)
         # No image here: the state's refusal, an earlier step, and nothing asked of the container; docker is
         # asked only whether it runs, which the next line's step words read.
         self.answer([[r"image inspect", "", 1]])
@@ -920,7 +1022,7 @@ class TestLogins(DeployPathCase):
             "github_write",
             "FAIL",
             f"not set: {what}, needed by review posting",
-            checks.Command((w, "login", "github_write")),
+            write_login_fix(w),
         )
         self.assertIn(checks.render([fails]) + "\n", out)
         self.assertIn(
@@ -981,6 +1083,40 @@ class TestLogins(DeployPathCase):
             self.stdin.read_text().strip(), "https://hooks.example.invalid/x"
         )
         self.assertNotIn("hooks.example.invalid", out + err)
+
+    def test_the_write_login_s_sign_in_asks_gh_nothing_but_the_code(self):
+        """`rkmon login github_write` without --with-token: gh's own sign-in, as the writer, given each answer gh would
+        ask for (github.com, git over HTTPS, the browser's flow, the scopes) and no terminal, on yours too, so that gh
+        asks nothing: it prints a one-time code and the address to enter it at, and waits. SET follows, as for a token,
+        which goes in with no terminal either. gh does not run: the stand-in docker answers.
+        """
+        self.confirmed()
+        self.answer([[r"auth login", "", 0]])
+        asked = b"the GitHub token for the write login (not shown): "
+        for words, replies, ends in (
+            ((), (), SIGN_IN),
+            (
+                ("--with-token",),
+                ((asked, b"test-write-token-value\n"),),
+                "gh-write auth login --hostname github.com --with-token",
+            ),
+        ):
+            with self.subTest(words=words):
+                rc, out = sandbox.on_a_terminal(
+                    [self.w, "login", "github_write", *words],
+                    self.home,
+                    self.env,
+                    replies=replies,
+                )
+                self.assertEqual(rc, 0, out)
+                self.assertIn("SET: github_write; the next GitHub write uses it", out)
+                ran = [c for c in self.calls() if "gh-write auth login" in c][-1]
+                self.assertTrue(
+                    ran.endswith(
+                        f"\tcompose run --rm -T -e RKMON_AS=rkwrite rkmon {ends}"
+                    ),
+                    ran,
+                )
 
     def test_the_read_login_takes_a_token_alone_and_refuses_one_that_can_write(self):
         """`rkmon login github_read`, with --with-token or without: a token alone, typed or on stdin (the read login

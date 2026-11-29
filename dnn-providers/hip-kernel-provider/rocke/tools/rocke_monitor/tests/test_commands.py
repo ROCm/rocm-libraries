@@ -1155,6 +1155,28 @@ class TestTheTable(unittest.TestCase):
             self.assertTrue(row.examples, row.name)
             self.assertTrue(row.exit.endswith("."), row.name)
 
+    def test_the_login_s_help_shows_both_ways_in_of_the_write_login(self):
+        """`rkmon help login`: the write login from a token, and by gh's own sign-in, which prints a one-time code and
+        the address to enter it at; --with-token takes the token in place of that sign-in.
+        """
+        row = commands.find(("login",), commands.TABLE)
+        with mock.patch.object(program, "name", return_value="rkmon"):
+            text = " ".join(commands.help_text(row).split())
+        self.assertIn(
+            "rkmon login github_write --with-token the write login, from a token", text
+        )
+        self.assertIn(
+            "rkmon login github_write the write login, by gh's own sign-in: it prints a one-time code and the address "
+            "to enter it at",
+            text,
+        )
+        self.assertIn(
+            "--with-token a GitHub login's token, from stdin or typed without echo: github_write's in place of gh's "
+            "own sign-in; github_read takes one either way",
+            text,
+        )
+        self.assertNotIn("browser", text)
+
     def test_stop_s_exit_line_names_each_way_it_exits_1(self):
         """rkmon stop exits 1 (ERROR) when docker cannot stop the container, when rk drain or rk stop fails in it,
         when the work in flight does not finish in time, and when another command lifts the drain (docker/rkmon

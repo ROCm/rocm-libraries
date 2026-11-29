@@ -172,6 +172,18 @@ class TestDrain(Base):
         self.assertIsNone(self.flag())
         self.assertEqual(store.halted(self.store.load()), "")
 
+    def test_the_first_line_names_the_most_it_waits_as_given(self):
+        """The first line names the limit as given, a part of a minute too, and so does the line once it runs out."""
+        with self.flying(["gate on #9"]):
+            self.assertEqual(self.drain(timeout_min=2.5), 1)
+        self.assertEqual(
+            self.said,
+            [
+                "drain: nothing new starts; the work in flight finishes first (up to 2.5 minutes): gate on #9",
+                "DRAIN TIMEOUT after 2.5 minutes: gate on #9 still in flight; the drain is lifted",
+            ],
+        )
+
     def test_the_deadline_by_default_is_the_update_sections(self):
         with self.flying(["review #7"]):
             self.assertEqual(self.drain(cfg={"update": {"poll_s": 60}}), 1)

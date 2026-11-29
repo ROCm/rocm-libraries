@@ -587,6 +587,26 @@ class TestQuickGuide(unittest.TestCase):
             len(guide.splitlines()), 260, "the quick guide stays short"
         )
 
+    def test_the_guides_say_how_long_apply_drains_and_when_it_need_not(self):
+        """Where a guide runs apply after an update (the deploy guide's move in place, its step 6; this guide's "Move to
+        a new version"), it says the most apply's drain waits, the package's default (commands.drain_timeout_minutes),
+        and that apply --no-drain, which does not wait, suits a monitor in standby."""
+        from rkmon_lib import commands
+
+        limit = f"for {commands.drain_timeout_minutes():g} minutes at most"
+        for name, heading in (
+            ("QUICK_DEPLOY_GUIDE.md", "\n## Moving from an existing monitor\n"),
+            ("QUICK_USER_GUIDE.md", "\n## Move to a new version\n"),
+        ):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            part = " ".join(text.split(heading, 1)[1].split("\n## ", 1)[0].split())
+            for words in (
+                limit,
+                "`./rkmon apply --no-drain` does not wait",
+                "suits a monitor in standby, as it sends nothing",
+            ):
+                self.assertIn(words, part, name)
+
     def test_your_first_day_says_what_the_first_ticks_queue(self):
         """ "Your first day" says what the code does with the pull requests a deployment finds at its start: the search
         for those in scope has no date bound, so the first ticks queue every open one, however old, that is not a
@@ -983,6 +1003,98 @@ class TestQuickGuide(unittest.TestCase):
                             self.assertEqual(name == "Members", organization, name)
                             given[name] = access[how.split(" (", 1)[0]]
                 self.assertEqual(given, dict(gh.permissions(side)))
+
+    def test_the_deploy_guide_asks_for_members_where_the_token_page_offers_it(self):
+        """GitHub's token page may not offer Members: "Make the GitHub tokens" asks for it where the page offers it
+        (secrets_registry.WHERE_OFFERED, as the read token's own words do), and says in one line what the monitor does
+        without it; the reference says the same of the monitor (snapshot.refresh_codeowners).
+        """
+        from rkmon_lib import secrets_registry as sr
+
+        deploy = (ROOT / "QUICK_DEPLOY_GUIDE.md").read_text(encoding="utf-8")
+        part = deploy.split("\n#### Make the GitHub tokens\n", 1)[1].split("\n#", 1)[0]
+        self.assertEqual(
+            [
+                line
+                for line in part.splitlines()
+                if line.startswith("| Organization permissions |")
+            ],
+            [
+                "| Organization permissions | Members: Read-only (who is in the code-owner teams), "
+                f"{sr.WHERE_OFFERED} | none |"
+            ],
+        )
+        self.assertIn(
+            "Where the token page does not offer Members, or until `<org>` approves the read-only token, the monitor "
+            "cannot read who is in the code-owner teams: it keeps the code-owner list it has, and with none it reads "
+            "code-owner approval from GitHub's review decision.",
+            " ".join(part.split()),
+        )
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn(
+            "while none has been read yet, the queue knows a pull request's code-owner approvals only from GitHub's "
+            "review decision, and a `FEATURE_SKIPPED` line says so once, with its fix.",
+            readme,
+        )
+
+    def test_the_write_login_can_be_gh_s_own_sign_in_said_once_where_the_tokens_are_made(
+        self,
+    ):
+        """`<org>` may never approve the token that may write: "Make the GitHub tokens" says, in one place, that gh's
+        own sign-in serves instead, what each reaches, and the command for each; the checklist's GitHub row and step 5
+        point there, and a token's expiry names how a write login made with gh's sign-in is set again.
+        """
+        deploy = (ROOT / "QUICK_DEPLOY_GUIDE.md").read_text(encoding="utf-8")
+        part = deploy.split("\n#### Make the GitHub tokens\n", 1)[1].split("\n#", 1)[0]
+        part = " ".join(part.split())
+        for said in (
+            "If `<org>` does not approve the token that may write, the write login can be gh's own sign-in instead, "
+            "as long as `<org>` allows the GitHub CLI app: an organization can block it in its settings for "
+            "third-party apps.",
+            "That sign-in can write to every repository your GitHub account can write to, while the token reaches "
+            "only the repositories selected for it: the token is the narrower choice when `<org>` approves it.",
+            "Switching later is one command: `./rkmon login github_write --with-token` for a token, "
+            "`./rkmon login github_write` for gh's sign-in.",
+            "`./rkmon login github_write --with-token`. A write login made with gh's sign-in is set again with "
+            "`./rkmon login github_write`",
+        ):
+            self.assertIn(said, part)
+        reach = "can write to every repository your GitHub account can write to"
+        for doc in sorted(ROOT.glob("*.md")) + sorted((ROOT / "docs").glob("*.md")):
+            with self.subTest(doc=doc.name):
+                flat = " ".join(doc.read_text(encoding="utf-8").split())
+                self.assertEqual(
+                    flat.count(reach), 1 if doc.name == "QUICK_DEPLOY_GUIDE.md" else 0
+                )
+        (row,) = [line for line in deploy.splitlines() if line.startswith("| 5 |")]
+        self.assertIn(
+            "for live, one that may write, or in its place gh's own sign-in, as that section says",
+            row,
+        )
+        self.assertIn(
+            "Without `--with-token`, it runs gh's own sign-in in place of a token "
+            "([Make the GitHub tokens](#make-the-github-tokens) says how the two differ).",
+            " ".join(deploy.split()),
+        )
+
+    def test_step_5_gives_the_write_login_s_sign_in_step_by_step(self):
+        """gh's own sign-in for the write login asks nothing but its one-time code (docker/rkmon's GH_SIGN_IN): step 5
+        says what to do with it in plain words, the code as an example only, GitHub's device page by its address, and
+        where the command ends. With no terminal gh prints the address and tries no browser, so the step says nothing
+        of one that could not open.
+        """
+        deploy = (ROOT / "QUICK_DEPLOY_GUIDE.md").read_text(encoding="utf-8")
+        step = " ".join(
+            deploy.split("\n## Step 5: login\n", 1)[1].split("\n## ", 1)[0].split()
+        )
+        self.assertIn(
+            "Run `./rkmon login github_write`: it prints a one-time code, such as `ABCD-EFGH`, and the address to "
+            "enter it at, `https://github.com/login/device`, then waits. Open that address in a browser on any "
+            "computer, signed in to GitHub as the account the monitor's reviews and notices should come from, enter "
+            'the code, and approve "GitHub CLI". The command then ends with its `SET` line.',
+            step,
+        )
+        self.assertNotIn("could not open a browser", step)
 
     def test_the_deploy_guide_s_sizing_numbers_are_the_code_s(self):
         """The section "Machine sizing" types its numbers, so each is pinned to the code's: the ranges the monitor

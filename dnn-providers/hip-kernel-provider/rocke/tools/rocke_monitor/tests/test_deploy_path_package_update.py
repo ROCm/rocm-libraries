@@ -34,7 +34,7 @@ sys.dont_write_bytecode = True
 import deploy_folder  # noqa: E402
 from deploy_path_fixture import DeployPathCase  # noqa: E402
 from rendered import finished, one_line  # noqa: E402
-from test_package_update import in_use, make_package, snapshot  # noqa: E402
+from test_package_update import in_use, make_package, schema, snapshot  # noqa: E402
 from rkmon_lib import (  # noqa: E402
     checks,
     commands,
@@ -59,6 +59,10 @@ UPDATE_FOLDER = (
     "~/rocke_monitor",
 )
 FOLDER_RKMON = "~/rocke_monitor/docker/rkmon"
+# What an older package's rk, which has no `rk applied`, says to it, with exit code 2
+OLDER_RK = (
+    "usage: rk [-h] COMMAND ...\nrk: error: argument COMMAND: invalid choice: 'applied'"
+)
 # A program that runs the wrapper (argv[1]) on the arguments after argv[2], as its main does, with argv[2], a method of
 # its Wrapper or a function of a module of the package (Wrapper.next_line_of, rkmon_lib.package_update.interrupted),
 # pressing Ctrl-C as it is called (SIGINT to this process), which it says on stderr first
@@ -88,6 +92,22 @@ sys.exit(mod.main())
 
 
 class TestPackageUpdate(DeployPathCase):
+    def confirm_in(self, folder, package, fingerprint: str) -> None:
+        """FOLDER's records: a last confirm of the package in the folder PACKAGE, its fingerprint FINGERPRINT."""
+        version = image.package_version(package)
+        confirmed = records.Confirmed(
+            str(self.settings),
+            fingerprint,
+            records.timestamp(),
+            "sha256:file",
+            version,
+            image.code_sha256(package),
+            deploy_folder.NAME,
+            records.Image("", image.DEFAULT_NAME, version),
+            0,
+        )
+        records.confirm(folder, confirmed)
+
     def package_folders(self) -> pathlib.Path:
         """An older install's package folder in your home folder, ~/rocke_monitor (1.0, in use), and a newer
         package, ~/new (2.0), as tests/test_package_update.py makes them (UPDATE_FOLDER). Returns the older folder.
@@ -171,6 +191,162 @@ class TestPackageUpdate(DeployPathCase):
             ),
             out,
         )
+
+    def test_the_way_back_to_what_the_container_runs(self):
+        """package update of this folder, a whole package here, asks its running container what it last applied
+        (Wrapper.applied_answer, package_update.update's APPLIED). FOLDER.prev, confirmed with the package the
+        container runs (the fingerprint of its applied record), stays the way back, as the dry run says first; so it
+        does when no last confirm has that fingerprint and only FOLDER.prev's package has the record's version, and
+        while the container runs an older package's code, whose rk has no `rk applied`, and FOLDER.prev has an older
+        package. While that is not known, the update would move this folder there, as ever: rk's answer cannot be read,
+        or no container of this folder's runs, which is not asked then."""
+        for name in ("rkmon.py", ".gitignore"):
+            shutil.copy(ROOT / name, self.pkg / name)
+        self.confirmed()
+        prev = make_package(self.d / "pkg.prev", "0.9")
+        self.confirm_in(prev, prev, "sha256:applied")
+        make_package(self.home / "new", "2.0")
+        pkg, earlier = os.path.realpath(self.pkg), os.path.realpath(prev)
+        applied, by_version = (
+            json.dumps({"applied": record, "paused": False, "standby": False})
+            for record in (
+                {"fingerprint": "sha256:applied"},
+                {"fingerprint": "sha256:not-kept", "package_version": "0.9"},
+            )
+        )
+        can = f"PASSED: the package from ~/new can replace {pkg}"
+        stays = f"{earlier}, which has the package the container runs,"
+        untold = f"; the package 0.9 in {earlier} would go, as the update cannot tell whether the container runs it"
+
+        def asked() -> int:
+            return sum("rk applied --json" in c for c in self.docker_calls())
+
+        for name, said, env, then in (
+            ("its applied record", (applied, 0), self.running(), f"; {stays} would"),
+            (
+                "its applied record's package",
+                (by_version, 0),
+                self.running(),
+                f"; {stays} would",
+            ),
+            (
+                "an older package's rk",
+                (OLDER_RK, 2),
+                self.running(),
+                f"; {stays} would",
+            ),
+            (
+                "an answer that cannot be read",
+                ("no answer", 1),
+                self.running(),
+                untold,
+            ),
+            ("no container of this folder's runs", (applied, 0), {}, untold),
+        ):
+            with self.subTest(name):
+                self.answer([[r"rk applied --json$", *said]])
+                before = asked()
+                rc, out, err = self.rkmon(
+                    "package", "update", "--from", "~/new", "--dry-run", **env
+                )
+                self.assertEqual((rc, err), (0, ""), out)
+                self.assertIn(can + then, one_line(out))
+                self.assertEqual(asked() - before, 1 if env else 0)
+        self.answer([[r"rk applied --json$", applied, 0]])
+        rc, out, err = self.rkmon(
+            "package", "update", "--from", "~/new", **self.running()
+        )
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn(
+            f"UPDATED: {pkg} has the package from ~/new; the one it replaced is gone, and {stays} stays the way "
+            "back",
+            one_line(out),
+        )
+        self.assertEqual(
+            [(f / "VERSION").read_text(encoding="utf-8") for f in (self.pkg, prev)],
+            ["2.0\n", "0.9\n"],
+        )
+        self.assertFalse(os.path.lexists(pkg + package_update.DROP))
+
+    def test_the_way_back_of_a_package_never_confirmed(self):
+        """package update of this folder, whose package was never confirmed, so the container never applied it, keeps
+        FOLDER.prev the way back without asking the container. Its dry run says so after a move in place, before its
+        first confirm, while the older package's container runs (no container of this folder's yet), and with the
+        container stopped after an update that no confirm followed (the records keep the confirm of the package now in
+        FOLDER.prev); the update then does so."""
+        for name in ("rkmon.py", ".gitignore"):
+            shutil.copy(ROOT / name, self.pkg / name)
+        prev = make_package(self.d / "pkg.prev", "0.9")  # the older package
+        schema(make_package(self.home / "new", "2.0"))
+        pkg, earlier = os.path.realpath(self.pkg), os.path.realpath(prev)
+        update = ("package", "update", "--from", "~/new")
+        self.answer([[r"rk applied --json$", OLDER_RK, 2]])
+        for name, env in (
+            ("before the first confirm", self.running()),
+            ("an update not confirmed since", {}),
+        ):
+            with self.subTest(name):
+                if not env:
+                    self.confirm_in(self.pkg, prev, "sha256:earlier")
+                rc, out, err = self.rkmon(*update, "--dry-run", **env)
+                self.assertEqual((rc, err), (0, ""), out)
+                self.assertIn(
+                    f"PASSED: the package from ~/new can replace {pkg}; the one it replaces was never confirmed, so "
+                    f"{earlier} would stay the way back",
+                    one_line(out),
+                )
+        rc, out, err = self.rkmon(*update)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn(
+            f"UPDATED: {pkg} has the package from ~/new; the one it replaced was never confirmed, so it is gone, and "
+            f"{earlier} stays the way back",
+            one_line(out),
+        )
+        self.assertEqual(
+            [(f / "VERSION").read_text(encoding="utf-8") for f in (self.pkg, prev)],
+            ["2.0\n", "0.9\n"],
+        )
+        self.assertFalse(any("rk applied --json" in c for c in self.docker_calls()))
+
+    def test_the_way_back_of_another_folder(self):
+        """package update --folder asks no container. The move in place of an older install, which keeps no confirm,
+        with a way back of its own: the update cannot tell which package the container runs, so the folder it replaced
+        takes FOLDER.prev's place, as ever, and its outcome names the package that went. The next update of that
+        folder, before its first confirm, keeps the older install there, the way back: the package it replaces was
+        never confirmed."""
+        folder = self.package_folders()
+        (folder / records.FILE).unlink()
+        schema(self.home / "new")
+        make_package(self.home / "rocke_monitor.prev", "0.9")
+        rc, out, err = self.rkmon(*UPDATE_FOLDER)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn(
+            "UPDATED: ~/rocke_monitor has the package from ~/new; the one it replaced is ~/rocke_monitor.prev, and "
+            "the package 0.9 that was there is gone, as the update could not tell whether the container runs it",
+            one_line(out),
+        )
+        schema(make_package(self.home / "newer", "3.0"))
+        typed = (
+            "package",
+            "update",
+            "--from",
+            "~/newer",
+            "--folder",
+            "~/rocke_monitor",
+        )
+        rc, out, err = self.rkmon(*typed)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn(
+            "UPDATED: ~/rocke_monitor has the package from ~/newer; the one it replaced was never confirmed, so it "
+            "is gone, and ~/rocke_monitor.prev stays the way back",
+            one_line(out),
+        )
+        prev = self.home / "rocke_monitor.prev"
+        self.assertEqual(
+            [(f / "VERSION").read_text(encoding="utf-8") for f in (folder, prev)],
+            ["3.0\n", "1.0\n"],
+        )
+        self.assertFalse(any("rk applied --json" in c for c in self.docker_calls()))
 
     def test_package_update_refuses_while_a_change_is_under_way_in_the_folder(self):
         """package update --folder while an apply runs in that folder, holding its lock (rkmon_lib/package_lock.py):

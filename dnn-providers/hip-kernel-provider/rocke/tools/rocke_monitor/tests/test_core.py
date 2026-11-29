@@ -838,8 +838,9 @@ class TestReadLoginWithoutOrgAccess(unittest.TestCase):
     def test_a_refused_read_with_no_list_yet_is_said_once_and_the_queue_goes_on(self):
         """snapshot.refresh_codeowners with no code-owner list yet and GitHub refusing the read of the teams' members
         (no Members on the organization): the teams are none, the next try is a day later, and one FEATURE_SKIPPED
-        line says what is missing and its fix, once; a read that lists them later takes their place, and a list a read
-        made stands when a later read is refused."""
+        line says what is missing, what the queue does until then and its fix, once, the fix's token asking for the
+        team members only where the token page offers them; a read that lists them later takes their place, and a list
+        a read made stands when a later read is refused."""
         from rkmon_lib import ghlogins
 
         cfg = dict(self.cfg, repo="example-org/r", codeowner_teams={"rk/a": ["team-a"]})
@@ -855,14 +856,16 @@ class TestReadLoginWithoutOrgAccess(unittest.TestCase):
             self.assertTrue(
                 lines[0].startswith(
                     "FEATURE_SKIPPED code-owner approvals: the read login cannot read example-org's team members "
-                    "(gh: Not Found (HTTP 404)): it needs Members: read on example-org; until then the queue knows a "
-                    "PR's code-owner approvals only from GitHub's review decision (fix: "
+                    "(gh: Not Found (HTTP 404)): until it can, the queue knows a PR's code-owner approvals only from "
+                    "GitHub's review decision (fix: "
                 ),
                 lines[0],
             )
             fix = str(ghlogins.read_token_fix("example-org/r"))
             self.assertTrue(lines[0].endswith(f"(fix: {fix})"), lines[0])
-            self.assertIn("example-org's team members", fix)
+            self.assertIn(
+                "example-org's team members where the token page offers it", fix
+            )
             self.assertIn("login github_read", fix)
             # once: the next refused read says nothing
             self.assertEqual(

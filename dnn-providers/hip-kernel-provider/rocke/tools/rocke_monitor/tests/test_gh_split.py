@@ -784,15 +784,16 @@ class TestLogins(FakeGh):
         )
         from rkmon_lib import doctor
 
-        for env, fix in (
-            (
-                {"RKMON_CONTAINER": "1", "RKMON_WRAPPER": "rkmon"},
-                "rkmon login github_write",
-            ),
-            ({"RKMON_CONTAINER": "", "RKMON_WRAPPER": ""}, "rkmon login github_write"),
+        command = "rkmon login github_write --with-token"
+        sign_in = "(or gh's own sign-in: the same command without --with-token)"
+        for env in (
+            {"RKMON_CONTAINER": "1", "RKMON_WRAPPER": "rkmon"},
+            {"RKMON_CONTAINER": "", "RKMON_WRAPPER": ""},
         ):
-            with self.subTest(fix=fix), mock.patch.dict(os.environ, env):
-                self.assertEqual(ghlogins.alarms(self.live, c), [alarm + fix])
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(
+                    ghlogins.alarms(self.live, c), [f"{alarm}{command} {sign_in}"]
+                )
                 self.assertEqual(ghlogins.alarms(self.cfg, c), [])
                 (row,) = [
                     x
@@ -802,8 +803,9 @@ class TestLogins(FakeGh):
                     if x.name == "GitHub write login"
                 ]
                 self.assertEqual(
-                    (row.status, str(row.fix.parts[0])), ("FAIL", fix)
-                )  # the doctor's fix is the alarm's
+                    (row.status, str(row.fix.parts[0])), ("FAIL", command)
+                )  # the doctor's fix is the alarm's, and names gh's own sign-in too
+                self.assertTrue(str(row.fix).endswith(sign_in))
 
     def test_a_write_login_that_may_comment_but_not_push_is_judged_by_need(self):
         """The write login is judged by what is on: posting needs it to comment, and turning auto-merge on or off (the
@@ -831,7 +833,8 @@ class TestLogins(FakeGh):
                 merging,
                 [
                     f"!! GH_LOGIN the write login cannot push: write-login in {self.W} ({why}); "
-                    f"{ghlogins.NO_PUSH} until it is fixed: rkmon login github_write"
+                    f"{ghlogins.NO_PUSH} until it is fixed: rkmon login github_write --with-token (or gh's own "
+                    "sign-in: the same command without --with-token)"
                 ],
                 "FAIL",
             ),
@@ -871,7 +874,8 @@ class TestLogins(FakeGh):
                 ghlogins.alarms(cfg, c),
                 [
                     f"!! GH_LOGIN the write login cannot comment: pusher-login in {p} ({why}); rk post and every "
-                    "other write fail until it is fixed: rkmon login github_write"
+                    "other write fail until it is fixed: rkmon login github_write --with-token (or gh's own "
+                    "sign-in: the same command without --with-token)"
                 ],
             )
             (row,) = [

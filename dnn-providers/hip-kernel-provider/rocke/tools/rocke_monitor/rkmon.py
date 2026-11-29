@@ -578,8 +578,9 @@ Setup and checks (they work before the configuration is complete):
                        with deploy the container's (QUICK_DEPLOY_GUIDE.md); README.md beside them is the full reference
   logins [--json]      every login and secret something may need, in the secrets registry's order
                        (rkmon_lib/secrets_registry.py), each with what needs it among what is on, its state (SET,
-                       MISSING, WRONG, NOT NEEDED, or UNKNOWN when it could not be checked yet) and the command that
-                       sets it; exit 1 while one that is needed is missing or wrong (docker/rkmon login walks them)
+                       MISSING, WRONG, NOT NEEDED, or UNKNOWN when it could not be checked, or its check could not
+                       tell) and the command that sets it, for one UNKNOWN the command that checks again; exit 1
+                       while one that is needed is missing, wrong or not known (docker/rkmon login walks them)
   secret-set NAME [--remove]
                        a secret from stdin into its file (mode 600), never printed, nor its length; NAME is any secret
                        the secrets registry lists (a login is rkmon login NAME's); an empty input, or one that is not
