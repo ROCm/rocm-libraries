@@ -216,7 +216,7 @@ def _tok(v):
 
 def case_id(c):
     """``<shape>_<rank>d[_i<spatial>]_n<N>c<C>_<dtype>[_p..][_y..][_c..]_<layout>[...]``
-    (section 8.3)."""
+    (section 4.1)."""
     parts = [c["ids"][0].lower(), f"{c['rank']}d"]
     if c["sp"]:
         parts.append("i" + _tok(c["sp"]))
@@ -319,7 +319,7 @@ def sweep_case(item):
 
 
 # --------------------------------------------------------------------------
-# Level rules (section 8.2)
+# Level rules (section 4.1)
 # --------------------------------------------------------------------------
 
 
@@ -401,6 +401,10 @@ def _standard():
     for r in P.RANKS:
         lay, dt = upair(r)
         yield S("S1", r, topo="relu", xl=lay, xt=dt, yt="float")
+    for k, act in enumerate(P.CLIPS):
+        for j, (lay, dt) in enumerate(P.UPAIRS):
+            r = P.RANKS[(k + j) % len(P.RANKS)]
+            yield S("S1", r, topo="relu", act=act, xl=lay, xt=dt, yt="float")
     for j, (sid, r) in enumerate(
         (sid, r) for sid in ("S4", "S6", "S9") for r in P.s_ranks(sid)
     ):
