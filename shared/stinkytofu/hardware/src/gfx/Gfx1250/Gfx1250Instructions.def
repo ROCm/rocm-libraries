@@ -164,6 +164,18 @@ DEF_BATCH(.format = DS_READ,
         .dsMaxDrain = 120, .dsThroughput = 4,
     DsLoadI16Inst, "ds_load_i16", .logical = "DSLoadI16",
         .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadU8D16Inst, "ds_load_u8_d16", .logical = "DSLoadD16U8",
+        .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadU8D16HiInst, "ds_load_u8_d16_hi", .logical = "DSLoadD16HIU8",
+        .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadI8D16Inst, "ds_load_i8_d16", .logical = "DSLoadD16I8",
+        .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadI8D16HiInst, "ds_load_i8_d16_hi", .logical = "DSLoadD16HII8",
+        .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadU16D16Inst, "ds_load_u16_d16", .logical = "DSLoadD16U16",
+        .dsMaxDrain = 120, .dsThroughput = 4,
+    DsLoadU16D16HiInst, "ds_load_u16_d16_hi", .logical = "DSLoadD16HIU16",
+        .dsMaxDrain = 120, .dsThroughput = 4,
     DsLoadB32Inst, "ds_load_b32", .logical = "DSLoadB32",
         .dsMaxDrain = 120, .dsThroughput = 4,
     DsRead2B32Inst, "ds_load_2addr_b32", .logical = "DSLoad2B32",
@@ -449,6 +461,25 @@ DEF_T(GlobalInvInst, "global_inv", .format = VGLOBAL, .flags = {HasSideEffect}, 
 // (unlike flat, which also bumps dscnt).
 DEF_T(GlobalAtomicIncU32SaddrInst, "global_atomic_inc_u32", .format = VGLOBAL_ATOMIC_SADDR,
     .logical = "GlobalAtomicIncU32Saddr")
+DEF_BATCH(.format = VGLOBAL_ATOMIC_SADDR,
+    GlobalAtomicCmpswapB64SaddrInst, "global_atomic_cmpswap_b64", .logical = "GlobalAtomicCmpswapB64Saddr",
+        .operand_fields = { {D0, .size=64}, {S1, .size=128} },
+    GlobalAtomicMaxU64SaddrInst, "global_atomic_max_u64", .logical = "GlobalAtomicMaxU64Saddr",
+        .operand_fields = { {D0, .size=64}, {S1, .size=64} },
+)
+
+DEF_BATCH(.format = VGLOBAL_LOAD,
+    GlobalLoadB32Inst, "global_load_b32", .logical = "GlobalLoadB32",
+    GlobalLoadB64Inst, "global_load_b64", .logical = "GlobalLoadB64",
+        .operand_fields = { {D0, .size=64} },
+)
+DEF_BATCH(.format = VGLOBAL_STORE,
+    GlobalStoreB32Inst, "global_store_b32", .logical = "GlobalStoreB32",
+    GlobalStoreB64Inst, "global_store_b64", .logical = "GlobalStoreB64",
+        .operand_fields = { {S1, .size=64} },
+    GlobalStoreB128Inst, "global_store_b128", .logical = "GlobalStoreB128",
+        .operand_fields = { {S1, .size=128} },
+)
 
 // Global data prefetch - used by gfx1250 PrefetchGL2 to prefetch data from global memory
 // to L2 cache; no destination register. Not marked HasSideEffect: it is only a cache hint,
@@ -667,7 +698,7 @@ DEF_BATCH(.format = SOPC,
 // Tensor Operations
 DEF_T(TensorLoadToLdsInst, "tensor_load_to_lds", .format = TENSOR, .logical = "TensorLoadToLds")
 DEF_T(TensorStoreFromLdsInst, "tensor_store_from_lds", .format = TENSOR_STORE,
-    .flags = {HasSideEffect})
+    .flags = {HasSideEffect}, .logical = "TensorStoreFromLds")
 
 // Vector ALU — dual VOP2/VOP3 encoding (primary = VOP2, promoted = VOP3)
 DEF_BATCH(.format = VOP2_COMMUTATIVE,
