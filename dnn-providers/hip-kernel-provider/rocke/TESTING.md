@@ -1189,7 +1189,8 @@ ffm-quick runs exactly the quick entries. Quick runs unsplit on one CI shard.
 The import smoke, `rocke_python_import_smoke`, which
 builds one GEMM kernel and lowers it to LLVM IR, is its one end-to-end check, and
 `rocke_engine_modules_check` checks that the engine pieces the build made are
-packaged. Both run on the host: launching a kernel would take several seconds of
+packaged (not registered on Windows, where provider builds make no C++ engine).
+Both run on the host: launching a kernel would take several seconds of
 Q1, and the standard tier's GPU checks launch kernels. A quick entry registered
 as GPU work (the `gpu` label or the `rocke_gpu` lock) needs
 `GPU_ENTRY_ALLOWLIST` in

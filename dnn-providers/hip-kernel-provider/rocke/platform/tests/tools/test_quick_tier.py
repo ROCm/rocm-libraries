@@ -52,19 +52,15 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry, on Windows:
-# - rocke_engine_modules_check skips there (a Windows provider build makes no
-#   engine modules and no shared engine), so no Windows CI log has a passed run
-#   of it to record;
-# - rocke_contracts_pytest, a quick pytest entry over quick's 2 s item budget as
-#   a whole there, has no test times: CI's Windows logs carry no pytest
-#   --durations report to record them from.
-# A Windows rocke_entry_time_check fails on each of these. Burn entries down,
+# What each column fails today, by entry, on Windows: rocke_contracts_pytest,
+# a quick pytest entry over quick's 2 s item budget as a whole there, has no
+# test times: CI's Windows logs carry no pytest --durations report to record
+# them from. A Windows rocke_entry_time_check fails on it. Burn entries down,
 # never add one: a new gap fails here, and so does a listed one that no longer
 # fails.
 _KNOWN_GAPS = {
     "linux": frozenset(),
-    "windows": frozenset({"rocke_contracts_pytest", "rocke_engine_modules_check"}),
+    "windows": frozenset({"rocke_contracts_pytest"}),
 }
 
 
@@ -261,14 +257,15 @@ def test_the_windows_registration_leaves_out_its_non_windows_entries(
     registrations,
 ) -> None:
     """The WIN32 configure lists the Windows registration: an entry the CMake
-    registers only outside Windows is not in it."""
+    registers only outside Windows is not in it, the engine-modules check
+    among them (a Windows provider build makes no C++ engine)."""
     if set(registrations) != set(_REGISTRATION_ARGUMENTS):
         pytest.skip("lists the Windows registration from another host")
     windows = {entry.name for entry in registrations["windows"].installed}
     linux = {entry.name for entry in registrations["linux"].installed}
-    not_on_windows = "rocke_library_gdn_pytest"
-    assert not_on_windows in linux
-    assert not_on_windows not in windows
+    for not_on_windows in ("rocke_library_gdn_pytest", "rocke_engine_modules_check"):
+        assert not_on_windows in linux
+        assert not_on_windows not in windows
 
 
 def test_a_new_untimed_entry_is_found_beyond_the_known_gaps(

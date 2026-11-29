@@ -849,14 +849,20 @@ if(ROCKE_INSTALL_TESTS)
     # skips and the run stays green. It skips (exit 77) with the marker's
     # reasons when the build made neither. Not a pytest entry, so it runs whole
     # on every CI shard; it costs about a second. With the import smoke it is
-    # the quick tier's packaging check (TESTING.md, section 5.0.3).
-    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_engine_modules_check python -m rocke.tests.engine_modules \"${ROCKE_TEST_CTEST_REL}tests/rocke_engine_modules.json\")\n"
-           "set_tests_properties(rocke_engine_modules_check PROPERTIES\n"
-           "  LABELS \"ckc;python;host;standard\"\n"
-           "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
-           "  SKIP_RETURN_CODE 77\n"
-           "  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
+    # the quick tier's packaging check (TESTING.md, section 5.0.3). Not
+    # registered on Windows: provider builds there make neither the shared
+    # engine nor the engine modules, so it could only skip.
+    if(WIN32)
+      message(STATUS "rocKE: rocke_engine_modules_check not registered on Windows (no C++ engine; see comment above)")
+    else()
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "add_test(rocke_engine_modules_check python -m rocke.tests.engine_modules \"${ROCKE_TEST_CTEST_REL}tests/rocke_engine_modules.json\")\n"
+             "set_tests_properties(rocke_engine_modules_check PROPERTIES\n"
+             "  LABELS \"ckc;python;host;standard\"\n"
+             "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
+             "  SKIP_RETURN_CODE 77\n"
+             "  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
+    endif()
 
     # Each CI shard compares the HIP emitter configurations it owns
     # (rocke.tests.ci_shard, imported from the installed package); without the
