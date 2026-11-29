@@ -77,7 +77,7 @@ CLAIM_ACTS = (
 CLIPS = ("relu_lo0", "relu6", "clamp")  # F20 claimed clips
 PROBE_ACTS = ("relu_lo0p1", "leaky")
 
-# Elements of x per case, by level (section 7). None: no ceiling.
+# Elements of x per case, by level (section 3). None: no ceiling.
 CEILINGS = {
     "quick": 1 << 16,
     "standard": 1 << 20,
@@ -158,7 +158,7 @@ def stat_dims(c):
 
 def strides(dims, layout, np=None):
     """Strides of ``dims`` (N, C, spatial...) channels-first ('cf') or channels-last
-    ('cl'), packed unless ``np`` names a padding of section 6.3 (F9)."""
+    ('cl'), packed unless ``np`` names a padding of section 2.2 (F9)."""
     r = len(dims) - 2
     spatial = list(range(r + 1, 1, -1))  # fastest first
     order = spatial + [1, 0] if layout == "cf" else [1] + spatial + [0]
@@ -206,7 +206,7 @@ def fits(c, level):
 
 
 def legal(c):
-    """None if the frontend accepts the graph, else the rule it breaks (section 6.8)."""
+    """None if the frontend accepts the graph, else the rule it breaks (section 2.7)."""
     xd = x_dims(c)
     if len(xd) < 2:
         return "R2 x has fewer than 2 dims"
@@ -232,7 +232,7 @@ def signature(c):
 
 
 # --------------------------------------------------------------------------
-# Purpose (section 9)
+# Purpose (section 4.2)
 # --------------------------------------------------------------------------
 
 
@@ -266,7 +266,7 @@ def purpose(c):
 
 
 # --------------------------------------------------------------------------
-# Value recipes (section 6.5). role -> ("free", lo, hi) or ("fixed", value).
+# Value recipes (section 2.4). role -> ("free", lo, hi) or ("fixed", value).
 # --------------------------------------------------------------------------
 
 HARNESS_DEFAULT = dict(
@@ -328,7 +328,7 @@ def short_hash(c):
 
 
 # --------------------------------------------------------------------------
-# Shape catalog (section 7)
+# Shape catalog (section 3)
 # --------------------------------------------------------------------------
 
 S_DEFAULT_SP = {0: (), 1: (64,), 2: (16, 16), 3: (8, 8, 8), 4: (4, 4, 4, 4)}
@@ -458,7 +458,7 @@ def rank_probe(rank, **kw):
 
 
 # --------------------------------------------------------------------------
-# Golden baseline (section 12): id -> (level, case builder). Each is also a
+# Golden baseline (section 5): id -> (level, case builder). Each is also a
 # claim case of its level; the generator merges the G id into that case.
 # --------------------------------------------------------------------------
 
@@ -488,7 +488,7 @@ def golden_cases():
 
 
 # --------------------------------------------------------------------------
-# Trade-off register (section 10). The level rules do not build these products,
+# Trade-off register (section 4.3). The level rules do not build these products,
 # so nothing is trimmed after ids are assigned; the register is printed by --report.
 # --------------------------------------------------------------------------
 
