@@ -55,6 +55,14 @@ std::string toJsonLine(const CaseRecord& record)
     appendField(out, "name", record.name);
     appendField(out, "key", record.key);
     appendField(out, "verdict", record.verdict);
+    if(!record.cause.empty())
+    {
+        appendField(out, "cause", record.cause);
+    }
+    if(!record.ticket.empty())
+    {
+        appendField(out, "ticket", record.ticket);
+    }
     appendField(out, "engine", record.engine);
     appendField(out, "gpu", record.gpu);
     out += ",\"i\":" + std::to_string(record.position);
@@ -94,9 +102,10 @@ std::string mrLine(const CaseRecord& record)
     return out;
 }
 
-void RunSummary::add(const std::string& verdict)
+void RunSummary::add(const std::string& verdict, const std::string& cause)
 {
     ++_counts[verdict];
+    ++_causes[cause];
     ++_total;
 }
 
@@ -106,11 +115,21 @@ std::uint64_t RunSummary::count(const std::string& verdict) const
     return it == _counts.end() ? 0 : it->second;
 }
 
+std::uint64_t RunSummary::causeCount(const std::string& cause) const
+{
+    const auto it = _causes.find(cause);
+    return it == _causes.end() ? 0 : it->second;
+}
+
 void RunSummary::print(std::ostream& out) const
 {
     for(const auto& [verdict, n] : _counts)
     {
         out << "MR-SUMMARY " << verdict << "=" << n << "\n";
+    }
+    for(const auto& [cause, n] : _causes)
+    {
+        out << "MR-CAUSE " << cause << "=" << n << "\n";
     }
     out << "MR-SUMMARY total=" << _total << "\n";
 }

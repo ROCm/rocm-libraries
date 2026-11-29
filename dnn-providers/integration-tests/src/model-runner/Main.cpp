@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -19,10 +21,13 @@
 
 #include <argparse.hpp>
 
+#include "common/PlatformUtils.hpp"
 #include "model-runner/CaseExecutor.hpp"
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/Coverage.hpp"
+#include "model-runner/EngineConfig.hpp"
 #include "model-runner/Generator.hpp"
+#include "model-runner/Ledger.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/Positions.hpp"
@@ -103,7 +108,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .scan<'u', std::uint64_t>()
         .help("seed of the input data (default 0)");
     parser.add_argument("--no-validate").flag().help("do not call validate() after from_binary()");
-    parser.add_argument("--report-dir").help("directory for records.jsonl");
+    parser.add_argument("--report-dir").help("directory for records.jsonl and ledger-delta.json");
 
     try
     {
@@ -350,6 +355,7 @@ void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, cons
 bool forEachSelected(
     const Options& options,
     const mr::Model& model,
+    const mr::Case& base,
     const std::vector<mr::Pin>& pins,
     const mr::RunSequence& sequence,
     const mr::Selection& selection,
@@ -360,7 +366,7 @@ bool forEachSelected(
     if(selection.start < generatedCount)
     {
         const std::unique_ptr<mr::CaseGenerator> generator
-            = mr::makeGenerator(options.generator, model, model.baseCase());
+            = mr::makeGenerator(options.generator, model, base);
         mr::Case c;
         for(std::uint64_t p = 0; p < generated.end; ++p)
         {
@@ -409,6 +415,12 @@ int run(const Options& options)
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
     const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
+    mr::EngineConfig config;
+    if(!options.executor.testConfig.empty())
+    {
+        config = mr::EngineConfig(options.executor.testConfig, model, options.op, std::cerr);
+    }
+    const mr::Case base = model.baseCase(config.base());
 
     if(options.list)
     {
@@ -426,6 +438,7 @@ int run(const Options& options)
         const bool complete
             = forEachSelected(options,
                               model,
+                              base,
                               pins,
                               sequence,
                               selection,
@@ -455,12 +468,28 @@ int run(const Options& options)
         }
     }
     mr::CaseExecutor executor(model, dir, options.executor);
+    const std::string platform = hipdnn_integration_tests::currentPlatform();
+    mr::Ledger ledger = mr::Ledger::load(
+        dir / "ledger.support.json", options.executor.engine, executor.gpuArch());
+    std::map<std::string, bool> pinNamesEngine;
+    for(const mr::Pin& pin : pins)
+    {
+        pinNamesEngine[pin.id]
+            = std::find(pin.engines.begin(), pin.engines.end(), options.executor.engine)
+              != pin.engines.end();
+    }
+    std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
+              << " generator=" << options.generator << " engine=" << options.executor.engine
+              << " gpu=" << executor.gpuArch()
+              << " base=" << (config.base().empty() ? "plain" : config.base()) << "\n";
     mr::RunSummary summary;
     std::uint64_t validateRefused = 0;
+    std::uint64_t referenceUnsupported = 0;
     bool anyFailed = false;
     const bool complete
         = forEachSelected(options,
                           model,
+                          base,
                           pins,
                           sequence,
                           selection,
@@ -476,16 +505,41 @@ int run(const Options& options)
                               record.position = j;
                               record.pin = pin;
                               record.values = mr::caseValues(model, c);
-                              const mr::CaseOutcome outcome = executor.run(c, key, record.name);
-                              const mr::VerdictResult verdict = mr::verdictOf(outcome);
+                              mr::VerdictResult verdict;
+                              if(const auto hit = config.findSkip(c, executor.gpuArch(), platform))
+                              {
+                                  verdict = mr::skippedVerdict(*hit);
+                              }
+                              else
+                              {
+                                  const mr::CaseOutcome outcome = executor.run(c, key, record.name);
+                                  mr::VerdictContext context;
+                                  context.inLedger = ledger.contains(record.key);
+                                  context.pinRequiresEngine = !pin.empty() && pinNamesEngine[pin];
+                                  verdict = mr::verdictOf(outcome, context);
+                                  record.validateRefused = outcome.validateRefused;
+                                  validateRefused += outcome.validateRefused ? 1 : 0;
+                                  if(outcome.oracle == mr::CaseOutcome::Oracle::Unsupported)
+                                  {
+                                      ++referenceUnsupported;
+                                  }
+                                  if(verdict.cause == "accepted")
+                                  {
+                                      ledger.noteAcceptedCorrect(record.key);
+                                  }
+                                  else if(!outcome.accepted && outcome.graphBuilt)
+                                  {
+                                      ledger.noteDeclined(record.key);
+                                  }
+                              }
                               record.verdict = verdict.verdict;
+                              record.cause = verdict.cause;
+                              record.ticket = verdict.ticket;
                               record.detail = verdict.detail;
-                              record.validateRefused = outcome.validateRefused;
                               record.wallMs = std::chrono::duration<double, std::milli>(
                                                   std::chrono::steady_clock::now() - begin)
                                                   .count();
-                              summary.add(verdict.verdict);
-                              validateRefused += outcome.validateRefused ? 1 : 0;
+                              summary.add(verdict.verdict, verdict.cause);
                               anyFailed = anyFailed || verdict.fails;
                               std::cout << mr::mrLine(record) << "\n" << std::flush;
                               if(records.is_open())
@@ -494,7 +548,22 @@ int run(const Options& options)
                               }
                           });
     summary.print(std::cout);
+    std::cout << "MR-SUMMARY reference_unsupported=" << referenceUnsupported << "\n";
     std::cout << "MR-SUMMARY validate_refused=" << validateRefused << "\n";
+    std::cout << "MR-LEDGER add=" << ledger.addedCount() << " remove=" << ledger.removedCount()
+              << "\n";
+    if(!options.reportDir.empty())
+    {
+        const std::filesystem::path file
+            = std::filesystem::path(options.reportDir) / "ledger-delta.json";
+        std::ofstream delta(file, std::ios::binary | std::ios::trunc);
+        delta << ledger.deltaJson(options.op) << "\n";
+        if(!delta)
+        {
+            std::cerr << "cannot write " << file.string() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
     return complete && !anyFailed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 

@@ -10,7 +10,8 @@ namespace mr = hipdnn_integration_tests::model_runner;
 namespace
 {
 
-mr::CaseOutcome compared()
+// The outcome of a mock engine that accepted the case, ran it, and matched the oracle.
+mr::CaseOutcome acceptedAndCompared()
 {
     mr::CaseOutcome outcome;
     outcome.graphBuilt = true;
@@ -21,49 +22,119 @@ mr::CaseOutcome compared()
     return outcome;
 }
 
+// The outcome of a mock engine that declined the case.
+mr::CaseOutcome declined()
+{
+    mr::CaseOutcome outcome;
+    outcome.graphBuilt = true;
+    outcome.declineReason = "engine not in the ranked list";
+    return outcome;
+}
+
+mr::CaseOutcome builderRejected()
+{
+    mr::CaseOutcome outcome;
+    outcome.graphError = "from_binary: bad";
+    return outcome;
+}
+
+void expectVerdict(const mr::VerdictResult& result,
+                   const char* verdict,
+                   const char* cause,
+                   bool fails)
+{
+    EXPECT_EQ(result.verdict, verdict);
+    EXPECT_EQ(result.cause, cause);
+    EXPECT_EQ(result.fails, fails);
+}
+
+const mr::VerdictContext NONE{};
+const mr::VerdictContext IN_LEDGER{true, false};
+const mr::VerdictContext PIN_NAMES_ENGINE{false, true};
+
 } // namespace
 
-TEST(TestModelRunnerVerdict, EachOutcomeMapsToOneVerdict)
+TEST(TestModelRunnerVerdict, BuilderRejectionFailsWhetherOrNotTheEngineAccepts)
 {
-    mr::CaseOutcome outcome = compared();
-    EXPECT_EQ(mr::verdictOf(outcome).verdict, "PASS");
-    EXPECT_FALSE(mr::verdictOf(outcome).fails);
+    expectVerdict(mr::verdictOf(builderRejected(), NONE), "FAIL", "builder_rejected", true);
+    mr::CaseOutcome accepted = builderRejected();
+    accepted.accepted = true;
+    expectVerdict(mr::verdictOf(accepted, NONE), "FAIL", "builder_rejected", true);
+    EXPECT_EQ(mr::verdictOf(accepted, NONE).detail, "builder rejected: from_binary: bad");
+}
 
-    outcome.mismatches = {"uid=3 differs\nmore lines"};
-    EXPECT_EQ(mr::verdictOf(outcome).verdict, "FAIL");
-    EXPECT_EQ(mr::verdictOf(outcome).detail, "uid=3 differs");
-    EXPECT_TRUE(mr::verdictOf(outcome).fails);
+TEST(TestModelRunnerVerdict, OracleSupportedAcceptedComparesOutputs)
+{
+    expectVerdict(mr::verdictOf(acceptedAndCompared(), NONE), "PASS", "accepted", false);
 
-    mr::CaseOutcome builder;
-    builder.graphError = "from_binary: bad";
-    EXPECT_EQ(mr::verdictOf(builder).verdict, "BUILDER_REJECTED");
-    EXPECT_TRUE(mr::verdictOf(builder).fails);
+    mr::CaseOutcome mismatch = acceptedAndCompared();
+    mismatch.mismatches = {"uid=3 differs\nmore lines"};
+    const mr::VerdictResult result = mr::verdictOf(mismatch, NONE);
+    expectVerdict(result, "FAIL", "mismatch", true);
+    EXPECT_EQ(result.detail, "uid=3 differs");
+}
 
-    mr::CaseOutcome declined;
-    declined.graphBuilt = true;
-    declined.validateRefused = true;
-    EXPECT_EQ(mr::verdictOf(declined).verdict, "DECLINED");
-    EXPECT_FALSE(mr::verdictOf(declined).fails);
+TEST(TestModelRunnerVerdict, DeclinePassesUnlessTheLedgerOrAPinNamesTheEngine)
+{
+    expectVerdict(mr::verdictOf(declined(), NONE), "PASS", "declined", false);
+    expectVerdict(mr::verdictOf(declined(), IN_LEDGER), "FAIL", "ledger_declined", true);
+    expectVerdict(mr::verdictOf(declined(), PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
 
-    mr::CaseOutcome unsupported = compared();
-    unsupported.oracle = mr::CaseOutcome::Oracle::Unsupported;
-    EXPECT_EQ(mr::verdictOf(unsupported).verdict, "REF_UNSUPPORTED");
-    EXPECT_TRUE(mr::verdictOf(unsupported).fails);
+    mr::CaseOutcome refused = declined();
+    refused.validateRefused = true;
+    expectVerdict(mr::verdictOf(refused, NONE), "PASS", "declined", false);
+}
 
-    mr::CaseOutcome size = compared();
-    size.oracle = mr::CaseOutcome::Oracle::OverSizeLimit;
-    EXPECT_EQ(mr::verdictOf(size).verdict, "NOT_CHECKED_SIZE");
-    EXPECT_FALSE(mr::verdictOf(size).fails);
+TEST(TestModelRunnerVerdict, ReferenceUnsupportedAcceptedFailsAndDeclinedPasses)
+{
+    mr::CaseOutcome accepted = acceptedAndCompared();
+    accepted.engineRan = false;
+    accepted.compared = false;
+    accepted.oracle = mr::CaseOutcome::Oracle::Unsupported;
+    const mr::VerdictResult result = mr::verdictOf(accepted, NONE);
+    expectVerdict(result, "FAIL", "reference_unsupported", true);
+    EXPECT_NE(result.detail.find("accepted, reference-unsupported, no skip"), std::string::npos);
 
-    mr::CaseOutcome engine = compared();
+    mr::CaseOutcome refused = declined();
+    refused.oracle = mr::CaseOutcome::Oracle::Unsupported;
+    expectVerdict(mr::verdictOf(refused, NONE), "PASS", "declined", false);
+}
+
+TEST(TestModelRunnerVerdict, CpuOracleSizeLimitIsCountedNotFailed)
+{
+    mr::CaseOutcome accepted = acceptedAndCompared();
+    accepted.oracle = mr::CaseOutcome::Oracle::OverSizeLimit;
+    expectVerdict(mr::verdictOf(accepted, NONE), "NOT_CHECKED_SIZE", "over_size", false);
+
+    mr::CaseOutcome refused = declined();
+    refused.oracle = mr::CaseOutcome::Oracle::OverSizeLimit;
+    expectVerdict(mr::verdictOf(refused, NONE), "PASS", "declined", false);
+}
+
+TEST(TestModelRunnerVerdict, DefectSkipGivesSkippedWithTheTicket)
+{
+    const mr::SkipHit hit{"findings#F1", "engine", "wrong output\nsecond line"};
+    const mr::VerdictResult result = mr::skippedVerdict(hit);
+    expectVerdict(result, "SKIPPED", "defect_skip", false);
+    EXPECT_EQ(result.ticket, "findings#F1");
+    EXPECT_EQ(result.detail, "engine: wrong output");
+
+    const mr::SkipHit reference{"findings#F2", "reference", "no GPU reference"};
+    EXPECT_EQ(mr::skippedVerdict(reference).verdict, "SKIPPED");
+}
+
+TEST(TestModelRunnerVerdict, RunFailuresAfterAcceptanceFail)
+{
+    mr::CaseOutcome engine = acceptedAndCompared();
     engine.engineErrored = true;
-    EXPECT_EQ(mr::verdictOf(engine).verdict, "ENGINE_ERROR");
+    engine.engineError = "plan build: launch";
+    expectVerdict(mr::verdictOf(engine, NONE), "FAIL", "engine_error", true);
 
-    mr::CaseOutcome reference = compared();
+    mr::CaseOutcome reference = acceptedAndCompared();
     reference.oracle = mr::CaseOutcome::Oracle::Error;
-    EXPECT_EQ(mr::verdictOf(reference).verdict, "REF_ERROR");
+    expectVerdict(mr::verdictOf(reference, NONE), "FAIL", "reference_error", true);
 
-    mr::CaseOutcome harness = compared();
+    mr::CaseOutcome harness = acceptedAndCompared();
     harness.harnessError = true;
-    EXPECT_EQ(mr::verdictOf(harness).verdict, "HARNESS_ERROR");
+    expectVerdict(mr::verdictOf(harness, NONE), "FAIL", "harness_error", true);
 }

@@ -17,6 +17,10 @@ struct CaseRecord
     std::string name;
     std::string key;
     std::string verdict;
+    // The verdict-table cell, for example declined or mismatch.
+    std::string cause;
+    // The ticket of a matching [[defect_skips]] entry.
+    std::string ticket;
     std::string engine;
     std::string gpu;
     std::uint64_t position = 0;
@@ -38,15 +42,19 @@ std::string mrLine(const CaseRecord& record);
 class RunSummary
 {
 public:
-    void add(const std::string& verdict);
+    void add(const std::string& verdict, const std::string& cause);
 
     std::uint64_t count(const std::string& verdict) const;
 
-    // One "MR-SUMMARY <verdict>=<n>" line per verdict seen, in alphabetical order of verdict, then the total.
+    std::uint64_t causeCount(const std::string& cause) const;
+
+    // One "MR-SUMMARY <verdict>=<n>" line per verdict seen and one "MR-CAUSE <cause>=<n>" line per
+    // cause seen, each in alphabetical order, then the total.
     void print(std::ostream& out) const;
 
 private:
     std::map<std::string, std::uint64_t> _counts;
+    std::map<std::string, std::uint64_t> _causes;
     std::uint64_t _total = 0;
 };
 

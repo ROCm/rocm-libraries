@@ -1,0 +1,233 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
+
+#include "harness/TestSettings.hpp"
+#include "model-runner/EngineConfig.hpp"
+#include "model-runner/ModelLoader.hpp"
+
+namespace mr = hipdnn_integration_tests::model_runner;
+
+namespace
+{
+
+const char* const MODEL = R"MODEL(
+operation: Unit
+axes:
+  - id: dtype
+    base: bf16
+    values: [{id: bf16, usage: common}, {id: fp16, usage: common}, {id: fp32, usage: rare}]
+  - id: head_dim
+    base: d128
+    values: [{id: d64, usage: common}, {id: d128, usage: common}, {id: d192, usage: rare}]
+  - id: mask
+    base: absent
+    values: [{id: absent, usage: common}, {id: present, usage: common}]
+  - id: mask_kind
+    parent: {mask: present}
+    base: causal
+    values: [{id: causal, usage: common}, {id: band, usage: rare}]
+bases:
+  masked: {mask: present}
+tiers: {quick: 4, standard: 8, comprehensive: 12, full: 16}
+generation: {seed: 0, generator_version: 1}
+)MODEL";
+
+class ScratchToml
+{
+public:
+    explicit ScratchToml(const std::string& body)
+        : _dir(hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+              hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_toml"))
+        , _path(_dir.path() / "engine.toml")
+    {
+        std::ofstream out(_path, std::ios::binary | std::ios::trunc);
+        out << "[meta]\nversion = 1\n" << body;
+    }
+
+    const std::filesystem::path& path() const
+    {
+        return _path;
+    }
+
+private:
+    hipdnn_test_sdk::utilities::ScopedDirectory _dir;
+    std::filesystem::path _path;
+};
+
+mr::Model model()
+{
+    return mr::parseModel(MODEL, "unit");
+}
+
+// dtype, head_dim, mask, mask_kind as value indices; -1 for an axis the case does not hold.
+mr::Case makeCase(int dtype, int headDim, int mask, int maskKind = mr::INACTIVE)
+{
+    return {dtype, headDim, mask, maskKind};
+}
+
+mr::EngineConfig load(const std::string& body, std::ostream& warnings)
+{
+    const ScratchToml file(body);
+    return mr::EngineConfig(file.path(), model(), "unit_op", warnings);
+}
+
+mr::EngineConfig load(const std::string& body)
+{
+    std::ostringstream warnings;
+    return load(body, warnings);
+}
+
+} // namespace
+
+TEST(TestModelRunnerEngineConfig, BaseComesFromTheOperationSection)
+{
+    EXPECT_EQ(load("").base(), "");
+    EXPECT_EQ(load("[model_runner.unit_op]\nbase = \"masked\"\n").base(), "masked");
+    EXPECT_EQ(load("[model_runner.other_op]\nbase = \"masked\"\n").base(), "");
+    EXPECT_THROW(load("[model_runner.unit_op]\nbase = \"nope\"\n"), std::runtime_error);
+}
+
+TEST(TestModelRunnerEngineConfig, WhenMatchesEqualNotEqualAndLists)
+{
+    const mr::EngineConfig equal = load(R"(
+[[defect_skips]]
+ticket = "F1"
+cause = "engine"
+reason = "r"
+when = { dtype = "fp16", head_dim = "= d64" }
+)");
+    EXPECT_TRUE(equal.findSkip(makeCase(1, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(equal.findSkip(makeCase(1, 1, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(equal.findSkip(makeCase(0, 0, 0), "gfx942", "linux").has_value());
+
+    const mr::EngineConfig notEqual = load(R"(
+[[defect_skips]]
+ticket = "F2"
+cause = "engine"
+reason = "r"
+when = { head_dim = "!= d128" }
+)");
+    EXPECT_TRUE(notEqual.findSkip(makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(notEqual.findSkip(makeCase(0, 2, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(notEqual.findSkip(makeCase(0, 1, 0), "gfx942", "linux").has_value());
+
+    const mr::EngineConfig list = load(R"(
+[[defect_skips]]
+ticket = "F3"
+cause = "reference"
+reason = "r"
+when = { dtype = ["bf16", "fp16"], mask_kind = "band" }
+)");
+    EXPECT_TRUE(list.findSkip(makeCase(0, 1, 1, 1), "gfx942", "linux").has_value());
+    EXPECT_TRUE(list.findSkip(makeCase(1, 1, 1, 1), "gfx942", "linux").has_value());
+    EXPECT_FALSE(list.findSkip(makeCase(2, 1, 1, 1), "gfx942", "linux").has_value());
+    // A term on an axis that the case does not hold does not match.
+    EXPECT_FALSE(list.findSkip(makeCase(0, 1, 0), "gfx942", "linux").has_value());
+}
+
+TEST(TestModelRunnerEngineConfig, ArchPlatformAndFirstMatch)
+{
+    const mr::EngineConfig config = load(R"(
+[[defect_skips]]
+ticket = "F-ARCH"
+cause = "engine"
+reason = "gfx950 only"
+archs = ["gfx950"]
+platforms = ["linux"]
+when = { dtype = "fp16" }
+
+[[defect_skips]]
+ticket = "F-ALL"
+cause = "engine"
+reason = "every case"
+)");
+    const mr::Case fp16 = makeCase(1, 1, 0);
+    EXPECT_EQ(config.findSkip(fp16, "gfx950:sramecc+:xnack-", "linux")->ticket, "F-ARCH");
+    EXPECT_EQ(config.findSkip(fp16, "gfx950", "windows")->ticket, "F-ALL");
+    EXPECT_EQ(config.findSkip(fp16, "gfx942", "linux")->ticket, "F-ALL");
+    EXPECT_EQ(config.findSkip(makeCase(0, 1, 0), "gfx942", "linux")->cause, "engine");
+}
+
+TEST(TestModelRunnerEngineConfig, UnknownSettingWarnsAndMatchesNothing)
+{
+    std::ostringstream warnings;
+    const mr::EngineConfig config = load(R"(
+[[defect_skips]]
+ticket = "F-CONV"
+cause = "engine"
+reason = "a setting of another operation"
+when = { conv_mode = "cross_correlation" }
+)",
+                                         warnings);
+    EXPECT_FALSE(config.findSkip(makeCase(0, 1, 0), "gfx942", "linux").has_value());
+    EXPECT_NE(warnings.str().find("conv_mode"), std::string::npos);
+}
+
+TEST(TestModelRunnerEngineConfig, StrictParsing)
+{
+    const char* const bad[] = {
+        "[[defect_skips]]\ncause = \"engine\"\nreason = \"r\"\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"kernel\"\nreason = \"r\"\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\nreason = \"r\"\nfilters = [\"*\"]\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\nreason = \"r\"\nwhen = { dtype = 3 "
+        "}\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\nreason = \"r\"\nwhen = { dtype = [] "
+        "}\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\nreason = \"r\"\nwhen = { dtype = "
+        "\"!=\" }\n",
+        "[[defect_skips]]\nticket = \"T\"\ncause = \"engine\"\nreason = \"r\"\nwhen = { dtype = "
+        "\"int8\" }\n",
+        "[model_runner.unit_op]\nbse = \"masked\"\n",
+        "[model_runner.unit_op]\nbase = 1\n",
+        "[model_runner]\nbase = \"masked\"\n",
+        "[defect_skip]\nticket = \"T\"\n",
+    };
+    for(const char* body : bad)
+    {
+        EXPECT_THROW(load(body), std::runtime_error) << body;
+    }
+}
+
+TEST(TestModelRunnerEngineConfig, EveryEngineTomlInTheTreeLoads)
+{
+    const std::filesystem::path root = MODEL_RUNNER_DNN_PROVIDERS_DIR;
+    if(!std::filesystem::is_directory(root))
+    {
+        GTEST_SKIP() << "no source tree at " << root.string();
+    }
+    std::vector<std::filesystem::path> files;
+    for(const auto& provider : std::filesystem::directory_iterator(root))
+    {
+        const std::filesystem::path config = provider.path() / "config";
+        if(!std::filesystem::is_directory(config))
+        {
+            continue;
+        }
+        for(const auto& entry : std::filesystem::directory_iterator(config))
+        {
+            if(entry.path().extension() == ".toml")
+            {
+                files.push_back(entry.path());
+            }
+        }
+    }
+    EXPECT_GE(files.size(), 10u);
+    for(const auto& file : files)
+    {
+        EXPECT_NO_THROW(static_cast<void>(hipdnn_integration_tests::TestSettings(file)))
+            << file.string();
+    }
+}

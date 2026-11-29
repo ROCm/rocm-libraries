@@ -36,8 +36,10 @@ add_library(hipdnn_model_runner_core STATIC
     CaseKey.cpp
     CaseScope.cpp
     Coverage.cpp
+    EngineConfig.cpp
     Generator.cpp
     GraphTemplate.cpp
+    Ledger.cpp
     Model.cpp
     ModelLoader.cpp
     OpHooks.cpp
@@ -53,6 +55,7 @@ add_library(hipdnn_model_runner_core STATIC
     ops/sdpa_fwd/Hooks.cpp
 )
 target_include_directories(hipdnn_model_runner_core PUBLIC ${_it_src})
+target_include_directories(hipdnn_model_runner_core SYSTEM PRIVATE ${_it_src}/third-party/tomlplusplus)
 target_link_libraries(hipdnn_model_runner_core
     PUBLIC
         hipdnn_test_sdk

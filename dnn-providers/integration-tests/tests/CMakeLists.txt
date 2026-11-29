@@ -148,11 +148,15 @@ target_compile_options(hipdnn_integration_tests_unit_tests
 if(TARGET hipdnn_model_runner_core)
     target_sources(hipdnn_integration_tests_unit_tests PRIVATE
         TestModelRunnerCaseKey.cpp
+        TestModelRunnerEngineConfig.cpp
         TestModelRunnerGraph.cpp
+        TestModelRunnerLedger.cpp
         TestModelRunnerModel.cpp
         TestModelRunnerPositions.cpp
         TestModelRunnerVerdict.cpp
     )
+    set_source_files_properties(TestModelRunnerEngineConfig.cpp PROPERTIES COMPILE_DEFINITIONS
+        "MODEL_RUNNER_DNN_PROVIDERS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../..\"")
     target_link_libraries(hipdnn_integration_tests_unit_tests PRIVATE hipdnn_model_runner_core)
     add_dependencies(hipdnn_integration_tests_unit_tests hipdnn_model_runner_models)
 endif()

@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -57,6 +58,27 @@ struct ValidatorOverride
     float rmsThreshold;
 };
 
+// One term of a [[defect_skips]] 'when' table. The term holds when the case holds `key` with
+// one of `values`, or, with `negated`, with a value that is not in `values`.
+struct DefectSkipCondition
+{
+    std::string key;
+    bool negated = false;
+    std::vector<std::string> values;
+};
+
+// A [[defect_skips]] entry. Only hipdnn_model_runner_tests reads these entries.
+struct DefectSkip
+{
+    std::string ticket;
+    // "engine" or "reference".
+    std::string cause;
+    std::string reason;
+    std::vector<std::string> archs;
+    std::vector<std::string> platforms;
+    std::vector<DefectSkipCondition> when;
+};
+
 // Loads a per-engine TOML settings file for integration tests.
 // Currently supports tolerance overrides, validator overrides and arch-scoped
 // test skips; additional settings (knobs, support matrix, etc.) will be added
@@ -97,6 +119,28 @@ struct ValidatorOverride
 //   [conv_fwd_tolerance.float]
 //   summation_order = 9.0
 //
+//   # Model runner settings for one operation
+//   [model_runner.sdpa_fwd]
+//   base = "causal"
+//
+//   # Model runner skip of the cases that match every 'when' term
+//   [[defect_skips]]
+//   ticket    = "ALMIOPEN-1234"
+//   cause     = "engine"                          # or "reference"
+//   reason    = "wrong output for head size 192"
+//   archs     = ["gfx942"]                        # optional
+//   platforms = ["linux"]                         # optional
+//   when      = { head_dim_qk = "!= d128", dtype_q = ["bf16", "fp16"] }
+//
+// [model_runner.<op>] holds settings of hipdnn_model_runner_tests for the operation <op>.
+// 'base' names a base of the operation model. The runner builds the cases of the engine around
+// that base. Without it the runner uses the plain base. Other keys are load errors.
+// [[defect_skips]] entries need 'ticket', 'cause' and 'reason'. 'cause' is "engine" or
+// "reference". 'archs' and 'platforms' match as they do for test_skips. 'when' is optional.
+// Without 'when' the entry matches every case. A 'when' value is a model value id, "= <id>",
+// "!= <id>", or an array of ids (any of them). Other keys are load errors.
+// The bundle harness reads neither section.
+//
 // [conv_fwd_tolerance.float] 'summation_order' multiplies sqrt(K) * u32 in the dynamic
 // tolerance of a float convolution-forward output (see ConvFwdDynamicTolerance.hpp); omitted,
 // the harness uses the SDK's default. It must be a finite positive number. Output types other
@@ -104,8 +148,8 @@ struct ValidatorOverride
 // [[tolerance_overrides]] entry still replaces the dynamic tolerance as a whole. Only the bundle
 // harness reads the table.
 //
-// A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips and
-// conv_fwd_tolerance is a load error, so a misspelt section name cannot go unnoticed.
+// A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips,
+// conv_fwd_tolerance, model_runner and defect_skips is a load error, so a misspelt section name cannot go unnoticed.
 //
 // Filters use GTest-style globs (globMatch with * wildcards).
 // For tolerance_overrides, later entries take precedence over earlier
@@ -172,6 +216,25 @@ public:
         if(const auto convFwdTolerance = table["conv_fwd_tolerance"])
         {
             parseConvFwdTolerance(*convFwdTolerance.node());
+        }
+
+        if(const auto modelRunner = table["model_runner"])
+        {
+            parseModelRunner(*modelRunner.node());
+        }
+
+        if(const auto defectSkips = table["defect_skips"])
+        {
+            const auto* arr = defectSkips.as_array();
+            if(arr == nullptr)
+            {
+                throw std::runtime_error(
+                    "TestSettings: [[defect_skips]] is not an array of tables");
+            }
+            for(const auto& node : *arr)
+            {
+                _defectSkips.push_back(parseDefectSkip(node));
+            }
         }
     }
 
@@ -315,6 +378,23 @@ public:
         return _skips.size();
     }
 
+    // The base that [model_runner.<op>] names; nullopt when the file names none.
+    std::optional<std::string> modelRunnerBase(std::string_view op) const
+    {
+        const auto it = _modelRunnerBases.find(std::string(op));
+        if(it == _modelRunnerBases.end())
+        {
+            return std::nullopt;
+        }
+        return it->second;
+    }
+
+    // The [[defect_skips]] entries in file order.
+    const std::vector<DefectSkip>& defectSkips() const
+    {
+        return _defectSkips;
+    }
+
 private:
     struct OverrideEntry
     {
@@ -360,11 +440,13 @@ private:
     static void rejectUnknownTopLevelKeys(const toml::table& table,
                                           const std::filesystem::path& configPath)
     {
-        static constexpr std::array<std::string_view, 5> K_KNOWN = {"meta",
+        static constexpr std::array<std::string_view, 7> K_KNOWN = {"meta",
                                                                     "tolerance_overrides",
                                                                     "validator_overrides",
                                                                     "test_skips",
-                                                                    "conv_fwd_tolerance"};
+                                                                    "conv_fwd_tolerance",
+                                                                    "model_runner",
+                                                                    "defect_skips"};
         for(const auto& entry : table)
         {
             const std::string_view key = entry.first.str();
@@ -373,8 +455,9 @@ private:
                 throw std::runtime_error("TestSettings: unknown top-level key '" + std::string(key)
                                          + "' in " + configPath.string()
                                          + " (expected meta, tolerance_overrides, "
-                                           "validator_overrides, test_skips or "
-                                           "conv_fwd_tolerance)");
+                                           "validator_overrides, test_skips, "
+                                           "conv_fwd_tolerance, model_runner or "
+                                           "defect_skips)");
             }
         }
     }
@@ -600,10 +683,164 @@ private:
         return parsed;
     }
 
+    void parseModelRunner(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [model_runner]";
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " is not a table");
+        }
+        for(const auto& [op, opNode] : *table)
+        {
+            const std::string section = std::string(K_SECTION) + "." + std::string(op.str());
+            const auto* opTable = opNode.as_table();
+            if(opTable == nullptr)
+            {
+                throw std::runtime_error(section + " is not a table");
+            }
+            for(const auto& [key, value] : *opTable)
+            {
+                if(key.str() != "base")
+                {
+                    throw std::runtime_error(section + " has unknown key '" + std::string(key.str())
+                                             + "' (expected base)");
+                }
+                const auto base = value.value<std::string>();
+                if(!value.is_string() || !base.has_value() || base->empty())
+                {
+                    throw std::runtime_error(section + ".base must be a non-empty string");
+                }
+                _modelRunnerBases[std::string(op.str())] = *base;
+            }
+        }
+    }
+
+    static std::string trimmed(std::string_view text)
+    {
+        const auto first = text.find_first_not_of(" \t");
+        if(first == std::string_view::npos)
+        {
+            return "";
+        }
+        const auto last = text.find_last_not_of(" \t");
+        return std::string(text.substr(first, last - first + 1));
+    }
+
+    static DefectSkipCondition
+        parseDefectSkipCondition(std::string_view key, const toml::node& value, const char* section)
+    {
+        DefectSkipCondition condition;
+        condition.key = std::string(key);
+        const std::string where = std::string(section) + " 'when' key '" + condition.key + "'";
+        if(const auto* arr = value.as_array())
+        {
+            for(const auto& item : *arr)
+            {
+                const auto text = item.value<std::string>();
+                if(!item.is_string() || !text.has_value() || trimmed(*text).empty())
+                {
+                    throw std::runtime_error(where
+                                             + ": every array value must be a non-empty string");
+                }
+                condition.values.push_back(trimmed(*text));
+            }
+            if(condition.values.empty())
+            {
+                throw std::runtime_error(where + ": the array is empty");
+            }
+            return condition;
+        }
+        const auto text = value.value<std::string>();
+        if(!value.is_string() || !text.has_value())
+        {
+            throw std::runtime_error(where + ": the value must be a string or an array of strings");
+        }
+        const std::string head = trimmed(*text);
+        if(head.rfind("!=", 0) == 0)
+        {
+            condition.negated = true;
+            condition.values.push_back(trimmed(std::string_view(head).substr(2)));
+        }
+        else if(head.rfind('=', 0) == 0)
+        {
+            condition.values.push_back(trimmed(std::string_view(head).substr(1)));
+        }
+        else
+        {
+            condition.values.push_back(head);
+        }
+        if(condition.values.front().empty())
+        {
+            throw std::runtime_error(where + ": the value is empty");
+        }
+        return condition;
+    }
+
+    static DefectSkip parseDefectSkip(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [[defect_skips]]";
+        static constexpr std::array<std::string_view, 6> K_KEYS
+            = {"ticket", "cause", "reason", "archs", "platforms", "when"};
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry is not a table");
+        }
+        for(const auto& entry : *table)
+        {
+            if(std::find(K_KEYS.begin(), K_KEYS.end(), entry.first.str()) == K_KEYS.end())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry has unknown key '"
+                                         + std::string(entry.first.str())
+                                         + "' (expected ticket, cause, reason, archs, "
+                                           "platforms or when)");
+            }
+        }
+
+        DefectSkip parsed;
+        const auto requiredString = [&](std::string_view key) {
+            const auto value = (*table)[key].value<std::string>();
+            if(!(*table)[key].is_string() || !value.has_value() || value->empty())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry missing '"
+                                         + std::string(key) + "'");
+            }
+            return *value;
+        };
+        parsed.ticket = requiredString("ticket");
+        parsed.cause = requiredString("cause");
+        if(parsed.cause != "engine" && parsed.cause != "reference")
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry has cause '" + parsed.cause
+                                     + "' (expected engine or reference)");
+        }
+        parsed.reason = requiredString("reason");
+        parsed.archs = parseStringArray(*table, "archs", K_SECTION);
+        parsed.platforms = parseStringArray(*table, "platforms", K_SECTION);
+        if(const auto when = (*table)["when"])
+        {
+            const auto* whenTable = when.as_table();
+            if(whenTable == nullptr)
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry 'when' is not a table");
+            }
+            for(const auto& [key, value] : *whenTable)
+            {
+                parsed.when.push_back(parseDefectSkipCondition(key.str(), value, K_SECTION));
+            }
+        }
+        return parsed;
+    }
+
     std::vector<OverrideEntry> _overrides;
     std::vector<ValidatorEntry> _validatorOverrides;
     std::vector<SkipEntry> _skips;
     std::optional<double> _floatSummationOrder;
+    std::map<std::string, std::string> _modelRunnerBases;
+    std::vector<DefectSkip> _defectSkips;
 };
 
 } // namespace hipdnn_integration_tests
