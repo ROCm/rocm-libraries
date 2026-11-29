@@ -165,7 +165,9 @@ Each other field gets one status:
 Each value of an enum that a checked field uses is bound (a binding, a tensor data type or a
 template value can give it), excluded, or a gap. A value that a one-term `forbid` rule removes
 does not count. `${case.<name>}` placeholders that operation hooks fill count as bound. For an
-enum field, the tool takes the string literals in the hook sources as the values they give.
+enum field, the tool takes the upper-case string literals in the hook sources as the values they
+give. A bound field or value that `schema_exclusions` also lists gets a `NOTE` line. Remove the
+exclusion when it is no longer true.
 
 The tool reports these errors: a template key that is not a schema field, a placeholder that
 names no binding or tensor, a model binding that no template field uses, and an exclusion that

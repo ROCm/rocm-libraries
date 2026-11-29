@@ -216,6 +216,31 @@ def test_hook_binding_counts_as_bound(tmp_path):
     assert "BOUND    ToyAttributes.scale\n" in text
 
 
+def test_hook_enum_values_come_from_upper_case_literals(tmp_path):
+    model = MODEL.replace("  operation: {by: mode, values: {add: add, mul: mul}}\n", "")
+    template = json.loads(json.dumps(TEMPLATE))
+    template["nodes"][0]["parameters"]["operation"] = "${case.toy_op}"
+    hooks = tmp_path / schema_coverage.HOOKS_DIR / "toy"
+    hooks.mkdir(parents=True)
+    (hooks / "Hooks.cpp").write_text(
+        'out.bindings["toy_op"] = mode == "mul" ? "ADD" : "ADD";\n', encoding="utf-8"
+    )
+    rc, text = run(make_tree(tmp_path, model=model, template=template))
+    assert rc == 1
+    assert "GAP      ToyMode.MUL" in text
+    assert "ToyMode.ADD" not in text
+
+
+def test_bound_and_excluded_value_prints_a_note(tmp_path):
+    model = MODEL.replace(
+        "schema_exclusions:\n",
+        'schema_exclusions:\n  - {field: ToyMode.MUL, reason: "partly modelled"}\n',
+    )
+    rc, text = run(make_tree(tmp_path, model=model))
+    assert rc == 0, text
+    assert "NOTE     ToyMode.MUL: bound, but schema_exclusions also lists it\n" in text
+
+
 def test_bad_exclusions_are_errors(tmp_path):
     model = MODEL.replace(
         "schema_exclusions:\n",

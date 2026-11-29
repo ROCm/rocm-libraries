@@ -213,14 +213,17 @@ def load_yaml(text, path):
 
 
 def hook_binding_names_and_literals(root):
-    """Binding names that operation hooks set, and the string literals in the hook sources."""
+    """Binding names that operation hooks set, and the upper-case string literals in the hook sources.
+
+    Hooks write enum values by their schema names, which are upper case.
+    """
     names, literals = set(), set()
     hooks = Path(root) / HOOKS_DIR
     if hooks.is_dir():
         for path in sorted(hooks.rglob("*.cpp")):
             text = path.read_text(encoding="utf-8")
             names.update(re.findall(r'bindings\["(\w+)"\]', text))
-            literals.update(re.findall(r'"(\w+)"', text))
+            literals.update(re.findall(r'"([A-Z][A-Z0-9_]*)"', text))
     return names, literals
 
 
@@ -448,6 +451,7 @@ class Item:
     name: str
     status: str
     note: str = ""
+    also_excluded: bool = False
 
 
 def check(source, root, op):
@@ -514,7 +518,7 @@ def check(source, root, op):
                         + "partly excluded: "
                         + exclusions[name]
                     )
-                fields.append(Item(name, "bound", note))
+                fields.append(Item(name, "bound", note, name in exclusions))
             elif name in exclusions:
                 fields.append(Item(name, "excluded", exclusions[name]))
             elif use is not None and use.default:
@@ -531,7 +535,7 @@ def check(source, root, op):
                 note = (
                     "partly excluded: " + exclusions[name] if name in exclusions else ""
                 )
-                enum_items.append(Item(name, "bound", note))
+                enum_items.append(Item(name, "bound", note, name in exclusions))
             elif name in exclusions:
                 enum_items.append(Item(name, "excluded", exclusions[name]))
             else:
@@ -568,6 +572,11 @@ def run(op, root, rev, details, out):
         if details or item.status == "gap":
             note = f": {item.note}" if item.note else ""
             print(f"{item.status.upper():8} {item.name}{note}", file=out)
+        elif item.also_excluded:
+            print(
+                f"NOTE     {item.name}: bound, but schema_exclusions also lists it",
+                file=out,
+            )
     if details:
         for name in skipped:
             print(f"SKIPPED  {name}", file=out)
