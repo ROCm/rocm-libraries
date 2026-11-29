@@ -251,7 +251,7 @@ TEST_P(CPU_WrapperRoutingForwardingSet_NONE, EmptySetMatchesNothing)
 // src/private/routing.cpp requires one, so review must check.
 TEST_P(CPU_WrapperRoutingForwardingSet_NONE, DefaultSetIsConvolutionAndBatchnorm)
 {
-    EXPECT_EQ(DefaultForwardingSet().size(), 17u);
+    EXPECT_EQ(DefaultForwardingSet().size(), 19u);
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionForward"));
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionBackwardData"));
     EXPECT_TRUE(IsInForwardingSet("miopenConvolutionBackwardWeights"));
@@ -271,6 +271,9 @@ TEST_P(CPU_WrapperRoutingForwardingSet_NONE, DefaultSetIsConvolutionAndBatchnorm
     EXPECT_TRUE(IsInForwardingSet("miopenBatchNormalizationBackward_V2"));
     EXPECT_TRUE(IsInForwardingSet("miopenBatchNormBackwardActivation"));
 
+    EXPECT_TRUE(IsInForwardingSet("miopenPoolingForward"));
+    EXPECT_TRUE(IsInForwardingSet("miopenPoolingBackward"));
+
     // The bias-only entry points are standalone bias kernels rather than
     // convolutions, so they stay on the MIOpen path.
     EXPECT_FALSE(IsInForwardingSet("miopenConvolutionForwardBias"));
@@ -280,6 +283,10 @@ TEST_P(CPU_WrapperRoutingForwardingSet_NONE, DefaultSetIsConvolutionAndBatchnorm
     // state lives inside the fusion plan, which is not forwarded.
     EXPECT_FALSE(IsInForwardingSet("miopenDeriveBNTensorDescriptor"));
     EXPECT_FALSE(IsInForwardingSet("miopenCreateOpBatchNormForward"));
+
+    // The pooling descriptor calls and the workspace-size queries run on the CPU.
+    EXPECT_FALSE(IsInForwardingSet("miopenSet2dPoolingDescriptor"));
+    EXPECT_FALSE(IsInForwardingSet("miopenPoolingGetWorkSpaceSizeV2"));
 
     EXPECT_FALSE(IsInForwardingSet("miopenSetTensorDescriptor"));
     EXPECT_FALSE(IsInForwardingSet("miopenCreate"));
