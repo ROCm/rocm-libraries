@@ -886,7 +886,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
 # The exhaustive items of these files run in the comprehensive-tier entries
 # below instead: the conv dgrad sweep's full sample in
 # rocke_library_conv_dgrad_sweep_gpu_pytest, every gfx950 GDN/KDA row_loads
-# pair at DK = DV = 256 in rocke_library_gdn_row_loads_sweep_gpu_pytest.
+# pair at DK = DV = 256 in rocke_library_gdn_row_loads_sweep_gpu_pytest and
+# rocke_library_kda_row_loads_sweep_gpu_pytest.
 rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU
   TESTS ${_ROCKE_LIBRARY_GPU_TESTS}
   ARGUMENTS -m "not exhaustive" -v -rs
@@ -905,15 +906,20 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
 
 # Every row_loads pair of the gfx950 GDN/KDA decode at DK = DV = 256 (the
 # exhaustive test of test_gdn_decode_knobs_gfx950_numeric.py), one pair per
-# test: 96 pairs, many of whose kernels take minutes each to compile.
+# test: 96 pairs, many of whose kernels take minutes each to compile. One entry
+# per gate: on gfx950 with the LLVM 24 COMGR a gate's 48 pairs took 44 to 49
+# minutes one after another, about 12 minutes on the entry's four workers,
+# under half the scheduled limit, which all 96 in one entry would not be.
 # Scheduled CI only (the comprehensive tier), and no CI job runs rocKE on
 # gfx950 yet (TESTING.md, section 5.0.2); the entry above runs ten of the
 # pairs per gate and state dtype.
-rocke_library_pytest_entry(rocke_library_gdn_row_loads_sweep_gpu_pytest WORKERS GPU
-  TESTS test_gdn_decode_knobs_gfx950_numeric.py
-  ARGUMENTS -m exhaustive -v -rs
-  LABELS ckc python gdn gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+foreach(_rocke_gdn_gate gdn kda)
+  rocke_library_pytest_entry(rocke_library_${_rocke_gdn_gate}_row_loads_sweep_gpu_pytest WORKERS GPU
+    TESTS test_gdn_decode_knobs_gfx950_numeric.py
+    ARGUMENTS -m exhaustive -k "dk256-${_rocke_gdn_gate}-" -v -rs
+    LABELS ckc python gdn gpu comprehensive full
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endforeach()
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of
 # test_conv_direct_nongrouped_tf32.py): it compiles and runs a sample of the

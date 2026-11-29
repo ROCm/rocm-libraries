@@ -971,8 +971,9 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
         "its every-pair row_loads sweep at DK = DV = 256 is exhaustive: the "
         "pull-request entries deselect it (-m 'not exhaustive') and "
-        "rocke_library_gdn_row_loads_sweep_gpu_pytest, a comprehensive-tier entry, "
-        "runs it",
+        "rocke_library_gdn_row_loads_sweep_gpu_pytest and "
+        "rocke_library_kda_row_loads_sweep_gpu_pytest, comprehensive-tier "
+        "entries, run it, one gate each",
         _LIBRARY,
         node="test_row_loads_on_every_dk256_pair",
     ),

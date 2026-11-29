@@ -356,6 +356,7 @@ test_categories:
       # GPU; the conv dgrad sweep's full sample (the first candidates of each
       # pipeline and epilogue class run in standard).
       - "rocke_library_conv_dgrad_sweep_gpu_pytest"
-      # gfx950 GPU; every GDN/KDA row_loads pair at DK = DV = 256 (ten pairs per
-      # gate and state dtype run in standard).
+      # gfx950 GPU; every GDN/KDA row_loads pair at DK = DV = 256, one entry per
+      # gate (ten pairs per gate and state dtype run in standard).
       - "rocke_library_gdn_row_loads_sweep_gpu_pytest"
+      - "rocke_library_kda_row_loads_sweep_gpu_pytest"

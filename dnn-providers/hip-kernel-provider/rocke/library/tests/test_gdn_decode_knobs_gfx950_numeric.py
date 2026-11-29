@@ -735,7 +735,8 @@ def test_row_loads_on_every_dk256_pair(gate, state_dtype, wtk, norm, variant):
     """Every row_loads pair at DK = DV = 256 (3 K lanes x 2 norm modes x 4
     variants x 2 gates x 2 state dtypes = 96), one pair per test, as
     ``test_row_loads_at_other_head_dims_and_an_f16_state`` checks its subset.
-    Exhaustive: the comprehensive tier runs it."""
+    Exhaustive: the comprehensive tier runs it, one CTest entry per gate (its
+    ids start ``dk256-<gate>-``)."""
     pair = _row_loads_pair(gate, state_dtype, 256, "bf16", wtk, norm, variant)
     assert pair is not None, (gate, state_dtype, wtk, norm, variant)
     auto, forced = pair
