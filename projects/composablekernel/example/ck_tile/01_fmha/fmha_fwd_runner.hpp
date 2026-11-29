@@ -1238,7 +1238,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 num_splits = clusters * max_cluster;
             else if(kv_vec5d && kWideTiles * wide_splits <= num_kv_tiles &&
                     kWideFromLongTiles * long_splits <= num_kv_tiles &&
-                    num_kv_tiles < kWideTilesEnd * wide_splits)
+                    num_kv_tiles <= kWideTilesEnd * wide_splits)
                 num_splits = wide_splits;
             else if(kv_vec5d)
             {
