@@ -8948,30 +8948,6 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, ServesHeadDimsOffEightPaddedAndPacked)
 namespace
 {
 
-/// ALMIOPEN-3317's graph family: bf16 `[2, 1, 2, 7]`, one head and token stride 7, packed with
-/// per-batch lengths {2, 2} at @p origins in Q's and K's tables (empty: end to end), so with
-/// origins {16, 0} a sequence ends at token 18, past the B * S = 4 tokens the padded copies
-/// hold. Checked against hipDNN's CPU reference as well as the harness's, which also checks
-/// that no token outside a sequence of O and the LSE is written.
-SdpaGraphSpec cdnaGappedOriginsSpec(int64_t headDim, std::vector<int32_t> origins)
-{
-    SdpaGraphSpec spec;
-    spec.dataType = DataType::BFLOAT16;
-    spec.batch = 2;
-    spec.heads = 1;
-    spec.kvHeads = 1;
-    spec.seqLenQ = 2;
-    spec.seqLenKv = 2;
-    spec.headDim = headDim;
-    spec.stats = SdpaStats::LSE;
-    spec.crossCheckWithCpuReference = true;
-    setPacked(spec, {2, 2}, {2, 2});
-    setPadding(spec, {2, 2}, {2, 2});
-    spec.packedOriginsQ = origins;
-    spec.packedOriginsKv = std::move(origins);
-    return spec;
-}
-
 /// Three packed sequences of 40, 17 and 25 query and 40, 30 and 12 key tokens at head dim
 /// @p headDim, with the LSE. Q's origins {200, 0, 100} and K's {300, 40, 150} put two query and
 /// two key sequences past the B * S = 120 tokens the padded copies hold, out of order, with
@@ -9017,13 +8993,27 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsPastTheTokenCountAtAHeadDi
                                                 Case{"gapped origins, head dim 8", 8, {16, 0}}})
     {
         SCOPED_TRACE(name);
-        auto spec = cdnaGappedOriginsSpec(headDim, origins);
+        auto spec = sdpaGappedOriginsSpec(headDim, origins);
         for(const auto mask : CDNA_GAPPED_MASKS)
         {
             SCOPED_TRACE(static_cast<int>(mask));
             spec.mask = mask;
             expectCdnaMatchesReference(spec, BF16_TOLERANCE);
         }
+    }
+}
+
+// A batch of 300 sequences (head dim 7, four heads over two key heads, the LSE) at gapped origins
+// past B * S, with lengths on both sides: the compact tables hold 301 entries, more than the 256
+// threads that write them.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOffEight)
+{
+    auto spec = sdpaGappedBatchSpec(300, 4, 2, 7);
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
     }
 }
 

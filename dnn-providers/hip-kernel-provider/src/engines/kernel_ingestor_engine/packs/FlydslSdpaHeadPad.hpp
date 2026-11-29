@@ -79,7 +79,7 @@
  *   tokens, so a sequence at `origin + length > B * S` would be written past it. Only the sides
  *   whose lengths the graph gives are rebased -- with `seq_len_kv` alone (`seqused_k`) K and V,
  *   with `seq_len_q` as well Q and O too; a side without lengths keeps its table, copied as the
- *   table's difference says. A rebased operand's copy in gathers each sequence from its table
+ *   table's difference says, so its origins plus lengths must stay within `B * S` tokens. A rebased operand's copy in gathers each sequence from its table
  *   entry to `b * S`, and its copy back reverses that. The padded graph packs each rebased
  *   operand through a compact token table `[0, S, ..., B * S]`, a tensor it adds under a new
  *   uid (one per distinct original table and sequence extent: Q and K sharing a table with
@@ -476,7 +476,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     // A packed operand whose sequences the graph gives lengths for is rebased: its copy goes
     // through a compact token table of its own, a new tensor, one per distinct (original table,
     // sequence extent) -- Q and K sharing a table but not a sequence extent need two. Operands
-    // without lengths keep their table.
+    // without lengths keep their table and are copied through it: their origins plus lengths must
+    // stay within B * S tokens, the workspace's size.
     int64_t nextUid = 0;
     for(const auto& entry : context.graph.getTensorMap())
     {

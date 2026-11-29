@@ -934,6 +934,26 @@ TEST(TestFlydslSdpaHeadPad, TheRebasedFormTwoGraphStillMatchesTheEngines)
     }
 }
 
+// Form 3 (`seq_len_kv` alone) at K origins past B * S = 122 tokens: only K and V are rebased,
+// and both the original and the rebased graph still match the aiw engine's graph matcher.
+// (Form 2 never reaches aiw: its kernel matcher declines query lengths that are not Q's offset
+// table.)
+TEST(TestFlydslSdpaHeadPad, TheAiwEngineTakesTheKeySideRebase)
+{
+    auto keySide = rebaseSpec(2, false);
+    keySide.packedOriginsKv = {200, 0};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(keySide));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    ASSERT_EQ(padded->tables.size(), 1U);
+    EXPECT_EQ(padded->rebased, (std::set<int64_t>{FLYDSL_SDPA_RDNA_K_UID, FLYDSL_SDPA_RDNA_V_UID}));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, context).has_value());
+    const auto inner = padded->contextFor(context);
+    EXPECT_FALSE(flydsl_sdpa::needsHeadPad(inner));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, inner).has_value());
+}
+
 // The workspace: each distinct operand's copy, O's, the LSE scratch, each compact table (B + 1
 // int32 entries), then the engine's own workspace, every part 256-byte aligned.
 TEST(TestFlydslSdpaHeadPad, LaysOutTheWorkspaceWithTheLseScratchAndTheCompactTables)

@@ -457,6 +457,66 @@ inline void
     spec.packedStats = true;
 }
 
+/// ALMIOPEN-3317's graph family: bf16 `[2, 1, 2, 7]`, one head and token stride 7, packed with
+/// per-batch lengths {2, 2} at @p origins in Q's and K's tables (empty: end to end), so with
+/// origins {16, 0} a sequence ends at token 18, past the B * S = 4 tokens the padded copies
+/// hold. Checked against hipDNN's CPU reference as well as the harness's, which also checks
+/// that no token outside a sequence of O and the LSE is written.
+inline SdpaGraphSpec sdpaGappedOriginsSpec(int64_t headDim, std::vector<int32_t> origins)
+{
+    SdpaGraphSpec spec;
+    spec.dataType = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16;
+    spec.batch = 2;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = headDim;
+    spec.stats = SdpaStats::LSE;
+    spec.crossCheckWithCpuReference = true;
+    setPacked(spec, {2, 2}, {2, 2});
+    setPadding(spec, {2, 2}, {2, 2});
+    spec.packedOriginsQ = origins;
+    spec.packedOriginsKv = std::move(origins);
+    return spec;
+}
+
+/// bf16 `[batch, heads, 2, 7]` packed with per-batch lengths 1 to 2 (queries) and 2 to 1 (keys)
+/// in slots of 2 tokens, with the LSE. Sequence b starts at token 3 * (batch - 1 - b) in Q's
+/// and K's tables: reverse order, one token of gap, so the last ends at 3 * batch - 1, past
+/// B * S. A batch past the 256 threads of the workgroup that writes the compact tables makes
+/// that write run more than once per thread.
+inline SdpaGraphSpec
+    sdpaGappedBatchSpec(int64_t batch, int64_t heads, int64_t kvHeads, int64_t headDim)
+{
+    SdpaGraphSpec spec;
+    spec.dataType = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16;
+    spec.batch = batch;
+    spec.heads = heads;
+    spec.kvHeads = kvHeads;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = headDim;
+    spec.stats = SdpaStats::LSE;
+    spec.crossCheckWithCpuReference = true;
+    const auto count = static_cast<size_t>(batch);
+    std::vector<int32_t> slots(count, 2);
+    std::vector<int32_t> lengthsQ(count);
+    std::vector<int32_t> lengthsKv(count);
+    std::vector<int32_t> origins(count);
+    for(size_t b = 0; b < count; ++b)
+    {
+        lengthsQ[b] = static_cast<int32_t>(1 + b % 2);
+        lengthsKv[b] = static_cast<int32_t>(2 - b % 2);
+        origins[b] = static_cast<int32_t>((count - 1 - b) * 3);
+    }
+    setPacked(spec, slots, slots);
+    setPadding(spec, lengthsQ, lengthsKv);
+    spec.packedOriginsQ = origins;
+    spec.packedOriginsKv = std::move(origins);
+    return spec;
+}
+
 /// A packed operand's ragged-offset table: @p origins (each sequence's first token, in any
 /// order) and a last entry of 0, or, with no origins, the regions in @p slots end to end.
 inline std::vector<int32_t> sdpaPackedTable(const std::vector<int32_t>& origins,

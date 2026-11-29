@@ -1606,13 +1606,13 @@ the two measured the same, and only `any_diagonal` 1 ships.
 
 Several kernels of one engine can serve the same graph (a wider tile beside the exact one, a
 key-aligned object beside the any-length one, a vectorized bias beside a key-strided one), so
-the runtime needs each candidate to have a distinct knob tuple. The forward engines enrol the
-graph-determined fields that tell those kernels apart as knobs, in the generator's
-`FORWARD_ALTERNATIVE_KNOBS`: `head_dim`, `head_dim_v`, `qk_mask`, `kv_align` and `bias_kstrided`
-for `sdpa_cdna`, and `any_diagonal` for `sdpa_cdna_dualwave`. Each set is the smallest that
+the runtime needs each candidate to have a distinct knob tuple. `sdpa_cdna` and
+`sdpa_cdna_dualwave` enrol the graph-determined fields that tell those kernels apart as knobs,
+in the generator's `FORWARD_ALTERNATIVE_KNOBS`: `head_dim`, `head_dim_v`, `qk_mask`,
+`kv_align` and `bias_kstrided` for `sdpa_cdna`, and `any_diagonal` for `sdpa_cdna_dualwave`. Each set is the smallest that
 separates every pair on every shipped arch; no feature field (`has_dropout`, `v_mask`) is
 needed. The fields stay in the kernel matchers, and the unique ids, bindings and objects do not
-change. Tested: `TestFlydslSdpaCdnaKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` and
+change. The other forward engines' knob tuples are not yet censused. Tested: `TestFlydslSdpaCdnaKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` and
 `TestFlydslSdpaCdnaDualwaveKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph
 class of the census, per arch; their census entries run in the standard tier, the other census
 entries in quick), and `flydsl/tests/test_sdpa_fwd_enumeration.py`.
@@ -2323,7 +2323,8 @@ changed.
   table `[0, S, ..., B * S]` to the workspace, and the engine's graph reads that table in place of
   the graph's. Only the sides whose lengths the graph gives are rebased (K and V with
   `seq_len_kv` alone; Q, O and the LSE too with `seq_len_q`); a side with no length keeps its
-  table and copies for the table's difference. When Q is rebased, the engine writes the LSE to
+  table and copies for the table's difference, so that side's origins plus lengths must stay
+  within `B * S` tokens. When Q is rebased, the engine writes the LSE to
   token-major scratch, ragged through Q's compact table, and a copy writes it back through the
   graph's own Q table. Only a sequence's own tokens are read or written; a tensor bound as both
   a query-side and a key-side operand with different lengths declines. A packed graph whose
