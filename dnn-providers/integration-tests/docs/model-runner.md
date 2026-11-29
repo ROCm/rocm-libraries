@@ -20,6 +20,9 @@ so an edit to an installed file takes effect without a rebuild.
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs |
 
+`model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
+leaves out on purpose, each with a reason. See [Schema coverage](#schema-coverage).
+
 ## Running
 
 ```
@@ -135,6 +138,49 @@ python3 scripts/model_runner/ledger.py apply <report dir>/ledger-delta.json
 
 The delta lists the new keys that the engine accepted and got right, and the ledger keys that
 the engine now declines. Commit the changed `ledger.support.json` when you agree with it.
+
+## Schema coverage
+
+Run the schema coverage tool after you edit an operation's `.fbs` file, its `model.yaml` or
+its `graph.template.json`:
+
+```
+python3 scripts/model_runner/schema_coverage.py --op pointwise [--rev <git rev>] [--details]
+```
+
+The tool needs PyYAML. It reads `graph.fbs` (`Graph` and `Node`), `tensor_attributes.fbs`,
+`data_types.fbs` and the `.fbs` file of the template's node type. With `--rev` it reads these
+files from that git revision; the model pack always comes from the working tree. It skips
+fields with the `cache_ignore` or `cache_uid_key` attribute.
+
+Each other field gets one status:
+
+| Status | Meaning |
+|---|---|
+| bound | A template placeholder sets the field, or the template sets a value other than the default |
+| excluded | `schema_exclusions` in `model.yaml` lists the field with a reason |
+| default | The template writes the schema default value |
+| gap | The template does not write the field |
+
+Each value of an enum that a checked field uses is bound (a binding, a tensor data type or a
+template value can give it), excluded, or a gap. A value that a one-term `forbid` rule removes
+does not count. `${case.<name>}` placeholders that operation hooks fill count as bound. For an
+enum field, the tool takes the string literals in the hook sources as the values they give.
+
+The tool reports these errors: a template key that is not a schema field, a placeholder that
+names no binding or tensor, a model binding that no template field uses, and an exclusion that
+names nothing in the schema or has no reason. The exit code is 0 when there is no gap and no
+error, 1 when there is one, and 2 for a usage or read error.
+
+To close a gap, bind the field or value in the model, or add an exclusion with a reason:
+
+```yaml
+schema_exclusions:
+  - {field: SdpaAttributes.block_mask_tensor_uid, reason: "block masks are not in the model yet"}
+  - {field: DataType.INT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+```
+
+Then write the new fingerprint to `fingerprint.txt`.
 
 ## CTest
 

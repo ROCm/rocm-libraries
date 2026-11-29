@@ -175,6 +175,25 @@ schema_exclusions:
   - {field: ConvMode.CONVOLUTION, reason: "the GPU reference implements cross-correlation only"}
   - {field: ConvMode.UNSET, reason: "not a convolution mode"}
   - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: TensorAttributes.value, reason: "no tensor carries a value in the graph; every input is a device buffer"}
+  - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "no tensor is ragged"}
+  - {field: TensorAttributes.ragged_offset_multiplier, reason: "no tensor is ragged"}
+  - {field: DataType.UNSET, reason: "not a data type"}
+  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.UINT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.INT32, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.INT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP8_E4M3, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP8_E5M2, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.INT4, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.INT64, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP8_E4M3_FNUZ, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: DataType.FP8_E5M2_FNUZ, reason: "the model holds fp32, fp16 and bf16 tensors only"}
 
 tiers:
   quick: 300

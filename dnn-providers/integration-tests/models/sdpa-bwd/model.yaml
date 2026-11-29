@@ -362,6 +362,21 @@ schema_exclusions:
   - {field: SdpaBackwardAttributes.causal_mask_bottom_right, reason: "deprecated; the model sets causal masks through the diagonal band"}
   - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
   - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "ragged SDPA backward batches are not in the model yet"}
+  - {field: DataType.UNSET, reason: "not a data type"}
+  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.UINT8, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.INT8, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP8_E4M3, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP8_E5M2, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.INT4, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.INT64, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP8_E4M3_FNUZ, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: DataType.FP8_E5M2_FNUZ, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
 
 tiers:
   quick: 300

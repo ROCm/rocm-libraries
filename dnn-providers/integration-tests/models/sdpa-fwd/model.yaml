@@ -525,6 +525,15 @@ schema_exclusions:
   - {field: SdpaAttributes.causal_mask_bottom_right, reason: "deprecated; the model sets causal masks through the diagonal band"}
   - {field: SdpaAttributes.mma_core_mode, reason: "the matmul input precision stays native"}
   - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.UINT8, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.INT8, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.INT4, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
 
 tiers:
   quick: 300
