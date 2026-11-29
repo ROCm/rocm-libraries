@@ -1341,8 +1341,8 @@ validParameters = { # we need to make sure this matches develop
     # pitch at MacroTile0. Any other pad requires TDMStoreInst and whole DWORDs, or 1 with a 16-bit D, a probe of the
     # LDS alignment mode. A pad that is not a multiple of a staged vector's widest DS access, min(its bytes, 16), is
     # correct only when the driver sets SH_MEM_CONFIG.alignment_mode to UNALIGNED, as the KFD does for the queues it
-    # creates: with bf16 at StoreVectorWidth 8 that is every pad below 8, the derived 4 and 1 included, and 1 measured
-    # 85-130% slower than 0 there on even M.
+    # creates: with bf16 at StoreVectorWidth 8 that is every pad below 8, the derived 4 and 1 included. On even M, 1
+    # is slower than 0 there, and also with SourceSwap 1 at StoreVectorWidth 1.
     "TDMStoreLdsPad": [-1, 0, 1, 2, 4, 8, 16],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name

@@ -261,8 +261,9 @@ def tdmStoreLdsPads(state):
   64 four-byte LDS banks for the usual tiles, so all 16 lanes start in the same bank and their DS stores serialize. A
   pad of 8 bytes per column moves neighbouring lanes VectorWidthB * 2 banks apart, so that for a VectorWidthB of up to
   8 at most four of them share a bank; as a single value it measured fastest over the tile shapes swept, and 4 bytes is
-  the fallback. An element of 8 bytes or more pads by one element. With SourceSwap the lanes of a half-wave stage
-  consecutive rows of one column, 32 contiguous bytes, so no pitch changes their banks and a pad would only cost LDS
+  the fallback. An element of 8 bytes or more pads by one element. With SourceSwap the 16 lanes of a half-wave stage
+  consecutive rows of one column, 32 contiguous bytes, so no pitch puts two of them in one bank; the two half-waves of
+  a wave can share banks, and at a VectorWidthB of 8 no pad of whole DWORDs separates them. A pad would only cost LDS
   and TDM traffic: the pad is 0, as it is without TDMStoreInst. Every pad is a whole number of DWORDs, and a pad that
   would take tile_dim0 past 16 bits is left out. A pad of 8 bytes leaves the 16-byte staging stores of odd columns
   8-byte aligned, which is correct in the UNALIGNED alignment mode only (tdmStoreRejectReason)."""
