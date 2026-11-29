@@ -289,16 +289,16 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
-  SolutionUID: 0uYSmFVvrnJk
-  KernelNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSUAMB_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL2_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIP1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WG64_2_1_WGMXCC1
-  SolutionNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU1_GSUAMB_GSUC0_GSUWGMRR1_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL2_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SU0_SUM0_SUS0_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIP1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WG64_2_1_WGM1_WGMXCC1_WGMXCCGn1
+  SolutionUID: 0uZYuelwSxOB
+  KernelNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI1_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM0_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIPn1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD1_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG64_2_1_WGMXCC1_WQS0
+  SolutionNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GSUC0_GSUWGMRR1_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI1_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM0_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SU0_SUM0_SUS0_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIPn1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD1_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG64_2_1_WGM2_WGMXCC1_WGMXCCGn1_WQS0
   ActivationFuncCall: false
   AssertFree0ElementMultiple: 2
   AssertFree1ElementMultiple: 2
   AssertSummationElementMultiple: 32
   AssignedDerivedParameters: true
   AssignedProblemIndependentDerivedParameters: true
-  BaseName: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgPHpdMmyWcE48k3hSMXszzWT8iV-CJBxDx2MgUBxcKgQ=
+  BaseName: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgqptH8qkOT5Y9oWoaY7Udt27PwzZfFviFLPJcxuew3zc=
   CUCount: null
   CUOccupancy: -1
   ClusterBarrier: true
@@ -315,16 +315,10 @@ Solutions:
     - {type: uint32, semantic: SizeFree1}
     - {type: uint32, semantic: SizeFree2}
     - {type: uint32, semantic: SizeSum}
-    - {type: address, semantic: AddressD}
-    - {type: address, semantic: AddressC}
     - {type: address, semantic: AddressA}
     - {type: address, semantic: AddressMXScaleA}
     - {type: address, semantic: AddressB}
     - {type: address, semantic: AddressMXScaleB}
-    - {type: uint32, semantic: StrideD0}
-    - {type: uint32, semantic: StrideD1}
-    - {type: uint32, semantic: StrideC0}
-    - {type: uint32, semantic: StrideC1}
     - {type: uint32, semantic: StrideA0}
     - {type: uint32, semantic: StrideA1}
     - {type: uint32, semantic: StrideScaleA0}
@@ -333,16 +327,24 @@ Solutions:
     - {type: uint32, semantic: StrideB1}
     - {type: uint32, semantic: StrideScaleB0}
     - {type: uint32, semantic: StrideScaleB1}
+    - {type: uint32, semantic: ItersPerTile}
+    - {type: uint32, semantic: PersistentGrid}
     - {type: uint32, semantic: Alpha}
     - {type: uint32, semantic: Beta}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressC}
+    - {type: uint32, semantic: StrideD0}
+    - {type: uint32, semantic: StrideD1}
+    - {type: uint32, semantic: StrideC0}
+    - {type: uint32, semantic: StrideC1}
     - {type: uint64, semantic: BatchOffsetD}
     - {type: uint64, semantic: BatchOffsetC}
     - {type: uint64, semantic: BatchOffsetA}
     - {type: uint64, semantic: BatchOffsetB}
     generated: true
-    grid: [TilesXYBatchGSU, One, One]
+    grid: [PersistentGrid, One, One]
     macrotile: [256, 256, 512]
-    name: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSUAMB_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL2_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIP1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WG64_2_1_WGMXCC1
+    name: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD4_4_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GLS0_HPLR1_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI1_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM0_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIPn1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD1_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG64_2_1_WGMXCC1_WQS0
     threads: [128, 1, 1]
     workspaceSizePerElemBias: 0
     workspaceSizePerElemC: 0
@@ -353,7 +355,7 @@ Solutions:
   DirectToLdsMXSA: false
   DirectToLdsMXSB: false
   DirectToLdsMetadata: 0
-  DisableXdlArbStall: true
+  DisableXdlArbStall: false
   DtlPlusLdsBuf: 0
   ESMRuntimeGate: false
   EdgeType: None
@@ -369,6 +371,8 @@ Solutions:
   GlobalReadVectorWidthB: 2
   GlobalReadVectorWidthMXSA: 1
   GlobalReadVectorWidthMXSB: 1
+  GlobalSplitU: 0
+  GlobalSplitUAlgorithm: SingleBuffer
   GlobalSplitUWorkGroupMappingRoundRobin: true
   GlobalWriteVectorWidth: 8
   GuaranteeNoPartialA: true
@@ -379,9 +383,9 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: false,
+  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: false,
     SupportCustomWGM: true, SupportOccupancyProbe: false, SupportStreamKPerTileExtraIters: false,
-    SupportUserGSU: true, UseSFC: false, UseUniversalArgs: true}
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSSegInterleaveOffsets: {footprintPacked: true, ldsBaseA: 0, ldsBaseB: 66048, bufferStrideA: 33024,
     bufferStrideB: 33280, writeStrideBytes: 137216, mxsSplitA: true, mxsaHalfBytes: 2304,
@@ -389,6 +393,7 @@ Solutions:
     ldsBaseMXSB: 274432, bufferStrideMXSB: 4096, pairedBuffers: true, pairedUsedBytes: 282624,
     pairedOperandIsolation: false}
   LDSSegmentInterleave: 1
+  LDSTrInst: true
   LSCA: 512
   LSCB: 512
   LSCMXSA: 16
@@ -518,7 +523,7 @@ Solutions:
   PackedC1IdxChars: [J]
   PackedC1IndicesX: [1]
   PostLoopStoreInNll: false
-  PrefetchGL2: 2
+  PrefetchGL2: 1
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
@@ -534,8 +539,11 @@ Solutions:
   SubGroupMXSA: 2
   SubGroupMXSB: 64
   SuppressNoLoadLoop: true
+  SwInstructionPrefetch: -1
+  TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
+  TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 128
   ThreadTile1: 4
@@ -543,6 +551,7 @@ Solutions:
   ThreadTileB: 4
   ThreadTileMXSA: 128
   ThreadTileMXSB: 4
+  TileProcessingStrategy: DataParallel
   TransposeLDS: 1
   ULSGRODoubleG2L: 0
   UnrollMajorLDSA: true
@@ -570,8 +579,8 @@ Solutions:
   WaveSeparateGlobalReadMXSB: 0
   WavefrontSize: 32
   WorkGroup: [64, 2, 1]
-  WorkGroupMapping: 1
-  WorkspaceCheck: [4, 0, 1]
+  WorkGroupMapping: 2
+  WorkspaceCheck: [0, 0, 1]
   _DepthU: 512
   _DepthUA: 512
   _DepthUB: 512
@@ -579,9 +588,9 @@ Solutions:
   _DepthUMXSB: 16
   _DepthUMetadata: 512
   _DualPeriodMXFP8: false
-  _GlobalAccumulation: MultipleBuffer
+  _GlobalAccumulation: null
   _HasTemporalHint: 1
-  _PersistentLoop: false
+  _PersistentLoop: true
   _PersistentVectorEpilogueLds: false
   _PrefetchAcrossPersistentEnabled: false
   _ScalePeriodUA: 512
@@ -595,9 +604,9 @@ Solutions:
   _UseSgprForGRO: 0
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
-  _WorkspaceSizePerElemC: 4
+  _WorkspaceSizePerElemC: 0
   _inputVWA_was_auto: true
-  _inputVWB_was_auto: false
+  _inputVWB_was_auto: true
   _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
@@ -622,21 +631,19 @@ Solutions:
   tailLoopOptMXSA: false
   tailLoopOptMXSB: false
 - SolutionIndex: 1
-  SolutionUID: 0uYSmFVwwuzk
-  KernelNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x256x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_2_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSUAMB_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW1_SNLL0_SIP1_SGRO0_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WG16_8_1_WGMXCC1
-  SolutionNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x256x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_2_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU1_GSUAMB_GSUC0_GSUWGMRR1_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SU0_SUM0_SUS0_SPO0_SRVW0_SSO0_SVW1_SNLL0_SIP1_SGRO0_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WG16_8_1_WGM1_WGMXCC1_WGMXCCGn1
+  SolutionUID: 0uZYuZLzgyky
+  KernelNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x512x512_MI16x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_8_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM3_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS0_SPO0_SRVW0_SSO0_SVW8_SNLL0_SIPn1_SGRO0_TDMF3_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB1_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG16_8_1_WGMXCC1_WQS0
+  SolutionNameMin: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x512x512_MI16x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GSUC0_GSUWGMRR0_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_8_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM3_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS0_SU0_SUM0_SUS256_SPO0_SRVW0_SSO0_SVW8_SNLL0_SIPn1_SGRO0_TDMF3_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB1_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG16_8_1_WGMn1_WGMXCC1_WGMXCCGn1_WQS0
   ActivationFuncCall: false
   AssertFree0ElementMultiple: 2
   AssertFree1ElementMultiple: 2
   AssertSummationElementMultiple: 32
   AssignedDerivedParameters: true
   AssignedProblemIndependentDerivedParameters: true
-  BaseName: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArg6AOO2jAYg_R6SIRoqMdoIv3SA_g-uWACDeR_9QlyXII=
+  BaseName: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgbmc0HTCTRiMHOTqwQAcKbo3oh8wuC9jYOU7lrmG7qlo=
   CUCount: null
   CUOccupancy: -1
-  ClusterBarrier: true
-  ClusterDim: [1, 2]
-  ClusterLocalRead: 0
+  ClusterBarrier: false
   CodeObjectVersion: '4'
   CustomKernel:
     args:
@@ -648,16 +655,10 @@ Solutions:
     - {type: uint32, semantic: SizeFree1}
     - {type: uint32, semantic: SizeFree2}
     - {type: uint32, semantic: SizeSum}
-    - {type: address, semantic: AddressD}
-    - {type: address, semantic: AddressC}
     - {type: address, semantic: AddressA}
     - {type: address, semantic: AddressMXScaleA}
     - {type: address, semantic: AddressB}
     - {type: address, semantic: AddressMXScaleB}
-    - {type: uint32, semantic: StrideD0}
-    - {type: uint32, semantic: StrideD1}
-    - {type: uint32, semantic: StrideC0}
-    - {type: uint32, semantic: StrideC1}
     - {type: uint32, semantic: StrideA0}
     - {type: uint32, semantic: StrideA1}
     - {type: uint32, semantic: StrideScaleA0}
@@ -666,16 +667,24 @@ Solutions:
     - {type: uint32, semantic: StrideB1}
     - {type: uint32, semantic: StrideScaleB0}
     - {type: uint32, semantic: StrideScaleB1}
+    - {type: uint32, semantic: ItersPerTile}
+    - {type: uint32, semantic: PersistentGrid}
     - {type: uint32, semantic: Alpha}
     - {type: uint32, semantic: Beta}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressC}
+    - {type: uint32, semantic: StrideD0}
+    - {type: uint32, semantic: StrideD1}
+    - {type: uint32, semantic: StrideC0}
+    - {type: uint32, semantic: StrideC1}
     - {type: uint64, semantic: BatchOffsetD}
     - {type: uint64, semantic: BatchOffsetC}
     - {type: uint64, semantic: BatchOffsetA}
     - {type: uint64, semantic: BatchOffsetB}
     generated: true
-    grid: [TilesXYBatchGSU, One, One]
-    macrotile: [16, 256, 512]
-    name: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x256x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_2_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSUAMB_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI1_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PAP0_PGL1_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SPO0_SRVW0_SSO0_SVW1_SNLL0_SIP1_SGRO0_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WG16_8_1_WGMXCC1
+    grid: [PersistentGrid, One, One]
+    macrotile: [16, 512, 512]
+    name: Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_UserArgs_MT16x512x512_MI16x16x1_SN_PLAV1_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU0_GSUASB_GLS0_HPLR0_ISA1250_ICIW1_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA256_LBSPPB1024_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA0_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT1_8_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL1_PXCCM3_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS0_SPO0_SRVW0_SSO0_SVW8_SNLL0_SIPn1_SGRO0_TDMF3_TDMI3_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB1_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSDP_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA1_VWB4_WSGRA0_WSGRB0_WS32_WASG_WG16_8_1_WGMXCC1_WQS0
     threads: [128, 1, 1]
     workspaceSizePerElemBias: 0
     workspaceSizePerElemC: 0
@@ -686,7 +695,7 @@ Solutions:
   DirectToLdsMXSA: false
   DirectToLdsMXSB: false
   DirectToLdsMetadata: 0
-  DisableXdlArbStall: true
+  DisableXdlArbStall: false
   DtlPlusLdsBuf: 0
   ESMRuntimeGate: false
   EdgeType: None
@@ -702,7 +711,8 @@ Solutions:
   GlobalReadVectorWidthB: 2
   GlobalReadVectorWidthMXSA: 1
   GlobalReadVectorWidthMXSB: 1
-  GlobalSplitUWorkGroupMappingRoundRobin: true
+  GlobalSplitU: 0
+  GlobalSplitUAlgorithm: SingleBuffer
   GlobalWriteVectorWidth: 1
   GuaranteeNoPartialA: true
   GuaranteeNoPartialB: true
@@ -711,55 +721,53 @@ Solutions:
   HalfPLRB: false
   ISA: [12, 5, 0]
   InitCIterWmma: 1
-  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: false,
+  InternalSupportParams: {PersistentLoopArgsVersion: 1, SupportCustomStaggerU: true,
     SupportCustomWGM: true, SupportOccupancyProbe: false, SupportStreamKPerTileExtraIters: false,
-    SupportUserGSU: true, UseSFC: false, UseUniversalArgs: true}
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
   Kernel: true
-  LDSSegInterleaveOffsets: {ldsBaseA: 33280, ldsBaseB: 0, writeStrideBytes: 65536,
-    footprintPacked: true, aBaseline: true, activeTC: B, ldsBaseMXSA: 98816, ldsBaseMXSB: 99328}
-  LDSSegmentInterleave: 1
+  LDSSegInterleaveOffsets: {}
   LSCA: 512
   LSCB: 512
   LSCMXSA: 16
   LSCMXSB: 16
   LSPA: 16
-  LSPB: 256
+  LSPB: 512
   LSPMXSA: 16
-  LSPMXSB: 256
+  LSPMXSB: 512
   LVCA: 256
   LVCB: 256
   LVCMXSA: 16
   LVCMXSB: 16
   LVPA: 8
-  LVPB: 128
+  LVPB: 256
   LVPMXSA: 16
-  LVPMXSB: 256
+  LVPMXSB: 512
   LdsBlockSizePerPadA: 256
   LdsBlockSizePerPadB: 1024
   LdsBlockSizePerPadMXSA: 0
   LdsBlockSizePerPadMXSB: 0
   LdsBlockSizePerPadMetadata: 0
-  LdsBytesNoAmax: 234496
+  LdsBytesNoAmax: 292864
   LdsInitCVgprs: false
-  LdsNumBytes: 234496
+  LdsNumBytes: 292864
   LdsNumElementsAlignedA: 4608
-  LdsNumElementsAlignedB: 66560
+  LdsNumElementsAlignedB: 133120
   LdsNumElementsAlignedMXSA: 512
-  LdsNumElementsAlignedMXSB: 4096
+  LdsNumElementsAlignedMXSB: 8192
   LdsNumElementsAlignedMetadata: 0
   LdsOffsetA: 0
-  LdsOffsetA_Blk: 131072
-  LdsOffsetB: 9216
-  LdsOffsetB_Blk: 140288
+  LdsOffsetA_Blk: 146432
+  LdsOffsetB: 13312
+  LdsOffsetB_Blk: 159744
   LdsOffsetBias: 0
   LdsOffsetBiasGSU: 0
   LdsOffsetBiasNonGSU: 0
   LdsOffsetMXSA: 4608
-  LdsOffsetMXSA_Blk: 135680
+  LdsOffsetMXSA_Blk: 151040
   LdsOffsetMXSB: 5120
-  LdsOffsetMXSB_Blk: 136192
-  LdsOffsetMetadata: 9216
-  LdsOffsetMetadata_Blk: 140288
+  LdsOffsetMXSB_Blk: 151552
+  LdsOffsetMetadata: 13312
+  LdsOffsetMetadata_Blk: 159744
   LdsPadA: 32
   LdsPadB: 32
   LdsPadMXSA: 0
@@ -788,20 +796,20 @@ Solutions:
   MIOutputVectorWidth: 8
   MIRegPerOut: 1
   MIWaveGroup: [1, 4]
-  MIWaveTile: [1, 4]
+  MIWaveTile: [1, 8]
   MIWaveTileA: 1
-  MIWaveTileB: 4
+  MIWaveTileB: 8
   MIWaveTileMXSA: 1
-  MIWaveTileMXSB: 4
+  MIWaveTileMXSB: 8
   MIWaveTileMetadata: 0
   MXLoadInst: TDM
   MXScaleFormat: InMemorySwizzle
   MacroTile0: 16
-  MacroTile1: 256
+  MacroTile1: 512
   MacroTileA: 16
-  MacroTileB: 256
+  MacroTileB: 512
   MacroTileMXSA: 16
-  MacroTileMXSB: 256
+  MacroTileMXSB: 512
   MathClocksUnrolledLoop: 0
   MatrixInstB: 1
   MatrixInstBM: 1
@@ -814,7 +822,7 @@ Solutions:
   MbskPrefetchMethod: 0
   MfmaInitCVgprs: false
   MinGRIncPerMfma: 1
-  Multicast: true
+  Multicast: false
   NoLdsWriteCode: true
   NoTailLoop: false
   NonDTLTailLoopA: false
@@ -822,8 +830,8 @@ Solutions:
   NonDTLTailLoopMXSA: false
   NonDTLTailLoopMXSB: false
   NonDTLTailLoopMetadata: false
-  NumElementsPerThread: 32
-  NumGlobalWriteVectorsPerThread: 32
+  NumElementsPerThread: 64
+  NumGlobalWriteVectorsPerThread: 64
   NumLdsBlk: 2
   NumLoadsA: 1
   NumLoadsB: 1
@@ -846,30 +854,32 @@ Solutions:
   PackedC0IndicesX: [0]
   PackedC1IdxChars: [J]
   PackedC1IndicesX: [1]
+  PersistentXCCMapping: 3
   PostLoopStoreInNll: false
-  PrefetchGL2: 1
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
-  SourceSwap: true
   StaggerU: 0
-  StaggerUStride: 0
-  StoreSwapAddr: false
-  StoreVectorWidth: 1
+  StoreSwapAddr: true
+  StoreVectorWidth: 8
   SubGroup0: 2
   SubGroup1: 64
   SubGroupA: 2
   SubGroupB: 64
   SubGroupMXSA: 2
   SubGroupMXSB: 64
+  SwInstructionPrefetch: -1
+  TDMFuse: 3
   TDMInst: 3
+  TemporalHintB: 1
   ThreadTile: [1, 1]
   ThreadTile0: 8
-  ThreadTile1: 4
+  ThreadTile1: 8
   ThreadTileA: 8
-  ThreadTileB: 4
+  ThreadTileB: 8
   ThreadTileMXSA: 8
-  ThreadTileMXSB: 4
+  ThreadTileMXSB: 8
+  TileProcessingStrategy: DataParallel
   TransposeLDS: 1
   ULSGRODoubleG2L: 0
   UnrollMajorLDSA: true
@@ -897,8 +907,9 @@ Solutions:
   WaveSeparateGlobalReadMXSB: 0
   WavefrontSize: 32
   WorkGroup: [16, 8, 1]
-  WorkGroupMapping: 1
-  WorkspaceCheck: [4, 0, 1]
+  WorkGroupMapping: -1
+  WorkGroupMappingXCC: 8
+  WorkspaceCheck: [0, 0, 1]
   _DepthU: 512
   _DepthUA: 512
   _DepthUB: 512
@@ -906,9 +917,9 @@ Solutions:
   _DepthUMXSB: 16
   _DepthUMetadata: 512
   _DualPeriodMXFP8: false
-  _GlobalAccumulation: MultipleBuffer
+  _GlobalAccumulation: null
   _HasTemporalHint: 1
-  _PersistentLoop: false
+  _PersistentLoop: true
   _PersistentVectorEpilogueLds: false
   _PrefetchAcrossPersistentEnabled: false
   _ScalePeriodUA: 512
@@ -921,9 +932,9 @@ Solutions:
   _UseSgprForGRO: 0
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
-  _WorkspaceSizePerElemC: 4
+  _WorkspaceSizePerElemC: 0
   _inputVWA_was_auto: true
-  _inputVWB_was_auto: false
+  _inputVWB_was_auto: true
   _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
@@ -936,9 +947,9 @@ Solutions:
   enableTDMB: true
   enableTDMMetadata: false
   ldsNumBytesA: 4352
-  ldsNumBytesB: 66560
+  ldsNumBytesB: 133120
   ldsNumBytesMXSA: 256
-  ldsNumBytesMXSB: 4096
+  ldsNumBytesMXSB: 8192
   ldsNumBytesMetadata: 0
   numSubTiles: 1
   reorderGRInstForDTVA: false
