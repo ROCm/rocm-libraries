@@ -1517,7 +1517,7 @@ struct FmhaFwdSplitKVKernel
                         o_dram,
                         make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                         {i_m0, i_n1});
-                    store_tile(o_dram_window, cast_tile<FinalODataType>(o_acc_tile));
+                    store_tile(o_dram_window, cast_tile_pk<FinalODataType>(o_acc_tile));
                     return;
                 }
                 // The cluster combines the partials itself: they are stored in the output's
@@ -1538,7 +1538,7 @@ struct FmhaFwdSplitKVKernel
                     part_dram,
                     make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                     {i_m0, i_n1});
-                store_tile(part_dram_window, cast_tile<FinalODataType>(o_acc_tile));
+                store_tile(part_dram_window, cast_tile_pk<FinalODataType>(o_acc_tile));
 
                 // The workgroups of the tile's cluster combine the partials: launch with cluster
                 // x = the splits of one (<= kMaxClusterSplits).
