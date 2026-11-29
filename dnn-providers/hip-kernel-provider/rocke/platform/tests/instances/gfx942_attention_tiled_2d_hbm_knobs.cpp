@@ -166,7 +166,8 @@ static char* lower(const tiled_2d_entry_t* entry,
 {
     char* ll = NULL;
     err[0] = '\0';
-    *status = entry->lower(spec, entry->arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, err_cap);
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
+    *status = entry->lower(spec, entry->arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
     if(*status != ROCKE_OK)
     {
         free(ll);
