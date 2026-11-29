@@ -90,6 +90,17 @@ std::string toJsonLine(const CaseRecord& record)
     return out;
 }
 
+std::string jsonObjectLine(const std::vector<std::pair<std::string, std::string>>& fields)
+{
+    std::string out = "{";
+    for(const auto& [name, value] : fields)
+    {
+        appendField(out, name.c_str(), value);
+    }
+    out += '}';
+    return out;
+}
+
 std::string mrLine(const CaseRecord& record)
 {
     std::string out = "MR op=" + record.op + " name=" + record.name + " key=" + record.key

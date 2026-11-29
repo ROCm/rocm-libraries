@@ -149,6 +149,7 @@ if(TARGET hipdnn_model_runner_core)
     target_sources(hipdnn_integration_tests_unit_tests PRIVATE
         TestModelRunnerCaseKey.cpp
         TestModelRunnerEngineConfig.cpp
+        TestModelRunnerFuzz.cpp
         TestModelRunnerGraph.cpp
         TestModelRunnerLedger.cpp
         TestModelRunnerModel.cpp

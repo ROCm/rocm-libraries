@@ -45,6 +45,40 @@ The runner prints one `MR` line per case and a summary at the end. With `--repor
 writes `records.jsonl` (one JSON object per case) and `ledger-delta.json`. The exit code is not
 zero when a case fails.
 
+## Fuzzing
+
+```
+hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
+    --report-dir <dir>
+```
+
+- Fuzz case i comes from the random generator with the seed: the same model, seed and i give
+  the same case. The runner computes case i directly, so `--start` costs nothing.
+- `--start S --count N` runs N positions from position S. Without `--count` the run does not
+  end; stop it when you want.
+- To reproduce a case, run its seed with `--start i --count 1`. The `MR` line gives i, and the
+  `MR-FUZZ` line gives the op, seed, model fingerprint and data mode.
+- `--data-mode nan-inf` writes NaN, +infinity or -infinity to 1 to 3 elements of each
+  floating-point input. An output element where the engine and the oracle hold the same
+  non-finite value counts as equal. The comparison grades all other elements as usual. A
+  mismatch detail starts with the number of output elements whose non-finite values differ.
+- `--split k/n` runs only the positions i with i mod n = k. The parts of one run cover all
+  positions once.
+- `--state <file>` names the progress file. The default is
+  `mr-fuzz-<op>-s<seed>-<k>of<n>.state` in the current directory. The runner writes it again
+  after each case. It holds the run identity and the highest finished position.
+- `--resume` continues the run of the state file at the position after the highest finished
+  one, to the same end. Give the same op, seed, data mode, split and engine. The runner refuses
+  to resume when one of these, or the model fingerprint, changed. `--resume` takes no `--start`
+  or `--count`.
+- With `--report-dir`, `records.jsonl` starts with a header line (`fuzz_header`) that holds the
+  run identity, then one line per case. `--resume` adds a header and its cases to the same file.
+- `--list` with `--count` prints the fuzz cases and runs nothing.
+
+Fuzz runs use the verdict table and the defect skips of a tier run. They read the ledger, but
+they write no ledger delta.
+
 ## Verdicts
 
 | Case | Engine accepts | Engine declines |

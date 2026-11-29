@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "model-runner/Fuzz.hpp"
 #include "model-runner/GraphTemplate.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/OpHooks.hpp"
@@ -35,6 +36,8 @@ struct ExecutorOptions
     // With the CPU oracle, a case whose tensors hold more elements than this is not checked.
     std::uint64_t cpuOracleMaxElements = 16777216;
     std::uint64_t dataSeed = 0;
+    // With NanInf, matching non-finite output elements count as equal.
+    DataMode dataMode = DataMode::Normal;
     bool validate = true;
 };
 

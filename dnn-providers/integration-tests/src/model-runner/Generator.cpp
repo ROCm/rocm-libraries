@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "model-runner/Fuzz.hpp"
 #include "model-runner/SplitMix64.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 #include "model-runner/detail/CoverageSpace.hpp"
@@ -858,20 +859,19 @@ class RandomGenerator final : public CaseGenerator
 {
 public:
     RandomGenerator(const Model& model, std::uint64_t seed)
-        : _sampler(model, {1, 1, 1})
+        : _sampler(model)
         , _seed(seed)
     {
     }
 
     bool next(Case& out) override
     {
-        SplitMix64 rng(splitMix64(_seed + splitMix64(_index++)));
-        _sampler.sample(rng, out);
+        _sampler.caseAt(_seed, _index++, out);
         return true;
     }
 
 private:
-    detail::Sampler _sampler;
+    FuzzSampler _sampler;
     std::uint64_t _seed;
     std::uint64_t _index = 0;
 };

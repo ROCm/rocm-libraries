@@ -7,6 +7,8 @@
 #include <map>
 #include <ostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -35,6 +37,9 @@ struct CaseRecord
 
 // One JSON object on one line, without the trailing newline.
 std::string toJsonLine(const CaseRecord& record);
+
+// One JSON object of string fields on one line, without the trailing newline.
+std::string jsonObjectLine(const std::vector<std::pair<std::string, std::string>>& fields);
 
 // MR op=<op> name=<name> key=<key> verdict=<v> engine=<e> gpu=<arch> i=<position> [pin=<id>]
 std::string mrLine(const CaseRecord& record);

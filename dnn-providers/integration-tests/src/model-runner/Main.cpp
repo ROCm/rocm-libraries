@@ -16,7 +16,9 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <argparse.hpp>
@@ -26,6 +28,7 @@
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/Coverage.hpp"
 #include "model-runner/EngineConfig.hpp"
+#include "model-runner/Fuzz.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/Ledger.hpp"
 #include "model-runner/Model.hpp"
@@ -36,6 +39,7 @@
 #include "model-runner/Verdict.hpp"
 #include "model-runner/bench/PeakMemory.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
+#include "model-runner/detail/Yaml.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
 
@@ -58,6 +62,11 @@ struct Options
     std::set<std::uint64_t> checkpoints;
     mr::ExecutorOptions executor;
     std::string reportDir;
+    bool fuzz = false;
+    std::uint64_t seed = 0;
+    std::string statePath;
+    bool resume = false;
+    mr::ShardSpec split;
 };
 
 std::set<std::uint64_t> parseCheckpoints(const std::string& text)
@@ -84,6 +93,18 @@ std::optional<Options> parseOptions(int argc, char** argv)
         "hipdnn_model_runner_tests", "", argparse::default_arguments::help);
     parser.add_argument("--op").required().help("operation model to use, for example _selftest");
     parser.add_argument("--tier").help("quick, standard, comprehensive or full");
+    parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
+    parser.add_argument("--seed").scan<'u', std::uint64_t>().help("fuzz seed");
+    parser.add_argument("--data-mode")
+        .default_value(std::string("normal"))
+        .help("fuzz input data: normal or nan-inf");
+    parser.add_argument("--state").help(
+        "fuzz progress file (default mr-fuzz-<op>-s<seed>-<k>of<n>.state in the current "
+        "directory)");
+    parser.add_argument("--resume")
+        .flag()
+        .help("continue the fuzz run of the --state file at its next position");
+    parser.add_argument("--split").help("fuzz part k/n: run position i only when i mod n = k");
     parser.add_argument("--increment")
         .flag()
         .help("keep only the cases that the tier below does not hold");
@@ -201,6 +222,76 @@ std::optional<Options> parseOptions(int argc, char** argv)
     {
         std::cerr << "--generator must be plan, poc or random\n";
         return std::nullopt;
+    }
+    options.fuzz = parser.get<bool>("--fuzz");
+    options.resume = parser.get<bool>("--resume");
+    const bool fuzzOnlyUsed = parser.is_used("--seed") || parser.is_used("--data-mode")
+                              || parser.is_used("--state") || options.resume
+                              || parser.is_used("--split");
+    if(!options.fuzz)
+    {
+        if(fuzzOnlyUsed)
+        {
+            std::cerr << "--seed, --data-mode, --state, --resume and --split need --fuzz\n";
+            return std::nullopt;
+        }
+    }
+    else
+    {
+        if(!options.tier.empty() || options.increment || !options.generator.empty()
+           || !options.checkpoints.empty())
+        {
+            std::cerr << "--fuzz does not take --tier, --increment, --generator or --checkpoints\n";
+            return std::nullopt;
+        }
+        if(!parser.is_used("--seed"))
+        {
+            std::cerr << "--fuzz needs --seed\n";
+            return std::nullopt;
+        }
+        options.seed = parser.get<std::uint64_t>("--seed");
+        const auto mode = mr::parseDataMode(parser.get<std::string>("--data-mode"));
+        if(!mode)
+        {
+            std::cerr << "--data-mode must be normal or nan-inf\n";
+            return std::nullopt;
+        }
+        options.executor.dataMode = *mode;
+        if(parser.is_used("--split"))
+        {
+            try
+            {
+                options.split = mr::parseSplit(parser.get<std::string>("--split"));
+            }
+            catch(const std::exception& e)
+            {
+                std::cerr << "--split: " << e.what() << "\n";
+                return std::nullopt;
+            }
+        }
+        if(parser.is_used("--state"))
+        {
+            options.statePath = parser.get<std::string>("--state");
+        }
+        if(options.resume && (parser.is_used("--start") || parser.is_used("--count")))
+        {
+            std::cerr << "--resume takes the start and the end from the state file\n";
+            return std::nullopt;
+        }
+        if(options.list)
+        {
+            if(options.resume || !options.selection.count)
+            {
+                std::cerr << "--fuzz --list needs --count and does not take --resume\n";
+                return std::nullopt;
+            }
+        }
+        else if(options.executor.engine.empty())
+        {
+            std::cerr << "give --list, or --engine to run the cases\n";
+            return std::nullopt;
+        }
+        return options;
     }
     if(options.tier.empty())
     {
@@ -407,8 +498,285 @@ bool forEachSelected(
     return true;
 }
 
+std::ofstream openRecords(const std::string& reportDir, bool append)
+{
+    std::ofstream records;
+    if(reportDir.empty())
+    {
+        return records;
+    }
+    std::filesystem::create_directories(reportDir);
+    const std::filesystem::path file = std::filesystem::path(reportDir) / "records.jsonl";
+    records.open(file, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    if(!records)
+    {
+        throw std::runtime_error("cannot write " + file.string());
+    }
+    return records;
+}
+
+// Runs single cases against the engine, prints their MR lines, writes their records and counts
+// their verdicts.
+class CaseRunner
+{
+public:
+    CaseRunner(const Options& options,
+               const mr::Model& model,
+               const std::filesystem::path& dir,
+               const mr::EngineConfig& config,
+               std::ofstream& records)
+        : _options(options)
+        , _model(model)
+        , _config(config)
+        , _records(records)
+        , _executor(model, dir, options.executor)
+        , _platform(hipdnn_integration_tests::currentPlatform())
+        , _ledger(mr::Ledger::load(
+              dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
+    {
+    }
+
+    const std::string& gpuArch() const
+    {
+        return _executor.gpuArch();
+    }
+
+    mr::Ledger& ledger()
+    {
+        return _ledger;
+    }
+
+    bool anyFailed() const
+    {
+        return _anyFailed;
+    }
+
+    void run(std::uint64_t j, const mr::Case& c, const std::string& pin, bool pinRequiresEngine)
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        const std::uint64_t key = mr::caseKeyOf(_model, c);
+        mr::CaseRecord record;
+        record.op = _options.op;
+        record.name = mr::caseName(_model, c, key);
+        record.key = mr::toHex16(key);
+        record.engine = _options.executor.engine;
+        record.gpu = gpuArch();
+        record.position = j;
+        record.pin = pin;
+        record.values = mr::caseValues(_model, c);
+        mr::VerdictResult verdict;
+        if(const auto hit = _config.findSkip(c, gpuArch(), _platform))
+        {
+            verdict = mr::skippedVerdict(*hit);
+        }
+        else
+        {
+            const mr::CaseOutcome outcome = _executor.run(c, key, record.name);
+            mr::VerdictContext context;
+            context.inLedger = _ledger.contains(record.key);
+            context.pinRequiresEngine = pinRequiresEngine;
+            verdict = mr::verdictOf(outcome, context);
+            record.validateRefused = outcome.validateRefused;
+            _validateRefused += outcome.validateRefused ? 1 : 0;
+            if(outcome.oracle == mr::CaseOutcome::Oracle::Unsupported)
+            {
+                ++_referenceUnsupported;
+            }
+            if(verdict.cause == "accepted")
+            {
+                _ledger.noteAcceptedCorrect(record.key);
+            }
+            else if(!outcome.accepted && outcome.graphBuilt)
+            {
+                _ledger.noteDeclined(record.key);
+            }
+        }
+        record.verdict = verdict.verdict;
+        record.cause = verdict.cause;
+        record.ticket = verdict.ticket;
+        record.detail = verdict.detail;
+        record.wallMs
+            = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
+                  .count();
+        _summary.add(verdict.verdict, verdict.cause);
+        _anyFailed = _anyFailed || verdict.fails;
+        std::cout << mr::mrLine(record) << "\n" << std::flush;
+        if(_records.is_open())
+        {
+            _records << mr::toJsonLine(record) << "\n" << std::flush;
+        }
+    }
+
+    void printSummary() const
+    {
+        _summary.print(std::cout);
+        std::cout << "MR-SUMMARY reference_unsupported=" << _referenceUnsupported << "\n";
+        std::cout << "MR-SUMMARY validate_refused=" << _validateRefused << "\n";
+    }
+
+private:
+    const Options& _options;
+    const mr::Model& _model;
+    const mr::EngineConfig& _config;
+    std::ofstream& _records;
+    mr::CaseExecutor _executor;
+    std::string _platform;
+    mr::Ledger _ledger;
+    mr::RunSummary _summary;
+    std::uint64_t _validateRefused = 0;
+    std::uint64_t _referenceUnsupported = 0;
+    bool _anyFailed = false;
+};
+
+mr::EngineConfig loadEngineConfig(const Options& options, const mr::Model& model)
+{
+    if(options.executor.testConfig.empty())
+    {
+        return mr::EngineConfig();
+    }
+    return mr::EngineConfig(options.executor.testConfig, model, options.op, std::cerr);
+}
+
+int runFuzz(const Options& options)
+{
+    const std::filesystem::path dir = mr::modelDirectory(options.op);
+    const mr::Model model = mr::loadModel(dir);
+    mr::checkFingerprint(model, dir);
+    const mr::ShardSpec environmentShard = mr::shardFromEnvironment();
+    if(environmentShard.total != 1)
+    {
+        throw std::runtime_error("--fuzz takes its part from --split, not from GTEST_TOTAL_SHARDS");
+    }
+
+    mr::FuzzState state;
+    state.op = options.op;
+    state.seed = options.seed;
+    state.fingerprint
+        = mr::toHex16(mr::modelFingerprint(mr::detail::readFileBytes(dir / "model.yaml")));
+    state.dataMode = options.executor.dataMode;
+    state.split = options.split;
+    state.engine = options.executor.engine;
+    const std::filesystem::path statePath
+        = options.statePath.empty()
+              ? mr::defaultFuzzStatePath(options.op, options.seed, options.split)
+              : std::filesystem::path(options.statePath);
+    if(options.resume)
+    {
+        const mr::FuzzState saved = mr::loadFuzzState(statePath);
+        const std::string conflict = mr::fuzzStateConflict(saved, state);
+        if(!conflict.empty())
+        {
+            std::cerr << "--resume refused for " << statePath.string() << ": " << conflict << "\n";
+            return EXIT_FAILURE;
+        }
+        state.start = saved.start;
+        state.end = saved.end;
+        state.lastFinished = saved.lastFinished;
+    }
+    else
+    {
+        state.start = options.selection.start;
+        if(options.selection.count)
+        {
+            state.end = state.start + *options.selection.count;
+        }
+    }
+    mr::Selection selection;
+    selection.start = state.resumePosition();
+    if(state.end)
+    {
+        selection.count = *state.end > selection.start ? *state.end - selection.start : 0;
+    }
+    selection.shard = state.split;
+    const mr::FuzzSampler sampler(model);
+    mr::Case c;
+
+    if(options.list)
+    {
+        std::ofstream listFile;
+        if(!options.listFile.empty())
+        {
+            listFile.open(options.listFile, std::ios::binary | std::ios::trunc);
+            if(!listFile)
+            {
+                std::cerr << "cannot write " << options.listFile << "\n";
+                return EXIT_FAILURE;
+            }
+        }
+        std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
+        for(std::uint64_t i = selection.start; !selection.pastEnd(i); ++i)
+        {
+            if(selection.selects(i))
+            {
+                sampler.caseAt(state.seed, i, c);
+                listOut << "i=" << i << ' ';
+                writeRow(listOut, model, c, "");
+            }
+        }
+        listOut.flush();
+        return listOut ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    const mr::EngineConfig config = loadEngineConfig(options, model);
+    if(options.resume && !options.reportDir.empty())
+    {
+        const std::size_t dropped = mr::trimFuzzRecords(
+            std::filesystem::path(options.reportDir) / "records.jsonl", state.lastFinished);
+        std::cout << "MR-FUZZ-TRIM dropped=" << dropped << "\n";
+    }
+    std::ofstream records = openRecords(options.reportDir, options.resume);
+    CaseRunner runner(options, model, dir, config, records);
+    const std::vector<std::pair<std::string, std::string>> header
+        = {{"fuzz_header", "1"},
+           {"op", state.op},
+           {"seed", std::to_string(state.seed)},
+           {"fingerprint", state.fingerprint},
+           {"data_mode", mr::dataModeName(state.dataMode)},
+           {"split", mr::splitText(state.split)},
+           {"start", std::to_string(selection.start)},
+           {"end", state.end ? std::to_string(*state.end) : "none"},
+           {"engine", state.engine},
+           {"gpu", runner.gpuArch()}};
+    std::cout << "MR-FUZZ";
+    for(const auto& [name, value] : header)
+    {
+        if(name != "fuzz_header")
+        {
+            std::cout << ' ' << name << '=' << value;
+        }
+    }
+    std::cout << "\nMR-FUZZ-STATE path=" << std::filesystem::absolute(statePath).string()
+              << (options.resume ? " resumed" : "") << "\n"
+              << std::flush;
+    if(records.is_open())
+    {
+        records << mr::jsonObjectLine(header) << "\n" << std::flush;
+    }
+    if(!options.resume)
+    {
+        mr::saveFuzzState(state, statePath);
+    }
+    for(std::uint64_t i = selection.start; !selection.pastEnd(i); ++i)
+    {
+        if(!selection.selects(i))
+        {
+            continue;
+        }
+        sampler.caseAt(state.seed, i, c);
+        runner.run(i, c, "", false);
+        state.lastFinished = i;
+        mr::saveFuzzState(state, statePath);
+    }
+    runner.printSummary();
+    return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 int run(const Options& options)
 {
+    if(options.fuzz)
+    {
+        return runFuzz(options);
+    }
     if(options.tier.empty())
     {
         return runBenchmark(options);
@@ -420,11 +788,7 @@ int run(const Options& options)
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
     const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
-    mr::EngineConfig config;
-    if(!options.executor.testConfig.empty())
-    {
-        config = mr::EngineConfig(options.executor.testConfig, model, options.op, std::cerr);
-    }
+    const mr::EngineConfig config = loadEngineConfig(options, model);
     const mr::Case base = model.baseCase(config.base());
 
     if(options.list)
@@ -459,23 +823,8 @@ int run(const Options& options)
         return complete ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
-    std::ofstream records;
-    if(!options.reportDir.empty())
-    {
-        std::filesystem::create_directories(options.reportDir);
-        const std::filesystem::path file
-            = std::filesystem::path(options.reportDir) / "records.jsonl";
-        records.open(file, std::ios::binary | std::ios::trunc);
-        if(!records)
-        {
-            std::cerr << "cannot write " << file.string() << "\n";
-            return EXIT_FAILURE;
-        }
-    }
-    mr::CaseExecutor executor(model, dir, options.executor);
-    const std::string platform = hipdnn_integration_tests::currentPlatform();
-    mr::Ledger ledger = mr::Ledger::load(
-        dir / "ledger.support.json", options.executor.engine, executor.gpuArch());
+    std::ofstream records = openRecords(options.reportDir, false);
+    CaseRunner runner(options, model, dir, config, records);
     std::map<std::string, bool> pinNamesEngine;
     for(const mr::Pin& pin : pins)
     {
@@ -485,12 +834,8 @@ int run(const Options& options)
     }
     std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
               << " generator=" << options.generator << " engine=" << options.executor.engine
-              << " gpu=" << executor.gpuArch()
+              << " gpu=" << runner.gpuArch()
               << " base=" << (config.base().empty() ? "plain" : config.base()) << "\n";
-    mr::RunSummary summary;
-    std::uint64_t validateRefused = 0;
-    std::uint64_t referenceUnsupported = 0;
-    bool anyFailed = false;
     const bool complete
         = forEachSelected(options,
                           model,
@@ -499,62 +844,10 @@ int run(const Options& options)
                           sequence,
                           selection,
                           [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
-                              const auto begin = std::chrono::steady_clock::now();
-                              const std::uint64_t key = mr::caseKeyOf(model, c);
-                              mr::CaseRecord record;
-                              record.op = options.op;
-                              record.name = mr::caseName(model, c, key);
-                              record.key = mr::toHex16(key);
-                              record.engine = options.executor.engine;
-                              record.gpu = executor.gpuArch();
-                              record.position = j;
-                              record.pin = pin;
-                              record.values = mr::caseValues(model, c);
-                              mr::VerdictResult verdict;
-                              if(const auto hit = config.findSkip(c, executor.gpuArch(), platform))
-                              {
-                                  verdict = mr::skippedVerdict(*hit);
-                              }
-                              else
-                              {
-                                  const mr::CaseOutcome outcome = executor.run(c, key, record.name);
-                                  mr::VerdictContext context;
-                                  context.inLedger = ledger.contains(record.key);
-                                  context.pinRequiresEngine = !pin.empty() && pinNamesEngine[pin];
-                                  verdict = mr::verdictOf(outcome, context);
-                                  record.validateRefused = outcome.validateRefused;
-                                  validateRefused += outcome.validateRefused ? 1 : 0;
-                                  if(outcome.oracle == mr::CaseOutcome::Oracle::Unsupported)
-                                  {
-                                      ++referenceUnsupported;
-                                  }
-                                  if(verdict.cause == "accepted")
-                                  {
-                                      ledger.noteAcceptedCorrect(record.key);
-                                  }
-                                  else if(!outcome.accepted && outcome.graphBuilt)
-                                  {
-                                      ledger.noteDeclined(record.key);
-                                  }
-                              }
-                              record.verdict = verdict.verdict;
-                              record.cause = verdict.cause;
-                              record.ticket = verdict.ticket;
-                              record.detail = verdict.detail;
-                              record.wallMs = std::chrono::duration<double, std::milli>(
-                                                  std::chrono::steady_clock::now() - begin)
-                                                  .count();
-                              summary.add(verdict.verdict, verdict.cause);
-                              anyFailed = anyFailed || verdict.fails;
-                              std::cout << mr::mrLine(record) << "\n" << std::flush;
-                              if(records.is_open())
-                              {
-                                  records << mr::toJsonLine(record) << "\n" << std::flush;
-                              }
+                              runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
                           });
-    summary.print(std::cout);
-    std::cout << "MR-SUMMARY reference_unsupported=" << referenceUnsupported << "\n";
-    std::cout << "MR-SUMMARY validate_refused=" << validateRefused << "\n";
+    runner.printSummary();
+    const mr::Ledger& ledger = runner.ledger();
     std::cout << "MR-LEDGER add=" << ledger.addedCount() << " remove=" << ledger.removedCount()
               << "\n";
     if(!options.reportDir.empty())
@@ -569,7 +862,7 @@ int run(const Options& options)
             return EXIT_FAILURE;
         }
     }
-    return complete && !anyFailed ? EXIT_SUCCESS : EXIT_FAILURE;
+    return complete && !runner.anyFailed() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 } // namespace

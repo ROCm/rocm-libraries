@@ -3,6 +3,7 @@
 
 #include "model-runner/CaseExecutor.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -36,6 +37,7 @@
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/SplitMix64.hpp"
+#include "model-runner/detail/NonFinite.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -333,6 +335,20 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         {
             throw std::runtime_error("input fill: " + filled.reason);
         }
+        if(s.options.dataMode == DataMode::NanInf)
+        {
+            std::vector<int64_t> sorted = leafUids;
+            std::sort(sorted.begin(), sorted.end());
+            SplitMix64 rng(splitMix64(key ^ splitMix64(s.options.dataSeed ^ 0x4e414e494e46ULL)));
+            for(const int64_t uid : sorted)
+            {
+                const auto type = tensors.at(uid)->data_type();
+                if(detail::holdsNonFinite(type))
+                {
+                    detail::injectNonFinite(*inputs.at(uid), type, rng);
+                }
+            }
+        }
     }
     catch(const std::exception& e)
     {
@@ -535,6 +551,27 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         {
             return out;
         }
+        std::string nonFiniteNotes;
+        if(s.options.dataMode == DataMode::NanInf)
+        {
+            for(const int64_t uid : comparedUids)
+            {
+                const auto type = tensors.at(uid)->data_type();
+                if(!detail::holdsNonFinite(type))
+                {
+                    continue;
+                }
+                const detail::NonFiniteMatch match = detail::zeroMatchingNonFinite(
+                    *engineOutputs.at(uid), *refOutputs.at(uid), type);
+                if(match.disagreements != 0)
+                {
+                    nonFiniteNotes += "Non-finite disagreements in "
+                                      + itb::tensorLabel(uid, *tensors.at(uid)) + ": "
+                                      + std::to_string(match.disagreements) + ", first at "
+                                      + match.first + "\n";
+                }
+            }
+        }
         const auto mismatches = itb::compareOutputs(
             wrapper,
             comparedUids,
@@ -548,6 +585,10 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         for(const auto& mismatch : mismatches)
         {
             out.mismatches.push_back(mismatch.report);
+        }
+        if(!out.mismatches.empty() && !nonFiniteNotes.empty())
+        {
+            out.mismatches.front() = nonFiniteNotes + out.mismatches.front();
         }
         out.compared = true;
     }

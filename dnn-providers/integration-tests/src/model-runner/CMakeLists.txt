@@ -37,6 +37,7 @@ add_library(hipdnn_model_runner_core STATIC
     CaseScope.cpp
     Coverage.cpp
     EngineConfig.cpp
+    Fuzz.cpp
     Generator.cpp
     GraphTemplate.cpp
     Ledger.cpp
@@ -50,6 +51,7 @@ add_library(hipdnn_model_runner_core STATIC
     Verdict.cpp
     bench/PeakMemory.cpp
     detail/CaseBuilder.cpp
+    detail/NonFinite.cpp
     detail/Sampler.cpp
     detail/Yaml.cpp
     ops/sdpa/Hooks.cpp
