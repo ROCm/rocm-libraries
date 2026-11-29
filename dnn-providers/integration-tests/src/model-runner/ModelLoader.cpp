@@ -152,6 +152,7 @@ Model loadModel(const std::filesystem::path& dir)
                                      where + ": generation.generator_version");
 
     assignDtypeAxis(model);
+    finalizeModel(model);
     return model;
 }
 

@@ -34,11 +34,16 @@ set_target_properties(hipdnn_model_runner_rapidyaml PROPERTIES POSITION_INDEPEND
 
 add_library(hipdnn_model_runner_core STATIC
     CaseKey.cpp
+    Coverage.cpp
     Generator.cpp
     Model.cpp
     ModelLoader.cpp
     Positions.cpp
     RunRecord.cpp
+    bench/PeakMemory.cpp
+    bench/PocModelReader.cpp
+    detail/CaseBuilder.cpp
+    detail/Sampler.cpp
     detail/Yaml.cpp
 )
 target_include_directories(hipdnn_model_runner_core PUBLIC ${_it_src})
