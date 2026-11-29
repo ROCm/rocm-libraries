@@ -1,9 +1,10 @@
 # BatchnormInference Test Plan
 
-> **Status: draft for review (ALMIOPEN-2903).** This plan has not been reviewed yet. No
-> generator, golden case, claim harvest or timing run exists for it; the case counts in §4.1
-> are estimates computed from the level rules, and the generator's `--report` replaces them.
-> Audited on `develop` at `1207c1ecfbc`.
+> **Status: draft for review (ALMIOPEN-2903).** This plan has not been reviewed yet. The plan
+> module and the generator exist, the bundles of every level are generated from them, and the
+> case counts in §4.1 are the generator's `--report`. Every level ran on gfx1030 with both engines
+> and its claims are harvested for gfx1030 only (§4.5). No golden data exists yet (§5). Engine
+> behaviour was audited on `develop` at `f914885e2e7`.
 
 This plan lists every feature of batchnorm inference (`BatchnormInferenceAttributes`), plain and
 fused with a `relu_fwd` pointwise node, that a complete test sweep must exercise, and how the sweep
@@ -19,7 +20,7 @@ The plan follows [RFC 0022](../../../../projects/hipdnn/docs/rfcs/0022_PerOpTest
 Test Plans); [§8](#8-how-the-sweep-was-built) states the method this plan used. See
 [the test-plans index](README.md) for the plans and the tier definitions.
 
-The bundles will be **generated** from this plan, as the
+The bundles are **generated** from this plan, as the
 [convolution forward plan](convolution-fwd.md) does it. Nobody edits them by hand:
 
 ```bash
@@ -27,11 +28,11 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_batchnorm
     --bundle-dir dnn-providers/integration-tests/integration-test-bundles --report
 ```
 
-| Plan item | Where it lives (to be written) |
+| Plan item | Where it lives |
 |---|---|
-| Axes, legality, shape catalog, ceilings, activations, value recipes, trimmed products | `reference-data-scripts/batchnorm_inference_plan.py` |
+| Axes, legality, shape catalog, ceilings, activations, value recipes, golden selection, trade-off register | `reference-data-scripts/batchnorm_inference_plan.py` |
 | Level rules, graph templates, sweep writer, purpose tags | `reference-data-scripts/generate_batchnorm_inference_bundles.py` (deterministic, idempotent, `--dry-run` and `--report`) |
-| Golden data (§5) | `reference-data-scripts/generate_batchnorm_inference_golden.py` |
+| Golden data (§5) | `reference-data-scripts/generate_batchnorm_inference_golden.py` (to be written) |
 | Bundles | `integration-test-bundles/<level>/BatchnormInference/Default` and `BatchnormInferencePointwise/Default` in every level |
 
 Every sweep case records the plan items it implements (`metadata.plan_items`), its `purpose`
@@ -43,6 +44,7 @@ way.
 
 The generator replaces every captured case in the two directories; the captured cases have no
 purpose or plan items, use fp32 statistics only, and have golden data that cannot be reproduced.
+§4.6 maps each kind of captured case to the plan items that now hold its behaviour.
 `BatchnormFwdInference/` holds the same graph under other uids and is retired once the golden cases
 of §5 pass (T8, §4.3).
 
@@ -109,7 +111,7 @@ the sweep cannot express it yet).
 |---|---|---|---|---|
 | F7 | Layout | channels-first and channels-last for each rank: NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | ready | Q |
 | F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | ready | PR |
-| F9 | Non-packed strides | padded rows (`np_row`) and a padded channel stride (`np_chan`) on x and y | ready (stride-based) | PR |
+| F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last) | ready (stride-based) | Q |
 | F10 | Alignment | declared alignment below 16 tested by placement, as in the convolution plan (F17 there) | **not run**: I3 | — |
 | F11 | 64-bit indexing | x with more than 2³¹ elements (X3) | to confirm (§6) | F |
 | F12 | Statistic rank below x rank | `[1, C]` statistics and affine tensors with a rank-4 x. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | to confirm (§6) | PR |
@@ -309,43 +311,54 @@ graph; the levels cascade through each provider's tier YAML.
 | Rejection probes (`plain`) | F15 (2D fp16); F9 `np_row` (2D) | F15 × rank × 2; F16 fp16 and bf16 (2D); F9 `np_row` and `np_chan` × rank; F8 × rank; F1 rank 2 × 3 data types and rank 6; F12 | F15 and F16 × rank × layout × (fp16, bf16); F9 and F8 × rank × data type | X3 |
 | Fused core (18) | S1 × every cell, plain ReLU | — | — | — |
 | F20 claimed clips (`relu_lo0`, ReLU6, clamp) | each clip once per rank, pair rotated (9) | each clip × every core cell; `relu_slope0` (2D, fp32 and fp16) | every S shape × every pair, ReLU variant rotated | L × every pair × every claimed variant; X1 fp16 × every claimed variant |
-| Fused shapes and upcast | — | S1 upcast × rank; S4, S6, S9 × rank, variant rotated | L1 × every pair; L4–L6 once; M1, M2, M5 × 2 pairs | — |
+| Fused shapes and upcast | — | S1 upcast × rank; each claimed clip × every upcast pair, rank rotated (12); S4, S6, S9 × rank, variant rotated | L1 × every pair; L4–L6 once; M1, M2, M5 × 2 pairs | — |
 | Fused probes | leaky; `relu_lo0p1` (2D) | leaky and `relu_lo0p1` × rank; F21 fp16 and bf16; F15 fused | leaky × every core cell; `relu_lo0p1` × rank × data type | — |
-| Golden (§5) | G1–G7, G11 | G8–G10, G12, G15 | G13, G14 | — |
+| Golden (§5) | G1–G9, G11 | G10, G12, G15 | G13, G14 | — |
 
-Cases generated (own level / cumulative), estimated from the rules above:
+G8 and G9 sit in quick because the quick clip rotation already builds their graphs; a golden case
+is written once, in the lowest level that holds it.
+
+Cases generated (own level / cumulative), from the generator's `--report`:
 
 | Level | Plain | Fused | Own | Cumulative | Claim | Probe | Regression |
 |---|---|---|---|---|---|---|---|
 | quick | 26 | 29 | **55** | 55 | 51 | 4 | 0 |
-| PR | 70 | 69 | **139** | 194 | 112 | 27 | 0 |
-| nightly | 455 | 198 | **653** | 847 | 598 | 55 | 0 |
-| full | 83 | 265 | **348** | 1,195 | 346 | 2 | 0 |
+| PR | 71 | 78 | **149** | 204 | 122 | 27 | 0 |
+| nightly | 448 | 189 | **637** | 841 | 588 | 49 | 0 |
+| full | 83 | 271 | **354** | 1,195 | 352 | 2 | 0 |
 
-By size class: quick S 55. PR S 126, H 11, M 2. Nightly S 433, L 99, H 99, M 22. Full L 309, M 24,
-X 15. The captured sweeps hold 460 cases in the same two directories today. Quick grows from 25
-to 55 cases so that it executes every core cell; the timing run confirms the budget. Budgets from
-RFC 0022 §8.2 apply to the suite, not this op alone.
+By size class: quick S 55. PR S 136, H 11, M 2. Nightly S 423, L 93, H 99, M 22. Full L 315, M 24,
+X 15. The rules build 178 more candidates that repeat a graph of a lower level or an earlier rule;
+their plan items are merged into that case. The captured sweeps held 462 cases in the same two
+directories. Quick goes from 27 to 55 cases so that it executes every core cell. Budgets from
+RFC 0022 §8.2 apply to the suite, not this op alone; §4.5 has the measured run.
 
 **Files.**
 
-- **Topology:** `{level}/BatchnormInference/Default/graph.template.json` and `{level}/BatchnormInferencePointwise/Default/graph.template.json`, written by the generator.
+- **Topology:** `{level}/BatchnormInference/Default/graph.template.json` and `{level}/BatchnormInferencePointwise/Default/graph.template.json`, written by the generator. They keep the captured templates' names and uids; the batchnorm node's `compute_data_type` is the placeholder `attributes.bn_compute` (F16).
 - **Cases, purpose, plan items:** `sweep.json` per level, written by the generator.
 - **Golden:** `golden/{case-id}/tensors.dvc`, written by the golden generator.
-- **Claims:** `support.json`, harvested with `--write-support-claims`, never hand-written.
+- **Claims:** `support.json`, harvested from runs, never hand-written. The generator keeps a claim only while its case id exists, so regenerating never erases a harvest; every captured id was retired, so the sidecars were re-harvested (§4.5).
 - **Tolerances and skips:** [MIOPEN_ENGINE.toml](../../../miopen-provider/config/MIOPEN_ENGINE.toml) and [HIP_MLOPS_ENGINE.toml](../../../hip-kernel-provider/config/HIP_MLOPS_ENGINE.toml), only from observed error. No entry names a `BatchnormInference` case id today.
 - **Lanes:** [test_categories_integration.yaml](../../../miopen-provider/test_categories_integration.yaml) and [HIP_MLOPS_ENGINE_test_categories_integration.yaml](../../../hip-kernel-provider/HIP_MLOPS_ENGINE_test_categories_integration.yaml). No batchnorm inference pins today.
 - **CMake:** `dnn-providers/miopen-provider/CMakeLists.txt` sets `BENCHMARK_REFERENCE_SMOKE_FILTER "quick_BatchnormFwdInference_Inference.*"`; it moves to the new quick ids when `BatchnormFwdInference/` is retired.
 
 **Case ids.** The scheme is
-`<plan items>_<rank>d_i<spatial>_n<N>c<C>_<dtype>[_p<dtype>][_y<dtype>]_<layout>[_<activation>][_<value>]`.
-`_p` names a statistic type different from fp32 (F15), `_y` a y type different from x (upcast), and
-the layout is `cf` or `cl` (`xcfycl` for F8). Ids are lowercase, as the bundle verifier requires,
-and an id that collides inside one sweep gets a `_<hash6>` suffix. Input seeds come from the id, so
-an id's data does not change between runs. Every captured case id is retired; for each removed
-case the PR records which plan item now holds its behaviour, or which row of §4.3 drops it. A
-generator change that renames ids updates the TOML globs, the tier YAML and the CMake filter in the
-same pull request.
+`<shape>_<rank>d[_i<spatial>]_n<N>c<C>_<dtype>[_p<dtype>][_y<dtype>][_c<dtype>]_<layout>[_<stride>][_stat2d][_<activation>][_v<dtype>][_<value>]`:
+
+- `<shape>` is the S, L, M, H or X id of the case (`s1`, `l4`, `m7`, `h10`, `x3`); the full list of plan items is in `metadata.plan_items`.
+- `<rank>d` counts the spatial dims: `0d` is the `[N, C]` probe (rank 2, no `_i` token) and `4d` the rank-6 probe.
+- `_p` names a statistic type different from fp32 (F15), `_y` a y type different from x (upcast), `_c` a node compute type different from fp32 (F16).
+- The layout is `cf` or `cl`, or `xcfycl` for F8. `_nprow` and `_npchan` name the F9 strides, `_stat2d` the `[1, C]` statistics of F12.
+- The fused graph adds its ReLU variant (`relu`, `relu_lo0`, `relu6`, `clamp`, `relu_slope0`, `relu_lo0p1`, `leaky`) and `_v<dtype>` for an io-type intermediate (F21).
+- The value regime of F17 is `const`, `zscale`, `tinyvar`, `large` or `cancel`.
+
+Ids are lowercase, as the bundle verifier requires, and an id that collides inside one sweep gets a
+`_<hash6>` suffix (none does today). Input seeds come from the id, so an id's data does not change
+between runs. Every captured case id is retired; §4.6 records which plan items now hold their
+behaviour. No engine TOML, tier YAML or CMake filter names a `BatchnormInference` or
+`BatchnormInferencePointwise` case id; a generator change that renames ids updates any that do in
+the same pull request.
 
 ### 4.2 Probes and regressions
 
@@ -371,9 +384,9 @@ into `metadata.notes`:
 - When an engine adds a probe feature, the run reports `unclaimed_support`; the plan then moves those cases to `claim` and the generator is edited, not the bundles.
 
 **From plan to engine.** No engine is named in the plan. What the engines accept, read from
-source and not yet measured, is an input to the claim harvest only:
+source and confirmed by the gfx1030 run (§4.5), is an input to the claim harvest only:
 
-- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, and fp32 intermediates, and both decline leaky and `relu_lo0p1`.
+- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, and fp32 intermediates, and both decline leaky and `relu_lo0p1`. MIOpen runs a lower-clip-only ReLU as CLAMP elsewhere since #16513, but declines it after a batchnorm until ROCm/rocm-libraries#16803 is fixed (`REJECT_IF_WORKAROUND_ISSUE_16803`: the fused batchnorm invoker cache ignores the clip values); `HIP_MLOPS_ENGINE` declines it in `ApplicabilityChecks.cpp`. The `relu_lo0p1` probes become claims when an engine runs them.
 - MIOpen also requires x and y in the same type (no upcast), and statistic and affine tensors of the same rank as x (`getDerivedShape`), so it declines F12. Its rank ≥ 3 and `N × spatial > 1` checks (`validateSpatialDimensions`) run for training only, so the rank-2 probes (F1) decide what it does with `[N, C]`.
 - On a slope of exactly 0, MIOpen treats it as no leaky ramp (`MiopenUtils.hpp`); `HIP_MLOPS_ENGINE` declines any graph whose slope is set (`BatchnormApplicabilityChecks.cpp`).
 
@@ -412,20 +425,73 @@ probe of a feature from any level.
 |---|---|
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G (probe) |
 | Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes, so X shapes must find a GPU reference. |
-| Compile | Paid once per unique shape on a cold cache if the engine compiles per shape. Not measured for batchnorm; the timing run (I9) decides whether the counts fit the budgets. |
-| Device memory | X3 needs about 8.6 GB in fp16. The generator sets `minimum_vram_mb` on every case whose tensors exceed 1 GiB. |
+| Compile | Paid once per unique shape on a cold cache: HIP_MLOPS takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
+| Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. |
 
 ### 4.5 Measured run
 
-None yet for this sweep. The cold-cache timing and the claim harvest run on each claimed
-architecture once the bundles are generated (I9); the claims of the captured sweeps span gfx90a,
-gfx942, gfx950, gfx1030, gfx1100, gfx1101, gfx1150, gfx1151, gfx1200 and gfx1201.
+One run of every level on gfx1030 (Linux, 16 GB), both engines, levels in order on a fresh build,
+so each engine's kernel cache was cold at the start of quick only. Seconds are the gtest total
+for the level's two directories.
+
+| Level | Cases | MIOPEN_ENGINE ran / skipped | s | HIP_MLOPS_ENGINE ran / skipped | s |
+|---|---|---|---|---|---|
+| quick | 55 | 45 / 10 | 18 | 51 / 4 | 61 |
+| PR | 149 | 98 / 51 | 20 | 120 / 29 | 38 |
+| nightly | 637 | 495 / 142 | 26 | 588 / 49 | 165 |
+| full | 354 | 304 / 50 | 9 | 352 / 2 | 98 |
+
+- No case failed. Every case runs on at least one engine exactly when its purpose is `claim`: 940
+  run on both, 171 on HIP_MLOPS only (the upcast cases MIOpen declines), 2 on MIOpen only (the
+  `relu_slope0` cases HIP_MLOPS declines), and the 82 probes on neither.
+- X3 (both data types) skips on this card: it sets `minimum_vram_mb` 16,385 and the device reports
+  16,368 MB. It is a probe either way, and runs only on cards with more memory.
+- HIP_MLOPS compiles per shape: about 1.7 s per new shape cold, against milliseconds warm. A warm
+  rerun of quick and PR takes under 10 s for both engines together.
+- The claims of all four levels were harvested from this run for gfx1030 Linux (2,053 cells, claim
+  cases only) and enforced on a second run of quick and PR: no claim failure, nothing unclaimed.
+  The claims of the captured sweeps spanned gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1101,
+  gfx1150, gfx1151, gfx1200 and gfx1201; the other architectures are harvested from CI runs (I9).
 
 The captured sweeps this plan replaces are green: TheRock's nightly test run on gfx94X of
 2026-11-19 ([rockrel run 44450853090](https://github.com/ROCm/rockrel/actions/runs/44450853090),
 quick through comprehensive) ran their 276 cases below full. `HIP_MLOPS_ENGINE` passed 276;
 `MIOPEN_ENGINE` passed 168 and skipped 108, each a case it does not claim. No case failed, no claim
 broke, and no case reported `unclaimed_support`. Their 195 full cases have no measured run.
+
+### 4.6 Captured cases retired
+
+The generator replaced the 462 captured cases of the two directories (quick 27, standard 195,
+comprehensive 45, full 195). All used fp32 statistics, the 18 shapes below, and ids of the form
+`<dims>_<dtype>_<layout>[_<clips>][_upcast]`. What each kind of captured case tested, and where the
+plan holds it now:
+
+| Captured cases | Count | Now held by |
+|---|---|---|
+| Plain batchnorm, every rank × layout × fp32, fp16, bf16 | 108 | Core cells on S1 in quick (F1, F7, F13); every S shape × every pair by nightly |
+| Plain upcast, fp16 and bf16 to fp32 | 72 | F14: S1 × rank in quick, S4, S6, S9 in PR, every S shape × every upcast pair in nightly, L × every upcast pair in full |
+| Fused, plain ReLU or lower clip 0 written explicitly | 96 | Fused core cells in quick (plain ReLU); `relu_lo0` in every level from quick |
+| Fused upcast, plain ReLU | 64 | S1 upcast × rank in PR |
+| Fused ReLU6 and clamp (0.1, 0.5) | 48 | F20 claimed clips from quick; each clip × every core cell in PR; L × every pair × every claimed variant in full |
+| Fused ReLU6 and clamp with upcast | 32 | Each claimed clip × every upcast pair in PR |
+| Fused leaky (slope 0.01), with and without upcast | 40 | F20 leaky probes: quick, PR, nightly × every core cell (T5) |
+| Fused lower clip 0.1 with no upper clip (added by #16513) | 2 | F20 `relu_lo0p1` probes from quick (§4.2) |
+
+| Captured shape (N, C, spatial) | Now held by |
+|---|---|
+| 4×3×1, 2×3×1×1, 2×3×3×1×1 | S4 (C 3) and S8 (spatial 1 per dimension) |
+| 32×3×1×14, 32×3×14×1 | S7a and S7b (one spatial axis 1) |
+| 32×1×14×14 | S3 (C 1) |
+| 1×3×14×14, 1×3×224 | S2 (N 1) and S4 (C 3) |
+| 1×256×1×1 | S9 (one element per channel) |
+| 2×16×512, 1×64×1024, 8×32×2048, 16×128×512 | L1 1D (8×64×2048) and M7 (8×256×128); L6 for an odd 1D extent |
+| 16×3×8×14×14 | L4 3D (C 3) |
+| 5×256×14×14, 5×256×4×14×14 | M2 (C 256), M5 and M6 (3D model layers), H9 (odd batch) |
+| 1×16×112×112, 1×16×8×112×112 | M1 and M6 (112² and 8×56²), X1 |
+
+The captured full tier crossed every clip with four large shapes and every pair (135 fused cases);
+T10 retires that product. The captured shapes kept N or C at 1 or 3 in most cases, so no default
+dimension exercised N, C and spatial above 1 at once (RFC 0022 §7); the S and L defaults do.
 
 ## 5. Golden reference
 
@@ -445,8 +511,8 @@ without `dvc pull` loses coverage.
 | G5 | 3D NCDHW fp16, S1 | `BatchnormInference/Default` | `s1_3d_i8x8x8_n2c16_fp16_cf` | G-A baseline | quick |
 | G6 | 3D NDHWC bf16, S1 | `BatchnormInference/Default` | `s1_3d_i8x8x8_n2c16_bf16_cl` | G-A baseline | quick |
 | G7 | → ReLU, 2D NCHW fp32, S1 | `BatchnormInferencePointwise/Default` | `s1_2d_i16x16_n2c16_fp32_cf_relu` | G-A fused baseline | quick |
-| G8 | → ReLU6, 2D NHWC fp16, S1 | `BatchnormInferencePointwise/Default` | `s1_2d_i16x16_n2c16_fp16_cl_relu6` | G-C upper-clip semantics | PR |
-| G9 | → clamp, 1D NCL bf16, S1 | `BatchnormInferencePointwise/Default` | `s1_1d_i64_n2c16_bf16_cf_clamp` | G-C lower and upper clip semantics | PR |
+| G8 | → ReLU6, 2D NHWC fp16, S1 | `BatchnormInferencePointwise/Default` | `s1_2d_i16x16_n2c16_fp16_cl_relu6` | G-C upper-clip semantics | quick |
+| G9 | → clamp, 1D NCL bf16, S1 | `BatchnormInferencePointwise/Default` | `s1_1d_i64_n2c16_bf16_cf_clamp` | G-C lower and upper clip semantics | quick |
 | G10 | → ReLU with slope 0, 2D NCHW fp32, S1 | `BatchnormInferencePointwise/Default` | `s1_2d_i16x16_n2c16_fp32_cf_relu_slope0` | G-C: an explicit zero slope is plain ReLU | PR |
 | G11 | upcast fp16 → fp32, 2D NCHW, S1 | `BatchnormInference/Default` | `s1_2d_i16x16_n2c16_fp16_yfp32_cf` | G-B: the upcast signatures have no independent check | quick |
 | G12 | 2D NHWC bf16, S9 (`1 × 256 × 1 × 1`) | `BatchnormInference/Default` | `s9_2d_i1x1_n1c256_bf16_cl` | G-C: one element per channel | PR |
@@ -491,10 +557,10 @@ ids are those of RFC 0022 §15.
 | F18 NaN / Inf | The fill recipes cannot place special values, and the default comparison treats NaN as a mismatch. | I4, plus `allclose_matching_infinities` on those cases. | I4 |
 | F10 alignment | The harness passes allocator pointers aligned to at least 256 bytes. | Exact-alignment and offset placement. | I3 |
 | F19, §2.6 | Bundles run one execution. | Repeat-and-compare on bundles. Until then, C++ tests. | I5 |
-| Generator | None for batchnorm. | `generate_batchnorm_inference_bundles.py`, following `generate_conv_fwd_bundles.py`. The templates already expose the three ReLU fields, and per-tensor data types allow F15, F16 and F21. | I1 |
+| Generator | Closed: `generate_batchnorm_inference_bundles.py` writes every level. | — | I1 |
 | Golden | No golden generator for the sweep; `generate_batchnorm_reference.py` writes one golden graph, and the existing helper's variance conversion is lossy for fp16 and bf16 statistics with large inv_variance (§5). | `generate_batchnorm_inference_golden.py`. | I7 |
-| `purpose` | The harness ignores the tag, and `--write-support-claims` records every accepted case, probes included. | A harvester filter in the repository. | I2 |
-| Timing | Not run. | Cold-cache timing on the claimed architectures before the counts are locked. | I9 |
+| `purpose` | The harness ignores the tag; `--write-support-claims` and `scripts/harvest_support_claims.py` record every accepted case, probes included. | A purpose filter in the harvester. Until then, harvest claim cases only. | I2 |
+| Timing | Measured on gfx1030 only (§4.5). | Cold-cache timing and claim harvest on the other claimed architectures from CI runs. | I9 |
 
 The gaps this plan logs instead of covering (F6 inferred outputs, F10, F18, F19, F22) are linked
 from [KNOWN_TESTING_GAPS.md](../../../../projects/hipdnn/docs/testing/KNOWN_TESTING_GAPS.md) in the
@@ -524,7 +590,7 @@ rules, levels, purpose, trade-off register, oracles, golden tests and review che
 - **Inventory.** §2 comes from the graph API sources listed at the top of this plan: each field of the batchnorm and pointwise attributes and each frontend validation rule is a feature (RFC 0022 §6). The reference signature registries set the data type axes. Existing bundles and engine support do not decide what is listed.
 - **Defaults.** The S and L defaults make every dimension that can exceed 1 exceed 1 (§3).
 - **Construction.** The level rules build each level from loops over rank, layout and data type and from positional rotation of the other values (§4.1). There is no all-pairs construction or selection seed. Levels are built in order, and a graph that a lower level or an earlier rule already holds is not written again.
-- **Sizing.** Element ceilings bound each shape; the op's cost is per element, and compile time per unique shape is not yet measured (§4.4).
+- **Sizing.** Element ceilings bound each shape; the op's cost is per element, and compile time per unique shape is measured on gfx1030 only (§4.5).
 - **Trims.** T3, T4 and T5 rest on what the engines decline today; the others follow from the op being elementwise (§4.3).
 - **Oracles.** Each feature was checked against both reference registries before it was listed (§6).
 - **Golden.** §5 selects cases by the criteria of RFC 0022 §12.2; none exists yet.
@@ -534,10 +600,10 @@ Review checklist (RFC 0022 §13.3):
 - [x] Each feature traces to a schema field or validation rule.
 - [x] Each tensor has dtype, layout, stride, kind and alignment axes; legality declared.
 - [x] No degenerate default.
-- [ ] Each case has a purpose; quick executes each core cell; nightly retests each feature at L. Purposes are declared; execution needs a run.
+- [x] Each case has a purpose; quick executes each core cell; nightly retests each feature at L. Checked on gfx1030 (§4.5).
 - [x] Each unrun product is in the register; each level has rejection probes.
 - [x] Each oracle gap listed with its fix.
 - [ ] Counts fit budgets after timing.
 - [ ] Golden follows §5 and is confirmed.
 - [x] Exhaustive section present.
-- [ ] Bundles and plan items map both ways (`--report`). Needs the generator.
+- [x] Bundles and plan items map both ways (`--report`).
