@@ -637,7 +637,11 @@ write_basic_package_version_file(
 )
 
 # Build-tree export so superbuild consumers can find the package without installing
-export(TARGETS ${INTEGRATION_TESTS_EXE}
+set(_it_exported_targets ${INTEGRATION_TESTS_EXE})
+if(TARGET hipdnn_model_runner_tests)
+    list(APPEND _it_exported_targets hipdnn_model_runner_tests)
+endif()
+export(TARGETS ${_it_exported_targets}
     FILE "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE}/${INTEGRATION_TESTS_EXE}Targets.cmake"
 )
 
@@ -653,6 +657,10 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipdnnIntegrationTestHelpers.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE}
 )
+if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ModelRunnerTests.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE})
+endif()
 
 add_clang_tidy_custom_target()
 hipdnn_apply_long_path_manifest()

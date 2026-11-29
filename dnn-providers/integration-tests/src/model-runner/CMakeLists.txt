@@ -101,4 +101,6 @@ target_link_libraries(hipdnn_model_runner_tests PRIVATE hipdnn_model_runner_exec
 target_compile_options(hipdnn_model_runner_tests
     PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
 
-install(TARGETS hipdnn_model_runner_tests RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS hipdnn_model_runner_tests
+    EXPORT hipdnn_integration_tests_targets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
