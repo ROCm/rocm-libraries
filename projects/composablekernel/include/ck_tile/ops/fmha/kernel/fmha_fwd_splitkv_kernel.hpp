@@ -111,9 +111,10 @@ struct FmhaFwdSplitKVKernel
     static_assert(!kKVLayout5D || std::string_view{FmhaPipeline::name} == "qr_tdm_pingpong",
                   "5D paged kv: qr_tdm_pingpong only");
 
-    // see FmhaFwdKernel::kKVCoherence
+    // see FmhaFwdKernel::kKVCoherence. The 5D paged (decode) instances take the hint for every
+    // data type: a workgroup holds all q heads of its kv head and reads each K / V page once.
 #if defined(__gfx125__)
-    static constexpr auto kKVCoherence = detail::uses_kv_nt_ht_hint_v<FmhaPipeline>
+    static constexpr auto kKVCoherence = detail::uses_kv_nt_ht_hint_v<FmhaPipeline> || kKVLayout5D
                                              ? amd_buffer_coherence_enum::NT_HT
                                              : amd_buffer_coherence_enum::coherence_default;
 #else
