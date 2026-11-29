@@ -931,13 +931,11 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_unified_lse_numeric.py",
     ),
-    *_waiting(
-        _TORCH_CASES,
-        "its torch cases exercise a torch API of rocKE (torch tensor inputs, "
-        "torch custom ops) and skip without torch",
-        _LIBRARY,
+    _TORCH_CASES.waiting(
         "library/tests/test_attention_builds.py",
-        "library/tests/test_strided_kv_decode.py",
+        "its parity-harness timer cases load a builder whose reference imports "
+        "torch at module scope, and skip without torch",
+        _LIBRARY,
     ),
     *_waiting(
         _SCHEDULED_TIERS,
