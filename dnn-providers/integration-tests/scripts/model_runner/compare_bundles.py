@@ -10,7 +10,12 @@ with a PoC case key, and else from the tokens of the test name. Settings that it
 for a test are listed as such.
 
 Model runner side: records.jsonl. Causes accepted and declined count as accepted and
-declined; every FAIL counts as failed; SKIPPED and NOT_CHECKED_SIZE count as other.
+declined; every FAIL counts as failed; SKIPPED and NOT_CHECKED_SIZE count as other. A bundle
+test that the harness skips as unverifiable counts as other.
+
+With --model, the report also lists the values that differ from the plain base of the model,
+and for each value accepted by the bundles only, the fewest settings that a runner case
+holding the value changes from the plain base.
 
 Output: a Markdown report. Exit code 0 means success, 2 a usage or read error.
 """
@@ -88,13 +93,29 @@ def load_levels(path, keys):
     return table
 
 
+FILE_LINE_RE = re.compile(r"^\S+:\d+$")
+QUOTED_RE = re.compile(r'"[^"]*"')
+
+
+def skip_message(text):
+    """The first line after gtest's file:line line, with quoted paths replaced."""
+    lines = text.strip().splitlines()
+    if lines and FILE_LINE_RE.match(lines[0]):
+        lines = lines[1:]
+    return QUOTED_RE.sub('"<path>"', lines[0]) if lines else ""
+
+
 def bundle_outcome(testcase):
     if testcase.find("failure") is not None or testcase.find("error") is not None:
         return "failed", ""
     skipped = testcase.find("skipped")
     if skipped is not None or testcase.get("result") == "skipped":
-        message = (skipped.get("message", "") if skipped is not None else "") or ""
-        return "declined", message.strip().splitlines()[0] if message.strip() else ""
+        message = skip_message(
+            (skipped.get("message", "") if skipped is not None else "") or ""
+        )
+        if message.startswith("Unverifiable"):
+            return "other", message
+        return "declined", message
     if testcase.get("status") == "notrun":
         return "other", "not run"
     return "accepted", ""
@@ -135,6 +156,39 @@ def tally(rows, axes):
             else:
                 unread[axis] += 1
     return table, unread
+
+
+AXIS_RE = re.compile(r"^\s*- id: (\S+)\s*$")
+BASE_RE = re.compile(r"^\s+base: (\S+)\s*$")
+
+
+def plain_base(path):
+    """{axis: base value} from the axes list of a model.yaml."""
+    base = {}
+    axis = None
+    in_axes = False
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if re.match(r"^\S", line):
+                in_axes = line.startswith("axes:")
+                axis = None
+                continue
+            if not in_axes:
+                continue
+            m = AXIS_RE.match(line)
+            if m:
+                axis = m.group(1)
+                continue
+            m = BASE_RE.match(line)
+            if m and axis is not None and axis not in base:
+                base[axis] = m.group(1)
+    return base
+
+
+def changes_from_base(values, base):
+    return sum(
+        1 for axis, value in values.items() if axis in base and base[axis] != value
+    )
 
 
 def tree_bytes(paths):
@@ -252,6 +306,38 @@ def report(args):
     lines += ["", "## Bundle skip messages", "", "| Count | Message |", "|---|---|"]
     for message, n in sorted(declines.items(), key=lambda x: -x[1]):
         lines.append(f"| {n} | {message.replace('|', '/')} |")
+    if args.model:
+        base = plain_base(args.model)
+        both = 0
+        one_side = []
+        for axis in axes:
+            values = set(runner_table[axis]) | set(bundle_table[axis])
+            for value in sorted(values):
+                if base.get(axis) == value:
+                    continue
+                ra = runner_table[axis].get(value, {}).get("accepted", 0)
+                ba = bundle_table[axis].get(value, {}).get("accepted", 0)
+                if ra and ba:
+                    both += 1
+                elif ba:
+                    held = [v for v, _ in runner_rows if v.get(axis) == value]
+                    fewest = min(
+                        (changes_from_base(v, base) for v in held), default=None
+                    )
+                    one_side.append((axis, value, len(held), fewest))
+        lines += [
+            "",
+            "## Values that differ from the plain base",
+            "",
+            f"Accepted on both sides: {both}. Accepted by the bundles only: {len(one_side)}.",
+            "",
+            "| Setting | Value | Runner cases holding it | Fewest settings changed from the base |",
+            "|---|---|---|---|",
+        ]
+        for axis, value, held, fewest in one_side:
+            lines.append(
+                f"| {axis} | {value} | {held} | {'-' if fewest is None else fewest} |"
+            )
     failed = [name for name, outcome, _, _ in tests if outcome == "failed"]
     if failed:
         lines += ["", "## Failed bundle tests", ""] + [f"- `{n}`" for n in failed]
@@ -265,6 +351,7 @@ def main(argv=None):
     parser.add_argument(
         "--levels", help="PoC case table (test-plans/sdpa-fwd/levels.csv)"
     )
+    parser.add_argument("--model", help="model.yaml, for the plain-base table")
     parser.add_argument("--bundle-paths", nargs="*", default=[])
     parser.add_argument("--model-paths", nargs="*", default=[])
     parser.add_argument("--bundle-seconds", default="?")

@@ -138,3 +138,18 @@ TEST(TestModelRunnerVerdict, RunFailuresAfterAcceptanceFail)
     harness.harnessError = true;
     expectVerdict(mr::verdictOf(harness, NONE), "FAIL", "harness_error", true);
 }
+
+TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputIsNotChecked)
+{
+    mr::CaseOutcome accepted = acceptedAndCompared();
+    accepted.compared = false;
+    expectVerdict(mr::verdictOf(accepted, NONE), "NOT_CHECKED_SIZE", "no_output", false);
+}
+
+TEST(TestModelRunnerVerdict, DeclineAtExecuteHasItsOwnCause)
+{
+    mr::CaseOutcome late = declined();
+    late.declinedAtExecute = true;
+    expectVerdict(mr::verdictOf(late, NONE), "PASS", "execute_declined", false);
+    expectVerdict(mr::verdictOf(late, IN_LEDGER), "FAIL", "ledger_declined", true);
+}

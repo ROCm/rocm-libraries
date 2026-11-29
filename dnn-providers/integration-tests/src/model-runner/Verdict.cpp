@@ -39,7 +39,11 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
             return failed("pin_declined",
                           "declined a pin that names this engine: " + outcome.declineReason);
         }
-        return {"PASS", "declined", firstLine(outcome.declineReason), "", false};
+        return {"PASS",
+                outcome.declinedAtExecute ? "execute_declined" : "declined",
+                firstLine(outcome.declineReason),
+                "",
+                false};
     }
     switch(outcome.oracle)
     {
@@ -66,6 +70,10 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     if(!outcome.mismatches.empty())
     {
         return failed("mismatch", outcome.mismatches.front());
+    }
+    if(!outcome.compared)
+    {
+        return {"NOT_CHECKED_SIZE", "no_output", "the graph has no output to compare", "", false};
     }
     return {"PASS", "accepted", "", "", false};
 }

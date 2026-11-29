@@ -71,6 +71,8 @@ struct DefectSkipCondition
 struct DefectSkip
 {
     std::string ticket;
+    // The operation the entry applies to, for example sdpa_fwd. Empty: every operation.
+    std::string op;
     // "engine" or "reference".
     std::string cause;
     std::string reason;
@@ -126,6 +128,7 @@ struct DefectSkip
 //   # Model runner skip of the cases that match every 'when' term
 //   [[defect_skips]]
 //   ticket    = "ALMIOPEN-1234"
+//   op        = "sdpa_fwd"                        # optional
 //   cause     = "engine"                          # or "reference"
 //   reason    = "wrong output for head size 192"
 //   archs     = ["gfx942"]                        # optional
@@ -136,7 +139,8 @@ struct DefectSkip
 // 'base' names a base of the operation model. The runner builds the cases of the engine around
 // that base. Without it the runner uses the plain base. Other keys are load errors.
 // [[defect_skips]] entries need 'ticket', 'cause' and 'reason'. 'cause' is "engine" or
-// "reference". 'archs' and 'platforms' match as they do for test_skips. 'when' is optional.
+// "reference". 'op' limits the entry to one operation of the runner; without it the entry
+// applies to every operation. 'archs' and 'platforms' match as they do for test_skips. 'when' is optional.
 // Without 'when' the entry matches every case. A 'when' value is a model value id, "= <id>",
 // "!= <id>", or an array of ids (any of them). Other keys are load errors.
 // The bundle harness reads neither section.
@@ -781,8 +785,8 @@ private:
     static DefectSkip parseDefectSkip(const toml::node& node)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[defect_skips]]";
-        static constexpr std::array<std::string_view, 6> K_KEYS
-            = {"ticket", "cause", "reason", "archs", "platforms", "when"};
+        static constexpr std::array<std::string_view, 7> K_KEYS
+            = {"ticket", "op", "cause", "reason", "archs", "platforms", "when"};
 
         const auto* table = node.as_table();
         if(table == nullptr)
@@ -795,8 +799,8 @@ private:
             {
                 throw std::runtime_error(std::string(K_SECTION) + " entry has unknown key '"
                                          + std::string(entry.first.str())
-                                         + "' (expected ticket, cause, reason, archs, "
-                                           "platforms or when)");
+                                         + "' (expected ticket, op, cause, reason, "
+                                           "archs, platforms or when)");
             }
         }
 
@@ -818,6 +822,10 @@ private:
                                      + "' (expected engine or reference)");
         }
         parsed.reason = requiredString("reason");
+        if((*table).contains("op"))
+        {
+            parsed.op = requiredString("op");
+        }
         parsed.archs = parseStringArray(*table, "archs", K_SECTION);
         parsed.platforms = parseStringArray(*table, "platforms", K_SECTION);
         if(const auto when = (*table)["when"])

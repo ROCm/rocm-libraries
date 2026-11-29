@@ -164,6 +164,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
         return std::nullopt;
     }
     options.executor.oracle = oracle == "cpu" ? mr::OracleKind::Cpu : mr::OracleKind::Gpu;
+    if(options.executor.engine == "GPU_REF" && options.executor.oracle == mr::OracleKind::Gpu)
+    {
+        std::cerr << "--engine GPU_REF needs --oracle cpu: the GPU reference cannot check itself\n";
+        return std::nullopt;
+    }
     if(parser.is_used("--cpu-oracle-max-elements"))
     {
         options.executor.cpuOracleMaxElements

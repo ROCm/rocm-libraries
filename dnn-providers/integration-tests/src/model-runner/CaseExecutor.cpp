@@ -3,6 +3,7 @@
 
 #include "model-runner/CaseExecutor.hpp"
 
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 #include "harness/bundle/VariantPackBuilder.hpp"
 #include "harness/input-init/FillInputs.hpp"
 #include "harness/input-init/InputFillRecipes.hpp"
+#include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/SplitMix64.hpp"
@@ -367,6 +369,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             if(result.declined)
             {
                 out.accepted = false;
+                out.declinedAtExecute = true;
                 out.declineReason = "execute: " + result.message;
                 return out;
             }
@@ -392,6 +395,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
     catch(const ReferenceCapabilityError& e)
     {
         out.accepted = false;
+        out.declinedAtExecute = true;
         out.declineReason = std::string("GPU reference execute: ") + e.what();
         return out;
     }
@@ -460,8 +464,55 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                   return output != engineOutputs.end() ? output->second.get() : nullptr;
               });
         const TestSettings* settings = s.settings.get();
+        // A convolution-forward output gets the dynamic tolerance of the bundle harness. The
+        // input moments come from the fill recipes, because the runner fills every input from one.
+        const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
+            return tolerance::recipeMoments(fills.fill(uid));
+        };
+        const auto outputUidOf = [&](const std::string& label) -> std::optional<int64_t> {
+            std::optional<int64_t> found;
+            for(const int64_t uid : bundle->outputTensorUids)
+            {
+                if(itb::tensorLabel(uid, *tensors.at(uid)) != label)
+                {
+                    continue;
+                }
+                if(found.has_value())
+                {
+                    return std::nullopt;
+                }
+                found = uid;
+            }
+            return found;
+        };
         const auto toleranceFor = [&](const std::string& label,
                                       hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
+            const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
+                                       ? outputUidOf(label)
+                                       : std::optional<int64_t>();
+            if(outputUid.has_value())
+            {
+                const auto scale = tolerance::convFwdErrorScale(wrapper, momentsFor, *outputUid);
+                if(scale.has_value())
+                {
+                    hipdnn_test_sdk::utilities::conv::ConvFpropCoefficients coefficients;
+                    if(dataType == hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT
+                       && settings != nullptr)
+                    {
+                        coefficients.summationOrder = settings->convFwdSummationOrder("float");
+                    }
+                    const auto dynamic
+                        = tolerance::convFwdOutputTolerance(*scale, dataType, coefficients);
+                    if(dynamic.has_value())
+                    {
+                        return gradingForTensor(name,
+                                                label,
+                                                settings,
+                                                static_cast<float>(dynamic->atol),
+                                                static_cast<float>(dynamic->rtol));
+                    }
+                }
+            }
             const auto value = tolerance::defaultTolerance(wrapper, dataType);
             return gradingForTensor(name, label, settings, value.atol, value.rtol);
         };
@@ -470,9 +521,14 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         };
         const auto site = resolveValidationSite(
             ValidatorDevice::AUTO, refDevice ? ValidationSite::DEVICE : ValidationSite::HOST);
+        const auto comparedUids = itb::comparedOutputUids(bundle->outputTensorUids, dump);
+        if(comparedUids.empty())
+        {
+            return out;
+        }
         const auto mismatches = itb::compareOutputs(
             wrapper,
-            itb::comparedOutputUids(bundle->outputTensorUids, dump),
+            comparedUids,
             engineOutputs,
             expectedFor,
             toleranceFor,

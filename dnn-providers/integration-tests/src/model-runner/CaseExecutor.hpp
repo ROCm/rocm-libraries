@@ -56,11 +56,14 @@ struct CaseOutcome
     std::string validateError;
     bool accepted = false;
     std::string declineReason;
+    // The engine built a plan and then declined at execute time.
+    bool declinedAtExecute = false;
     bool engineRan = false;
     bool engineErrored = false;
     std::string engineError;
     Oracle oracle = Oracle::NotRun;
     std::string oracleMessage;
+    // True when at least one output was compared.
     bool compared = false;
     std::vector<std::string> mismatches;
     bool harnessError = false;

@@ -104,3 +104,28 @@ def test_values_from_name_tokens():
         "causal_mask": "absent",
         "batch_packing": "padded",
     }
+
+
+def test_skip_message_drops_file_line_and_paths():
+    text = '/src/Harness.cpp:188\nEngine could not execute bundle "/a/b.json": no\nmore'
+    assert (
+        compare_bundles.skip_message(text)
+        == 'Engine could not execute bundle "<path>": no'
+    )
+    assert (
+        compare_bundles.skip_message("engine not applicable") == "engine not applicable"
+    )
+    assert compare_bundles.skip_message("") == ""
+
+
+def test_plain_base_and_changes(tmp_path):
+    model = tmp_path / "model.yaml"
+    model.write_text(
+        "operation: X\naxes:\n  - id: a\n    base: p\n    values: []\n"
+        "  - id: b\n    parent: {a: [p]}\n    base: q\n    values: []\n"
+        "bases:\n  n: {a: r}\n",
+        encoding="utf-8",
+    )
+    base = compare_bundles.plain_base(str(model))
+    assert base == {"a": "p", "b": "q"}
+    assert compare_bundles.changes_from_base({"a": "r", "b": "q"}, base) == 1

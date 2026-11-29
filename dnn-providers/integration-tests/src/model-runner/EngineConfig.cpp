@@ -51,6 +51,10 @@ EngineConfig::EngineConfig(const std::filesystem::path& toml,
     }
     for(const DefectSkip& entry : settings.defectSkips())
     {
+        if(!entry.op.empty() && entry.op != op)
+        {
+            continue;
+        }
         detail::ResolvedSkip skip;
         skip.hit = {entry.ticket, entry.cause, entry.reason};
         skip.archs = entry.archs;

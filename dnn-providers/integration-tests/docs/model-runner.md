@@ -67,10 +67,11 @@ for example `SdpaFwd.bf16_*`. Two sections are for the runner only:
 
 ```toml
 [model_runner.sdpa_fwd]
-base = "causal"              # a base of the model; without it the run uses the plain base
+base = "bshd"                # a base of the model; without it the run uses the plain base
 
 [[defect_skips]]
 ticket = "ALMIOPEN-1234"
+op = "sdpa_fwd"              # optional; without it the entry applies to every operation
 cause = "engine"             # or "reference"
 reason = "wrong output for head size 192"
 archs = ["gfx942"]           # optional
@@ -79,7 +80,8 @@ when = { head_dim_qk = "d192", dtype_q = ["bf16", "fp16"], bias = "!= absent" }
 ```
 
 A `when` value is a value id of the model, `"= <id>"`, `"!= <id>"`, or a list of ids. Every
-term must match. The first matching entry wins.
+term must match. The first matching entry wins. The runner does not read `[[test_skips]]`; those entries apply to
+the bundle tests only.
 
 ## Ledger
 
@@ -104,9 +106,8 @@ dimension orders, masks, bias, dropout, paged K and V, and ragged batches. `ops/
 gives the values of the index tensors (sequence lengths, ragged offsets, page tables) and the
 floating-point attributes.
 
-The model has two named bases: `causal` (a causal mask) and `bshd` (the packed BSHD layout of
-every operand). `hipkernel_Gfx942AttentionDense.toml` names `bshd`, because that engine declines
-other layouts.
+The model has one named base: `bshd` (the packed BSHD layout of every operand).
+`hipkernel_Gfx942AttentionDense.toml` names `bshd`, because that engine declines other layouts.
 
 CTests:
 

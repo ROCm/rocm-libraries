@@ -160,6 +160,28 @@ reason = "every case"
     EXPECT_EQ(config.findSkip(makeCase(0, 1, 0), "gfx942", "linux")->cause, "engine");
 }
 
+TEST(TestModelRunnerEngineConfig, OpLimitsAnEntryToItsOperation)
+{
+    const mr::EngineConfig config = load(R"(
+[[defect_skips]]
+ticket = "F-OTHER"
+op = "other_op"
+cause = "engine"
+reason = "another operation"
+when = { no_such_setting = "x" }
+
+[[defect_skips]]
+ticket = "F-UNIT"
+op = "unit_op"
+cause = "engine"
+reason = "this operation"
+)");
+    EXPECT_EQ(config.findSkip(makeCase(0, 1, 0), "gfx942", "linux")->ticket, "F-UNIT");
+    EXPECT_THROW(load("[[defect_skips]]\nticket = \"T\"\nop = \"\"\ncause = \"engine\"\n"
+                      "reason = \"r\"\n"),
+                 std::runtime_error);
+}
+
 TEST(TestModelRunnerEngineConfig, UnknownSettingWarnsAndMatchesNothing)
 {
     std::ostringstream warnings;
@@ -209,19 +231,12 @@ TEST(TestModelRunnerEngineConfig, EveryEngineTomlInTheTreeLoads)
         GTEST_SKIP() << "no source tree at " << root.string();
     }
     std::vector<std::filesystem::path> files;
-    for(const auto& provider : std::filesystem::directory_iterator(root))
+    for(const auto& entry : std::filesystem::recursive_directory_iterator(root))
     {
-        const std::filesystem::path config = provider.path() / "config";
-        if(!std::filesystem::is_directory(config))
+        if(entry.is_regular_file() && entry.path().extension() == ".toml"
+           && entry.path().parent_path().filename() == "config")
         {
-            continue;
-        }
-        for(const auto& entry : std::filesystem::directory_iterator(config))
-        {
-            if(entry.path().extension() == ".toml")
-            {
-                files.push_back(entry.path());
-            }
+            files.push_back(entry.path());
         }
     }
     EXPECT_GE(files.size(), 10u);
