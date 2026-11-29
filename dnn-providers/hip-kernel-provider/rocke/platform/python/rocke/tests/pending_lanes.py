@@ -936,10 +936,8 @@ PENDING: tuple[PendingTest, ...] = (
         "its torch cases exercise a torch API of rocKE (torch tensor inputs, "
         "to_torch, torch custom ops) and skip without torch",
         _LIBRARY,
-        "library/tests/sdpa/test_dense_sdpa_binding.py",
         "library/tests/sdpa/test_sdpa_bwd_case_table.py",
         "library/tests/sdpa/test_sdpa_case_table.py",
-        "library/tests/sdpa/test_unified_sdpa_binding.py",
         "library/tests/test_attention_builds.py",
         "library/tests/test_strided_kv_decode.py",
     ),

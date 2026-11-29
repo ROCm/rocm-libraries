@@ -632,6 +632,7 @@ endif()
 rocke_library_pytest_entry(rocke_library_sdpa_pytest WORKERS
   TESTS sdpa
   IGNORE sdpa/test_unified_sdpa_numeric.py sdpa/test_dense_sdpa_numeric.py
+         sdpa/test_unified_sdpa_binding.py sdpa/test_dense_sdpa_binding.py
   ARGUMENTS ${_ROCKE_SDPA_PYTEST_ARGS} -v -rs --timeout=30
   LABELS ckc python sdpa host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
@@ -847,6 +848,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_fmha_mfma_free_stride_numeric.py"
     "sdpa/test_unified_sdpa_numeric.py"
     "sdpa/test_dense_sdpa_numeric.py"
+    "sdpa/test_unified_sdpa_binding.py"
+    "sdpa/test_dense_sdpa_binding.py"
     "test_attn_bf16_d128_ring.py"
     "test_dtype_dispatch.py"
     "test_gdn_decode_gfx950_numeric.py"
