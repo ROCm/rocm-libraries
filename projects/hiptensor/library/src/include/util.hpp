@@ -85,6 +85,25 @@ namespace hiptensor
         return std::accumulate(lengths.begin(), lengths.end(), T{1}, std::multiplies<T>());
     }
 
+    // Get the number of elements from a tensor's first element to the end of its last one,
+    // counting the gaps that its strides leave. For a packed tensor this is the count of
+    // elements; for a padded one it is larger. A buffer that holds the tensor needs this many
+    // elements. The span is 1 if the rank of tensor is 0, and 0 if any length is 0.
+    template <typename T>
+    static inline T elementSpan(std::vector<T> const& lengths, std::vector<T> const& strides)
+    {
+        if(elementsFromLengths(lengths) == 0)
+        {
+            return 0;
+        }
+        T span = 1;
+        for(std::size_t i = 0; i < lengths.size(); i++)
+        {
+            span += (lengths[i] - 1) * strides[i];
+        }
+        return span;
+    }
+
     inline std::vector<std::size_t> getTensorLengths(const hiptensorTensorDescriptor_t desc)
     {
         return desc ? desc->mLengths : std::vector<std::size_t>{};

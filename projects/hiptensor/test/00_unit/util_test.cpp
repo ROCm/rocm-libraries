@@ -52,6 +52,30 @@ TEST(stridesFromLengthsTest, UtilTest)
     EXPECT_EQ(output, expected);
 }
 
+TEST(elementSpanTest, UtilTest)
+{
+    using Vec = std::vector<std::size_t>;
+
+    // Packed: the span is the number of elements.
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 4, 5}, Vec{1, 3, 12}), 60u);
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 4, 5}, Vec{20, 5, 1}), 60u);
+
+    // Padded: the gaps between elements count, so the span exceeds the number of elements.
+    // Last element at 2 * 2 + 3 * 6 + 4 * 24 = 118.
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 4, 5}, Vec{2, 6, 24}), 119u);
+    // Last element at 2 * 2 + 3 * 6 + 1 * 24 + 2 * 48 = 142.
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 4, 2, 3}, Vec{2, 6, 24, 48}), 143u);
+    EXPECT_GT(hiptensor::elementSpan(Vec{3, 4, 5}, Vec{2, 6, 24}),
+              hiptensor::elementsFromLengths(Vec{3, 4, 5}));
+
+    // A mode of extent 1 adds nothing, whatever its stride.
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 1, 5}, Vec{1, 99, 3}), 15u);
+
+    // A scalar holds one element; a tensor with an empty mode holds none.
+    EXPECT_EQ(hiptensor::elementSpan(Vec{}, Vec{}), 1u);
+    EXPECT_EQ(hiptensor::elementSpan(Vec{3, 0, 5}, Vec{1, 3, 3}), 0u);
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}
