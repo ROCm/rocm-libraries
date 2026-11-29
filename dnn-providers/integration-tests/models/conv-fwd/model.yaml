@@ -137,9 +137,9 @@ variables:
   postD: {by: padding, values: {same: preD}, default: "0"}
   postH: {by: padding, values: {same: preH}, default: "0"}
   postW: {by: padding, values: {same: preW}, default: "0"}
-  oD: "(D + preD + postD - Dl * (kD - 1) - 1) / S + 1"
-  oH: "(H + preH + postH - Dl * (kH - 1) - 1) / S + 1"
-  oW: "(W + preW + postW - Dl * (kW - 1) - 1) / S + 1"
+  oD: "(D + preD + postD - Dl * (kD - 1) - 1 + S) / S"
+  oH: "(H + preH + postH - Dl * (kH - 1) - 1 + S) / S"
+  oW: "(W + preW + postW - Dl * (kW - 1) - 1 + S) / S"
   # Storage order, outermost first, as digits of the logical dimensions.
   perm: {by: spatial_rank, values: {s1: perm3, s2: perm4, s3: perm5}}
   perm3: {by: layout, values: {channels_last: "132"}, default: "123"}

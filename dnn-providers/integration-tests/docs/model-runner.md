@@ -179,3 +179,5 @@ CTests:
 `hipkernel:Gfx950ConvFwdAot` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, gfx950 in `GPU_TARGETS` and the DVC outputs of
 `descriptors/rocKE/gfx950_conv_fwd_aot`.
+`hipkernel_Gfx950ConvFwdAot.toml` names the base `nhwc_fp16`, because the engine accepts only 2D
+channels-last fp16 and bf16 graphs.
