@@ -89,6 +89,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx1250ConvDgradAot",
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
+        {"hipkernel:Gfx950ConvWgradAot",
+         &registerGfx950ConvWgradAotSymbols,
+         &resetGfx950ConvWgradAotModuleCache},
     };
     return s_packs;
 }
