@@ -123,3 +123,30 @@ The engine tests need `HIPDNN_ENABLE_SDPA=ON`. `ASM_SDPA_ENGINE` also needs the 
 
 After you edit `model.yaml`, write the new fingerprint to `fingerprint.txt`. The runner prints
 the expected value when they do not match.
+
+## Pointwise
+
+The model is `models/pointwise/`. It has one `PointwiseAttributes` node. Its settings are the
+mode, the mode parameters, the data types of the inputs, the output and the computation, the
+rank, the layout, and the broadcast of one input. The mode decides the number of inputs. The
+model holds only the modes and data types that both references support. The pointwise pack
+has no C++ code.
+
+Two model features serve this pack:
+
+- A tensor's `dims` can be one list per value of an axis, for example
+  `{by: rank, values: {r3: [N, C, W], r4: [N, C, H, W]}}`.
+- `fills` gives an input fill recipe per tensor and per value of an axis. A recipe is the JSON
+  of a bundle case's `inputs` entry. For example, `log` and `sqrt` read inputs from 0.25 to 2.
+  A case without a recipe gets the default fill.
+
+CTests:
+
+| Test | Engine | Tiers |
+|---|---|---|
+| `hipdnn_model_runner_pointwise_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
+| `hipdnn_model_runner_pointwise_hipkernel_StandalonePointwise_<tier>` | `hipkernel:StandalonePointwise` | all four |
+| `hipdnn_model_runner_pointwise_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
+
+`hipkernel:StandalonePointwise` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. `MIOPEN_ENGINE` needs
+the `miopen-provider` component.

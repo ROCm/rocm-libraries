@@ -61,7 +61,18 @@ std::optional<TensorShape> CaseScope::tensor(const TensorDef& def) const
     }
     const auto lookup = [this](const std::string& n) { return variable(n); };
     TensorShape shape;
-    for(const ShapeExpr& d : def.dims)
+    const std::vector<ShapeExpr>* dims = &def.dims;
+    if(def.dimsAxis >= 0)
+    {
+        const int v = _case[static_cast<std::size_t>(def.dimsAxis)];
+        if(v == INACTIVE || def.dimsByValue[static_cast<std::size_t>(v)].empty())
+        {
+            throw std::runtime_error("tensor " + def.id + ": no dims for the case's value of "
+                                     + _model.axes[static_cast<std::size_t>(def.dimsAxis)].id);
+        }
+        dims = &def.dimsByValue[static_cast<std::size_t>(v)];
+    }
+    for(const ShapeExpr& d : *dims)
     {
         const std::int64_t value = d.evaluate(lookup);
         if(value <= 0)

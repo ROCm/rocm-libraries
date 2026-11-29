@@ -1,0 +1,329 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Pointwise model for hipdnn_model_runner_tests: one PointwiseAttributes node.
+# Each axis is one setting of the graph. Each value has a usage label: common, rare or fringe.
+# Every combination that no rule forbids is a valid graph that both references support.
+# The runner builds the graph from graph.template.json.
+# After you edit this file, write the new fingerprint to fingerprint.txt.
+operation: Pointwise
+
+axes:
+  # The operation. The mode decides the number of inputs.
+  - id: mode
+    base: add
+    values:
+      - {id: add, usage: common}
+      - {id: sub, usage: common}
+      - {id: mul, usage: common}
+      - {id: max_op, usage: common}
+      - {id: min_op, usage: common}
+      - {id: relu_fwd, usage: common}
+      - {id: sigmoid_fwd, usage: common}
+      - {id: tanh_fwd, usage: common}
+      - {id: gelu_fwd, usage: common}
+      - {id: swish_fwd, usage: common}
+      - {id: identity, usage: rare}
+      - {id: abs, usage: rare}
+      - {id: neg, usage: rare}
+      - {id: gelu_approx_tanh_fwd, usage: rare}
+      - {id: exp, usage: rare}
+      - {id: log, usage: rare}
+      - {id: sqrt, usage: rare}
+      - {id: rsqrt, usage: rare}
+      - {id: reciprocal, usage: rare}
+      - {id: erf, usage: rare}
+      - {id: elu_fwd, usage: rare}
+      - {id: softplus_fwd, usage: rare}
+      - {id: relu_bwd, usage: rare}
+      - {id: sigmoid_bwd, usage: rare}
+      - {id: tanh_bwd, usage: rare}
+      - {id: cmp_gt, usage: rare}
+      - {id: binary_select, usage: rare}
+      - {id: sin, usage: fringe}
+      - {id: tan, usage: fringe}
+      - {id: ceil, usage: fringe}
+      - {id: floor, usage: fringe}
+
+  # Mode parameters. Without a value the graph leaves the attribute unset.
+  - id: relu_params
+    parent: {mode: [relu_fwd, relu_bwd]}
+    base: unset
+    values:
+      - {id: unset, usage: common}
+      - {id: lower_clip, usage: rare}
+      - {id: upper_clip, usage: rare}
+      - {id: clamp, usage: rare}
+      - {id: leaky_slope, usage: rare}
+  - id: swish_beta
+    parent: {mode: [swish_fwd]}
+    base: unset
+    values:
+      - {id: unset, usage: common}
+      - {id: one, usage: rare}
+      - {id: other, usage: rare}
+  - id: elu_alpha
+    parent: {mode: [elu_fwd]}
+    base: unset
+    values:
+      - {id: unset, usage: common}
+      - {id: other, usage: rare}
+  - id: softplus_beta
+    parent: {mode: [softplus_fwd]}
+    base: unset
+    values:
+      - {id: unset, usage: common}
+      - {id: other, usage: rare}
+
+  # Data types. in_1 exists for the modes with two or three inputs. The mask of
+  # binary_select is always boolean.
+  - id: dtype_in0
+    base: fp32
+    values: &float_types
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+  - id: dtype_in1
+    parent: {mode: &two_input_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd, cmp_gt, binary_select]}
+    base: fp32
+    values: *float_types
+  - id: dtype_out
+    base: fp32
+    values:
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+      - {id: boolean, usage: common}
+  - id: compute_dtype
+    base: float
+    values:
+      - {id: float, usage: common}
+      - {id: half, usage: rare}
+      - {id: bfloat16, usage: rare}
+
+  # Shape. The size class gives the extents; rank selects which of them a tensor has.
+  - id: rank
+    base: r4
+    values:
+      - {id: r1, usage: rare}
+      - {id: r2, usage: rare}
+      - {id: r3, usage: common}
+      - {id: r4, usage: common}
+      - {id: r5, usage: rare}
+  # Strides of every operand. padded adds 8 elements to the innermost extent.
+  # strided_view doubles the second storage extent.
+  - id: layout
+    base: packed
+    values:
+      - {id: packed, usage: common}
+      - {id: channels_last, usage: common}
+      - {id: padded, usage: rare}
+      - {id: strided_view, usage: rare}
+  # One input has extents of 1 where the output has more. The output never broadcasts.
+  - id: broadcast
+    parent: {mode: *two_input_modes}
+    base: none
+    values:
+      - {id: none, usage: common}
+      - {id: per_channel, usage: common}
+      - {id: scalar, usage: rare}
+      - {id: outer, usage: rare}
+  - id: broadcast_operand
+    parent: {broadcast: [per_channel, scalar, outer]}
+    base: in_1
+    values:
+      - {id: in_1, usage: common}
+      - {id: in_0, usage: rare}
+
+size_classes:
+  base: small
+  classes:
+    - {id: small, usage: common, values: {N_full: "2", C_full: "4", D_full: "3", H_full: "8", W_full: "8", F_full: "96", L_full: "256"}}
+    - {id: medium, usage: rare, values: {N_full: "3", C_full: "17", D_full: "5", H_full: "31", W_full: "33", F_full: "1000", L_full: "4099"}}
+    - {id: large, usage: fringe, values: {N_full: "8", C_full: "64", D_full: "8", H_full: "64", W_full: "64", F_full: "65536", L_full: "1048577"}}
+
+groups:
+  - {id: dtype_combination, axes: [dtype_in0, dtype_in1, dtype_out, compute_dtype]}
+
+rules:
+  # Data types the references support, per mode family. Compute is float unless a rule
+  # below allows the input type.
+  - id: P-BOOLEAN-OUT-ONLY-CMP
+    forbid: {mode: &not_cmp_modes [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, relu_bwd, sigmoid_bwd, tanh_bwd, binary_select, sin, tan, ceil, floor], dtype_out: boolean}
+  - id: P-CMP-BOOLEAN-OUT
+    requires: {when: {mode: cmp_gt}, then: {dtype_out: boolean}}
+  - id: P-UNARY-TYPES
+    forbid:
+      - {mode: &one_input_modes [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor], dtype_in0: fp16, dtype_out: [fp32, bf16]}
+      - {mode: *one_input_modes, dtype_in0: bf16, dtype_out: [fp32, fp16]}
+  - id: P-TWO-INPUT-MIXED-HALF-BF16
+    forbid:
+      - {dtype_in0: fp16, dtype_in1: bf16}
+      - {dtype_in0: bf16, dtype_in1: fp16}
+  - id: P-BINARY-TYPES
+    forbid:
+      - {mode: &binary_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd], dtype_in0: fp16, dtype_in1: fp16, dtype_out: bf16}
+      - {mode: *binary_modes, dtype_in0: bf16, dtype_in1: bf16, dtype_out: fp16}
+      - {mode: *binary_modes, dtype_in0: [fp16, bf16], dtype_in1: fp32, dtype_out: [fp16, bf16]}
+      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: fp32, dtype_out: [fp16, bf16]}
+      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: [fp16, bf16], dtype_out: [fp16, bf16]}
+  - id: P-CMP-SAME-INPUT-TYPES
+    forbid:
+      - {mode: cmp_gt, dtype_in0: fp32, dtype_in1: [fp16, bf16]}
+      - {mode: cmp_gt, dtype_in0: [fp16, bf16], dtype_in1: fp32}
+  - id: P-SELECT-ONE-TYPE
+    forbid:
+      - {mode: binary_select, dtype_in0: fp32, dtype_in1: [fp16, bf16]}
+      - {mode: binary_select, dtype_in0: [fp16, bf16], dtype_in1: fp32}
+      - {mode: binary_select, dtype_in0: fp32, dtype_out: [fp16, bf16]}
+      - {mode: binary_select, dtype_in0: fp16, dtype_out: [fp32, bf16]}
+      - {mode: binary_select, dtype_in0: bf16, dtype_out: [fp32, fp16]}
+  # Compute in the input type: binary modes with every operand of that type.
+  - id: P-NATIVE-COMPUTE
+    forbid:
+      - {compute_dtype: [half, bfloat16], mode: [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor, cmp_gt, binary_select]}
+      - {compute_dtype: half, dtype_in0: [fp32, bf16]}
+      - {compute_dtype: half, dtype_in1: [fp32, bf16]}
+      - {compute_dtype: half, dtype_out: [fp32, bf16]}
+      - {compute_dtype: bfloat16, dtype_in0: [fp32, fp16]}
+      - {compute_dtype: bfloat16, dtype_in1: [fp32, fp16]}
+      - {compute_dtype: bfloat16, dtype_out: [fp32, fp16]}
+  # A layout or broadcast that gives the same graph as another value is not a separate case.
+  - id: P-LAYOUT-NEEDS-RANK
+    forbid:
+      - {rank: [r1, r2], layout: channels_last}
+      - {rank: r1, layout: [padded, strided_view]}
+  - id: P-BROADCAST-NEEDS-RANK
+    forbid:
+      - {rank: r1, broadcast: [per_channel, outer]}
+      - {rank: r2, broadcast: outer}
+
+data_types:
+  fp32: float
+  fp16: half
+  bf16: bfloat16
+  boolean: boolean
+
+variables:
+  N: N_full
+  C: C_full
+  D: D_full
+  H: H_full
+  W: W_full
+  F: F_full
+  L: L_full
+  # Extents of the broadcast input.
+  bN: {by: broadcast, values: {per_channel: "1", scalar: "1", outer: "1"}, default: N}
+  bC: {by: broadcast, values: {scalar: "1"}, default: C}
+  bD: {by: broadcast, values: {per_channel: "1", scalar: "1"}, default: D}
+  bH: {by: broadcast, values: {per_channel: "1", scalar: "1"}, default: H}
+  bW: {by: broadcast, values: {per_channel: "1", scalar: "1"}, default: W}
+  bF: {by: broadcast, values: {scalar: "1"}, default: F}
+  bL: {by: broadcast, values: {scalar: "1"}, default: L}
+  N0: {by: broadcast_operand, values: {in_0: bN}, default: N}
+  C0: {by: broadcast_operand, values: {in_0: bC}, default: C}
+  D0: {by: broadcast_operand, values: {in_0: bD}, default: D}
+  H0: {by: broadcast_operand, values: {in_0: bH}, default: H}
+  W0: {by: broadcast_operand, values: {in_0: bW}, default: W}
+  F0: {by: broadcast_operand, values: {in_0: bF}, default: F}
+  L0: {by: broadcast_operand, values: {in_0: bL}, default: L}
+  N1: {by: broadcast_operand, values: {in_1: bN}, default: N}
+  C1: {by: broadcast_operand, values: {in_1: bC}, default: C}
+  D1: {by: broadcast_operand, values: {in_1: bD}, default: D}
+  H1: {by: broadcast_operand, values: {in_1: bH}, default: H}
+  W1: {by: broadcast_operand, values: {in_1: bW}, default: W}
+  F1: {by: broadcast_operand, values: {in_1: bF}, default: F}
+  L1: {by: broadcast_operand, values: {in_1: bL}, default: L}
+  # Storage order, outermost first, as digits of the logical dimensions.
+  perm: {by: rank, values: {r1: "1", r2: "12", r3: perm3, r4: perm4, r5: perm5}}
+  perm3: {by: layout, values: {channels_last: "132"}, default: "123"}
+  perm4: {by: layout, values: {channels_last: "1342"}, default: "1234"}
+  perm5: {by: layout, values: {channels_last: "13452"}, default: "12345"}
+  pad: {by: layout, values: {padded: "8"}, default: "0"}
+  view: {by: layout, values: {strided_view: "2"}, default: "1"}
+
+tensors:
+  - id: Out
+    uid: 0
+    dims: {by: rank, values: {r1: [L], r2: [N, F], r3: [N, C, W], r4: [N, C, H, W], r5: [N, C, D, H, W]}}
+    strides: "strides(perm, pad, view)"
+    dtype: dtype_out
+  - id: In0
+    uid: 1
+    dims: {by: rank, values: {r1: [L0], r2: [N0, F0], r3: [N0, C0, W0], r4: [N0, C0, H0, W0], r5: [N0, C0, D0, H0, W0]}}
+    strides: "strides(perm, pad, view)"
+    dtype: dtype_in0
+  - id: In1
+    uid: 2
+    when: {mode: *two_input_modes}
+    dims: {by: rank, values: {r1: [L1], r2: [N1, F1], r3: [N1, C1, W1], r4: [N1, C1, H1, W1], r5: [N1, C1, D1, H1, W1]}}
+    strides: "strides(perm, pad, view)"
+    dtype: dtype_in1
+  - id: Mask
+    uid: 3
+    when: {mode: binary_select}
+    dims: {by: rank, values: {r1: [L], r2: [N, F], r3: [N, C, W], r4: [N, C, H, W], r5: [N, C, D, H, W]}}
+    strides: "strides(perm, pad, view)"
+    dtype: {value: boolean}
+
+bindings:
+  operation:
+    by: mode
+    values: {add: add, sub: sub, mul: mul, max_op: max_op, min_op: min_op, relu_fwd: relu_fwd,
+             sigmoid_fwd: sigmoid_fwd, tanh_fwd: tanh_fwd, gelu_fwd: gelu_fwd, swish_fwd: swish_fwd,
+             identity: identity, abs: abs, neg: neg, gelu_approx_tanh_fwd: gelu_approx_tanh_fwd,
+             exp: exp, log: log, sqrt: sqrt, rsqrt: rsqrt, reciprocal: reciprocal, erf: erf,
+             elu_fwd: elu_fwd, softplus_fwd: softplus_fwd, relu_bwd: relu_bwd,
+             sigmoid_bwd: sigmoid_bwd, tanh_bwd: tanh_bwd, cmp_gt: cmp_gt,
+             binary_select: binary_select, sin: sin, tan: tan, ceil: ceil, floor: floor}
+  io_data_type: {by: dtype_in0, values: {fp32: float, fp16: half, bf16: bfloat16}}
+  compute_data_type: {by: compute_dtype, values: {float: float, half: half, bfloat16: bfloat16}}
+  relu_lower_clip: {by: relu_params, values: {lower_clip: "0.1", clamp: "-0.25"}, default: "null"}
+  relu_upper_clip: {by: relu_params, values: {upper_clip: "0.5", clamp: "0.25"}, default: "null"}
+  relu_lower_clip_slope: {by: relu_params, values: {leaky_slope: "0.01"}, default: "null"}
+  swish_beta: {by: swish_beta, values: {one: "1", other: "1.5"}, default: "null"}
+  elu_alpha: {by: elu_alpha, values: {other: "0.5"}, default: "null"}
+  softplus_beta: {by: softplus_beta, values: {other: "2"}, default: "null"}
+
+# Input fill recipes, as the "inputs" metadata of a bundle case holds them. A tensor without
+# a recipe gets the default fill.
+fills:
+  In0:
+    by: mode
+    values:
+      log: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
+      sqrt: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
+      rsqrt: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
+      reciprocal: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
+  Mask: {by: mode, values: {binary_select: '{"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]}'}}
+
+schema_exclusions:
+  - {field: PointwiseAttributes.axis_tensor_uid, reason: "only GEN_INDEX reads it; neither reference implements GEN_INDEX"}
+  - {field: PointwiseMode.UNSET, reason: "not an operation"}
+  - {field: PointwiseMode.GEN_INDEX, reason: "neither reference implements it"}
+  - {field: PointwiseMode.LOGICAL_AND, reason: "neither reference implements it"}
+  - {field: PointwiseMode.LOGICAL_OR, reason: "neither reference implements it"}
+  - {field: PointwiseMode.LOGICAL_NOT, reason: "neither reference implements it"}
+  - {field: PointwiseMode.DIV, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ADD_SQUARE, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_EQ, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_NEQ, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_GE, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LT, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LE, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_BWD, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SWISH_BWD, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ELU_BWD, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SOFTPLUS_BWD, reason: "the GPU reference does not implement it"}
+  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
+
+tiers:
+  quick: 300
+  standard: 1500
+  comprehensive: 5000
+  full: 12000
+
+generation:
+  seed: 0
+  generator_version: 2

@@ -183,6 +183,15 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         {
             extras = s.hooks->extras(_model, scope, key);
         }
+        for(const Binding& fill : _model.fills)
+        {
+            const std::string recipe = scope.binding(fill);
+            const TensorDef* tensor = findTensor(_model, fill.id);
+            if(recipe != "null" && scope.tensor(*tensor).has_value())
+            {
+                extras.inputs.try_emplace(tensor->uid, nlohmann::json::parse(recipe));
+            }
+        }
         const nlohmann::json graph = s.graphTemplate.expand(_model, scope, extras.bindings);
         if(!itd::buildGraphBuffer(graph, bundle->graphBuffer))
         {

@@ -1,0 +1,77 @@
+{
+  "compute_data_type": "${case.compute_data_type}",
+  "intermediate_data_type": "float",
+  "io_data_type": "${case.io_data_type}",
+  "is_override_shape_enabled": false,
+  "min_required_engine_api_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "name": "",
+  "nodes": [
+    {
+      "compute_data_type": "${case.compute_data_type}",
+      "inputs": {
+        "axis_tensor_uid": null,
+        "elu_alpha": "${case.elu_alpha}",
+        "in_0_tensor_uid": "${case.In0.uid}",
+        "in_1_tensor_uid": "${case.In1.uid}",
+        "in_2_tensor_uid": "${case.Mask.uid}",
+        "operation": "${case.operation}",
+        "relu_lower_clip": "${case.relu_lower_clip}",
+        "relu_lower_clip_slope": "${case.relu_lower_clip_slope}",
+        "relu_upper_clip": "${case.relu_upper_clip}",
+        "softplus_beta": "${case.softplus_beta}",
+        "swish_beta": "${case.swish_beta}"
+      },
+      "name": "pointwise",
+      "outputs": {
+        "out_0_tensor_uid": "${case.Out.uid}"
+      },
+      "type": "PointwiseAttributes"
+    }
+  ],
+  "tensors": [
+    {
+      "alignment": 16,
+      "data_type": "${case.Out.data_type}",
+      "dims": "${case.Out.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "out",
+      "strides": "${case.Out.strides}",
+      "uid": "${case.Out.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.In0.data_type}",
+      "dims": "${case.In0.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "in_0",
+      "strides": "${case.In0.strides}",
+      "uid": "${case.In0.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.In1.data_type}",
+      "dims": "${case.In1.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "in_1",
+      "strides": "${case.In1.strides}",
+      "uid": "${case.In1.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Mask.data_type}",
+      "dims": "${case.Mask.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "mask",
+      "strides": "${case.Mask.strides}",
+      "uid": "${case.Mask.uid}",
+      "virtual": false
+    }
+  ]
+}

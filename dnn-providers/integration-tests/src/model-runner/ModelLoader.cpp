@@ -6,8 +6,10 @@
 #include <stdexcept>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <nlohmann/json.hpp>
 
 #include "model-runner/CaseScope.hpp"
+#include "model-runner/OpHooks.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -283,12 +285,15 @@ void readVariables(Model& model, const YamlNode& node, const std::string& where)
     }
 }
 
-void readBindings(Model& model, const YamlNode& node, const std::string& where)
+void readBindings(Model& model,
+                  const YamlNode& node,
+                  const std::string& where,
+                  std::vector<Binding>& out)
 {
     for(const auto& [name, entry] : node.map)
     {
         const std::string bindWhere = where + "." + name;
-        for(const Binding& seen : model.bindings)
+        for(const Binding& seen : out)
         {
             if(seen.id == name)
             {
@@ -320,7 +325,46 @@ void readBindings(Model& model, const YamlNode& node, const std::string& where)
                 b.fallback = fallback->asScalar(bindWhere + ".default");
             }
         }
-        model.bindings.push_back(std::move(b));
+        out.push_back(std::move(b));
+    }
+}
+
+// A fill is a binding per tensor id. Its values are JSON objects; a case without a value gets
+// the default fill.
+void readFills(Model& model, const YamlNode& node, const std::string& where)
+{
+    readBindings(model, node, where, model.fills);
+    for(Binding& f : model.fills)
+    {
+        const std::string fWhere = where + "." + f.id;
+        if(findTensor(model, f.id) == nullptr)
+        {
+            throw std::runtime_error(fWhere + ": no tensor with this id");
+        }
+        if(f.expr)
+        {
+            throw std::runtime_error(fWhere + ": a fill needs JSON values, not an expression");
+        }
+        if(!f.fallback)
+        {
+            f.fallback = "null";
+        }
+        std::vector<std::string> texts = {*f.fallback};
+        for(const auto& v : f.byValue)
+        {
+            if(v)
+            {
+                texts.push_back(*v);
+            }
+        }
+        for(const std::string& text : texts)
+        {
+            const nlohmann::json recipe = nlohmann::json::parse(text, nullptr, false);
+            if(!recipe.is_object() && !recipe.is_null())
+            {
+                throw std::runtime_error(fWhere + ": '" + text + "' is not a JSON object or null");
+            }
+        }
     }
 }
 
@@ -347,9 +391,29 @@ void readTensors(Model& model, const YamlNode& node, const std::string& where)
         {
             t.when = readCondition(model, *when, tWhere + ".when");
         }
-        for(const YamlNode& d : entry.at("dims", tWhere).seq)
+        const YamlNode& dims = entry.at("dims", tWhere);
+        if(dims.isSeq())
         {
-            t.dims.push_back(readExpr(d, tWhere + ".dims"));
+            for(const YamlNode& d : dims.seq)
+            {
+                t.dims.push_back(readExpr(d, tWhere + ".dims"));
+            }
+        }
+        else
+        {
+            const std::string dWhere = tWhere + ".dims";
+            t.dimsAxis = requireAxis(model, dims.at("by", dWhere).asScalar(dWhere), dWhere);
+            const Axis& axis = model.axes[static_cast<std::size_t>(t.dimsAxis)];
+            t.dimsByValue.resize(axis.values.size());
+            for(const auto& [valueId, list] : dims.at("values", dWhere).map)
+            {
+                auto& out
+                    = t.dimsByValue[static_cast<std::size_t>(requireValue(axis, valueId, dWhere))];
+                for(const YamlNode& d : list.seq)
+                {
+                    out.push_back(readExpr(d, dWhere + "." + valueId));
+                }
+            }
         }
         const YamlNode& strides = entry.at("strides", tWhere);
         if(strides.isSeq())
@@ -477,6 +541,13 @@ void checkNames(const Model& model, const std::string& where)
         {
             check(e, "tensor " + t.id);
         }
+        for(const auto& list : t.dimsByValue)
+        {
+            for(const ShapeExpr& e : list)
+            {
+                check(e, "tensor " + t.id);
+            }
+        }
         for(const ShapeExpr& e : t.strides)
         {
             check(e, "tensor " + t.id);
@@ -588,7 +659,11 @@ Model parseModel(const std::string& text, const std::string& where)
     }
     if(const YamlNode* bindings = root.find("bindings"); bindings != nullptr)
     {
-        readBindings(model, *bindings, where + ": bindings");
+        readBindings(model, *bindings, where + ": bindings", model.bindings);
+    }
+    if(const YamlNode* fills = root.find("fills"); fills != nullptr)
+    {
+        readFills(model, *fills, where + ": fills");
     }
     if(const YamlNode* exclusions = root.find("schema_exclusions"); exclusions != nullptr)
     {

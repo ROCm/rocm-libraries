@@ -79,27 +79,32 @@ generation: {seed: 0, generator_version: 2}
     EXPECT_THROW(unknown.expand(model, mr::CaseScope(model, plain), extra), std::runtime_error);
 }
 
-TEST(TestModelRunnerGraph, SdpaForwardQuickCasesConvertToFlatbufferGraphs)
+TEST(TestModelRunnerGraph, QuickCasesOfEveryModelConvertToFlatbufferGraphs)
 {
-    const std::filesystem::path dir = mr::modelDirectory("sdpa_fwd");
-    const mr::Model model = mr::loadModel(dir);
-    const mr::GraphTemplate tmpl = mr::GraphTemplate::load(dir / "graph.template.json");
-    const mr::OpHooks* hooks = mr::findOpHooks(model.operation);
-    ASSERT_NE(hooks, nullptr);
-    for(const char* name : {"plan", "poc", "random"})
+    for(const char* op : {"sdpa_fwd", "pointwise"})
     {
-        SCOPED_TRACE(name);
-        auto generator = mr::makeGenerator(name, model, model.baseCase());
-        mr::Case c;
-        for(std::uint64_t i = 0; i < model.tierCounts[0]; ++i)
+        const std::filesystem::path dir = mr::modelDirectory(op);
+        const mr::Model model = mr::loadModel(dir);
+        const mr::GraphTemplate tmpl = mr::GraphTemplate::load(dir / "graph.template.json");
+        const mr::OpHooks* hooks = mr::findOpHooks(model.operation);
+        for(const char* name : {"plan", "poc", "random"})
         {
-            ASSERT_TRUE(generator->next(c));
-            const mr::CaseScope scope(model, c);
-            const mr::CaseExtras extras = hooks->extras(model, scope, mr::caseKeyOf(model, c));
-            const nlohmann::json graph = tmpl.expand(model, scope, extras.bindings);
-            flatbuffers::DetachedBuffer buffer;
-            ASSERT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(graph, buffer))
-                << mr::caseValues(model, c);
+            SCOPED_TRACE(std::string(op) + " " + name);
+            auto generator = mr::makeGenerator(name, model, model.baseCase());
+            mr::Case c;
+            for(std::uint64_t i = 0; i < model.tierCounts[0]; ++i)
+            {
+                ASSERT_TRUE(generator->next(c));
+                const mr::CaseScope scope(model, c);
+                const mr::CaseExtras extras
+                    = hooks != nullptr ? hooks->extras(model, scope, mr::caseKeyOf(model, c))
+                                       : mr::CaseExtras{};
+                const nlohmann::json graph = tmpl.expand(model, scope, extras.bindings);
+                flatbuffers::DetachedBuffer buffer;
+                ASSERT_TRUE(
+                    hipdnn_integration_tests::bundle::detail::buildGraphBuffer(graph, buffer))
+                    << mr::caseValues(model, c);
+            }
         }
     }
 }

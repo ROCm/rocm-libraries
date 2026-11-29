@@ -493,6 +493,16 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
             ${_external_category_args}
         )
         message(STATUS "Created ${PROJECT_NAME}-external-integration-check target")
+        if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+            foreach(_mr_tier quick standard comprehensive full)
+                hipdnn_add_model_runner_test(OP pointwise TIER ${_mr_tier}
+                    ENGINE         MIOPEN_ENGINE
+                    PLUGIN_TARGET  miopen_plugin
+                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/MIOPEN_ENGINE.toml
+                    INSTALL_SUBDIR miopen_plugin
+                )
+            endforeach()
+        endif()
 
         # This is a pre-registered CTest test (not a GTest binary), so it is
         # labeled via apply_ctest_category_labels()/test_categories_external.yaml.

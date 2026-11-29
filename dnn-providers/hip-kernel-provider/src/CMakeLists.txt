@@ -433,6 +433,16 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             TEST_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_StandalonePointwise.toml
             ${_pointwise_external_category_args}
         )
+        if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+            foreach(_mr_tier quick standard comprehensive full)
+                hipdnn_add_model_runner_test(OP pointwise TIER ${_mr_tier}
+                    ENGINE         "hipkernel:StandalonePointwise"
+                    PLUGIN_TARGET  hip_kernel_provider
+                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_StandalonePointwise.toml
+                    INSTALL_SUBDIR hip_kernel_provider
+                )
+            endforeach()
+        endif()
     elseif(HIPDNN_ENABLE_KERNEL_INGESTOR AND NOT _pointwise_available)
         message(STATUS
             "hipkernel:StandalonePointwise is not shipped by this descriptor configuration - skipping standalone-pointwise-external-integration-check")

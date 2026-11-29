@@ -13,6 +13,7 @@
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
+#include <nlohmann/json.hpp>
 
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
@@ -184,6 +185,55 @@ TEST(TestModelRunnerModel, RejectsUnknownNamesAndBadBases)
     EXPECT_THROW(mr::parseModel(badBase, "unit"), std::runtime_error);
 }
 
+TEST(TestModelRunnerModel, DimsByAxisValueAndFills)
+{
+    const char* const text = R"MODEL(
+operation: Unit
+axes:
+  - id: rank
+    base: r2
+    values: [{id: r1, usage: common}, {id: r2, usage: common}]
+  - id: kind
+    base: plain
+    values: [{id: plain, usage: common}, {id: positive, usage: common}]
+data_types: {fp32: float}
+tensors:
+  - id: X
+    uid: 1
+    dims: {by: rank, values: {r1: ["6"], r2: ["2", "3"]}}
+    strides: "strides(perm, 0, 1)"
+    dtype: {value: fp32}
+variables:
+  perm: {by: rank, values: {r1: "1", r2: "21"}}
+fills:
+  X: {by: kind, values: {positive: '{"kind": "free", "lo": 0.5, "hi": 1}'}}
+tiers: {quick: 1, standard: 1, comprehensive: 1, full: 4}
+generation: {seed: 0, generator_version: 2}
+)MODEL";
+    const mr::Model model = mr::parseModel(text, "unit");
+    mr::Case c = model.baseCase();
+    const auto x2 = mr::CaseScope(model, c).tensor(model.tensors[0]);
+    ASSERT_TRUE(x2.has_value());
+    EXPECT_EQ(x2->dims, (std::vector<std::int64_t>{2, 3}));
+    EXPECT_EQ(x2->strides, (std::vector<std::int64_t>{1, 2}));
+    c[0] = 0;
+    const auto x1 = mr::CaseScope(model, c).tensor(model.tensors[0]);
+    ASSERT_TRUE(x1.has_value());
+    EXPECT_EQ(x1->dims, (std::vector<std::int64_t>{6}));
+
+    ASSERT_EQ(model.fills.size(), 1u);
+    EXPECT_EQ(mr::CaseScope(model, c).binding(model.fills[0]), "null");
+    c[1] = 1;
+    EXPECT_EQ(nlohmann::json::parse(mr::CaseScope(model, c).binding(model.fills[0]))["lo"], 0.5);
+
+    std::string badFill = text;
+    badFill.replace(badFill.find("  X: {by: kind"), 4, "  Y:");
+    EXPECT_THROW(mr::parseModel(badFill, "unit"), std::runtime_error);
+    std::string notJson = text;
+    notJson.replace(notJson.find("'{\"kind\""), 1, "'x");
+    EXPECT_THROW(mr::parseModel(notJson, "unit"), std::runtime_error);
+}
+
 TEST(TestModelRunnerGenerators, TwoGenerationsGiveIdenticalListsOfValidCases)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
@@ -337,33 +387,40 @@ TEST(TestModelRunnerTiers, ModelByteChangeFailsUntilFingerprintIsUpdated)
     EXPECT_NO_THROW(mr::checkFingerprint(mr::loadModel(dir), dir));
 }
 
-TEST(TestModelRunnerInstalledModels, SdpaForwardQuickTierHasValidCasesWithShapes)
+TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShapes)
 {
-    for(const char* op : {"_selftest", "sdpa_fwd"})
+    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise"})
     {
         SCOPED_TRACE(op);
         const std::filesystem::path dir = mr::modelDirectory(op);
         const mr::Model model = mr::loadModel(dir);
         EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
     }
-    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_fwd"));
-    for(const char* name : GENERATORS)
+    for(const char* op : {"sdpa_fwd", "pointwise"})
     {
-        SCOPED_TRACE(name);
-        auto generator = mr::makeGenerator(name, model, model.baseCase());
-        mr::Case c;
-        for(std::uint64_t i = 0; i < model.tierCounts[0]; ++i)
+        const mr::Model model = mr::loadModel(mr::modelDirectory(op));
+        for(const char* name : GENERATORS)
         {
-            ASSERT_TRUE(generator->next(c));
-            ASSERT_LT(mr::firstViolatedRule(model, c), 0);
-            const mr::CaseScope scope(model, c);
-            for(const mr::TensorDef& t : model.tensors)
+            SCOPED_TRACE(std::string(op) + " " + name);
+            auto generator = mr::makeGenerator(name, model, model.baseCase());
+            mr::Case c;
+            for(std::uint64_t i = 0; i < model.tierCounts[0]; ++i)
             {
-                ASSERT_NO_THROW(scope.tensor(t)) << t.id << " " << mr::caseValues(model, c);
-            }
-            for(const mr::Binding& b : model.bindings)
-            {
-                ASSERT_NO_THROW(scope.binding(b)) << b.id;
+                ASSERT_TRUE(generator->next(c));
+                ASSERT_LT(mr::firstViolatedRule(model, c), 0);
+                const mr::CaseScope scope(model, c);
+                for(const mr::TensorDef& t : model.tensors)
+                {
+                    ASSERT_NO_THROW(scope.tensor(t)) << t.id << " " << mr::caseValues(model, c);
+                }
+                for(const mr::Binding& b : model.bindings)
+                {
+                    ASSERT_NO_THROW(scope.binding(b)) << b.id;
+                }
+                for(const mr::Binding& f : model.fills)
+                {
+                    ASSERT_NO_THROW(scope.binding(f)) << f.id;
+                }
             }
         }
     }

@@ -79,6 +79,10 @@ struct TensorDef
     // The tensor exists only when this holds; an empty condition always holds.
     Condition when;
     std::vector<ShapeExpr> dims;
+    // With dimsAxis >= 0, the dims list comes from dimsByValue at the case's value of that axis,
+    // and `dims` is not used.
+    int dimsAxis = -1;
+    std::vector<std::vector<ShapeExpr>> dimsByValue;
     // Either one strides(perm, pad, view) form or one expression per dimension.
     std::vector<ShapeExpr> strides;
     // The data type: the value of dtypeAxis, else the fixed value id dtypeValue.
@@ -125,6 +129,9 @@ struct Model
     std::vector<Variable> variables;
     std::vector<TensorDef> tensors;
     std::vector<Binding> bindings;
+    // Input fill recipes: a binding per tensor id whose value is a fill recipe in JSON, or null
+    // for the default fill.
+    std::vector<Binding> fills;
     // Data-type value id to the graph JSON data-type name.
     std::map<std::string, std::string> dataTypes;
     std::vector<NamedBase> namedBases;
