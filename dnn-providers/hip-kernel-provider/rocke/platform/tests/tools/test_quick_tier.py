@@ -52,31 +52,19 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry: on Windows, the entries registered
-# since the Windows times were recorded, until a Windows CI log records them
-# (check_entry_times.py record --column windows), and rocke_ir_serialize_roundtrip,
-# recorded at 3.7 s there, over quick's 2 s item budget until it gets cheaper
-# there or moves to standard. A Windows rocke_entry_time_check fails on each of
-# these. Burn entries down, never add one: a new gap fails here, and so does a
-# listed one that no longer fails.
+# What each column fails today, by entry, on Windows:
+# - rocke_engine_modules_check skips there (a Windows provider build makes no
+#   engine modules and no shared engine), so no Windows CI log has a passed run
+#   of it to record;
+# - rocke_contracts_pytest, a quick pytest entry over quick's 2 s item budget as
+#   a whole there, has no test times: CI's Windows logs carry no pytest
+#   --durations report to record them from.
+# A Windows rocke_entry_time_check fails on each of these. Burn entries down,
+# never add one: a new gap fails here, and so does a listed one that no longer
+# fails.
 _KNOWN_GAPS = {
     "linux": frozenset(),
-    "windows": frozenset(
-        {
-            "rocke_attention_dense_gfx950_spec",
-            "rocke_contracts_pytest",
-            "rocke_engine_modules_check",
-            "rocke_entry_time_check",
-            "rocke_ir_serialize_roundtrip",
-            "rocke_library_dsa_pytest",
-            "rocke_library_host_pytest",
-            "rocke_platform_gpu_pytest",
-            "rocke_sha256",
-            "rocke_spec_refusal_guards",
-            "rocke_tiling_backend_width_pytest",
-            "rocke_value_names",
-        }
-    ),
+    "windows": frozenset({"rocke_contracts_pytest", "rocke_engine_modules_check"}),
 }
 
 
