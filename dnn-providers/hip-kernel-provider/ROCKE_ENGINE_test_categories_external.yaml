@@ -157,7 +157,6 @@ test_categories:
       - "rocke_python_import_smoke"
       # Skips, with the build's reason, where the build made no engine modules.
       - "rocke_engine_modules_check"
-      - "rocke_contracts_pytest"
     labels:
       - "quick"
       - "pre-commit"
@@ -207,6 +206,9 @@ test_categories:
       - "rocke_library_mla_pytest"
       - "rocke_library_dsa_pytest"
       - "rocke_library_sdpa_pytest"
+      # The builder-surface contract: over quick's item budget as a whole on
+      # Windows, and no CI log records its test times there yet.
+      - "rocke_contracts_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
       # parser ignores a listed name that has no registered test.
       - "rocke_library_attention_builds_pytest"

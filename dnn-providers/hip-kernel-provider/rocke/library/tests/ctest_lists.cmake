@@ -581,16 +581,17 @@ rocke_library_pytest_entry(rocke_library_mla_pytest
   TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
 
 # The builder-surface contract: every builder another project names still
-# imports, takes (spec, *, arch) and carries its required fields. A quick
-# entry over quick's item budget as a whole on Windows (interpreter start-up
-# and collection), so it prints every test's time: check_entry_times.py record
-# reads them from the CI log and judges each test against the item budget.
+# imports, takes (spec, *, arch) and carries its required fields. A standard
+# entry: on Windows it takes over quick's item budget as a whole (interpreter
+# start-up and collection). It prints every test's time, so
+# check_entry_times.py record can read them from a CI log, and the time check
+# can judge each test against quick's item budget.
 rocke_library_pytest_entry(rocke_contracts_pytest
   TESTS contracts/test_builder_surface.py
   ARGUMENTS -v -rs --timeout=30 --durations=0 --durations-min=0
   LABELS ckc python host standard
   PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 rocke_library_pytest_entry(rocke_reference_common_pytest WORKERS
   TESTS test_reference_common.py
