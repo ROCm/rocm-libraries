@@ -345,8 +345,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             gfx1250InsertWaitAluOptions(moduleOptions.EnableESM2TrackValuVsrc)));
     }
 
-    mpm.addPass(createFunctionToModuleAdaptor(
-        createInsertCoexecHazardPass(/*abortOnInPlaceAccumulation=*/false)));
+    mpm.addPass(createFunctionToModuleAdaptor(createInsertCoexecHazardPass()));
 
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));

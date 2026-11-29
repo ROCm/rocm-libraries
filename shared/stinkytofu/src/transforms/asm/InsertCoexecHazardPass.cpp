@@ -362,8 +362,9 @@ bool transOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) 
 class InsertCoexecHazardPass : public StinkyInstPass {
    public:
     static char ID;
-    explicit InsertCoexecHazardPass(bool abortOnInPlaceAccumulation)
-        : abortOnInPlaceAccumulation_(abortOnInPlaceAccumulation) {}
+    explicit InsertCoexecHazardPass(bool checkInPlaceAccumulation, bool abortOnInPlaceAccumulation)
+        : checkInPlaceAccumulation_(checkInPlaceAccumulation),
+          abortOnInPlaceAccumulation_(abortOnInPlaceAccumulation) {}
 
     const char* getName() const override {
         return "InsertCoexecHazardPass";
@@ -475,7 +476,8 @@ class InsertCoexecHazardPass : public StinkyInstPass {
         // v_nops are stripped upstream by StinkyRemoveNopPass; this pass counts the
         // remaining (deliberate, scheduler-placed) fillers and tops up the shortfall.
         InPlaceReport inPlaceReport;
-        InPlaceReport* report = abortOnInPlaceAccumulation_ ? nullptr : &inPlaceReport;
+        InPlaceReport* report =
+            checkInPlaceAccumulation_ && !abortOnInPlaceAccumulation_ ? &inPlaceReport : nullptr;
         for (BasicBlock& bb : func) {
             for (auto it = bb.begin(); it != bb.end();) {
                 auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
@@ -484,7 +486,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                     continue;
                 }
 
-                if (isGfx125(archId_) && isAnyWmma(*inst))
+                if (checkInPlaceAccumulation_ && isGfx125(archId_) && isAnyWmma(*inst))
                     checkInPlaceAccumulation(func, bb, *inst, abortOnInPlaceAccumulation_, report);
 
                 int toInsert = 0;
@@ -518,7 +520,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 ++it;
             }
         }
-        if (report) printInPlaceSummary(func, *report);
+        if (checkInPlaceAccumulation_ && report) printInPlaceSummary(func, *report);
     }
 
     int hazardFor(BasicBlock& bb, const StinkyInstruction& consumer, ProducerKind kind,
@@ -538,6 +540,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
 
     GfxArchID archId_ = GfxArchID{};
     const HWModel* hw_ = nullptr;
+    bool checkInPlaceAccumulation_;
     bool abortOnInPlaceAccumulation_;
 };
 
@@ -546,7 +549,9 @@ char InsertCoexecHazardPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createInsertCoexecHazardPass(bool abortOnInPlaceAccumulation) {
-    return std::make_unique<InsertCoexecHazardPass>(abortOnInPlaceAccumulation);
+std::unique_ptr<Pass> createInsertCoexecHazardPass(bool checkInPlaceAccumulation,
+                                                   bool abortOnInPlaceAccumulation) {
+    return std::make_unique<InsertCoexecHazardPass>(checkInPlaceAccumulation,
+                                                    abortOnInPlaceAccumulation);
 }
 }  // namespace stinkytofu

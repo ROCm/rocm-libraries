@@ -1,4 +1,4 @@
-# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=reportOnly 2>&1
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=checkInPlaceAccumulation,reportOnly 2>&1
 #
 # gfx1250 requires a WMMA that takes the previous WMMA's D through the C
 # fast-forward path to write a different accumulator (d1 = A*B + d0), unless its
@@ -12,10 +12,10 @@
 # a branch, does not break the chain. Non-XDL WMMAs (FP32 input, gfx12-era
 # 16x16x16) follow the same rules but only warn: the rule is unconfirmed for them.
 #
-# reportOnly reports a broken rule as a violation and goes on, so every case runs in
-# one file; wmma_accum_in_place_abort.stir covers the default, which stops codegen.
-# A paired chain that continues from another block cannot be checked and is only
-# a warning.
+# checkInPlaceAccumulation opts into this analysis. reportOnly reports a broken
+# rule as a violation and goes on, so every case runs in one file;
+# wmma_accum_in_place_abort.stir covers the aborting mode. A paired chain that
+# continues from another block cannot be checked and is only a warning.
 
 #===----------------------------------------------------------------------===#
 # Rule 1: no exception, switch the accumulator.

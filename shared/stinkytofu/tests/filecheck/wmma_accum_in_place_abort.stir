@@ -1,9 +1,9 @@
-# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass 2>&1
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass=checkInPlaceAccumulation 2>&1
 # XFAIL: report_fatal_error aborts stinkytofu-opt.
 #
-# Without reportOnly, a broken in-place WMMA accumulation rule stops codegen at
-# the first case, so the second function is never checked. A non-XDL WMMA only
-# warns, so codegen goes on past it.
+# With checkInPlaceAccumulation and without reportOnly, a broken in-place WMMA
+# accumulation rule stops codegen at the first case, so the second function is
+# never checked. A non-XDL WMMA only warns, so codegen goes on past it.
 
 #--- f32 has no exception, but the rule is unconfirmed for non-XDL WMMAs.
 # CHECK: warning: WMMA in function "non_xdl" block "entry"
