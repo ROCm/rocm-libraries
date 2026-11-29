@@ -1182,7 +1182,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         //   workgroups, the split count rounded up to a power of two;
         // - long ranges, where the paged instances run every warp on tiles of its own
         //   (8 tiles or more a split): a grid of at most 256 workgroups, or half of it when
-        //   that makes the splits long enough; 512 workgroups while a split has 10 to 32
+        //   that makes the splits long enough; 512 workgroups while a split has 10 to 72
         //   tiles (longer splits are bound by memory, which more workgroups do not help)
         //   and would have 28 or more on the narrower grid;
         // - very long ranges of a few sequences leave most of that grid idle: there the paged
@@ -1200,7 +1200,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
             constexpr int kLongWorkgroup     = 256;
             constexpr int kLongTiles         = 8;  // a split
             constexpr int kWideTiles         = 10; // a split, from which the grid may be wide
-            constexpr int kWideTilesEnd      = 32;
+            constexpr int kWideTilesEnd      = 72;
             constexpr int kWideFromLongTiles = 28; // a split on the 256-workgroup grid
             constexpr int kGroupedTiles      = 512;
             constexpr int kMaxClusters       = 8; // a tile
