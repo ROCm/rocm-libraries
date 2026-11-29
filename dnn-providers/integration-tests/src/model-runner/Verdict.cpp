@@ -3,6 +3,8 @@
 
 #include "model-runner/Verdict.hpp"
 
+#include <algorithm>
+
 namespace hipdnn_integration_tests::model_runner
 {
 namespace
@@ -12,6 +14,25 @@ namespace
 std::string firstLine(const std::string& text)
 {
     return text.substr(0, text.find('\n'));
+}
+
+// The non-empty lines of a report joined by " | ", at most 1000 characters, so that a record stays on
+// one line.
+std::string joinedLines(const std::string& text)
+{
+    std::string out;
+    std::size_t start = 0;
+    while(start <= text.size() && out.size() < 1000)
+    {
+        const std::size_t end = std::min(text.find('\n', start), text.size());
+        const std::string line = text.substr(start, end - start);
+        if(line.find_first_not_of(" \t\r") != std::string::npos)
+        {
+            out += (out.empty() ? "" : " | ") + line;
+        }
+        start = end + 1;
+    }
+    return out.substr(0, 1000);
 }
 
 VerdictResult failed(const char* cause, const std::string& detail)
@@ -69,7 +90,9 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     }
     if(!outcome.mismatches.empty())
     {
-        return failed("mismatch", outcome.mismatches.front());
+        VerdictResult result = failed("mismatch", "");
+        result.detail = joinedLines(outcome.mismatches.front());
+        return result;
     }
     if(!outcome.compared)
     {

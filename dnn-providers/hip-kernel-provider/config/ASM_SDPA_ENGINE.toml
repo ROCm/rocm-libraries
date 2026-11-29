@@ -138,3 +138,11 @@ filters = [
     "full_SdpaFwdPlan_AmaxO_Dq_Dk_Dv.bf16_c536156446281786",
 ]
 reason = "ALMIOPEN-3132: no reference accepts a Q, K or V descale on non-fp8 inputs, so the result cannot be checked"
+
+# -- Model runner --
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F2"
+op = "sdpa_bwd"
+cause = "reference"
+reason = "an unscaled SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
+when = { scale_source = "unset" }

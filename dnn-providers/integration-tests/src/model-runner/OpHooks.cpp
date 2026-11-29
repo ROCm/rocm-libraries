@@ -10,9 +10,9 @@ namespace hipdnn_integration_tests::model_runner
 
 const OpHooks* findOpHooks(const std::string& operation)
 {
-    if(operation == "SdpaFwd")
+    if(operation == "SdpaFwd" || operation == "SdpaBwd")
     {
-        return &ops::sdpaFwdHooks();
+        return &ops::sdpaHooks();
     }
     return nullptr;
 }

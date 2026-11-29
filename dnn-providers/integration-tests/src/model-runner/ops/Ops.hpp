@@ -8,6 +8,6 @@
 namespace hipdnn_integration_tests::model_runner::ops
 {
 
-const OpHooks& sdpaFwdHooks();
+const OpHooks& sdpaHooks();
 
 } // namespace hipdnn_integration_tests::model_runner::ops

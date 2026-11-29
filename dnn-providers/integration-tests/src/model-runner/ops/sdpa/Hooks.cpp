@@ -7,6 +7,7 @@
 #include <functional>
 #include <iomanip>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -22,12 +23,14 @@ namespace hipdnn_integration_tests::model_runner::ops
 namespace
 {
 
+// The value id of the axis, or an empty string when the model has no such axis or the case
+// does not hold it.
 std::string valueOf(const Model& model, const Case& c, const std::string& axisId)
 {
     const int a = model.axisIndex(axisId);
     if(a < 0)
     {
-        throw std::runtime_error("SdpaFwd hooks: the model has no axis " + axisId);
+        return {};
     }
     const int v = c[static_cast<std::size_t>(a)];
     return v == INACTIVE
@@ -99,7 +102,9 @@ std::vector<std::int64_t> offsets(const std::vector<std::int64_t>& len, std::int
     return out;
 }
 
-class SdpaFwdHooks final : public OpHooks
+// The hooks of the SDPA forward and backward models. A setting that a model does not have takes
+// its default.
+class SdpaHooks final : public OpHooks
 {
 public:
     CaseExtras extras(const Model& model, const CaseScope& scope, std::uint64_t key) const override
@@ -110,12 +115,18 @@ public:
             const TensorDef* def = findTensor(model, id);
             if(def == nullptr)
             {
-                throw std::runtime_error(std::string("SdpaFwd hooks: the model has no tensor ")
-                                         + id);
+                throw std::runtime_error(std::string("SDPA hooks: the model has no tensor ") + id);
             }
             return def->uid;
         };
-        const auto shape = [&](const char* id) { return scope.tensor(*findTensor(model, id)); };
+        const auto shape = [&](const char* id) -> std::optional<TensorShape> {
+            const TensorDef* def = findTensor(model, id);
+            if(def == nullptr)
+            {
+                return std::nullopt;
+            }
+            return scope.tensor(*def);
+        };
 
         CaseExtras out;
         const std::int64_t b = var("B");
@@ -161,6 +172,7 @@ public:
                   ? (valueOf(model, c, "dropout_probability") == "zero" ? "0.0" : "0.1")
                   : "null";
         out.bindings["dropout_scale"] = "1.0";
+        out.bindings["dropout_scale_inv"] = "1.0";
         if(dropout == "random")
         {
             out.inputs[uid("DropoutSeed")] = valuesRecipe(std::vector<std::int64_t>{1234}, true);
@@ -211,7 +223,8 @@ public:
             }
         }
 
-        if(valueOf(model, c, "batch_packing") != "padded")
+        const std::string packing = valueOf(model, c, "batch_packing");
+        if(!packing.empty() && packing != "padded")
         {
             const std::pair<const char*, const char*> packed[] = {{"OffsetQ", "Q"},
                                                                   {"OffsetK", "K"},
@@ -230,7 +243,7 @@ public:
                     = valuesRecipe(offsets(kv ? lenKv : lenQ, tensor->strides[2]), false);
             }
         }
-        else if(variable)
+        else if(variable && model.operation == "SdpaFwd")
         {
             for(const char* id : {"Stats", "Max", "SumExp"})
             {
@@ -246,9 +259,9 @@ public:
 
 } // namespace
 
-const OpHooks& sdpaFwdHooks()
+const OpHooks& sdpaHooks()
 {
-    static const SdpaFwdHooks hooks;
+    static const SdpaHooks hooks;
     return hooks;
 }
 

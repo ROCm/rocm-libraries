@@ -4,7 +4,7 @@
 # SDPA forward model for hipdnn_model_runner_tests.
 # Each axis is one setting of the graph. Each value has a usage label: common, rare or fringe.
 # Every combination that no rule forbids is a valid graph. The runner builds the graph from
-# graph.template.json. ops/sdpa_fwd/Hooks.cpp supplies the floating-point attributes and the
+# graph.template.json. ops/sdpa/Hooks.cpp supplies the floating-point attributes and the
 # values of the index tensors (sequence lengths, ragged offsets, page tables).
 # After you edit this file, write the new fingerprint to fingerprint.txt.
 operation: SdpaFwd

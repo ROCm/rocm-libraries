@@ -102,7 +102,7 @@ tier increment. The labels are the tier labels, `model_runner`, the operation an
 ## SDPA forward
 
 The model is `models/sdpa-fwd/`. It has 50 settings, for example the data types, head sizes,
-dimension orders, masks, bias, dropout, paged K and V, and ragged batches. `ops/sdpa_fwd/Hooks.cpp`
+dimension orders, masks, bias, dropout, paged K and V, and ragged batches. `ops/sdpa/Hooks.cpp`
 gives the values of the index tensors (sequence lengths, ragged offsets, page tables) and the
 floating-point attributes.
 
@@ -181,3 +181,27 @@ CTests:
 `descriptors/rocKE/gfx950_conv_fwd_aot`.
 `hipkernel_Gfx950ConvFwdAot.toml` names the base `nhwc_fp16`, because the engine accepts only 2D
 channels-last fp16 and bf16 graphs.
+
+## SDPA backward
+
+The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
+the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
+the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
+padding with per-batch sequence lengths, dropout with a caller mask, and the value range of V.
+The model holds only graphs that both references support.
+
+O and Stats are not filled. The input fill runs the SDPA forward of the filled Q, K and V
+through a reference executor and writes its O and Stats. The pack uses the hooks of the SDPA
+forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
+default in the hooks.
+
+SDPA backward outputs get the default SDPA tolerance of the bundle harness.
+
+CTests:
+
+| Test | Engine | Tiers |
+|---|---|---|
+| `hipdnn_model_runner_sdpa_bwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
+| `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
+
+The engine tests need `HIPDNN_ENABLE_SDPA=ON` and the target `asm_kernel_kpack`.

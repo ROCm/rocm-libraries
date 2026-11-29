@@ -475,13 +475,15 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
         )
         if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
-            foreach(_mr_tier quick standard comprehensive full)
-                hipdnn_add_model_runner_test(OP sdpa_fwd TIER ${_mr_tier}
-                    ENGINE         ASM_SDPA_ENGINE
-                    PLUGIN_TARGET  hip_kernel_provider
-                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
-                    INSTALL_SUBDIR hip_kernel_provider
-                )
+            foreach(_mr_op sdpa_fwd sdpa_bwd)
+                foreach(_mr_tier quick standard comprehensive full)
+                    hipdnn_add_model_runner_test(OP ${_mr_op} TIER ${_mr_tier}
+                        ENGINE         ASM_SDPA_ENGINE
+                        PLUGIN_TARGET  hip_kernel_provider
+                        TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
+                        INSTALL_SUBDIR hip_kernel_provider
+                    )
+                endforeach()
             endforeach()
         endif()
 

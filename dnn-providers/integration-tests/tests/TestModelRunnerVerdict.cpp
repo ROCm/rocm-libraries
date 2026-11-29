@@ -68,10 +68,10 @@ TEST(TestModelRunnerVerdict, OracleSupportedAcceptedComparesOutputs)
     expectVerdict(mr::verdictOf(acceptedAndCompared(), NONE), "PASS", "accepted", false);
 
     mr::CaseOutcome mismatch = acceptedAndCompared();
-    mismatch.mismatches = {"uid=3 differs\nmore lines"};
+    mismatch.mismatches = {"\nuid=3 differs\n\nmax abs diff 0.5\n"};
     const mr::VerdictResult result = mr::verdictOf(mismatch, NONE);
     expectVerdict(result, "FAIL", "mismatch", true);
-    EXPECT_EQ(result.detail, "uid=3 differs");
+    EXPECT_EQ(result.detail, "uid=3 differs | max abs diff 0.5");
 }
 
 TEST(TestModelRunnerVerdict, DeclinePassesUnlessTheLedgerOrAPinNamesTheEngine)

@@ -5,3 +5,10 @@
 
 [meta]
 version = 1
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F3"
+op = "sdpa_bwd"
+cause = "reference"
+reason = "the GPU and CPU references differ by up to 1.2e-4 on long fp32 SDPA backward reductions; the fp32 tolerance is 1e-5"
+when = { dtype_io = "fp32", size_class = ["medium", "large"] }

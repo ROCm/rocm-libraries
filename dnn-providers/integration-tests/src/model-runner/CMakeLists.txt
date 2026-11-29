@@ -52,7 +52,7 @@ add_library(hipdnn_model_runner_core STATIC
     detail/CaseBuilder.cpp
     detail/Sampler.cpp
     detail/Yaml.cpp
-    ops/sdpa_fwd/Hooks.cpp
+    ops/sdpa/Hooks.cpp
 )
 target_include_directories(hipdnn_model_runner_core PUBLIC ${_it_src})
 target_include_directories(hipdnn_model_runner_core SYSTEM PRIVATE ${_it_src}/third-party/tomlplusplus)

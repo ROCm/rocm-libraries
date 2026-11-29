@@ -397,14 +397,14 @@ TEST(TestModelRunnerTiers, ModelByteChangeFailsUntilFingerprintIsUpdated)
 
 TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShapes)
 {
-    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd"})
+    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
     {
         SCOPED_TRACE(op);
         const std::filesystem::path dir = mr::modelDirectory(op);
         const mr::Model model = mr::loadModel(dir);
         EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
     }
-    for(const char* op : {"sdpa_fwd", "pointwise", "conv_fwd"})
+    for(const char* op : {"sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
     {
         const mr::Model model = mr::loadModel(mr::modelDirectory(op));
         for(const char* name : GENERATORS)

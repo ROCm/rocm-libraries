@@ -1,0 +1,374 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# SDPA backward model for hipdnn_model_runner_tests.
+# Each axis is one setting of the graph. Each value has a usage label: common, rare or fringe.
+# Every combination that no rule forbids is a valid graph. The runner builds the graph from
+# graph.template.json. ops/sdpa/Hooks.cpp supplies the floating-point attributes, the diagonal
+# band and the values of the sequence-length tensors. The input fill computes O and Stats from
+# the forward of the filled Q, K and V.
+# After you edit this file, write the new fingerprint to fingerprint.txt.
+operation: SdpaBwd
+
+axes:
+  # Data types. Q, K, V, O, dO, dQ, dK and dV have one data type.
+  - id: dtype_io
+    base: bf16
+    values:
+      - {id: fp32, usage: rare}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+
+  # Padding of each batch to per-batch sequence lengths.
+  - id: sequence_lengths
+    base: uniform
+    values:
+      - {id: uniform, usage: common}
+      - {id: variable, usage: rare}
+  - id: per_seq_len_q
+    parent: {sequence_lengths: [variable]}
+    base: all_full
+    values:
+      - {id: all_full, usage: common}
+      - {id: all_equal_partial, usage: common}
+      - {id: mixed, usage: common}
+      - {id: some_zero, usage: rare}
+  - id: per_seq_len_kv
+    parent: {sequence_lengths: [variable]}
+    base: all_full
+    values:
+      - {id: all_full, usage: common}
+      - {id: all_equal_partial, usage: common}
+      - {id: mixed, usage: common}
+      - {id: some_zero, usage: rare}
+
+  # Sizes. The size class gives the value of "many".
+  - id: batch_size
+    base: many
+    values:
+      - {id: one, usage: common}
+      - {id: many, usage: common}
+  - id: seq_q
+    base: many
+    values:
+      - {id: one, usage: common}
+      - {id: many, usage: common}
+  - id: seq_kv
+    base: many
+    values:
+      - {id: one, usage: common}
+      - {id: many, usage: common}
+  - id: seq_q_vs_seq_kv
+    base: equal
+    values:
+      - {id: shorter, usage: common}
+      - {id: equal, usage: common}
+      - {id: longer, usage: common}
+  - id: q_heads
+    base: many
+    values:
+      - {id: one, usage: rare}
+      - {id: many, usage: common}
+  - id: k_head_sharing
+    base: mha
+    values:
+      - {id: mha, usage: common}
+      - {id: gqa, usage: common}
+      - {id: mqa, usage: common}
+  - id: v_head_sharing
+    base: mha
+    values:
+      - {id: mha, usage: common}
+      - {id: gqa, usage: common}
+      - {id: mqa, usage: common}
+  - id: k_heads_vs_v_heads
+    base: equal
+    values:
+      - {id: equal, usage: common}
+      - {id: differ, usage: rare}
+  - id: head_dim_qk
+    base: d128
+    values: &head_dims
+      - {id: d40, usage: rare}
+      - {id: d64, usage: common}
+      - {id: d96, usage: rare}
+      - {id: d128, usage: common}
+      - {id: d192, usage: common}
+      - {id: d256, usage: rare}
+  - {id: head_dim_v, base: d128, values: *head_dims}
+
+  # Memory layout. other_permutation stores S, B, H, D from the outside in.
+  - id: dim_order_q
+    base: bhsd
+    values: &dim_orders
+      - {id: bhsd, usage: common}
+      - {id: bshd, usage: common}
+      - {id: other_permutation, usage: rare}
+      - {id: bsdh, usage: rare}
+  - {id: dim_order_k, base: bhsd, values: *dim_orders}
+  - {id: dim_order_v, base: bhsd, values: *dim_orders}
+  - {id: dim_order_o, base: bhsd, values: *dim_orders}
+  - {id: dim_order_do, base: bhsd, values: *dim_orders}
+  # dQ, dK and dV have the dimension order of Q, K and V, or BHSD.
+  - id: gradient_dim_order
+    base: like_inputs
+    values:
+      - {id: like_inputs, usage: common}
+      - {id: bhsd, usage: rare}
+  - id: strides_q
+    base: packed
+    values: &stride_classes
+      - {id: packed, usage: common}
+      - {id: padded, usage: common}
+      - {id: non_contiguous_view, usage: rare}
+  - {id: strides_k, base: packed, values: *stride_classes}
+  - {id: strides_v, base: packed, values: *stride_classes}
+  - {id: strides_o, base: packed, values: *stride_classes}
+  - {id: strides_do, base: packed, values: *stride_classes}
+
+  # Masks.
+  - id: causal_mask
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: present, usage: common}
+  - id: causal_alignment
+    parent: {causal_mask: [present]}
+    base: top_left
+    values:
+      - {id: top_left, usage: common}
+      - {id: bottom_right, usage: common}
+  - id: sliding_window
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: present, usage: common}
+  - id: window_alignment
+    parent: {sliding_window: [present]}
+    base: top_left
+    values:
+      - {id: top_left, usage: common}
+      - {id: bottom_right, usage: common}
+  - id: window_left
+    parent: {sliding_window: [present]}
+    base: partial
+    values:
+      - {id: zero, usage: rare}
+      - {id: partial, usage: common}
+      - {id: whole_span, usage: common}
+  - id: window_right
+    parent: {sliding_window: [present]}
+    base: zero
+    values:
+      - {id: zero, usage: common}
+      - {id: partial, usage: common}
+      - {id: whole_span, usage: rare}
+  - id: bias
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: present, usage: common}
+  - id: bias_broadcast
+    parent: {bias: [present]}
+    base: none
+    values:
+      - {id: none, usage: common}
+      - {id: batch_or_heads, usage: common}
+      - {id: batch_only, usage: common}
+      - {id: heads_only, usage: common}
+  - id: bias_dtype
+    parent: {bias: [present]}
+    base: bf16
+    values:
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+  - id: dbias_output
+    parent: {bias: [present]}
+    base: not_requested
+    values:
+      - {id: not_requested, usage: common}
+      - {id: requested, usage: common}
+  - id: alibi
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: present, usage: rare}
+
+  # Scale. An unset scale is 1.
+  - id: scale_source
+    base: attribute_value
+    values:
+      - {id: attribute_value, usage: common}
+      - {id: by_value_constant_tensor, usage: common}
+      - {id: unset, usage: rare}
+  - id: scale_value
+    parent: {scale_source: [attribute_value, by_value_constant_tensor]}
+    base: inverse_sqrt_d
+    values:
+      - {id: inverse_sqrt_d, usage: common}
+      - {id: other_positive, usage: common}
+
+  # Dropout with a mask and scales that the caller supplies.
+  - id: dropout
+    base: absent
+    values:
+      - {id: absent, usage: common}
+      - {id: caller_mask, usage: rare}
+
+  # Value range of V. positive is the D-term regime of the test plan.
+  - id: v_values
+    base: signed
+    values:
+      - {id: signed, usage: common}
+      - {id: positive, usage: common}
+
+# Concrete sizes. The size class is an axis: small is common, medium rare, large fringe.
+size_classes:
+  base: small
+  classes:
+    - {id: small, usage: common, values: {B_many: "2", H_many: "8", S_many: "64", S_short: "32"}}
+    - {id: medium, usage: rare, values: {B_many: "3", H_many: "16", S_many: "257", S_short: "129"}}
+    - {id: large, usage: fringe, values: {B_many: "2", H_many: "16", S_many: "512", S_short: "192"}}
+
+rules:
+  - id: D-REL-SEQ
+    forbid:
+      - {seq_q: one, seq_kv: many, seq_q_vs_seq_kv: [equal, longer]}
+      - {seq_q: many, seq_kv: one, seq_q_vs_seq_kv: [shorter, equal]}
+      - {seq_q: one, seq_kv: one, seq_q_vs_seq_kv: [shorter, longer]}
+  - id: D-REL-HEAD-SHARING
+    forbid:
+      - {q_heads: one, k_head_sharing: [gqa, mqa]}
+      - {q_heads: one, v_head_sharing: [gqa, mqa]}
+  - id: D-REL-K-V-HEADS
+    forbid:
+      - {k_head_sharing: mha, v_head_sharing: mha, k_heads_vs_v_heads: differ}
+      - {k_head_sharing: mqa, v_head_sharing: mqa, k_heads_vs_v_heads: differ}
+      - {k_head_sharing: mha, v_head_sharing: [gqa, mqa], k_heads_vs_v_heads: equal}
+      - {k_head_sharing: [gqa, mqa], v_head_sharing: mha, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: mqa, v_head_sharing: gqa, k_heads_vs_v_heads: equal}
+      - {k_head_sharing: gqa, v_head_sharing: mqa, k_heads_vs_v_heads: equal}
+  - id: D-REL-PER-SEQ-LEN
+    forbid:
+      - {batch_size: one, per_seq_len_q: [mixed, some_zero]}
+      - {batch_size: one, per_seq_len_kv: [mixed, some_zero]}
+      - {seq_q: one, per_seq_len_q: [all_equal_partial, mixed]}
+      - {seq_kv: one, per_seq_len_kv: [all_equal_partial, mixed]}
+  - id: D-REL-WINDOW
+    forbid:
+      - {seq_kv: one, window_left: partial}
+      - {seq_kv: one, window_right: partial}
+  - id: F-ONE-DIAGONAL
+    forbid:
+      - {causal_alignment: top_left, window_alignment: bottom_right}
+      - {causal_alignment: bottom_right, window_alignment: top_left}
+  # A causal mask sets the right bound of the band to 0.
+  - id: MR-CAUSAL-ONE-RIGHT-BOUND
+    forbid: {causal_mask: present, window_right: [partial, whole_span]}
+  # The gradient layout differs from the input layout only when an input is not BHSD.
+  - id: MR-GRADIENT-ORDER-DIFFERS
+    forbid:
+      - {gradient_dim_order: bhsd, dim_order_q: bhsd, dim_order_k: bhsd, dim_order_v: bhsd}
+  # The rules below keep each case inside what the references can check.
+  - id: MR-REF-ALIBI-TOP-LEFT-CAUSAL
+    forbid:
+      - {alibi: present, causal_mask: absent, sliding_window: absent}
+      - {alibi: present, causal_mask: absent, window_right: [partial, whole_span]}
+      - {alibi: present, causal_alignment: bottom_right}
+      - {alibi: present, window_alignment: bottom_right}
+
+data_types:
+  fp32: float
+  fp16: half
+  bf16: bfloat16
+  int32: int32
+
+variables:
+  B: {by: batch_size, values: {one: "1", many: B_many}}
+  H_q: {by: q_heads, values: {one: "1", many: H_many}}
+  gqa_v_divisor: {by: k_heads_vs_v_heads, values: {equal: "4", differ: "2"}}
+  H_k: {by: k_head_sharing, values: {mha: H_q, gqa: "H_q / 4", mqa: "1"}}
+  H_v: {by: v_head_sharing, values: {mha: H_q, gqa: "H_q / gqa_v_divisor", mqa: "1"}}
+  Sq_many: {by: seq_q_vs_seq_kv, values: {shorter: S_short, equal: S_many, longer: S_many}}
+  Skv_many: {by: seq_q_vs_seq_kv, values: {shorter: S_many, equal: S_many, longer: S_short}}
+  S_q: {by: seq_q, values: {one: "1", many: Sq_many}}
+  S_kv: {by: seq_kv, values: {one: "1", many: Skv_many}}
+  D_qk: {by: head_dim_qk, values: {d40: "40", d64: "64", d96: "96", d128: "128", d192: "192", d256: "256"}}
+  D_v: {by: head_dim_v, values: {d40: "40", d64: "64", d96: "96", d128: "128", d192: "192", d256: "256"}}
+  # Storage order, outermost first, as digits of the logical dimensions B=1, H=2, S=3, D=4.
+  perm_q: {by: dim_order_q, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
+  perm_k: {by: dim_order_k, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
+  perm_v: {by: dim_order_v, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
+  perm_o: {by: dim_order_o, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
+  perm_do: {by: dim_order_do, values: {bhsd: "1234", bshd: "1324", other_permutation: "3124", bsdh: "1342"}}
+  perm_dq: {by: gradient_dim_order, values: {bhsd: "1234"}, default: perm_q}
+  perm_dk: {by: gradient_dim_order, values: {bhsd: "1234"}, default: perm_k}
+  perm_dv: {by: gradient_dim_order, values: {bhsd: "1234"}, default: perm_v}
+  pad_q: {by: strides_q, values: {padded: "8"}, default: "0"}
+  pad_k: {by: strides_k, values: {padded: "8"}, default: "0"}
+  pad_v: {by: strides_v, values: {padded: "8"}, default: "0"}
+  pad_o: {by: strides_o, values: {padded: "8"}, default: "0"}
+  pad_do: {by: strides_do, values: {padded: "8"}, default: "0"}
+  view_q: {by: strides_q, values: {non_contiguous_view: "2"}, default: "1"}
+  view_k: {by: strides_k, values: {non_contiguous_view: "2"}, default: "1"}
+  view_v: {by: strides_v, values: {non_contiguous_view: "2"}, default: "1"}
+  view_o: {by: strides_o, values: {non_contiguous_view: "2"}, default: "1"}
+  view_do: {by: strides_do, values: {non_contiguous_view: "2"}, default: "1"}
+  bias_b: {by: bias_broadcast, values: {batch_or_heads: "1", batch_only: "1"}, default: B}
+  bias_h: {by: bias_broadcast, values: {batch_or_heads: "1", heads_only: "1"}, default: H_q}
+
+tensors:
+  - {id: K, uid: 0, dims: [B, H_k, S_kv, D_qk], strides: "strides(perm_k, pad_k, view_k)", dtype: dtype_io}
+  - {id: O, uid: 1, dims: [B, H_q, S_q, D_v], strides: "strides(perm_o, pad_o, view_o)", dtype: dtype_io}
+  - {id: Q, uid: 2, dims: [B, H_q, S_q, D_qk], strides: "strides(perm_q, pad_q, view_q)", dtype: dtype_io}
+  - {id: dK, uid: 3, dims: [B, H_k, S_kv, D_qk], strides: "strides(perm_dk, 0, 1)", dtype: dtype_io}
+  - {id: dQ, uid: 4, dims: [B, H_q, S_q, D_qk], strides: "strides(perm_dq, 0, 1)", dtype: dtype_io}
+  - {id: dV, uid: 5, dims: [B, H_v, S_kv, D_v], strides: "strides(perm_dv, 0, 1)", dtype: dtype_io}
+  - {id: V, uid: 6, dims: [B, H_v, S_kv, D_v], strides: "strides(perm_v, pad_v, view_v)", dtype: dtype_io}
+  - {id: dO, uid: 7, dims: [B, H_q, S_q, D_v], strides: "strides(perm_do, pad_do, view_do)", dtype: dtype_io}
+  - {id: Stats, uid: 8, dims: [B, H_q, S_q, "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
+  - id: Bias
+    uid: 9
+    when: {bias: present}
+    dims: [bias_b, bias_h, S_q, S_kv]
+    strides: "strides(1234, 0, 1)"
+    dtype: bias_dtype
+  - {id: SeqLenQ, uid: 10, when: {sequence_lengths: variable}, dims: [B, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int32}}
+  - {id: SeqLenKv, uid: 11, when: {sequence_lengths: variable}, dims: [B, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: int32}}
+  - {id: DropoutMask, uid: 12, when: {dropout: caller_mask}, dims: [B, H_q, S_q, S_kv], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
+  - {id: DropoutScale, uid: 13, when: {dropout: caller_mask}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
+  - {id: DropoutScaleInv, uid: 14, when: {dropout: caller_mask}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
+  - id: dBias
+    uid: 15
+    when: {dbias_output: requested}
+    dims: [bias_b, bias_h, S_q, S_kv]
+    strides: "strides(1234, 0, 1)"
+    dtype: bias_dtype
+  - {id: Scale, uid: 16, when: {scale_source: by_value_constant_tensor}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
+
+bindings:
+  io_data_type: {by: dtype_io, values: {fp32: float, fp16: half, bf16: bfloat16}}
+  padding_mask: {by: sequence_lengths, values: {uniform: "false", variable: "true"}}
+  alibi_mask: {by: alibi, values: {present: "true"}, default: "false"}
+
+fills:
+  V: {by: v_values, values: {positive: '{"kind": "free", "lo": 0, "hi": 1}'}}
+
+schema_exclusions:
+  - {field: SdpaBackwardAttributes.seed_tensor_uid, reason: "no reference reproduces the random stream of Philox dropout"}
+  - {field: SdpaBackwardAttributes.offset_tensor_uid, reason: "no reference reproduces the random stream of Philox dropout"}
+  - {field: SdpaBackwardAttributes.causal_mask, reason: "deprecated; the model sets causal masks through the diagonal band"}
+  - {field: SdpaBackwardAttributes.causal_mask_bottom_right, reason: "deprecated; the model sets causal masks through the diagonal band"}
+  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "ragged SDPA backward batches are not in the model yet"}
+
+tiers:
+  quick: 300
+  standard: 1500
+  comprehensive: 5000
+  full: 12000
+
+generation:
+  seed: 0
+  generator_version: 2
