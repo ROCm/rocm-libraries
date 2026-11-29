@@ -22,7 +22,10 @@ GPU), so the default run keeps the no-subprocess contract.
 from __future__ import annotations
 
 import functools
+import inspect
+import operator
 import re
+import types
 import unittest
 from unittest.mock import patch, Mock
 
@@ -5019,18 +5022,86 @@ class TestBothBackendDifferentialGate(unittest.TestCase):
             self._run(ValueError("unknown LLVM flavor 'llvm25'"), arch="gfxfuture")
 
 
-class TestFusionPlanner(unittest.TestCase):
-    """CPU-only coverage for the graph-capture fusion planner."""
+class _FxNode:
+    """A torch.fx graph node, as the fusion matchers read one: ``op``,
+    ``target``, ``args``, ``kwargs`` and, for a placeholder, ``name``.
 
-    @_requires_torch
+    ``+`` and ``*`` record ``operator.add`` / ``operator.mul`` calls, as
+    torch.fx records them on its proxies."""
+
+    def __init__(self, op, target, args=(), kwargs=None):
+        self.op = op
+        self.target = target
+        self.name = getattr(target, "__name__", target)
+        self.args = tuple(args)
+        self.kwargs = dict(kwargs or {})
+
+    def __add__(self, other):
+        return _FxNode("call_function", operator.add, (self, other))
+
+    def __radd__(self, other):
+        return _FxNode("call_function", operator.add, (other, self))
+
+    def __mul__(self, other):
+        return _FxNode("call_function", operator.mul, (self, other))
+
+    def __rmul__(self, other):
+        return _FxNode("call_function", operator.mul, (other, self))
+
+
+def _fx_function(name):
+    """A stand-in for the torch function ``name`` (torch.matmul, F.gelu, ...):
+    calling it records a call_function node whose target has that
+    ``__name__``, as torch.fx records the torch function."""
+
+    def call(*args, **kwargs):
+        return _FxNode("call_function", call, args, kwargs)
+
+    call.__name__ = name
+    return call
+
+
+#: The torch functions the planner tests call, as graph-recording stand-ins.
+_fx = types.SimpleNamespace(
+    **{
+        name: _fx_function(name)
+        for name in ("matmul", "relu", "sin", "gelu", "silu", "clamp", "sum", "mean")
+    }
+)
+
+
+def _fx_trace(fn):
+    """The graph ``torch.fx.symbolic_trace(fn).graph`` records, without torch:
+    a placeholder per parameter of ``fn``, its calls, and one output node."""
+    placeholders = [
+        _FxNode("placeholder", name) for name in inspect.signature(fn).parameters
+    ]
+    output = _FxNode("output", "output", (fn(*placeholders),))
+    nodes, seen = [], set()
+
+    def visit(node):
+        if isinstance(node, _FxNode) and id(node) not in seen:
+            seen.add(id(node))
+            for arg in node.args:
+                visit(arg)
+            nodes.append(node)
+
+    for node in (*placeholders, output):
+        visit(node)
+    return types.SimpleNamespace(nodes=nodes)
+
+
+class TestFusionPlanner(unittest.TestCase):
+    """CPU-only coverage for the fusion planner: pattern matching over a
+    traced graph (:func:`_fx_trace` records what torch.fx would)."""
+
     def test_explain_matmul_bias_relu_scale(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.relu((torch.matmul(A, B) + bias) * 0.5)
+            return _fx.relu((_fx.matmul(A, B) + bias) * 0.5)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["a_arg_name"], "A")
         self.assertEqual(info["b_arg_name"], "B")
@@ -5041,42 +5112,64 @@ class TestFusionPlanner(unittest.TestCase):
             ["bias", "scale0.5", "relu"],
         )
 
-    @_requires_torch
     def test_explain_matmul_only(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.matmul(A, B)
+            return _fx.matmul(A, B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["bias_arg_name"], None)
         self.assertEqual(info["epilogue_ops"], [])
 
-    @_requires_torch
     def test_explain_unsupported_graph(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sin(A)
+            return _fx.sin(A)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertFalse(info["matched"])
         self.assertIn("no registered", info["reason"])
 
-    @_requires_torch
-    def test_compile_fn_exposes_plan_without_launching(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import compile_fn
+    def test_compile_graph_exposes_plan_without_launching(self):
+        from rocke.helpers import compile_graph
 
         def fn(A, B, bias):
-            return torch.relu(torch.matmul(A, B) + bias)
+            return _fx.relu(_fx.matmul(A, B) + bias)
 
-        compiled = compile_fn(fn)
+        compiled = compile_graph(_fx_trace(fn))
         self.assertEqual(compiled.match["pattern"], "matmul_bias_relu")
         self.assertEqual(compiled.match["bias_arg_name"], "bias")
+
+    def test_graph_entry_points_refuse_what_is_not_a_traced_graph(self):
+        """The callable itself, or the GraphModule-like holder of the graph
+        rather than the graph, is refused with what to pass instead."""
+        from rocke.helpers import FusionMatchError, compile_graph, explain_graph
+
+        def fn(A):
+            return _fx.sin(A)
+
+        graph_module = types.SimpleNamespace(graph=_fx_trace(fn))
+        for entry, name in (
+            (explain_graph, "explain_graph"),
+            (compile_graph, "compile_graph"),
+        ):
+            for not_a_graph in (fn, graph_module):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    rf"^{name} failed - graph={re.escape(repr(not_a_graph))}, "
+                    r"expected a traced graph with nodes, such as "
+                    r"torch\.fx\.symbolic_trace\(fn\)\.graph \(a GraphModule's "
+                    r"\.graph\); explain_fn and compile_fn trace a callable$",
+                ):
+                    entry(not_a_graph)
+        with self.assertRaisesRegex(
+            FusionMatchError,
+            "^compile_graph: no known pattern matches the traced graph",
+        ):
+            compile_graph(_fx_trace(fn))
 
     def test_dtype_to_ir_accepts_torch_aliases(self):
         from rocke.core.ir import BF16, F16, F32
@@ -5543,30 +5636,27 @@ class TestExpandedEpilogueOps(unittest.TestCase):
         self.assertIn("residual_mul0", ll)
 
 
-@_requires_torch
 class TestExpandedPatternMatchers(unittest.TestCase):
     """Verify the new patterns in ``_PATTERN_TABLE`` match expected fns."""
 
     def test_explain_matmul_gelu(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.nn.functional.gelu(torch.matmul(A, B))
+            return _fx.gelu(_fx.matmul(A, B))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["epilogue_ops"], ["gelu_f16"])
         self.assertEqual(info["bias_arg_name"], None)
 
     def test_explain_matmul_bias_silu(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.nn.functional.silu(torch.matmul(A, B) + bias)
+            return _fx.silu(_fx.matmul(A, B) + bias)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5575,13 +5665,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["bias_arg_name"], "bias")
 
     def test_explain_matmul_with_residual(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias, residual):
-            return torch.matmul(A, B) + bias + residual
+            return _fx.matmul(A, B) + bias + residual
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         # The matcher walks output -> matmul; the LAST add (closest to
         # the output) is consumed first. Either of {bias, residual} can
@@ -5592,25 +5681,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(len(info["residual_arg_names"]), 1)
 
     def test_explain_pointwise_chain(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.relu(torch.nn.functional.gelu(A))
+            return _fx.relu(_fx.gelu(A))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertTrue(info["pattern"].startswith("pointwise_"))
         self.assertEqual(info["a_arg_name"], "A")
 
     def test_explain_pointwise_binary_chain(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.relu(A + B)
+            return _fx.relu(A + B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "pointwise_add_relu")
         self.assertEqual(info["a_arg_name"], "A")
@@ -5619,13 +5706,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["extra_attrs"]["unary_chain"], ("relu",))
 
     def test_explain_matmul_scale_clamp(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.clamp(torch.matmul(A, B) * 0.25, min=-1.0, max=1.0)
+            return _fx.clamp(_fx.matmul(A, B) * 0.25, min=-1.0, max=1.0)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5633,25 +5719,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         )
 
     def test_explain_rowwise_reduction_sum(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sum(A, dim=-1)
+            return _fx.sum(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_sum")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "sum")
 
     def test_explain_rowwise_reduction_mean(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.mean(A, dim=-1)
+            return _fx.mean(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_mean")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "mean")
