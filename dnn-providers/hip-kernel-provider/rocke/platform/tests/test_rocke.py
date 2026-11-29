@@ -86,7 +86,6 @@ from rocke.tests.lanes import (
     TICKET,
     import_or_skip_until,
     skip_until,
-    skip_until_reason,
 )
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
@@ -99,26 +98,11 @@ from rocke.instances import (
     build_universal_gemm,
 )
 
-# ---------------------------------------------------------------------
-# Environment guards
-# ---------------------------------------------------------------------
-#
 # rocke is consumed downstream by PyTorch, so torch is *not* a build/test
 # dependency: the pure IR + lowering path must work with no torch installed.
-# A handful of tests below exercise torch-facing features (the torch.fx
-# fusion planner, torch-eager validation baselines) and are skipped when
-# torch is absent — torch-full CI lanes still run them.
-
-try:  # torch is optional; gate torch-facing tests on its presence.
-    import torch as _torch  # noqa: F401
-
-    _HAVE_TORCH = True
-except Exception:  # pragma: no cover - depends on the environment
-    _HAVE_TORCH = False
-
-_requires_torch = unittest.skipUnless(
-    _HAVE_TORCH, skip_until_reason(TICKET, reason="requires torch")
-)
+# Two tests still drive a torch-backed feature and skip without torch:
+# TestWorkspaceMaterialize's workspace pool and TestValidationHarness's
+# torch-eager validation baseline.
 
 # A gfx950-only atom lowered for gfx942 raises `ArchDomainWarning`. Make it an
 # error so a covered-arch case cannot pass with an atom the arch lacks.
@@ -5176,20 +5160,23 @@ class TestFusionPlanner(unittest.TestCase):
         from rocke.helpers import dtype_to_ir
 
         # ``dtype_to_ir`` resolves torch dtypes via their ``str()`` repr
-        # ("torch.float16", ...) without importing torch, so this coverage
-        # runs even in torch-less lanes. Assert the string path directly.
+        # ("torch.float16", ...) without importing torch.
         self.assertEqual(dtype_to_ir("torch.float16"), F16)
         self.assertEqual(dtype_to_ir("torch.bfloat16"), BF16)
         self.assertEqual(dtype_to_ir("torch.float32"), F32)
 
-        # When torch is installed, the real dtype objects must round-trip
-        # identically (their ``str()`` is the "torch.<name>" form above).
-        if _HAVE_TORCH:
-            import torch
+        # A dtype object resolves through its ``str()``, as a torch dtype's
+        # is the "torch.<name>" form above.
+        class _DtypeObject:
+            def __init__(self, text):
+                self.text = text
 
-            self.assertEqual(dtype_to_ir(torch.float16), F16)
-            self.assertEqual(dtype_to_ir(torch.bfloat16), BF16)
-            self.assertEqual(dtype_to_ir(torch.float32), F32)
+            def __str__(self):
+                return self.text
+
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float16")), F16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.bfloat16")), BF16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float32")), F32)
 
     def test_bf16_fusion_configs_use_supported_bf16_atoms(self):
         from rocke.core.ir import BF16
@@ -6275,7 +6262,6 @@ class TestWorkspaceMaterialize(unittest.TestCase):
         self.assertEqual(len(allocs), 2)
         self.assertNotEqual(allocs[0].slot_name, allocs[1].slot_name)
 
-    @_requires_torch
     def test_materialize_with_fake_pool_binds_tensors(self):
         # Use the real WorkspacePool with a CPU "device" via torch.
         torch = import_or_skip_until("torch", TICKET)
@@ -6299,7 +6285,6 @@ class TestWorkspaceMaterialize(unittest.TestCase):
 class TestValidationHarness(unittest.TestCase):
     """The fusion validation runner must produce well-formed reports."""
 
-    @_requires_torch
     def test_benchmark_case_runs_torch_eager_baseline(self):
         torch = import_or_skip_until("torch", TICKET)
         from rocke.helpers import BenchmarkCase, run_fusion_validation_matrix
