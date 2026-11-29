@@ -54,10 +54,10 @@ _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
 # What each column fails today, by entry, on Windows: rocke_contracts_pytest,
 # a quick pytest entry over quick's 2 s item budget as a whole there, has no
-# test times: CI's Windows logs carry no pytest --durations report to record
-# them from. A Windows rocke_entry_time_check fails on it. Burn entries down,
-# never add one: a new gap fails here, and so does a listed one that no longer
-# fails.
+# test times until check_entry_times.py record reads them from the --durations
+# report of a Windows CI log of it. A Windows rocke_entry_time_check fails on
+# it. Burn entries down, never add one: a new gap fails here, and so does a
+# listed one that no longer fails.
 _KNOWN_GAPS = {
     "linux": frozenset(),
     "windows": frozenset({"rocke_contracts_pytest"}),

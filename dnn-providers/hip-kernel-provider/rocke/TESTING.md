@@ -1400,9 +1400,10 @@ host, the Windows one with `-DWIN32=ON`) and judges that system's column against
 it: every entry that quick or standard runs has a time, quick keeps to its
 budgets and item budget, and no entry of either tier, installed or build tree,
 has a CTest `TIMEOUT` over the tier's cap. So a new standard entry fails the
-hook, not only CI, until its time is recorded. The Windows column's failures today (entries with
-no Windows time, and one entry over Q2 there) are listed in the test's
-`_KNOWN_GAPS`; a new gap fails, and so does a listed one that has been fixed.
+hook, not only CI, until its time is recorded. The Windows column's failures
+today (one quick pytest entry over Q2 there whose test times are not recorded
+yet) are listed in the test's `_KNOWN_GAPS`; a new gap fails, and so does a
+listed one that has been fixed.
 The test also refuses a GPU entry among the build-tree quick entries.
 
 **GPU tests.** A test that launches GPU work (device memory, a code object or a
