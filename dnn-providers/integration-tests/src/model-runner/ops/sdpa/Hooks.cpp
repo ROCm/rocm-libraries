@@ -23,13 +23,18 @@ namespace hipdnn_integration_tests::model_runner::ops
 namespace
 {
 
-// The value id of the axis, or an empty string when the model has no such axis or the case
-// does not hold it.
+// The value id of the axis, or an empty string when the case does not hold it. An axis that the
+// model does not have reads as an empty string, except in the SDPA forward model, which has
+// every axis that the hooks read: there a missing axis throws.
 std::string valueOf(const Model& model, const Case& c, const std::string& axisId)
 {
     const int a = model.axisIndex(axisId);
     if(a < 0)
     {
+        if(model.operation == "SdpaFwd")
+        {
+            throw std::runtime_error("SdpaFwd hooks: the model has no axis " + axisId);
+        }
         return {};
     }
     const int v = c[static_cast<std::size_t>(a)];

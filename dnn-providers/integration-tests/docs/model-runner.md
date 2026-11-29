@@ -195,7 +195,9 @@ through a reference executor and writes its O and Stats. The pack uses the hooks
 forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
 default in the hooks.
 
-SDPA backward outputs get the default SDPA tolerance of the bundle harness.
+SDPA backward outputs get the default SDPA tolerance (1e-2 for fp16 and bf16, 1e-5 for fp32).
+The bundle harness grades its SDPA backward cases with the per-class rows of the test plan instead.
+These rows are mostly tighter, so a runner PASS is a weaker check.
 
 CTests:
 

@@ -144,5 +144,5 @@ reason = "ALMIOPEN-3132: no reference accepts a Q, K or V descale on non-fp8 inp
 ticket = "greenfield-spike-findings.md#F2"
 op = "sdpa_bwd"
 cause = "reference"
-reason = "an unscaled SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
-when = { scale_source = "unset" }
+reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
+when = { dtype_io = "bf16", scale_source = "unset" }
