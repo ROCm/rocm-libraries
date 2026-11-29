@@ -606,6 +606,7 @@ namespace
         int             components = kReal;
         hiptensorAlgo_t algo       = HIPTENSOR_ALGO_DEFAULT;
         bool            negateC    = false;
+        bool            scale      = false; // no added tensor: the contraction scales A * B
     };
 
     // The bilinear contraction of the layout tests, with one layout per tensor.
@@ -619,6 +620,17 @@ namespace
                            .d       = makeTensor({M0, M1, N0}, ext, d, v.components),
                            .negateC = v.negateC,
                            .algo    = v.algo};
+    }
+
+    // The scale contraction of the layout tests: A * B without an added tensor.
+    Contraction scale(ModeMap const& ext, Layout a, Layout b, Layout d, Variant v = {})
+    {
+        return Contraction{.alpha = {1.5f, v.components == kComplex ? 0.25f : 0.f},
+                           .beta  = {0.f, 0.f},
+                           .a     = makeInput({M0, M1, K0, K1}, ext, a, 1, v.components),
+                           .b     = makeInput({N0, K0, K1}, ext, b, 2, v.components),
+                           .d     = makeTensor({M0, M1, N0}, ext, d, v.components),
+                           .algo  = v.algo};
     }
 
     // Positions of the tensors in the layout array of a trinary contraction, by API name.
@@ -654,15 +666,21 @@ namespace
     // The trinary contraction of the layout tests, with layouts in the order A, B, C, D, E.
     Contraction trinary(ModeMap const& ext, TrinaryLayouts const& l, Variant v = {})
     {
-        return Contraction{.alpha   = {1.5f, v.components == kComplex ? 0.25f : 0.f},
-                           .beta    = {0.5f, v.components == kComplex ? -0.75f : 0.f},
-                           .a       = makeInput({M0, M1, K0}, ext, l[kA], 1, v.components),
-                           .b       = makeInput({K0, K1}, ext, l[kB], 2, v.components),
-                           .third   = makeInput({K1, N0}, ext, l[kC], 4, v.components),
-                           .c       = makeInput({M0, M1, N0}, ext, l[kD], 3, v.components),
-                           .d       = makeTensor({M0, M1, N0}, ext, l[kE], v.components),
-                           .negateC = v.negateC,
-                           .algo    = v.algo};
+        Contraction p{.alpha   = {1.5f, v.components == kComplex ? 0.25f : 0.f},
+                      .beta    = {0.5f, v.components == kComplex ? -0.75f : 0.f},
+                      .a       = makeInput({M0, M1, K0}, ext, l[kA], 1, v.components),
+                      .b       = makeInput({K0, K1}, ext, l[kB], 2, v.components),
+                      .third   = makeInput({K1, N0}, ext, l[kC], 4, v.components),
+                      .c       = makeInput({M0, M1, N0}, ext, l[kD], 3, v.components),
+                      .d       = makeTensor({M0, M1, N0}, ext, l[kE], v.components),
+                      .negateC = v.negateC,
+                      .algo    = v.algo};
+        if(v.scale)
+        {
+            p.c.reset();
+            p.beta = {0.f, 0.f};
+        }
+        return p;
     }
 
     class ContractionTestBase : public ::testing::Test
@@ -819,6 +837,16 @@ TEST_P(ContractionLayoutTest, BilinearComplex)
                   bilinear(ext, kCanonical, kCanonical, kCanonical, kCanonical, v));
 }
 
+// The complex scale contraction has no C.
+TEST_P(ContractionLayoutTest, ScaleComplex)
+{
+    auto const [la, lb, ld, unitMode] = GetParam();
+    auto const    ext                 = extents(unitMode);
+    Variant const v{.components = kComplex};
+    expectCorrect(
+        mHandle, ext, scale(ext, la, lb, ld, v), scale(ext, kCanonical, kCanonical, kCanonical, v));
+}
+
 // C laid out differently from D: develop reads C with D's strides.
 TEST_P(ContractionCLayoutTest, Bilinear)
 {
@@ -883,6 +911,28 @@ TEST_P(ContractionTrinaryLayoutTest, BilinearComplex)
     auto const [which, l, unitMode] = GetParam();
     auto const    ext               = extents(unitMode);
     Variant const v{.components = kComplex};
+    auto          layouts = trinaryLayouts(which, l);
+    layouts[kD]           = layouts[kE];
+    expectCorrect(mHandle, ext, trinary(ext, layouts, v), trinary(ext, kTrinaryCanonical, v));
+}
+
+// The trinary scale contraction has no D, so the layout given to D is not used.
+TEST_P(ContractionTrinaryLayoutTest, Scale)
+{
+    auto const [which, l, unitMode] = GetParam();
+    auto const    ext               = extents(unitMode);
+    Variant const v{.scale = true};
+    expectCorrect(mHandle,
+                  ext,
+                  trinary(ext, trinaryLayouts(which, l), v),
+                  trinary(ext, kTrinaryCanonical, v));
+}
+
+TEST_P(ContractionTrinaryLayoutTest, ScaleComplex)
+{
+    auto const [which, l, unitMode] = GetParam();
+    auto const    ext               = extents(unitMode);
+    Variant const v{.components = kComplex, .scale = true};
     auto          layouts = trinaryLayouts(which, l);
     layouts[kD]           = layouts[kE];
     expectCorrect(mHandle, ext, trinary(ext, layouts, v), trinary(ext, kTrinaryCanonical, v));
