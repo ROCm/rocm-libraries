@@ -335,6 +335,7 @@ const std::vector<BiasActCase>& cases()
             {"F32K3D3",             F32, false, 1, 32,  32,  32, {20, 20},   {3, 3},   {3, 3},   {3, 3},   {1, 1},   {3, 3}, true, {}},
             {"F32K3x5Hw",           F32, false, 1, 32,  32,  32, {17, 23},   {3, 5},   {1, 2},   {1, 2},   {1, 2},   {2, 1}, false, {}},
             {"F32Conv1dNlcK31",     F32, true,  1, 32,  32,  32, {120},      {31},     {15},     {15},     {1},      {1}, false, {}},
+            {"F16Conv1dNclK31",     F16, false, 4, 64,  64,  64, {200},      {31},     {15},     {15},     {1},      {1}, true,  {}},
         };
         // clang-format on
         const auto& acts = activations();
