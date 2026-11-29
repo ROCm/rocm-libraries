@@ -1036,6 +1036,65 @@ bool matchesLocalSchedule(const MatchContext& context,
         context, a.stats_tensor_uid(), heads, facts.seqLenQ, 1, data_objects::DataType::FLOAT);
 }
 
+bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts)
+{
+    namespace local = flydsl_sdpa_local_schedule;
+    const auto sq = facts.seqLenQ;
+    const auto heads = facts.numHeads;
+    const auto kvHeads = facts.numKvHeads;
+    // The regenerated product only held a repeatable stock win in the 32k
+    // cohort. Keep shorter square workloads on their existing schedules.
+    if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch != 1
+       || facts.headDimQk != 128 || facts.headDimV != 128 || facts.numVHeads != kvHeads
+       || (heads != 32 && heads != 48 && heads != 64) || (kvHeads != 4 && kvHeads != 8)
+       || ((heads == 48 || heads == 64) && kvHeads != 4)
+       || sq != facts.seqLenKv || (sq != 32704 && sq != 32768)
+       || facts.dropout || facts.dbias || context.graph.nodeCount() != 1)
+    {
+        return false;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return false;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.scale_tensor_uid().has_value() || a.causal_mask_bottom_right()
+       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(0) != 0
+       || a.attn_scale_value().value_or(1.0F) != 0.08838834764831845F)
+    {
+        return false;
+    }
+    for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
+    {
+        if(!local::matchesOperand(context, uid, heads, sq, 128))
+        {
+            return false;
+        }
+    }
+    for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!local::matchesOperand(context, uid, kvHeads, sq, 128))
+        {
+            return false;
+        }
+    }
+    const auto* stats = flydsl_sdpa::findTensor(context, a.stats_tensor_uid());
+    if(stats == nullptr || stats->ragged_offset_tensor_uid().has_value()
+       || stats->data_type() != data_objects::DataType::FLOAT || stats->dims() == nullptr
+       || stats->strides() == nullptr || stats->dims()->size() != 4 || stats->strides()->size() != 4)
+    {
+        return false;
+    }
+    const auto& dims = *stats->dims();
+    const auto& strides = *stats->strides();
+    return dims.Get(0) == 1 && dims.Get(1) == heads && dims.Get(2) == sq && dims.Get(3) == 1
+           && strides.Get(1) == sq && strides.Get(2) == 1;
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -1076,6 +1135,17 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     if(!facts || !row || row->dtype != facts->dtype)
     {
         return false;
+    }
+    static const std::string s_longCausalField = "gfx1250_long_causal_bshd";
+    if(const auto it = kernel.metadata.find(s_longCausalField); it != kernel.metadata.end())
+    {
+        const auto* policy = std::get_if<int64_t>(&it->second);
+        if(policy == nullptr
+           || (*policy != 0
+               && (*policy != 1 || SLOT == Slot::PREP || !matchesLongCausalBshd(context, *facts))))
+        {
+            return false;
+        }
     }
     if(const auto* shape = flydsl_sdpa_local_schedule::shapeOf(kernel);
        shape != nullptr && (SLOT == Slot::PREP || !matchesLocalSchedule(context, *shape, *facts)))

@@ -698,3 +698,47 @@ content, then build with `HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` pointing
 to that root. Run `flydsl_shard_check` and select
 `hipkernel:flydsl_sdpa_bwd_split` in conformance to exercise this cohort.
 Generating and testing the overlay does not change DVC pointers.
+
+The guarded long-causal BF16 D128 rows retain the padded incumbents and add
+exact Q32/BK64 dK/dV and M64/N32 dQ objects. Only these rows enable
+`ds_load_tr16_b128` and the +8 Q/dO or K LDS pitch. The dQ schedule
+loads full K/V tiles before the LDS reuse barrier but keeps masked tiles
+on the incumbent staging order. V pitch and BF16 residual compensation
+are unchanged. Dispatch is limited to packed, batch-one, top-left BF16
+D128 square GQA at 32704 or 32768 tokens, with head pairs Hq/Hkv of
+32/4, 32/8, 48/4 or 64/4. Other head groupings and shorter squares
+keep their existing schedule. The integer
+`gfx1250_long_causal_bshd=1` metadata is matcher-only, not an autotuning knob.
+All other targets and rows use the shared schema default of zero.
+
+Since the backward KMD is shared across architectures, regenerate the
+standard descriptors in a private copy of the incumbent content before
+generating this cohort. No HSACO, manifest, or DVC pointer is replaced by
+this schema migration. Use the existing pinned 0.3.4 interpreter for the
+legacy descriptor commands and the checked 0.5.0 interpreter for gfx1250:
+
+```bash
+cp -a "$CONTENT" "$BWD_SCHEMA_REFERENCE"
+for ARCH in gfx11-generic gfx950 gfx942 gfx90a; do
+  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE"
+  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE" --check
+done
+HIP_VISIBLE_DEVICES= ROCR_VISIBLE_DEVICES= "$PY" \
+  -m generators.gen_sdpa_gfx1250_bwd --arch gfx1250 \
+  --shared-descriptor-root "$BWD_SCHEMA_REFERENCE" --out-root "$GFX1250_BWD_FLYDSL"
+"$PY" gen_descriptors.py --arch gfx1250 --content-dir "$GFX1250_BWD_FLYDSL" --check
+```
+
+Both output roots must be fresh. The shared-descriptor comparison still
+requires byte equality; it is not a schema-check bypass. Install the
+regenerated shared descriptors alongside every architecture's incumbent
+packs when assembling a private product.
+
+Generation uses the unmodified pinned FlyDSL distribution and records its
+actual compiler inputs and SDK marker. The retained November experiment
+used external AMD clang 24 at `d196b6e0be625ae654e4d7e06bbeba0e380b51f4`
+and omitted `amdgpu-use-amdgpu-trackers`; that is not the stock compiler
+pipeline and its retained objects are not substituted by this generator.
+A stock-toolchain compilation failure must be reported as such, rather
+than importing those experiment bytes or claiming compiler identity from
+the ROCm directory name.

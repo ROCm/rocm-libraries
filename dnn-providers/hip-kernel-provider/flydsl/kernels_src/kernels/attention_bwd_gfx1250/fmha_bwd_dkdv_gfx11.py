@@ -117,13 +117,14 @@ from kernels.attention_bwd_rdna.fmha_tuning_bwd_dkdv_gfx11 import (
     LDS_PAD,
     ROWS_PER_WAVE,
     BwdDkDvKnobs,
-    lds_layout,
 )  # noqa: F401
+from kernels.attention_bwd_gfx1250.tuning import dkdv_lds_layout as lds_layout
 from kernels.common import buffer_ops
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl._mlir.dialects import arith as _arith
 from flydsl._mlir.dialects import llvm as _llvm
 from flydsl._mlir.dialects import scf as _scf
 from flydsl.compiler.ast_rewriter import ASTRewriter
@@ -214,6 +215,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
     SPLIT_HEAD_DIM = knobs.split_head_dim
     CONTRACTION_SHARDS = knobs.contraction_shards
     TRANSPOSED_SOURCE = knobs.transposed_source
+    TRANSPOSE_LOAD = getattr(knobs, "transpose_load", False)
     KEEP_TR_TILES = TRANSPOSED_SOURCE == "tile"
     WAVES_PER_EU = knobs.waves_per_eu
     SCHED_STRATEGY = knobs.sched_strategy
@@ -280,6 +282,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
         NUM_WAVES,
         SPLIT_HEAD_DIM,
         TRANSPOSED_SOURCE,
+        transpose_load=TRANSPOSE_LOAD,
     )
     QRM_BASE, QRM_STRIDE = LY.qrm_base, LY.qrm_stride
     QTR_BASE, QTR_STRIDE = LY.qtr_base, LY.qtr_stride
@@ -811,6 +814,12 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     lay.lds_rowmajor_operand(tr_base, tr_stride, d_col, q0, klane, ABI),
                     OPW,
                 )
+            if const_expr(TRANSPOSE_LOAD):
+                row = fx.Int32(q0) + fx.Int32(klane) * fx.Int32(8) + fx.Int32(lane) % fx.Int32(8)
+                col = fx.Int32(d_col) - fx.Int32(lane16) + (fx.Int32(lane16) // fx.Int32(8)) * fx.Int32(8)
+                addr = _arith.AddIOp(_lds_byte_base, fx.as_ir_value((fx.Int32(rm_base) + row * fx.Int32(rm_stride) + col) * fx.Int32(2))).result
+                ptr = _llvm.IntToPtrOp(_llvm.PointerType.get(3), addr).result
+                return rocdl.ds_load_tr16_b128(Vec.make_type(8, elem_dtype), ptr)
             offs = lay.lds_transposed_operand(rm_base, rm_stride, d_col, q0, klane, ABI)
             return Vec.from_elements(
                 [fx.ptr_load(lds_qdo + fx.Int32(o)) for o in offs], elem_dtype

@@ -89,11 +89,16 @@
       "type": "int"
     },
     {
-      "name": "grid",
+      "name": "u2_role",
       "type": "string"
     },
     {
-      "name": "u2_role",
+      "name": "gfx1250_long_causal_bshd",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "grid",
       "type": "string"
     }
   ]

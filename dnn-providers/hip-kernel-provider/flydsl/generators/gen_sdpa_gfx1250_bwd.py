@@ -80,13 +80,19 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
         and instance.knobs.get("u2", "auto") == "auto"
         and spec.hdv in (None, 0, -1)
     }
-    return [
-        (
-            instance,
-            pins[_functional_key(instance, min(instance.knobs["head_dim"], 256))],
-        )
-        for instance in instances_for(op, env.TARGET)
-    ]
+    rows = []
+    for instance in instances_for(op, env.TARGET):
+        guarded = instance.knobs.get("gfx1250_long_causal_bshd", 0) == 1
+        lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
+        spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
+        if guarded:
+            spec = replace(spec, padded=0, floor="tail")
+            if kind == "dkdv":
+                spec = replace(spec, block_q=32)
+            else:
+                spec = replace(spec, block_m=64, block_n=32, num_waves=8, contraction_shards=2)
+        rows.append((instance, spec))
+    return rows
 
 
 def cohort_digest(op: str) -> str:
@@ -187,7 +193,7 @@ def verify_record(
         raise GeneratorError(f"{where}: LDS usage exceeds the gfx1250 limit")
 
 
-def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=None):
+def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=None, transpose_load=False):
     if kind == "tailzero":
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
 
@@ -258,6 +264,7 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=Non
         meta.padded,
         meta.hdim_qk,
         meta.hdim_vo,
+        transpose_load=transpose_load,
         **spec.knobs,
     )
     if not knobs.legal or knobs.arch != env.TARGET:
@@ -311,7 +318,10 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
-        launch, hints, tuning = _launcher(kind, dtype, spec, tile=tile)
+        launch, hints, tuning = _launcher(
+            kind, dtype, spec, tile=tile,
+            transpose_load=bool(instance and instance.knobs.get("gfx1250_long_causal_bshd", 0)),
+        )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:
             resolved = donor.geometry_of(
@@ -358,7 +368,7 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
         raise GeneratorError(f"{label}: {exc}") from exc
 
 
-def generate(out_root: Path) -> None:
+def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None:
     if out_root.exists() or out_root.is_symlink():
         raise GeneratorError(
             f"{out_root} already exists; select a fresh FlyDSL content root"
@@ -418,7 +428,9 @@ def generate(out_root: Path) -> None:
         # Verify the shared KMD/UED/UDD/UMD are unchanged before handing these
         # slot packs to a caller who may overlay them on a legacy product.
         for shared in stage.glob("*/*.json"):
-            incumbent = env.CONTENT_DIR / shared.relative_to(stage)
+            incumbent = (shared_descriptor_root or env.CONTENT_DIR) / shared.relative_to(stage)
+            if shared_descriptor_root is not None and not incumbent.is_file():
+                raise GeneratorError(f"missing shared descriptor reference: {incumbent}")
             if incumbent.is_file() and shared.read_bytes() != incumbent.read_bytes():
                 raise GeneratorError(
                     f"{shared.name}: concrete cohort changes a shared descriptor"
@@ -433,9 +445,16 @@ def main() -> int:
     parser.add_argument(
         "--out-root", type=Path, required=True, help="fresh FlyDSL content root"
     )
+    parser.add_argument(
+        "--shared-descriptor-root", type=Path,
+        help="reference FlyDSL root with standard regenerated shared schemas",
+    )
     args = parser.parse_args()
     try:
-        generate(args.out_root.resolve())
+        generate(
+            args.out_root.resolve(),
+            args.shared_descriptor_root.resolve() if args.shared_descriptor_root else None,
+        )
     except (
         GeneratorError,
         env.FlydslEnvError,

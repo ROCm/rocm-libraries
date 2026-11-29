@@ -315,6 +315,7 @@ GRAPH_DETERMINED_FIELDS = {
     "single_kv_tile",
     "head_pad_op",
     "dropout_mask_op",
+    "gfx1250_long_causal_bshd",
 }
 
 # Fields that say when an object is preferred rather than how it was built: the
@@ -384,6 +385,8 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # gfx90a rows, so the rows of every other arch (and the unset rows) do not carry it.
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_prep": {"vec_tail": -1},
+    "sdpa_bwd_dkdv": {"gfx1250_long_causal_bshd": 0},
+    "sdpa_bwd_dq": {"gfx1250_long_causal_bshd": 0},
     "sdpa_gfx1250": {"fp32_wmma": 0},
     "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0},
 }

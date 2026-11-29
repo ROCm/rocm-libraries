@@ -972,6 +972,72 @@ TEST(TestFlydslSdpaBwdSplitKernel, ReadsTheFloorAsG1AsANumberOrAsAnInteger)
     EXPECT_TRUE(matchesKernel(splitSymbols(Slot::DKDV), fixture.context(), row, *bound));
 }
 
+TEST(TestFlydslSdpaBwdSplitKernel, LongCausalScheduleKeepsIncumbentAtContractBoundaries)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto spec = dimsSpec(1, 32, 32768, 32768, 128);
+    spec.dtype = DataType::BFLOAT16;
+    spec.kvHeads = 8;
+    spec = spec.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.causalMask = true;
+        graph.attributes.attnScaleValue = 0.08838834764831845F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+        }
+    });
+    auto rect = spec;
+    rect.seqKv = 32704;
+    auto odd = spec;
+    odd.seqQ = odd.seqKv = 32767;
+    auto batched = spec;
+    batched.batch = 2;
+    auto otherGroup = spec;
+    otherGroup.kvHeads = 2;
+    auto shorter = spec;
+    shorter.seqQ = shorter.seqKv = 16384;
+    auto otherHeads = spec;
+    otherHeads.heads = 64;
+    const auto bhSd = spec.withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    });
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto rowSpec = plainRow(128);
+        rowSpec.dtype = "bf16";
+        rowSpec.causal = 1;
+        rowSpec.blockQ = 32;
+        rowSpec.gqaPack = 0;
+        const auto incumbent = makeRow(slot, rowSpec);
+        auto candidate = incumbent;
+        candidate.metadata["gfx1250_long_causal_bshd"] = int64_t{1};
+        const auto& pack = splitSymbols(slot);
+        const GraphFixture positive(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(pack, positive.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_TRUE(matchesKernel(pack, positive.context(), candidate, *bound));
+        const std::array<const SdpaBwdSpec*, 7> negatives{
+            &rect, &odd, &batched, &otherGroup, &shorter, &otherHeads, &bhSd};
+        for(const auto* rejected : negatives)
+        {
+            const GraphFixture negative(buildSdpaBwdGraph(*rejected), arch);
+            const auto fallback = matchesGraph(pack, negative.context());
+            ASSERT_TRUE(fallback.has_value());
+            EXPECT_TRUE(matchesKernel(pack, negative.context(), incumbent, *fallback));
+            EXPECT_FALSE(matchesKernel(pack, negative.context(), candidate, *fallback));
+        }
+    }
+}
+
 TEST(TestFlydslSdpaBwdSplitKernel, TheTailFloorOfTheLargestTileFollowsTheDtypesLadder)
 {
     RowSpec sixteen = plainRow(512);

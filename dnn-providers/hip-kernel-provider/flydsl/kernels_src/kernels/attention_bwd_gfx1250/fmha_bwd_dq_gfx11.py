@@ -217,6 +217,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     Q_TILES_PER_BLOCK = NUM_WAVES // QK_SHARDS
     BLOCK_SIZE = NUM_WAVES * WARP_SIZE
     KT_STAGED = knobs.kt_lds_layout == "staged"
+    TRANSPOSE_LOAD = getattr(knobs, "transpose_load", False)
     DUMP = knobs.dump
     RNE = bool(knobs.rne)
     CAUSAL = meta.cls == "causal"
@@ -251,7 +252,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     assert BLOCK_M == WMMA * Q_TILES_PER_BLOCK
 
     # ---- LDS layout (elements) ----
-    K_STRIDE = BLOCK_DMODEL + LDS_PAD
+    K_STRIDE = BLOCK_DMODEL + (8 if TRANSPOSE_LOAD else LDS_PAD)
     V_STRIDE = BLOCK_DMODEL + LDS_PAD
     KT_STRIDE = BLOCK_N + LDS_PAD
     K_TPR_LOAD, K_ROWS_PER_BATCH, NUM_BATCHES_K, K_NEEDS_GUARD = fmha.load_geom(
@@ -296,6 +297,8 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     )
     if RNE:
         _cache_tag += ("rne",)
+    if TRANSPOSE_LOAD:
+        _cache_tag += ("transpose",)
     if CAUSAL:
         _cache_tag += ("causal", LPT)
     if BIAS:
@@ -833,22 +836,39 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             """One KV tile. `_MASK_STEPS` is a trace-time bool: the ragged-tail region emits the column mask, the full region none."""
             dq_accs = [inner_iter_args[i] for i in range_constexpr(D_CHUNKS)]
 
-            gpu.barrier()
-            if const_expr(CAUSAL and _MASK_STEPS):
-                _read_k = fetch_k_live(kv_block_start)
-                _read_v = fetch_v_live(kv_block_start)
+            if const_expr(
+                TRANSPOSE_LOAD and not (_MASK_STEPS or KT_STAGED or K_NEEDS_GUARD or V_NEEDS_GUARD)
+            ):
+                read_k = fetch_k(kv_block_start)
+                read_v = fetch_v(kv_block_start)
+                k_rows = [k_ap.batch_row(load_row_in_batch, i) for i in range_constexpr(NUM_BATCHES_K)]
+                v_rows = [v_ap.batch_row(v_row_in_batch, i) for i in range_constexpr(NUM_BATCHES_V)]
+                k_values = [k_ap.read_vec(read_k, row, load_col_base) for row in k_rows]
+                v_values = [v_ap.read_vec(read_v, row, v_col_base) for row in v_rows]
+                # Let global loads overlap the preceding tile's reads without
+                # overwriting its LDS before every wave reaches the barrier.
+                gpu.barrier()
+                for i in range_constexpr(NUM_BATCHES_K):
+                    k_ap.to_lds(lds_kv, k_values[i], k_rows[i], load_col_base, VEC_WIDTH)
+                for i in range_constexpr(NUM_BATCHES_V):
+                    v_ap.to_lds(lds_kv, v_values[i], v_rows[i], v_col_base, VEC_WIDTH)
             else:
-                _read_k = fetch_k(kv_block_start)
-                _read_v = fetch_v(kv_block_start)
-            _stage_k(_read_k)
-            _stage(
-                v_ap,
-                lds_kv,
-                _read_v,
-                v_row_in_batch,
-                v_col_base,
-                fx.Index(BLOCK_N),
-            )
+                gpu.barrier()
+                if const_expr(CAUSAL and _MASK_STEPS):
+                    _read_k = fetch_k_live(kv_block_start)
+                    _read_v = fetch_v_live(kv_block_start)
+                else:
+                    _read_k = fetch_k(kv_block_start)
+                    _read_v = fetch_v(kv_block_start)
+                _stage_k(_read_k)
+                _stage(
+                    v_ap,
+                    lds_kv,
+                    _read_v,
+                    v_row_in_batch,
+                    v_col_base,
+                    fx.Index(BLOCK_N),
+                )
             gpu.barrier()
 
             # ==== GEMM1: S^T = K @ Q^T (A = K row-major, lane16 = kv row; B = Q preload) ====
@@ -1181,6 +1201,13 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                         OW,
                         v4_type,
                     )
+                if const_expr(TRANSPOSE_LOAD):
+                    lane_in_half = fx.Int32(lane) % fx.Int32(8)
+                    row = fx.Int32(acc_idx * WMMA) + fx.Int32(klane) * fx.Int32(8) + lane_in_half
+                    col = fx.Int32(shard_qk_off) + fx.Int32(dc_val * WMMA) + (fx.Int32(lane16) // fx.Int32(8)) * fx.Int32(8)
+                    addr = _arith.AddIOp(_lds_byte_base, fx.as_ir_value((row * fx.Int32(K_STRIDE) + col) * fx.Int32(2))).result
+                    ptr = _llvm.IntToPtrOp(_llvm.PointerType.get(3), addr).result
+                    return rocdl.ds_load_tr16_b128(Vec.make_type(8, elem_dtype), ptr)
                 _offs = L.lds_transposed_operand(
                     0, K_STRIDE, d_pos, fx.Index(acc_idx * WMMA), klane, ABI
                 )

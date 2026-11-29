@@ -7405,6 +7405,27 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
         and not instance.knobs["has_bias"]
         and not instance.knobs["has_dropout"]
     )
+    if kind in ("dkdv", "dq"):
+        anchor = next(
+            instance for instance in instances
+            if instance.dtype == "bf16"
+            and instance.knobs["head_dim"] == 128
+            and instance.knobs["causal"] == 1
+            and not instance.knobs["has_bias"]
+            and not instance.knobs["has_dropout"]
+            and instance.knobs["floor"] == "g1"
+        )
+        geometry = (
+            dict(block_q=32, block_kv=64)
+            if kind == "dkdv" else dict(block_m=64, block_n=32)
+        )
+        instances.append(replace(
+            anchor,
+            priority=max(instance.priority for instance in instances) + 1,
+            knobs=anchor.knobs | geometry | dict(
+                padded=0, floor="tail", gfx1250_long_causal_bshd=1
+            ),
+        ))
     return instances
 
 
