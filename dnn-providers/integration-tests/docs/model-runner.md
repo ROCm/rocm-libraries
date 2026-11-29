@@ -57,21 +57,29 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   the same case. The runner computes case i directly, so `--start` costs nothing.
 - `--start S --count N` runs N positions from position S. Without `--count` the run does not
   end; stop it when you want.
-- To reproduce a case, run its seed with `--start i --count 1`. The `MR` line gives i, and the
-  `MR-FUZZ` line gives the op, seed, model fingerprint and data mode.
+- To reproduce a case, run its seed with `--start i --count 1`. Give the same data mode, data
+  seed, oracle, engine and engine TOML. The `MR` line gives i. The `MR-FUZZ` line gives the op,
+  seed, model fingerprint, data mode, data seed and oracle.
 - `--data-mode nan-inf` writes NaN, +infinity or -infinity to 1 to 3 elements of each
-  floating-point input. An output element where the engine and the oracle hold the same
-  non-finite value counts as equal. The comparison grades all other elements as usual. A
+  floating-point input that has 2 or more elements. One-element inputs, for example a scale
+  tensor, keep their normal values. An output element where the engine and the oracle hold the
+  same non-finite value counts as equal. The comparison grades all other elements as usual. A
   mismatch detail starts with the number of output elements whose non-finite values differ.
+- In nan-inf mode, each floating-point output starts as a quiet NaN with a fixed payload. An
+  element that keeps this marker was not written. The marker matches only the marker, so an
+  element that one side does not write and the other side writes as NaN is a disagreement.
+- For SDPA backward, the runner derives O and Stats from Q, K and V first. Then it writes the
+  non-finite values. A NaN in Q does not go into O, and O can get its own NaN.
 - `--split k/n` runs only the positions i with i mod n = k. The parts of one run cover all
   positions once.
 - `--state <file>` names the progress file. The default is
-  `mr-fuzz-<op>-s<seed>-<k>of<n>.state` in the current directory. The runner writes it again
-  after each case. It holds the run identity and the highest finished position.
+  `mr-fuzz-<op>-<engine>-<data mode>-s<seed>-<k>of<n>.state` in the current directory, with
+  each character outside `A-Z`, `a-z`, `0-9`, `_`, `.` and `-` changed to `_`. The runner writes
+  it again after each case. It holds the run identity and the highest finished position.
 - `--resume` continues the run of the state file at the position after the highest finished
-  one, to the same end. Give the same op, seed, data mode, split and engine. The runner refuses
-  to resume when one of these, or the model fingerprint, changed. `--resume` takes no `--start`
-  or `--count`.
+  one, to the same end. Give the same op, seed, data mode, data seed, oracle, split and engine.
+  The runner refuses to resume when one of these, or the model fingerprint, changed. `--resume`
+  takes no `--start` or `--count`.
 - With `--report-dir`, `records.jsonl` starts with a header line (`fuzz_header`) that holds the
   run identity, then one line per case. `--resume` adds a header and its cases to the same file.
 - `--list` with `--count` prints the fuzz cases and runs nothing.

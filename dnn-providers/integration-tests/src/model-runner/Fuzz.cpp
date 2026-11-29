@@ -65,8 +65,17 @@ void replaceFile(const std::filesystem::path& file, const std::string& content)
     }
 }
 
-const char* const STATE_FIELDS[] = {
-    "op", "seed", "fingerprint", "data_mode", "split", "engine", "start", "end", "last_finished"};
+const char* const STATE_FIELDS[] = {"op",
+                                    "seed",
+                                    "fingerprint",
+                                    "data_mode",
+                                    "split",
+                                    "engine",
+                                    "data_seed",
+                                    "oracle",
+                                    "start",
+                                    "end",
+                                    "last_finished"};
 
 } // namespace
 
@@ -129,6 +138,8 @@ std::string formatFuzzState(const FuzzState& state)
         << "data_mode=" << dataModeName(state.dataMode) << "\n"
         << "split=" << splitText(state.split) << "\n"
         << "engine=" << state.engine << "\n"
+        << "data_seed=" << state.dataSeed << "\n"
+        << "oracle=" << state.oracle << "\n"
         << "start=" << state.start << "\n"
         << "end=" << optionalText(state.end) << "\n"
         << "last_finished=" << optionalText(state.lastFinished) << "\n";
@@ -191,6 +202,8 @@ FuzzState parseFuzzState(const std::string& text, const std::string& where)
         state.dataMode = *mode;
         state.split = parseSplit(fields["split"]);
         state.engine = fields["engine"];
+        state.dataSeed = parseNumber(fields["data_seed"], "data_seed");
+        state.oracle = fields["oracle"];
         state.start = parseNumber(fields["start"], "start");
         if(fields["end"] != "none")
         {
@@ -294,14 +307,36 @@ std::string fuzzStateConflict(const FuzzState& saved, const FuzzState& run)
     {
         return differs("engine", saved.engine, run.engine);
     }
+    if(saved.dataSeed != run.dataSeed)
+    {
+        return differs("data seed", std::to_string(saved.dataSeed), std::to_string(run.dataSeed));
+    }
+    if(saved.oracle != run.oracle)
+    {
+        return differs("oracle", saved.oracle, run.oracle);
+    }
     return "";
 }
 
-std::filesystem::path
-    defaultFuzzStatePath(const std::string& op, std::uint64_t seed, const ShardSpec& split)
+std::filesystem::path defaultFuzzStatePath(const std::string& op,
+                                           const std::string& engine,
+                                           DataMode dataMode,
+                                           std::uint64_t seed,
+                                           const ShardSpec& split)
 {
-    return "mr-fuzz-" + op + "-s" + std::to_string(seed) + "-" + std::to_string(split.index) + "of"
-           + std::to_string(split.total) + ".state";
+    std::string name = "mr-fuzz-" + op + "-" + engine + "-" + dataModeName(dataMode) + "-s"
+                       + std::to_string(seed) + "-" + std::to_string(split.index) + "of"
+                       + std::to_string(split.total) + ".state";
+    for(char& ch : name)
+    {
+        const bool keep = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                          || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-';
+        if(!keep)
+        {
+            ch = '_';
+        }
+    }
+    return name;
 }
 
 } // namespace hipdnn_integration_tests::model_runner

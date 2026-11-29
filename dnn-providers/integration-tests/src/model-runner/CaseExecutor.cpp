@@ -62,6 +62,19 @@ std::string deviceArch()
     return arch.substr(0, arch.find(':'));
 }
 
+// Writes the unwritten marker to each floating-point output.
+void markOutputsUnwritten(itb::OutputTensors& outputs, const TensorAttributeMap& tensors)
+{
+    for(auto& [uid, tensor] : outputs)
+    {
+        const auto type = tensors.at(uid)->data_type();
+        if(detail::holdsNonFinite(type))
+        {
+            detail::fillUnwrittenMarker(*tensor, type);
+        }
+    }
+}
+
 std::uint64_t elementCount(const TensorAttributeMap& tensors)
 {
     std::uint64_t total = 0;
@@ -364,6 +377,10 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         const bool device = s.gpuRefEngine ? gpuRef.requiresDeviceMemory() : true;
         engineOutputs = itd::allocateSentinelOutputs(
             tensors, bundle->outputTensorUids, inputs, lengthUids, device);
+        if(s.options.dataMode == DataMode::NanInf)
+        {
+            markOutputsUnwritten(engineOutputs, tensors);
+        }
         if(s.gpuRefEngine)
         {
             // The references do not draw a Philox keep mask; they read one. The GPU reference
@@ -439,6 +456,10 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
     {
         refOutputs = itd::allocateSentinelOutputs(
             tensors, bundle->outputTensorUids, inputs, lengthUids, refDevice);
+        if(s.options.dataMode == DataMode::NanInf)
+        {
+            markOutputsUnwritten(refOutputs, tensors);
+        }
         if(dump.has_value())
         {
             itb::copyRngDump(*engineOutputs.at(dump->uid), *refOutputs.at(dump->uid));

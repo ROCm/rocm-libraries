@@ -23,9 +23,9 @@ namespace hipdnn_integration_tests::model_runner::ops
 namespace
 {
 
-// The value id of the axis, or an empty string when the case does not hold it. An axis that the
-// model does not have reads as an empty string, except in the SDPA forward model, which has
-// every axis that the hooks read: there a missing axis throws.
+// The value id of the axis, or an empty string when the case does not hold it. A missing axis
+// reads as an empty string. In the SDPA forward model a missing axis throws, because that model
+// has every axis that the hooks read.
 std::string valueOf(const Model& model, const Case& c, const std::string& axisId)
 {
     const int a = model.axisIndex(axisId);

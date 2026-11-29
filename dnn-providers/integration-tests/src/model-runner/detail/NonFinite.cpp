@@ -23,8 +23,14 @@ enum class Kind
     Finite,
     Nan,
     PositiveInfinity,
-    NegativeInfinity
+    NegativeInfinity,
+    Unwritten
 };
+
+constexpr std::uint32_t UNWRITTEN_FLOAT = 0x7fe5a5a5U;
+constexpr std::uint64_t UNWRITTEN_DOUBLE = 0x7ffca5a5a5a5a5a5ULL;
+constexpr std::uint16_t UNWRITTEN_HALF = 0x7e5aU;
+constexpr std::uint16_t UNWRITTEN_BFLOAT16 = 0x7fe5U;
 
 std::size_t elementBytes(DataType type)
 {
@@ -79,6 +85,8 @@ const char* kindName(Kind kind)
         return "+inf";
     case Kind::NegativeInfinity:
         return "-inf";
+    case Kind::Unwritten:
+        return "unwritten";
     default:
         return "finite";
     }
@@ -88,18 +96,26 @@ Kind kindAt(const unsigned char* p, DataType type)
 {
     if(type == DataType::FLOAT)
     {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, p, sizeof(bits));
         float value = 0;
         std::memcpy(&value, p, sizeof(value));
-        return kindOfFloating(value);
+        return bits == UNWRITTEN_FLOAT ? Kind::Unwritten : kindOfFloating(value);
     }
     if(type == DataType::DOUBLE)
     {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, p, sizeof(bits));
         double value = 0;
         std::memcpy(&value, p, sizeof(value));
-        return kindOfFloating(value);
+        return bits == UNWRITTEN_DOUBLE ? Kind::Unwritten : kindOfFloating(value);
     }
     std::uint16_t value = 0;
     std::memcpy(&value, p, sizeof(value));
+    if(value == (type == DataType::HALF ? UNWRITTEN_HALF : UNWRITTEN_BFLOAT16))
+    {
+        return Kind::Unwritten;
+    }
     const Bits16 masks = bits16(type);
     if((value & masks.exponent) != masks.exponent)
     {
@@ -114,6 +130,23 @@ Kind kindAt(const unsigned char* p, DataType type)
 
 void writeAt(unsigned char* p, DataType type, Kind kind)
 {
+    if(kind == Kind::Unwritten)
+    {
+        if(type == DataType::FLOAT)
+        {
+            std::memcpy(p, &UNWRITTEN_FLOAT, sizeof(UNWRITTEN_FLOAT));
+        }
+        else if(type == DataType::DOUBLE)
+        {
+            std::memcpy(p, &UNWRITTEN_DOUBLE, sizeof(UNWRITTEN_DOUBLE));
+        }
+        else
+        {
+            const std::uint16_t bits = type == DataType::HALF ? UNWRITTEN_HALF : UNWRITTEN_BFLOAT16;
+            std::memcpy(p, &bits, sizeof(bits));
+        }
+        return;
+    }
     if(type == DataType::FLOAT || type == DataType::DOUBLE)
     {
         double value = 0.0;
@@ -171,12 +204,18 @@ std::size_t
     const std::size_t bytes = elementBytes(type);
     const std::vector<int64_t>& dims = tensor.dims();
     const std::vector<int64_t>& strides = tensor.strides();
+    std::int64_t elements = 1;
     for(const int64_t d : dims)
     {
         if(d <= 0)
         {
             return 0;
         }
+        elements *= d;
+    }
+    if(elements < 2)
+    {
+        return 0;
     }
     auto* data = static_cast<unsigned char*>(tensor.rawHostData());
     const std::size_t writes = 1 + static_cast<std::size_t>(rng.below(3));
@@ -193,6 +232,17 @@ std::size_t
     }
     tensor.markHostModified();
     return writes;
+}
+
+void fillUnwrittenMarker(hipdnn_data_sdk::utilities::ITensor& tensor, DataType type)
+{
+    const std::size_t bytes = elementBytes(type);
+    std::vector<unsigned char> data(tensor.elementSpace() * bytes);
+    for(std::size_t e = 0; e < tensor.elementSpace(); ++e)
+    {
+        writeAt(data.data() + e * bytes, type, Kind::Unwritten);
+    }
+    tensor.fillWithData(data.data(), data.size());
 }
 
 NonFiniteMatch zeroMatchingNonFinite(hipdnn_data_sdk::utilities::ITensor& engine,

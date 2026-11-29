@@ -48,7 +48,7 @@ ShardSpec parseSplit(const std::string& text);
 // "k/n".
 std::string splitText(const ShardSpec& split);
 
-// The progress of one fuzz run. The first six fields identify the run.
+// The progress of one fuzz run. The first eight fields identify the run.
 struct FuzzState
 {
     std::string op;
@@ -57,6 +57,10 @@ struct FuzzState
     DataMode dataMode = DataMode::Normal;
     ShardSpec split;
     std::string engine;
+    // The --data-seed value: it sets the input data and the non-finite positions.
+    std::uint64_t dataSeed = 0;
+    // "gpu" or "cpu".
+    std::string oracle;
     // First position of the run.
     std::uint64_t start = 0;
     // One past the last position of the run; std::nullopt for a run with no end.
@@ -95,8 +99,12 @@ std::string fuzzStateConflict(const FuzzState& saved, const FuzzState& run);
 std::size_t trimFuzzRecords(const std::filesystem::path& file,
                             const std::optional<std::uint64_t>& lastFinished);
 
-// mr-fuzz-<op>-s<seed>-<k>of<n>.state, relative to the current directory.
-std::filesystem::path
-    defaultFuzzStatePath(const std::string& op, std::uint64_t seed, const ShardSpec& split);
+// mr-fuzz-<op>-<engine>-<data mode>-s<seed>-<k>of<n>.state, relative to the current
+// directory. Each character outside [A-Za-z0-9_.-] becomes '_'.
+std::filesystem::path defaultFuzzStatePath(const std::string& op,
+                                           const std::string& engine,
+                                           DataMode dataMode,
+                                           std::uint64_t seed,
+                                           const ShardSpec& split);
 
 } // namespace hipdnn_integration_tests::model_runner

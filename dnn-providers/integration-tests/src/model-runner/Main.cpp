@@ -524,11 +524,13 @@ public:
                const mr::Model& model,
                const std::filesystem::path& dir,
                const mr::EngineConfig& config,
-               std::ofstream& records)
+               std::ofstream& records,
+               bool trackLedgerDelta)
         : _options(options)
         , _model(model)
         , _config(config)
         , _records(records)
+        , _trackLedgerDelta(trackLedgerDelta)
         , _executor(model, dir, options.executor)
         , _platform(hipdnn_integration_tests::currentPlatform())
         , _ledger(mr::Ledger::load(
@@ -582,11 +584,11 @@ public:
             {
                 ++_referenceUnsupported;
             }
-            if(verdict.cause == "accepted")
+            if(_trackLedgerDelta && verdict.cause == "accepted")
             {
                 _ledger.noteAcceptedCorrect(record.key);
             }
-            else if(!outcome.accepted && outcome.graphBuilt)
+            else if(_trackLedgerDelta && !outcome.accepted && outcome.graphBuilt)
             {
                 _ledger.noteDeclined(record.key);
             }
@@ -604,6 +606,10 @@ public:
         if(_records.is_open())
         {
             _records << mr::toJsonLine(record) << "\n" << std::flush;
+            if(!_records)
+            {
+                throw std::runtime_error("cannot write records.jsonl");
+            }
         }
     }
 
@@ -619,6 +625,8 @@ private:
     const mr::Model& _model;
     const mr::EngineConfig& _config;
     std::ofstream& _records;
+    // False for fuzz: the delta grows with each new key, and a fuzz run can have no end.
+    bool _trackLedgerDelta;
     mr::CaseExecutor _executor;
     std::string _platform;
     mr::Ledger _ledger;
@@ -656,9 +664,12 @@ int runFuzz(const Options& options)
     state.dataMode = options.executor.dataMode;
     state.split = options.split;
     state.engine = options.executor.engine;
+    state.dataSeed = options.executor.dataSeed;
+    state.oracle = options.executor.oracle == mr::OracleKind::Cpu ? "cpu" : "gpu";
     const std::filesystem::path statePath
         = options.statePath.empty()
-              ? mr::defaultFuzzStatePath(options.op, options.seed, options.split)
+              ? mr::defaultFuzzStatePath(
+                    options.op, state.engine, state.dataMode, options.seed, options.split)
               : std::filesystem::path(options.statePath);
     if(options.resume)
     {
@@ -724,8 +735,12 @@ int runFuzz(const Options& options)
             std::filesystem::path(options.reportDir) / "records.jsonl", state.lastFinished);
         std::cout << "MR-FUZZ-TRIM dropped=" << dropped << "\n";
     }
+    if(!options.resume)
+    {
+        mr::saveFuzzState(state, statePath);
+    }
     std::ofstream records = openRecords(options.reportDir, options.resume);
-    CaseRunner runner(options, model, dir, config, records);
+    CaseRunner runner(options, model, dir, config, records, false);
     const std::vector<std::pair<std::string, std::string>> header
         = {{"fuzz_header", "1"},
            {"op", state.op},
@@ -736,6 +751,8 @@ int runFuzz(const Options& options)
            {"start", std::to_string(selection.start)},
            {"end", state.end ? std::to_string(*state.end) : "none"},
            {"engine", state.engine},
+           {"data_seed", std::to_string(state.dataSeed)},
+           {"oracle", state.oracle},
            {"gpu", runner.gpuArch()}};
     std::cout << "MR-FUZZ";
     for(const auto& [name, value] : header)
@@ -751,10 +768,10 @@ int runFuzz(const Options& options)
     if(records.is_open())
     {
         records << mr::jsonObjectLine(header) << "\n" << std::flush;
-    }
-    if(!options.resume)
-    {
-        mr::saveFuzzState(state, statePath);
+        if(!records)
+        {
+            throw std::runtime_error("cannot write records.jsonl");
+        }
     }
     for(std::uint64_t i = selection.start; !selection.pastEnd(i); ++i)
     {
@@ -824,7 +841,7 @@ int run(const Options& options)
     }
 
     std::ofstream records = openRecords(options.reportDir, false);
-    CaseRunner runner(options, model, dir, config, records);
+    CaseRunner runner(options, model, dir, config, records, true);
     std::map<std::string, bool> pinNamesEngine;
     for(const mr::Pin& pin : pins)
     {

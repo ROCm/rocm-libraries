@@ -44,6 +44,8 @@ mr::FuzzState sampleState()
     state.dataMode = mr::DataMode::NanInf;
     state.split = mr::ShardSpec{3, 1};
     state.engine = "ASM_SDPA_ENGINE";
+    state.dataSeed = 5;
+    state.oracle = "gpu";
     state.start = 10;
     state.end = 2010;
     state.lastFinished = 41;
@@ -185,6 +187,10 @@ TEST(TestModelRunnerFuzz, ConflictNamesEachIdentifyingField)
               std::string::npos);
     EXPECT_NE(conflictOf([](mr::FuzzState& s) { s.engine = "GPU_REF"; }).find("engine"),
               std::string::npos);
+    EXPECT_NE(conflictOf([](mr::FuzzState& s) { s.dataSeed = 6; }).find("data seed"),
+              std::string::npos);
+    EXPECT_NE(conflictOf([](mr::FuzzState& s) { s.oracle = "cpu"; }).find("oracle"),
+              std::string::npos);
 }
 
 TEST(TestModelRunnerFuzz, SaveReplacesTheStateFileAndLeavesNoTemporary)
@@ -199,8 +205,17 @@ TEST(TestModelRunnerFuzz, SaveReplacesTheStateFileAndLeavesNoTemporary)
     EXPECT_TRUE(sameState(mr::loadFuzzState(file), state));
     EXPECT_FALSE(std::filesystem::exists(scratch.path() / "run.state.tmp"));
     EXPECT_THROW(mr::loadFuzzState(scratch.path() / "absent.state"), std::runtime_error);
-    EXPECT_EQ(mr::defaultFuzzStatePath("conv_fwd", 3, mr::ShardSpec{2, 1}).string(),
-              "mr-fuzz-conv_fwd-s3-1of2.state");
+    EXPECT_EQ(mr::defaultFuzzStatePath(
+                  "conv_fwd", "MIOPEN_ENGINE", mr::DataMode::Normal, 3, mr::ShardSpec{2, 1})
+                  .string(),
+              "mr-fuzz-conv_fwd-MIOPEN_ENGINE-normal-s3-1of2.state");
+    EXPECT_EQ(mr::defaultFuzzStatePath("sdpa_fwd",
+                                       "hipkernel:Gfx942AttentionDense",
+                                       mr::DataMode::NanInf,
+                                       7,
+                                       mr::ShardSpec{1, 0})
+                  .string(),
+              "mr-fuzz-sdpa_fwd-hipkernel_Gfx942AttentionDense-nan-inf-s7-0of1.state");
 }
 
 TEST(TestModelRunnerFuzz, TrimDropsRecordsPastTheStateAndAPartialLine)
@@ -260,6 +275,41 @@ TEST(TestModelRunnerFuzz, InjectWritesOneToThreeNonFiniteValuesDeterministically
     Tensor<std::int32_t> ints({4});
     mr::SplitMix64 rng(1);
     EXPECT_THROW(mr::detail::injectNonFinite(ints, DataType::INT32, rng), std::invalid_argument);
+    Tensor<float> scalar({1, 1, 1});
+    scalar.fillTensorWithValue(0.5f);
+    EXPECT_EQ(mr::detail::injectNonFinite(scalar, DataType::FLOAT, rng), 0U);
+    EXPECT_EQ(*static_cast<const float*>(scalar.rawHostData()), 0.5f);
+}
+
+TEST(TestModelRunnerFuzz, UnwrittenMarkerMatchesOnlyItself)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Tensor<float> engine({4});
+    Tensor<float> reference({4});
+    mr::detail::fillUnwrittenMarker(engine, DataType::FLOAT);
+    mr::detail::fillUnwrittenMarker(reference, DataType::FLOAT);
+    auto* pe = static_cast<float*>(engine.rawHostData());
+    auto* pr = static_cast<float*>(reference.rawHostData());
+    EXPECT_TRUE(std::isnan(pe[0]));
+    pe[1] = nan;
+    pr[1] = nan;
+    pr[2] = nan;
+    pr[3] = 1.0f;
+    const mr::detail::NonFiniteMatch match
+        = mr::detail::zeroMatchingNonFinite(engine, reference, DataType::FLOAT);
+    EXPECT_EQ(match.zeroed, 2U);
+    EXPECT_EQ(match.disagreements, 2U);
+    EXPECT_EQ(match.first, "storage element 2: engine unwritten, reference NaN");
+
+    for(const DataType type : {DataType::HALF, DataType::BFLOAT16})
+    {
+        Tensor<half> written({2});
+        Tensor<half> unwritten({2});
+        mr::detail::fillUnwrittenMarker(unwritten, type);
+        const std::vector<std::uint16_t> computedNan = {0x7fc0, 0x7fc0};
+        written.fillWithData(computedNan.data(), computedNan.size() * sizeof(std::uint16_t));
+        EXPECT_EQ(mr::detail::zeroMatchingNonFinite(unwritten, written, type).disagreements, 2U);
+    }
 }
 
 TEST(TestModelRunnerFuzz, ZeroMatchingNonFiniteKeepsDisagreementsForTheComparison)
