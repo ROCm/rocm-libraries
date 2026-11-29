@@ -60,7 +60,10 @@ namespace hiptensor
         std::vector<std::size_t> lengthsD = hiptensor::getTensorLengths(desc->mDescD);
         std::vector<std::size_t> lengthsE = hiptensor::getTensorLengths(desc->mDescE);
 
-        std::vector<std::size_t> arrLSM;
+        // The ranks come first so that a mode moved from one tensor to its neighbour
+        // cannot leave the concatenated lengths, strides and modes unchanged.
+        std::vector<std::size_t> arrLSM{
+            lengthsA.size(), lengthsB.size(), lengthsC.size(), lengthsD.size(), lengthsE.size()};
         arrLSM.insert(arrLSM.end(), lengthsA.begin(), lengthsA.end());
         arrLSM.insert(arrLSM.end(), lengthsB.begin(), lengthsB.end());
         arrLSM.insert(arrLSM.end(), lengthsC.begin(), lengthsC.end());
@@ -87,7 +90,7 @@ namespace hiptensor
         arrLSM.insert(arrLSM.end(), desc->mModeD.begin(), desc->mModeD.end());
         arrLSM.insert(arrLSM.end(), desc->mModeE.begin(), desc->mModeE.end());
 
-        //generate hash ID by {Tag, DatatypeA, DatatypeB, DatatypeC, DatatypeD, DatatypeE, DatatypeCompute, mOperationType, mContractionOpId, lengths, strides, modes}
+        //generate hash ID by {Tag, DatatypeA, DatatypeB, DatatypeC, DatatypeD, DatatypeE, DatatypeCompute, mOperationType, mContractionOpId, ranks, lengths, strides, modes}
         PlanCache::HashId hashID = Hash{}(tag,
                                           ADataType,
                                           BDataType,

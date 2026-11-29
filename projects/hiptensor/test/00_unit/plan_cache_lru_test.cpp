@@ -538,3 +538,54 @@ TEST_F(PlanCacheFileTest, TrinaryContractionsDifferingInEStridesTwoCacheLines)
     ASSERT_NO_FATAL_FAILURE(countCacheLines(handle, &count));
     EXPECT_EQ(count, 2u);
 }
+
+namespace
+{
+    // A contraction descriptor that holds only what the cache key reads: the C and E
+    // tensors (A, B and D are absent) with their modes.
+    struct KeyProblem
+    {
+        hiptensorTensorDescriptor    descC;
+        hiptensorTensorDescriptor    descE;
+        hiptensorOperationDescriptor op{};
+
+        KeyProblem(std::vector<std::size_t> lengthsC,
+                   std::vector<std::size_t> stridesC,
+                   std::vector<int32_t>     modeC,
+                   std::vector<std::size_t> lengthsE,
+                   std::vector<std::size_t> stridesE,
+                   std::vector<int32_t>     modeE)
+            : descC{HIPTENSOR_R_32F, std::move(lengthsC), std::move(stridesC), 128}
+            , descE{HIPTENSOR_R_32F, std::move(lengthsE), std::move(stridesE), 128}
+        {
+            op.mOperationType = HIPTENSOR_CONTRACTION_TRINARY;
+            op.mDescC         = &descC;
+            op.mModeC         = std::move(modeC);
+            op.mDescE         = &descE;
+            op.mModeE         = std::move(modeE);
+        }
+    };
+} // namespace
+
+// The key concatenates the lengths, strides and modes of all tensors. Moving the last
+// mode of C to the front of E leaves each concatenation unchanged, so without the
+// tensors' ranks in the key the two problems would share a cache line, and so a kernel
+// that may not support the other.
+TEST(PlanCacheKeyTest, MovingAModeFromCToEChangesTheKey)
+{
+    KeyProblem cHasTwoModes({2, 5}, {5, 1}, {'q', 'n'}, {4}, {1}, {'m'});
+    KeyProblem cHasOneMode({2}, {5}, {'q'}, {5, 4}, {1, 1}, {'n', 'm'});
+
+    hiptensor::PlanCache cache;
+    EXPECT_NE(cache.getHashID(&cHasTwoModes.op), cache.getHashID(&cHasOneMode.op));
+}
+
+// The control: the same problem gets the same key.
+TEST(PlanCacheKeyTest, SameProblemSameKey)
+{
+    KeyProblem first({2, 5}, {5, 1}, {'q', 'n'}, {4}, {1}, {'m'});
+    KeyProblem second({2, 5}, {5, 1}, {'q', 'n'}, {4}, {1}, {'m'});
+
+    hiptensor::PlanCache cache;
+    EXPECT_EQ(cache.getHashID(&first.op), cache.getHashID(&second.op));
+}

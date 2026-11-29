@@ -45,6 +45,8 @@
  add_hiptensor_unit_test(plan_cache_lru_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_lru_test.cpp
+     # The cache key tests call PlanCache directly; the library does not export it.
+     ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/plan_cache.cpp
      )
  add_hiptensor_unit_test(batched_contraction_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
