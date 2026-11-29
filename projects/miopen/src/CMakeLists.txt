@@ -1016,6 +1016,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_batchnorm.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_conv.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_pooling.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_tensor.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
     target_link_libraries(MIOpen PRIVATE hipdnn_frontend_dynamic)
