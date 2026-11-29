@@ -1,0 +1,2 @@
+# fingerprint.txt holds a hash of the model.yaml bytes. Keep LF line endings on every platform.
+* text eol=lf
