@@ -8,9 +8,12 @@ degree and a reduction path. The kernel builders and the benchmark (JIT
 sweep and ``--run-from-cache``) all call :func:`resolve_conv_split_k`, so a
 degree requested as ``split_k=-1`` (auto) comes out the same wherever it is
 resolved -- the benchmark times the degree a builder would build, and a
-builder never re-derives it from different inputs. (The grouped-convolution
-dispatcher serves registered instance lists and registers no wgrad instances,
-so it does not resolve a wgrad degree.)
+builder never re-derives it from different inputs. The grouped-convolution
+dispatcher's AOT wgrad instances resolve their launch degree the same way,
+through :func:`resolve_wgrad_identity_split_k`: the catalog bakes only
+whether an instance is split-capable at all (1 or 2, never the real swept
+degree), so the production degree for a split-capable instance is always
+resolved from the request's shape, not replayed from that placeholder.
 
 An auto degree comes from the split-K cost model
 (:mod:`kernels.conv.split_k_planner`) on arches that have one. This module
@@ -106,6 +109,7 @@ __all__ = [
     "ConvSplitK",
     "parse_split_k_override",
     "resolve_conv_split_k",
+    "resolve_wgrad_identity_split_k",
     "select_split_k_wgrad",
 ]
 
@@ -1044,6 +1048,71 @@ def resolve_conv_split_k(
         num_cus=num_cus,
         num_xcds=num_xcds,
     )
+
+
+def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
+    """The split-K degree an AOT-cached implicit-GEMM wgrad instance runs
+    ``problem`` at.
+
+    ``identity.split_k`` only says whether the binary carries a split-K
+    epilogue at all (the ``sk`` tag of :mod:`kernels.conv.kernel_label`): 1
+    means a plain direct store -- held to degree 1, no resolver call, since
+    a non-``two_stage`` instance with no epilogue has no split add to run at
+    any other degree; > 1 means split-capable, baked uniformly as 2
+    regardless of what degree the catalog's source sweep actually used (the
+    real swept degree is the ``@split_k=N`` launch annotation
+    :func:`~kernels.conv.kernel_label.decode` strips before the identity is
+    built -- ``ks``/``ks_count`` are pure launch-time kernargs, so the one
+    compiled binary accepts any degree). A split-capable instance's
+    production degree is instead resolved here from ``problem``'s real shape,
+    through the exact cost model and reduction path its own builder
+    (:func:`~kernels.common.conv_implicit_gemm_wgrad.build_implicit_gemm_conv_wgrad`
+    for the packed atomic, :func:`~kernels.common.conv_implicit_gemm_wgrad_two_stage.build_implicit_gemm_conv_wgrad_two_stage`
+    for the workspace reduction) calls on ``spec.split_k == -1`` -- never
+    replayed from the catalog's 1-or-2 placeholder, and never the other
+    reduction's parameters (a ``two_stage`` instance always splits and never
+    has a packed-atomic epilogue to gate on; a non-``two_stage`` one is never
+    forced to split).
+
+    The one function every AOT-cache reader (:mod:`dispatch.grouped_convolution`,
+    :mod:`benchmarks.common.benchmark_implicit_gemm_conv`) calls instead of
+    replaying the catalog's 1-or-2 placeholder -- so a cached instance
+    launches at the same degree wherever it is dispatched from.
+    """
+    if identity.two_stage:
+        resolved = resolve_conv_split_k(
+            "wgrad",
+            problem,
+            arch=identity.arch,
+            dtype=identity.dtype_d,
+            tile_m=identity.tile_m,
+            tile_n=identity.tile_n,
+            tile_k=identity.tile_k,
+            block_size=identity.warp_m * identity.warp_n * identity.wave_size,
+            group_merge=identity.group_merge,
+            ws_replicas=identity.ws_replicas,
+            reduction="workspace",
+            epilogue=None,
+            allow_unsplit=False,
+        )
+        return max(1, resolved.split_k)
+    if identity.split_k <= 1:
+        return 1
+    resolved = resolve_conv_split_k(
+        "wgrad",
+        problem,
+        arch=identity.arch,
+        dtype=identity.dtype_d,
+        tile_m=identity.tile_m,
+        tile_n=identity.tile_n,
+        tile_k=identity.tile_k,
+        block_size=identity.warp_m * identity.warp_n * identity.wave_size,
+        group_merge=identity.group_merge,
+        reduction="atomic",
+        epilogue=identity.epilogue,
+        allow_unsplit=True,
+    )
+    return max(1, resolved.split_k)
 
 
 # A benchmark resolves the same (problem, kernel) once per binary and degree

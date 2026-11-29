@@ -5267,7 +5267,9 @@ def _helper_identity(
     # alone (the dW extent it folds), so it zeroes the channel counts too.
     # The two-stage reduce depends on its replica count alone.
     if variant == DIRECT_WGRAD_REDUCE:
-        return wgrad_reduce_identity(arch, wave_size, knobs["ws_replicas"], dtype)
+        return wgrad_reduce_identity(
+            arch, wave_size, knobs["ws_replicas"], dtype, knobs.get("dtype_d", "fp32")
+        )
     if variant == _WGRAD_FOLD:
         return _identity(
             arch,
@@ -5308,16 +5310,32 @@ def _split_reduce_identity(
 
 
 def wgrad_reduce_identity(
-    arch: str, wave_size: int, ws_replicas: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    ws_replicas: int,
+    dtype: str = DIRECT_DTYPE,
+    dtype_d: str = "fp32",
 ) -> KernelIdentity:
-    """The cached Stage 2 fold of a two-stage wgrad kernel with ``ws_replicas``."""
+    """The cached Stage 2 fold of a two-stage wgrad kernel with ``ws_replicas``,
+    folding into ``dtype_d``.
+
+    ``dtype_d`` defaults to fp32, every direct wgrad family's own two-stage
+    output (:func:`kernels.conv.direct_variants.direct_wgrad_reduce_spec`'s
+    own default). An implicit-GEMM two-stage instance instead folds into its
+    native fp16/bf16 dtype and must pass it here too -- it is stated as the
+    identity's ``dtype_d`` knob only where it leaves the fp32 default, so an
+    existing fp32 reduce identity's label and cache key are unchanged.
+    """
+    knobs = {"ws_replicas": ws_replicas}
+    if dtype_d != "fp32":
+        knobs["dtype_d"] = dtype_d
     return _identity(
         arch,
         wave_size,
         DIRECT_WGRAD_REDUCE,
         "direct_wgrad_helper",
         _WGRAD_REDUCE_CAPS,
-        {"ws_replicas": ws_replicas},
+        knobs,
         dtype,
     )
 

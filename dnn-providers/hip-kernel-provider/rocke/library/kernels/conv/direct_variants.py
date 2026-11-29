@@ -571,7 +571,9 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             problem=problem, name="rocke_direct_dw_wgrad", **knobs
         )
     if variant == DIRECT_WGRAD_REDUCE:
-        return direct_wgrad_reduce_spec("direct_wgrad", problem, knobs["ws_replicas"])
+        return direct_wgrad_reduce_spec(
+            "direct_wgrad", problem, knobs["ws_replicas"], knobs.get("dtype_d", "fp32")
+        )
     if variant == DIRECT_DGRAD_TRANSPOSE:
         return dc.DirectTransposeWeightsDgradSpec(problem=problem)
     if variant == DIRECT_DGRAD_REORGANIZE:
@@ -774,12 +776,20 @@ def direct_wgrad_reduce_dims(variant: str, problem) -> tuple[int, int, int]:
     return problem.kpg, problem.KH * problem.KW * problem.cpg, problem.groups
 
 
-def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
+def direct_wgrad_reduce_spec(
+    variant: str, problem, ws_replicas: int, dtype_d: str = "fp32"
+):
     """The Stage 2 spec folding ``variant``'s scratch for ``problem`` into dW.
 
     The fold reads its extents from the kernargs, so its code depends on the
-    replica count alone; the problem sets the launch grid (and the name of a
-    fresh build). dW stays fp32, the direct wgrad's output.
+    replica count and ``dtype_d`` alone; the problem sets the launch grid (and
+    the name of a fresh build). ``dtype_d`` defaults to fp32, every direct
+    wgrad family's own two-stage output; an implicit-GEMM two-stage instance
+    instead folds into its native fp16/bf16 dtype and passes it explicitly
+    (also stated on the identity's ``dtype_d`` knob -- see
+    :func:`kernels.conv.direct_aot_jobs.wgrad_reduce_identity` -- so two
+    reduce binaries that read/write different dW widths never share a cache
+    entry).
     """
     from kernels.common._conv_implicit_gemm_common import ConvProblem
     from kernels.common.conv_wgrad_workspace_reduce import WgradReduceSpec
@@ -790,7 +800,7 @@ def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
     )
     return WgradReduceSpec(
         problem=view,
-        dtype_d="fp32",
+        dtype_d=dtype_d,
         name="rocke_direct_wgrad_reduce",
         groups=groups,
         ws_replicas=ws_replicas,

@@ -1,0 +1,5 @@
+outs:
+- md5: 1f558f78e47e006d8b1fb51415dd2e16
+  size: 117453
+  hash: md5
+  path: gfx950_conv_wgrad_aot_fp16.instances.json
