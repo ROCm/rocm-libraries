@@ -45,6 +45,7 @@ add_library(hipdnn_model_runner_core STATIC
     RunRecord.cpp
     ShapeExpr.cpp
     Tiers.cpp
+    Verdict.cpp
     bench/PeakMemory.cpp
     detail/CaseBuilder.cpp
     detail/Sampler.cpp
@@ -61,9 +62,37 @@ target_link_libraries(hipdnn_model_runner_core
 )
 target_compile_options(hipdnn_model_runner_core PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
 
+# Graph building, engines, references and comparison: the harness sources the runner needs.
+add_library(hipdnn_model_runner_exec STATIC
+    CaseExecutor.cpp
+    ${_it_src}/harness/CpuReferenceGraphExecutorAdapter.cpp
+    ${_it_src}/harness/ReferenceExecutorPool.cpp
+    ${_it_src}/harness/bundle/FrontendGraphEngineRunner.cpp
+    ${_it_src}/harness/bundle/GraphSession.cpp
+    ${_it_src}/harness/bundle/OutputComparison.cpp
+    ${_it_src}/harness/bundle/VariantPackBuilder.cpp
+    ${_it_src}/harness/gpu-graph-executor/GpuReferenceGraphExecutor.cpp
+    ${_it_src}/harness/input-init/FillInputs.cpp
+    ${_it_src}/harness/input-init/ResampleBackwardInputs.cpp
+    ${_it_src}/harness/input-init/SdpaBackwardInputs.cpp
+)
+target_include_directories(hipdnn_model_runner_exec PUBLIC ${_it_src})
+target_include_directories(hipdnn_model_runner_exec SYSTEM PRIVATE ${_it_src}/third-party/tomlplusplus)
+target_link_libraries(hipdnn_model_runner_exec
+    PUBLIC
+        hipdnn_model_runner_core
+        hip::host
+        hipdnn_gpu_ref
+        hipdnn_test_sdk
+        hipdnn_plugin_sdk
+        GTest::gtest
+        Threads::Threads
+)
+target_compile_options(hipdnn_model_runner_exec PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
+
 add_executable(hipdnn_model_runner_tests Main.cpp)
 target_include_directories(hipdnn_model_runner_tests SYSTEM PRIVATE ${_it_src}/third-party/argparse)
-target_link_libraries(hipdnn_model_runner_tests PRIVATE hipdnn_model_runner_core)
+target_link_libraries(hipdnn_model_runner_tests PRIVATE hipdnn_model_runner_exec)
 target_compile_options(hipdnn_model_runner_tests
     PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
 

@@ -23,6 +23,8 @@ struct CaseRecord
     std::string pin;
     double wallMs = 0.0;
     bool validateRefused = false;
+    // axis=value pairs of the case, joined by commas.
+    std::string values;
     // Why the case got its verdict: a decline reason, an error, or the first mismatch report.
     std::string detail;
 };

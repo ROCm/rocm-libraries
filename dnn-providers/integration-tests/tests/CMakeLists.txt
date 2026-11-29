@@ -151,6 +151,7 @@ if(TARGET hipdnn_model_runner_core)
         TestModelRunnerGraph.cpp
         TestModelRunnerModel.cpp
         TestModelRunnerPositions.cpp
+        TestModelRunnerVerdict.cpp
     )
     target_link_libraries(hipdnn_integration_tests_unit_tests PRIVATE hipdnn_model_runner_core)
     add_dependencies(hipdnn_integration_tests_unit_tests hipdnn_model_runner_models)

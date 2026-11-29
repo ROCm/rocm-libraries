@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
 #include <numeric>
 #include <sstream>
@@ -71,6 +72,19 @@ nlohmann::json valuesRecipe(const std::vector<std::int64_t>& values, bool repeat
 nlohmann::json valuesRecipe(const std::vector<double>& values, bool repeat)
 {
     return nlohmann::json{{"kind", "values"}, {"repeat", repeat}, {"values", values}};
+}
+
+// A repeating pattern for a tensor of `elements` elements. A values list may not be longer
+// than its tensor.
+nlohmann::json pattern(std::vector<double> values, std::int64_t elements)
+{
+    values.resize(std::min(values.size(), static_cast<std::size_t>(elements)));
+    return valuesRecipe(values, true);
+}
+
+std::int64_t elementCount(const std::vector<std::int64_t>& dims)
+{
+    return std::accumulate(dims.begin(), dims.end(), std::int64_t{1}, std::multiplies<>());
 }
 
 // Start of each batch in elements, plus the end: the lengths packed one after another, each
@@ -154,7 +168,8 @@ public:
         }
         if(dropout == "caller_mask")
         {
-            out.inputs[uid("DropoutMask")] = valuesRecipe(std::vector<double>{1, 0, 1, 1}, true);
+            out.inputs[uid("DropoutMask")]
+                = pattern({1, 0, 1, 1}, elementCount(shape("DropoutMask")->dims));
         }
 
         const bool paged = valueOf(model, c, "paged_kv") == "present";
@@ -188,12 +203,11 @@ public:
             out.inputs[uid("PageTableV")] = valuesRecipe(table, false);
         }
 
-        const auto ladder = std::vector<double>{0.25, 0.5, 1.0, 2.0};
         for(const char* id : {"DescaleQHeads", "DescaleKHeads", "DescaleVHeads"})
         {
-            if(shape(id))
+            if(const auto tensor = shape(id))
             {
-                out.inputs[uid(id)] = valuesRecipe(ladder, true);
+                out.inputs[uid(id)] = pattern({0.25, 0.5, 1.0, 2.0}, elementCount(tensor->dims));
             }
         }
 

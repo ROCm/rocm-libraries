@@ -8,6 +8,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -18,13 +19,16 @@
 
 #include <argparse.hpp>
 
+#include "model-runner/CaseExecutor.hpp"
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/Coverage.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/Positions.hpp"
+#include "model-runner/RunRecord.hpp"
 #include "model-runner/Tiers.hpp"
+#include "model-runner/Verdict.hpp"
 #include "model-runner/bench/PeakMemory.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 
@@ -47,6 +51,8 @@ struct Options
     mr::Selection selection;
     std::string generator;
     std::set<std::uint64_t> checkpoints;
+    mr::ExecutorOptions executor;
+    std::string reportDir;
 };
 
 std::set<std::uint64_t> parseCheckpoints(const std::string& text)
@@ -86,6 +92,18 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .help("case generator: plan, poc or random; without --tier it runs the benchmark");
     parser.add_argument("--checkpoints")
         .help("comma-separated case counts at which the benchmark prints an MRBENCH line");
+    parser.add_argument("--engine").help("engine under test, or GPU_REF for the GPU reference");
+    parser.add_argument("--test-article").help("plugin library that holds the engine");
+    parser.add_argument("--test-config").help("engine TOML file");
+    parser.add_argument("--oracle").default_value(std::string("gpu")).help("gpu or cpu");
+    parser.add_argument("--cpu-oracle-max-elements")
+        .scan<'u', std::uint64_t>()
+        .help("with --oracle cpu, cases with more tensor elements are not checked");
+    parser.add_argument("--data-seed")
+        .scan<'u', std::uint64_t>()
+        .help("seed of the input data (default 0)");
+    parser.add_argument("--no-validate").flag().help("do not call validate() after from_binary()");
+    parser.add_argument("--report-dir").help("directory for records.jsonl");
 
     try
     {
@@ -121,6 +139,39 @@ std::optional<Options> parseOptions(int argc, char** argv)
     if(parser.is_used("--generator"))
     {
         options.generator = parser.get<std::string>("--generator");
+    }
+    if(parser.is_used("--engine"))
+    {
+        options.executor.engine = parser.get<std::string>("--engine");
+    }
+    if(parser.is_used("--test-article"))
+    {
+        options.executor.testArticle = parser.get<std::string>("--test-article");
+    }
+    if(parser.is_used("--test-config"))
+    {
+        options.executor.testConfig = parser.get<std::string>("--test-config");
+    }
+    const std::string oracle = parser.get<std::string>("--oracle");
+    if(oracle != "gpu" && oracle != "cpu")
+    {
+        std::cerr << "--oracle must be gpu or cpu\n";
+        return std::nullopt;
+    }
+    options.executor.oracle = oracle == "cpu" ? mr::OracleKind::Cpu : mr::OracleKind::Gpu;
+    if(parser.is_used("--cpu-oracle-max-elements"))
+    {
+        options.executor.cpuOracleMaxElements
+            = parser.get<std::uint64_t>("--cpu-oracle-max-elements");
+    }
+    if(parser.is_used("--data-seed"))
+    {
+        options.executor.dataSeed = parser.get<std::uint64_t>("--data-seed");
+    }
+    options.executor.validate = !parser.get<bool>("--no-validate");
+    if(parser.is_used("--report-dir"))
+    {
+        options.reportDir = parser.get<std::string>("--report-dir");
     }
     if(parser.is_used("--checkpoints"))
     {
@@ -165,9 +216,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
         std::cerr << "--checkpoints is a benchmark option\n";
         return std::nullopt;
     }
-    if(!options.list)
+    if(!options.list && options.executor.engine.empty())
     {
-        std::cerr << "--list is required: this runner has no engine to run cases\n";
+        std::cerr << "give --list, or --engine to run the cases\n";
         return std::nullopt;
     }
     return options;
@@ -294,6 +345,57 @@ void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, cons
     out << '\n';
 }
 
+// Calls `visit` for every selected position of the run, in order, with its case and pin id.
+// Returns false when the generator ends before the run does.
+bool forEachSelected(
+    const Options& options,
+    const mr::Model& model,
+    const std::vector<mr::Pin>& pins,
+    const mr::RunSequence& sequence,
+    const mr::Selection& selection,
+    const std::function<void(std::uint64_t, const mr::Case&, const std::string&)>& visit)
+{
+    const mr::PositionRange generated = sequence.generated();
+    const std::uint64_t generatedCount = generated.end - generated.begin;
+    if(selection.start < generatedCount)
+    {
+        const std::unique_ptr<mr::CaseGenerator> generator
+            = mr::makeGenerator(options.generator, model, model.baseCase());
+        mr::Case c;
+        for(std::uint64_t p = 0; p < generated.end; ++p)
+        {
+            if(!generator->next(c))
+            {
+                std::cerr << "generator " << options.generator << " gives " << p
+                          << " cases; the run needs " << generated.end << "\n";
+                return false;
+            }
+            if(p < generated.begin)
+            {
+                continue;
+            }
+            const std::uint64_t j = p - generated.begin;
+            if(selection.pastEnd(j))
+            {
+                break;
+            }
+            if(selection.selects(j))
+            {
+                visit(j, c, "");
+            }
+        }
+    }
+    for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
+    {
+        if(selection.selects(j))
+        {
+            const mr::Pin& pin = pins[sequence.pinIndex(j)];
+            visit(j, pin.values, pin.id);
+        }
+    }
+    return true;
+}
+
 int run(const Options& options)
 {
     if(options.tier.empty())
@@ -308,63 +410,92 @@ int run(const Options& options)
     selection.shard = mr::shardFromEnvironment();
     const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
 
-    std::ofstream listFile;
-    if(!options.listFile.empty())
+    if(options.list)
     {
-        listFile.open(options.listFile, std::ios::binary | std::ios::trunc);
-        if(!listFile)
+        std::ofstream listFile;
+        if(!options.listFile.empty())
         {
-            std::cerr << "cannot write " << options.listFile << "\n";
+            listFile.open(options.listFile, std::ios::binary | std::ios::trunc);
+            if(!listFile)
+            {
+                std::cerr << "cannot write " << options.listFile << "\n";
+                return EXIT_FAILURE;
+            }
+        }
+        std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
+        const bool complete
+            = forEachSelected(options,
+                              model,
+                              pins,
+                              sequence,
+                              selection,
+                              [&](std::uint64_t, const mr::Case& c, const std::string& pin) {
+                                  writeRow(listOut, model, c, pin);
+                              });
+        listOut.flush();
+        if(!listOut)
+        {
+            std::cerr << "write error on the case list\n";
+            return EXIT_FAILURE;
+        }
+        return complete ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    std::ofstream records;
+    if(!options.reportDir.empty())
+    {
+        std::filesystem::create_directories(options.reportDir);
+        const std::filesystem::path file
+            = std::filesystem::path(options.reportDir) / "records.jsonl";
+        records.open(file, std::ios::binary | std::ios::trunc);
+        if(!records)
+        {
+            std::cerr << "cannot write " << file.string() << "\n";
             return EXIT_FAILURE;
         }
     }
-    std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
-
-    const mr::PositionRange generated = sequence.generated();
-    const std::uint64_t generatedCount = generated.end - generated.begin;
-    if(selection.start < generatedCount)
-    {
-        const std::unique_ptr<mr::CaseGenerator> generator
-            = mr::makeGenerator(options.generator, model, model.baseCase());
-        mr::Case c;
-        for(std::uint64_t p = 0; p < generated.end; ++p)
-        {
-            if(!generator->next(c))
-            {
-                std::cerr << "generator " << options.generator << " gives " << p
-                          << " cases; the run needs " << generated.end << "\n";
-                return EXIT_FAILURE;
-            }
-            if(p < generated.begin)
-            {
-                continue;
-            }
-            const std::uint64_t j = p - generated.begin;
-            if(selection.pastEnd(j))
-            {
-                break;
-            }
-            if(selection.selects(j))
-            {
-                writeRow(listOut, model, c, "");
-            }
-        }
-    }
-    for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
-    {
-        if(selection.selects(j))
-        {
-            const mr::Pin& pin = pins[sequence.pinIndex(j)];
-            writeRow(listOut, model, pin.values, pin.id);
-        }
-    }
-    listOut.flush();
-    if(!listOut)
-    {
-        std::cerr << "write error on the case list\n";
-        return EXIT_FAILURE;
-    }
-    return EXIT_SUCCESS;
+    mr::CaseExecutor executor(model, dir, options.executor);
+    mr::RunSummary summary;
+    std::uint64_t validateRefused = 0;
+    bool anyFailed = false;
+    const bool complete
+        = forEachSelected(options,
+                          model,
+                          pins,
+                          sequence,
+                          selection,
+                          [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
+                              const auto begin = std::chrono::steady_clock::now();
+                              const std::uint64_t key = mr::caseKeyOf(model, c);
+                              mr::CaseRecord record;
+                              record.op = options.op;
+                              record.name = mr::caseName(model, c, key);
+                              record.key = mr::toHex16(key);
+                              record.engine = options.executor.engine;
+                              record.gpu = executor.gpuArch();
+                              record.position = j;
+                              record.pin = pin;
+                              record.values = mr::caseValues(model, c);
+                              const mr::CaseOutcome outcome = executor.run(c, key, record.name);
+                              const mr::VerdictResult verdict = mr::verdictOf(outcome);
+                              record.verdict = verdict.verdict;
+                              record.detail = verdict.detail;
+                              record.validateRefused = outcome.validateRefused;
+                              record.wallMs = std::chrono::duration<double, std::milli>(
+                                                  std::chrono::steady_clock::now() - begin)
+                                                  .count();
+                              summary.add(verdict.verdict);
+                              validateRefused += outcome.validateRefused ? 1 : 0;
+                              anyFailed = anyFailed || verdict.fails;
+                              std::cout << mr::mrLine(record) << "\n" << std::flush;
+                              if(records.is_open())
+                              {
+                                  records << mr::toJsonLine(record) << "\n" << std::flush;
+                              }
+                          });
+    summary.print(std::cout);
+    std::cout << "MR-SUMMARY validate_refused=" << validateRefused << "\n";
+    return complete && !anyFailed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 } // namespace

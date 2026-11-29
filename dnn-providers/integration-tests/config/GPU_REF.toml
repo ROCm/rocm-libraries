@@ -1,0 +1,7 @@
+# Integration test configuration for the GPU reference as the engine under test.
+# hipdnn_model_runner_tests reads it for the self-check: --engine GPU_REF --oracle cpu.
+# Filters use GTest-style globs matched against the runner case name, for example SdpaFwd.bf16_*.
+# The last matching tolerance override wins.
+
+[meta]
+version = 1

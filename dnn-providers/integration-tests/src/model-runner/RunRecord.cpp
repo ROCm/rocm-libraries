@@ -74,6 +74,10 @@ std::string toJsonLine(const CaseRecord& record)
     {
         appendField(out, "detail", record.detail);
     }
+    if(!record.values.empty())
+    {
+        appendField(out, "values", record.values);
+    }
     out += '}';
     return out;
 }
