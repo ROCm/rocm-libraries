@@ -11,6 +11,7 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 
 #include <optional>
+#include <tuple>
 #include <vector>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -549,6 +550,101 @@ TEST(TestResampleValidator, FlattenedInputSpatialExtentAtTheInt32IndexLimit)
         else
         {
             EXPECT_THROW(validateResampleGraph(builder), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+namespace
+{
+// A 2x2 stride-2 max pool over an `inH` x `inW` input with an INT8 index.
+ResampleGraphConfig int8IndexForward(int64_t inH, int64_t inW)
+{
+    const int64_t outH = (inH - 2) / 2 + 1;
+    const int64_t outW = (inW - 2) / 2 + 1;
+    ResampleGraphConfig config;
+    config.xDims = {1, 1, inH, inW};
+    config.xStrides = {inH * inW, inH * inW, inW, 1};
+    config.yDims = {1, 1, outH, outW};
+    config.yStrides = {outH * outW, outH * outW, outW, 1};
+    config.indexDims = config.yDims;
+    config.indexStrides = config.yStrides;
+    config.indexType = data_objects::DataType::INT8;
+    config.includeIndexTensor = true;
+    config.setIndexUid = true;
+    config.generateIndex = true;
+    return config;
+}
+
+ResampleBwdGraphConfig int8IndexBackward(int64_t inH, int64_t inW)
+{
+    const int64_t outH = (inH - 2) / 2 + 1;
+    const int64_t outW = (inW - 2) / 2 + 1;
+    ResampleBwdGraphConfig config;
+    config.dyDims = {1, 1, outH, outW};
+    config.dyStrides = {outH * outW, outH * outW, outW, 1};
+    config.dxDims = {1, 1, inH, inW};
+    config.dxStrides = {inH * inW, inH * inW, inW, 1};
+    config.indexDims = config.dyDims;
+    config.indexStrides = config.dyStrides;
+    config.indexType = data_objects::DataType::INT8;
+    config.includeIndexTensor = true;
+    config.setIndexUid = true;
+    return config;
+}
+}
+
+// An INT8 index holds positions 0..254: -1 marks "no element selected" and a position that
+// wraps past 255 would match another window's index. 15 x 17 = 255 positions fits, 16 x 16 = 256
+// does not.
+TEST(TestResampleValidator, Int8IndexFlattenedInputSpatialExtentLimit)
+{
+    for(const auto& [inH, inW, fits] :
+        {std::tuple{int64_t{15}, int64_t{17}, true}, std::tuple{int64_t{16}, int64_t{16}, false}})
+    {
+        SCOPED_TRACE(inH * inW);
+        auto fwd = createResampleFwdGraph(int8IndexForward(inH, inW));
+        auto bwd = createResampleBwdGraph(int8IndexBackward(inH, inW));
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleGraph(fwd));
+            EXPECT_NO_THROW(validateResampleBwdGraph(bwd));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleGraph(fwd), hipdnn_plugin_sdk::HipdnnPluginException);
+            EXPECT_THROW(validateResampleBwdGraph(bwd), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+// The backward kernel narrows each dx position to the index type before it compares it with the
+// stored index, so a position past INT32_MAX would wrap and match another window. Forward
+// already refused such an input; backward now does too. 46340^2 fits and 46341^2 does not, and
+// both have the 23170 x 23170 output of a 2 x 2 stride-2 window.
+TEST(TestResampleValidator, BwdFlattenedInputSpatialExtentAtTheInt32IndexLimit)
+{
+    for(const auto& [inExtent, fits] :
+        {std::pair{int64_t{46340}, true}, std::pair{int64_t{46341}, false}})
+    {
+        SCOPED_TRACE(inExtent);
+        ResampleBwdGraphConfig config;
+        config.dyDims = {1, 1, 23170, 23170};
+        config.dyStrides = {23170 * 23170, 23170 * 23170, 23170, 1};
+        config.dxDims = {1, 1, inExtent, inExtent};
+        config.dxStrides = {inExtent * inExtent, inExtent * inExtent, inExtent, 1};
+        config.indexDims = config.dyDims;
+        config.indexStrides = config.dyStrides;
+        config.includeIndexTensor = true;
+        config.setIndexUid = true;
+        auto builder = createResampleBwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleBwdGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleBwdGraph(builder),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
         }
     }
 }

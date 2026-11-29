@@ -36,15 +36,33 @@ inline int64_t strideAt(const data_objects::TensorAttributes* tensor, size_t ind
     return tensor->strides()->Get(static_cast<flatbuffers::uoffset_t>(index));
 }
 
+inline bool isSupportedIndexType(data_objects::DataType type)
+{
+    return type == data_objects::DataType::INT32 || type == data_objects::DataType::INT8;
+}
+
+// The largest flattened input spatial extent an index of `type` can address. The kernel stores
+// -1 for "no element selected" and compares positions narrowed to the index type, so every
+// position must differ from -1 and from every other position after narrowing. INT8 then
+// covers positions 0..254, which is also what a MIOpen uint8 index covers.
+inline int64_t maxIndexExtent(data_objects::DataType type)
+{
+    return type == data_objects::DataType::INT8 ? int64_t{255} : int64_t{INT32_MAX};
+}
+
 inline const char* getIndexTypeString(const data_objects::TensorAttributes* index)
 {
     if(index == nullptr || index->data_type() == data_objects::DataType::INT32)
     {
         return "int32_t";
     }
+    if(index->data_type() == data_objects::DataType::INT8)
+    {
+        return "int8_t";
+    }
 
     throw hipdnn_plugin_sdk::HipdnnPluginException(
-        HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT32 data type.");
+        HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT8 or INT32 data type.");
 }
 
 inline void validateSpatialVector(const std::vector<int64_t>& values,

@@ -94,10 +94,11 @@ void ResampleValidator::checkTensorDataTypesSupported(const std::vector<int64_t>
     if(indexTensorId.has_value())
     {
         const auto& indexTensor = findTensorAttributes(_tensorMap, indexTensorId.value());
-        if(indexTensor.data_type() != data_objects::DataType::INT32)
+        if(!isSupportedIndexType(indexTensor.data_type()))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT32 data type.");
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "Resample index tensor must have INT8 or INT32 data type.");
         }
     }
 }
@@ -120,7 +121,7 @@ void ResampleValidator::checkTensorShapesSupported(
     // The forward plan launches one thread per output element in 256-thread blocks, and HIP
     // rejects a launch of 2^32 or more threads, so the rounded-up thread count must stay below
     // 2^32: at most 2^32 - 256 outputs. The kernel also narrows the flattened input spatial index
-    // to the INT32 index tensor.
+    // to the index tensor's data type.
     constexpr int64_t MAX_OUTPUT_ELEMENTS = (int64_t{1} << 32) - 256;
     if(!extentProductAtMost(yDims, 0, MAX_OUTPUT_ELEMENTS))
     {
@@ -134,11 +135,12 @@ void ResampleValidator::checkTensorShapesSupported(
         const auto& indexTensor
             = findTensorAttributes(_tensorMap, resampleAttr.index_tensor_uid().value());
         validateResampleIndexShape(indexTensor, yDims, "ResampleFwd");
-        if(!extentProductAtMost(xDims, 2, INT32_MAX))
+        if(!extentProductAtMost(xDims, 2, maxIndexExtent(indexTensor.data_type())))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "ResampleFwd flattened input spatial extent does not fit the INT32 index tensor.");
+                "ResampleFwd flattened input spatial extent does not fit the index tensor data "
+                "type.");
         }
     }
 }
@@ -163,6 +165,15 @@ void ResampleValidator::checkBwdTensorShapesSupported(
         const auto& indexTensor
             = findTensorAttributes(_tensorMap, resampleBwdAttr.index_tensor_uid().value());
         validateResampleIndexShape(indexTensor, dyDims, "ResampleBwd");
+        // The kernel compares each dx position, narrowed to the index type, with the stored
+        // index, so a position that wraps would match another window's index.
+        if(!extentProductAtMost(dxDims, 2, maxIndexExtent(indexTensor.data_type())))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "ResampleBwd flattened input spatial extent does not fit the index tensor data "
+                "type.");
+        }
     }
 }
 

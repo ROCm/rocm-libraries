@@ -382,6 +382,43 @@ TEST(TestResampleBwdPlan, CompileRejectsUnsupportedWorkgroups)
     EXPECT_THROW(plan.compile(mockCompiler, deviceProps), hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestResampleBwdPlan, CompileSetsInt8IndexDefine)
+{
+    const MockKernelCompiler mockCompiler;
+
+    std::vector<std::string> capturedOptions;
+    EXPECT_CALL(mockCompiler, compile(::testing::_, ::testing::_))
+        .WillOnce([&](const std::string&, const std::vector<std::string>& options) {
+            capturedOptions = options;
+            auto kernel = std::make_unique<MockRunnableKernel>();
+            EXPECT_CALL(*kernel, setBlockSize(::testing::_, ::testing::_, ::testing::_)).Times(1);
+            EXPECT_CALL(*kernel, setGridSize(::testing::_, ::testing::_, ::testing::_)).Times(1);
+            auto program = std::make_unique<MockCompiledProgram>();
+            EXPECT_CALL(*program, getKernel(::testing::_))
+                .WillOnce(::testing::Return(::testing::ByMove(std::move(kernel))));
+            return program;
+        });
+
+    auto [fbb, plan] = createPlanFromCustomGraph(
+        createCustomResampleBwdGraph({1, 1, 2, 2},
+                                     {4, 4, 2, 1},
+                                     {1, 1, 4, 4},
+                                     {16, 16, 4, 1},
+                                     {0, 0},
+                                     {0, 0},
+                                     {2, 2},
+                                     {2, 2},
+                                     hipdnn_flatbuffers_sdk::data_objects::DataType::INT8));
+    auto deviceProps = createTestDeviceProps();
+
+    plan.compile(mockCompiler, deviceProps);
+
+    EXPECT_NE(std::find(capturedOptions.begin(),
+                        capturedOptions.end(),
+                        "-DHIP_PLUGIN_RESAMPLE_INDEX_TYPE=int8_t"),
+              capturedOptions.end());
+}
+
 TEST(TestResampleBwdPlan, CompileRejectsUnsupportedIndexDataType)
 {
     auto [fbb, plan] = createPlanFromCustomGraph(
