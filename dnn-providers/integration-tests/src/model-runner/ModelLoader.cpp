@@ -414,6 +414,13 @@ void readTensors(Model& model, const YamlNode& node, const std::string& where)
                     out.push_back(readExpr(d, dWhere + "." + valueId));
                 }
             }
+            for(std::size_t v = 0; v < axis.values.size(); ++v)
+            {
+                if(t.dimsByValue[v].empty())
+                {
+                    throw std::runtime_error(dWhere + ": no list for value " + axis.values[v].id);
+                }
+            }
         }
         const YamlNode& strides = entry.at("strides", tWhere);
         if(strides.isSeq())

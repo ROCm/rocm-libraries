@@ -232,6 +232,9 @@ generation: {seed: 0, generator_version: 2}
     std::string notJson = text;
     notJson.replace(notJson.find("'{\"kind\""), 1, "'x");
     EXPECT_THROW(mr::parseModel(notJson, "unit"), std::runtime_error);
+    std::string missingDims = text;
+    missingDims.replace(missingDims.find("r1: [\"6\"], "), 11, "");
+    EXPECT_THROW(mr::parseModel(missingDims, "unit"), std::runtime_error);
 }
 
 TEST(TestModelRunnerGenerators, TwoGenerationsGiveIdenticalListsOfValidCases)

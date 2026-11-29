@@ -139,11 +139,11 @@ TEST(TestModelRunnerVerdict, RunFailuresAfterAcceptanceFail)
     expectVerdict(mr::verdictOf(harness, NONE), "FAIL", "harness_error", true);
 }
 
-TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputIsNotChecked)
+TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputFails)
 {
     mr::CaseOutcome accepted = acceptedAndCompared();
     accepted.compared = false;
-    expectVerdict(mr::verdictOf(accepted, NONE), "NOT_CHECKED_SIZE", "no_output", false);
+    expectVerdict(mr::verdictOf(accepted, NONE), "FAIL", "no_output", true);
 }
 
 TEST(TestModelRunnerVerdict, DeclineAtExecuteHasItsOwnCause)

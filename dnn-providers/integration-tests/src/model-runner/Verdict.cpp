@@ -73,7 +73,7 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     }
     if(!outcome.compared)
     {
-        return {"NOT_CHECKED_SIZE", "no_output", "the graph has no output to compare", "", false};
+        return failed("no_output", "the graph has no output to compare");
     }
     return {"PASS", "accepted", "", "", false};
 }

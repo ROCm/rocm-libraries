@@ -473,8 +473,8 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                   return output != engineOutputs.end() ? output->second.get() : nullptr;
               });
         const TestSettings* settings = s.settings.get();
-        // A convolution-forward output gets the dynamic tolerance of the bundle harness. The
-        // input moments come from the fill recipes, because the runner fills every input from one.
+        // A half, bfloat16 or float output of a convolution-forward graph gets a tolerance computed
+        // from the graph and the input fill recipes.
         const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
             return tolerance::recipeMoments(fills.fill(uid));
         };

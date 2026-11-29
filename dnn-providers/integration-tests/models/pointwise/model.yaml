@@ -316,6 +316,7 @@ schema_exclusions:
   - {field: PointwiseMode.SWISH_BWD, reason: "the GPU reference does not implement it"}
   - {field: PointwiseMode.ELU_BWD, reason: "the GPU reference does not implement it"}
   - {field: PointwiseMode.SOFTPLUS_BWD, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_GT, reason: "partly modelled: both inputs have one type; the mixed pairs fp32/fp16, fp16/fp32, fp32/bf16, bf16/fp32 and fp16/bf16 are left out"}
   - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
 
 tiers:
