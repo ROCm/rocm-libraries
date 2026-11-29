@@ -560,6 +560,16 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_hkp_conv_fwd_aot_category_args}
         )
         message(STATUS "Created ${PROJECT_NAME}-gfx950-conv-fwd-aot-external-integration-check target")
+        if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+            foreach(_mr_tier quick standard comprehensive full)
+                hipdnn_add_model_runner_test(OP conv_fwd TIER ${_mr_tier}
+                    ENGINE         "hipkernel:Gfx950ConvFwdAot"
+                    PLUGIN_TARGET  hip_kernel_provider
+                    TEST_CONFIG    "${_hkp_conv_fwd_aot_config}"
+                    INSTALL_SUBDIR hip_kernel_provider
+                )
+            endforeach()
+        endif()
     elseif(NOT _hkp_conv_fwd_aot_available)
         message(STATUS "hipkernel:Gfx950ConvFwdAot not shipped by this configuration - "
                        "skipping gfx950-conv-fwd-aot-external-integration-check")

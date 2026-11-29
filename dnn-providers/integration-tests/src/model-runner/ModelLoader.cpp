@@ -315,10 +315,23 @@ void readBindings(Model& model,
             b.axis = requireAxis(model, entry.at("by", bindWhere).asScalar(bindWhere), bindWhere);
             const Axis& axis = model.axes[static_cast<std::size_t>(b.axis)];
             b.byValue.resize(axis.values.size());
+            b.listByValue.resize(axis.values.size());
             for(const auto& [valueId, text] : entry.at("values", bindWhere).map)
             {
-                b.byValue[static_cast<std::size_t>(requireValue(axis, valueId, bindWhere))]
-                    = text.asScalar(bindWhere + "." + valueId);
+                const auto v = static_cast<std::size_t>(requireValue(axis, valueId, bindWhere));
+                if(text.isSeq())
+                {
+                    std::vector<ShapeExpr> list;
+                    for(const YamlNode& e : text.seq)
+                    {
+                        list.push_back(readExpr(e, bindWhere + "." + valueId));
+                    }
+                    b.listByValue[v] = std::move(list);
+                }
+                else
+                {
+                    b.byValue[v] = text.asScalar(bindWhere + "." + valueId);
+                }
             }
             if(const YamlNode* fallback = entry.find("default"); fallback != nullptr)
             {
@@ -341,9 +354,14 @@ void readFills(Model& model, const YamlNode& node, const std::string& where)
         {
             throw std::runtime_error(fWhere + ": no tensor with this id");
         }
-        if(f.expr)
+        bool hasList = false;
+        for(const auto& list : f.listByValue)
         {
-            throw std::runtime_error(fWhere + ": a fill needs JSON values, not an expression");
+            hasList = hasList || list.has_value();
+        }
+        if(f.expr || hasList)
+        {
+            throw std::runtime_error(fWhere + ": a fill needs JSON values, not expressions");
         }
         if(!f.fallback)
         {
@@ -565,6 +583,13 @@ void checkNames(const Model& model, const std::string& where)
         if(b.expr)
         {
             check(*b.expr, "binding " + b.id);
+        }
+        for(const auto& list : b.listByValue)
+        {
+            for(const ShapeExpr& e : list.value_or(std::vector<ShapeExpr>{}))
+            {
+                check(e, "binding " + b.id);
+            }
         }
     }
     const Case base = model.baseCase();

@@ -107,6 +107,17 @@ private:
         const std::size_t dot = name.find('.');
         if(dot == std::string::npos)
         {
+            for(const Binding& b : _model.bindings)
+            {
+                if(b.id == name)
+                {
+                    if(const auto list = _scope.bindingList(b); list.has_value())
+                    {
+                        node = *list;
+                        return Action::Keep;
+                    }
+                }
+            }
             node = literalToJson(bindingText(name, text));
             return Action::Keep;
         }

@@ -81,7 +81,7 @@ generation: {seed: 0, generator_version: 2}
 
 TEST(TestModelRunnerGraph, QuickCasesOfEveryModelConvertToFlatbufferGraphs)
 {
-    for(const char* op : {"sdpa_fwd", "pointwise"})
+    for(const char* op : {"sdpa_fwd", "pointwise", "conv_fwd"})
     {
         const std::filesystem::path dir = mr::modelDirectory(op);
         const mr::Model model = mr::loadModel(dir);

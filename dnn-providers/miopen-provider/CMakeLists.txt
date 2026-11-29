@@ -494,13 +494,15 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
         )
         message(STATUS "Created ${PROJECT_NAME}-external-integration-check target")
         if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
-            foreach(_mr_tier quick standard comprehensive full)
-                hipdnn_add_model_runner_test(OP pointwise TIER ${_mr_tier}
-                    ENGINE         MIOPEN_ENGINE
-                    PLUGIN_TARGET  miopen_plugin
-                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/MIOPEN_ENGINE.toml
-                    INSTALL_SUBDIR miopen_plugin
-                )
+            foreach(_mr_op pointwise conv_fwd)
+                foreach(_mr_tier quick standard comprehensive full)
+                    hipdnn_add_model_runner_test(OP ${_mr_op} TIER ${_mr_tier}
+                        ENGINE         MIOPEN_ENGINE
+                        PLUGIN_TARGET  miopen_plugin
+                        TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/MIOPEN_ENGINE.toml
+                        INSTALL_SUBDIR miopen_plugin
+                    )
+                endforeach()
             endforeach()
         endif()
 

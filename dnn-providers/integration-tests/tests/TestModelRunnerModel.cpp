@@ -207,6 +207,8 @@ variables:
   perm: {by: rank, values: {r1: "1", r2: "21"}}
 fills:
   X: {by: kind, values: {positive: '{"kind": "free", "lo": 0.5, "hi": 1}'}}
+bindings:
+  stride: {by: rank, values: {r1: ["2"], r2: ["1", "2 * 3"]}}
 tiers: {quick: 1, standard: 1, comprehensive: 1, full: 4}
 generation: {seed: 0, generator_version: 2}
 )MODEL";
@@ -216,7 +218,10 @@ generation: {seed: 0, generator_version: 2}
     ASSERT_TRUE(x2.has_value());
     EXPECT_EQ(x2->dims, (std::vector<std::int64_t>{2, 3}));
     EXPECT_EQ(x2->strides, (std::vector<std::int64_t>{1, 2}));
+    ASSERT_EQ(model.bindings.size(), 1u);
+    EXPECT_EQ(mr::CaseScope(model, c).binding(model.bindings[0]), "[1, 6]");
     c[0] = 0;
+    EXPECT_EQ(mr::CaseScope(model, c).binding(model.bindings[0]), "[2]");
     const auto x1 = mr::CaseScope(model, c).tensor(model.tensors[0]);
     ASSERT_TRUE(x1.has_value());
     EXPECT_EQ(x1->dims, (std::vector<std::int64_t>{6}));
@@ -392,14 +397,14 @@ TEST(TestModelRunnerTiers, ModelByteChangeFailsUntilFingerprintIsUpdated)
 
 TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShapes)
 {
-    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise"})
+    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd"})
     {
         SCOPED_TRACE(op);
         const std::filesystem::path dir = mr::modelDirectory(op);
         const mr::Model model = mr::loadModel(dir);
         EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
     }
-    for(const char* op : {"sdpa_fwd", "pointwise"})
+    for(const char* op : {"sdpa_fwd", "pointwise", "conv_fwd"})
     {
         const mr::Model model = mr::loadModel(mr::modelDirectory(op));
         for(const char* name : GENERATORS)

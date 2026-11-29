@@ -90,12 +90,14 @@ struct TensorDef
     std::string dtypeValue;
 };
 
-// A template value: an integer expression, a JSON literal, or a JSON literal per value of an axis.
+// A template value: an integer expression, a JSON literal, or per value of an axis a JSON literal
+// or a list of integer expressions (a JSON array).
 struct Binding
 {
     std::string id;
     int axis = -1;
     std::vector<std::optional<std::string>> byValue;
+    std::vector<std::optional<std::vector<ShapeExpr>>> listByValue;
     // Literal for the values that byValue does not list, or for a binding without an axis.
     std::optional<std::string> fallback;
     std::optional<ShapeExpr> expr;

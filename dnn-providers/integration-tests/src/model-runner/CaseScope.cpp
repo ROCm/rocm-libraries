@@ -128,6 +128,25 @@ std::optional<TensorShape> CaseScope::tensor(const TensorDef& def) const
     return shape;
 }
 
+std::optional<std::vector<std::int64_t>> CaseScope::bindingList(const Binding& def) const
+{
+    if(def.axis < 0)
+    {
+        return std::nullopt;
+    }
+    const int v = _case[static_cast<std::size_t>(def.axis)];
+    if(v == INACTIVE || !def.listByValue[static_cast<std::size_t>(v)])
+    {
+        return std::nullopt;
+    }
+    std::vector<std::int64_t> values;
+    for(const ShapeExpr& e : *def.listByValue[static_cast<std::size_t>(v)])
+    {
+        values.push_back(e.evaluate([this](const std::string& n) { return variable(n); }));
+    }
+    return values;
+}
+
 std::string CaseScope::binding(const Binding& def) const
 {
     if(def.axis >= 0)
@@ -136,6 +155,15 @@ std::string CaseScope::binding(const Binding& def) const
         if(v != INACTIVE && def.byValue[static_cast<std::size_t>(v)])
         {
             return *def.byValue[static_cast<std::size_t>(v)];
+        }
+        if(const auto list = bindingList(def); list.has_value())
+        {
+            std::string text = "[";
+            for(const std::int64_t value : *list)
+            {
+                text += (text.size() > 1 ? ", " : "") + std::to_string(value);
+            }
+            return text + "]";
         }
     }
     if(def.fallback)

@@ -7,3 +7,6 @@ version = 1
 # No skips or tolerance overrides: the packaged AOT catalog's bundles
 # (dnn-providers/integration-tests/integration-test-bundles/*/Gfx950ConvFwd/) use
 # the cross-provider reference executor's default conv tolerance.
+
+[model_runner.conv_fwd]
+base = "nhwc_fp16"

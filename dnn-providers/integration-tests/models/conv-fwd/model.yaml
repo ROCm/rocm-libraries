@@ -1,0 +1,187 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Convolution forward model for hipdnn_model_runner_tests: one ConvolutionFwdAttributes node.
+# Each axis is one setting of the graph. Each value has a usage label: common, rare or fringe.
+# Every combination that no rule forbids is a valid graph that both references support.
+# The runner builds the graph from graph.template.json.
+# After you edit this file, write the new fingerprint to fingerprint.txt.
+operation: ConvolutionFwd
+
+axes:
+  # Number of spatial dimensions: 1d is [N, C, W], 2d is [N, C, H, W], 3d is [N, C, D, H, W].
+  - id: spatial_rank
+    base: s2
+    values:
+      - {id: s1, usage: rare}
+      - {id: s2, usage: common}
+      - {id: s3, usage: common}
+
+  # Data types. X and W have dtype_in. Y has dtype_out. Compute is always float.
+  - id: dtype_in
+    base: fp32
+    values:
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+  - id: dtype_out
+    base: fp32
+    values:
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+      - {id: bf16, usage: common}
+
+  # Strides of X, W and Y. packed is channels first. padded adds 8 elements to the innermost
+  # extent of a channels-first tensor.
+  - id: layout
+    base: packed
+    values:
+      - {id: packed, usage: common}
+      - {id: channels_last, usage: common}
+      - {id: padded, usage: rare}
+
+  # Filter extents. k3x1 has extent 1 in the innermost spatial dimension and 3 in the others.
+  - id: kernel
+    base: k3
+    values:
+      - {id: k1, usage: common}
+      - {id: k3, usage: common}
+      - {id: k5, usage: rare}
+      - {id: k3x1, usage: rare}
+
+  # same keeps the output extent at stride 1. asym pads only before each dimension.
+  - id: padding
+    base: same
+    values:
+      - {id: none, usage: common}
+      - {id: same, usage: common}
+      - {id: asym, usage: rare}
+
+  - id: stride
+    base: st1
+    values:
+      - {id: st1, usage: common}
+      - {id: st2, usage: common}
+      - {id: st3, usage: rare}
+
+  - id: dilation
+    base: dl1
+    values:
+      - {id: dl1, usage: common}
+      - {id: dl2, usage: rare}
+
+  # Groups. depthwise has one group per input channel and as many output channels as inputs.
+  - id: groups
+    base: g1
+    values:
+      - {id: g1, usage: common}
+      - {id: g2, usage: rare}
+      - {id: depthwise, usage: rare}
+
+size_classes:
+  base: small
+  classes:
+    - {id: small, usage: common, values: {N_full: "2", C_full: "16", K_full: "32", D_full: "8", H_full: "16", W_full: "16"}}
+    - {id: medium, usage: rare, values: {N_full: "3", C_full: "18", K_full: "34", D_full: "5", H_full: "31", W_full: "33"}}
+    - {id: large, usage: fringe, values: {N_full: "4", C_full: "64", K_full: "128", D_full: "12", H_full: "56", W_full: "56"}}
+
+groups:
+  - {id: dtype_combination, axes: [dtype_in, dtype_out]}
+
+# Named bases. An engine TOML names one in [model_runner.conv_fwd] base.
+bases:
+  nhwc_fp16: {layout: channels_last, dtype_in: fp16, dtype_out: fp16}
+
+rules:
+  # Type tuples that both references register: one type for X, W and Y, or a half or
+  # bfloat16 X and W with a float Y.
+  - id: C-TYPES
+    forbid:
+      - {dtype_in: fp32, dtype_out: [fp16, bf16]}
+      - {dtype_in: fp16, dtype_out: bf16}
+      - {dtype_in: bf16, dtype_out: fp16}
+  # A setting that gives the same graph as another value is not a separate case.
+  - id: C-SAME-GRAPH
+    forbid:
+      - {kernel: k1, padding: [same, asym]}
+      - {kernel: k1, dilation: dl2}
+      - {spatial_rank: s1, kernel: k3x1}
+  # The output extent must be positive.
+  - id: C-OUTPUT-POSITIVE
+    forbid:
+      - {spatial_rank: s3, kernel: k5, dilation: dl2, padding: none, size_class: [small, medium]}
+
+data_types:
+  fp32: float
+  fp16: half
+  bf16: bfloat16
+
+variables:
+  N: N_full
+  C: C_full
+  D: D_full
+  H: H_full
+  W: W_full
+  G: {by: groups, values: {g1: "1", g2: "2", depthwise: C}}
+  K: {by: groups, values: {depthwise: C}, default: K_full}
+  Cg: C / G
+  kD: {by: kernel, values: {k1: "1", k3: "3", k5: "5", k3x1: "3"}}
+  kH: {by: kernel, values: {k1: "1", k3: "3", k5: "5", k3x1: "3"}}
+  kW: {by: kernel, values: {k1: "1", k3: "3", k5: "5", k3x1: "1"}}
+  S: {by: stride, values: {st1: "1", st2: "2", st3: "3"}}
+  Dl: {by: dilation, values: {dl1: "1", dl2: "2"}}
+  # Padding before (pre) and after (post) each spatial dimension.
+  preD: {by: padding, values: {none: "0"}, default: "Dl * (kD - 1) / 2"}
+  preH: {by: padding, values: {none: "0"}, default: "Dl * (kH - 1) / 2"}
+  preW: {by: padding, values: {none: "0"}, default: "Dl * (kW - 1) / 2"}
+  postD: {by: padding, values: {same: preD}, default: "0"}
+  postH: {by: padding, values: {same: preH}, default: "0"}
+  postW: {by: padding, values: {same: preW}, default: "0"}
+  oD: "(D + preD + postD - Dl * (kD - 1) - 1) / S + 1"
+  oH: "(H + preH + postH - Dl * (kH - 1) - 1) / S + 1"
+  oW: "(W + preW + postW - Dl * (kW - 1) - 1) / S + 1"
+  # Storage order, outermost first, as digits of the logical dimensions.
+  perm: {by: spatial_rank, values: {s1: perm3, s2: perm4, s3: perm5}}
+  perm3: {by: layout, values: {channels_last: "132"}, default: "123"}
+  perm4: {by: layout, values: {channels_last: "1342"}, default: "1234"}
+  perm5: {by: layout, values: {channels_last: "13452"}, default: "12345"}
+  pad: {by: layout, values: {padded: "8"}, default: "0"}
+
+tensors:
+  - id: Y
+    uid: 0
+    dims: {by: spatial_rank, values: {s1: [N, K, oW], s2: [N, K, oH, oW], s3: [N, K, oD, oH, oW]}}
+    strides: "strides(perm, pad, 1)"
+    dtype: dtype_out
+  - id: Wt
+    uid: 1
+    dims: {by: spatial_rank, values: {s1: [K, Cg, kW], s2: [K, Cg, kH, kW], s3: [K, Cg, kD, kH, kW]}}
+    strides: "strides(perm, pad, 1)"
+    dtype: dtype_in
+  - id: X
+    uid: 2
+    dims: {by: spatial_rank, values: {s1: [N, C, W], s2: [N, C, H, W], s3: [N, C, D, H, W]}}
+    strides: "strides(perm, pad, 1)"
+    dtype: dtype_in
+
+bindings:
+  io_data_type: {by: dtype_in, values: {fp32: float, fp16: half, bf16: bfloat16}}
+  pre_padding: {by: spatial_rank, values: {s1: [preW], s2: [preH, preW], s3: [preD, preH, preW]}}
+  post_padding: {by: spatial_rank, values: {s1: [postW], s2: [postH, postW], s3: [postD, postH, postW]}}
+  stride: {by: spatial_rank, values: {s1: [S], s2: [S, S], s3: [S, S, S]}}
+  dilation: {by: spatial_rank, values: {s1: [Dl], s2: [Dl, Dl], s3: [Dl, Dl, Dl]}}
+
+schema_exclusions:
+  - {field: ConvMode.CONVOLUTION, reason: "the GPU reference implements cross-correlation only"}
+  - {field: ConvMode.UNSET, reason: "not a convolution mode"}
+  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
+
+tiers:
+  quick: 300
+  standard: 1500
+  comprehensive: 5000
+  full: 12000
+
+generation:
+  seed: 0
+  generator_version: 2

@@ -150,3 +150,32 @@ CTests:
 
 `hipkernel:StandalonePointwise` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. `MIOPEN_ENGINE` needs
 the `miopen-provider` component.
+
+## Convolution forward
+
+The model is `models/conv-fwd/`. It has one `ConvolutionFwdAttributes` node. Its settings are
+the spatial rank (1 to 3), the data types of the inputs and the output, the layout, the filter
+extents, the padding, the stride, the dilation, the groups and the size class. The output extents
+come from shape expressions. A rule forbids the settings that give an output extent below 1. The
+model holds only cross-correlation and the type tuples that both references support. The
+convolution forward pack has no C++ code.
+
+A binding can be one list of integer expressions per value of an axis, for example
+`{by: spatial_rank, values: {s1: [S], s2: [S, S]}}`. The runner writes it into the graph as a
+JSON array.
+
+An output of this pack gets the tolerance that the bundle harness computes for a convolution
+forward output: the dynamic tolerance from the graph and the input fill recipes, with the
+`summation_order` of `[conv_fwd_tolerance.float]` in the engine TOML.
+
+CTests:
+
+| Test | Engine | Tiers |
+|---|---|---|
+| `hipdnn_model_runner_conv_fwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
+| `hipdnn_model_runner_conv_fwd_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
+| `hipdnn_model_runner_conv_fwd_hipkernel_Gfx950ConvFwdAot_<tier>` | `hipkernel:Gfx950ConvFwdAot` | all four |
+
+`hipkernel:Gfx950ConvFwdAot` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
+`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, gfx950 in `GPU_TARGETS` and the DVC outputs of
+`descriptors/rocKE/gfx950_conv_fwd_aot`.

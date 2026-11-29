@@ -38,6 +38,9 @@ public:
     // value for the case.
     std::string binding(const Binding& def) const;
 
+    // The integers of a binding that holds a list for this case, else no value.
+    std::optional<std::vector<std::int64_t>> bindingList(const Binding& def) const;
+
     const Case& values() const
     {
         return _case;
