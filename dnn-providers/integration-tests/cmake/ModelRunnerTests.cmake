@@ -63,7 +63,8 @@ endfunction()
 # ~~~
 # hipdnn_add_model_runner_test(OP <op> TIER <tier> [GENERATOR <plan|poc|random>]
 #                              [ENGINE <name> [PLUGIN_TARGET <target>] [TEST_CONFIG <toml>]
-#                               [INSTALL_SUBDIR <subdir>] [EXTRA_ARGS <arg>...]])
+#                               [INSTALL_SUBDIR <subdir>] [CONFIG_INSTALL_DIR <dir>]
+#                               [EXTRA_ARGS <arg>...]])
 #
 # Adds a CTest that runs `--op <op> --tier <tier> --increment --generator <generator>` (default
 # generator: plan). Without ENGINE the test lists the cases (--list). With ENGINE the test runs
@@ -71,11 +72,13 @@ endfunction()
 # --test-config, and EXTRA_ARGS follow them. The labels are the cumulative tier labels,
 # model_runner, <op> and, with ENGINE, the engine name with each character outside
 # [A-Za-z0-9_.-] changed to '_'. The install-tree entry goes to bin/<INSTALL_SUBDIR>/ (default
-# hipdnn_integration_tests_ctest), and the TOML is installed next to it.
+# hipdnn_integration_tests_ctest). The TOML is installed next to it, or to CONFIG_INSTALL_DIR
+# (relative to the install prefix) when given.
 # ~~~
 function(hipdnn_add_model_runner_test)
     cmake_parse_arguments(ARG ""
-        "OP;TIER;GENERATOR;ENGINE;PLUGIN_TARGET;TEST_CONFIG;INSTALL_SUBDIR" "EXTRA_ARGS" ${ARGN})
+        "OP;TIER;GENERATOR;ENGINE;PLUGIN_TARGET;TEST_CONFIG;INSTALL_SUBDIR;CONFIG_INSTALL_DIR"
+        "EXTRA_ARGS" ${ARGN})
     if(NOT ARG_OP OR NOT ARG_TIER)
         message(FATAL_ERROR "hipdnn_add_model_runner_test: OP and TIER are required")
     endif()
@@ -110,9 +113,15 @@ function(hipdnn_add_model_runner_test)
         endif()
         if(ARG_TEST_CONFIG)
             get_filename_component(_config_name "${ARG_TEST_CONFIG}" NAME)
-            install(FILES "${ARG_TEST_CONFIG}" DESTINATION "${_install_dest}")
+            set(_config_dest "${_install_dest}")
+            if(ARG_CONFIG_INSTALL_DIR)
+                set(_config_dest "${ARG_CONFIG_INSTALL_DIR}")
+            endif()
+            install(FILES "${ARG_TEST_CONFIG}" DESTINATION "${_config_dest}")
+            file(RELATIVE_PATH _install_config "${_synthetic_root}/${_install_dest}"
+                "${_synthetic_root}/${_config_dest}/${_config_name}")
             list(APPEND _args --test-config ${ARG_TEST_CONFIG})
-            list(APPEND _install_args --test-config ${_config_name})
+            list(APPEND _install_args --test-config ${_install_config})
         endif()
         list(APPEND _args ${ARG_EXTRA_ARGS})
         list(APPEND _install_args ${ARG_EXTRA_ARGS})

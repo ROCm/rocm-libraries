@@ -484,6 +484,7 @@ if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
         foreach(_mr_tier quick standard)
             hipdnn_add_model_runner_test(OP ${_mr_op} TIER ${_mr_tier} ENGINE GPU_REF
                 TEST_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml"
+                CONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/integration-test-bundles/model-runner-config"
                 EXTRA_ARGS --oracle cpu)
         endforeach()
     endforeach()
