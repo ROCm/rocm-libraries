@@ -877,8 +877,10 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
     "test_dsa_indexer_numeric.py")
-# The exhaustive items of these files (the conv dgrad sweep's full sample) run
-# in rocke_library_conv_dgrad_sweep_gpu_pytest below instead.
+# The exhaustive items of these files run in the comprehensive-tier entries
+# below instead: the conv dgrad sweep's full sample in
+# rocke_library_conv_dgrad_sweep_gpu_pytest, every gfx950 GDN/KDA row_loads
+# pair at DK = DV = 256 in rocke_library_gdn_row_loads_sweep_gpu_pytest.
 rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU
   TESTS ${_ROCKE_LIBRARY_GPU_TESTS}
   ARGUMENTS -m "not exhaustive" -v -rs
@@ -893,6 +895,18 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
   TESTS test_conv_dgrad_correctness.py
   ARGUMENTS -m exhaustive -v -rs
   LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# Every row_loads pair of the gfx950 GDN/KDA decode at DK = DV = 256 (the
+# exhaustive test of test_gdn_decode_knobs_gfx950_numeric.py), one pair per
+# test: 96 pairs, many of whose kernels take minutes each to compile.
+# Scheduled CI only (the comprehensive tier), and no CI job runs rocKE on
+# gfx950 yet (TESTING.md, section 5.0.2); the entry above runs ten of the
+# pairs per gate and state dtype.
+rocke_library_pytest_entry(rocke_library_gdn_row_loads_sweep_gpu_pytest WORKERS GPU
+  TESTS test_gdn_decode_knobs_gfx950_numeric.py
+  ARGUMENTS -m exhaustive -v -rs
+  LABELS ckc python gdn gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of

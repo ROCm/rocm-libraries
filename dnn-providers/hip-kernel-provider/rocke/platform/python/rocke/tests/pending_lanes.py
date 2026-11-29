@@ -974,6 +974,15 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
+        "its every-pair row_loads sweep at DK = DV = 256 is exhaustive: the "
+        "pull-request entries deselect it (-m 'not exhaustive') and "
+        "rocke_library_gdn_row_loads_sweep_gpu_pytest, a comprehensive-tier entry, "
+        "runs it",
+        _LIBRARY,
+        node="test_row_loads_on_every_dk256_pair",
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
