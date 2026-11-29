@@ -934,10 +934,8 @@ PENDING: tuple[PendingTest, ...] = (
     *_waiting(
         _TORCH_CASES,
         "its torch cases exercise a torch API of rocKE (torch tensor inputs, "
-        "to_torch, torch custom ops) and skip without torch",
+        "torch custom ops) and skip without torch",
         _LIBRARY,
-        "library/tests/sdpa/test_sdpa_bwd_case_table.py",
-        "library/tests/sdpa/test_sdpa_case_table.py",
         "library/tests/test_attention_builds.py",
         "library/tests/test_strided_kv_decode.py",
     ),
@@ -1033,7 +1031,7 @@ PENDING: tuple[PendingTest, ...] = (
     *_waiting(
         _TORCH_CASES,
         "its torch cases exercise a torch API of rocKE (torch tensor inputs, "
-        "to_torch, torch custom ops) and skip without torch",
+        "torch custom ops) and skip without torch",
         _PLATFORM,
         "platform/tests/instances/test_gfx1250_qwen_integration.py",
         "platform/tests/test_rocke.py",
