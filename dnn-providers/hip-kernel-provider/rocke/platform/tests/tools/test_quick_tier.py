@@ -9,8 +9,10 @@ CI does, and holds the quick tier to the rules of
 judged on each operating system's column of ``entry_times.json`` against that
 system's registration: every entry a CI tier runs has a recorded time, quick
 fits its budget and no item of a quick entry is over the item budget, so a new
-entry fails here until its time is recorded from a CI log. Neither the
-installed nor the build-tree entries of quick may be registered as GPU work
+entry fails here until its time is recorded from a CI log. No entry a CI tier
+runs, installed or build tree, may have a CTest ``TIMEOUT`` over the tier's
+cap. Neither the installed nor the build-tree entries of quick may be
+registered as GPU work
 unless ``GPU_ENTRY_ALLOWLIST`` names them, and no registration may carry the
 quick label itself: the provider categories' quick list is the one place that
 puts an entry in quick.
@@ -252,6 +254,19 @@ def test_the_installed_quick_entries_keep_to_the_tier_rules(
     ]
     beyond = _beyond_known_gaps([*breaches, *standard_untimed], column)
     assert not beyond, "\n".join([verdict.summary(), *beyond])
+
+
+def test_every_ci_tier_entry_keeps_its_timeout_within_the_tier_cap(
+    registrations, column: str
+) -> None:
+    """A hang ends its entry, named in the CI log, well inside the CI step: no
+    entry that quick or standard runs, installed or build tree, has a CTest
+    TIMEOUT over that tier's cap (check_entry_times.py, TIMEOUT_CAP_FACTOR)."""
+    registration = registrations[column]
+    entries = [*registration.installed, *registration.build_tree]
+    assert all(entry.timeout_seconds is not None for entry in entries)
+    breaches = check.timeout_cap_breaches(entries)
+    assert not breaches, "\n".join(breaches)
 
 
 def test_the_windows_registration_leaves_out_its_non_windows_entries(

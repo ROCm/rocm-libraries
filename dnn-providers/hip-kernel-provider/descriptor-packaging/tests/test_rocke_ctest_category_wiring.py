@@ -14,9 +14,9 @@ import pytest
 _PROVIDER = Path(__file__).resolve().parents[2]
 _PROVIDER_CMAKE = _PROVIDER / "src" / "CMakeLists.txt"
 _ROCKE_CTEST_LISTS = _PROVIDER / "rocke" / "library" / "tests" / "ctest_lists.cmake"
-_ROCKE_INSTALLED_PYTEST_ENTRY = (
-    _PROVIDER / "rocke" / "platform" / "tests" / "cmake" / "InstalledPytestEntry.cmake"
-)
+_ROCKE_TEST_CMAKE = _PROVIDER / "rocke" / "platform" / "tests" / "cmake"
+_ROCKE_INSTALLED_PYTEST_ENTRY = _ROCKE_TEST_CMAKE / "InstalledPytestEntry.cmake"
+_ROCKE_TEST_TIMEOUTS = _ROCKE_TEST_CMAKE / "TestTimeouts.cmake"
 _ROCKE_CATEGORIES = _PROVIDER / "ROCKE_ENGINE_test_categories_external.yaml"
 _CATEGORY_PARSER = _PROVIDER.parents[1] / "shared/ctest/parse_ctest_categories.py"
 
@@ -45,9 +45,10 @@ class _Registration:
 
 
 # Evaluates rocke/library/tests/ctest_lists.cmake in CMake script mode with
-# stand-ins for what rocke/platform/CMakeLists.txt defines before including it,
-# writes the installed CTestTestfile text it builds, then reads that file back
-# with add_test and set_tests_properties recording each call, one argument per
+# stand-ins for what rocke/platform/CMakeLists.txt defines before including it
+# (and rocKE's own CTest limits, from the file it includes for them), writes
+# the installed CTestTestfile text it builds, then reads that file back with
+# add_test and set_tests_properties recording each call, one argument per
 # field, so the test sees the registrations ctest would run whatever CMake
 # function wrote them.
 _REGISTRATION_SCRIPT = """
@@ -58,9 +59,7 @@ set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY "")
 set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT "")
 set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
 set(ROCKE_TEST_CTEST_REL "")
-foreach(_tier CPU GPU TOOLCHAIN COUNTED_COMPILER_GATE)
-  set(ROCKE_TEST_TIMEOUT_${{_tier}} 60)
-endforeach()
+include("{test_timeouts}")
 set(_ROCKE_LIBRARY_PYTHONPATH "tests/library")
 set(_ROCKE_INSTALLED_CTEST_ENTRIES "")
 include("{entry_module}")
@@ -97,6 +96,7 @@ def _installed_registrations(cmake: str, scratch: Path) -> dict[str, _Registrati
     script = scratch / "registrations.cmake"
     script.write_text(
         _REGISTRATION_SCRIPT.format(
+            test_timeouts=_ROCKE_TEST_TIMEOUTS.as_posix(),
             entry_module=_ROCKE_INSTALLED_PYTEST_ENTRY.as_posix(),
             ctest_lists=_ROCKE_CTEST_LISTS.as_posix(),
             ctest_file=(scratch / "CTestTestfile.cmake").as_posix(),

@@ -808,7 +808,7 @@ if(ROCKE_INSTALL_TESTS)
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(${_test_target} \"${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}\")\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+           "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
   endforeach()
 
   if(ROCKE_INSTALL_PYTHON_TESTS)
@@ -841,7 +841,7 @@ if(ROCKE_INSTALL_TESTS)
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_python_import_smoke python \"${ROCKE_TEST_CTEST_REL}rocke_installed_smoke.py\")\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "set_tests_properties(rocke_python_import_smoke PROPERTIES LABELS \"ckc;python;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+           "set_tests_properties(rocke_python_import_smoke PROPERTIES LABELS \"ckc;python;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
 
     # The engine modules and the shared engine the build made load from the
     # installed tree, and lower_kernel_to_llvm lowers through the C++ engine:
@@ -856,7 +856,7 @@ if(ROCKE_INSTALL_TESTS)
            "  LABELS \"ckc;python;host;standard\"\n"
            "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
            "  SKIP_RETURN_CODE 77\n"
-           "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+           "  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
 
     # Each CI shard compares the HIP emitter configurations it owns
     # (rocke.tests.ci_shard, imported from the installed package); without the
@@ -1205,7 +1205,7 @@ if(ROCKE_INSTALL_TESTS)
         ARGUMENTS ${_rocke_package_pytest_options} -m "not gpu"
         LABELS ckc python
         ENVIRONMENT "PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}"
-        TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
+        TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
       rocke_installed_pytest_entry(_rocke_pytest_entry rocke_tiling_gpu_pytest
         PYTEST_CONFIG "${_rocke_package_pytest_config}" GPU_OWN_TEST_LIMIT COMPILER_TOOLS

@@ -1258,12 +1258,17 @@ adds at most Q3 to quick.
    every case, or when many tests of a module share one slow parameter id.
    Parameterize per case, so a sweep is many small keys, not one large one. A
    module fixture is paid on every CI shard that gets an item of the module.
-4. Give a new entry the CTest `TIMEOUT` of its resource class (cpu, toolchain
-   or gpu) from
+4. Give a new entry the CTest `TIMEOUT` of its class (quick, cpu, toolchain,
+   gpu, or scheduled for a toolchain or GPU entry only the comprehensive tier
+   runs) from
    [`platform/tests/cmake/TestTimeouts.cmake`](platform/tests/cmake/TestTimeouts.cmake),
    which says what each class covers and why the limit is not tuned per entry;
    `platform/tests/test_engine_linkage.py` fails an entry with no `TIMEOUT` or
-   with any value that file does not set. Set the entry's pytest `--timeout`
+   with any value that file does not set. Each limit is at most the cap of the
+   cheapest CI tier whose entries take it, twice the tier's budget: 60 s for
+   quick (2 x Q1) and 1080 s for standard (2 x S4), so a hang ends its entry,
+   named in the CI log, well inside the 30-minute step. The comprehensive tier
+   has no budget yet, and so no cap. Set the entry's pytest `--timeout`
    from measured time with the headroom of S2. A GPU pytest entry gives
    `rocke_installed_pytest_entry` the `GPU` option, which ends its command
    with `_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT`, or, with a lower
@@ -1331,13 +1336,14 @@ hip-kernel-provider test tiers, and no check holds them; change them here only.
 | Q3 | A new quick entry, or what one change adds to quick | 5 s | A sixth of Q1; every entry also pays start-up and collection. |
 | G1 | One new golden case, over all golden entries and LLVM flavors | 0.25 s | `rocke_golden_static`, `rocke_differential_golden_ll` and `rocke_differential_golden_canonical` split across CI shards under `--rocke-shard-from-gtest-env` (by case and by family). `rocke_arch_domain_reproducibility` (standard) splits its declaration keys the same way; its toolchain, method and processor checks run on every shard. `rocke_optimization_barrier_hip_pair` splits its HIP emitter configurations and its range-boundary check the same way. |
 | S1 | One shard key in a sharded entry | 30 s | A key runs whole on one shard; this is half of the 60 s per-item `--timeout` of the `rocke_pytest_<part>` and tiling entries. In an entry with a lower `--timeout` (several library entries use 30 s), S2 holds each item to half of it. |
-| S2 | Limit headroom | The slowest item under half its pytest `--timeout`; the entry's longest run, which is its unsplit run if the entry is in quick, under half its CTest `TIMEOUT` | The worst case stays under half of each limit. The CTest `TIMEOUT` is its resource class's limit, so an entry near half of it gets cheaper or splits; the limit does not move. |
+| S2 | Limit headroom | The slowest item under half its pytest `--timeout`; the entry's longest run, which is its unsplit run if the entry is in quick, under half its CTest `TIMEOUT` | The worst case stays under half of each limit. The CTest `TIMEOUT` is its class's limit, so an entry near half of it gets cheaper or splits; the limit does not move. |
 | S3 | A new non-pytest entry in quick or standard | 1 s | It runs whole on every CI shard unless it takes its share under `--rocke-shard-from-gtest-env`. The golden entries and `rocke_optimization_barrier_hip_pair` are existing exceptions: each splits across the CI shards that way. |
 | S4 | rocKE's share of each standard shard | 540 s | Under a third of the 30-minute step; the rest of the step is left to the provider's other tests. Checked for the slowest shard, not the average. |
 
-[`tools/check_entry_times.py`](tools/check_entry_times.py) enforces Q1, Q2, S4
-and quick's GPU rule (its `CI_TIERS` holds the same values), and the
-standard-tier CTest entry `rocke_entry_time_check` runs its `check`. The time
+[`tools/check_entry_times.py`](tools/check_entry_times.py) enforces Q1, Q2, S4,
+quick's GPU rule and the tier caps on CTest `TIMEOUT` (its `CI_TIERS` holds
+the same values), and the standard-tier CTest entry `rocke_entry_time_check`
+runs its `check`. The time
 rules judge the installed entries, which CI runs. It projects every shard from
 the times in `tools/entry_times.json` (one column per operating system) and the
 live CTest registration. It places the cases of each split entry
@@ -1360,6 +1366,8 @@ show on that shard. It fails when:
   whole needs its test times, recorded from a log of a run with pytest's
   `--durations` report);
 - a quick entry uses the GPU outside its allowlist;
+- an entry's CTest `TIMEOUT` is over the cap of a tier that runs it, twice the
+  tier's budget (60 s quick, 1080 s standard; `TIMEOUT_CAP_FACTOR`);
 - the column's `sources` misdescribe its times: each timed entry sits under
   exactly one source, the description of the run that measured it.
 
@@ -1388,9 +1396,10 @@ The `rocke-pending-lanes` pre-commit hook runs
 `platform/tests/tools/test_quick_tier.py` for every change to rocKE or its
 categories. It configures each operating system's registration (on a Linux
 host, the Windows one with `-DWIN32=ON`) and judges that system's column against
-it: every entry that quick or standard runs has a time, and quick keeps to its
-budgets and item budget. So a new standard entry fails the hook, not only CI,
-until its time is recorded. The Windows column's failures today (entries with
+it: every entry that quick or standard runs has a time, quick keeps to its
+budgets and item budget, and no entry of either tier, installed or build tree,
+has a CTest `TIMEOUT` over the tier's cap. So a new standard entry fails the
+hook, not only CI, until its time is recorded. The Windows column's failures today (entries with
 no Windows time, and one entry over Q2 there) are listed in the test's
 `_KNOWN_GAPS`; a new gap fails, and so does a listed one that has been fixed.
 The test also refuses a GPU entry among the build-tree quick entries.

@@ -85,6 +85,7 @@ def test_registered_entries_reads_labels_command_and_how_the_entry_runs() -> Non
                 ENVIRONMENT=["PYTHONPATH=."],
                 WORKING_DIRECTORY="/installed/ctest",
                 SKIP_RETURN_CODE=77,
+                TIMEOUT=900.0,
             ),
             _test("rocke_golden_static", ["quick"], WHOLE_COMMAND),
             _test("rocke_golden_split", ["standard"], SPLIT_RUNNER_COMMAND),
@@ -106,6 +107,7 @@ def test_registered_entries_reads_labels_command_and_how_the_entry_runs() -> Non
     assert core.environment == ("PYTHONPATH=.",)
     assert core.working_directory == "/installed/ctest"
     assert (core.skip_return_code, golden.skip_return_code) == (77, None)
+    assert (core.timeout_seconds, golden.timeout_seconds) == (900.0, None)
 
 
 def test_the_plugin_without_the_gtest_flag_does_not_split() -> None:
@@ -533,7 +535,46 @@ def test_an_allowlisted_gpu_entry_needs_a_reason() -> None:
     assert check.gpu_allowlist_breaches({"rocke_device": "launches a kernel"}) == []
 
 
-def test_check_fails_a_gpu_entry_or_a_slow_item_in_quick(tmp_path, capsys) -> None:
+def test_a_timeout_over_the_cap_of_a_tier_that_runs_the_entry_is_refused() -> None:
+    """Each CI tier's cap is twice its budget. An entry is judged against the
+    cap of every tier that runs it; one CI does not select (the excluded label)
+    or one with no TIMEOUT is not judged."""
+    assert QUICK.timeout_cap_seconds == check.TIMEOUT_CAP_FACTOR * 30.0 == 60.0
+    assert STANDARD.timeout_cap_seconds == check.TIMEOUT_CAP_FACTOR * 540.0 == 1080.0
+    timed = [
+        ("rocke_at_quick_cap", ["quick", "standard"], 60.0),
+        ("rocke_over_quick_cap", ["quick", "standard"], 900.0),
+        ("rocke_at_standard_cap", ["standard"], 1080.0),
+        ("rocke_over_standard_cap", ["standard"], 1800.0),
+        ("rocke_scheduled", ["comprehensive"], 1800.0),
+        ("rocke_excluded", ["standard", check.EXCLUDED_LABEL], 1800.0),
+    ]
+    entries = check.registered_entries(
+        [
+            *(
+                _test(name, labels, WHOLE_COMMAND, TIMEOUT=seconds)
+                for name, labels, seconds in timed
+            ),
+            _test("rocke_untimed", ["quick", "standard"], WHOLE_COMMAND),
+        ]
+    )
+    over_quick = (
+        "quick: rocke_over_quick_cap has CTest TIMEOUT 900 s, over the tier's cap "
+        "of 60 s (2 x its 30 s budget); give it the limit of its class in "
+        "platform/tests/cmake/TestTimeouts.cmake"
+    )
+    over_standard = (
+        "standard: rocke_over_standard_cap has CTest TIMEOUT 1800 s, over the "
+        "tier's cap of 1080 s (2 x its 540 s budget); give it the limit of its "
+        "class in platform/tests/cmake/TestTimeouts.cmake"
+    )
+    assert check.timeout_cap_breaches(entries) == [over_quick, over_standard]
+    assert check.timeout_cap_breaches(entries, tiers=[STANDARD]) == [over_standard]
+
+
+def test_check_fails_a_gpu_entry_a_slow_item_or_a_timeout_over_the_cap(
+    tmp_path, capsys
+) -> None:
     listing = tmp_path / "listing.json"
     times = tmp_path / "entry_times.json"
     times.write_text(
@@ -549,6 +590,13 @@ def test_check_fails_a_gpu_entry_or_a_slow_item_in_quick(tmp_path, capsys) -> No
         (
             _test("rocke_binary", ["quick"], WHOLE_COMMAND),
             "FAIL linux quick: rocke_binary takes 3.0 s",
+        ),
+        (
+            _test("rocke_device", ["standard"], WHOLE_COMMAND, TIMEOUT=1800.0),
+            (
+                "FAIL standard: rocke_device has CTest TIMEOUT 1800 s, over the "
+                "tier's cap of 1080 s"
+            ),
         ),
     ]:
         listing.write_text(json.dumps(_listing(planted)), encoding="utf-8")

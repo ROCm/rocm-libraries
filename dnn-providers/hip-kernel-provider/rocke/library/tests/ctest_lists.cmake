@@ -584,10 +584,10 @@ rocke_library_pytest_entry(rocke_library_mla_pytest
 # imports, takes (spec, *, arch) and carries its required fields.
 rocke_library_pytest_entry(rocke_contracts_pytest
   TESTS contracts/test_builder_surface.py
-  ARGUMENTS -v -rs --timeout=60
+  ARGUMENTS -v -rs --timeout=30
   LABELS ckc python host standard
   PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})
 
 rocke_library_pytest_entry(rocke_reference_common_pytest WORKERS
   TESTS test_reference_common.py
@@ -776,7 +776,7 @@ rocke_library_pytest_entry(rocke_library_attention_biased_mixes_gpu_pytest GPU
   TESTS test_attention_tiled_2d_gfx950_biased_numeric.py::test_modifier_mixes
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # gfx950 additive-bias numeric lane. Its own entry (selected by name, like the
 # one above) so its runtime does not eat into that entry's timeout.
@@ -893,7 +893,7 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
   TESTS test_conv_dgrad_correctness.py
   ARGUMENTS -m exhaustive -v -rs
   LABELS ckc python conv gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of
 # test_conv_direct_nongrouped_tf32.py): it compiles and runs a sample of the
@@ -904,4 +904,4 @@ rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   TESTS test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_sweep_candidates
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
