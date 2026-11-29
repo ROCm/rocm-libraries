@@ -40,7 +40,9 @@
  * One kernel family per engine: the generic MFMA kernel's prefill objects
  * (hipkernel:flydsl_sdpa_cdna), gfx950's dual-wave kernel (..._cdna_dualwave) and the
  * generic kernel's split-KV decode objects (..._cdna_decode). One suite each, over the
- * shared checks below.
+ * shared checks below. The knob-tuple sweep of the generic and dual-wave engines is a suite of
+ * its own (Test<Engine>KnobTuples): it runs 15-25 s per arch, so HKP_PACK_test_categories_external.yaml
+ * places those census entries in the standard tier and keeps the other census entries in quick.
  *
  * Every case opens by reading loadedSet(), none skips, and none touches a device, so an
  * empty shard fails here instead of passing silently. The seam suites -- matchers, bindings
@@ -876,7 +878,7 @@ TEST(TestFlydslSdpaCdnaPacks, EveryKernelDeclaresItsFamilysSignature)
 
 /// The knob census: per arch, the candidates of every graph of the set have distinct knob tuples,
 /// as the plan builder's enumeration requires.
-TEST(TestFlydslSdpaCdnaPacks, EveryGraphsCandidatesHaveDistinctKnobTuples)
+TEST(TestFlydslSdpaCdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     expectDistinctKnobTuplesForEveryGraph(GENERIC, GENERIC_MATCHERS);
 }
@@ -936,7 +938,7 @@ TEST(TestFlydslSdpaCdnaDualwavePacks, DeclaresItsNumericalNotes)
 
 /// The knob census: per arch, the candidates of every graph of the set have distinct knob tuples,
 /// as the plan builder's enumeration requires.
-TEST(TestFlydslSdpaCdnaDualwavePacks, EveryGraphsCandidatesHaveDistinctKnobTuples)
+TEST(TestFlydslSdpaCdnaDualwaveKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     expectDistinctKnobTuplesForEveryGraph(DUALWAVE, DUALWAVE_MATCHERS);
 }

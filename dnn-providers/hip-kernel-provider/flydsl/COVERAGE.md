@@ -1612,9 +1612,10 @@ graph-determined fields that tell those kernels apart as knobs, in the generator
 for `sdpa_cdna`, and `any_diagonal` for `sdpa_cdna_dualwave`. Each set is the smallest that
 separates every pair on every shipped arch; no feature field (`has_dropout`, `v_mask`) is
 needed. The fields stay in the kernel matchers, and the unique ids, bindings and objects do not
-change. Tested: `TestFlydslSdpaCdnaPacks.EveryGraphsCandidatesHaveDistinctKnobTuples` and
-`TestFlydslSdpaCdnaDualwavePacks.EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class
-of the census, per arch), and `flydsl/tests/test_sdpa_fwd_enumeration.py`.
+change. Tested: `TestFlydslSdpaCdnaKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` and
+`TestFlydslSdpaCdnaDualwaveKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph
+class of the census, per arch; their census entries run in the standard tier, the other census
+entries in quick), and `flydsl/tests/test_sdpa_fwd_enumeration.py`.
 
 Each tensor is passed as FlyDSL's
 `fx.Tensor`: an 8-byte pointer followed by a 40-byte by-value layout (four i32
@@ -1685,7 +1686,7 @@ above (§7.6), and repeated as features land.
 | The objects are what the pinned toolchain produces | [REGEN.md](REGEN.md) §2 |
 | Each object has its family's argument layout, workgroup size and arch, fits the arch's LDS, and spills no registers but where a class's spill is explicitly allowed and recorded (`vgpr_spills`) | `_sdpa_cdna_build.py` (all three generators), before the object is written |
 | The vendored kernels match FlyDSL but for their recorded modifications | `tools/diff_upstream.py` ([REGEN.md](REGEN.md) §5) |
-| Each engine's shard ships no two objects of one build, one top-ranked serve-all object per graph class, and each object with its family's signature | `TestFlydslSdpaCdnaPacks`, `TestFlydslSdpaCdnaDualwavePacks`, `TestFlydslSdpaCdnaDecodePacks`, and the shard census that runs them |
+| Each engine's shard ships no two objects of one build, one top-ranked serve-all object per graph class, and each object with its family's signature | `TestFlydslSdpaCdnaPacks`, `TestFlydslSdpaCdnaDualwavePacks`, `TestFlydslSdpaCdnaDecodePacks`, the knob-tuple suites of §7.1, and the shard census that runs them |
 | A generic-kernel companion outranks its class's default exactly where its rule prefers it | `TestFlydslSdpaCdnaKernelMatch` |
 | The accept/decline rules above, the causal and scale bindings, and candidate selection, including `kv_align`, the 512 bucket, the pair buckets and the column slices a launch runs | `TestFlydslSdpaCdnaGraphAccepts`, `TestFlydslSdpaCdnaGraphDeclines`, `TestFlydslSdpaCdnaBinding`, `TestFlydslSdpaCdnaKernelMatch` |
 | Each arch's shard ships the 512 bucket and the four pair buckets per dtype and causal flag, plain, the pair buckets narrower first | `TestFlydslSdpaCdnaPacks.ShipsTheWideAndPairBuckets` |

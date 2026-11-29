@@ -405,6 +405,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsTheWideAndPairBuckets
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
+        )
+        # The knob-tuple sweep is its own suite so its entries can sit in a slower tier than the
+        # rest of the census (HKP_PACK_test_categories_external.yaml).
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna}
+            SUITES TestFlydslSdpaCdnaKnobTuples
+            EXPECTED_CASES
                 EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
@@ -420,6 +429,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresItsFamilysSignature
                 ServesHeadDim256OnFourWaves
                 DeclaresItsNumericalNotes
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave}
+            SUITES TestFlydslSdpaCdnaDualwaveKnobTuples
+            EXPECTED_CASES
                 EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()

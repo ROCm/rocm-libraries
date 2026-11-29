@@ -7,8 +7,9 @@ The runtime enumerates an unslotted engine's candidates for a graph and refuses 
 in which two kernels have the same tuple of UED knob values (``GenericPlanBuilder``, "Ambiguous
 enrolled knob tuple"). ``gen_descriptors.FORWARD_ALTERNATIVE_KNOBS`` lists, per forward engine, the
 graph-determined fields that tell apart the kernels serving one graph; the generator turns them
-into knobs. ``TestFlydslSdpaCdnaPacks`` (a census over the shipped kernels and a graph set)
-checks that the tuples are distinct; these tests hold the dict to the shipped UEDs and KMDs,
+into knobs. ``TestFlydslSdpaCdnaKnobTuples`` and ``TestFlydslSdpaCdnaDualwaveKnobTuples`` (a census
+over the shipped kernels and a graph set) check that the tuples are distinct; these tests hold the
+dict to the shipped UEDs and KMDs,
 which need no ``dvc pull``.
 """
 
