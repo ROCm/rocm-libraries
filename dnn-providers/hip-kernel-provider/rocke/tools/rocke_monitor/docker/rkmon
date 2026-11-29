@@ -1466,12 +1466,12 @@ class Wrapper:
         return self.lib("state_facts").layer_fingerprint(delivered) == c.fingerprint
 
     def monitor_answer(self, ask=None):
-        """What the running monitor says it runs (state_facts.Monitor), as `rk applied --json` answers: the
-        fingerprint of its applied record, whether it is in standby, whether a pause you set is on, and the record's
-        package version. An older package's rk, which has no such command (older_rk), runs none of your confirmed
-        settings, and has no standby: ("", False, False, ""). NoAnswer when rk refuses (its applied record cannot be
-        read) or gives no answer it can read. ASK: what asks rk, a function of its words that returns (exit code,
-        output); quiet_inside by default.
+        """What the running monitor says it runs (state_facts.Monitor), as `rk applied --json` answers: the fingerprint
+        of its applied record, whether it is in standby, whether a pause you set is on, and the record's package version
+        and code (its code_sha256). An older package's rk, which has no such command (older_rk), runs none of your
+        confirmed settings, and has no standby: ("", False, False, "", ""). NoAnswer when rk refuses (its applied record
+        cannot be read) or gives no answer it can read. ASK: what asks rk, a function of its words that returns (exit
+        code, output); quiet_inside by default.
         """
         rc, out = (ask or self.quiet_inside)("rk", "applied", "--json")
         if older_rk(rc, out):
@@ -1485,6 +1485,7 @@ class Wrapper:
             bool(said.get("standby")),
             bool(said.get("paused")),
             str(applied.get("package_version") or ""),
+            str(applied.get("code_sha256") or ""),
         )
 
     def says_standby(self, running: bool = False) -> bool:
@@ -1501,11 +1502,11 @@ class Wrapper:
         return answer.standby
 
     def applied_answer(self):
-        """What this folder's running container last applied, for package update (package_update.update's APPLIED):
-        the fingerprint and the package version of its applied record (monitor_answer), as package_update.Applied;
-        package_update.OLDER while it runs an older package's code (older_rk); an empty Applied while that is not
-        known: no container of this folder's runs (none is asked then), or its answer cannot be read. Read-only, and
-        not printed.
+        """What this folder's running container last applied, for package update (package_update.update's APPLIED): the
+        fingerprint, the package version and the code of its applied record (monitor_answer), as package_update.Applied;
+        package_update.OLDER while it runs an older package's code (older_rk); an empty Applied while that is not known:
+        no container of this folder's runs (none is asked then), or its answer cannot be read. Read-only, and not
+        printed.
         """
         pu = self.lib("package_update")
         if self.whose() != self.lib("identity").OURS or not self.running():
@@ -1517,7 +1518,9 @@ class Wrapper:
             answer = self.monitor_answer(lambda *words: said)
         except NoAnswer:
             return pu.Applied()
-        return pu.Applied(answer.loaded_fingerprint, answer.loaded_version)
+        return pu.Applied(
+            answer.loaded_fingerprint, answer.loaded_version, answer.loaded_code
+        )
 
     def abspath(self, path: str) -> str:
         path = os.path.expanduser(path)

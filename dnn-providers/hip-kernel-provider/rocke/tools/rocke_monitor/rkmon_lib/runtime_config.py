@@ -110,13 +110,14 @@ there (`rk applied`, the status) never reads it.
   (`image check`): the layer is the host's package's, the code that reads it the image's.
 
 The applied record: APPLIED_FILE in the home's state folder (config.state_dir), of the kind APPLIED_KIND at
-APPLIED_SCHEMA_VERSION: the fingerprint and the package version of the layer the monitor runs, and when it first
-started on it.
+APPLIED_SCHEMA_VERSION: the fingerprint of the layer the monitor runs, the version of the package it was confirmed
+with and the SHA-256 of that package's code (APPLIED_MARK), and when it first started on it.
 
 - `applied(home) -> dict | None`: the record; None when there is none. RecordError when it cannot be read, or is no
   applied record.
-- `holds(record, layer) -> bool`: whether the applied record RECORD is LAYER's: both carry the same fingerprint and
-  package version (APPLIED_MARK). False when either is None.
+- `holds(record, layer) -> bool`: whether the applied record RECORD is LAYER's: both carry the same fingerprint,
+  package version and code (APPLIED_MARK); a record an older package wrote, without the code, holds none, so the next
+  load writes it anew. False when either is None.
 - `record_applied(home, resolved, now=None) -> bool`: the record of the layer RESOLVED was loaded from, at the time
   NOW (store.now() by default), written whole. Two commands write it as they load that layer: rk start and
   `rk applied --load` (rkmon_lib/applied.py). ConfigError, its fix doctor.cannot_run_fix, when RESOLVED has
@@ -179,6 +180,7 @@ APPLIED_SCHEMA_VERSION = 1
 APPLIED_MARK = (
     "fingerprint",
     "package_version",
+    "code_sha256",
 )  # what the record and the layer it holds both carry
 
 

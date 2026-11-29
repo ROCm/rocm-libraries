@@ -71,17 +71,19 @@ not: then FOLDER.prev stays the way back.
   has a lock, which moves with it into FOLDER's place: from the renames on, FOLDER's lock is the update's until it
   ends, its clean-up and next line included. A dry run calls it too, so that it refuses as the update would. What
   HOLD raises, as for a hold refused, goes through as it comes; nothing changed.
-  APPLIED, a function of no arguments (rkmon's asks the running monitor, for an update of its own folder; None:
-  nothing is asked), gives what the container last applied: the mark of its applied record (`Applied`), or OLDER
-  while the container runs an older package's code, which keeps no such record. It is called once, in step 7, and
-  only while FOLDER.prev has a package and FOLDER's package was confirmed (step 9). A folder has the package the
-  container last applied when its records' last confirm, of the package in it (state_facts.package_changed), has the
-  record's fingerprint. When neither folder's has it, as after a confirm not applied (your settings confirmed again,
-  or a change an apply put back), FOLDER.prev has it when its package has the record's version and FOLDER's has not.
-  While the container runs an older package's code, FOLDER.prev has it when its package is an older package's and
-  FOLDER's is not (`_older`). The update cannot tell whether the container runs the package in FOLDER.prev while
-  nothing is asked (None) or the answer is not known (an empty Applied), nor when neither last confirm has the
-  record's fingerprint and both packages have its version.
+  APPLIED, a function of no arguments (rkmon's asks the running monitor, for an update of its own folder; None: nothing
+  is asked), gives what the container last applied: the mark of its applied record (`Applied`), or OLDER while the
+  container runs an older package's code, which keeps no such record. It is called once, in step 7, and only while
+  FOLDER.prev has a package and FOLDER's package was confirmed (step 9). A folder has the package the container last
+  applied when its records' last confirm, of the package in it (state_facts.package_changed), has the record's
+  fingerprint. When neither folder's has it, as after a confirm not applied (your settings confirmed again, or a change
+  an apply put back), FOLDER.prev has it when its package has the record's code (image.code_sha256) and FOLDER's has
+  not, as packages often share one version and their code tells them apart. A record an older package wrote does not say
+  its code: then FOLDER.prev has it when its package has the record's version and FOLDER's has not. While the container
+  runs an older package's code, FOLDER.prev has it when its package is an older package's and FOLDER's is not
+  (`_older`). The update cannot tell whether the container runs the package in FOLDER.prev while nothing is asked (None)
+  or the answer is not known (an empty Applied), nor when neither last confirm has the record's fingerprint and both
+  packages have its code (its version, for a record that does not say its code).
 - `next_line(folder, named=False) -> str`: the next line of the state that FOLDER is in once an update has put another
   package in it (state 4 when your file is in another layout, else 5; 2 when none is confirmed), as the state
   table gives it (states.next_line), from the host's records of FOLDER and the settings file they name, for the
@@ -139,10 +141,11 @@ not: then FOLDER.prev stays the way back.
 - `Stopped`: outcome.Stopped, for an update refused (REFUSED) or failed (ERROR), with the FAIL rows that say why;
   nothing changed, unless its text says what did.
 - `FetchFailed`: a fetch that gave no package; its message says why.
-- `Applied(fingerprint="", package_version="")`: APPLIED's answer from a container that keeps an applied record: its
-  mark (runtime_config.APPLIED_MARK), the fingerprint of the settings the container last applied
-  (deploy_plan.fingerprint, made with the package and its code) and the version of the package they were confirmed
-  with; both "" when that is not known.
+- `Applied(fingerprint="", package_version="", code_sha256="")`: APPLIED's answer from a container that keeps an
+  applied record: its mark (runtime_config.APPLIED_MARK), the fingerprint of the settings the container last applied
+  (deploy_plan.fingerprint, made with the package and its code), the version of the package they were confirmed
+  with and the SHA-256 of its code (image.code_sha256; "" in a record an older package wrote); all "" when that is
+  not known.
 - PREVIOUS, STAGE, FETCHED, UNPACKED, ASIDE, OLD and DROP: the endings of the folders beside FOLDER that take its
   name. OLDER: APPLIED's answer while the container runs an older package's code.
 
@@ -219,6 +222,7 @@ class Applied:
 
     fingerprint: str = ""
     package_version: str = ""
+    code_sha256: str = ""
 
 
 class FetchFailed(Exception):
@@ -863,12 +867,25 @@ def _keeps(folder, prev, applied) -> tuple:
         return False, True
     if _applied_in(prev, answer.fingerprint):
         return True, True
-    # neither last confirm has it, as after a confirm not applied: the folder whose package has the record's version
-    version = answer.package_version
-    has = [
-        bool(version) and image.package_version(p) == version for p in (prev, folder)
-    ]
+    # neither last confirm has it, as after a confirm not applied: the folder whose package has the record's code, or
+    # its version for a record that does not say its code
+    if answer.code_sha256:
+        has = [_code_sha256(p) == answer.code_sha256 for p in (prev, folder)]
+    else:
+        version = answer.package_version
+        has = [
+            bool(version) and image.package_version(p) == version
+            for p in (prev, folder)
+        ]
     return has == [True, False], has != [True, True]
+
+
+def _code_sha256(package) -> str:
+    """The SHA-256 of the code of the package in the folder PACKAGE (image.code_sha256); "" when it cannot be read."""
+    try:
+        return image.code_sha256(package)
+    except OSError:
+        return ""
 
 
 def _way_back_words(prev, dry_run, unconfirmed, keeps, went) -> str:

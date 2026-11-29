@@ -196,10 +196,11 @@ class TestPackageUpdate(DeployPathCase):
         """package update of this folder, a whole package here, asks its running container what it last applied
         (Wrapper.applied_answer, package_update.update's APPLIED). FOLDER.prev, confirmed with the package the
         container runs (the fingerprint of its applied record), stays the way back, as the dry run says first; so it
-        does when no last confirm has that fingerprint and only FOLDER.prev's package has the record's version, and
-        while the container runs an older package's code, whose rk has no `rk applied`, and FOLDER.prev has an older
-        package. While that is not known, the update would move this folder there, as ever: rk's answer cannot be read,
-        or no container of this folder's runs, which is not asked then."""
+        does when no last confirm has that fingerprint and only FOLDER.prev's package has the record's code, whatever
+        the record's version, or its version in a record that does not say its code, and while the container runs an
+        older package's code, whose rk has no `rk applied`, and FOLDER.prev has an older package. While that is not
+        known, the update would move this folder there, as ever: rk's answer cannot be read, or no container of this
+        folder's runs, which is not asked then."""
         for name in ("rkmon.py", ".gitignore"):
             shutil.copy(ROOT / name, self.pkg / name)
         self.confirmed()
@@ -207,11 +208,16 @@ class TestPackageUpdate(DeployPathCase):
         self.confirm_in(prev, prev, "sha256:applied")
         make_package(self.home / "new", "2.0")
         pkg, earlier = os.path.realpath(self.pkg), os.path.realpath(prev)
-        applied, by_version = (
+        applied, by_version, by_code = (
             json.dumps({"applied": record, "paused": False, "standby": False})
             for record in (
                 {"fingerprint": "sha256:applied"},
                 {"fingerprint": "sha256:not-kept", "package_version": "0.9"},
+                {
+                    "fingerprint": "sha256:not-kept",
+                    "package_version": image.package_version(self.pkg),
+                    "code_sha256": image.code_sha256(prev),
+                },
             )
         )
         can = f"PASSED: the package from ~/new can replace {pkg}"
@@ -226,6 +232,12 @@ class TestPackageUpdate(DeployPathCase):
             (
                 "its applied record's package",
                 (by_version, 0),
+                self.running(),
+                f"; {stays} would",
+            ),
+            (
+                "its applied record's code, under this folder's version",
+                (by_code, 0),
                 self.running(),
                 f"; {stays} would",
             ),

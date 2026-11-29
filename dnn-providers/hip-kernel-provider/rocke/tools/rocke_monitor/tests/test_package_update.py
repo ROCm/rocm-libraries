@@ -2280,15 +2280,21 @@ class TestTheWayBackToWhatTheContainerRuns(Case):
         )
         self.assertEqual((self.prev / "VERSION").read_text(encoding="utf-8"), "2.0\n")
 
-    def test_two_packages_of_one_version(self):
-        """Neither last confirm has the applied record's fingerprint, and both packages have its version, as two
-        builds of one version may: the update cannot tell which one the container runs, so ~/rocke_monitor would take
-        ~/rocke_monitor.prev's place, as ever, and the dry run names the package that would go.
-        """
+    def two_builds_of_1_0(self) -> None:
+        """~/rocke_monitor.prev has the package 1.0, and ~/rocke_monitor another build of 1.0, with other code, which
+        a confirm not applied follows."""
         same = make_package(self.home / "same", "1.0", {"rkmon_lib/more.py": "\n"})
         schema(same)
         package_update.update(self.folder, same)
         self.confirm(self.folder, "sha256:same")
+
+    def test_two_packages_of_one_version_in_a_record_without_their_code(self):
+        """Neither last confirm has the applied record's fingerprint, both packages have its version, as two builds
+        of one version may, and the record does not say its code, as an older package's does not: the update cannot
+        tell which one the container runs, so ~/rocke_monitor would take ~/rocke_monitor.prev's place, as ever, and
+        the dry run names the package that would go.
+        """
+        self.two_builds_of_1_0()
         answer = package_update.Applied("sha256:1.0-edited", "1.0")
         dry = package_update.update(
             self.folder, self.newer, dry_run=True, applied=self.applied(answer)
@@ -2302,12 +2308,53 @@ class TestTheWayBackToWhatTheContainerRuns(Case):
             ),
         )
 
+    def test_two_packages_of_one_version_told_apart_by_their_code(self):
+        """Neither last confirm has the applied record's fingerprint, and both packages have its version: the
+        record's code (image.code_sha256) says which one the container runs. While it is ~/rocke_monitor's, the update
+        moves ~/rocke_monitor to ~/rocke_monitor.prev, as ever; while it is neither's, too; while it is
+        ~/rocke_monitor.prev's, that stays the way back, the package the container runs kept as it was.
+        """
+        self.two_builds_of_1_0()
+        runs = snapshot(self.prev)
+        prev, folder = (image.code_sha256(p) for p in (self.prev, self.folder))
+        self.assertNotEqual(prev, folder)
+        can = "the package from ~/newer can replace ~/rocke_monitor"
+        for name, code in (
+            ("~/rocke_monitor's", folder),
+            ("neither's", "sha256:other"),
+        ):
+            with self.subTest(name):
+                answer = package_update.Applied("sha256:1.0-edited", "1.0", code)
+                dry = package_update.update(
+                    self.folder, self.newer, dry_run=True, applied=self.applied(answer)
+                )
+                self.assertEqual(dry.text, can)
+        answer = package_update.Applied("sha256:1.0-edited", "1.0", prev)
+        dry = package_update.update(
+            self.folder, self.newer, dry_run=True, applied=self.applied(answer)
+        )
+        self.assertEqual(dry.text, f"{can}; {self.STAYS} would stay the way back")
+        done = package_update.update(
+            self.folder, self.newer, applied=self.applied(answer)
+        )
+        self.assertEqual(
+            (done.word, done.text, self.asked),
+            (
+                "UPDATED",
+                "~/rocke_monitor has the package from ~/newer; the one it replaced is gone, and "
+                f"{self.STAYS} stays the way back",
+                4,
+            ),
+        )
+        self.assertEqual(snapshot(self.prev), runs)
+
     def test_what_keeps_the_way_back(self):
         """The dry run of the update to ~/newer after the one to ~/new. ~/rocke_monitor.prev stays the way back, without
         asking APPLIED, while ~/rocke_monitor's package was never confirmed (no confirm since the update); then, by
         APPLIED's answer, while it has the package the container runs and ~/rocke_monitor has not: a confirm not
         applied; when neither last confirm has the applied record's fingerprint, while its package has the record's
-        version; while the container runs an older package's code (OLDER), while it has an older package and
+        code, whatever the record's version, or its version for a record that does not say its code; while the
+        container runs an older package's code (OLDER), while it has an older package and
         ~/rocke_monitor has not. Else the update moves ~/rocke_monitor there, as ever: the container runs
         ~/rocke_monitor's package (its last confirm has the fingerprint, whether or not ~/rocke_monitor.prev's has it
         too), or another; and when what it runs is not known (an empty Applied) or nothing is asked (None), the dry
@@ -2331,11 +2378,26 @@ class TestTheWayBackToWhatTheContainerRuns(Case):
             ),
         )
         edited = package_update.Applied("sha256:1.0-edited", "1.0")
+        code = image.code_sha256(self.prev)
         # (what is checked, APPLIED's answer, the fingerprint of a confirm made in ~/rocke_monitor first ("": none),
         # whether ~/rocke_monitor.prev reads this package's layout, the dry run's text), in turn
         for name, answer, confirmed, layout, text in (
             ("a confirm not applied", self.RUNS, "sha256:2.0", False, kept),
             ("neither last confirm has it", edited, "", False, kept),
+            (
+                "neither last confirm has it, by its code",
+                package_update.Applied("sha256:1.0-edited", "2.0", code),
+                "",
+                False,
+                kept,
+            ),
+            (
+                "neither last confirm has it, by its code, another package's",
+                package_update.Applied("sha256:1.0-edited", "1.0", "sha256:other"),
+                "",
+                False,
+                can,
+            ),
             (
                 "a confirm applied",
                 package_update.Applied("sha256:2.0", "2.0"),

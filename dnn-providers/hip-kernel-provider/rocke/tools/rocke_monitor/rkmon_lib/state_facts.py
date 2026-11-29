@@ -53,9 +53,10 @@ so that the facts ask docker nothing of their own.
     says (rkmon_lib/provision.py); False while it waits for its first start (it was started some other way).
   - `layer(project) -> str | None`: the delivered layer's text, deliver.LAYER_FILE in the settings volume; None when
     none is delivered.
-  - `monitor(project) -> Monitor(loaded_fingerprint, standby, paused, loaded_version)`: what the running monitor
-    says: the fingerprint of the layer it last loaded, its applied record's ("" for none), whether standby and a pause
-    are on, and the version of the package that layer was confirmed with, its applied record's too ("" for none).
+  - `monitor(project) -> Monitor(loaded_fingerprint, standby, paused, loaded_version, loaded_code)`: what the running
+    monitor says: the fingerprint of the layer it last loaded, its applied record's ("" for none), whether standby and
+    a pause are on, and the version of the package that layer was confirmed with and the SHA-256 of that package's
+    code, its applied record's too ("" for none, and the code "" in a record an older package wrote).
 - `asks_docker(owner) -> bool`: whether docker's answers are asked (step 3 above): while OWNER, whose the confirmed
   container.name is, is identity's NONE or OURS; never while it is another deployment's or unknown.
 - `monitor_asked(facts) -> bool`: whether FACTS hold the running monitor's answer (DOCKER.monitor: what it loaded, and
@@ -117,6 +118,7 @@ class Monitor(NamedTuple):
     standby: bool
     paused: bool
     loaded_version: str = ""
+    loaded_code: str = ""
 
 
 def monitor_asked(facts) -> bool:

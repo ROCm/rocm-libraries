@@ -50,6 +50,9 @@ from test_runtime_config import SETTINGS, set_in  # noqa: E402
 
 RC = runtime_config
 VERSION = image.package_version(paths.PACKAGE)
+CODE = (
+    "sha256:" + "c" * 64
+)  # the SHA-256 of the package's code a layer was confirmed with (image.code_sha256)
 FIRST, SECOND = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 WRAPPER = "./rkmon"  # the host's command, as the container's wrapper passes it in (RKMON_WRAPPER)
 FIX = "fix: ./rkmon apply (this package's code, delivered with your settings), or ./rkmon rollback"
@@ -105,6 +108,7 @@ class Base(unittest.TestCase):
             "schema_version": RC.LAYER_SCHEMA_VERSION,
             "deploy_schema_version": file_types.DEPLOY.version,
             "package_version": VERSION,
+            "code_sha256": CODE,
             "confirmed_at": "2026-01-02T01:00:00Z",
             "fingerprint": FIRST,
             "settings": settings,
@@ -292,6 +296,7 @@ class TestApplied(Base):
                     "schema_version": RC.APPLIED_SCHEMA_VERSION,
                     "fingerprint": FIRST,
                     "package_version": VERSION,
+                    "code_sha256": CODE,
                     "applied_at": "2026-01-02T03:00:00Z",
                 },
                 "paused": False,

@@ -292,6 +292,7 @@ class Base(unittest.TestCase):
             "schema_version": RC.LAYER_SCHEMA_VERSION,
             "deploy_schema_version": file_types.DEPLOY.version,
             "package_version": image.package_version(PACKAGE),
+            "code_sha256": "sha256:" + "c" * 64,
             "confirmed_at": "2026-01-02T03:04:05Z",
             "fingerprint": "sha256:" + "0" * 64,
             "settings": settings,
@@ -437,6 +438,7 @@ class TestLoad(Base):
                 "schema_version": RC.APPLIED_SCHEMA_VERSION,
                 "fingerprint": layer["fingerprint"],
                 "package_version": layer["package_version"],
+                "code_sha256": layer["code_sha256"],
                 "applied_at": "2026-01-02T03:00:00Z",
             },
         )
@@ -451,27 +453,42 @@ class TestLoad(Base):
             (RC.applied(self.home)["fingerprint"], RC.applied(self.home)["applied_at"]),
             ("sha256:" + "1" * 64, "2026-01-02T03:02:00Z"),
         )
+        # a record an older package wrote, without the code, is written anew, with it
+        older = dict(RC.applied(self.home))
+        del older["code_sha256"]
+        record.write_text(json.dumps(older), encoding="utf-8")
+        self.assertTrue(RC.record_applied(self.home, self.load()))
+        self.assertEqual(
+            (RC.applied(self.home)["code_sha256"], RC.applied(self.home)["applied_at"]),
+            (layer["code_sha256"], "2026-01-02T03:03:00Z"),
+        )
         (self.home / "config.json").unlink()
         self.assertEqual(
             self.pair(self.load(), "repo"), ("acme/widgets", RC.DEPLOY)
         )  # the layer alone runs
 
     def test_one_comparison_says_whether_the_applied_record_holds_a_layer(self):
-        """`holds`: record_applied asks it before it writes, and a reader of the record asks the same."""
+        """`holds`: record_applied asks it before it writes, and a reader of the record asks the same. A record an
+        older package wrote, without the code, holds none."""
         layer = {
             "fingerprint": "sha256:" + "0" * 64,
             "package_version": "1.2.3",
+            "code_sha256": "sha256:" + "c" * 64,
             "settings": {},
         }
         record = {
             "kind": RC.APPLIED_KIND,
             "fingerprint": layer["fingerprint"],
             "package_version": "1.2.3",
+            "code_sha256": layer["code_sha256"],
             "applied_at": "2026-01-02T03:04:05Z",
         }
         self.assertTrue(RC.holds(record, layer))
         for key in RC.APPLIED_MARK:
             self.assertFalse(RC.holds(dict(record, **{key: "other"}), layer), key)
+        self.assertIn("code_sha256", RC.APPLIED_MARK)
+        older = {k: v for k, v in record.items() if k != "code_sha256"}
+        self.assertFalse(RC.holds(older, layer))
         self.assertFalse(RC.holds(None, layer))
         self.assertFalse(RC.holds(record, None))
         container = mock.patch.object(doctor, "deployment_image", return_value=True)

@@ -64,10 +64,11 @@ runtime_config.load never reads config.json, so no command's load moves anything
 
 The record of the move: RECORD_FILE in the state folder of the monitor's home (config.state_dir), of the kind
 RECORD_KIND at RECORD_SCHEMA_VERSION, written whole under the internal state's lock (state_store.write_file):
-`moved_at`; the `fingerprint` and the `package_version` of the layer it was made with; `config_json_sha256`, the
-sha256 of the bytes it split; `report`, its lines, each value shown, for the terminal; and, once the move has ended,
-`ended_at`, `end`, the end's lines, and `kept`, each older copy it kept, [{entry, place}]. rk start prints the report
-with no private key's value, and the container's start log (logs/start.log) keeps what it prints.
+`moved_at`; the `fingerprint`, the `package_version` and the `code_sha256` of the layer it was made with
+(runtime_config.APPLIED_MARK); `config_json_sha256`, the sha256 of the bytes it split; `report`, its lines, each value
+shown, for the terminal; and, once the move has ended, `ended_at`, `end`, the end's lines, and `kept`, each older copy
+it kept, [{entry, place}]. rk start prints the report with no private key's value, and the container's start log
+(logs/start.log) keeps what it prints.
 - `record(home) -> dict | None`: the record; None when there is none, it cannot be read or it is no record of the
   move: a move made again writes it anew.
 - `is_open(rec) -> bool`: whether REC records a move that has not ended.
