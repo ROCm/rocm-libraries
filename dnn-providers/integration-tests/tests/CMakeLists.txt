@@ -145,6 +145,14 @@ target_link_libraries(hipdnn_integration_tests_unit_tests
 target_compile_options(hipdnn_integration_tests_unit_tests
     PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
 
+if(TARGET hipdnn_model_runner_core)
+    target_sources(hipdnn_integration_tests_unit_tests PRIVATE
+        TestModelRunnerCaseKey.cpp
+        TestModelRunnerPositions.cpp
+    )
+    target_link_libraries(hipdnn_integration_tests_unit_tests PRIVATE hipdnn_model_runner_core)
+endif()
+
 clang_tidy_check(hipdnn_integration_tests_unit_tests)
 
 # FillInputs.cpp generates large inputs with rocRAND (DeviceInputFiller). Only that

@@ -1,0 +1,106 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include "model-runner/RunRecord.hpp"
+
+#include <cstdio>
+
+namespace hipdnn_integration_tests::model_runner
+{
+namespace
+{
+
+void appendJsonString(std::string& out, const std::string& text)
+{
+    out += '"';
+    for(const char c : text)
+    {
+        const auto u = static_cast<unsigned char>(c);
+        if(c == '"' || c == '\\')
+        {
+            out += '\\';
+            out += c;
+        }
+        else if(u < 0x20U)
+        {
+            char buffer[8];
+            std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(u));
+            out += buffer;
+        }
+        else
+        {
+            out += c;
+        }
+    }
+    out += '"';
+}
+
+void appendField(std::string& out, const char* name, const std::string& value)
+{
+    if(out.size() > 1)
+    {
+        out += ',';
+    }
+    appendJsonString(out, name);
+    out += ':';
+    appendJsonString(out, value);
+}
+
+} // namespace
+
+std::string toJsonLine(const CaseRecord& record)
+{
+    std::string out = "{";
+    appendField(out, "op", record.op);
+    appendField(out, "name", record.name);
+    appendField(out, "key", record.key);
+    appendField(out, "verdict", record.verdict);
+    appendField(out, "engine", record.engine);
+    appendField(out, "gpu", record.gpu);
+    out += ",\"i\":" + std::to_string(record.position);
+    if(!record.pin.empty())
+    {
+        appendField(out, "pin", record.pin);
+    }
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.3f", record.wallMs);
+    out += ",\"wall_ms\":";
+    out += buffer;
+    out += '}';
+    return out;
+}
+
+std::string mrLine(const CaseRecord& record)
+{
+    std::string out = "MR op=" + record.op + " name=" + record.name + " key=" + record.key
+                      + " verdict=" + record.verdict + " engine=" + record.engine
+                      + " gpu=" + record.gpu + " i=" + std::to_string(record.position);
+    if(!record.pin.empty())
+    {
+        out += " pin=" + record.pin;
+    }
+    return out;
+}
+
+void RunSummary::add(const std::string& verdict)
+{
+    ++_counts[verdict];
+    ++_total;
+}
+
+std::uint64_t RunSummary::count(const std::string& verdict) const
+{
+    const auto it = _counts.find(verdict);
+    return it == _counts.end() ? 0 : it->second;
+}
+
+void RunSummary::print(std::ostream& out) const
+{
+    for(const auto& [verdict, n] : _counts)
+    {
+        out << "MR-SUMMARY " << verdict << "=" << n << "\n";
+    }
+    out << "MR-SUMMARY total=" << _total << "\n";
+}
+
+} // namespace hipdnn_integration_tests::model_runner

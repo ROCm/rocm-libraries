@@ -1,0 +1,39 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Self-test model for hipdnn_model_runner_tests. It holds no real operation.
+# The runner tests use it to check case listing, tiers and file staging.
+operation: SelfTest
+
+axes:
+  - id: dtype
+    base: fp32
+    values:
+      - {id: fp32, usage: common}
+      - {id: fp16, usage: common}
+  - id: size
+    base: small
+    values:
+      - {id: tiny, usage: common}
+      - {id: small, usage: common}
+      - {id: medium, usage: common}
+      - {id: large, usage: rare}
+      - {id: huge, usage: fringe}
+  - id: mode
+    base: plain
+    values:
+      - {id: plain, usage: common}
+      - {id: scaled, usage: common}
+      - {id: shifted, usage: rare}
+      - {id: masked, usage: rare}
+      - {id: mixed, usage: fringe}
+
+tiers:
+  quick: 10
+  standard: 20
+  comprehensive: 35
+  full: 50
+
+generation:
+  seed: 0
+  generator_version: 1

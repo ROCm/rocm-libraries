@@ -469,6 +469,18 @@ if(HIPDNN_IT_ENABLE_SDPA_CASE_FLOW_RUNNER)
     add_subdirectory(src/sdpa-case-flow-runner)
 endif()
 
+option(HIPDNN_IT_ENABLE_MODEL_RUNNER
+       "Build hipdnn_model_runner_tests (generates test cases from an operation model at run time)" OFF)
+if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
+    include(ModelRunnerTests)
+    add_subdirectory(src/model-runner)
+    hipdnn_model_runner_stage_models("${CMAKE_CURRENT_SOURCE_DIR}/models")
+    add_dependencies(hipdnn_model_runner_tests hipdnn_model_runner_models)
+    foreach(_mr_tier quick standard comprehensive full)
+        hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
+    endforeach()
+endif()
+
 target_include_directories(${INTEGRATION_TESTS_EXE} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(${INTEGRATION_TESTS_EXE} SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/argparse
@@ -565,6 +577,11 @@ if(HIPDNN_IT_YAML_CATEGORIZATION_ENABLED)
     file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}"
          "\n${_refusal_install_cmd}"
          "set_tests_properties(\"${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}\" PROPERTIES ${_refusal_install_properties})\n")
+    get_property(_it_staged_install_tests GLOBAL
+        PROPERTY "EXTERNAL_TEST_INSTALL_STAGING_hipdnn_integration_tests_ctest")
+    if(_it_staged_install_tests)
+        file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}" "\n${_it_staged_install_tests}")
+    endif()
     apply_ctest_category_labels("${HIPDNN_IT_CTEST_CATEGORIES_YAML}" "${HIPDNN_IT_CTEST_INSTALL_FILE}")
 
     # Install the generated (category-labeled) CTestTestfile so
