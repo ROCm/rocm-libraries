@@ -33,7 +33,7 @@ int CaseBuilder::pickValue(int axis, Usage maxUsage, const std::vector<bool>* al
         return !_model.dead[idx(axis)][u] && ax.values[u].usage <= maxUsage
                && (allowed == nullptr || (*allowed)[u]);
     };
-    const int baseValue = _base[idx(axis)];
+    const int baseValue = _base[idx(axis)] != INACTIVE ? _base[idx(axis)] : ax.baseValue;
     if(baseValue != INACTIVE && acceptable(baseValue))
     {
         return baseValue;

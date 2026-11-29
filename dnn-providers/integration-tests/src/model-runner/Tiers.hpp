@@ -1,0 +1,82 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "model-runner/Model.hpp"
+#include "model-runner/Positions.hpp"
+
+namespace hipdnn_integration_tests::model_runner
+{
+
+// Bump this value whenever generator output for an unchanged model changes.
+inline constexpr std::uint64_t GENERATOR_VERSION = 2;
+
+// A hand-written case that a tier and every higher tier run.
+struct Pin
+{
+    std::string id;
+    std::size_t tier = 0;
+    std::string reason;
+    std::string ticket;
+    // Engines that must accept the pin.
+    std::vector<std::string> engines;
+    Case values;
+};
+
+// Reads <dir>/pins.yaml; no file gives no pins. Partial pins take plain-base values.
+std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir);
+
+// Parses pins.yaml text. `where` names the source in error messages.
+std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where);
+
+// FNV-1a-64 over the model file bytes, continued over GENERATOR_VERSION as decimal text.
+std::uint64_t modelFingerprint(const std::string& modelBytes);
+
+// Throws std::runtime_error when <dir>/fingerprint.txt does not hold the fingerprint of
+// <dir>/model.yaml, or when the model's generator_version is not GENERATOR_VERSION.
+void checkFingerprint(const Model& model, const std::filesystem::path& dir);
+
+// The positions of one run: generated positions, then pins.
+class RunSequence
+{
+public:
+    // Generated positions of the tier (with `increment`, only those the tier below lacks), then
+    // the pins of the tier and the tiers below it (with `increment`, only the tier's own pins).
+    // When `selection` reaches past the generated block, the sequence is generated positions
+    // only, long enough for the selection.
+    RunSequence(const Model& model,
+                const std::vector<Pin>& pins,
+                std::string_view tier,
+                bool increment,
+                const Selection& selection);
+
+    std::uint64_t size() const
+    {
+        return (_generated.end - _generated.begin) + _pins.size();
+    }
+
+    const PositionRange& generated() const
+    {
+        return _generated;
+    }
+
+    // The generated position of sequence position j, or std::nullopt for a pin.
+    std::optional<std::uint64_t> generatedPosition(std::uint64_t j) const;
+
+    // The pin index of sequence position j. Only valid when generatedPosition(j) is empty.
+    std::size_t pinIndex(std::uint64_t j) const;
+
+private:
+    PositionRange _generated;
+    std::vector<std::size_t> _pins;
+};
+
+} // namespace hipdnn_integration_tests::model_runner

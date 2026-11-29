@@ -47,14 +47,15 @@ function(_hipdnn_model_runner_tier_labels tier out_var)
 endfunction()
 
 # ~~~
-# hipdnn_add_model_runner_test(OP <op> TIER <tier>)
+# hipdnn_add_model_runner_test(OP <op> TIER <tier> [GENERATOR <plan|poc|random>])
 #
-# Adds a CTest that runs `--op <op> --tier <tier> --increment --list`. Its labels are the
+# Adds a CTest that runs `--op <op> --tier <tier> --increment --list --generator <generator>`
+# (default generator: plan). Its labels are the
 # cumulative tier labels plus model_runner and <op>. It also stages an install-tree entry for
 # bin/hipdnn_integration_tests_ctest/.
 # ~~~
 function(hipdnn_add_model_runner_test)
-    cmake_parse_arguments(ARG "" "OP;TIER" "" ${ARGN})
+    cmake_parse_arguments(ARG "" "OP;TIER;GENERATOR" "" ${ARGN})
     if(NOT ARG_OP OR NOT ARG_TIER)
         message(FATAL_ERROR "hipdnn_add_model_runner_test: OP and TIER are required")
     endif()
@@ -64,7 +65,10 @@ function(hipdnn_add_model_runner_test)
 
     string(REGEX REPLACE "^_" "" _op_name "${ARG_OP}")
     set(_test_name "hipdnn_model_runner_${_op_name}_${ARG_TIER}")
-    set(_args --op ${ARG_OP} --tier ${ARG_TIER} --increment --list)
+    if(NOT ARG_GENERATOR)
+        set(ARG_GENERATOR plan)
+    endif()
+    set(_args --op ${ARG_OP} --tier ${ARG_TIER} --increment --list --generator ${ARG_GENERATOR})
 
     add_test(NAME ${_test_name} COMMAND hipdnn_model_runner_tests ${_args})
     set_tests_properties(${_test_name} PROPERTIES LABELS "${_labels}")

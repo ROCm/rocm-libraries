@@ -7,6 +7,7 @@
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
+#include "model-runner/CaseScope.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -15,6 +16,8 @@ namespace
 {
 
 using detail::YamlNode;
+
+const std::string SIZE_CLASS_AXIS = "size_class";
 
 std::uint64_t toCount(const YamlNode& node, const std::string& where)
 {
@@ -53,6 +56,84 @@ Usage toUsage(const std::string& text, const std::string& where)
     throw std::runtime_error(where + ": usage must be common, rare or fringe, got '" + text + "'");
 }
 
+int valueIndex(const Axis& axis, const std::string& id)
+{
+    for(std::size_t v = 0; v < axis.values.size(); ++v)
+    {
+        if(axis.values[v].id == id)
+        {
+            return static_cast<int>(v);
+        }
+    }
+    return -1;
+}
+
+int requireAxis(const Model& model, const std::string& id, const std::string& where)
+{
+    const int a = model.axisIndex(id);
+    if(a < 0)
+    {
+        throw std::runtime_error(where + ": unknown axis '" + id + "'");
+    }
+    return a;
+}
+
+int requireValue(const Axis& axis, const std::string& id, const std::string& where)
+{
+    const int v = valueIndex(axis, id);
+    if(v < 0)
+    {
+        throw std::runtime_error(where + ": axis " + axis.id + " has no value '" + id + "'");
+    }
+    return v;
+}
+
+// A value id or a list of value ids, as a mask over the axis values.
+std::vector<bool> valueMask(const Axis& axis, const YamlNode& node, const std::string& where)
+{
+    std::vector<bool> mask(axis.values.size(), false);
+    if(node.isSeq())
+    {
+        for(const YamlNode& item : node.seq)
+        {
+            mask[static_cast<std::size_t>(requireValue(axis, item.asScalar(where), where))] = true;
+        }
+    }
+    else
+    {
+        mask[static_cast<std::size_t>(requireValue(axis, node.asScalar(where), where))] = true;
+    }
+    return mask;
+}
+
+Condition readCondition(const Model& model, const YamlNode& node, const std::string& where)
+{
+    if(!node.isMap() || node.map.empty())
+    {
+        throw std::runtime_error(where + ": a condition must be a non-empty map of axis to values");
+    }
+    Condition condition;
+    for(const auto& [axisId, values] : node.map)
+    {
+        const int a = requireAxis(model, axisId, where);
+        condition.emplace_back(a,
+                               valueMask(model.axes[static_cast<std::size_t>(a)], values, where));
+    }
+    return condition;
+}
+
+ShapeExpr readExpr(const YamlNode& node, const std::string& where)
+{
+    try
+    {
+        return ShapeExpr::parse(node.asScalar(where));
+    }
+    catch(const std::runtime_error& e)
+    {
+        throw std::runtime_error(where + ": " + e.what());
+    }
+}
+
 Axis readAxis(const YamlNode& node, const std::string& where)
 {
     Axis axis;
@@ -69,28 +150,355 @@ Axis readAxis(const YamlNode& node, const std::string& where)
         value.id = v.at("id", axisWhere).asScalar(axisWhere + ".values.id");
         value.usage
             = toUsage(v.at("usage", axisWhere).asScalar(axisWhere + ".values.usage"), axisWhere);
-        for(const AxisValue& seen : axis.values)
+        if(valueIndex(axis, value.id) >= 0)
         {
-            if(seen.id == value.id)
-            {
-                throw std::runtime_error(axisWhere + ": duplicate value '" + value.id + "'");
-            }
+            throw std::runtime_error(axisWhere + ": duplicate value '" + value.id + "'");
         }
         axis.values.push_back(value);
     }
-    const std::string& base = node.at("base", axisWhere).asScalar(axisWhere + ".base");
-    for(std::size_t i = 0; i < axis.values.size(); ++i)
+    const YamlNode* base = node.find("base");
+    if(base == nullptr)
     {
-        if(axis.values[i].id == base)
+        if(node.find("parent") == nullptr)
         {
-            axis.baseValue = static_cast<int>(i);
+            throw std::runtime_error(axisWhere + ": a top-level axis needs a base value");
         }
     }
-    if(axis.baseValue < 0)
+    else
     {
-        throw std::runtime_error(axisWhere + ": base value '" + base + "' is not a value");
+        axis.baseValue = requireValue(axis, base->asScalar(axisWhere + ".base"), axisWhere);
     }
     return axis;
+}
+
+void readParents(Model& model, const YamlNode& axes, const std::string& where)
+{
+    for(std::size_t i = 0; i < axes.seq.size(); ++i)
+    {
+        const YamlNode* parent = axes.seq[i].find("parent");
+        if(parent == nullptr)
+        {
+            continue;
+        }
+        Axis& axis = model.axes[i];
+        const std::string axisWhere = where + ": axis " + axis.id;
+        if(!parent->isMap() || parent->map.size() != 1)
+        {
+            throw std::runtime_error(axisWhere + ": parent must name one axis");
+        }
+        const int p = requireAxis(model, parent->map[0].first, axisWhere);
+        axis.parent = p;
+        axis.activatingParentValues
+            = valueMask(model.axes[static_cast<std::size_t>(p)], parent->map[0].second, axisWhere);
+    }
+}
+
+void readSizeClasses(Model& model, const YamlNode& node, const std::string& where)
+{
+    if(model.axisIndex(SIZE_CLASS_AXIS) >= 0)
+    {
+        throw std::runtime_error(where + ": axis id " + SIZE_CLASS_AXIS
+                                 + " is reserved for the size classes");
+    }
+    const YamlNode& classes = node.at("classes", where);
+    if(!classes.isSeq() || classes.seq.empty())
+    {
+        throw std::runtime_error(where + ": classes must be a non-empty list");
+    }
+    Axis axis;
+    axis.id = SIZE_CLASS_AXIS;
+    std::vector<Variable> variables;
+    for(std::size_t c = 0; c < classes.seq.size(); ++c)
+    {
+        const YamlNode& entry = classes.seq[c];
+        AxisValue value;
+        value.id = entry.at("id", where).asScalar(where + ".classes.id");
+        const std::string classWhere = where + " (" + value.id + ")";
+        value.usage = toUsage(entry.at("usage", classWhere).asScalar(classWhere), classWhere);
+        if(valueIndex(axis, value.id) >= 0)
+        {
+            throw std::runtime_error(classWhere + ": duplicate size class");
+        }
+        axis.values.push_back(value);
+        const YamlNode& values = entry.at("values", classWhere);
+        if(c == 0)
+        {
+            for(const auto& item : values.map)
+            {
+                Variable v;
+                v.id = item.first;
+                variables.push_back(std::move(v));
+            }
+        }
+        if(values.map.size() != variables.size())
+        {
+            throw std::runtime_error(classWhere + ": every size class must name the same values");
+        }
+        for(Variable& v : variables)
+        {
+            v.byValue.push_back(readExpr(values.at(v.id, classWhere), classWhere + "." + v.id));
+        }
+    }
+    axis.baseValue = requireValue(axis, node.at("base", where).asScalar(where + ".base"), where);
+    model.sizeClassAxis = static_cast<int>(model.axes.size());
+    model.axes.push_back(std::move(axis));
+    for(Variable& v : variables)
+    {
+        v.axis = model.sizeClassAxis;
+        model.variables.push_back(std::move(v));
+    }
+}
+
+void readVariables(Model& model, const YamlNode& node, const std::string& where)
+{
+    for(const auto& [name, entry] : node.map)
+    {
+        if(model.variableIndex(name) >= 0)
+        {
+            throw std::runtime_error(where + ": duplicate variable '" + name + "'");
+        }
+        const std::string varWhere = where + "." + name;
+        Variable v;
+        v.id = name;
+        if(entry.isScalar())
+        {
+            v.expr = readExpr(entry, varWhere);
+        }
+        else
+        {
+            v.axis = requireAxis(model, entry.at("by", varWhere).asScalar(varWhere), varWhere);
+            const Axis& axis = model.axes[static_cast<std::size_t>(v.axis)];
+            v.byValue.resize(axis.values.size());
+            for(const auto& [valueId, expr] : entry.at("values", varWhere).map)
+            {
+                v.byValue[static_cast<std::size_t>(requireValue(axis, valueId, varWhere))]
+                    = readExpr(expr, varWhere + "." + valueId);
+            }
+            if(const YamlNode* fallback = entry.find("default"); fallback != nullptr)
+            {
+                v.expr = readExpr(*fallback, varWhere + ".default");
+            }
+        }
+        model.variables.push_back(std::move(v));
+    }
+}
+
+void readBindings(Model& model, const YamlNode& node, const std::string& where)
+{
+    for(const auto& [name, entry] : node.map)
+    {
+        const std::string bindWhere = where + "." + name;
+        for(const Binding& seen : model.bindings)
+        {
+            if(seen.id == name)
+            {
+                throw std::runtime_error(bindWhere + ": duplicate binding");
+            }
+        }
+        Binding b;
+        b.id = name;
+        if(entry.isScalar())
+        {
+            b.expr = readExpr(entry, bindWhere);
+        }
+        else if(const YamlNode* literal = entry.find("literal"); literal != nullptr)
+        {
+            b.fallback = literal->asScalar(bindWhere + ".literal");
+        }
+        else
+        {
+            b.axis = requireAxis(model, entry.at("by", bindWhere).asScalar(bindWhere), bindWhere);
+            const Axis& axis = model.axes[static_cast<std::size_t>(b.axis)];
+            b.byValue.resize(axis.values.size());
+            for(const auto& [valueId, text] : entry.at("values", bindWhere).map)
+            {
+                b.byValue[static_cast<std::size_t>(requireValue(axis, valueId, bindWhere))]
+                    = text.asScalar(bindWhere + "." + valueId);
+            }
+            if(const YamlNode* fallback = entry.find("default"); fallback != nullptr)
+            {
+                b.fallback = fallback->asScalar(bindWhere + ".default");
+            }
+        }
+        model.bindings.push_back(std::move(b));
+    }
+}
+
+void readTensors(Model& model, const YamlNode& node, const std::string& where)
+{
+    if(!node.isSeq())
+    {
+        throw std::runtime_error(where + ": tensors must be a list");
+    }
+    for(const YamlNode& entry : node.seq)
+    {
+        TensorDef t;
+        t.id = entry.at("id", where).asScalar(where + ".id");
+        const std::string tWhere = where + " (" + t.id + ")";
+        for(const TensorDef& seen : model.tensors)
+        {
+            if(seen.id == t.id)
+            {
+                throw std::runtime_error(tWhere + ": duplicate tensor");
+            }
+        }
+        t.uid = static_cast<std::int64_t>(toCount(entry.at("uid", tWhere), tWhere + ".uid"));
+        if(const YamlNode* when = entry.find("when"); when != nullptr)
+        {
+            t.when = readCondition(model, *when, tWhere + ".when");
+        }
+        for(const YamlNode& d : entry.at("dims", tWhere).seq)
+        {
+            t.dims.push_back(readExpr(d, tWhere + ".dims"));
+        }
+        const YamlNode& strides = entry.at("strides", tWhere);
+        if(strides.isSeq())
+        {
+            for(const YamlNode& s : strides.seq)
+            {
+                t.strides.push_back(readExpr(s, tWhere + ".strides"));
+            }
+        }
+        else
+        {
+            t.strides.push_back(readExpr(strides, tWhere + ".strides"));
+            if(!t.strides[0].isStrides())
+            {
+                throw std::runtime_error(tWhere + ": strides must be a list or strides(...)");
+            }
+        }
+        const YamlNode& dtype = entry.at("dtype", tWhere);
+        if(dtype.isScalar())
+        {
+            t.dtypeAxis = requireAxis(model, dtype.scalar, tWhere + ".dtype");
+        }
+        else
+        {
+            t.dtypeValue = dtype.at("value", tWhere + ".dtype").asScalar(tWhere + ".dtype.value");
+        }
+        model.tensors.push_back(std::move(t));
+    }
+}
+
+void readRules(Model& model, const YamlNode& node, const std::string& where)
+{
+    for(const YamlNode& rule : node.seq)
+    {
+        const std::string id = rule.at("id", where).asScalar(where + ".id");
+        const std::string ruleWhere = where + " (" + id + ")";
+        const YamlNode* forbid = rule.find("forbid");
+        const YamlNode* requiresNode = rule.find("requires");
+        if((forbid == nullptr) == (requiresNode == nullptr))
+        {
+            throw std::runtime_error(ruleWhere + ": give exactly one of forbid and requires");
+        }
+        if(forbid != nullptr)
+        {
+            if(forbid->isSeq())
+            {
+                for(const YamlNode& item : forbid->seq)
+                {
+                    model.rules.push_back({id, readCondition(model, item, ruleWhere)});
+                }
+            }
+            else
+            {
+                model.rules.push_back({id, readCondition(model, *forbid, ruleWhere)});
+            }
+            continue;
+        }
+        Condition when
+            = readCondition(model, requiresNode->at("when", ruleWhere), ruleWhere + ".when");
+        const YamlNode& then = requiresNode->at("then", ruleWhere);
+        if(!then.isMap() || then.map.size() != 1)
+        {
+            throw std::runtime_error(ruleWhere + ": then must name one axis");
+        }
+        const int axis = requireAxis(model, then.map[0].first, ruleWhere + ".then");
+        addRequiresRule(model,
+                        id,
+                        std::move(when),
+                        axis,
+                        valueMask(model.axes[static_cast<std::size_t>(axis)],
+                                  then.map[0].second,
+                                  ruleWhere + ".then"));
+    }
+}
+
+std::vector<NamedBase> readBases(const Model& model, const YamlNode& node, const std::string& where)
+{
+    std::vector<NamedBase> bases;
+    for(const auto& [name, values] : node.map)
+    {
+        const std::string baseWhere = where + "." + name;
+        Case partial(model.axes.size(), INACTIVE);
+        for(const auto& [axisId, value] : values.map)
+        {
+            const int a = requireAxis(model, axisId, baseWhere);
+            partial[static_cast<std::size_t>(a)] = requireValue(
+                model.axes[static_cast<std::size_t>(a)], value.asScalar(baseWhere), baseWhere);
+        }
+        bases.push_back({name, completeFromPlainBase(model, partial, "base " + name)});
+    }
+    return bases;
+}
+
+// Checks that every name an expression reads is a variable, and evaluates every tensor and
+// binding of the plain base.
+void checkNames(const Model& model, const std::string& where)
+{
+    auto check = [&](const ShapeExpr& e, const std::string& owner) {
+        for(const std::string& n : e.names())
+        {
+            if(model.variableIndex(n) < 0)
+            {
+                throw std::runtime_error(where + ": " + owner + " reads unknown variable '" + n
+                                         + "'");
+            }
+        }
+    };
+    for(const Variable& v : model.variables)
+    {
+        if(v.expr)
+        {
+            check(*v.expr, "variable " + v.id);
+        }
+        for(const auto& e : v.byValue)
+        {
+            if(e)
+            {
+                check(*e, "variable " + v.id);
+            }
+        }
+    }
+    for(const TensorDef& t : model.tensors)
+    {
+        for(const ShapeExpr& e : t.dims)
+        {
+            check(e, "tensor " + t.id);
+        }
+        for(const ShapeExpr& e : t.strides)
+        {
+            check(e, "tensor " + t.id);
+        }
+    }
+    for(const Binding& b : model.bindings)
+    {
+        if(b.expr)
+        {
+            check(*b.expr, "binding " + b.id);
+        }
+    }
+    const Case base = model.baseCase();
+    const CaseScope scope(model, base);
+    for(const TensorDef& t : model.tensors)
+    {
+        scope.tensor(t);
+    }
+    for(const Binding& b : model.bindings)
+    {
+        scope.binding(b);
+    }
 }
 
 } // namespace
@@ -112,8 +520,12 @@ std::filesystem::path modelDirectory(const std::string& op)
 Model loadModel(const std::filesystem::path& dir)
 {
     const std::filesystem::path file = dir / "model.yaml";
-    const YamlNode root = detail::loadYamlFile(file);
-    const std::string where = file.string();
+    return parseModel(detail::readFileBytes(file), file.string());
+}
+
+Model parseModel(const std::string& text, const std::string& where)
+{
+    const YamlNode root = detail::parseYaml(text, where);
 
     Model model;
     model.operation = root.at("operation", where).asScalar(where + ": operation");
@@ -131,6 +543,61 @@ Model loadModel(const std::filesystem::path& dir)
             throw std::runtime_error(where + ": duplicate axis '" + axis.id + "'");
         }
         model.axes.push_back(std::move(axis));
+    }
+    readParents(model, axes, where);
+
+    if(const YamlNode* sizes = root.find("size_classes"); sizes != nullptr)
+    {
+        readSizeClasses(model, *sizes, where + ": size_classes");
+    }
+
+    if(const YamlNode* groups = root.find("groups"); groups != nullptr)
+    {
+        for(const YamlNode& entry : groups->seq)
+        {
+            AxisGroup group;
+            group.id = entry.at("id", where + ": groups").asScalar(where + ": groups.id");
+            for(const YamlNode& member : entry.at("axes", where + ": groups").seq)
+            {
+                group.axes.push_back(
+                    requireAxis(model, member.asScalar(where + ": groups"), where + ": groups"));
+            }
+            model.groups.push_back(std::move(group));
+        }
+    }
+
+    if(const YamlNode* rules = root.find("rules"); rules != nullptr)
+    {
+        readRules(model, *rules, where + ": rules");
+    }
+
+    if(const YamlNode* types = root.find("data_types"); types != nullptr)
+    {
+        for(const auto& [valueId, name] : types->map)
+        {
+            model.dataTypes[valueId] = name.asScalar(where + ": data_types");
+        }
+    }
+    if(const YamlNode* variables = root.find("variables"); variables != nullptr)
+    {
+        readVariables(model, *variables, where + ": variables");
+    }
+    if(const YamlNode* tensors = root.find("tensors"); tensors != nullptr)
+    {
+        readTensors(model, *tensors, where + ": tensors");
+    }
+    if(const YamlNode* bindings = root.find("bindings"); bindings != nullptr)
+    {
+        readBindings(model, *bindings, where + ": bindings");
+    }
+    if(const YamlNode* exclusions = root.find("schema_exclusions"); exclusions != nullptr)
+    {
+        for(const YamlNode& entry : exclusions->seq)
+        {
+            model.schemaExclusions.push_back(
+                {entry.at("field", where + ": schema_exclusions").asScalar(where),
+                 entry.at("reason", where + ": schema_exclusions").asScalar(where)});
+        }
     }
 
     const YamlNode& tiers = root.at("tiers", where);
@@ -153,6 +620,11 @@ Model loadModel(const std::filesystem::path& dir)
 
     assignDtypeAxis(model);
     finalizeModel(model);
+    if(const YamlNode* bases = root.find("bases"); bases != nullptr)
+    {
+        model.namedBases = readBases(model, *bases, where + ": bases");
+    }
+    checkNames(model, where);
     return model;
 }
 

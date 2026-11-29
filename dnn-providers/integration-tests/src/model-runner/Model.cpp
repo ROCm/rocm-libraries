@@ -24,12 +24,83 @@ int Model::axisIndex(const std::string& id) const
     return -1;
 }
 
+int Model::variableIndex(const std::string& id) const
+{
+    for(std::size_t v = 0; v < variables.size(); ++v)
+    {
+        if(variables[v].id == id)
+        {
+            return static_cast<int>(v);
+        }
+    }
+    return -1;
+}
+
 Case Model::baseCase() const
 {
-    Case c(axes.size(), INACTIVE);
-    for(std::size_t a = 0; a < axes.size(); ++a)
+    return completeFromPlainBase(*this, Case(axes.size(), INACTIVE), "plain base");
+}
+
+Case Model::baseCase(const std::string& name) const
+{
+    if(name.empty())
     {
-        c[a] = axes[a].baseValue;
+        return baseCase();
+    }
+    for(const NamedBase& base : namedBases)
+    {
+        if(base.id == name)
+        {
+            return base.values;
+        }
+    }
+    throw std::runtime_error("model " + operation + " has no base named '" + name + "'");
+}
+
+bool conditionHolds(const Condition& condition, const Case& c)
+{
+    for(const auto& [axis, marked] : condition)
+    {
+        const int v = c[static_cast<std::size_t>(axis)];
+        if(v == INACTIVE || !marked[static_cast<std::size_t>(v)])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+Case completeFromPlainBase(const Model& model, const Case& partial, const std::string& what)
+{
+    Case c(model.axes.size(), INACTIVE);
+    for(const int axis : model.topoOrder)
+    {
+        const auto a = static_cast<std::size_t>(axis);
+        const Axis& ax = model.axes[a];
+        const bool active = ax.parent < 0
+                            || (c[static_cast<std::size_t>(ax.parent)] != INACTIVE
+                                && ax.activatingParentValues[static_cast<std::size_t>(
+                                    c[static_cast<std::size_t>(ax.parent)])]);
+        if(!active)
+        {
+            if(partial[a] != INACTIVE)
+            {
+                throw std::runtime_error(what + ": axis " + ax.id
+                                         + " is set but its parent does not hold it");
+            }
+            continue;
+        }
+        c[a] = partial[a] != INACTIVE ? partial[a] : ax.baseValue;
+        if(c[a] == INACTIVE)
+        {
+            throw std::runtime_error(what + ": axis " + ax.id + " is held but has no base value");
+        }
+    }
+    const int broken = firstViolatedRule(model, c);
+    if(broken >= 0)
+    {
+        throw std::runtime_error(what + " breaks rule "
+                                 + model.rules[static_cast<std::size_t>(broken)].id);
     }
     return c;
 }
@@ -157,29 +228,16 @@ void finalizeModel(Model& model)
         }
     }
 
-    const Case base = model.baseCase();
-    for(const int axis : model.topoOrder)
+    for(const Axis& axis : model.axes)
     {
-        const auto a = static_cast<std::size_t>(axis);
-        const int parent = model.axes[a].parent;
-        const bool active = parent < 0
-                            || (base[static_cast<std::size_t>(parent)] != INACTIVE
-                                && model.axes[a].activatingParentValues[static_cast<std::size_t>(
-                                    base[static_cast<std::size_t>(parent)])]);
-        if(active != (base[a] != INACTIVE))
+        if(axis.parent >= 0
+           && axis.activatingParentValues.size()
+                  != model.axes[static_cast<std::size_t>(axis.parent)].values.size())
         {
-            throw std::runtime_error("base: axis " + model.axes[a].id
-                                     + (active
-                                            ? " is held but has no base value"
-                                            : " has a base value but its parent does not hold it"));
+            throw std::runtime_error("axis " + axis.id + ": parent value mask has the wrong size");
         }
     }
-    const int broken = firstViolatedRule(model, base);
-    if(broken >= 0)
-    {
-        throw std::runtime_error("base breaks rule "
-                                 + model.rules[static_cast<std::size_t>(broken)].id);
-    }
+    model.baseCase();
 }
 
 bool ruleMatches(const ForbidRule& rule, const Case& c)

@@ -21,8 +21,8 @@ public:
     // usageWeights: integer weight of a common, rare and fringe value.
     Sampler(const Model& model, std::array<std::uint64_t, 3> usageWeights);
 
-    // Draws until a valid case comes out. `rejected` counts the broken draws.
-    void sample(SplitMix64& rng, Case& out, std::uint64_t& rejected) const;
+    // Draws until a valid case comes out.
+    void sample(SplitMix64& rng, Case& out) const;
 
 private:
     bool draw(SplitMix64& rng, Case& out) const;

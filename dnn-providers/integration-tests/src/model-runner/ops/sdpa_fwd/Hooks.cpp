@@ -1,0 +1,241 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "model-runner/OpHooks.hpp"
+#include "model-runner/SplitMix64.hpp"
+#include "model-runner/ops/Ops.hpp"
+
+namespace hipdnn_integration_tests::model_runner::ops
+{
+namespace
+{
+
+std::string valueOf(const Model& model, const Case& c, const std::string& axisId)
+{
+    const int a = model.axisIndex(axisId);
+    if(a < 0)
+    {
+        throw std::runtime_error("SdpaFwd hooks: the model has no axis " + axisId);
+    }
+    const int v = c[static_cast<std::size_t>(a)];
+    return v == INACTIVE
+               ? std::string()
+               : model.axes[static_cast<std::size_t>(a)].values[static_cast<std::size_t>(v)].id;
+}
+
+std::string floatText(double value)
+{
+    std::ostringstream out;
+    out << std::setprecision(9) << value;
+    return out.str();
+}
+
+std::vector<std::int64_t> lengths(const std::string& kind, std::int64_t s, std::int64_t b)
+{
+    std::vector<std::int64_t> out(static_cast<std::size_t>(b), s);
+    for(std::int64_t i = 0; i < b; ++i)
+    {
+        auto& len = out[static_cast<std::size_t>(i)];
+        if(kind == "all_equal_partial")
+        {
+            len = std::max<std::int64_t>(1, (s + 1) / 2);
+        }
+        else if(kind == "mixed")
+        {
+            len = std::max<std::int64_t>(1, s - (i * s) / b);
+        }
+        else if(kind == "some_zero" && i == 0)
+        {
+            len = 0;
+        }
+    }
+    return out;
+}
+
+nlohmann::json valuesRecipe(const std::vector<std::int64_t>& values, bool repeat)
+{
+    return nlohmann::json{{"kind", "values"}, {"repeat", repeat}, {"values", values}};
+}
+
+nlohmann::json valuesRecipe(const std::vector<double>& values, bool repeat)
+{
+    return nlohmann::json{{"kind", "values"}, {"repeat", repeat}, {"values", values}};
+}
+
+// Start of each batch in elements, plus the end: the lengths packed one after another, each
+// token `tokenStride` elements long.
+std::vector<std::int64_t> offsets(const std::vector<std::int64_t>& len, std::int64_t tokenStride)
+{
+    std::vector<std::int64_t> out = {0};
+    for(const std::int64_t l : len)
+    {
+        out.push_back(out.back() + l * tokenStride);
+    }
+    return out;
+}
+
+class SdpaFwdHooks final : public OpHooks
+{
+public:
+    CaseExtras extras(const Model& model, const CaseScope& scope, std::uint64_t key) const override
+    {
+        const Case& c = scope.values();
+        const auto var = [&](const char* name) { return scope.variable(name); };
+        const auto uid = [&](const char* id) {
+            const TensorDef* def = findTensor(model, id);
+            if(def == nullptr)
+            {
+                throw std::runtime_error(std::string("SdpaFwd hooks: the model has no tensor ")
+                                         + id);
+            }
+            return def->uid;
+        };
+        const auto shape = [&](const char* id) { return scope.tensor(*findTensor(model, id)); };
+
+        CaseExtras out;
+        const std::int64_t b = var("B");
+        const std::int64_t sq = var("S_q");
+        const std::int64_t skv = var("S_kv");
+
+        const double scale = valueOf(model, c, "scale_value") == "other_positive"
+                                 ? 0.5
+                                 : 1.0 / std::sqrt(static_cast<double>(var("D_qk")));
+        const bool scaleAttribute = valueOf(model, c, "scale_source") == "attribute_value";
+        out.bindings["attn_scale_value"] = scaleAttribute ? floatText(scale) : "null";
+        out.bindings["attn_scale"] = floatText(scale);
+
+        std::string leftBound = "null";
+        std::string rightBound = "null";
+        std::string alignment = "TOP_LEFT";
+        if(valueOf(model, c, "sliding_window") == "present")
+        {
+            const std::string left = valueOf(model, c, "window_left");
+            leftBound = std::to_string(left == "zero"      ? 1
+                                       : left == "partial" ? std::max<std::int64_t>(2, skv / 2)
+                                                           : skv + 1);
+            const std::string right = valueOf(model, c, "window_right");
+            rightBound = std::to_string(right == "zero"      ? 0
+                                        : right == "partial" ? std::max<std::int64_t>(1, skv / 2)
+                                                             : skv);
+            alignment = valueOf(model, c, "window_alignment") == "bottom_right" ? "BOTTOM_RIGHT"
+                                                                                : "TOP_LEFT";
+        }
+        if(valueOf(model, c, "causal_mask") == "present")
+        {
+            rightBound = "0";
+            alignment = valueOf(model, c, "causal_alignment") == "bottom_right" ? "BOTTOM_RIGHT"
+                                                                                : "TOP_LEFT";
+        }
+        out.bindings["left_bound"] = leftBound;
+        out.bindings["right_bound"] = rightBound;
+        out.bindings["diagonal_alignment"] = alignment;
+
+        const std::string dropout = valueOf(model, c, "dropout");
+        out.bindings["dropout_probability"]
+            = dropout == "random"
+                  ? (valueOf(model, c, "dropout_probability") == "zero" ? "0.0" : "0.1")
+                  : "null";
+        out.bindings["dropout_scale"] = "1.0";
+        if(dropout == "random")
+        {
+            out.inputs[uid("DropoutSeed")] = valuesRecipe(std::vector<std::int64_t>{1234}, true);
+            out.inputs[uid("DropoutOffset")] = valuesRecipe(std::vector<std::int64_t>{0}, true);
+        }
+        if(dropout == "caller_mask")
+        {
+            out.inputs[uid("DropoutMask")] = valuesRecipe(std::vector<double>{1, 0, 1, 1}, true);
+        }
+
+        const bool paged = valueOf(model, c, "paged_kv") == "present";
+        out.bindings["max_seq_len_kv"] = paged ? std::to_string(skv) : "null";
+
+        const bool variable = valueOf(model, c, "sequence_lengths") == "variable";
+        std::vector<std::int64_t> lenQ(static_cast<std::size_t>(b), sq);
+        std::vector<std::int64_t> lenKv(static_cast<std::size_t>(b), skv);
+        if(variable)
+        {
+            lenQ = lengths(valueOf(model, c, "per_seq_len_q"), sq, b);
+            lenKv = lengths(valueOf(model, c, "per_seq_len_kv"), skv, b);
+            out.inputs[uid("SeqLenQ")] = valuesRecipe(lenQ, false);
+            out.inputs[uid("SeqLenKv")] = valuesRecipe(lenKv, false);
+        }
+
+        if(paged)
+        {
+            const std::int64_t pages = var("pages_per_sequence");
+            std::vector<std::int64_t> table(static_cast<std::size_t>(b * pages));
+            std::iota(table.begin(), table.end(), std::int64_t{0});
+            if(valueOf(model, c, "page_table_order") == "shuffled")
+            {
+                SplitMix64 rng(splitMix64(key ^ 0x50414745ULL));
+                for(std::size_t i = table.size(); i > 1; --i)
+                {
+                    std::swap(table[i - 1], table[static_cast<std::size_t>(rng.below(i))]);
+                }
+            }
+            out.inputs[uid("PageTableK")] = valuesRecipe(table, false);
+            out.inputs[uid("PageTableV")] = valuesRecipe(table, false);
+        }
+
+        const auto ladder = std::vector<double>{0.25, 0.5, 1.0, 2.0};
+        for(const char* id : {"DescaleQHeads", "DescaleKHeads", "DescaleVHeads"})
+        {
+            if(shape(id))
+            {
+                out.inputs[uid(id)] = valuesRecipe(ladder, true);
+            }
+        }
+
+        if(valueOf(model, c, "batch_packing") != "padded")
+        {
+            const std::pair<const char*, const char*> packed[] = {{"OffsetQ", "Q"},
+                                                                  {"OffsetK", "K"},
+                                                                  {"OffsetV", "V"},
+                                                                  {"OffsetO", "O"},
+                                                                  {"OffsetStats", "Stats"}};
+            for(const auto& [offsetId, tensorId] : packed)
+            {
+                const auto tensor = shape(tensorId);
+                if(!tensor || !shape(offsetId))
+                {
+                    continue;
+                }
+                const bool kv = std::string(tensorId) == "K" || std::string(tensorId) == "V";
+                out.inputs[uid(offsetId)]
+                    = valuesRecipe(offsets(kv ? lenKv : lenQ, tensor->strides[2]), false);
+            }
+        }
+        else if(variable)
+        {
+            for(const char* id : {"Stats", "Max", "SumExp"})
+            {
+                if(shape(id))
+                {
+                    out.liveRows.push_back({uid(id), 2, uid("SeqLenQ")});
+                }
+            }
+        }
+        return out;
+    }
+};
+
+} // namespace
+
+const OpHooks& sdpaFwdHooks()
+{
+    static const SdpaFwdHooks hooks;
+    return hooks;
+}
+
+} // namespace hipdnn_integration_tests::model_runner::ops

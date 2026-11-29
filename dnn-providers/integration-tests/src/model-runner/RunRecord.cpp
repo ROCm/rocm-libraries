@@ -66,6 +66,14 @@ std::string toJsonLine(const CaseRecord& record)
     std::snprintf(buffer, sizeof(buffer), "%.3f", record.wallMs);
     out += ",\"wall_ms\":";
     out += buffer;
+    if(record.validateRefused)
+    {
+        out += ",\"validate_refused\":true";
+    }
+    if(!record.detail.empty())
+    {
+        appendField(out, "detail", record.detail);
+    }
     out += '}';
     return out;
 }

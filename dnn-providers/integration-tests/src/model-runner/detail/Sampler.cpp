@@ -83,7 +83,7 @@ bool Sampler::draw(SplitMix64& rng, Case& out) const
     return true;
 }
 
-void Sampler::sample(SplitMix64& rng, Case& out, std::uint64_t& rejected) const
+void Sampler::sample(SplitMix64& rng, Case& out) const
 {
     out.assign(_model.axes.size(), INACTIVE);
     constexpr std::uint64_t MAX_DRAWS = 100000000;
@@ -93,7 +93,6 @@ void Sampler::sample(SplitMix64& rng, Case& out, std::uint64_t& rejected) const
         {
             return;
         }
-        ++rejected;
     }
     throw std::runtime_error("random sampling found no valid case in 100000000 draws");
 }

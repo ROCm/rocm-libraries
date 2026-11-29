@@ -22,6 +22,9 @@ struct CaseRecord
     std::uint64_t position = 0;
     std::string pin;
     double wallMs = 0.0;
+    bool validateRefused = false;
+    // Why the case got its verdict: a decline reason, an error, or the first mismatch report.
+    std::string detail;
 };
 
 // One JSON object on one line, without the trailing newline.
@@ -37,7 +40,7 @@ public:
 
     std::uint64_t count(const std::string& verdict) const;
 
-    // One "MR-SUMMARY <verdict>=<n>" line per verdict seen, in verdict order, then the total.
+    // One "MR-SUMMARY <verdict>=<n>" line per verdict seen, in alphabetical order of verdict, then the total.
     void print(std::ostream& out) const;
 
 private:

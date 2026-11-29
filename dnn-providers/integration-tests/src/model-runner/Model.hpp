@@ -5,11 +5,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "model-runner/Positions.hpp"
+#include "model-runner/ShapeExpr.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -31,17 +34,21 @@ struct Axis
 {
     std::string id;
     std::vector<AxisValue> values;
+    // The plain-base value. A child axis takes it when its parent starts to hold it.
     int baseValue = -1;
     // A child axis is held only when its parent holds a value marked true here.
     int parent = -1;
     std::vector<bool> activatingParentValues;
 };
 
+// Terms of axis and marked values. The condition holds when every axis is held with a marked value.
+using Condition = std::vector<std::pair<int, std::vector<bool>>>;
+
 // A case breaks the rule when every term matches: the axis is held and its value is marked.
 struct ForbidRule
 {
     std::string id;
-    std::vector<std::pair<int, std::vector<bool>>> terms;
+    Condition terms;
 };
 
 // Axes that count as one setting.
@@ -55,6 +62,53 @@ struct AxisGroup
 using Case = std::vector<int>;
 inline constexpr int INACTIVE = -1;
 
+// An integer that shapes and bindings read. It is one expression, or one expression per value
+// of an axis (with an optional fallback for the other values).
+struct Variable
+{
+    std::string id;
+    int axis = -1;
+    std::vector<std::optional<ShapeExpr>> byValue;
+    std::optional<ShapeExpr> expr;
+};
+
+struct TensorDef
+{
+    std::string id;
+    std::int64_t uid = 0;
+    // The tensor exists only when this holds; an empty condition always holds.
+    Condition when;
+    std::vector<ShapeExpr> dims;
+    // Either one strides(perm, pad, view) form or one expression per dimension.
+    std::vector<ShapeExpr> strides;
+    // The data type: the value of dtypeAxis, else the fixed value id dtypeValue.
+    int dtypeAxis = -1;
+    std::string dtypeValue;
+};
+
+// A template value: an integer expression, a JSON literal, or a JSON literal per value of an axis.
+struct Binding
+{
+    std::string id;
+    int axis = -1;
+    std::vector<std::optional<std::string>> byValue;
+    // Literal for the values that byValue does not list, or for a binding without an axis.
+    std::optional<std::string> fallback;
+    std::optional<ShapeExpr> expr;
+};
+
+struct NamedBase
+{
+    std::string id;
+    Case values;
+};
+
+struct SchemaExclusion
+{
+    std::string field;
+    std::string reason;
+};
+
 struct Model
 {
     std::string operation;
@@ -66,6 +120,15 @@ struct Model
     int dtypeAxis = -1;
     std::vector<ForbidRule> rules;
     std::vector<AxisGroup> groups;
+    // The axis that the size classes form; -1 when the model has no size classes.
+    int sizeClassAxis = -1;
+    std::vector<Variable> variables;
+    std::vector<TensorDef> tensors;
+    std::vector<Binding> bindings;
+    // Data-type value id to the graph JSON data-type name.
+    std::map<std::string, std::string> dataTypes;
+    std::vector<NamedBase> namedBases;
+    std::vector<SchemaExclusion> schemaExclusions;
 
     // Filled by finalizeModel().
     std::vector<int> topoOrder;
@@ -77,8 +140,23 @@ struct Model
     std::vector<std::vector<int>> settingAxes;
 
     int axisIndex(const std::string& id) const;
+    int variableIndex(const std::string& id) const;
+
+    // The plain base: every top-level axis at its base value, child axes held as the parents say.
     Case baseCase() const;
+
+    // The plain base when `name` is empty, else the named base. Throws std::runtime_error for an
+    // unknown name.
+    Case baseCase(const std::string& name) const;
 };
+
+// True when every term of the condition matches the case.
+bool conditionHolds(const Condition& condition, const Case& c);
+
+// Completes a partial case: unset axes take plain-base values, child axes follow their parents.
+// `partial` holds INACTIVE for unset axes. Throws std::runtime_error when an explicitly set axis
+// is not held under its parent, or when the result breaks a rule.
+Case completeFromPlainBase(const Model& model, const Case& partial, const std::string& what);
 
 // Sets dtypeAxis from the axis ids.
 void assignDtypeAxis(Model& model);

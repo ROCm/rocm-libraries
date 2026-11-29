@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -87,9 +89,9 @@ std::vector<std::size_t> axisValueCounts(const Model& m)
 class PlanGenerator final : public CaseGenerator
 {
 public:
-    PlanGenerator(const Model& model, const PairCoverage& pairs)
+    PlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs)
         : _m(model)
-        , _builder(model, model.baseCase())
+        , _builder(model, base)
         , _pairs(pairs)
         , _pairFailed(pairs.space().size(), 0)
         , _triples(axisValueCounts(model))
@@ -154,7 +156,6 @@ private:
         Done
     };
 
-    // Triple state: 0 open, 1 covered, 2 not a target.
     static constexpr std::uint8_t TRIPLE_OPEN = 0;
     static constexpr std::uint8_t TRIPLE_COVERED = 1;
     static constexpr std::uint8_t TRIPLE_CLOSED = 2;
@@ -338,7 +339,7 @@ private:
         constexpr int MAX_TRIES = 1000000;
         for(int tries = 0; tries < MAX_TRIES; ++tries)
         {
-            _sampler.sample(_rng, out, _rejected);
+            _sampler.sample(_rng, out);
             if(isNew(out))
             {
                 return true;
@@ -380,7 +381,6 @@ private:
     std::vector<std::uint8_t> _tripleState;
     detail::Sampler _sampler;
     SplitMix64 _rng;
-    std::uint64_t _rejected = 0;
     std::unordered_set<std::uint64_t> _seen;
     Phase _phase = Phase::PairsCommon;
     std::size_t _block = 0;
@@ -396,9 +396,9 @@ struct SettingValue
 class PocGenerator final : public CaseGenerator
 {
 public:
-    explicit PocGenerator(const Model& model)
+    PocGenerator(const Model& model, const Case& base)
         : _m(model)
-        , _base(model.baseCase())
+        , _base(base)
         , _builder(model, _base)
         , _rng(splitMix64(model.seed ^ 0x504f43ULL))
     {
@@ -866,7 +866,7 @@ public:
     bool next(Case& out) override
     {
         SplitMix64 rng(splitMix64(_seed + splitMix64(_index++)));
-        _sampler.sample(rng, out, _rejected);
+        _sampler.sample(rng, out);
         return true;
     }
 
@@ -874,52 +874,43 @@ private:
     detail::Sampler _sampler;
     std::uint64_t _seed;
     std::uint64_t _index = 0;
-    std::uint64_t _rejected = 0;
 };
 
 } // namespace
 
-EnumerationGenerator::EnumerationGenerator(const Model& model)
-    : _model(model)
-    , _current(model.axes.size(), 0)
-    , _done(model.axes.empty())
+std::unique_ptr<CaseGenerator>
+    makePlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs)
 {
+    return std::make_unique<PlanGenerator>(model, base, pairs);
 }
 
-bool EnumerationGenerator::next(Case& out)
+std::unique_ptr<CaseGenerator> makePocGenerator(const Model& model, const Case& base)
 {
-    if(_done)
-    {
-        return false;
-    }
-    out = _current;
-    std::size_t a = _model.axes.size();
-    while(a > 0)
-    {
-        --a;
-        if(static_cast<std::size_t>(++_current[a]) < _model.axes[a].values.size())
-        {
-            return true;
-        }
-        _current[a] = 0;
-    }
-    _done = true;
-    return true;
-}
-
-std::unique_ptr<CaseGenerator> makePlanGenerator(const Model& model, const PairCoverage& pairs)
-{
-    return std::make_unique<PlanGenerator>(model, pairs);
-}
-
-std::unique_ptr<CaseGenerator> makePocGenerator(const Model& model)
-{
-    return std::make_unique<PocGenerator>(model);
+    return std::make_unique<PocGenerator>(model, base);
 }
 
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed)
 {
     return std::make_unique<RandomGenerator>(model, seed);
+}
+
+std::unique_ptr<CaseGenerator>
+    makeGenerator(const std::string& name, const Model& model, const Case& base)
+{
+    if(name == "plan")
+    {
+        const detail::CaseBuilder builder(model, base);
+        return makePlanGenerator(model, base, PairCoverage(model, builder));
+    }
+    if(name == "poc")
+    {
+        return makePocGenerator(model, base);
+    }
+    if(name == "random")
+    {
+        return makeRandomGenerator(model, model.seed);
+    }
+    throw std::invalid_argument("unknown generator '" + name + "'; use plan, poc or random");
 }
 
 } // namespace hipdnn_integration_tests::model_runner

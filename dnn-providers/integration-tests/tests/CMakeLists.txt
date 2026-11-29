@@ -148,9 +148,12 @@ target_compile_options(hipdnn_integration_tests_unit_tests
 if(TARGET hipdnn_model_runner_core)
     target_sources(hipdnn_integration_tests_unit_tests PRIVATE
         TestModelRunnerCaseKey.cpp
+        TestModelRunnerGraph.cpp
+        TestModelRunnerModel.cpp
         TestModelRunnerPositions.cpp
     )
     target_link_libraries(hipdnn_integration_tests_unit_tests PRIVATE hipdnn_model_runner_core)
+    add_dependencies(hipdnn_integration_tests_unit_tests hipdnn_model_runner_models)
 endif()
 
 clang_tidy_check(hipdnn_integration_tests_unit_tests)

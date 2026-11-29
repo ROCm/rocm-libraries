@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <argparse.hpp>
 
@@ -22,8 +24,8 @@
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
 #include "model-runner/Positions.hpp"
+#include "model-runner/Tiers.hpp"
 #include "model-runner/bench/PeakMemory.hpp"
-#include "model-runner/bench/PocModelReader.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -44,8 +46,6 @@ struct Options
     std::string listFile;
     mr::Selection selection;
     std::string generator;
-    std::string pocModel;
-    std::string pocRules;
     std::set<std::uint64_t> checkpoints;
 };
 
@@ -83,9 +83,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
-        .help("benchmark a generator over --count cases: plan, poc or random");
-    parser.add_argument("--poc-model").help("benchmark input: test-plans/sdpa-fwd/model.yaml");
-    parser.add_argument("--poc-rules").help("benchmark input: test-plans/sdpa-fwd/rules.yaml");
+        .help("case generator: plan, poc or random; without --tier it runs the benchmark");
     parser.add_argument("--checkpoints")
         .help("comma-separated case counts at which the benchmark prints an MRBENCH line");
 
@@ -124,14 +122,6 @@ std::optional<Options> parseOptions(int argc, char** argv)
     {
         options.generator = parser.get<std::string>("--generator");
     }
-    if(parser.is_used("--poc-model"))
-    {
-        options.pocModel = parser.get<std::string>("--poc-model");
-    }
-    if(parser.is_used("--poc-rules"))
-    {
-        options.pocRules = parser.get<std::string>("--poc-rules");
-    }
     if(parser.is_used("--checkpoints"))
     {
         try
@@ -145,34 +135,34 @@ std::optional<Options> parseOptions(int argc, char** argv)
         }
     }
 
-    if(!options.generator.empty())
+    if(!options.generator.empty() && options.generator != "plan" && options.generator != "poc"
+       && options.generator != "random")
     {
-        if(!options.tier.empty())
+        std::cerr << "--generator must be plan, poc or random\n";
+        return std::nullopt;
+    }
+    if(options.tier.empty())
+    {
+        if(options.generator.empty())
         {
-            std::cerr << "--generator runs the benchmark; it does not take --tier\n";
-            return std::nullopt;
-        }
-        if(options.generator != "plan" && options.generator != "poc"
-           && options.generator != "random")
-        {
-            std::cerr << "--generator must be plan, poc or random\n";
+            std::cerr << "give --tier, or --generator for the benchmark\n";
             return std::nullopt;
         }
         if(!options.selection.count)
         {
-            std::cerr << "--generator needs --count\n";
-            return std::nullopt;
-        }
-        if(options.pocModel.empty() != options.pocRules.empty())
-        {
-            std::cerr << "give --poc-model and --poc-rules together\n";
+            std::cerr << "the benchmark needs --count\n";
             return std::nullopt;
         }
         return options;
     }
-    if(options.tier.empty())
+    if(options.generator.empty())
     {
-        std::cerr << "--tier is required\n";
+        std::cerr << "--tier needs --generator plan, poc or random\n";
+        return std::nullopt;
+    }
+    if(!options.checkpoints.empty())
+    {
+        std::cerr << "--checkpoints is a benchmark option\n";
         return std::nullopt;
     }
     if(!options.list)
@@ -190,9 +180,7 @@ double secondsSinceStart()
 
 int runBenchmark(const Options& options)
 {
-    const mr::Model model = options.pocModel.empty()
-                                ? mr::loadModel(mr::modelDirectory(options.op))
-                                : mr::bench::readPocModel(options.pocModel, options.pocRules);
+    const mr::Model model = mr::loadModel(mr::modelDirectory(options.op));
     const mr::Case base = model.baseCase();
     const mr::detail::CaseBuilder builder(model, base);
     const mr::PairCoverage validPairs(model, builder);
@@ -200,11 +188,11 @@ int runBenchmark(const Options& options)
     std::unique_ptr<mr::CaseGenerator> generator;
     if(options.generator == "plan")
     {
-        generator = mr::makePlanGenerator(model, validPairs);
+        generator = mr::makePlanGenerator(model, base, validPairs);
     }
     else if(options.generator == "poc")
     {
-        generator = mr::makePocGenerator(model);
+        generator = mr::makePocGenerator(model, base);
     }
     else
     {
@@ -294,17 +282,31 @@ int runBenchmark(const Options& options)
     return EXIT_SUCCESS;
 }
 
+void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, const std::string& pin)
+{
+    const std::uint64_t key = mr::caseKeyOf(model, c);
+    out << mr::caseName(model, c, key) << ' ' << mr::toHex16(key) << ' '
+        << mr::caseValues(model, c);
+    if(!pin.empty())
+    {
+        out << " pin=" << pin;
+    }
+    out << '\n';
+}
+
 int run(const Options& options)
 {
-    if(!options.generator.empty())
+    if(options.tier.empty())
     {
         return runBenchmark(options);
     }
-    const mr::Model model = mr::loadModel(mr::modelDirectory(options.op));
-    const mr::PositionRange range
-        = mr::tierRange(model.tierCounts, options.tier, options.increment);
+    const std::filesystem::path dir = mr::modelDirectory(options.op);
+    const mr::Model model = mr::loadModel(dir);
+    mr::checkFingerprint(model, dir);
+    const std::vector<mr::Pin> pins = mr::loadPins(model, dir);
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
+    const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
 
     std::ofstream listFile;
     if(!options.listFile.empty())
@@ -318,32 +320,43 @@ int run(const Options& options)
     }
     std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
 
-    mr::EnumerationGenerator generator(model);
-    mr::Case c;
-    for(std::uint64_t p = 0; p < range.end; ++p)
+    const mr::PositionRange generated = sequence.generated();
+    const std::uint64_t generatedCount = generated.end - generated.begin;
+    if(selection.start < generatedCount)
     {
-        if(!generator.next(c))
+        const std::unique_ptr<mr::CaseGenerator> generator
+            = mr::makeGenerator(options.generator, model, model.baseCase());
+        mr::Case c;
+        for(std::uint64_t p = 0; p < generated.end; ++p)
         {
-            std::cerr << "the model has " << p << " cases; tier " << options.tier << " needs "
-                      << range.end << "\n";
-            return EXIT_FAILURE;
+            if(!generator->next(c))
+            {
+                std::cerr << "generator " << options.generator << " gives " << p
+                          << " cases; the run needs " << generated.end << "\n";
+                return EXIT_FAILURE;
+            }
+            if(p < generated.begin)
+            {
+                continue;
+            }
+            const std::uint64_t j = p - generated.begin;
+            if(selection.pastEnd(j))
+            {
+                break;
+            }
+            if(selection.selects(j))
+            {
+                writeRow(listOut, model, c, "");
+            }
         }
-        if(p < range.begin)
+    }
+    for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
+    {
+        if(selection.selects(j))
         {
-            continue;
+            const mr::Pin& pin = pins[sequence.pinIndex(j)];
+            writeRow(listOut, model, pin.values, pin.id);
         }
-        const std::uint64_t j = p - range.begin;
-        if(selection.pastEnd(j))
-        {
-            break;
-        }
-        if(!selection.selects(j))
-        {
-            continue;
-        }
-        const std::uint64_t key = mr::caseKeyOf(model, c);
-        listOut << mr::caseName(model, c, key) << ' ' << mr::toHex16(key) << ' '
-                << mr::caseValues(model, c) << '\n';
     }
     listOut.flush();
     if(!listOut)
