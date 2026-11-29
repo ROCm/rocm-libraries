@@ -55,12 +55,6 @@ try
         rocblas_status st = rocsolver_gelq2_gelqf_argCheck(handle, m, n, lda, A, ipiv, batch_count);
         if(st != rocblas_status_continue)
             return st;
-
-        bool const has_work = (m >= 1) && (n >= 1) && (batch_count >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
     }
 
     // working with unshifted arrays
@@ -91,6 +85,14 @@ try
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work_workArr,
                                                       size_Abyx_norms, size_diag);
+
+    {
+        bool const has_work = (m >= 1) && (n >= 1) && (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
 
     // memory workspace allocation
     void *scalars, *work_workArr, *Abyx_norms, *diag;

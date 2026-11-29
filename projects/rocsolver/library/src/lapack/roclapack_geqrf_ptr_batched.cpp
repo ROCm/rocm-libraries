@@ -72,12 +72,6 @@ try
         rocblas_status st = rocsolver_geqr2_geqrf_argCheck(handle, m, n, lda, A, tau, batch_count);
         if(st != rocblas_status_continue)
             return st;
-
-        bool const has_work = (m >= 1) && (n >= 1) && (batch_count >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
     }
 
     // working with unshifted arrays
@@ -117,6 +111,13 @@ try
             handle, size_scalars, size_work_workArr_work1, size_work2, size_work3, size_work4,
             size_Abyx_norms_trfact, size_diag_tmptr, size_workArr, size_ipiv);
 
+    {
+        bool const has_work = (m >= 1) && (n >= 1) && (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
     // memory workspace allocation
     void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact, *diag_tmptr,
         *workArr, *ipiv;
