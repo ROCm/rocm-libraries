@@ -464,6 +464,16 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             INSTALL_SUBDIR hip_kernel_provider
             TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
         )
+        if(COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+            foreach(_mr_tier quick standard comprehensive full)
+                hipdnn_add_model_runner_test(OP sdpa_fwd TIER ${_mr_tier}
+                    ENGINE         ASM_SDPA_ENGINE
+                    PLUGIN_TARGET  hip_kernel_provider
+                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
+                    INSTALL_SUBDIR hip_kernel_provider
+                )
+            endforeach()
+        endif()
 
         # Unlike the HIP_MLOPS block above, this target does not re-fold
         # EXTERNAL_TEST_INSTALL_STAGING_hip_kernel_provider or re-apply
@@ -620,6 +630,17 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ${_category_args}
             )
             message(STATUS "Created ${_target} target")
+            if(_local STREQUAL "Gfx942AttentionDense"
+               AND COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+                foreach(_mr_tier quick standard comprehensive full)
+                    hipdnn_add_model_runner_test(OP sdpa_fwd TIER ${_mr_tier}
+                        ENGINE         "hipkernel:${_local}"
+                        PLUGIN_TARGET  hip_kernel_provider
+                        TEST_CONFIG    ${_config}
+                        INSTALL_SUBDIR hip_kernel_provider
+                    )
+                endforeach()
+            endif()
             if(_local IN_LIST _graph_capture_attention_engines)
                 _hkp_add_graph_capture_lane(
                     ${PROJECT_NAME}-${_arch}-attention-${_dash} "${_shard_ctest}"

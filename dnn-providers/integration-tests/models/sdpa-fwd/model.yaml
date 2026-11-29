@@ -308,8 +308,11 @@ size_classes:
 groups:
   - {id: dtype_combination, axes: [dtype_q, dtype_o]}
 
+# Named bases. An engine TOML names one in [model_runner.sdpa_fwd] base.
+# bshd: the packed BSHD layout of every operand.
 bases:
   causal: {causal_mask: present}
+  bshd: {dim_order_q: bshd, dim_order_k: bshd, dim_order_v: bshd, dim_order_o: bshd}
 
 rules:
   - id: D-REL-SEQ

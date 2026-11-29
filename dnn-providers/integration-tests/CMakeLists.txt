@@ -479,6 +479,12 @@ if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
     foreach(_mr_tier quick standard comprehensive full)
         hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
     endforeach()
+    # Self-check: the GPU reference as the engine under test, against the CPU reference.
+    foreach(_mr_tier quick standard)
+        hipdnn_add_model_runner_test(OP sdpa_fwd TIER ${_mr_tier} ENGINE GPU_REF
+            TEST_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml"
+            EXTRA_ARGS --oracle cpu)
+    endforeach()
 endif()
 
 target_include_directories(${INTEGRATION_TESTS_EXE} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
