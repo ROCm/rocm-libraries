@@ -82,6 +82,8 @@ Convolution:
 * ``miopenConvolutionBackwardData``
 * ``miopenConvolutionBackwardWeights``
 * ``miopenConvolutionBiasActivationForward``
+* ``miopenPoolingForward``
+* ``miopenPoolingBackward``
 
 Batch normalization (see :ref:`hipdnn-forwarding-batchnorm`):
 
@@ -230,72 +232,24 @@ What changes when a call is forwarded
   time of an earlier call that ran in MIOpen. To time a function, add it to
   ``MIOPEN_DISABLE_HIPDNN_FOR``.
 
+* **Pooling.** The pooling descriptor calls and ``miopenPoolingGetWorkSpaceSizeV2`` always run in
+  MIOpen, and the workspace you size with them is the one hipDNN fills. A forwarded
+  ``miopenPoolingForward`` with ``do_backward`` set writes max-pool indices into that workspace
+  at the width of the descriptor's index type, so a later ``miopenPoolingBackward`` reads them,
+  whichever of the two MIOpen runs. These pooling calls are declined as well:
+
+  * max pooling with an index in mask mode (the default for 2D pooling); call
+    ``miopenSetPoolingWorkSpaceIndexMode`` with ``miopenPoolingWorkspaceIndexImage``
+  * max pooling with an index on NHWC or NDHWC tensors
+  * an index type other than ``miopenIndexUint8`` or ``miopenIndexUint32``
+  * tensors that are not packed NCHW, NHWC, NCDHW or NDHWC, or ``y`` of another shape than the one
+    ``miopenGetPoolingNdForwardOutputDim`` returns
+  * a window larger than the padded input, and max pooling with a pad of the window or more
+
 .. _hipdnn-forwarding-batchnorm:
 
 Batch normalization
-===================
-
-Where MIOpen rejects a batch normalization call, the forwarded call returns the same status, and a
-forwarded call that runs gives MIOpen's results to rounding, not bit for bit. ``alpha``, ``beta``,
-``dscale`` and ``dbias`` must not be null: MIOpen doesn't check them, and a forwarded call returns
-``miopenStatusBadParm``.
-
-hipDNN runs some calls differently from MIOpen, without changing the result:
-
-* Per-activation mode runs as spatial batch normalization over every element of a sample.
-* Backward without the saved mean and inverse variance first computes them.
-* Inference without the estimated mean and variance runs training, as MIOpen does. It is declined
-  wherever training is.
-
-The calls in this table return ``miopenStatusUnsupportedOp`` instead of running. To run one of
-these functions in MIOpen, add it to ``MIOPEN_DISABLE_HIPDNN_FOR``.
-
-.. list-table::
-    :header-rows: 1
-    :widths: 50,50
-
-    * - **Declined call**
-      - **Reason**
-
-    * - Per-activation mode (``miopenBNPerActivation``) with any activation other than
-        ``miopenActivationPASTHRU``
-      - MIOpen's per-activation kernels ignore the activation
-        (`#15445 <https://github.com/ROCm/rocm-libraries/issues/15445>`_), so there is no result to
-        match.
-
-    * - Tensors that are not packed, or ``y``, ``dy`` or ``dx`` in a different shape or layout
-        from ``x``
-      - hipDNN's batch normalization needs packed data tensors in one shape and layout.
-
-    * - ``scale``, ``bias`` or the statistics not shaped ``{1, C, 1, ...}``, or
-        ``{1, C, H, W, ...}`` in per-activation mode
-      - hipDNN keeps one value per channel.
-
-    * - Dimensions or strides above ``INT_MAX``, or a vectorized tensor layout
-      - hipDNN can't describe these tensors.
-
-    * - Training, backward, or inference without estimates, on a handle whose tuning policy
-        (``miopenSetTuningPolicy``) is ``miopenTuningPolicySearchDbUpdate`` or
-        ``miopenTuningPolicyDbClean``
-      - hipDNN runs batch normalization on a MIOpen handle of its own, and can set its tuning policy
-        only to ``miopenTuningPolicyNone`` or ``miopenTuningPolicySearch``.
-        ``miopenTuningPolicyDbUpdate`` changes nothing for batch normalization, so it runs as
-        ``miopenTuningPolicyNone``.
-
-    * - The same calls under ``miopenTuningPolicySearch`` while ``MIOPEN_FIND_ENFORCE`` is
-        ``DB_UPDATE``, ``SEARCH_DB_UPDATE`` or ``DB_CLEAN``, or under
-        ``miopenTuningPolicyDbUpdate`` while it is ``SEARCH``, ``SEARCH_DB_UPDATE``, ``DB_CLEAN``
-        or a value MIOpen can't parse
-      - MIOpen lets the handle's tuning policy win over ``MIOPEN_FIND_ENFORCE``. The handle hipDNN
-        uses lets the variable win, so the call would run with different tuning.
-
-    * - The same calls under ``miopenTuningPolicySearch``, when no hipDNN engine can tune the
-        problem
-      - Any other engine would run the problem untuned.
-
-Inference with the estimates and per-activation mode have nothing to tune, so the tuning policy
-doesn't affect them, as in MIOpen.
-
+============
 .. _hipdnn-forwarding-tell-apart:
 
 Tell hipDNN failures apart from MIOpen failures
