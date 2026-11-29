@@ -1632,7 +1632,7 @@ SdpaGraphSpec permutedF32BiasSpec(int64_t seq, int64_t keyPitch)
     return spec;
 }
 
-TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheViewBytesWhereThe32BitSizeTestFailed)
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheViewBytesWhereThe32BitSizeCheckFailed)
 {
     // 8999 * 65536 + 9000 f32 elements = 2.36e9 bytes, past 2^31 - 1. The same graph with a
     // packed bias is served, so the bias view's size is the only cause.
@@ -1645,12 +1645,14 @@ TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheViewBytesWhereThe32BitSizeTestFai
     EXPECT_FALSE(cdnaGraphMatch(permutedF32BiasSpec(9000, 65536)).has_value());
     EXPECT_TRUE(
         recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "one (batch, head) view spans"));
+    // (8999 * 1 + 8999 * 65536 + 1) elements of 4 bytes.
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "one (batch, head) view spans 2359069856 bytes"));
     EXPECT_TRUE(
         recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit limit of 2147483647 bytes"));
 }
 
-TEST(TestFlydslSdpaCdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherTest)
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherCheck)
 {
     // A key extent that is neither 1 nor Skv: no object reads it, whatever its size.
     auto spec = cdnaSpec();

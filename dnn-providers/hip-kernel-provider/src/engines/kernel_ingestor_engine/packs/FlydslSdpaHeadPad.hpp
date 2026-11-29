@@ -32,6 +32,7 @@
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -58,10 +59,11 @@
  *   *padded graph*: the same graph with Q and K `ceil8(D)` wide, V and O `ceil8(Dv)` wide (256
  *   for 225-255, headPadWidth()), each
  *   a contiguous BSHD tensor (token-major when packed, its ragged multiplier its new sequence
- *   stride) declaring 16-byte alignment. Every other tensor, attribute and uid is unchanged: the
- *   scale is the graph's own (a value, a tensor, or cuDNN's default of 1, never recomputed from
- *   a width), and the bias, sink, lengths, offset tables, dropout, RNG dump and LSE do not depend
- *   on the head dim.
+ *   stride) declaring 16-byte alignment. Every other attribute and uid is unchanged, and
+ *   so is every other tensor except the LSE of a rebased Q (below) and the tables the rebase
+ *   replaces: the scale is the graph's own (a value, a tensor, or cuDNN's default of 1, never
+ *   recomputed from a width), and the bias, sink, lengths, dropout and RNG dump do not depend on
+ *   the head dim.
  * - **Dispatch.** The engine's handler prepares its object for the padded graph. Each launch
  *   copies Q, K and V into the workspace (the columns past their width zeroed, so Q·K over the
  *   padding adds exactly 0 and nothing read past a row reaches a score), runs the engine's
@@ -115,6 +117,10 @@ inline constexpr size_t HEAD_PAD_BUFFER_ALIGN = 256;
 inline constexpr int64_t HEAD_PAD_DECLARED_ALIGNMENT = 16;
 /// The alignment the LSE scratch declares: one float per element, from a 256-byte-aligned base.
 inline constexpr int64_t HEAD_PAD_STATS_DECLARED_ALIGNMENT = 4;
+/// The largest y extent of a launch grid, hipDeviceProp_t::maxGridSize[1] on every device
+/// tried. Each copy launches one grid row per (batch, head) plane, and on gfx1201 the planes
+/// past 65535 are never copied.
+inline constexpr int64_t HEAD_PAD_GRID_Y_LIMIT = 65535;
 /// The copy's `compact` argument: the side of a rebased operand's copy that is the workspace's
 /// dense run at `b * S + s` (the source when copying out, the destination when copying in).
 inline constexpr int32_t HEAD_PAD_COMPACT_SOURCE = 1;
@@ -441,6 +447,26 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     {
         if(!headPadOperandLengths(*lengths, *attributes, uid).has_value())
         {
+            return nullptr;
+        }
+    }
+
+    // Every copy launches batch * heads planes down grid y: Q, K, V and O each, and the LSE's
+    // copy out (a rebased Q's batch and heads) no more than Q's.
+    for(const int64_t uid : {qUid, kUid, vUid, oUid})
+    {
+        const auto& tensor = *findTensor(context, uid);
+        const int64_t batch = tensor.dims()->Get(BATCH_AXIS);
+        const int64_t heads = tensor.dims()->Get(HEAD_AXIS);
+        const auto planes = checkedProduct({batch, heads});
+        if(!planes.has_value() || *planes > HEAD_PAD_GRID_Y_LIMIT)
+        {
+            const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "head pad"};
+            HIPDNN_PLUGIN_LOG_INFO(declined << "the padding copy of tensor uid " << uid << " has "
+                                            << batch << " x " << heads
+                                            << " (batch x heads) planes, past the launch grid's "
+                                               "limit of "
+                                            << HEAD_PAD_GRID_Y_LIMIT);
             return nullptr;
         }
     }
@@ -816,7 +842,7 @@ inline HeadPadPlan
         const auto planes = checkedProduct({dims->Get(BATCH_AXIS), heads});
         const auto layout = headPadLayout(heads, sequence, width);
         if(!elements.has_value() || !planeThreads.has_value() || !planes.has_value()
-           || *planeThreads > INT32_LIMIT || *planes > INT32_LIMIT
+           || *planeThreads > INT32_LIMIT || *planes > HEAD_PAD_GRID_Y_LIMIT
            || *elements > std::numeric_limits<int64_t>::max() / (2 * units))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -893,7 +919,7 @@ inline HeadPadPlan
         const auto planeThreads = checkedProduct({sequence, units});
         const auto planes = checkedProduct({batch, heads});
         if(!elements.has_value() || !planeThreads.has_value() || !planes.has_value()
-           || *planeThreads > INT32_LIMIT || *planes > INT32_LIMIT
+           || *planeThreads > INT32_LIMIT || *planes > HEAD_PAD_GRID_Y_LIMIT
            || *elements > std::numeric_limits<int64_t>::max() / (2 * units))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(

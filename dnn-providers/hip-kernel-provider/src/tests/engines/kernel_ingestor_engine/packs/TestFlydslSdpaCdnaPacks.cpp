@@ -482,6 +482,10 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
     const std::array<std::pair<int64_t, int64_t>, 5> lengths
         = {{{256, 256}, {128, 256}, {256, 252}, {256, 100}, {256, 334}}};
 
+    // Resolved once: each lookup copies the registered function and builds its name string.
+    const auto graphMatch = graphMatcher(matchers);
+    const auto kernelMatch = kernelMatcher(matchers);
+
     std::set<std::vector<const KernelDefinition*>> seen;
     std::set<std::string> failures;
     size_t checked = 0;
@@ -525,7 +529,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
 
                                     const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec),
                                                                properties);
-                                    const auto bound = matchesGraph(matchers, fixture.context());
+                                    const auto bound = graphMatch(fixture.context());
                                     if(!bound.has_value())
                                     {
                                         continue;
@@ -533,8 +537,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
                                     std::vector<const KernelDefinition*> candidates;
                                     for(const auto* kernel : kernels)
                                     {
-                                        if(matchesKernel(
-                                               matchers, fixture.context(), *kernel, *bound))
+                                        if(kernelMatch(fixture.context(), *bound, *kernel))
                                         {
                                             candidates.push_back(kernel);
                                         }

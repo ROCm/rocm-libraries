@@ -1427,7 +1427,7 @@ shard, so the shipped count per arch is the same as the authored count.
 | SDPA decode, the generic tier up to 512 with a bias | an f32-bias and a query-dtype-bias object beside each of its 4 objects (`has_bias`, `bias_q`), one 16-row tile; gfx11 spills 31-32 VGPRs, allowed per class (`gen_sdpa_rdna_decode.py`), gfx12 none | 8 | shipped, both RDNA targets; every existing object byte-identical |
 | SDPA forward, dropout on the generic tiers (AOTriton's dropout widths) | dtype (2) × causal (2) × tier {64, 96, 160, 256} × {no bias, an f32 one, one in the query's dtype}, `has_dropout` on the generic tiers (`head_dim` 0), each tier's plain schedule; no spill (156-244 VGPRs) | 48 | shipped, `gfx11-generic` only; every existing object byte-identical |
 | SDPA forward, exact f32 (§5.11) | tier {64, 128, 256} × causal (2) × {no bias, an f32 one} × {no dropout, dropout}, `dtype` f32 on the generic tiers (kernel modification 34); no spill (151-241 VGPRs) | 24 | shipped, both RDNA targets; every existing object byte-identical |
-| SDPA head-dim padding copy (§7.12) | the copy a head dim off 8 runs through (`sdpa_head_pad`, its own op and engine, which serves no graph): one object, every value at runtime | 1 | shipped, `gfx11-generic` and `gfx12-generic`; no attention object changes |
+| SDPA head-dim padding copy (§7.12) | the copy a head dim off 8 runs through (`sdpa_head_pad`, its own op and engine, which serves no graph): one object, every value at runtime | 1 | shipped, `gfx90a`, `gfx942`, `gfx950`, `gfx11-generic` and `gfx12-generic`; no attention object changes |
 | **Total, gfx11-generic** | | **583** | |
 | SDPA prefill schedules (§5.1) | not an axis: `block_m` 64 for `head_dim` 64, non-causal 128 without a bias and the generic tier up to 64, and head-dim pairs (`hd_pair`) for 256 and the generic tiers above 128, replace the schedules of the same classes | ±0 | shipped; the 66 objects whose schedule did not change rebuilt byte-identical with kernel modification 18 in the source |
 | **gfx12-generic** | the same table but its 16-bit dropout objects and the pair tiers' bias objects, built from the same sources for RDNA4 | **461** | shipped; GPU suites pass on gfx1201 |
@@ -1641,7 +1641,7 @@ One SDPA-forward node, and:
 | Padding, if present: both per-batch lengths, with or without `padding_mask` (§7.8) | Served on the generic prefill and decode objects (modification 32); the dual-wave and `kv_align` 64 objects decline it, and so do the decode objects under a top-left causal mask. |
 | Dropout, if present: a probability in [0, 1) with an INT64 device or INT64/INT32 by-value seed and offset (§7.9); above 0 without a sink, padded or not, packed or not (packed without a bias), with or without a bias the vectorized objects read | Above 0, served by the generic `has_dropout` objects (modification 33) at `head_dim` 64, 128, 256, packed too, and their bias builds; 0 is the undropped result every object computes. |
 | Packed THD, if present: compact, Q/O and K/V ragged through INT32 `[B + 1, 1, 1, 1]` token tables, the LSE packed through Q's, optionally with both per-batch lengths or `seq_len_kv` alone; without a bias, with or without dropout (§7.10) | Served on the generic prefill objects (modification 34), with dropout on their `has_dropout` objects; the dual-wave, decode and `kv_align` 64 objects decline it. |
-| A bias view past 32-bit byte offsets: one (batch, head) slice over 2147483647 bytes (an f32 bias over 2 GiB) | Declined, with the reason logged: `flydsl_sdpa declined the graph [bias]`, naming the view's bytes against the 32-bit limit when this test failed, and the bias operand when another bias test did. Serving such a bias takes 64-bit offsets and is deferred. Pinned by `TestFlydslSdpaCdnaBiasDeclineLog.NamesTheViewBytesWhereThe32BitSizeTestFailed`, `GivesAGenericReasonForABiasThatFailsAnotherTest` and `LogsNoBiasDeclineForAViewWithinThe32BitLimit`. |
+| A bias view past 32-bit byte offsets: one (batch, head) slice over 2147483647 bytes (an f32 bias over 2 GiB) | Declined, with the reason logged: `flydsl_sdpa declined the graph [bias]`, naming the view's bytes against the 32-bit limit when this check failed, and the bias operand when another bias check did. Serving such a bias takes 64-bit offsets and is deferred. Pinned by `TestFlydslSdpaCdnaBiasDeclineLog.NamesTheViewBytesWhereThe32BitSizeCheckFailed`, `GivesAGenericReasonForABiasThatFailsAnotherCheck` and `LogsNoBiasDeclineForAViewWithinThe32BitLimit`. |
 | Declined outright: the dropout mask-and-scale form (the RNG dump of a dropping graph is served, §7.9), paged KV, block masks, FP8 descales, ALiBi, the split max / sum-exp stats, a non-`AUTO` implementation | The objects are built without them. |
 | Batch pitch and grid within int32; under 2³² work-items on each launch axis (workgroups times workgroup size) | 32-bit addressing; HIP rejects a launch whose work-items on an axis pass the dispatch packet's 32-bit grid size. |
 
@@ -2309,7 +2309,8 @@ changed.
   head dim zeroed, so the padding adds exactly 0 to every score and nothing past a row reaches
   one. The engine's object runs on the copies; O's first Dv columns are copied back. The copy is
   the `sdpa_head_pad` op's object (`kernels_src/kernels/head_pad/`, one per target), launched
-  by the natives on the attention launch's stream, three times before it and once after; it
+  by the natives on the attention launch's stream, three times before it (Q, K, V) and once or twice after (O,
+  and a rebased Q's LSE); it
   moves 16-bit units, so f32 is two per element. The head-pad objects are built with ROCm 10.2.0,
   as the backward objects are; the unedited kernel rebuilt there differs from the 7.13.0 objects it
   replaced only in the ELF `.comment` section.
@@ -2342,11 +2343,13 @@ changed.
   graph: Q/K/V/O at the padded width, in the padded layout, declaring 16-byte alignment, a packed
   operand's multiplier its new sequence stride; every other field is the graph's own. The scale
   is the graph's (a value, a tensor or cuDNN's default of 1), never recomputed from a width. The
-  bias, sink, lengths, dropout bits, RNG dump and LSE do not depend on the head dim, so they are
-  served as at the padded width. So every feature the padded width has on a family is served at
+  bias, sink, lengths, dropout bits and RNG dump do not depend on the head dim, so they are
+  served as at the padded width; the LSE does too, held as a scratch tensor where Q is rebased. So every feature the padded width has on a family is served at
   the odd width, and CDNA's pitch rule (§7.2) holds for the copies, not the graph's operands.
   The operands must be copyable: device tensors, head-dim stride 1, other strides positive, O's
-  elements distinct, a packed operand's offsets counting tokens. A shard without the copy's
+  elements distinct, a packed operand's offsets counting tokens, and at most 65535 (batch, head)
+  planes in each copy (one grid row per plane; gfx1201 does not launch rows past 65535, so a
+  larger graph is declined with the reason logged). A shard without the copy's
   object serves no such graph.
 - **Workspace.** The four copies, each 256-byte aligned, then the LSE scratch and the compact
   tables where a side is rebased, then the engine's own workspace, last, where it is alone (its
@@ -2356,7 +2359,8 @@ changed.
   dispatch and launch are the engine's (`TestFlydslSdpaHeadPad.AGraphOnMultiplesOfEightReachesTheEngineUntouched`).
 - **Not padded:** the decode, dual-wave and RDNA decode engines decline these graphs; the prefill
   objects serve every query length.
-- **Cost:** the four copies (the padded width's bytes of Q, K, V and O moved twice) and their
+- **Cost:** the four operand copies (the padded width's bytes of Q, K, V and O moved twice), the
+  LSE copy-out where Q is rebased, and their
   launches, against the same graph at the next multiple of 8 on the same GPU (the fastest object
   each, bf16, with and without a causal mask, D 7, 23, 53, 113 and 241 against 8, 24, 56, 120 and
   256). At B1 H16/4 S2048 the odd width takes 1.05-1.17x the time on gfx1100, 1.06-1.38x on

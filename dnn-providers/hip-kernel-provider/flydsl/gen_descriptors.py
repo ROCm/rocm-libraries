@@ -383,9 +383,10 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 
 # Graph-determined fields that are also knobs of one SDPA forward engine, because the kernels of that
 # engine that serve one graph differ in them. Same rule as ALTERNATIVE_KNOBS, kept apart because the
-# forward engines are unslotted: their candidates are every kernel the graph and kernel matchers
-# accept, and `tests/test_sdpa_fwd_enumeration.py` and the census cases of `TestFlydslSdpaCdnaPacks`
-# check the sets. Per engine, the values the kernels serving one graph differ in are:
+# backward enumeration tests parametrize over ALTERNATIVE_KNOBS and require backward-only keys.
+# The forward engines' candidates are every kernel the graph and kernel matchers accept, and
+# `tests/test_sdpa_fwd_enumeration.py` and the census cases of `TestFlydslSdpaCdnaPacks` check
+# the sets. Per engine, the values the kernels serving one graph differ in are:
 #   head_dim       the Q/K head dim an object is built for: a graph is served by its own tile and
 #                  by a wider one (gfx90a and gfx942 separate the Dv != D classes by it)
 #   head_dim_v     the V head dim an object is built for (gfx950 separates the Dv != D classes by it)
