@@ -2345,7 +2345,8 @@ changed.
   operand's multiplier its new sequence stride; every other field is the graph's own. The scale
   is the graph's (a value, a tensor or cuDNN's default of 1), never recomputed from a width. The
   bias, sink, lengths, dropout bits and RNG dump do not depend on the head dim, so they are
-  served as at the padded width; the LSE does too, held as a scratch tensor where Q is rebased. So every feature the padded width has on a family is served at
+  served as at the padded width; the LSE does too, held as a scratch tensor where Q is rebased and
+  the LSE is copyable (otherwise the engines decline the graph). So every feature the padded width has on a family is served at
   the odd width, and CDNA's pitch rule (§7.2) holds for the copies, not the graph's operands.
   The operands must be copyable: device tensors, head-dim stride 1, other strides positive, O's
   elements distinct, a packed operand's offsets counting tokens, and at most 65535 (batch, head)

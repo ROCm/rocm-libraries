@@ -41,7 +41,8 @@
  * (hipkernel:flydsl_sdpa_cdna), gfx950's dual-wave kernel (..._cdna_dualwave) and the
  * generic kernel's split-KV decode objects (..._cdna_decode). One suite each, over the
  * shared checks below. The knob-tuple sweep of the generic and dual-wave engines is a suite of
- * its own (Test<Engine>KnobTuples): it runs 15-25 s per arch, so HKP_PACK_test_categories_external.yaml
+ * its own (Test<Engine>KnobTuples): the generic sweep runs 15-25 s per arch and the dual-wave
+ * suite follows it by the shared KnobTuples suffix, so HKP_PACK_test_categories_external.yaml
  * places those census entries in the standard tier and keeps the other census entries in quick.
  *
  * Every case opens by reading loadedSet(), none skips, and none touches a device, so an

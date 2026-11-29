@@ -1650,6 +1650,27 @@ TEST(TestFlydslSdpaHeadPad, LeavesALseTheEnginesWouldDeclineOnItsOwnTable)
     }
 }
 
+TEST(TestFlydslSdpaHeadPad, BuildsNoLseScratchForARebasedGraphWithoutAnLse)
+{
+    auto spec = rebaseSpec(4, true);
+    spec.stats = SdpaStats::NONE;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    EXPECT_EQ(padded->rebased.count(FLYDSL_SDPA_RDNA_Q_UID), 1U);
+    EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    EXPECT_FALSE(plan.stats.has_value());
+    ASSERT_EQ(plan.tables.size(), 2U);
+    // The operand copies, then the tables, and no engine workspace.
+    EXPECT_EQ(plan.innerOffset,
+              flydsl_sdpa::headPadAlignUp(plan.tables[1].offset + plan.tables[1].bytes));
+    EXPECT_EQ(plan.tables[0].offset,
+              flydsl_sdpa::headPadAlignUp(plan.output.offset + plan.output.bytes));
+    EXPECT_EQ(plan.totalBytes, plan.innerOffset);
+}
+
 // ---------------------------------------------------------------------------
 // Limits that need only dims: a rebased operand's compact table holds int32 token indices, and
 // the LSE copy's plane arguments are int32.

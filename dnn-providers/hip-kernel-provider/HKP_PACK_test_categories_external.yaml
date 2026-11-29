@@ -17,8 +17,9 @@
 # anchors the pattern at both ends. Each pattern deliberately covers the entry AND its
 # -control-* siblings, so a control cannot land in a different tier from the entry it
 # watches. The census sits in quick, and through the cascade in every tier, because a
-# census run is host-only and filtered to one suite -- except the knob-tuple suites, whose
-# sweep takes 15-25 s per arch. A suite whose name ends in `KnobTuples` is standard-only:
+# census run is host-only and filtered to one suite -- except the knob-tuple suites: the
+# CDNA sweep takes 15-25 s per arch, and the dual-wave suite follows it by the shared
+# `KnobTuples` suffix. A suite whose name ends in `KnobTuples` is standard-only:
 # standard names its entries and controls by regex, and quick and ffm-quick drop them with
 # `exclude_tests`, since the regex dialect CMake evaluates has no lookahead.
 #

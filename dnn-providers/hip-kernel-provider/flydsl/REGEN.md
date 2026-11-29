@@ -41,7 +41,7 @@ Everything below runs from the provider's `flydsl/` directory.
 | Python | 3.12 | — |
 | `flydsl` | **0.3.4** (pip wheel) | `generators/_flydsl_env.py` `FLYDSL_VERSION` |
 | FlyDSL kernel sources | commit `89ad52fbbb9e…` (`v0.3.4.1-19-g89ad52f`) | `_flydsl_env.py` `FLYDSL_KERNELS_*`, and vendored under `kernels_src/` |
-| ROCm | 7.13.0; the `sdpa_bwd_*` ops and `sdpa_head_pad` are built with 10.2.0, so they need a separate `ROCM_PATH`. FlyDSL generates code with its own LLVM and takes only `ld.lld` from ROCm, which writes its version into each object's `.comment` section: another ROCm release changes every `sdpa_bwd_*` and `sdpa_head_pad` object's sha256, and the pin gate refuses it. The objects run on newer ROCm runtimes unchanged | read at runtime from `$ROCM_PATH/.info/version` |
+| ROCm | 7.13.0; the `sdpa_bwd_*` ops and `sdpa_head_pad` are built with 10.2.0, so they need a separate `ROCM_PATH`. FlyDSL generates code with its own LLVM and takes only `ld.lld` from ROCm, which writes its version into each object's `.comment` section: another ROCm release changes every `sdpa_bwd_*` and `sdpa_head_pad` object's sha256. The pin gate refuses it for `sdpa_bwd_*`; `sdpa_head_pad` has no pin gate, and its manifests record the ROCm version. The objects run on newer ROCm runtimes unchanged | read at runtime from `$ROCM_PATH/.info/version` |
 | LLVM tools (`llvm-objdump`) | the `sdpa_bwd_*` gate and `tools/analyze.py` take them from `$LLVM_BIN`, else `$ROCM_PATH/llvm/bin` | `tools/analyze.py` `llvm_bin()` |
 | `torch` | any ROCm build | imported by the vendored kernel sources |
 | `msgpack` | any (the tree was built with 1.2.2) | reads the AMDGPU metadata note out of each object |
@@ -280,7 +280,7 @@ for ARCH in gfx11-generic gfx12-generic; do
   # The RNG dump's keep-mask writer (COVERAGE.md §5.10), one object per target.
   $PY -m generators.gen_sdpa_dropout_mask --arch $ARCH
   # The head-dim padding copy (COVERAGE.md §7.12), one object per target.
-  $PY -m generators.gen_sdpa_head_pad --arch $ARCH
+  ROCM_PATH=$ROCM_PATH_BWD $PY -m generators.gen_sdpa_head_pad --arch $ARCH
 
   # (2) Descriptors. Every field is derived from the manifest and the objects it
   #     names, so a descriptor cannot disagree with the object it describes.
@@ -301,7 +301,7 @@ for ARCH in gfx950 gfx942 gfx90a; do
   $PY -m generators.gen_sdpa_cdna_dualwave --arch $ARCH
   $PY -m generators.gen_sdpa_cdna_decode --arch $ARCH
   $PY -m generators.gen_sdpa_dropout_mask --arch $ARCH
-  $PY -m generators.gen_sdpa_head_pad --arch $ARCH
+  ROCM_PATH=$ROCM_PATH_BWD $PY -m generators.gen_sdpa_head_pad --arch $ARCH
   $PY gen_descriptors.py --arch $ARCH
   $PY gen_descriptors.py --arch $ARCH --check
 done

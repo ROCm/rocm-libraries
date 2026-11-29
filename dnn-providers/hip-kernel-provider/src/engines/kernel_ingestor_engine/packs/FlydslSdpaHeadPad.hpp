@@ -119,7 +119,8 @@ inline constexpr int64_t HEAD_PAD_DECLARED_ALIGNMENT = 16;
 inline constexpr int64_t HEAD_PAD_STATS_DECLARED_ALIGNMENT = 4;
 /// The largest y extent of a launch grid, hipDeviceProp_t::maxGridSize[1] on every device
 /// tried. Each copy launches one grid row per (batch, head) plane, and on gfx1201 the planes
-/// past 65535 are never copied.
+/// past 65535 are never copied. The same bound as GRID_YZ_LIMIT in FlydslSdpaAiwNative.cpp,
+/// which states it for the AIW kernel's own grid.
 inline constexpr int64_t HEAD_PAD_GRID_Y_LIMIT = 65535;
 /// The copy's `compact` argument: the side of a rebased operand's copy that is the workspace's
 /// dense run at `b * S + s` (the source when copying out, the destination when copying in).
@@ -399,7 +400,8 @@ struct HeadPadGraph
  *        back writes each once. Also nullptr unless K has Q's head dim and O has V's, for a
  *        packed graph the kernels' binding declines on the graph as given (headPadLengths()),
  *        when one packed tensor is both a query-side and a key-side operand whose lengths differ
- *        (headPadOperandLengths()), and when a rebased operand's token count passes an int32.
+ *        (headPadOperandLengths()), when a rebased operand's token count passes an int32, and
+ *        when a copy has more (batch, head) planes than HEAD_PAD_GRID_Y_LIMIT, one grid row each.
  */
 inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext& context)
 {
