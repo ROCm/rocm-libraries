@@ -1,0 +1,106 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import compare_bundles  # noqa: E402
+
+XML = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="quick_SdpaFwdPlan_Bias">
+    <testcase name="bf16_00000000000000aa" classname="quick_SdpaFwdPlan_Bias" time="0.5"/>
+    <testcase name="fp16_00000000000000bb" classname="quick_SdpaFwdPlan_Bias" time="0.1">
+      <skipped message="engine not applicable"/>
+    </testcase>
+  </testsuite>
+  <testsuite name="quick_SdpaFwd_bhsd_bf16_hd128_causal_group">
+    <testcase name="Case0" classname="quick_SdpaFwd_bhsd_bf16_hd128_causal_group" time="0.2">
+      <failure message="mismatch"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+
+LEVELS = (
+    "case_id,case_key,dtype_q,head_dim_qk,bias\n"
+    "lv-1,00000000000000aa,bf16,d128,present\n"
+    "lv-2,00000000000000bb,fp16,d64,-\n"
+)
+
+
+def write_records(path):
+    records = [
+        {
+            "verdict": "PASS",
+            "cause": "accepted",
+            "values": "dtype_q=bf16,head_dim_qk=d128,bias=absent",
+        },
+        {
+            "verdict": "PASS",
+            "cause": "declined",
+            "values": "dtype_q=fp16,head_dim_qk=d64,bias=present",
+        },
+        {
+            "verdict": "FAIL",
+            "cause": "mismatch",
+            "values": "dtype_q=bf16,head_dim_qk=d64,bias=absent",
+        },
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def run(tmp_path):
+    (tmp_path / "b.xml").write_text(XML, encoding="utf-8")
+    (tmp_path / "levels.csv").write_text(LEVELS, encoding="utf-8")
+    write_records(tmp_path / "r.jsonl")
+    out = tmp_path / "report.md"
+    rc = compare_bundles.main(
+        [
+            "--bundle-xml",
+            str(tmp_path / "b.xml"),
+            "--records",
+            str(tmp_path / "r.jsonl"),
+            "--levels",
+            str(tmp_path / "levels.csv"),
+            "--model-paths",
+            str(tmp_path / "r.jsonl"),
+            "--output",
+            str(out),
+        ]
+    )
+    return rc, out.read_text(encoding="utf-8")
+
+
+def test_counts_per_setting_value(tmp_path):
+    rc, text = run(tmp_path)
+    assert rc == 0
+    assert "| dtype_q | bf16 | 1/0/1 | 1/0/1 |  |" in text
+    assert "| dtype_q | fp16 | 0/1/0 | 0/1/0 |  |" in text
+    assert "| bias | present | 0/1/0 | 1/0/0 | bundles |" in text
+    assert "| bias | absent | 1/0/1 | 0/0/0 | runner |" in text
+
+
+def test_values_from_names_and_unread_settings(tmp_path):
+    _, text = run(tmp_path)
+    assert "| head_dim_qk | d128 | 1/0/0 | 1/0/1 |  |" in text
+    assert "| bias | 2 of 3 |" in text
+    assert "| 1 | engine not applicable |" in text
+    assert "quick_SdpaFwd_bhsd_bf16_hd128_causal_group.Case0" in text
+
+
+def test_values_from_name_tokens():
+    values = compare_bundles.values_from_name(
+        "quick_SdpaFwd_bshd_fp16_hd64_nomask_batch.Case1"
+    )
+    assert values == {
+        "dim_order_q": "bshd",
+        "dtype_q": "fp16",
+        "head_dim_qk": "d64",
+        "head_dim_v": "d64",
+        "causal_mask": "absent",
+        "batch_packing": "padded",
+    }
