@@ -4,7 +4,7 @@
 read bundle files. It generates one case, runs it, records it, and discards it. Then it goes to
 the next case.
 
-Build it with `-D HIPDNN_IT_ENABLE_MODEL_RUNNER=ON`.
+The option `HIPDNN_IT_ENABLE_MODEL_RUNNER` builds it. The option is ON by default.
 
 ## Files
 

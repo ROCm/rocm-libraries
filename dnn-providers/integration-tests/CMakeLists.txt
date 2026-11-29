@@ -470,7 +470,7 @@ if(HIPDNN_IT_ENABLE_SDPA_CASE_FLOW_RUNNER)
 endif()
 
 option(HIPDNN_IT_ENABLE_MODEL_RUNNER
-       "Build hipdnn_model_runner_tests (generates test cases from an operation model at run time)" OFF)
+       "Build hipdnn_model_runner_tests (generates test cases from an operation model at run time)" ON)
 if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
     include(ModelRunnerTests)
     add_subdirectory(src/model-runner)
