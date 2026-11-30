@@ -20,6 +20,10 @@ TDM block, generated like the NonEdge path at the store vector width, with no ed
 block (tdmStoreSinglePath). With those outputs the cascade stays. The choice is whether to enable TDMStoreInst
 for a kernel, not which paths it covers.
 
+TDMStoreInst covers every store of the final D, so the PostGSU kernel of the solution, which writes D after the
+GlobalSplitU slices of a MultipleBuffer or SingleBuffer workspace or after a StreamK parallel reduction, stores D with
+tensor_store_from_lds as well (KernelWriterConversion.tdmStoreD); TDMStoreWorkspace covers the workspace stores only.
+
 Without TDMStoreInst a final-D store is the store-width cascade generateBetaModules builds, one block per
 vector width: the NonEdge block and the masked EdgeN block of the store vector width and the narrower
 masked EdgeM blocks, picked by edge checks. A kernel with per-element outputs beyond C and D
@@ -141,6 +145,11 @@ def tdmStoreRejectReason(state):
   through buffer_store, and the runtime GSU picks the copy; with MbskPrefetchMethod 1 the reduced tile keeps
   buffer_store. A static GlobalSplitU > 1 shares its kernel with GlobalSplitU=-1 and a split-K setting overrides
   it, so the copy is picked at run time for it as well.
+  A static GlobalSplitU > 1 MultipleBuffer kernel leaves D to the PostGSU kernel (postGSUStoresD), and TDMStoreInst
+  on stores D there through TDM (KernelWriterConversion); its GSU == 1 pass, which a runtime GSU of 1 takes, uses the
+  block as a GlobalSplitU=-1 kernel does. AtomicDest and SingleBuffer add the slices atomically, which no TDM store
+  covers, so TDMStoreInst rejects them at a static GlobalSplitU > 1, SingleBuffer also where the slices go to a
+  workspace of another compute type that a PostGSU kernel converts.
   StoreRemapVectorWidth applies to the blocks that keep buffer_store; a TDM block stages D itself and
   skips the remap. In a block whose stores run in the CompactLoopStore loop, the block sets up the staged tile and loads C
   before the loop, steps the staged tile's base by each iteration's rows and stores the tile after the loop.
@@ -162,8 +171,9 @@ def tdmStoreRejectReason(state):
     return "TDMStoreInst supports fp32 D, fp64, complex float and complex double D from accumulators of their type, " \
            "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
   if not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
-     and state["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel":
-    return "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"
+     and state["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel" and not postGSUStoresD(state):
+    return "TDMStoreInst requires GlobalSplitU=1 or -1, MultipleBufferSingleKernel, or MultipleBuffer, whose PostGSU " \
+           "kernel stores D: a static GlobalSplitU > 1 AtomicDest or SingleBuffer adds its slices atomically"
   if state["AdaptiveGemm"] and not hasEpilogueSideEffects(pt):
     return "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
            "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
@@ -191,6 +201,14 @@ def tdmStoreRejectReason(state):
   if _tileDim0(state, int(pt["DestDataType"].numBytes())) > TDM_TILE_DIM_MAX or _waveColumns(state) > TDM_TILE_DIM_MAX:
     return "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
   return None
+
+
+def postGSUStoresD(state):
+  """Whether the static GlobalSplitU > 1 slices of a solution leave D to its PostGSU kernel, which TDMStoreInst takes
+  for that pass: MultipleBuffer, whose PostGSU kernel reduces the slices into D. AtomicDest adds the slices to D
+  atomically, and so does SingleBuffer, into D or, with a compute type other than D's, into a workspace that its
+  PostGSU kernel converts; TDMStoreInst rejects both at a static GlobalSplitU > 1."""
+  return state["GlobalSplitUAlgorithm"] == "MultipleBuffer"
 
 
 def tdmStoreWorkspaceRejectReason(state):

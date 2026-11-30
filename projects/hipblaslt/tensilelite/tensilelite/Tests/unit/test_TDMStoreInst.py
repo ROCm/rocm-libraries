@@ -17,8 +17,8 @@ from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.Components.GlobalWriteBatch import GlobalWriteBatchWriter
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, hasEpilogueSideEffects, \
-  TDM_TILE_DIM_MAX, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsSplit, tdmStoreModifiers, \
-  tdmStoreRejectReason, tdmStoreVectorRejectReason
+  TDM_TILE_DIM_MAX, postGSUStoresD, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsSplit, \
+  tdmStoreModifiers, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from emit_test_helpers import assert_every_vector_preload_barriers, emit_asm
@@ -126,6 +126,24 @@ def test_accepts_static_gsu_with_mbsk(aga):
                                      AdaptiveGemmGSUA=aga)) is None
 
 
+@pytest.mark.parametrize("dest", ["b", "s"])
+def test_accepts_static_gsu_with_a_postgsu_kernel(dest):
+  """GlobalSplitU>1 with MultipleBuffer, whose slices leave D to the PostGSU kernel, which stores it through TDM with
+  TDMStoreInst on."""
+  state = _state(GlobalSplitU=2, GlobalSplitUAlgorithm="MultipleBuffer", DestDataType=DataType(dest))
+  assert postGSUStoresD(state)
+  assert tdmStoreRejectReason(state) is None
+
+
+@pytest.mark.parametrize("dest", ["b", "s"])
+def test_static_gsu_single_buffer_stays_rejected(dest):
+  """A static GlobalSplitU > 1 SingleBuffer adds its slices atomically, into D, or into an fp32 workspace that a
+  PostGSU kernel converts when the compute type differs from D's; TDMStoreInst rejects it either way."""
+  state = _state(GlobalSplitU=2, GlobalSplitUAlgorithm="SingleBuffer", DestDataType=DataType(dest))
+  assert not postGSUStoresD(state)
+  assert tdmStoreRejectReason(state) == _STATIC_GSU
+
+
 @pytest.mark.parametrize("algorithm, aga", _GSU_ALGORITHMS)
 def test_accepts_dynamic_gsu(algorithm, aga):
   """GlobalSplitU=-1 with every algorithm and AdaptiveGemmGSUA: its GSU == 1 branch stores D directly."""
@@ -179,6 +197,8 @@ _PAP_REASON = "TDMStoreInst does not support PrefetchAcrossPersistent, whichever
   "TDM loads the waits for its C load and store would also wait for the next tile's prefetch, which TENSORcnt " \
   "completes before them, and leave the prefetch nothing to hide"
 _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"), "HighPrecisionAccumulate": False}
+_STATIC_GSU = "TDMStoreInst requires GlobalSplitU=1 or -1, MultipleBufferSingleKernel, or MultipleBuffer, whose PostGSU " \
+  "kernel stores D: a static GlobalSplitU > 1 AtomicDest or SingleBuffer adds its slices atomically"
 
 
 @pytest.mark.parametrize("overrides, reason", [
@@ -190,7 +210,9 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"DestDataType": DataType("d")}, _OUTPUT),
   ({"DestDataType": DataType("c")}, _OUTPUT),
   ({"DestDataType": DataType("z")}, _OUTPUT),
-  ({"GlobalSplitU": 2}, "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "AtomicDest"}, _STATIC_GSU),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer", "DestDataType": DataType("s")}, _STATIC_GSU),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"}, _STATIC_GSU),
   ({"UseSubtileImpl": True}, "TDMStoreInst does not support UseSubtileImpl"),
   ({"FusedA2A": "GemmA2A"}, "TDMStoreInst does not support FusedA2A"),
   ({"OutputPeerD": True}, "TDMStoreInst does not support OutputPeerD"),
@@ -1573,9 +1595,29 @@ def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, g
 
 
 def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2)
+  """A static GlobalSplitU=2 SingleBuffer kernel of an fp32 D adds its slices to D atomically, with no PostGSU kernel."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="SingleBuffer",
+                       ProblemType={"DestDataType": "S"})
   assert not sol.get("Valid") and asm is None
-  assert "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel" in capsys.readouterr().out
+  assert _STATIC_GSU in capsys.readouterr().out
+
+
+def test_static_gsu_with_a_postgsu_kernel(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Static GlobalSplitU=2 with MultipleBuffer: the PostGSU kernel stores D, so TDMStoreInst is accepted. The
+  GSU == 1 pass, which a runtime GSU of 1 takes, stores each beta through one TDM block as a GlobalSplitU=-1 kernel
+  does, the OptNLL store, OptNLL_MB after the accumulation of the kernel, stores D through the TDM block too, and the
+  workspace stores of the GSU > 1 pass keep buffer_store."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="MultipleBuffer")
+  assert sol.get("Valid"), capsys.readouterr().out
+  stores = _stores(asm)
+  for beta in "01":
+    direct = stores[("GSU1", beta)]
+    assert len(direct["then"]) == 1 and direct["tdm"] == direct["then"] and not direct["nonEdge"], (beta, direct)
+    assert not direct["buffer"], (beta, direct)
+  optNLL = [path for path in stores if path[0].startswith("OptNLL")]
+  assert optNLL and all(stores[path]["tdm"] == [8] for path in optNLL), optNLL
+  workspace = [path for path in stores if not path[0].startswith(("GSU1", "OptNLL"))]
+  assert not [path for path in workspace if stores[path]["tdm"] or stores[path]["nonEdgeTdm"]], workspace
 
 
 @pytest.mark.parametrize("sourceSwap", [False, True])

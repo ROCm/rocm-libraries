@@ -1333,7 +1333,9 @@ validParameters = { # we need to make sure this matches develop
     # Off keeps the buffer_store epilogue. On stores every tile of a final-D store through
     # the TDM block, bounded by tensor_dim. Without per-element outputs beyond C and D that is
     # one store path per beta, with no edge checks. With those outputs the edge cascade stays.
-    # Off by default.
+    # On also stores the D of the solution's PostGSU kernel with tensor_store_from_lds
+    # (KernelWriterConversion), so it covers every store of the final D; TDMStoreWorkspace
+    # covers the workspace stores. Off by default.
     "TDMStoreInst": [False, True],
     # Store the fp32 GSU slices of the MultipleBuffer workspace, which the PostGSU kernel reduces,
     # through the TDM block of TDMStoreInst in place of buffer_store (Components/TDMStoreInst.py),
