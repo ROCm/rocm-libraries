@@ -2302,6 +2302,23 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
     assert "restore current PersistentPhantomTile after PAP" in asm
 
 
+@pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
+def test_pap_local_split_u_reduction_follows_the_compute_banks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
+    """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
+    reduction is based past them instead of at LDS 0."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    offset = sol["LdsOffsetLSU"]
+    assert offset == (ref["LdsNumBytes"] + 15) // 16 * 16
+    assert sol["LdsNumBytes"] >= offset + 2 * sol["MacroTile0"] * sol["MacroTile1"] * 4
+    for begin, op in (("LocalSplitU: local write", "ds_store"), ("LocalSplitU: local read", "ds_load")):
+        section = asm[asm.index(begin):]
+        assert re.search(r"v_add_nc_u32 v\d+, %s, v\d+" % hex(offset), section[:section.index(op)])
+
+
 @pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
     (StaticGrid, False, False, 64, 0, 0),
     (StaticGrid, True, False, 32, 0, 0),
