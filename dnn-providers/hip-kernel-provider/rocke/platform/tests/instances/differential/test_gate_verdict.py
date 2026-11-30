@@ -715,8 +715,12 @@ class TestRefusalComparison(unittest.TestCase):
                     compile_c=mock.DEFAULT,
                     _run_native_configs=mock.DEFAULT,
                     _run_python_batch=mock.DEFAULT,
+                    # No pinned rejections: they are not under test, and the
+                    # made-up uncompared family has no emitter to read them from.
+                    expected_rejections=mock.DEFAULT,
                 ) as m:
                     m["compile_c"].return_value = (Path("emit_c"), "")
+                    m["expected_rejections"].return_value = {}
                     m["_run_native_configs"].return_value = batch(*native)
                     m["_run_python_batch"].return_value = batch(*python)
                     result = run_diff.run_family(family, Path("archive.a"), "ll")
