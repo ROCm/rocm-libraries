@@ -16,10 +16,10 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 #include "LayernormFwdGraphTestUtils.hpp"
 #include "RaggedGraphTestUtils.hpp"
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuLayernormFwdPlan.hpp"
 #include "harness/gpu-graph-executor/detail/GpuLayernormFwdSignatureKey.hpp"
 #include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
@@ -404,7 +404,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
     cpuVariantPack[MEAN_UID] = cpuMean.rawHostData();
     cpuVariantPack[INV_VARIANCE_UID] = cpuRstd.rawHostData();
 
-    CpuReferenceGraphExecutor cpuExecutor;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
     cpuExecutor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), cpuVariantPack);
     cpuY.markHostModified();
     cpuMean.markHostModified();
@@ -441,7 +441,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
 // FP32 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -449,7 +449,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<float>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -457,7 +457,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNhwc)
         {5, 4, 3, 2}, TensorLayout::NHWC, 3, layernorm::getTolerance<float>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchwWithDoubleEpsilon)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNchwWithDoubleEpsilon)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -469,7 +469,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchwWithDoubleEpsilon)
 // FP16 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -477,7 +477,7 @@ TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<half>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -489,7 +489,7 @@ TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNhwc)
 // BFP16 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -497,7 +497,7 @@ TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<bfloat16>());
 }
 
-TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 

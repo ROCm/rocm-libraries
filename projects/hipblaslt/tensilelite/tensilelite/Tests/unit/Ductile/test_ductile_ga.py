@@ -207,6 +207,22 @@ class TestGAPopSizeDecay:
         assert ga._decay_type == "large_space"
         assert ga.pop_size > 8
 
+    def test_large_space_keeps_pop_size_when_auto_pop_size_false(self):
+        # Same space/pop_size as test_large_space_increases_pop_size, but with
+        # auto_pop_size=False the caller pinned pop_size explicitly, so the
+        # large-space growth must not fire either.
+        space = _make_space(keys={"DepthU": list(range(256)), "SourceSwap": [0, 1]})
+        mating = _make_mating(space)
+        ga = GeneticAlgorithm(
+            space, mating,
+            evaluate=lambda x: np.ones((1, len(x))),
+            pop_size=8,
+            n_gen=1, seed=1, verbose=0,
+            auto_pop_size=False,
+        )
+        assert ga.pop_size == 8
+        assert ga._decay_type == "none"
+
     def test_small_space_reduces_pop_size(self):
         # max var size (18) < pop_size (100)/5=20 → halved to 50
         # n_perms = 3*18*2 = 108 >= 50, so passes the n_perms check
@@ -545,6 +561,28 @@ class TestGAUpdate:
         best, _ = ga.update(None, pop, Population(), scores)
         # negative clamped to -1
         assert pop.G[0][0] == -1.0
+
+    def test_nonfinite_scores_coalesced_to_zero_distinct_from_unbuildable(self):
+        # NaN/inf (e.g. a built kernel with a degenerate zero-time measurement) must
+        # collapse to 0, NOT -1, so it stays distinguishable from the -1.0 sentinel
+        # DuctileBackend uses to mark candidates that never got built at all.
+        ga = _make_ga(n_gen=1, pop_size=8)
+        from tensilelite.ductile.core.population import Population, Individual
+        pop = Population([
+            Individual({"DepthU": 0, "SourceSwap": 0}),
+            Individual({"DepthU": 1, "SourceSwap": 1}),
+            Individual({"DepthU": 0, "SourceSwap": 1}),
+            Individual({"DepthU": 1, "SourceSwap": 0}),
+            Individual({"DepthU": 0, "SourceSwap": 0}),
+        ])
+        scores = np.array([[np.nan, np.inf, -np.inf, -1.0, 10.0]], dtype=np.float32)
+        best, _ = ga.update(None, pop, Population(), scores)
+        assert pop.G[0][0] == 0.0
+        assert pop.G[1][0] == 0.0
+        assert pop.G[2][0] == 0.0
+        # genuinely-unbuildable sentinel (-1.0) remains -1, not coalesced into the
+        # same 0 bucket as nan/inf.
+        assert pop.G[3][0] == -1.0
 
 
 # ---------------------------------------------------------------------------
