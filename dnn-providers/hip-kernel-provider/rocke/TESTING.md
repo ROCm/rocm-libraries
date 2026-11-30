@@ -1043,10 +1043,9 @@ the `provider_ctest_layout` fixture of the same conftest, which follows that
 option too.
 The hooks run at every commit after `pre-commit install`;
 `pre-commit install --hook-type pre-push` runs them, with every other hook of
-the file, at push instead. With a warm build tree the rocKE hooks together take
-about a minute; `rocke-pending-lanes` (about 20 s) and `rocke-hook-checks`
-(about 12 s) are the slowest, and the first build of the native programs adds
-about 20 s on 4 CPUs. CI runs the hooks on each pull request, but checks out
+the file, at push instead. With a warm build tree, `rocke-pending-lanes` and
+`rocke-hook-checks` are the slowest rocKE hooks, and the first build of the
+native programs adds to that. CI runs the hooks on each pull request, but checks out
 only the directories the pull request touches: a hook runs there only when its
 files are checked out, so a change to `.pre-commit-config.yaml` alone runs no
 rocKE hook.
