@@ -4,19 +4,18 @@
 """Arch-neutral pieces of the dense-attention additive-bias tests.
 
 The numeric lanes (``test_attention_dense_bias_<arch>_gpu.py``) check one kernel family
-against the same float64 oracle, with the same inputs, bias shapes, band names and
-tolerances; this module holds them so a second arch adds only its launch code. numpy only: no torch, no GPU, no kernel module at import, so
-the CPU lane can import it too (``test_attention_dense_bias_gfx942.py`` checks the
-oracle's sink handling here, on the host, before a GPU test relies on it). The two
-device-buffer helpers import ``rocke.runtime`` when called, not here; the
+against the same float64 oracle, with the same inputs, bias shapes, band names,
+tolerances, bias memory layouts and launch; this module holds them so an arch's lane
+adds only its spec factory and its cases. numpy only: no torch, no GPU, no kernel
+module at import, so the CPU lane can import it too
+(``test_attention_dense_bias_gfx942.py`` checks the oracle's sink handling here, on the
+host, before a GPU test relies on it). The device-buffer helpers and the launch import
+``rocke.runtime`` and the arch's kernel module when called, not here; the
 kernel-constants check at the end imports ``pytest`` and the shared bias helper when
 called, and reads the source of the kernel module it is given.
 
 Layout: dense inputs are ``q [B, Sq, Hq, D]`` and ``k``/``v [B, Skv, Hkv, D]``, the
 kernels' own; the oracle returns ``O [B, Sq, Hq, D]`` and ``LSE [B, Hq, Sq]``.
-
-The gfx950 and gfx942 lanes both import this module; what stays in a lane's own file is
-its spec factory, its launch code and, for the torch lanes, the torch-side inputs.
 """
 
 from __future__ import annotations
@@ -212,6 +211,205 @@ def bias_strides(bias: np.ndarray) -> tuple[int, int, int]:
     return tuple(
         0 if bias.shape[a] == 1 else bias.strides[a] // bias.itemsize for a in range(3)
     )
+
+
+def sink_logits(dtype: str, hq: int, *, seed: int = 11, shift: float = 0.0):
+    """Per-head sink logits ``shift + N(0, 1)``, rounded to ``dtype`` (what the kernel
+    reads). A shift of 0 keeps them O(1), small enough for a keyless row's LSE to equal
+    its sink within the tolerance; a bottom-right row sees so many keys that such sinks
+    barely move its output, so a test that must observe them shifts them up."""
+    values = shift + np.random.default_rng(seed).standard_normal(hq)
+    return round_to(values, dtype)
+
+
+# --------------------------------------------------------------------------- #
+# Bias memory layouts: (storage, offset, strides) views
+# --------------------------------------------------------------------------- #
+
+# A bias view is ``(storage, offset, strides)``: a 1-D fp32 ``storage``, the element
+# ``offset`` of the view's first element in it, and the view's ``(batch, head, sq)``
+# element strides (the key stride is 1). It describes the layouts a host tensor view
+# can have, which a contiguous array cannot: a base past the allocation's start, padded
+# rows, stride-0 (expanded) axes.
+
+
+def bias_view_values(view, shape) -> np.ndarray:
+    """The ``[B, Hq, Sq, Skv]`` array (read-only) the bias ``view`` describes."""
+    storage, offset, strides = view
+    return np.lib.stride_tricks.as_strided(
+        storage[offset:],
+        shape=shape,
+        strides=tuple(4 * s for s in (*strides, 1)),
+        writeable=False,
+    )
+
+
+def make_bias_view(batch, hq, sq, skv, *, offset=0, pitch=None, expand=False, seed=1):
+    """A ``2 * N(0, 1)`` bias view (see above) ``offset`` elements into its storage
+    (its base address is that many dwords past a 16-byte-aligned allocation), with rows
+    ``pitch`` elements apart (default ``skv``) and, with ``expand``, full-extent batch
+    and head axes of stride 0 (one ``[Sq, Skv]`` plane read by every batch and head, as
+    torch's ``expand`` makes it, not a size-1 broadcast). Keys 3, 10, 17, ... of every
+    row are ``-inf``, so a lane mix-up inside a load shows."""
+    pitch = skv if pitch is None else pitch
+    if expand:
+        strides, planes = (0, 0, pitch), 1
+    else:
+        strides, planes = (hq * sq * pitch, sq * pitch, pitch), batch * hq
+    rng = np.random.default_rng(seed)
+    storage = (2 * rng.standard_normal(offset + planes * sq * pitch)).astype(np.float32)
+    rows = np.lib.stride_tricks.as_strided(
+        storage[offset:], shape=(planes * sq, skv), strides=(4 * pitch, 4)
+    )
+    rows[:, 3::7] = -np.inf
+    return storage, offset, strides
+
+
+def misaligned_bias_view(batch, hq, sq, skv, *, seed=1):
+    """A :func:`make_bias_view` one element into its storage with an odd row pitch
+    (``skv + 5``): the 4-wide form's 16-byte loads start at every 4-byte residue of a
+    16-byte line."""
+    # Group loads start at element 1 + s*pitch + 4m of a 16-byte-aligned device
+    # allocation (the batch and head terms are multiples of 4): every 4-byte residue.
+    assert {(1 + r * (skv + 5)) % 4 for r in range(4)} == {0, 1, 2, 3}
+    return make_bias_view(batch, hq, sq, skv, offset=1, pitch=skv + 5, seed=seed)
+
+
+def padded_bias_view(batch, hq, sq, skv, *, seed=2):
+    """An ``N(0, 1)`` bias view cut out of a ``[B, Hq + 1, Sq, Skv + 40]`` buffer at
+    head 1, key 8: rows padded by 40 elements and a batch stride that is not the
+    packed ``Hq * Sq * Skv``, so a kernel that assumed packed strides reads the
+    wrong elements."""
+    pitch = skv + 40
+    rng = np.random.default_rng(seed)
+    storage = rng.standard_normal(batch * (hq + 1) * sq * pitch).astype(np.float32)
+    strides = ((hq + 1) * sq * pitch, sq * pitch, pitch)
+    return storage, sq * pitch + 8, strides
+
+
+# --------------------------------------------------------------------------- #
+# The launch (the torch-free GPU lanes)
+# --------------------------------------------------------------------------- #
+
+# One launcher per (arch, cache key), so every case of a module compiles each distinct
+# kernel once, as the runner's own cache does.
+_LAUNCHERS: dict = {}
+
+
+def _kernel_module(arch: str):
+    """``kernels.<arch>.attention_dense``, imported on first use."""
+    import importlib
+
+    return importlib.import_module(f"kernels.{arch}.attention_dense")
+
+
+def _launcher(kernel, spec, arch: str):
+    """The cached launcher of ``spec`` on ``arch`` (compiled on first use)."""
+    from kernels.common.attention_dense_spec import attention_dense_cache_key
+    from rocke.helpers.compile import compile_kernel
+    from rocke.runtime import KernelLauncher
+
+    key = (arch, attention_dense_cache_key(spec, arch=arch))
+    launcher = _LAUNCHERS.get(key)
+    if launcher is None:
+        art = compile_kernel(
+            kernel.build_attention_dense(spec, arch=arch),
+            arch=arch,
+            backend="python",
+            capture_ir_text=False,
+        )
+        launcher = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=kernel.attention_dense_signature(spec),
+        )
+        _LAUNCHERS[key] = launcher
+    return launcher
+
+
+def launch_dense_bias(
+    spec,
+    q,
+    k,
+    v,
+    bias,
+    scale,
+    *,
+    arch,
+    sinks=None,
+    cu_seqlens_q=None,
+    cu_seqlens_kv=None,
+    bias_view=None,
+):
+    """Launch the dense bias kernel ``spec`` on ``arch`` from float32 arrays of
+    ``spec.dtype`` values and return ``(O, LSE or None)`` as float32 arrays in the
+    kernel's layouts (O like ``q``; LSE ``[B, Hq, Sq]``, or ``[T, Hq]`` for varlen).
+
+    ``q``/``k``/``v`` are dense ``[B, S, H, D]`` or, for a varlen spec, packed
+    ``[T, H, D]`` with the ``cu_seqlens_q``/``cu_seqlens_kv`` token offsets; ``bias``
+    is a contiguous rank-4 fp32 array, broadcast on its size-1 axes. ``sinks`` are the
+    ``[Hq]`` logits (values of ``spec.dtype``) a sink spec takes. ``bias_view`` (see
+    :func:`make_bias_view`) passes a strided view instead of ``bias``, which is then
+    ignored.
+
+    The kernargs are packed as ``run_attention_dense_torch`` packs them, without its
+    host checks (the host twins test those); O and LSE start as NaN, so an element the
+    kernel skips fails a comparison. Each distinct kernel compiles once per process."""
+    from kernels.common._attention_additive_bias import additive_bias_launch_values
+    from rocke.runtime import LaunchConfig
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
+
+    kernel = _kernel_module(arch)
+    launcher = _launcher(kernel, spec, arch)
+    out_bits = np.empty(q.shape, np.uint16)
+    out = nan_filled(out_bits.nbytes)
+    vals = {
+        "q_ptr": device(to_bits(q, spec.dtype)),
+        "k_ptr": device(to_bits(k, spec.dtype)),
+        "v_ptr": device(to_bits(v, spec.dtype)),
+        "o_ptr": out,
+        "scale": float(scale),
+    }
+    vals.update(kernel.attention_dense_runtime_args(spec))
+    if spec.varlen:
+        vals["cu_seqlens_q"] = device(np.asarray(cu_seqlens_q, np.int32))
+        vals["cu_seqlens_kv"] = device(np.asarray(cu_seqlens_kv, np.int32))
+    if spec.use_sinks:
+        vals["sink_ptr"] = device(to_bits(sinks, spec.dtype))
+    lse, lse_mem = None, None
+    if spec.emit_lse:
+        lse_shape = (
+            (q.shape[0], spec.num_query_heads)
+            if spec.varlen
+            else (spec.batch, spec.num_query_heads, spec.seqlen_q)
+        )
+        lse = np.empty(lse_shape, np.float32)
+        lse_mem = nan_filled(lse.nbytes)
+        vals["lse_ptr"] = lse_mem
+    if bias_view is None:
+        bias = np.ascontiguousarray(bias, np.float32)
+        vals.update(additive_bias_launch_values(device(bias), bias_strides(bias)))
+    else:
+        storage, offset, strides = bias_view
+        bias_mem = device(np.asarray(storage, np.float32))
+        # A raw pointer into bias_mem, which this frame keeps alive until the
+        # synchronous launch returns.
+        vals.update(
+            additive_bias_launch_values(bias_mem.ptr() + 4 * int(offset), strides)
+        )
+    # A synchronous launch: the kernel has finished when this returns.
+    launcher(
+        vals,
+        config=LaunchConfig(
+            grid=kernel.attention_dense_grid(spec),
+            block=kernel.attention_dense_block(spec),
+        ),
+    )
+    Runtime().memcpy_d2h(as_u8_buffer(out_bits), out.ptr(), out_bits.nbytes)
+    if lse is not None:
+        Runtime().memcpy_d2h(as_u8_buffer(lse), lse_mem.ptr(), lse.nbytes)
+    return from_bits(out_bits, spec.dtype), lse
 
 
 # --------------------------------------------------------------------------- #
