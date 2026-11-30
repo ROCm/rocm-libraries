@@ -1024,9 +1024,10 @@ def test_installed_platform_pytest_parts_partition_the_suite(
     must not collect is ignored by the part that would collect it. The host-only
     arch-domain support controls must remain selected by exactly one part, even
     when directories are regrouped. Every part keeps the suite's options, labels
-    and time limit. rocke_pytest_other ignores tests/test_ctest_shard.py, which
-    rocke_ctest_shard_pytest runs with the suite's options and time limit and the
-    standard label. The suite's marker filter leaves out the gpu tests, and
+    and time limit, and loads rocke.tests.item_time_limit, so only a test's
+    measured time raises its limit. rocke_pytest_other ignores
+    tests/test_ctest_shard.py, which rocke_ctest_shard_pytest runs with the
+    suite's options and time limit and the standard label. The suite's marker filter leaves out the gpu tests, and
     rocke_platform_gpu_pytest, which is not a part, runs exactly those over the
     same tree."""
     _, ctest_dir = configure_installed_ctest(
@@ -1059,13 +1060,14 @@ def test_installed_platform_pytest_parts_partition_the_suite(
         "-rs",
         "--timeout=60",
     ]
+    part_options = [*suite_options, "-p", item_time_limit.PLUGIN_NAME]
     selection_by_part = {}
     for part in parts:
         name, command = part["name"], part["command"]
         assert command[1:options_start] == [*pytest_prefix, *PYTEST_WORKERS], name
-        assert command[-len(suite_options) :] == suite_options, name
+        assert command[-len(part_options) :] == part_options, name
         selection_by_part[name.removeprefix("rocke_pytest_")] = command[
-            options_start : -len(suite_options)
+            options_start : -len(part_options)
         ]
         properties = {prop["name"]: prop["value"] for prop in part["properties"]}
         # Three labels, as the single entry had.

@@ -93,7 +93,7 @@ compiler is one of them. The pytest roots of ``QUARANTINE_TREES`` skip it with
 the reason ``quarantined: <issue>`` (``rocke.tests.quarantine``), so it stays
 visible in every report; ``ROCKE_QUARANTINE=ignore`` runs it anyway. Rules
 stricter than a pending entry's hold it: its expiry is at most
-``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` tests may be
+``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` entries may be
 quarantined at once.
 
     QuarantinedTest(
@@ -527,8 +527,9 @@ QUARANTINE_TREES: tuple[str, ...] = (
     "library/tests",
     "platform/python/rocke/tests/helpers/tiling",
 )
-# At most this many tests are quarantined at once, so quarantine cannot become
-# the backlog: at the cap, a new entry needs one cleared first.
+# At most this many entries are quarantined at once, so quarantine cannot
+# become the backlog: at the cap, a new entry needs one cleared first. An entry
+# that names several tests or cases of one defect counts once.
 QUARANTINE_CAP = 10
 # A quarantined test's skip reason: this, then its issue.
 QUARANTINE_SKIP_PREFIX = "quarantined: "
@@ -543,8 +544,11 @@ class QuarantinedTest:
     ``test_id`` is the test file relative to the rocke directory, ``::`` and the
     pytest node name of a test function: ``...::test_x[gfx942]`` names one
     parameter of ``test_x``, ``...::test_x`` (or ``...::TestX::test_x``) all of
-    them. A whole class is refused: one entry would hold out every test in it,
-    and ``QUARANTINE_CAP`` counts entries. One entry holds out each test (see
+    them. A class alone is refused: one entry would hold out every test in it,
+    and ``QUARANTINE_CAP`` counts entries. ``tests`` names test functions of a
+    class ``test_id`` names: ``("test_a", "test_b")`` on ``...::TestX`` holds
+    out ``TestX::test_a`` and ``TestX::test_b``, one record for one defect
+    across several tests of one class. One entry holds out each test (see
     :meth:`overlaps`), so it names every arch and compiler the test fails on.
     ``arches`` names the GPU arches it fails on, where it is held out; empty
     (the default) holds it out everywhere. ``runs_files`` names the test
@@ -569,6 +573,7 @@ class QuarantinedTest:
     runs_files: tuple[str, ...] = ()
     compilers: Compilers | None = None
     params: tuple[str, ...] = ()
+    tests: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         path, separator, node_name = self.test_id.partition("::")
@@ -578,11 +583,33 @@ class QuarantinedTest:
                 "<test file>::<pytest node name>"
             )
         _require_test_path("QuarantinedTest", path)
-        if not node_name.rpartition("::")[2].startswith("test_"):
+        names_a_test = node_name.rpartition("::")[2].startswith("test_")
+        if not isinstance(self.tests, tuple) or any(
+            not isinstance(test, str)
+            or not test.startswith("test_")
+            or not test.isidentifier()
+            for test in self.tests
+        ):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected a tuple of test function names"
+            )
+        if self.tests and (names_a_test or "[" in node_name):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected a class whose tests they name"
+            )
+        if not self.tests and not names_a_test:
             raise ValueError(
                 f"QuarantinedTest failed - test_id={self.test_id!r}, expected a "
-                "test function or one of its cases; a class would hold out every "
-                "test in it as one entry of QUARANTINE_CAP"
+                "test function or one of its cases, or a class with the tests it "
+                "holds out; a class alone would hold out every test in it as one "
+                "entry of QUARANTINE_CAP"
+            )
+        if len(set(self.tests)) != len(self.tests):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected each test named once"
             )
         if not path.startswith(tuple(f"{tree}/" for tree in QUARANTINE_TREES)):
             raise ValueError(
@@ -640,8 +667,17 @@ class QuarantinedTest:
 
     @property
     def node_name(self) -> str:
-        """The pytest node name after the file: ``[Class::]test[params]``."""
+        """The pytest node name after the file: ``[Class::]test[params]``, or
+        the class ``tests`` names tests of."""
         return self.test_id.partition("::")[2]
+
+    @property
+    def test_nodes(self) -> tuple[str, ...]:
+        """The pytest node names of the tests or cases this entry names:
+        ``node_name``, or each of ``tests`` below it."""
+        if not self.tests:
+            return (self.node_name,)
+        return tuple(f"{self.node_name}::{test}" for test in self.tests)
 
     @property
     def expiry_date(self) -> datetime.date:
@@ -664,14 +700,17 @@ class QuarantinedTest:
         ``params``, ``arches`` and ``compilers``. Each item is held out by at
         most one entry, so the one that covers it decides where and with which
         compilers: a test that fails on two arches names both in one entry."""
-        return self.path == other.path and (
-            _names_case(self.node_name, other.node_name)
-            or _names_case(other.node_name, self.node_name)
+        return self.path == other.path and any(
+            _names_case(mine, theirs) or _names_case(theirs, mine)
+            for mine in self.test_nodes
+            for theirs in other.test_nodes
         )
 
     def covers(self, path: str, node_name: str) -> bool:
         """Whether this entry quarantines the item ``node_name`` of ``path``."""
-        if path != self.path or not _names_case(self.node_name, node_name):
+        if path != self.path or not any(
+            _names_case(test, node_name) for test in self.test_nodes
+        ):
             return False
         if not self.params:
             return True
@@ -968,16 +1007,6 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
-        "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
-        "its every-pair row_loads sweep at DK = DV = 256 is exhaustive: the "
-        "pull-request entries deselect it (-m 'not exhaustive') and "
-        "rocke_library_gdn_row_loads_sweep_gpu_pytest and "
-        "rocke_library_kda_row_loads_sweep_gpu_pytest, comprehensive-tier "
-        "entries, run it, one gate each",
-        _LIBRARY,
-        node="test_row_loads_on_every_dk256_pair",
-    ),
-    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
@@ -1083,6 +1112,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/instances/differential/test_gate_verdict.py",
         "platform/tests/instances/differential/test_gfx950_scaled_mfma_emit.py",
         "platform/tests/instances/differential/test_golden_store.py",
+        "platform/tests/instances/differential/test_native_emitter_stdio.py",
         "platform/tests/test_engine_linkage.py",
         "platform/tests/test_gpu_references.py",
         "platform/tests/tools/test_arch_domain_artifact.py",
@@ -1644,10 +1674,6 @@ _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-_LLVM_24_CI = Compilers(llvm_major=24, llvm_commits=(_LLVM_24_CI_COMMIT,))
-_LLVM_24_ROCM_INSTALL = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)
-)
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
 _SPILL_RETUNE_ISSUE = "AICK-3472"
@@ -1835,27 +1861,31 @@ _RECORDER_REFUSES_IF_ELSE = (
     "three conv_direct_*_mfma kernels use, so recording and replaying every "
     "production kernel fails"
 )
+# The recorder gap's records expire together, QUARANTINE_MAX_DAYS after they
+# were last decided.
+_RECORDER_REFUSES_IF_ELSE_EXPIRES = "2026-12-30"
 
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
 )
-# What the LLVM 24 compiler builds below get wrong in the gfx950 dgrad kernels.
+# What the LLVM 24 compiler builds below get wrong in some gfx950 dgrad kernels.
 _SGPR_SPLIT_SPILL = (
     "the register allocator splits an SGPR tuple filled by one scalar load, "
     "copies only some of its pieces, spills the whole tuple and later reads a piece "
     "it never copied (a compiler defect: rocKE's IR is the same for every "
     "LLVM 24 build, and LLVM 20 builds these kernels correctly)"
 )
-# Where _SGPR_SPLIT_SPILL stands, which each of its quarantines records.
+# Where _SGPR_SPLIT_SPILL stands, which its quarantine records.
 _SGPR_SPLIT_SPILL_STATUS = (
-    "dispatch does not refuse these kernels (a known issue: "
+    "dispatch cannot select these kernels, since none is a registered instance "
+    "(test_grouped_conv_dispatch.py checks; a known issue: "
     "platform/dsl_docs/architecture/gfx_support_audit.md); the expiry follows "
     "the compiler fix, which has no target date yet"
 )
 # The compiler issue that tracks _SGPR_SPLIT_SPILL.
 _SGPR_SPLIT_SPILL_ISSUE = "LCOMPILER-3317"
-# The quarantines of _SGPR_SPLIT_SPILL expire together, as late as the window
-# allows while the compiler fix has no target date.
+# The quarantine of _SGPR_SPLIT_SPILL expires as late as the window allows
+# while the compiler fix has no target date.
 _SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
 
 
@@ -1865,7 +1895,7 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "AICK-2863",
         _RECORDER_REFUSES_IF_ELSE,
         _PLATFORM,
-        "2026-12-18",
+        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
         runs_files=(
             "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
         ),
@@ -1874,36 +1904,41 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "AICK-2863",
         _RECORDER_REFUSES_IF_ELSE,
         _PLATFORM,
-        "2026-12-18",
+        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
         "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
         "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
     ),
-    *_quarantined(
+    # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
+    # update, and each of its builds measured here miscompiles one kernel.
+    QuarantinedTest(
+        f"{_DGRAD_CORRECTNESS}FullSample",
         _SGPR_SPLIT_SPILL_ISSUE,
-        "built by the LLVM 24 compiler a ROCm install ships, the gfx950 dgrad kouter "
-        "and ukd kernels (16x16x32 and 32x32x16 atoms) fault with an illegal "
-        "memory access or miscompare (rel_err 1.17, depthwise 11x3): "
-        f"{_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        "the full sample builds every candidate of the dgrad sweep sample, and "
+        "LLVM 24 builds miscompile some of them on gfx950. With the build a ROCm "
+        f"install ships (llvm-project {_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd "
+        "kernels return NaN in the stride-1 tests and test_fp16_resnet_shape "
+        "(tile 256x128x64, warp tile 32x32x16, compv3) and the stride-2 tests "
+        "(tile 256x16x64, warp tile 16x16x32, compv4), and ukd kernels at tiles "
+        "128x16x64 and 256x16x32, warp tile 16x16x32, compv4 miscompare in the "
+        "depthwise large-filter test "
+        f"(rel_err 1.33). With CI's builds ({_LLVM_24_CI_COMMIT} and "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}), the kernel at tile 256x64x32, warp "
+        "tile 32x32x16, compv4 miscompares in the depthwise stride-2 test "
+        "(rel_err 0.89). One record holds the seven out with every LLVM 24 "
+        f"build: {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
         _LIBRARY,
         _SGPR_SPLIT_SPILL_EXPIRES,
-        f"{_DGRAD_CORRECTNESS}::test_bf16_depthwise_large_filter",
-        f"{_DGRAD_CORRECTNESS}::test_bf16_stride1",
-        f"{_DGRAD_CORRECTNESS}::test_fp16_resnet_shape",
-        f"{_DGRAD_CORRECTNESS}::test_fp16_stride1",
         arches=("gfx950",),
-        compilers=_LLVM_24_ROCM_INSTALL,
-    ),
-    *_quarantined(
-        _SGPR_SPLIT_SPILL_ISSUE,
-        "built by the LLVM 24 compiler CI pins, the gfx950 dgrad kernel at tile "
-        "256x64x32, warp tile 32x32x16, compv4 miscompares on the fp16 depthwise "
-        f"stride-2 shape (rel_err 0.89): {_SGPR_SPLIT_SPILL}; "
-        f"{_SGPR_SPLIT_SPILL_STATUS}",
-        _LIBRARY,
-        _SGPR_SPLIT_SPILL_EXPIRES,
-        f"{_DGRAD_CORRECTNESS}::test_fp16_depthwise_stride2",
-        arches=("gfx950",),
-        compilers=_LLVM_24_CI,
+        compilers=_LLVM_24,
+        tests=(
+            "test_bf16_depthwise_large_filter",
+            "test_bf16_stride1",
+            "test_bf16_stride2",
+            "test_fp16_resnet_shape",
+            "test_fp16_stride1",
+            "test_fp16_stride2",
+            "test_fp16_depthwise_stride2",
+        ),
     ),
     QuarantinedTest(
         "library/tests/test_attention_additive_bias_gfx950_numeric.py::"

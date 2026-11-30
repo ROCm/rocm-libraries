@@ -91,6 +91,10 @@ def _python_and_library_roots(root: Path) -> tuple[Path, Path]:
 
 PYROOT, LIB_ROOT = _python_and_library_roots(ROCKE)
 PARITY = ROCKE / "tests" / "instances" / "parity"
+# The stdio setup every native emitter's main runs first (binary stdout, so the
+# text's LF line ends reach the hash on every OS); a library emitter includes it
+# from PARITY too.
+PARITY_STDIO_HEADER = PARITY / "parity_stdio.h"
 LIB_PARITY = LIB_ROOT / "tests" / "parity"
 INCLUDE = ROCKE / "cpp" / "include"
 # Library-owned C++ mirrors (library/cpp): a library family's emitter compiles
@@ -341,6 +345,7 @@ def _shared_build_input_digest(archive: Path, extra_archives=()) -> str:
                     digest.update(root.name.encode("utf-8"))
                     digest.update(header.relative_to(root).as_posix().encode("utf-8"))
                     digest.update(header.read_bytes())
+        digest.update(PARITY_STDIO_HEADER.read_bytes())
         compiler = shutil.which("c++")
         if compiler:
             compiler_path = Path(compiler)
@@ -381,6 +386,8 @@ def compile_c(name, archive, src_dir=None):
         "-std=c++20",
         "-I",
         str(INCLUDE),
+        "-I",
+        str(PARITY_STDIO_HEADER.parent),
         *lib_includes,
         str(src),
         # Library archive first: its objects reference rocke_core symbols, and

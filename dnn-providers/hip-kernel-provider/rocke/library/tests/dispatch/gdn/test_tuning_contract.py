@@ -26,7 +26,9 @@ from dispatch.gdn import (
     request_errors,
 )
 from dispatch.gdn import gfx950, rules
+from dispatch.gdn.axes import PRODUCTION_WAVES_PER_EU
 from dispatch.gdn.gfx950 import ARCH, auto_default, spec_id_for
+from kernels.gfx950.gdn_decode import register_budget, register_demand
 from rocke.dispatch.core import PinRefused
 from rocke.dispatch.tuning import sweep_level
 from rocke.dispatch.tuning.testing import assert_tuning_contract, representative
@@ -145,6 +147,17 @@ def _expected_configs_per_tile(req: GdnDecodeRequest, kernel) -> int:
     return knob_sets * 2 * orders
 
 
+def _every_configuration_fits(kernel) -> bool:
+    """Whether is_valid_spec admits every configuration of the tile: its
+    heaviest, the state loaded ahead of the math under the highest production
+    waves_per_eu floor, fits the registers. Elsewhere it refuses some, and the
+    tile lists fewer than ``_expected_configs_per_tile``."""
+    heaviest = replace(
+        kernel, stream_rows=False, waves_per_eu=max(PRODUCTION_WAVES_PER_EU)
+    )
+    return register_demand(heaviest) <= register_budget(heaviest)
+
+
 _MODES = (
     _req(gate_kind="gdn"),
     _req(gate_kind="kda", state_dtype="f32"),
@@ -173,7 +186,11 @@ def test_every_canonical_configuration_is_registered_once(req):
     ]
     for spec_id, rows in by_tile.items():
         kernel = rows[0].spec.kernel_spec
-        assert len(rows) == _expected_configs_per_tile(req, kernel), spec_id
+        expected = _expected_configs_per_tile(req, kernel)
+        if _every_configuration_fits(kernel):
+            assert len(rows) == expected, spec_id
+        else:
+            assert len(rows) < expected, spec_id
         # The tile's base configuration (no knobs) leads its rows and is what
         # an unknobbed pin of the tile selects.
         assert rows[0].spec.knobs == (), spec_id
@@ -352,24 +369,33 @@ def test_row_loads_is_one_configuration_per_order_auto_does_not_choose():
     """On a single-wave fuse_conv tile, a forced order that is auto's own (for
     its knobs and waves_per_eu) is dropped like an out-of-scope knob, and the
     other one is a configuration of its own; at every waves_per_eu value the
-    walk lists the latter and never lists auto's kernel twice."""
+    walk lists the latter where is_valid_spec admits it and never lists auto's
+    kernel twice. Loaded first, the tile's state fits only under a floor of 1,
+    so that floor stands for every floor in the pins."""
     req = _req(gate_kind="kda", state_dtype="f32", **_FUSED)
     spec_id = "kda_nw1_wtk8_bpv1"
 
     def pin(**knobs):
         return dispatch_gdn_decode(replace(req, spec_id=spec_id, tuning_knobs=knobs))
 
+    def first_fits(waves_per_eu):
+        loaded_first = replace(
+            pin().spec.kernel_spec, waves_per_eu=waves_per_eu, row_loads="first"
+        )
+        return register_demand(loaded_first) <= register_budget(loaded_first)
+
+    assert first_fits(1) and not first_fits(2)
     co = {"conv_once": True}
     for restated, base in (
         ({"row_loads": "late"}, {}),
         ({**co, "row_loads": "first"}, co),
-        ({**co, "row_loads": "late", "waves_per_eu": 4}, {**co, "waves_per_eu": 4}),
+        ({**co, "row_loads": "late", "waves_per_eu": 1}, {**co, "waves_per_eu": 1}),
     ):
         assert pin(**restated).spec == pin(**base).spec, restated
     for forced, base in (
         ({"row_loads": "first"}, {}),
         ({**co, "row_loads": "late"}, co),
-        ({**co, "row_loads": "first", "waves_per_eu": 4}, {**co, "waves_per_eu": 4}),
+        ({**co, "row_loads": "first", "waves_per_eu": 1}, {**co, "waves_per_eu": 1}),
     ):
         got = pin(**forced)
         assert dict(got.spec.knobs) == forced, forced
@@ -388,7 +414,10 @@ def test_row_loads_is_one_configuration_per_order_auto_does_not_choose():
                 ).add(knobs.get("row_loads", "auto"))
         want = {(False, 0): {"auto", "first"}, (True, 0): {"auto", "late"}}
         for wpe in floors:
-            want[(False, wpe)] = want[(True, wpe)] = {"auto", "first"}
+            # Under a floor auto loads late; only its streamed rows remain where
+            # the state loaded first does not fit.
+            orders = {"auto", "first"} if first_fits(wpe) else {"auto"}
+            want[(False, wpe)] = want[(True, wpe)] = orders
         assert listed == want, level
 
 

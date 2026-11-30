@@ -196,10 +196,14 @@ set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-worker
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
 # filter leaves out the tests marked gpu, which launch GPU work;
-# rocke_platform_gpu_pytest runs them, with the same per-test limit.
+# rocke_platform_gpu_pytest runs them, with the same per-test limit. Like the
+# GPU entries, each part loads rocke.tests.item_time_limit, so a test that
+# declares its slowest measured CI time (the rocke_measured_seconds mark, e.g.
+# a host compile on Windows) raises its own limit and no other.
 set(_ROCKE_PLATFORM_PYTEST_MARKERS "not integration and not gpu")
 set(_ROCKE_PLATFORM_PYTEST_GPU_MARKERS "gpu and not integration")
 set(_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT "--timeout=60")
+set(_ROCKE_PLATFORM_PYTEST_ITEM_TIME_LIMIT_PLUGIN -p rocke.tests.item_time_limit)
 
 # Return the installed-CTestTestfile text that registers rocke_pytest_<part>,
 # one part of the platform pytest suite. The remaining arguments are the part's
@@ -217,6 +221,7 @@ function(rocke_platform_pytest_entry out_var part)
   rocke_installed_pytest_entry(_entry "rocke_pytest_${part}" WORKERS
     ARGUMENTS ${_pytest_argument_list}
               -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+              ${_ROCKE_PLATFORM_PYTEST_ITEM_TIME_LIMIT_PLUGIN}
     LABELS ckc python standard
     ENVIRONMENT "\${_rocke_platform_pytest_environment}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
@@ -477,6 +482,8 @@ set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
 # C++ test targets are orchestrated from tests/CMakeLists.txt and registered in
 # concern-owned tests/cmake/*.cmake fragments.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+  # Home of parity_stdio.h, which every native parity emitter includes.
+  set(ROCKE_PARITY_STDIO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/parity")
   add_subdirectory(tests)
 endif()
 

@@ -14,9 +14,10 @@ pins byte for byte. Every knob in ``KNOBS`` also runs at DK = DV = 64 and 256,
 and ``out_lds`` at DV = 256 and 512 and with two store rounds. ``row_loads``,
 which only applies to single-wave ``fuse_conv`` tiles, has its own tests: each
 forced order on every such BPV=1 tile at DK = DV = 128, and on a set of them at
-DK = DV = 64 and 256 and with an f16 state; every pair at DK = DV = 256, whose
-kernels compile slowly, is an exhaustive test, which only the comprehensive
-tier runs. All eleven knobs also run at once.
+DK = DV = 64 and with an f16 state; at DK = DV = 256, where is_valid_spec
+refuses every forced order (the state does not fit one wave's registers), the
+single-wave kernels it admits run against the reference. All eleven knobs also
+run at once.
 
 The sweeps above use bf16 I/O. f16 I/O runs every knob with a bf16 and an
 f32 state on the default tile, the reference path and the fused (4,16,1) tile
@@ -36,7 +37,6 @@ Needs a real gfx950; marked ``gpu`` and skipped elsewhere.
 from __future__ import annotations
 
 import dataclasses as dc
-from collections.abc import Callable
 from itertools import product
 
 import numpy as np
@@ -45,6 +45,13 @@ from rocke.core.dtypes import dtype_info
 from rocke.numeric import storage
 from rocke.tests.gpu import probe_device_arch
 from rocke.tests.lanes import arch_skip_reason
+
+from ._gdn_row_loads import (
+    FUSED_HEADS,
+    row_loads_auto,
+    row_loads_forced,
+    row_loads_variants,
+)
 
 ARCH = "gfx950"
 
@@ -68,7 +75,6 @@ KNOBS = {
     "out_lds": dict(out_lds=True),
     "waves_per_eu": dict(waves_per_eu=4),
 }
-_FUSED_HEADS = dict(num_k_heads=16, num_v_heads=16)
 
 
 def _plain_tiles():
@@ -110,7 +116,7 @@ def _knob_specs(knob, gate, fused, state_dtype):
 
     base = dict(gate_kind=gate, state_dtype=state_dtype, **KNOBS[knob])
     if fused:
-        heads = _FUSED_HEADS
+        heads = FUSED_HEADS
         tiles = _fused_tiles()
         # conv only, norm only, both: each fused knob runs on every mode it
         # accepts.
@@ -191,13 +197,17 @@ def test_xcd_remap_on_a_grid_that_is_not_a_multiple_of_8(fused, batch):
 def test_every_knob_together(gate, state_dtype):
     """All eleven knobs on at once, at the fused (4,16,1) and (1,16,1) tiles
     (``row_loads`` forces ``"first"``, the order auto does not choose there;
-    it changes code only on the one-wave tile)."""
+    it changes code only on the one-wave tile). The one wave's state, loaded
+    first, does not fit the registers of a waves_per_eu=4 wave
+    (is_valid_spec refuses it), so its floor is 1."""
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     for nw in (1, 4):
         knobs = {"row_loads": "first"}
         for kw in KNOBS.values():
             knobs.update(kw)
+        if nw == 1:
+            knobs["waves_per_eu"] = 1
         spec = dc.replace(
             GdnDecodeSpec(),
             num_k_heads=16,
@@ -256,16 +266,26 @@ def _assert_bitwise(spec, knob):
     Blind spot: with f16 output, a bug in those kernels that moves ``out`` by
     at most one ulp passes here. The bf16-output comparisons run the same IR
     bit for bit and are the guard for that."""
-    default = spec.__class__()
     out_ulps = int(
         spec.dtype == "f16"
         and (knob == "out_lds" or (knob == "conv_once" and spec.fuse_out_norm))
     )
-    _assert_same_bits(
-        dc.replace(spec, **{k: getattr(default, k) for k in KNOBS[knob]}),
-        spec,
-        out_ulps=out_ulps,
-    )
+    _assert_same_bits(_knob_off(spec, knob), spec, out_ulps=out_ulps)
+
+
+def _knob_off(spec, knob):
+    """``spec`` with ``knob`` back at its default."""
+    default = spec.__class__()
+    return dc.replace(spec, **{k: getattr(default, k) for k in KNOBS[knob]})
+
+
+def _has_knob_off_twin(spec, knob) -> bool:
+    """Whether is_valid_spec admits ``spec`` with ``knob`` off, the twin
+    ``_assert_bitwise`` compares it with. On one wave, stream_rows can fit a
+    state that the knob-off kernel, loading every row first, cannot."""
+    from kernels.gfx950.gdn_decode import is_valid_spec
+
+    return is_valid_spec(_knob_off(spec, knob), arch=ARCH)[0]
 
 
 def _assert_same_bits(off, spec, *, batch=3, out_ulps=0, state_ulps=0):
@@ -305,6 +325,7 @@ def test_knob_output_is_bitwise_the_knob_off_output(knob, gate, state_dtype):
         s
         for fused in (False, True)
         for s in _knob_specs(knob, gate, fused, state_dtype)
+        if _has_knob_off_twin(s, knob)
     ]
     assert specs, (knob, gate, state_dtype)
     for spec in specs:
@@ -375,7 +396,7 @@ def test_knob_at_other_head_dims(knob, head_dim, gate, state_dtype):
     cands = [dc.replace(base, num_warps=pw, warp_threads_k=pk, blocks_per_v_dim=pb)] + [
         dc.replace(
             base,
-            **_FUSED_HEADS,
+            **FUSED_HEADS,
             num_warps=fw,
             warp_threads_k=fk,
             blocks_per_v_dim=fb,
@@ -388,7 +409,7 @@ def test_knob_at_other_head_dims(knob, head_dim, gate, state_dtype):
     assert specs or (knob == "interleave_cols" and state_dtype != "f32")
     for spec in specs:
         _assert_exact(spec, 3)
-        if knob in _BITWISE_KNOBS:
+        if knob in _BITWISE_KNOBS and _has_knob_off_twin(spec, knob):
             _assert_bitwise(spec, knob)
 
 
@@ -456,7 +477,7 @@ def _f16_io_specs(knob, gate, state_dtype):
     cands = [base, dc.replace(base, simple=True)] + [
         dc.replace(
             base,
-            **_FUSED_HEADS,
+            **FUSED_HEADS,
             num_warps=4,
             warp_threads_k=16,
             blocks_per_v_dim=1,
@@ -491,7 +512,7 @@ def test_knob_with_f16_io(knob, state_dtype, gate):
     one ulp where ``_assert_bitwise`` allows it)."""
     for spec in _f16_io_specs(knob, gate, state_dtype):
         _assert_exact(spec, 3)
-        if knob in _BITWISE_KNOBS:
+        if knob in _BITWISE_KNOBS and _has_knob_off_twin(spec, knob):
             _assert_bitwise(spec, knob)
 
 
@@ -507,72 +528,34 @@ def test_knob_with_f16_state(knob, gate):
         _assert_exact(spec, 3)
 
 
-def _row_loads_variants(state_dtype):
-    """The knob sets a row_loads pair runs with, by name: none, conv_once
-    (auto loads first at DK = DV = 128, WTK 4 / 8), conv_once under a
-    waves_per_eu floor, and conv_once with the register-heavy knobs."""
-    return {
-        "plain": {},
-        "conv_once": dict(conv_once=True),
-        "conv_once_wpe4": dict(conv_once=True, waves_per_eu=4),
-        "heavy": dict(
-            conv_once=True,
-            stream_rows=True,
-            dpp_reduce=True,
-            interleave_cols=state_dtype == "f32",
-            state_load_hint="streaming",
-            state_store_hint="streaming",
-        ),
-    }
-
-
 def _row_loads_pair(gate, state_dtype, head_dim, dtype, wtk, norm, variant):
-    """(auto spec, the same spec forced to the order auto does not choose) on
-    the single-wave BPV=1 fused tile with ``wtk`` K lanes, with fuse_conv, the
-    per-lane norm when ``norm`` and the knobs of ``variant``
-    (``_row_loads_variants``); None where the auto spec is not valid."""
-    from kernels.gfx950.gdn_decode import (
-        GdnDecodeSpec,
-        auto_late_row_inputs,
-        is_valid_spec,
-        row_loads_overrides,
+    """(``row_loads_auto``, the same spec forced to the order auto does not
+    choose); None where is_valid_spec refuses either of them."""
+    return _row_loads_pair_of(
+        row_loads_auto(gate, state_dtype, head_dim, dtype, wtk, norm, variant)
     )
 
-    auto = dc.replace(
-        GdnDecodeSpec(),
-        **_FUSED_HEADS,
-        num_warps=1,
-        warp_threads_k=wtk,
-        blocks_per_v_dim=1,
-        **_row_loads_variants(state_dtype)[variant],
-        head_k_dim=head_dim,
-        head_v_dim=head_dim,
-        dtype=dtype,
-        gate_kind=gate,
-        state_dtype=state_dtype,
-        fuse_conv=True,
-        fuse_out_norm=norm,
-    )
+
+def _row_loads_pair_of(auto):
+    """(``auto``, ``auto`` forced to the order it does not choose); None where
+    is_valid_spec refuses either of them."""
+    from kernels.gfx950.gdn_decode import is_valid_spec
+
     if not is_valid_spec(auto, arch=ARCH)[0]:
         return None
-    order = "first" if auto_late_row_inputs(auto) else "late"
-    forced = dc.replace(auto, row_loads=order)
-    assert row_loads_overrides(forced), forced.kernel_name()
+    forced = row_loads_forced(auto)
+    if not is_valid_spec(forced, arch=ARCH)[0]:
+        return None
     return auto, forced
 
 
-def _row_loads_pairs(
-    gate, state_dtype, head_dim=128, dtype="bf16", wtks=None, keep=None
-):
+def _row_loads_pairs(gate, state_dtype, head_dim=128, dtype="bf16", wtks=None):
     """Every valid ``_row_loads_pair`` on the single-wave BPV=1 fused tiles (or
-    those with ``wtks`` K lanes), with the norm off and on, in each variant;
-    with ``keep``, only the (norm, variant name) rows it returns True for."""
+    those with ``wtks`` K lanes), with the norm off and on, in each variant."""
     if wtks is None:
         wtks = [t["warp_threads_k"] for t in _fused_tiles() if t["num_warps"] == 1]
     for wtk in wtks:
-        for norm, variant in product((False, True), _row_loads_variants(state_dtype)):
-            if keep is not None and not keep(norm, variant):
-                continue
+        for norm, variant in product((False, True), row_loads_variants(state_dtype)):
             pair = _row_loads_pair(
                 gate, state_dtype, head_dim, dtype, wtk, norm, variant
             )
@@ -589,6 +572,19 @@ def _assert_row_loads_pair(auto, forced):
     _assert_same_bits(auto, forced, state_ulps=ulps)
 
 
+# Pairs per (gate, state dtype) at DK = DV = 128: WTK 1, 2, 4, 8 and 16 (32
+# needs DK >= 256) x two fused modes x the variants is_valid_spec admits.
+# conv_once_wpe4 is refused on every tile (its state, loaded ahead of the math,
+# does not fit the 128 registers a waves_per_eu=4 wave has), and with KDA and an
+# f32 state so is every variant at WTK 1 (test_gdn_decode_spec.py).
+_SINGLE_WAVE_PAIRS = {
+    ("gdn", "bf16"): 5 * 2 * 3,
+    ("gdn", "f32"): 5 * 2 * 3,
+    ("kda", "bf16"): 5 * 2 * 3,
+    ("kda", "f32"): 4 * 2 * 3,
+}
+
+
 @requires_gfx950
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 @pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
@@ -598,26 +594,16 @@ def test_row_loads_on_every_single_wave_fused_tile(gate, state_dtype):
     conv_once, the v conv + SiLU that consumes them, not the set of
     operations (ALGORITHM.md §4.3)."""
     pairs = list(_row_loads_pairs(gate, state_dtype))
-    # WTK 1, 2, 4, 8 and 16 (32 needs DK >= 256), two fused modes, four variants
-    assert len(pairs) == 5 * 2 * 4, len(pairs)
+    assert len(pairs) == _SINGLE_WAVE_PAIRS[gate, state_dtype], len(pairs)
     for auto, forced in pairs:
         _assert_row_loads_pair(auto, forced)
-
-
-def _norm_on_only_under_the_waves_per_eu_floor(norm, variant):
-    """The rows of the DK = DV = 256 pairs the pull-request tier runs: every
-    variant with the norm off, and the norm on only under the waves_per_eu
-    floor. The other norm-on kernels there take a minute or more each to
-    compile; ``test_row_loads_on_every_dk256_pair`` runs them."""
-    return not norm or variant == "conv_once_wpe4"
 
 
 @dc.dataclass(frozen=True)
 class _RowLoadsCase:
     """A set of row_loads pairs: DK = DV, the I/O and state dtypes, the K lanes
-    of the single-wave tiles run, the (norm, variant) rows kept (all without
-    ``keep``), the number of pairs that makes per gate, and the forced orders
-    that change code there."""
+    of the single-wave tiles run, the number of pairs that makes per gate, and
+    the forced orders that change code there."""
 
     head_dim: int
     dtype: str
@@ -625,39 +611,21 @@ class _RowLoadsCase:
     wtks: tuple[int, ...]
     pairs_per_gate: int
     orders: frozenset[str]
-    keep: Callable[[bool, str], bool] | None = None
 
 
 # Auto loads late everywhere but at DK = DV = 128 with conv_once at WTK 4 / 8,
-# so only the f16 case, at DK = DV = 128, forces "late" too. At DK = DV = 256
-# WTK 32 exists, with the xor-16 stage of the in-group sum; WTK 1 and most
-# norm-on rows there compile for minutes, so this test keeps WTK 16 and 32 and
-# the norm-on rows under the waves_per_eu floor, and
-# test_row_loads_on_every_dk256_pair runs every pair.
+# so only the f16 case, at DK = DV = 128, forces "late" too. Each case runs two
+# K lane counts x two fused modes x four variants less the conv_once_wpe4 pairs
+# is_valid_spec refuses: at WTK 1 for DK = DV = 64, at both K lane counts for
+# the f16 case. No pair exists at DK = DV = 256: one wave cannot hold its
+# state there unless it streams the rows in auto's late order, so the forced
+# order is refused (test_one_wave_streams_rows_at_dk256 runs what remains).
 _FIRST = frozenset({"first"})
 _ROW_LOADS_OTHER = {
-    "dk64": _RowLoadsCase(64, "bf16", "bf16", (1, 8), 2 * 2 * 4, _FIRST),
-    "dk64_stf32": _RowLoadsCase(64, "bf16", "f32", (1, 8), 2 * 2 * 4, _FIRST),
-    "dk256": _RowLoadsCase(
-        256,
-        "bf16",
-        "bf16",
-        (16, 32),
-        2 * (4 + 1),
-        _FIRST,
-        _norm_on_only_under_the_waves_per_eu_floor,
-    ),
-    "dk256_stf32": _RowLoadsCase(
-        256,
-        "bf16",
-        "f32",
-        (16, 32),
-        2 * (4 + 1),
-        _FIRST,
-        _norm_on_only_under_the_waves_per_eu_floor,
-    ),
+    "dk64": _RowLoadsCase(64, "bf16", "bf16", (1, 8), 2 * 2 * 4 - 2, _FIRST),
+    "dk64_stf32": _RowLoadsCase(64, "bf16", "f32", (1, 8), 2 * 2 * 4 - 2, _FIRST),
     "f16": _RowLoadsCase(
-        128, "f16", "f16", (4, 16), 2 * 2 * 4, frozenset({"first", "late"})
+        128, "f16", "f16", (4, 16), 2 * 2 * 4 - 4, frozenset({"first", "late"})
     ),
 }
 
@@ -666,17 +634,16 @@ _ROW_LOADS_OTHER = {
 @pytest.mark.parametrize("case", sorted(_ROW_LOADS_OTHER))
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 def test_row_loads_at_other_head_dims_and_an_f16_state(case, gate):
-    """The forced orders the walk lists at DK = DV = 64 and 256 (WTK 32 only
-    exists there) and with an f16 state, on a set of single-wave fused tiles:
-    against the fp32 reference and bit for bit against the auto order. With
-    an f16 state the output and conv state are bit for bit. With the per-lane
-    norm (fuse_out_norm) the compiler also folds the final f32 -> f16 rounding
-    of a state element into its FMA (v_fma_mix) for a different set of elements
-    in each order (seen in the ISA with the ROCm 7.1.0 comgr), so there the
-    state may differ by one f16 ulp; without the norm an f16 state has no
-    v_fma_mix in either order and the same number of v_pk_fma_f32 and
-    v_cvt_pk_f16_f32 (the state-rounding instructions), so the state is
-    compared bit for bit."""
+    """The forced orders the walk lists at DK = DV = 64 and with an f16
+    state, on a set of single-wave fused tiles: against the fp32 reference and
+    bit for bit against the auto order. With an f16 state the output and conv
+    state are bit for bit. With the per-lane norm (fuse_out_norm) the compiler
+    also folds the final f32 -> f16 rounding of a state element into its FMA
+    (v_fma_mix) for a different set of elements in each order (seen in the ISA
+    with the ROCm 7.1.0 comgr), so there the state may differ by one f16 ulp;
+    without the norm an f16 state has no v_fma_mix in either order and the same
+    number of v_pk_fma_f32 and v_cvt_pk_f16_f32 (the state-rounding
+    instructions), so the state is compared bit for bit."""
     row_loads = _ROW_LOADS_OTHER[case]
     pairs = list(
         _row_loads_pairs(
@@ -685,7 +652,6 @@ def test_row_loads_at_other_head_dims_and_an_f16_state(case, gate):
             row_loads.head_dim,
             row_loads.dtype,
             row_loads.wtks,
-            row_loads.keep,
         )
     )
     assert len(pairs) == row_loads.pairs_per_gate, len(pairs)
@@ -694,54 +660,45 @@ def test_row_loads_at_other_head_dims_and_an_f16_state(case, gate):
         _assert_row_loads_pair(auto, forced)
 
 
-# The slowest pair of the DK = DV = 256 sweep, in seconds, rounded up: WTK 1,
-# gdn, a bf16 state, the norm on, conv_once, measured at 366 s on gfx950 with
-# a cold COMGR cache, nearly all of it the compile of its two kernels. It marks
-# the rows whose slowest pairs take over half the GPU per-test limit: WTK 1,
-# and the norm on at WTK 16 and 32, outside the waves_per_eu floor. Every
-# other pair took under half of it.
-_DK256_SLOWEST_PAIR_SECONDS = 370
+@requires_gfx950
+@pytest.mark.parametrize("gate", ["gdn", "kda"])
+@pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
+def test_one_wave_streams_rows_at_dk256(gate, state_dtype):
+    """The single-wave fuse_conv kernels is_valid_spec admits at DK = DV =
+    256, against the fp32 reference: auto with stream_rows, which loads each
+    row's state late and holds one row at a time, alone and with the other
+    register-heavy knobs (the ``heavy`` variant), at WTK 8, 16 and 32 (the
+    xor-16 stage of the in-group sum), the norm off and on. The stream_rows-only
+    kernels at WTK 32 are the gdn_decode golden's DK = DV = 256 cases."""
+    from kernels.gfx950.gdn_decode import is_valid_spec
 
-
-def _dk256_pair_params():
-    """One param per DK = DV = 256 row_loads pair: gate, state dtype, K lanes,
-    norm and variant; the slow ones carry their measured time."""
-    slow = pytest.mark.rocke_measured_seconds(_DK256_SLOWEST_PAIR_SECONDS)
-    for gate, state_dtype, wtk, norm, variant in product(
-        ("gdn", "kda"),
-        ("bf16", "f32"),
-        (1, 16, 32),
-        (False, True),
-        _row_loads_variants("bf16"),
-    ):
-        is_slow = variant != "conv_once_wpe4" and (wtk == 1 or norm)
-        yield pytest.param(
-            gate,
-            state_dtype,
-            wtk,
-            norm,
-            variant,
-            id=f"dk256-{gate}-st{state_dtype}-k{wtk}-{'cv_rn' if norm else 'cv'}-{variant}",
-            marks=[slow] if is_slow else [],
-        )
+    for wtk, norm in product((8, 16, 32), (False, True)):
+        plain = row_loads_auto(gate, state_dtype, 256, "bf16", wtk, norm, "plain")
+        heavy = row_loads_auto(gate, state_dtype, 256, "bf16", wtk, norm, "heavy")
+        for spec in (dc.replace(plain, stream_rows=True), heavy):
+            ok, why = is_valid_spec(spec, arch=ARCH)
+            assert ok, why
+            _assert_exact(spec, 3)
 
 
 @requires_gfx950
-@pytest.mark.exhaustive
-@pytest.mark.parametrize(
-    "gate, state_dtype, wtk, norm, variant", list(_dk256_pair_params())
-)
-def test_row_loads_on_every_dk256_pair(gate, state_dtype, wtk, norm, variant):
-    """Every row_loads pair at DK = DV = 256 (3 K lanes x 2 norm modes x 4
-    variants x 2 gates x 2 state dtypes = 96), one pair per test, as
-    ``test_row_loads_at_other_head_dims_and_an_f16_state`` checks its subset.
-    Exhaustive: the comprehensive tier runs it, one CTest entry per gate (its
-    ids start ``dk256-<gate>-``)."""
-    pair = _row_loads_pair(gate, state_dtype, 256, "bf16", wtk, norm, variant)
-    assert pair is not None, (gate, state_dtype, wtk, norm, variant)
-    auto, forced = pair
-    assert forced.row_loads == "first", forced.kernel_name()
-    _assert_row_loads_pair(auto, forced)
+@pytest.mark.parametrize("gate", ["gdn", "kda"])
+@pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
+def test_row_loads_first_under_a_waves_per_eu_floor(gate, state_dtype):
+    """Under a waves_per_eu floor auto keeps the late order even where
+    conv_once would load first (DK = DV = 128, WTK 4 and 8): the forced first
+    order there, at the floor of 1 that fits one wave, against the fp32
+    reference and bit for bit against auto, the norm off and on. The KDA f32
+    pair at WTK 8 with the norm is the gdn_decode golden's floor case."""
+    for wtk, norm in product((4, 8), (False, True)):
+        auto = dc.replace(
+            row_loads_auto(gate, state_dtype, 128, "bf16", wtk, norm, "conv_once"),
+            waves_per_eu=1,
+        )
+        pair = _row_loads_pair_of(auto)
+        assert pair is not None, auto.kernel_name()
+        assert pair[1].row_loads == "first", pair[1].kernel_name()
+        _assert_row_loads_pair(*pair)
 
 
 @requires_gfx950

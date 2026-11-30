@@ -154,6 +154,8 @@ __all__ = [
     "auto_late_row_inputs",
     "late_row_inputs",
     "row_loads_overrides",
+    "register_demand",
+    "register_budget",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -467,6 +469,39 @@ def row_loads_overrides(spec: "GdnDecodeSpec") -> bool:
     the order ``auto`` does not choose. A forced order equal to auto's emits
     auto's kernel, so it adds no name token either."""
     return late_row_inputs(spec) != auto_late_row_inputs(spec)
+
+
+def register_demand(spec: "GdnDecodeSpec") -> int:
+    """Registers per lane the warp-tiled body needs live at once (an estimate).
+
+    A lane holds its ``K = head_k_dim / warp_threads_k`` columns of q and k in
+    f32 for the whole recurrence (KDA adds one decay per column), and the
+    state it owns: ``rows_per_lane`` rows of ``K`` values, loaded ahead of the
+    math (ALGORITHM.md §4.3) and kept at the state width (two 2-byte values
+    per register). Only ``stream_rows`` with the late row order consumes the
+    state one row at a time, so one f32 row is live instead::
+
+        demand = (2 or 3) * K + (rows_per_lane * K * state_bytes / 4, or K)
+    """
+    k_cols = spec.head_k_dim // spec.warp_threads_k
+    qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
+    if spec.stream_rows_on and late_row_inputs(spec):
+        return qk + k_cols
+    return qk + spec.rows_per_lane * k_cols * _ELEM_BYTES[spec.state_dtype] // 4
+
+
+def register_budget(spec: "GdnDecodeSpec", arch: str = "gfx950") -> int:
+    """Registers one lane of ``spec``'s wave can hold values in on ``arch``
+    without spilling to scratch.
+
+    ``ArchTarget.limits.vgprs``: the unified register file of a wave. The
+    kernel's math uses only the arch VGPRs, but the compiler parks values
+    that do not fit there in the AGPRs, which costs copies, not scratch. A
+    ``waves_per_eu`` floor divides the file between that many waves.
+    """
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).limits.vgprs // max(spec.waves_per_eu, 1)
 
 
 def _exp_f32(b: IRBuilder, x):
@@ -1052,6 +1087,19 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
             return (
                 False,
                 f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}",
+            )
+        # Not a correctness limit: a spec over its register budget spills, and
+        # the compiler then spends up to minutes evicting registers it cannot
+        # fit, so it is refused before any IR is built. The reference path
+        # (simple) is not modelled.
+        demand, budget = register_demand(spec), register_budget(spec, arch)
+        if demand > budget:
+            return False, (
+                f"register demand {demand} per lane exceeds the {budget} "
+                f"registers a wave has on {arch}"
+                + (f" at waves_per_eu={spec.waves_per_eu}" if spec.waves_per_eu else "")
+                + ", so the kernel would spill; use more warps or K lanes per "
+                "head, or stream_rows with the late row order"
             )
     return True, ""
 

@@ -68,9 +68,11 @@ def _auto_tiles(gate_kind: str) -> Tuple[Tuple[int, int, int], ...]:
 # tiles first, then every other tile in product order. ``auto`` falls back to
 # that order only when the case's tile is illegal for the request: the first
 # legal tile, at its base configuration. Which tile that is depends on head_k_dim
-# and head_v_dim (ALGORITHM.md §4.6). Known limitation: at head_k_dim =
-# head_v_dim = 64 or 192, which cannot split over 16 K lanes, it is (1,1,1),
-# which is register-heavy; a footprint-based fallback order is not implemented.
+# and head_v_dim (ALGORITHM.md §4.6). Known limitation: at head_k_dim = 64 or
+# 192, which cannot split over 16 K lanes, it is the first tile of the product
+# order whose registers fit (is_valid_spec refuses the tiles before it):
+# (1,1,1) at 64, a single-wave tile with more K lanes or V blocks at 192. Such
+# a tile can still spill; a footprint-based fallback order is not implemented.
 CONFIGURED_TILES_BY_GATE = {
     gate: _auto_tiles(gate)
     + tuple(t for t in _LEXICOGRAPHIC_TILES if t not in _auto_tiles(gate))
