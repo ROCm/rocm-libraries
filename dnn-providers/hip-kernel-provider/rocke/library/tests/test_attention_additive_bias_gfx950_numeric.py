@@ -19,6 +19,15 @@ skips its launch where hipcc is not on PATH, as waiting for a test environment
 that has it (``rocke.tests.compiler_tools.require_hipcc``); its route is still
 asserted there.
 
+The bias is also combined with the other features the routed kernels declare,
+on 2D and 3D: the top-left causal and no-mask alignments, attention sinks, an
+fp8 K/V cache (plus the fp8 single-batch transposed 32x32 combo) and the LSE
+output. A -inf bias group masks whole key columns, one whole query row (output
+0, LSE -inf) and, on 3D, one whole split-KV segment, which the reduce must drop
+without emptying a row. A dispatcher group binds an
+``AttentionRequest(use_attn_bias=True)`` to a gfx950 tuning candidate with
+``tensors["attn_bias"]`` and launches it through the candidate's binding.
+
 Bias addressing (element strides; Sk stride is always 1):
 ``bias[seq_idx*batch_stride + q_head*head_stride + q_local*sq_stride + k_abs]``.
 A stride of 0 broadcasts that dimension. ``q_head`` is the *query* head, so
@@ -39,13 +48,21 @@ import re
 
 import numpy as np
 import pytest
+from dispatch.attention import AttentionRequest, attention_execution_candidates
+from dispatch.attention.common import AttentionMaskType
 from kernels import UnifiedAttentionProblem, run_unified_attention_torch
+from rocke.numeric import storage
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.compiler_tools import require_hipcc
 from rocke.tests.gpu import current_device_arch, current_device_arch_in
 from rocke.tests.host_arrays import HostArray
 
-from ._attention_paged_reference import paged_attention_reference
+from ._attention_paged_reference import (
+    decode_half,
+    encode_half,
+    paged_attention_reference_with_lse,
+    round_to_half,
+)
 from ._attention_tiled_launch import launch_unified
 from ._attention_unified_support import random_half
 
@@ -155,44 +172,57 @@ def _make_inputs(
 
 
 def _make_bias(rng, mode, num_seqs, hq, max_q, max_k):
-    """Return (storage, batch_stride, head_stride, sq_stride, full_view).
+    """Return (bias_storage, batch_stride, head_stride, sq_stride, full_view).
 
     ``full_view`` is the logical ``[num_seqs, hq, max_q, max_k]`` bias the
-    reference adds; ``storage`` is the compact array the kernel reads.
+    reference adds; ``bias_storage`` is the compact array the kernel reads.
     """
     bcast_b, bcast_h, bcast_sq, pad = _BIAS_MODES[mode]
     rows = 1 if bcast_sq else max_q
     row_pitch = max_k + pad
     shape = (1 if bcast_b else num_seqs, 1 if bcast_h else hq, rows, row_pitch)
-    storage = rng.standard_normal(shape, dtype=np.float32)
+    bias_storage = rng.standard_normal(shape, dtype=np.float32)
     sq_stride = 0 if bcast_sq else row_pitch
     head_stride = 0 if bcast_h else rows * row_pitch
     batch_stride = 0 if bcast_b else (1 if bcast_h else hq) * rows * row_pitch
-    full_view = np.broadcast_to(storage[..., :max_k], (num_seqs, hq, max_q, max_k))
-    return storage, batch_stride, head_stride, sq_stride, full_view
+    full_view = np.broadcast_to(bias_storage[..., :max_k], (num_seqs, hq, max_q, max_k))
+    return bias_storage, batch_stride, head_stride, sq_stride, full_view
+
+
+def _reference_with_lse(q, k, v, block_table, seq_lens, scale, bias_full, **features):
+    """FP64 paged attention of every sequence in the kernels' order:
+    ``softcap(QK*scale) + bias``, then the mask (bottom-right causal unless
+    ``features`` say otherwise), then the softmax with any ``sinks``.
+
+    Returns O ``[total_q, hq, head_size]`` and the natural-log LSE
+    ``[total_q, hq]`` (``-inf`` for a row that sees no key, whose O is 0).
+    ``features`` are :func:`paged_attention_reference_with_lse`'s keywords."""
+    outs, lses = [], []
+    starts = itertools.accumulate([0, *(q_len for q_len, _ in seq_lens)])
+    for i, ((q_len, kv_len), start) in enumerate(zip(seq_lens, starts)):
+        out, lse = paged_attention_reference_with_lse(
+            q[start : start + q_len],
+            k,
+            v,
+            kv_len,
+            block_table[i],
+            scale,
+            score_bias=(
+                None if bias_full is None else bias_full[i, :, :q_len, :kv_len]
+            ),
+            **features,
+        )
+        outs.append(out)
+        lses.append(lse)
+    return np.concatenate(outs), np.concatenate(lses)
 
 
 def _reference(q, k, v, block_table, seq_lens, scale, bias_full, **features):
-    """FP64 paged attention (bottom-right causal) in the kernels' order:
-    ``softcap(QK*scale) + bias``, then the causal and sliding-window masks."""
-    outs = []
-    starts = itertools.accumulate([0, *(q_len for q_len, _ in seq_lens)])
-    for i, ((q_len, kv_len), start) in enumerate(zip(seq_lens, starts)):
-        outs.append(
-            paged_attention_reference(
-                q[start : start + q_len],
-                k,
-                v,
-                kv_len,
-                block_table[i],
-                scale,
-                score_bias=(
-                    None if bias_full is None else bias_full[i, :, :q_len, :kv_len]
-                ),
-                **features,
-            )
-        )
-    return np.concatenate(outs)
+    """The output of :func:`_reference_with_lse` alone."""
+    out, _ = _reference_with_lse(
+        q, k, v, block_table, seq_lens, scale, bias_full, **features
+    )
+    return out
 
 
 def _bias_inside_softcap_reference(
@@ -269,7 +299,7 @@ def _check_case(
     max_q = max(s[0] for s in seq_lens)
     max_k = max(s[1] for s in seq_lens)
     scale = head_size**-0.5
-    storage, b_stride, h_stride, sq_stride, bias_full = _make_bias(
+    bias_storage, b_stride, h_stride, sq_stride, bias_full = _make_bias(
         rng, bias_mode, len(seq_lens), hq, max_q, max_k
     )
 
@@ -310,7 +340,7 @@ def _check_case(
         kv_lens=[s[1] for s in seq_lens],
         backend=backend,
         softcap=softcap,
-        additive_bias=DeviceArray(storage),
+        additive_bias=DeviceArray(bias_storage),
         additive_bias_batch_stride=b_stride,
         additive_bias_head_stride=h_stride,
         additive_bias_sq_stride=sq_stride,
@@ -375,6 +405,342 @@ def test_additive_bias_combo_cohort_matches_reference(gfx950, heads, bias_mode):
         block_size=32,
         spec_knobs=_COMBO_KNOBS,
     )
+
+
+# Bias combined with the other features the routed candidates declare: the
+# top-left causal and no-mask alignments, attention sinks, an fp8 K/V cache and
+# the LSE output (2D and split-KV). feature -> (problem fields, paths).
+_FEATURES = {
+    "top_left": ({"causal_top_left": True, "right_bound": 0}, ("2d", "3d")),
+    "no_mask": ({"right_bound": -1}, ("2d", "3d")),
+    "sinks": ({"use_sinks": True}, ("2d", "3d")),
+    "fp8_kv": ({"use_fp8": True}, ("2d", "3d")),
+    "lse": ({"emit_lse": True}, ("2d", "3d")),
+}
+_FEATURE_PATHS = {
+    "2d": ("tiled", [(37, 101), (64, 64), (5, 130)]),
+    "3d": ("3d", [(4, 300), (16, 517), (1, 64)]),
+}
+_FEATURE_CASES = [
+    (feature, path) for feature, (_, paths) in _FEATURES.items() for path in paths
+]
+_FP8_K_SCALE, _FP8_V_SCALE = 0.5, 0.25
+_FP8_KV_DTYPE = "fp8e4m3"  # OCP e4m3: gfx950 reads no fnuz cache
+
+
+def _fp8_cache(cache, scale):
+    """``cache / scale`` quantised to fp8: the device array the kernel reads and
+    the float32 values it dequantises them to (codes * ``scale``)."""
+    codes = storage.encode(cache / scale, _FP8_KV_DTYPE)
+    return (
+        DeviceArray(codes, _FP8_KV_DTYPE),
+        storage.decode(codes, _FP8_KV_DTYPE) * scale,
+    )
+
+
+def _nan_lse(total_q, hq):
+    """A caller-owned LSE output ``[total_q, hq, 1]`` that starts as NaN, so a
+    row the kernel does not write fails the comparison."""
+    return DeviceArray(np.full((total_q, hq, 1), np.nan, np.float32))
+
+
+def _check_lse(label, lse, ref_lse, tol):
+    """The kernel's LSE ``[total_q, hq, 1]`` against the reference's
+    ``[total_q, hq]``: no NaN, ``-inf`` on exactly the rows that see no key,
+    and within ``tol`` everywhere else."""
+    lse = lse[..., 0]
+    assert not np.isnan(lse).any(), f"{label}: NaN in the LSE"
+    empty = np.isneginf(ref_lse)
+    assert np.array_equal(np.isneginf(lse), empty), f"{label}: -inf LSE rows differ"
+    lse_err = float(np.abs(lse[~empty] - ref_lse[~empty]).max())
+    assert lse_err < tol, f"{label}: LSE max_abs={lse_err:.3e} >= {tol}"
+
+
+def _check_feature_case(
+    feature,
+    path,
+    dtype,
+    bias_mode,
+    heads,
+    *,
+    seq_lens=None,
+    head_size=_HEAD_SIZE,
+    block_size=_BLOCK_SIZE,
+):
+    fields, _ = _FEATURES[feature]
+    backend, default_lens = _FEATURE_PATHS[path]
+    seq_lens = seq_lens or default_lens
+    hq, hkv = {**_HEADS, **_COMBO_HEADS}[heads]
+    q, k, v, block_table, rng = _make_inputs(
+        seq_lens, hq, hkv, dtype, head_size=head_size, block_size=block_size
+    )
+    k_scale = v_scale = 1.0
+    k_dev, v_dev = k, v
+    if fields.get("use_fp8"):
+        # Quantise the cache; the reference reads the same dequantised values.
+        k_scale, v_scale = _FP8_K_SCALE, _FP8_V_SCALE
+        k_dev, k = _fp8_cache(k, k_scale)
+        v_dev, v = _fp8_cache(v, v_scale)
+    max_q = max(s[0] for s in seq_lens)
+    max_k = max(s[1] for s in seq_lens)
+    scale = head_size**-0.5
+    bias_storage, b_stride, h_stride, sq_stride, bias_full = _make_bias(
+        rng, bias_mode, len(seq_lens), hq, max_q, max_k
+    )
+    # The kernels read one sink logit per query head in the Q dtype.
+    sinks = (
+        round_to_half(rng.standard_normal(hq, dtype=np.float32) + 2.0, dtype)
+        if fields.get("use_sinks")
+        else None
+    )
+    problem = UnifiedAttentionProblem(
+        total_q=q.shape[0],
+        num_seqs=len(seq_lens),
+        num_query_heads=hq,
+        num_kv_heads=hkv,
+        head_size=head_size,
+        block_size=block_size,
+        max_seqlen_q=max_q,
+        max_seqlen_k=max_k,
+        dtype=dtype,
+        use_additive_bias=True,
+        num_kv_blocks=int(k.shape[0]),
+        **fields,
+    )
+    lse = _nan_lse(q.shape[0], hq) if fields.get("emit_lse") else None
+    out = launch_unified(
+        problem,
+        q,
+        k_dev,
+        v_dev,
+        block_table,
+        scale,
+        q_lens=[s[0] for s in seq_lens],
+        kv_lens=[s[1] for s in seq_lens],
+        backend=backend,
+        sinks=sinks,
+        additive_bias=DeviceArray(bias_storage),
+        additive_bias_batch_stride=b_stride,
+        additive_bias_head_stride=h_stride,
+        additive_bias_sq_stride=sq_stride,
+        k_scale=k_scale,
+        v_scale=v_scale,
+        lse=lse,
+    )
+
+    feats = {
+        "top_left": bool(fields.get("causal_top_left", False)),
+        "right_bound": int(fields.get("right_bound", 0)),
+        "sinks": sinks,
+    }
+    ref_args = (q, k, v, block_table, seq_lens, scale)
+    ref, ref_lse = _reference_with_lse(*ref_args, bias_full, **feats)
+    ref_nobias = _reference(*ref_args, None, **feats)
+    tol = _TOL[dtype]
+    label = f"{feature}/{path}/{dtype}/{bias_mode}/{heads}"
+    max_abs = float(np.abs(ref - out).max())
+    assert max_abs < tol, f"{label}: max_abs={max_abs:.3e} >= {tol}"
+    shift = float(np.abs(ref - ref_nobias).max())
+    assert shift > 10 * tol, f"{label}: bias too weak to observe (shift={shift:.3e})"
+    if lse is not None:
+        _check_lse(label, lse.read(), ref_lse, tol)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("heads", sorted(_HEADS))
+@pytest.mark.parametrize("bias_mode", _EXTRA_BIAS_MODES)
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize(("feature", "path"), _FEATURE_CASES)
+def test_additive_bias_with_more_features_matches_reference(
+    gfx950, feature, path, dtype, bias_mode, heads
+):
+    _check_feature_case(feature, path, dtype, bias_mode, heads)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_additive_bias_fp8_single_batch_combo_matches_reference(gfx950, head_size):
+    # The fp8 K/V single-batch cohort (d64/d128, block 64, 64/8 heads) takes the
+    # transposed 32x32 combo; bias must turn its mask-once/mask-limit opts off.
+    _check_feature_case(
+        "fp8_kv",
+        "2d",
+        "bf16",
+        "full_padded_sq",
+        "gqa8_h64",
+        seq_lens=[(384, 640)],
+        head_size=head_size,
+        block_size=64,
+    )
+
+
+# -inf bias entries: whole key columns, one fully masked query row, and on 3D
+# one whole split-KV segment. case -> (backend, seq_lens, emit_lse).
+_NEG_INF_CASES = {
+    "2d": ("tiled", [(37, 101), (64, 64), (5, 130)], False),
+    "2d_transposed32": ("tiled", [(300, 420), (512, 512)], False),
+    "2d_lse": ("tiled", [(37, 101), (64, 64), (5, 130)], True),
+    "3d": ("3d", [(1, 300), (3, 517), (1, 64)], False),
+    "3d_lse": ("3d", [(1, 300), (3, 517), (1, 64)], True),
+}
+
+
+def _neg_inf_bias(rng, problem, backend, seq_lens, hq, max_q, max_k):
+    """A full-layout ``[num_seqs, hq, max_q, max_k]`` bias with -inf entries;
+    returns (bias, masked segment).
+
+    The segment is ``(seq, first key, end key)`` of split-KV segment 1 of the
+    longest sequence on 3D (segments cover ``cdiv(kv_len, num_segments * T)``
+    tiles of ``T`` keys), else None."""
+    bias = rng.standard_normal((len(seq_lens), hq, max_q, max_k), dtype=np.float32)
+    bias[:, :, :, [0, 7]] = -np.inf
+    bias[0, :, 0, :] = -np.inf
+    if backend != "3d":
+        return bias, None
+    from kernels.common.attention_unified import _tiled_3d_spec_from_problem
+
+    spec = _tiled_3d_spec_from_problem(problem, "gfx950")
+    seq = max(range(len(seq_lens)), key=lambda i: seq_lens[i][1])
+    kv_len = seq_lens[seq][1]
+    seg_keys = -(-kv_len // (spec.num_segments * spec.tile_size)) * spec.tile_size
+    assert 2 * seg_keys <= kv_len, (seg_keys, kv_len)
+    bias[seq, :, :, seg_keys : 2 * seg_keys] = -np.inf
+    return bias, (seq, seg_keys, 2 * seg_keys)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("case", list(_NEG_INF_CASES))
+def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
+    backend, seq_lens, emit_lse = _NEG_INF_CASES[case]
+    hq, hkv = _HEADS["gqa"]
+    q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
+    max_q = max(s[0] for s in seq_lens)
+    max_k = max(s[1] for s in seq_lens)
+    scale = _HEAD_SIZE**-0.5
+    problem = UnifiedAttentionProblem(
+        total_q=q.shape[0],
+        num_seqs=len(seq_lens),
+        num_query_heads=hq,
+        num_kv_heads=hkv,
+        head_size=_HEAD_SIZE,
+        block_size=_BLOCK_SIZE,
+        max_seqlen_q=max_q,
+        max_seqlen_k=max_k,
+        dtype=dtype,
+        use_additive_bias=True,
+        num_kv_blocks=int(k.shape[0]),
+        emit_lse=emit_lse,
+    )
+    bias, segment = _neg_inf_bias(rng, problem, backend, seq_lens, hq, max_q, max_k)
+    lse = _nan_lse(q.shape[0], hq) if emit_lse else None
+    out = launch_unified(
+        problem,
+        q,
+        k,
+        v,
+        block_table,
+        scale,
+        q_lens=[s[0] for s in seq_lens],
+        kv_lens=[s[1] for s in seq_lens],
+        backend=backend,
+        additive_bias=DeviceArray(bias),
+        additive_bias_batch_stride=hq * max_q * max_k,
+        additive_bias_head_stride=max_q * max_k,
+        additive_bias_sq_stride=max_k,
+        lse=lse,
+    )
+
+    ref, ref_lse = _reference_with_lse(q, k, v, block_table, seq_lens, scale, bias)
+    empty = np.isneginf(ref_lse)
+    label = f"{case}/{dtype}"
+    assert empty.any(), f"{label}: no fully masked row"
+    assert not np.isnan(out).any(), f"{label}: NaN in the output"
+    assert np.array_equal(out[empty], np.zeros_like(out[empty])), label
+    max_abs = float(np.abs(ref - out)[~empty].max())
+    assert max_abs < _TOL[dtype], f"{label}: max_abs={max_abs:.3e}"
+    if segment is not None:
+        # The masked segment is a whole one, yet the sequence's rows still see
+        # keys elsewhere, so the reduce must drop that segment, not the rows.
+        seq, _, _ = segment
+        start = sum(s[0] for s in seq_lens[:seq])
+        rows = slice(start, start + seq_lens[seq][0])
+        assert not empty[rows].any(), f"{label}: masked segment emptied a row"
+    if lse is not None:
+        _check_lse(label, lse.read(), ref_lse, _TOL[dtype])
+
+
+# Dispatcher lane: an AttentionRequest(use_attn_bias=True) pinned to a gfx950
+# tuning geometry, bound with tensors["attn_bias"] and launched through the
+# candidate's binding. One geometry per score path.
+_DISPATCH_GEOMETRIES = (
+    "attention_gfx950_u2d_narrow_nw2_mw16_t4xb_llvm",
+    "attention_gfx950_u2d_transposed32_nw2_mw32_t2xb_llvm",
+    "attention_gfx950_u3d_splitkv_seg8_t1xb",
+)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bias_shape", ["full", "key_padding"])
+@pytest.mark.parametrize("geometry", _DISPATCH_GEOMETRIES)
+def test_dispatched_attn_bias_matches_reference(gfx950, geometry, bias_shape):
+    batch, seqlen_q, seqlen_k, hq, hkv, dtype = 2, 96, 200, 8, 2, "bf16"
+    seq_lens = [(seqlen_q, seqlen_k)] * batch
+    q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
+    shape = (batch, hq, seqlen_q, seqlen_k)
+    if bias_shape == "key_padding":
+        shape = (batch, 1, 1, seqlen_k)
+    bias = rng.standard_normal(shape, dtype=np.float32)
+
+    candidate = next(
+        c for c in attention_execution_candidates() if c.name.startswith(geometry)
+    )
+    request = AttentionRequest(
+        batch=batch,
+        nhead_q=hq,
+        nhead_k=hkv,
+        seqlen_q=seqlen_q,
+        seqlen_k=seqlen_k,
+        hdim_q=_HEAD_SIZE,
+        hdim_v=_HEAD_SIZE,
+        kv_block_size=_BLOCK_SIZE,
+        arch="gfx950",
+        dtype=dtype,
+        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        use_attn_bias=True,
+        algorithm=candidate.algorithm,
+        spec_id=candidate.spec_id,
+    )
+    ok, why = candidate.admits(request)
+    assert ok, why
+    spec = candidate.select_spec(request)
+    assert spec.kernel_spec.use_additive_bias
+    # Every output byte starts as NaN, so an element the kernel skips fails.
+    out = DeviceArray(encode_half(np.full(q.shape, np.nan, np.float32), dtype), dtype)
+    tensors = {
+        "q": DeviceArray(encode_half(q, dtype), dtype),
+        "k": DeviceArray(encode_half(k, dtype), dtype),
+        "v": DeviceArray(encode_half(v, dtype), dtype),
+        "out": out,
+        "cu_seqlens_q": DeviceArray(
+            np.array([0, *itertools.accumulate(s[0] for s in seq_lens)], np.int32)
+        ),
+        "seqused_k": DeviceArray(np.array([s[1] for s in seq_lens], np.int32)),
+        "block_table": DeviceArray(block_table),
+        "attn_bias": DeviceArray(bias),
+    }
+    candidate.bound_torch(request, spec, tensors).launch()
+
+    scale = _HEAD_SIZE**-0.5
+    bias_full = np.broadcast_to(bias, (batch, hq, seqlen_q, seqlen_k))
+    ref_args = (q, k, v, block_table, seq_lens, scale)
+    ref = _reference(*ref_args, bias_full)
+    got = decode_half(out.read(), dtype)
+    tol = _TOL[dtype]
+    max_abs = float(np.abs(ref - got).max())
+    assert max_abs < tol, f"{geometry}/{bias_shape}: max_abs={max_abs:.3e} >= {tol}"
+    shift = float(np.abs(ref - _reference(*ref_args, None)).max())
+    assert shift > 10 * tol, f"bias too weak to be observable (shift={shift:.3e})"
 
 
 # Host-side argument validation. These raise before any compile or launch, so
