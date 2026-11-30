@@ -122,6 +122,7 @@ __all__ = [
     "retain_for_stream",
     "synchronize_and_release",
     "time_launches",
+    "use_runtime",
 ]
 
 
@@ -332,13 +333,36 @@ class WorkspaceSpec:
 # (everything lives on HIP itself); subclassing Runtime to add hooks
 # would still share the singleton.
 _HIP_RUNTIME: Optional[Runtime] = None
+# The runtime use_runtime routes this module's calls to, in its scope.
+_runtime_override: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar(
+    "rocke_launcher_runtime_override", default=None
+)
 
 
 def _runtime() -> Runtime:
     global _HIP_RUNTIME
+    override = _runtime_override.get()
+    if override is not None:
+        return override
     if _HIP_RUNTIME is None:
         _HIP_RUNTIME = Runtime()
     return _HIP_RUNTIME
+
+
+@contextmanager
+def use_runtime(runtime: Any) -> "Iterator[None]":
+    """Context: every launch, allocation and stream call of this module inside
+    goes to ``runtime`` instead of the process's HIP :class:`Runtime`.
+
+    ``runtime`` provides the :class:`Runtime` methods those calls use (for
+    example a recorder that captures launches without a GPU). The previous
+    runtime is back on exit, also when the body raises; scopes nest, and
+    each thread or task sees only its own (a context variable)."""
+    token = _runtime_override.set(runtime)
+    try:
+        yield
+    finally:
+        _runtime_override.reset(token)
 
 
 def retain_for_stream(stream: int, *objects: Any) -> None:
