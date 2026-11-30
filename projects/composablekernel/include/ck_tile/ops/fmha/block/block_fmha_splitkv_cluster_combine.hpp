@@ -70,6 +70,15 @@ struct BlockFmhaSplitKVClusterCombine
     {
         if(num_splits > 1)
             cluster_sync_memory();
+        else
+        {
+            // one split (with an LSE output): the rows were stored by the other waves of this
+            // workgroup
+            buffer_store_fence(0);
+            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+            __builtin_amdgcn_s_barrier();
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+        }
         // the splits padded to a power of two, so that a thread's loads are a constant count
         const auto combine = [&](auto n) {
             constexpr index_t kParts = decltype(n)::value;
