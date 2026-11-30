@@ -1182,6 +1182,25 @@ def _oneSidedLiveSets(kernel, fuse, scale, numWaves):
             for tc in ("A", "B", scale)}
 
 
+def _keepTailLoop(tail):
+    """Context that keeps the K tail loop of an MX TDMFuse 1-3 kernel (tail folding off) when tail is set."""
+    import contextlib
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    if not tail:
+        return contextlib.nullcontext()
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldMixedSets", lambda state: False)
+
+    @contextlib.contextmanager
+    def ctx():
+        try:
+            yield
+        finally:
+            mp.undo()
+    return ctx()
+
+
 def _oneSidedDead(scale):
     return "MXSB" if scale == "MXSA" else "MXSA"
 
@@ -1194,21 +1213,23 @@ def oneSidedKernel(gfx1250_iim, tmp_path_factory):
     root = tmp_path_factory.mktemp("tdm_onesided_mx")
     kernels = {}
 
-    def emit(fuse, scale, numWaves):
+    def emit(fuse, scale, numWaves, tail=False):
+        # tail=True keeps the K tail loop (no tail folding) for a test that reads it
         cell = (fuse, scale, numWaves)
-        if cell not in kernels:
+        if cell + (tail,) not in kernels:
             path = root / ("tdmfuse%d_%s_w%d.yaml" % cell)
             path.write_text(yaml.safe_dump(_oneSidedConfig(*cell)))
-            states = derive_states(path, arch="gfx1250", limit_solutions=1)
-            assert len(states) == 1, "%s derives no solution" % (cell,)
-            assert (states[0]["TDMFuse"], states[0]["NumWaves"]) == (fuse, numWaves), cell
-            results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+            with _keepTailLoop(tail):
+                states = derive_states(path, arch="gfx1250", limit_solutions=1)
+                assert len(states) == 1, "%s derives no solution" % (cell,)
+                assert (states[0]["TDMFuse"], states[0]["NumWaves"]) == (fuse, numWaves), cell
+                results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
             assert len(results) == 1, cell
             base, source, err = results[0]
             assert err == 0, (cell, base)
             assert "gfx1250" in source, (cell, base)
-            kernels[cell] = _AsmKernel(source)
-        return kernels[cell]
+            kernels[cell + (tail,)] = _AsmKernel(source)
+        return kernels[cell + (tail,)]
 
     return emit
 
@@ -1299,7 +1320,7 @@ def test_onesided_mx_every_live_set_swaps_its_lds_buffer_inside_the_main_loop(
 @pytest.mark.parametrize("fuse, scale", [(fuse, scale) for fuse in (2, 3) for scale in ("MXSA", "MXSB")])
 def test_onesided_mx_lone_scale_on_a_block_set_subtracts_its_wave_offset(oneSidedKernel, fuse, scale):
     """On four waves the scale is the run on waves 2-3, so its setup and its tail reset use WaveIdx - 2."""
-    kernel = oneSidedKernel(fuse, scale, 4)
+    kernel = oneSidedKernel(fuse, scale, 4, tail=True)
     before = kernel.source.partition("label_LoopBeginL:")[0]
     after = kernel.source.partition("label_LoopEndL:")[2]
     assert len(re.findall(r"WaveIdx - 2\b", before)) >= 2, "component id and global offset"
@@ -1369,20 +1390,22 @@ def tdmKernel(gfx1250_iim, tmp_path_factory):
     root = tmp_path_factory.mktemp("tdm_fuse_cells")
     kernels = {}
 
-    def emit(fuse, numWaves, mxA, mxB, halfPLR=0):
+    def emit(fuse, numWaves, mxA, mxB, halfPLR=0, tail=False):
+        # tail=True keeps the K tail loop (no tail folding) for a test that reads it
         cell = (fuse, numWaves, mxA, mxB, halfPLR)
-        if cell not in kernels:
+        if cell + (tail,) not in kernels:
             path = root / ("tdmfuse%d_w%d_a%d_b%d_hplr%d.yaml" % cell)
             path.write_text(yaml.safe_dump(_tdmConfig(*cell)))
-            states = derive_states(path, arch="gfx1250", limit_solutions=1)
-            assert len(states) == 1, "%s derives no solution" % (cell,)
-            assert (states[0]["TDMFuse"], states[0]["NumWaves"]) == (fuse, numWaves), cell
-            results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+            with _keepTailLoop(tail):
+                states = derive_states(path, arch="gfx1250", limit_solutions=1)
+                assert len(states) == 1, "%s derives no solution" % (cell,)
+                assert (states[0]["TDMFuse"], states[0]["NumWaves"]) == (fuse, numWaves), cell
+                results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
             assert len(results) == 1, cell
             base, source, err = results[0]
             assert err == 0, (cell, base)
-            kernels[cell] = (base, source)
-        return kernels[cell]
+            kernels[cell + (tail,)] = (base, source)
+        return kernels[cell + (tail,)]
 
     return emit
 
@@ -1591,7 +1614,7 @@ def test_tdmfuse_2_3_hold_two_complete_descriptor_sets(tdmKernel, fuse, numWaves
 @pytest.mark.parametrize("fuse", [2, 3])
 def test_two_waves_halfplr_masks_mxsb_and_reenables_it_on_wave_1_only(tdmKernel, fuse):
     """The K tail must not wake wave 0's disabled MXSB stash, and MXSB's own increment stops."""
-    _, source = tdmKernel(fuse, 2, 32, 32, halfPLR=1)
+    _, source = tdmKernel(fuse, 2, 32, 32, halfPLR=1, tail=True)
     k = _AsmKernel(source)
     begin, end = k.mainLoop()
     assert [ops for mnemonic, ops in k.instructions[begin:end]

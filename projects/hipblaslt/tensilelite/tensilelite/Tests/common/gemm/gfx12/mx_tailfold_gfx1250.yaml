@@ -7,6 +7,7 @@
 # K covers K < DU, DU-32, DU, DU+32, r = 32 / DU-32 / 0 and a K whose F4 byte count exceeds 16 bits; M/N are not
 # multiples of the tile (and keep 2x2 cluster grids whole); GSU 2/3/-1 x GSUC, StaggerU on/off and a 2x2 cluster,
 # PGR 1 and 2. BoundsCheck 3 faults on any TDM read past a tensor (scales included).
+# TDMFuse 1-3 (a scale on a data set: per-wave dim0 / dim1 updates) and non-MX F4 / F6 (K tails of 8 / 16) fold too.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
 
@@ -61,7 +62,7 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - &id001 [16, 16, 128, 1, 1, 2, 2, 2, 2]
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [128, 256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [1]
@@ -70,15 +71,15 @@ BenchmarkProblems:
       - StaggerU: [32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: &id002 [194, 226, 1, 32]
-        - Exact: &id003 [194, 226, 1, 224]
-        - Exact: &id004 [194, 226, 1, 256]
-        - Exact: &id005 [194, 226, 1, 288]
-        - Exact: &id006 [194, 226, 1, 544]
-        - Exact: &id007 [194, 226, 1, 736]
-        - Exact: &id008 [194, 226, 1, 1024]
-        - Exact: &id009 [194, 226, 3, 288]
-        - Exact: &id010 [66, 66, 1, 131104]
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -103,7 +104,7 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [2]
       - GlobalSplitU: [1]
@@ -111,15 +112,15 @@ BenchmarkProblems:
         - [2, 2]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -144,25 +145,22 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [1, 2]
-      - &id011
-        GlobalSplitU: [2, 3, -1]
-      - &id012
-        GlobalSplitUCoalesced: [false, true]
-      - &id013
-        GlobalSplitUAlgorithm: [MultipleBuffer]
+      - GlobalSplitU: [2, 3, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
       - ClusterDim:
         - [1, 1]
       - StaggerU: [0, 32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: &id014 [194, 226, 2, 32]
-        - Exact: &id015 [194, 226, 2, 288]
-        - Exact: &id016 [194, 226, 2, 736]
-        - Exact: &id017 [194, 226, 2, 1024]
-        - Exact: &id018 [194, 226, 2, 2080]
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 1024]
+        - Exact: [194, 226, 2, 2080]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -187,21 +185,21 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [2]
-      - *id011
-      - *id012
-      - *id013
+      - GlobalSplitU: [2, 3, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
       - ClusterDim:
         - [2, 2]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id014
-        - Exact: *id015
-        - Exact: *id016
-        - Exact: *id017
-        - Exact: *id018
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 1024]
+        - Exact: [194, 226, 2, 2080]
   - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
       UseBias: 0, MXBlockA: 32, DataTypeMXSA: E8}
     - InitialSolutionParameters: null
@@ -228,7 +226,7 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [128, 256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [1]
@@ -237,15 +235,15 @@ BenchmarkProblems:
       - StaggerU: [32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
   - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
       UseBias: 0, MXBlockB: 32, DataTypeMXSB: E8}
     - InitialSolutionParameters: null
@@ -272,7 +270,7 @@ BenchmarkProblems:
       - LdsPadA: [-1]
       - LdsPadB: [-1]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [128, 256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [1]
@@ -281,15 +279,15 @@ BenchmarkProblems:
       - StaggerU: [32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
   - - {OperationType: GEMM, DataType: F6, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
       UseBias: 0, MXBlockA: 32, DataTypeMXSA: E8, MXBlockB: 32, DataTypeMXSB: E8}
     - InitialSolutionParameters: null
@@ -316,7 +314,7 @@ BenchmarkProblems:
       - LdsPadA: [0]
       - LdsPadB: [0]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [128, 256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [1]
@@ -325,15 +323,15 @@ BenchmarkProblems:
       - StaggerU: [32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -358,7 +356,7 @@ BenchmarkProblems:
       - LdsPadA: [0]
       - LdsPadB: [0]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [2]
       - GlobalSplitU: [1]
@@ -366,15 +364,15 @@ BenchmarkProblems:
         - [2, 2]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -399,25 +397,22 @@ BenchmarkProblems:
       - LdsPadA: [0]
       - LdsPadB: [0]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [1, 2]
-      - &id019
-        GlobalSplitU: [2, 3, -1]
-      - &id020
-        GlobalSplitUCoalesced: [false, true]
-      - &id021
-        GlobalSplitUAlgorithm: [MultipleBuffer]
+      - GlobalSplitU: [2, 3, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
       - ClusterDim:
         - [1, 1]
       - StaggerU: [0, 32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id014
-        - Exact: *id015
-        - Exact: *id016
-        - Exact: *id017
-        - Exact: *id018
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 1024]
+        - Exact: [194, 226, 2, 2080]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -442,21 +437,21 @@ BenchmarkProblems:
       - LdsPadA: [0]
       - LdsPadB: [0]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [2]
-      - *id019
-      - *id020
-      - *id021
+      - GlobalSplitU: [2, 3, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
       - ClusterDim:
         - [2, 2]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id014
-        - Exact: *id015
-        - Exact: *id016
-        - Exact: *id017
-        - Exact: *id018
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 1024]
+        - Exact: [194, 226, 2, 2080]
   - - {OperationType: GEMM, DataType: F8, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
       UseBias: 0, MacDataTypeA: F8, MacDataTypeB: F4, MXBlockA: 32, DataTypeMXSA: E8, MXBlockB: 32, DataTypeMXSB: E8}
     - InitialSolutionParameters: null
@@ -482,7 +477,7 @@ BenchmarkProblems:
       - WavefrontSize: [32]
       - ExpandPointerSwap: [false]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [128, 256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [1]
@@ -491,15 +486,15 @@ BenchmarkProblems:
       - StaggerU: [32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id002
-        - Exact: *id003
-        - Exact: *id004
-        - Exact: *id005
-        - Exact: *id006
-        - Exact: *id007
-        - Exact: *id008
-        - Exact: *id009
-        - Exact: *id010
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 256]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 1, 1024]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [66, 66, 1, 131104]
     - InitialSolutionParameters: null
       BenchmarkCommonParameters:
       - KernelLanguage: [Assembly]
@@ -523,7 +518,7 @@ BenchmarkProblems:
       - WavefrontSize: [32]
       - ExpandPointerSwap: [false]
       - MatrixInstruction:
-        - *id001
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
       - DepthU: [256]
       - PrefetchGlobalRead: [1, 2]
       - GlobalSplitU: [2, 3, -1]
@@ -534,8 +529,257 @@ BenchmarkProblems:
       - StaggerU: [0, 32]
       BenchmarkFinalParameters:
       - ProblemSizes:
-        - Exact: *id014
-        - Exact: *id015
-        - Exact: *id016
-        - Exact: *id017
-        - Exact: *id018
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 1024]
+        - Exact: [194, 226, 2, 2080]
+  - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
+      UseBias: 0, MXBlockA: 32, DataTypeMXSA: E8, MXBlockB: 32, DataTypeMXSB: E8}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [128, 256]
+      - PrefetchGlobalRead: [1, 2]
+      - GlobalSplitU: [1]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      - TDMFuse: [1, 2, 3]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 3, 288]
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [256]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [2, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [0, 32]
+      - TDMFuse: [1, 2, 3]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 2080]
+  - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
+      UseBias: 0, MXBlockA: 32, DataTypeMXSA: E8}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [128, 256]
+      - PrefetchGlobalRead: [1, 2]
+      - GlobalSplitU: [1]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      - TDMFuse: [1, 2]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 3, 288]
+  - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
+      UseBias: 0}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [128, 256]
+      - PrefetchGlobalRead: [1, 2]
+      - GlobalSplitU: [1]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [194, 226, 1, 8]
+        - Exact: [194, 226, 1, 264]
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [256]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [2, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [0, 32]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 2, 32]
+        - Exact: [194, 226, 2, 288]
+        - Exact: [194, 226, 2, 736]
+        - Exact: [194, 226, 2, 2080]
+  - - {OperationType: GEMM, DataType: F6, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true,
+      UseBias: 0}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [0]
+      - LdsBlockSizePerPadB: [0]
+      - LdsPadA: [0]
+      - LdsPadB: [0]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [128, 256]
+      - PrefetchGlobalRead: [1, 2]
+      - GlobalSplitU: [1]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 1, 32]
+        - Exact: [194, 226, 1, 224]
+        - Exact: [194, 226, 1, 288]
+        - Exact: [194, 226, 1, 544]
+        - Exact: [194, 226, 1, 736]
+        - Exact: [194, 226, 3, 288]
+        - Exact: [194, 226, 1, 16]
+        - Exact: [194, 226, 1, 272]

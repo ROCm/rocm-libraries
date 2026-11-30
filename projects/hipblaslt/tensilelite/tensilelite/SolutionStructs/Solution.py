@@ -57,9 +57,10 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
                                        pgrAutoPairRequested, \
                                        resolvePrefetchGlobalReadSpecialValues
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
-                                       tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
+                                       tdmGroupingName, tdmKDimTrackable, tdmLiveScales, \
                                        tdmPairOnEveryWave, \
                                        tdmPapRejectReason, tdmScaleSharesDataSet, tdmSeparateABDescriptors, \
+                                       tdmSharedScaleSetActive, tdmFusePaired, \
                                        tdmWavePartition, tdmWaveSeparated
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
@@ -940,6 +941,14 @@ def _defaultVectorWidth(regPerElem):
   while vw & (vw - 1):
     vw //= 2
   return vw
+
+
+def tailFoldMixedSets(state):
+  """TDMFuse 1-3 with MX scales seat a scale on a data tensor's descriptor set. Each wave carries one member,
+  so tail folding shrinks that member's own K field by its own step (KernelWriterAssembly.tailFoldMixedSet)."""
+  pt = state["ProblemType"]
+  return bool(pt["MXBlockA"] or pt["MXBlockB"]) and tdmWaveSeparated(state) \
+    and (tdmSharedScaleSetActive(state) or tdmFusePaired(state))
 
 
 class Solution(collections.abc.Mapping):
@@ -4492,15 +4501,15 @@ class Solution(collections.abc.Mapping):
     # The data K dim step is derived from the TDM address increment (KernelWriterAssembly.tailFoldStepShift),
     # so A and B must also keep K contiguous at unit stride, unmirrored and unswizzled, with one
     # power-of-2 element size, and the increments must stay in SGPRs (BufferLoad).
-    # MX: data of at most one byte (F8/F6/F4, mixed included) counts K in bytes, one address increment per
-    # step; the scales count K in MatrixInstK groups and step (GSUC ? 1 : GSU) * DepthU/MatrixInstK
-    # (tailFoldScaleKDim). Only the TDMFuse=0 grouping folds: a scale on a data tensor's set keeps K in
-    # another field of that set. Packed sub-byte data without MX scales keeps the tail loop.
+    # Data of at most one byte (F8/F6/F4, mixed included) counts K in bytes, one address increment per
+    # step. MX scales count K in MatrixInstK groups and step (GSUC ? 1 : GSU) * DepthU/MatrixInstK
+    # (tailFoldScaleKDim).
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
       du = state["DepthU"]
       pt = state["ProblemType"]
       isMX = bool(pt["MXBlockA"] or pt["MXBlockB"])
+      mixedSets = tailFoldMixedSets(state)
       elemBytes = {pt["DataType%s" % tc].numBytes() for tc in ("A", "B")}
       unsupported = (
         state["NoTailLoop"]                                        # no K tail to fold
@@ -4510,11 +4519,11 @@ class Solution(collections.abc.Mapping):
         or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
         or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
         or du & (du - 1) != 0
-        or not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state) or tdmPairOnEveryWave(state, "A", "B")
-        or not tdmKDimTrackable(state, allowIterate=True)          # TDMIterateMode walks dim1, K stays in dim0
-        or (not isMX and not tdmKDimStepsInElements(state, allowIterate=True))   # packed sub-byte F4/F6 without MX
+        or not tdmWaveSeparated(state) or (tdmSeparateABDescriptors(state) and not mixedSets)
+        or tdmPairOnEveryWave(state, "A", "B")
+        or (not tdmKDimTrackable(state, allowIterate=True) and not mixedSets)   # TDMIterateMode walks dim1, K stays in dim0
         or (isMX and (state.get("MXLoadInst") != "TDM"             # the scale K dim lives in its TDM descriptor
-                      or tdmScaleSharesDataSet(state)))            # a scale's K field inside a data set
+                      or (tdmScaleSharesDataSet(state) and not mixedSets)))
         or state["ProblemType"]["Sparse"]
         or state.get("TDMSplit", 0) or state["DirectToVgprA"] or state["DirectToVgprB"]
         or state.get("UseSubtileImpl", False)
@@ -4523,7 +4532,7 @@ class Solution(collections.abc.Mapping):
         or pt["UseInitialStridesAB"]                               # runtime (non-unit) K stride
         or any(pt["IndexAssignments%s" % tc][0] != pt["IndexUnroll"] or pt["IndexUnroll"] in pt["MirrorDims%s" % tc]
                for tc in ("A", "B"))
-        or (not (isMX and max(elemBytes) <= 1)
+        or (max(elemBytes) > 1                                     # <= 1 byte (F8/F6/F4, mixed): K in bytes
             and (len(elemBytes) != 1 or next(iter(elemBytes)) not in (1, 2, 4, 8, 16))))
       if not unsupported:
         state["_TailFolding"] = True
