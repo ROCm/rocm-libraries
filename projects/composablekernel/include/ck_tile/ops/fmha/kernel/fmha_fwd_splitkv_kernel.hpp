@@ -375,13 +375,10 @@ struct FmhaFwdSplitKVKernel
         ck_tile::index_t batch_stride_o_acc;
 
         std::conditional_t<kClusterCombine, ClusterCombineKargs, EmptyKargs<6>> combine = {};
-        // magic division numbers of seqlen_q (magic_division::calculate_magic_numbers), set by
-        // MakeKargs for the merged-row views: computed on the device they are a 64-bit division
-        uint32_t seqlen_q_magic_multiplier = 0;
-        uint32_t seqlen_q_magic_shift      = 0;
-        // the same for num_splits, which the grid's x is divided by
-        uint32_t num_splits_magic_multiplier = 0;
-        uint32_t num_splits_magic_shift      = 0;
+        // divisions by seqlen_q (the merged-row views) and by num_splits (the grid's x), set up
+        // by MakeKargs: computed on the device the magic numbers are a 64-bit division
+        mdiv2 seqlen_q_mdiv   = {};
+        mdiv2 num_splits_mdiv = {};
     };
 
     struct GroupModeKargs
@@ -557,16 +554,8 @@ struct FmhaFwdSplitKVKernel
             kargs.v_descale_ptr = v_descale_ptr;
         }
 
-        {
-            const auto magic =
-                magic_division::calculate_magic_numbers(static_cast<uint32_t>(seqlen_q));
-            kargs.seqlen_q_magic_multiplier = magic[number<0>{}];
-            kargs.seqlen_q_magic_shift      = magic[number<1>{}];
-            const auto splits_magic =
-                magic_division::calculate_magic_numbers(static_cast<uint32_t>(num_splits));
-            kargs.num_splits_magic_multiplier = splits_magic[number<0>{}];
-            kargs.num_splits_magic_shift      = splits_magic[number<1>{}];
-        }
+        kargs.seqlen_q_mdiv   = mdiv2{static_cast<uint32_t>(seqlen_q)};
+        kargs.num_splits_mdiv = mdiv2{static_cast<uint32_t>(num_splits)};
         return kargs;
     }
 
@@ -739,8 +728,7 @@ struct FmhaFwdSplitKVKernel
                 return f(dividend, kargs.num_splits);
             else
             {
-                const index_t quotient = magic_division::do_magic_division(
-                    dividend, kargs.num_splits_magic_multiplier, kargs.num_splits_magic_shift);
+                const index_t quotient = kargs.num_splits_mdiv.div(dividend);
                 return ck_tile::make_tuple(quotient, dividend - quotient * kargs.num_splits);
             }
         };
@@ -1011,7 +999,7 @@ struct FmhaFwdSplitKVKernel
                     transform.low_lengths_ = make_tuple(kargs.nhead_ratio_qk, kargs.seqlen_q);
                     transform.low_lengths_magic_divisor_ = make_tuple(
                         make_tuple(uint32_t{0}, uint32_t{0}),
-                        make_tuple(kargs.seqlen_q_magic_multiplier, kargs.seqlen_q_magic_shift));
+                        make_tuple(kargs.seqlen_q_mdiv.multiplier, kargs.seqlen_q_mdiv.shift));
                     transform.up_lengths_ = make_tuple(kargs.nhead_ratio_qk * kargs.seqlen_q);
                     return transform;
                 }
