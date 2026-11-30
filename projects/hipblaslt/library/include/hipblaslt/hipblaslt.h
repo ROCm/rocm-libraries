@@ -477,7 +477,7 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER = 8,            /**<Equivalent to ``HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER`` for matrix D. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER = 9, /**<Not supported: no kernel applies a scale to the AUX output. Setting a non-NULL pointer returns ``HIPBLAS_STATUS_NOT_SUPPORTED``; setting NULL succeeds. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER = 10,      /**<Epilogue auxiliary buffer pointer in the device memory. Data type: ``void*`` / ``const void*``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. The kernels receive it as a 32-bit unsigned integer, so it must be less than 2^32 elements. The library does not check this, and a larger value is undefined behavior. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. When the epilogue uses the auxiliary buffer, the kernels receive this value as a 32-bit unsigned integer, so it must be less than 2^32 elements. The library does not check this, and a larger value is undefined behavior. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. With a batch count above 1 it must be less than 2^32 elements, for the same reason as ``HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD``, and the library does not check it either. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_DESC_POINTER_MODE = 13,              /**<Specifies that alpha and beta are passed by reference, whether they are scalars on the host or on the device, or device vectors. Default value is: ``HIPBLASLT_POINTER_MODE_HOST`` (on the host). Data type: ``int32_t`` based on ``hipblasLtPointerMode_t``. */
   HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER = 14,           /**<Device pointer to the memory location that on completion will be set to the maximum of the absolute values in the output matrix. Data type: ``void*`` / ``const void*``. */
@@ -1508,9 +1508,9 @@ hipblasStatus_t hipblasLtMatmulPreferenceGetAttribute(hipblasLtMatmulPreference_
  * C, and the output matrix D. The output is placed in ``heuristicResultsArray``
  * in order of increasing estimated compute time. Note that the wall duration
  * increases if the ``requestedAlgoCount`` increases. For a problem (other than a grouped
- * one) with a size, leading dimension, or batch stride of 2^32 elements or more, it returns
- * ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set to 0; see
- * \ref hipblasLtMatrixLayoutAttribute_t.
+ * one) with a size or leading dimension, or, for a batch count above 1, a batch stride, of
+ * 2^32 elements or more, it returns ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set
+ * to 0; see \ref hipblasLtMatrixLayoutAttribute_t.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
@@ -1614,8 +1614,8 @@ hipblasStatus_t
  * HIPBLAS_STATUS_INVALID_VALUE     If the parameters are unexpectedly NULL, in
  * conflict, or in an impossible configuration. For example, when
  * workspaceSizeInBytes is less than the workspace required by the configured algorithm.
- *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size, leading dimension, or batch stride
- * of a non-grouped problem is 2^32 elements or more (see
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension, or, for a batch
+ * count above 1, a batch stride, of a non-grouped problem is 2^32 elements or more (see
  * \ref hipblasLtMatrixLayoutAttribute_t), or if another internal step fails.
  *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
  * initialized.

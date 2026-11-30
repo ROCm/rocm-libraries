@@ -851,8 +851,8 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
-        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size, leading dimension, or batch
-        * stride in the layouts is 2^32 elements or more. See
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
         * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(hipblasLtMatmulDesc_t   matmul_descr,
@@ -1071,8 +1071,8 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
-        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size, leading dimension, or batch
-        * stride in any of the layouts is 2^32 elements or more. See
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in any of the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
         * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t
