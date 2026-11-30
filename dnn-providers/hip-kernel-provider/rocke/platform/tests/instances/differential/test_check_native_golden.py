@@ -18,6 +18,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_native_golden as cng  # noqa: E402 -- after the sys.path line above
+from rocke.tests.ci_shard import (  # noqa: E402
+    ACTIVATION_FLAG,
+    LIST_KEYS_FLAG,
+    ShardKeyListing,
+)
 
 LL = b"define void @k() {\n  ret void\n}\n"
 GOOD = cng.sh(LL)
@@ -153,63 +158,93 @@ def test_a_config_past_the_cap_fails(monkeypatch):
     ]
 
 
-CHECKS = [
-    (fam, Path(fam), fl) for fam in "abcde" for fl in ("l20", "l22", "l23", "l24")
-]
+FAMILIES = ("a", "b", "c", "d", "e")
+FLAVORS = ("l20", "l22", "l23", "l24")
+KEYS = [cng.check_key(fam, fl) for fam in FAMILIES for fl in FLAVORS]
 
 
-def test_no_shard_runs_every_check():
-    mine, header = cng.shard_checks(CHECKS, env={})
-    assert mine == CHECKS and header == "native-golden shard: off"
+def _main(monkeypatch, capsys, *flags, env=None):
+    """check_native_golden.main() on emitters that do not exist (each checked
+    family fails with "emitter not found"); returns (exit code, the keys it
+    checked)."""
+    # main() sets ROCKE_LLVM_FLAVOR per check; deleting it here restores it after.
+    for name in (
+        "ROCKE_TEST_SHARD",
+        "GTEST_SHARD_INDEX",
+        "GTEST_TOTAL_SHARDS",
+        "ROCKE_LLVM_FLAVOR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    emitters = [f"{fam}={fam}-emitter-that-does-not-exist" for fam in FAMILIES]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["check_native_golden.py", "--flavor", ",".join(FLAVORS), *flags, *emitters],
+    )
+    monkeypatch.setattr(cng, "find_families", lambda python_only: [])
+    code = cng.main()
+    checked = [
+        cng.check_key(fam, fl)
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("FAIL  ")
+        for fl, fam in [line.split()[1:3]]
+    ]
+    return code, checked
+
+
+def test_no_shard_runs_every_check(monkeypatch, capsys):
+    _, checked = _main(monkeypatch, capsys)
+    assert sorted(checked) == sorted(KEYS)
 
 
 @pytest.mark.parametrize("n", [1, 2, 3, 4, 7, 40])
-def test_shards_partition_the_checks(n):
-    """Every check runs in exactly one shard of the gtest pair."""
+def test_shards_partition_the_checks(monkeypatch, capsys, n):
+    """Every (family, flavor) check runs in exactly one shard of the gtest pair."""
     shares = [
-        cng.shard_checks(
-            CHECKS,
+        _main(
+            monkeypatch,
+            capsys,
+            ACTIVATION_FLAG,
             env={"GTEST_SHARD_INDEX": str(i), "GTEST_TOTAL_SHARDS": str(n)},
-            from_gtest=True,
-        )[0]
+        )[1]
         for i in range(n)
     ]
-    assert sorted(c for s in shares for c in s) == sorted(CHECKS)
-    assert sum(len(s) for s in shares) == len(CHECKS)
+    assert sorted(key for share in shares for key in share) == sorted(KEYS)
 
 
-def test_four_shards_get_one_flavor_of_every_family():
-    for i, fl in enumerate(("l20", "l22", "l23", "l24")):
-        mine, header = cng.shard_checks(
-            CHECKS,
-            env={"GTEST_SHARD_INDEX": str(i), "GTEST_TOTAL_SHARDS": "4"},
-            from_gtest=True,
-        )
-        assert [c[0] for c in mine] == list("abcde")
-        assert {c[2] for c in mine} == {fl}
-        assert (
-            header.startswith(f"native-golden shard: {i}/4 (") and "5 of 20" in header
-        )
-
-
-def test_rocke_test_shard_wins_over_the_gtest_pair():
-    env = {
-        "ROCKE_TEST_SHARD": "1/2",
-        "GTEST_SHARD_INDEX": "0",
-        "GTEST_TOTAL_SHARDS": "4",
-    }
-    mine, _ = cng.shard_checks(CHECKS, env=env, from_gtest=True)
-    assert mine == CHECKS[1::2]
-
-
-def test_the_gtest_pair_shards_only_with_the_activation_flag():
+def test_the_gtest_pair_shards_only_with_the_activation_flag(monkeypatch, capsys):
     """An entry splits across CI shards only when its command carries the
     rocke.tests.ci_shard activation flag; without it every check runs."""
     env = {"GTEST_SHARD_INDEX": "0", "GTEST_TOTAL_SHARDS": "4"}
-    mine, header = cng.shard_checks(CHECKS, env=env)
-    assert mine == CHECKS and header == "native-golden shard: off"
+    _, checked = _main(monkeypatch, capsys, env=env)
+    assert sorted(checked) == sorted(KEYS)
 
 
-def test_a_malformed_shard_is_an_error():
-    with pytest.raises(ValueError):
-        cng.shard_checks(CHECKS, env={"ROCKE_TEST_SHARD": "4/2"})
+def test_the_key_listing_names_every_check_and_checks_none(
+    monkeypatch, capsys, tmp_path
+):
+    """With the key-listing flag the run lists each (family, flavor) check under
+    its key, as tools/check_entry_times.py reads it, and checks nothing."""
+    listing = tmp_path / "keys.json"
+    code, checked = _main(
+        monkeypatch,
+        capsys,
+        ACTIVATION_FLAG,
+        LIST_KEYS_FLAG,
+        str(listing),
+    )
+    assert (code, checked) == (0, [])
+    assert dict(ShardKeyListing.read(listing).key_of_case) == {k: k for k in KEYS}
+
+
+def test_a_malformed_shard_is_a_usage_error(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _main(
+            monkeypatch,
+            capsys,
+            ACTIVATION_FLAG,
+            env={"ROCKE_TEST_SHARD": "4/2"},
+        )
+    assert exit_info.value.code == 2
