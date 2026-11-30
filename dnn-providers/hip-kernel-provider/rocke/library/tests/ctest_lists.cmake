@@ -660,6 +660,7 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # rocke_golden_static). Same staged-library PYTHONPATH as the conv lane. The on-GPU numeric tests are enrolled in the GPU lane below.
 set(_ROCKE_LIBRARY_DSA_TESTS
     "test_dsa_indexer_gfx942_spec.py"
+    "test_dsa_topk_spec.py"
     "dispatch/dsa/test_gfx942_wiring.py"
     "dispatch/dsa/test_gfx950_wiring.py")
 rocke_library_pytest_entry(rocke_library_dsa_pytest
