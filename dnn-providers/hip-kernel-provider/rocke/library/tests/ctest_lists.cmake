@@ -522,7 +522,6 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
        "set(_rocke_counted_isa_environment\n"
        "    \"PYTHONPATH=${_ROCKE_LIBRARY_PYTHONPATH}\"\n"
-       "    \"ROCKE_COUNTED_ISA_OPTIONAL=0\"\n"
        "    \"PYTEST_ADDOPTS=\"\n"
        "    \"PYTEST_PLUGINS=\"\n"
        "    \"PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\"\n"

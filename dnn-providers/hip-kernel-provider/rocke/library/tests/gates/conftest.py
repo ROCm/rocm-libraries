@@ -28,14 +28,14 @@ from tests.gates import mark_preflight_loaded
 
 _COMPILER_GATE = "attention_bwd_counted_compiler_gate.py"
 _GATE_FILES = (_COMPILER_GATE, "attention_bwd_counted_structural_gate.py")
-_OPTIONAL_ENV = "ROCKE_COUNTED_ISA_OPTIONAL"
 _SENTINEL_ENV = "ROCKE_EXPLICIT_GATE_SENTINEL"
 
 
 def _stop(message: str) -> NoReturn:
-    optional = os.environ.get(_OPTIONAL_ENV, "").strip() not in ("", "0")
-    suffix = " (optional gate skipped)" if optional else ""
-    pytest.exit(message + suffix, returncode=77 if optional else 1)
+    """End the gate session as a failure (exit 1) at preflight: a misused
+    selection or a broken toolchain fails every run of the gate, installed or
+    from the source runner."""
+    pytest.exit(message, returncode=1)
 
 
 def _unanswered_query(

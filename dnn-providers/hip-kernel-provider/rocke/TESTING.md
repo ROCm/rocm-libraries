@@ -796,9 +796,11 @@ The transitional `exhaustive` markers preserve the matrices under
 `--exhaustive` while removing them from the affordable execution lane. Pytest
 still imports and parameterizes those modules during the manifest collection,
 so markers do not close G9; each cohort should eventually move behind a named
-non-discovered gate. Pass `--require-compiler-gate` for a complete required host
-verdict. An unavailable optional compiler gate reports `INCOMPLETE` with a zero
-exit status for local iteration, not plain `GREEN`.
+non-discovered gate. A compiler gate that skipped its cases off its reference
+toolchain reports `INCOMPLETE` with a zero exit status, not plain `GREEN` (the
+installed entry reports the same run as a skip); pass `--require-compiler-gate`
+on the reference host to make that skip a failure. A broken toolchain fails the
+gate in every run.
 [`tools/run_checks.py`](tools/run_checks.py) coordinates its existing platform,
 parity, pytest, and numeric checks, but does not enroll these new explicit
 library gates. Run the library runner directly for their combined source verdict.
