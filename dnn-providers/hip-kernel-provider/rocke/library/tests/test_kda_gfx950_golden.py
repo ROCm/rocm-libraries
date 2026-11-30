@@ -249,7 +249,7 @@ def test_kda_gfx950_ir_matches_golden():
     )
 
 
-# About 3 s. Marked for CI shard placement (rocke.tests.ctest_shard) only
+# Marked for CI shard placement (rocke.tests.ctest_shard) only
 # when pytest collects this module, so the --write / --check script path still
 # runs without pytest.
 if "pytest" in sys.modules:
