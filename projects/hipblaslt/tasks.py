@@ -272,7 +272,7 @@ def _install_msgpack_from_source(c, build_dir: Path, cxx: str, cc: str):
             c.run("git clone -b cpp-3.1.0 https://github.com/msgpack/msgpack-c.git --depth 1")
         with c.cd(str(msgpack_dir)):
             c.run("git fetch --unshallow")
-            c.run(f"CXX={cxx} CC={cc} cmake -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
+            c.run(f"CXX={cxx} CC={cc} cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
             c.run("make")
             _elevate(c, "make install")
 
