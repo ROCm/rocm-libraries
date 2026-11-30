@@ -354,11 +354,11 @@ void ref_lapack_xrotg(T& ca, T& cb, U& c, T& s)
     if(rocblas_abs(ca) != 0)
     {
         // hypot avoids the overflow of scaling by |ca| + |cb|
-        const U norm = std::hypot(rocblas_abs(ca), rocblas_abs(cb));
-        T alpha = ca / rocblas_abs(ca);
-        c       = rocblas_abs(ca) / norm;
-        s       = alpha * conjugate(cb) / norm;
-        ca      = alpha * norm;
+        const U norm  = std::hypot(rocblas_abs(ca), rocblas_abs(cb));
+        T       alpha = ca / rocblas_abs(ca);
+        c             = rocblas_abs(ca) / norm;
+        s             = alpha * conjugate(cb) / norm;
+        ca            = alpha * norm;
     }
     else
     {

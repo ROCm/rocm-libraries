@@ -222,13 +222,13 @@ __forceinline__ __device__ __host__ void rocblas_rotg_calc(T& a, T& b, U& c, T& 
     }
     else
     {
-        T sa  = a / scale;
-        T sb  = b / scale;
-        T r   = scale * sqrt(sa * sa + sb * sb);
-        r     = copysign(r, roe);
-        c     = a / r;
-        s     = b / r;
-        T z   = 1.0;
+        T sa = a / scale;
+        T sb = b / scale;
+        T r  = scale * sqrt(sa * sa + sb * sb);
+        r    = copysign(r, roe);
+        c    = a / r;
+        s    = b / r;
+        T z  = 1.0;
         if(rocblas_abs(a) > rocblas_abs(b))
             z = s;
         if(rocblas_abs(b) >= rocblas_abs(a) && c != 0.0)
