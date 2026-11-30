@@ -34,22 +34,6 @@ from rocke.core.ir import (
     Type,
     Value,
 )
-from rocke.helpers.compile import compile_kernel
-from rocke.runtime.launcher import (
-    KernelLauncher,
-    LaunchConfig,
-    LaunchSummary,
-    PipelineLauncher,
-    WorkspaceSpec,
-    WorkspacePool,
-    _resolved_fence,
-    no_fence,
-    release_retained_for_stream,
-    retain_for_stream,
-    wait_stream_and_release,
-)
-from rocke.runtime.torch_interop import is_torch_tensor
-
 from rocke.helpers.attention import (
     BINARY_SEARCH_FALLBACK_ITERS,
     Attention2DConfig,
@@ -61,12 +45,26 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
-
+from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
+from rocke.runtime.launcher import (
+    KernelLauncher,
+    LaunchConfig,
+    LaunchSummary,
+    PipelineLauncher,
+    WorkspacePool,
+    WorkspaceSpec,
+    _resolved_fence,
+    no_fence,
+    release_retained_for_stream,
+    retain_for_stream,
+    wait_stream_and_release,
+)
+from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
@@ -541,6 +539,7 @@ def _reject_fp8_format_arch_mismatch(
     if not problem.use_fp8:
         return None
     from rocke.core.arch import ArchTarget
+
     from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
 
     try:
@@ -1212,10 +1211,10 @@ def _d256_gfx942_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     BLOCK_M=128, NOT the spec's 1-warp/32 geometry. Narrow + arch/feature-
     guarded: every other shape is byte-identical.
 
-    Perf (gfx942, same-run vs AITER ``unified_attention``, D256 bf16 causal
-    prefill GQA 16/2 bs=16): OURS/AITER ~= 0.98x @ Sq4096 (parity), ~= 0.94x @
-    Sq8192 (OURS ~6% faster). Measured on a 228-CU gfx942 2026-07-11 (304-CU gfx942 prototype
-    run: 0.97x / 0.94x); OURS matches the fp32 reference + AITER within bf16 tol.
+    Perf (gfx942, same run as AITER ``unified_attention``, D256 bf16 causal
+    prefill GQA 16/2 bs=16): on par with it at Sq4096 and faster at Sq8192, at
+    those measured configurations on gfx942 parts of two CU counts; the output
+    matches the fp32 reference and AITER within bf16 tolerance.
 
     D192 bf16 causal prefill rides the same lean body: the 2-wave wide-flash
     kernel it otherwise takes needs 48 KB LDS and over 256 registers per lane,
@@ -2254,12 +2253,12 @@ def _enable_mfma_32x32(problem: UnifiedAttentionProblem, arch: str) -> bool:
     ``use_transposed_qk_32x32=True``) has been parity-validated against the
     default 16x16x32 path across 17 representative shapes (bf16 long /
     short prefill, multi-batch, sliding-window, GQA, hd64/128/256,
-    decode). Measured speedup vs default (gfx950, bf16):
+    decode). Measured against default (gfx950, bf16):
 
-      * multi-batch prefill (num_seqs >= 2, max_seqlen_q >= 256):
-        1.21-1.48x on hd64, 1.28-1.39x on hd128
-      * single-batch long prefill (num_seqs == 1): 0.74-0.85x (slower)
-      * decode / very short prefill: ~tie
+      * multi-batch prefill (num_seqs >= 2, max_seqlen_q >= 256): faster on
+        hd64 and hd128
+      * single-batch long prefill (num_seqs == 1): slower
+      * decode / very short prefill: about the same
 
     The win pattern is driven by the softmax: the transposed layout
     reduces K-reduce work from 5 stages of intra-32-lane butterfly to a
@@ -2525,14 +2524,13 @@ def _gfx942_bf16_wide_use_cfvst(problem: UnifiedAttentionProblem) -> bool:
     transpose works on raw i32 words, and the K=8 32x32x8 atom is gfx942-legal
     for bf16), so it ports unchanged to bf16.
 
-    MEASURED (gfx942, graph, same-session steady-state, 3% median over 6 runs):
-    cfvst is a small consistent WIN on D64 (S1024 ~0.106->0.104ms, S2048
-    ~0.309->0.301ms, S4096 ~1.027->0.997ms = ~3% each). On D128 cfvst-only
-    cannot fit the nw=4/BLOCK_M=128 geometry within the 64 KB LDS cap (it needs
-    the sliced-K ring to fit, and the ring's per-slice sync overhead is NOT
-    amortised by the bf16 K=8 atom on this path -- it regressed every config
-    that compiled), so D128 stays on the naive-V wide geometry. So cfvst is
-    enabled for D64 prefill only.
+    Measured (gfx942, graph, same-session steady state, median of several
+    runs): cfvst is a small consistent win on D64 at S1024, S2048 and S4096.
+    On D128 cfvst-only cannot fit the nw=4/BLOCK_M=128 geometry within the
+    64 KB LDS cap (it needs the sliced-K ring to fit, and the ring's per-slice
+    sync overhead is NOT amortised by the bf16 K=8 atom on this path -- it
+    regressed every config that compiled), so D128 stays on the naive-V wide
+    geometry. So cfvst is enabled for D64 prefill only.
 
     OPT-IN: only fires under HIPDNN_GFX942_BF16_WIDE (the caller already gated
     that). HIPDNN_GFX942_BF16_CFVST=0 forces the legacy naive-V feed for A/B.

@@ -321,7 +321,7 @@ for atom, tflops, status in sorted(results, key=lambda r: -r[1]):
     print(f"{atom:<16}{tflops:<12.1f}{status}")
 ```
 
-Sample run on gfx950 — note the >3x spread from atom choice alone:
+Sample run on gfx950 — note the wide spread from atom choice alone:
 ```
 Atom (MxNxK)    TFLOPS      Status
 ----------------------------------------
