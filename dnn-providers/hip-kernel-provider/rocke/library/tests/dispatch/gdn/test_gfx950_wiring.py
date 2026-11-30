@@ -140,8 +140,20 @@ class TestStaticSelection(unittest.TestCase):
 
     # Known limitation (see CONFIGURED_TILES): an illegal case tile falls back
     # to the first legal tile in priority order, at its base configuration.
-    # Pinned so a change is deliberate.
-    _FALLBACK_TILE = (1, 1, 1)
+    # Pinned so a change is deliberate. (head_k_dim, state dtype, fused) ->
+    # tile, at head_v_dim 128: at head_k_dim 192 the earlier tiles cannot fit
+    # their registers, so is_valid_spec refuses them.
+    _FALLBACK_TILES = {
+        **{
+            (64, state, fused): (1, 1, 1)
+            for state in ("bf16", "f32")
+            for fused in (False, True)
+        },
+        (192, "bf16", False): (1, 1, 2),
+        (192, "bf16", True): (1, 2, 1),
+        (192, "f32", False): (1, 2, 2),
+        (192, "f32", True): (1, 4, 1),
+    }
 
     def test_auto_defaults_are_the_shipped_table(self):
         self.assertEqual(
@@ -331,7 +343,10 @@ class TestStaticSelection(unittest.TestCase):
                             ok, why = is_valid_spec(kernel, arch=ARCH)
                             self.assertTrue(ok, why)
                             self.assertEqual(kernel.head_k_dim, head_k_dim)
-                            self.assertEqual(_TILE(kernel), self._FALLBACK_TILE)
+                            self.assertEqual(
+                                _TILE(kernel),
+                                self._FALLBACK_TILES[head_k_dim, state_dtype, fused],
+                            )
                             self.assertEqual(result.spec.knobs, ())
 
     def test_plain_gdn_with_a_narrow_value_dim_falls_back_to_the_fused_tile(self):
