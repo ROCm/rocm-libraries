@@ -1389,9 +1389,10 @@ backward-weights cases of the multipass Winograd and asm igemm solvers and
 bfloat16 backward-weights outputs of the asm igemm solver on NCHW 3x3 shapes
 that are off by 0.7 to 27 on outputs of 2 to 53 (see "Calibration: backward
 data and backward weights"). No correct output fails. The forward outputs in the
-same runs are graded as before this change: the failures there are graphs the
-engine does not execute and one 3D float case graded by a `[[tolerance_overrides]]`
-entry of MIOpen's file, not by the dynamic tolerance.
+same runs were graded as before this change: the failures there are graphs the
+engine does not execute and one 3D float case that a `[[tolerance_overrides]]`
+entry of MIOpen's file graded at the time; that entry is gone and the case now
+takes the dynamic tolerance.
 
 ### When an engine needs more
 
