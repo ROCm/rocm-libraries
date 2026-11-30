@@ -155,7 +155,7 @@ static void test_stream_lower_name_overflow(void)
     s.name = long_name;
     err[0] = '\0';
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st != ROCKE_OK, "an overflowing kernel name must fail the lowering");
     CHECK(ll == NULL, "no IR on failure");
     CHECK(err[0] != '\0', "the failure carries a reason");
@@ -164,7 +164,7 @@ static void test_stream_lower_name_overflow(void)
     /* The same spec with its default name still lowers. */
     s = stream(dw_problem(3, 3, 1, -1));
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st == ROCKE_OK && ll != NULL, "default-name lowering failed: %s", err);
     free(ll);
 }
@@ -543,7 +543,7 @@ static char* dw_fwd_build_ll(const rocke_direct_dw_fwd_wmma_spec_t* s, const cha
     {
         err[0] = '\0';
         CHECK(rocke_lower_kernel_to_llvm_ex(
-                  k, ROCKE_LLVM_FLAVOR_AUTO, "gfx1250", &ll, err, sizeof(err))
+                  k, ROCKE_LLVM_FLAVOR_LLVM20, "gfx1250", &ll, err, sizeof(err))
                   == ROCKE_OK,
               "dw fwd lowering failed: %s",
               err);
@@ -1174,11 +1174,13 @@ static void test_spatial_refusals(void)
     sp.wave_size = 32;
     sp.dgrad = 1;
     sp.problem = dw_problem(3, 3, 1, -1);
+    sp.problem.groups = 16;
     CHECK(rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
           "square spatial dgrad refused: %s",
           reason);
 
     sp.problem = dw_problem(3, 5, 1, -1);
+    sp.problem.groups = 16;
     CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
           "is_valid accepted a 3x5 spatial dgrad");
     CHECK(strstr(reason, "square filter") != NULL, "reason names the filter: %s", reason);
@@ -1187,6 +1189,7 @@ static void test_spatial_refusals(void)
     CHECK(strstr(reason, "square filter") != NULL, "reason names the filter: %s", reason);
 
     sp.problem = dw_problem(3, 3, 1, 0);
+    sp.problem.groups = 16;
     CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
           "is_valid accepted pad_w != PAD");
     CHECK(strstr(reason, "one padding for both axes") != NULL,
@@ -1194,6 +1197,7 @@ static void test_spatial_refusals(void)
           reason);
 
     sp.problem = dw_problem(3, 3, 1, -1);
+    sp.problem.groups = 16;
     sp.block_h = -1;
     CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
           "is_valid accepted block_h=-1");
@@ -1201,6 +1205,20 @@ static void test_spatial_refusals(void)
     CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
           "validate accepted block_h=-1");
     CHECK(strstr(reason, "block_h must be >= 0") != NULL, "reason names block_h: %s", reason);
+}
+
+/* The packed depthwise forward refuses a negative block_h with its own
+ * reason, the C++ twin of the Python block_h < 0 test. */
+static void test_packed_block_h_refusal(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_spec_t d = rocke_direct_depthwise_spec_default();
+    d.problem = dw_problem(3, 3, 1, -1);
+    d.cpl = 2;
+    d.block_h = -1;
+    CHECK(!rocke_direct_depthwise_is_valid_spec(&d, "gfx950", reason, sizeof(reason)),
+          "is_valid accepted packed block_h=-1");
+    CHECK(strstr(reason, "block_h -1 needs cpl > 1") != NULL, "reason names block_h: %s", reason);
 }
 
 int main(void)
@@ -1229,6 +1247,7 @@ int main(void)
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
     test_spatial_refusals();
+    test_packed_block_h_refusal();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

@@ -198,13 +198,12 @@ class TestEstimateOccupancyDetail(unittest.TestCase):
         ("gfx950",), reason="gfx950 shares one VGPR+AGPR register file; gfx942 does not"
     )
     def test_gfx950_combined_reg_pool(self):
-        # gfx950 (CDNA4): VGPR+AGPR share one file, so the SUM sets the wave count.
+        # gfx950 (CDNA4): VGPR+AGPR share one file, so their sum sets the wave count.
         # Calibrated vs gfx950 hardware MeanOccupancyPerCU: an AGPR-heavy kernel (44 VGPR +
-        # 132 AGPR) measured ~7 waves/CU. 512 // align_up(176,8)=176 -> 2/SIMD
-        # (8/CU); a separate 256-AGPR pool would wrongly give 1/SIMD (4/CU).
-        # The notes here carry the architectural VGPR count (44); a real code
-        # object's .vgpr_count (176) already includes the AGPRs.
-        self._patch(vgpr=44, agpr=132, lds_bytes=24576, max_flat_workgroup_size=256)
+        # 132 AGPR) measured ~7 waves/CU. Its code object's .vgpr_count is 176, which
+        # already includes the AGPRs: 512 // align_up(176,8)=176 -> 2/SIMD (8/CU); a
+        # separate 256-AGPR pool would wrongly give 1/SIMD (4/CU).
+        self._patch(vgpr=176, agpr=132, lds_bytes=24576, max_flat_workgroup_size=256)
         det = occupancy.estimate_occupancy_detail(b"x", "gfx950")
         self.assertEqual(det["waves_per_simd"], 2)
         self.assertEqual(det["limited_by"], "VGPR+AGPR")

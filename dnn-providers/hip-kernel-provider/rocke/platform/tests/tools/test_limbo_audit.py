@@ -625,3 +625,145 @@ def test_the_command_fails_on_a_test_in_limbo_and_writes_its_report(tmp_path):
     )
     with pytest.raises(SystemExit):
         limbo_audit.main(["--lane", "gfx942"])
+
+
+def _main(tree: Path, lanes: dict[str, Path], report: Path, *options: str) -> int:
+    """The command's exit status over ``lanes`` of ``tree``, writing ``report``."""
+    arguments = [f"--lane={name}={records}" for name, records in lanes.items()]
+    return limbo_audit.main(
+        [*arguments, "--tree", str(tree), "--report", str(report), *options]
+    )
+
+
+# A test that fails in the first run of a lane and passes in the next, as one
+# that passes on a CI step's retry: the first run leaves the marker file.
+_FAILS_ONCE = """
+import os
+from pathlib import Path
+
+def test_passes():
+    pass
+
+def test_fails_once():
+    marker = Path(os.environ["FAKE_ATTEMPT_MARKER"])
+    if not marker.exists():
+        marker.touch()
+        raise AssertionError("first attempt")
+"""
+
+
+def test_a_test_that_passed_only_on_a_retry_fails_the_audit(tmp_path):
+    """Two runs of one lane into one records directory, as a CI step and its
+    retry: the test that failed in the first is reported with how it ended,
+    though it passed in the second, and the command fails."""
+    tree = _tree_with(tmp_path, {UNREGISTERED_FILE: _FAILS_ONCE})
+    records = tmp_path / "gfx942"
+    attempt = {"FAKE_ATTEMPT_MARKER": str(tmp_path / "attempted")}
+    _run_lane(tree, records, "gfx942", environment=attempt, statuses=(1,))
+    _run_lane(tree, records, "gfx942", environment=attempt)
+    source_paths = limbo_audit.SourcePaths(python_files_under_test_roots(tree))
+    lane = limbo_audit.lane_run("gfx942", read_run_records(records), source_paths)
+    assert limbo_audit.failed_tests([lane]) == [
+        limbo_audit.FailedTest(
+            UNREGISTERED_FILE, "test_fails_once", {"gfx942": ("failed",)}
+        )
+    ]
+    assert _audit(tree, {"gfx942": records}) == {}
+    report = tmp_path / "limbo.md"
+    assert _main(tree, {"gfx942": records}, report) == 1
+    text = report.read_text()
+    assert "Tests that failed in a lane, a passed retry included: 1." in text
+    assert f"| `{UNREGISTERED_FILE}` | `test_fails_once` | gfx942: failed |" in text
+    assert "| gfx942 | gfx942 | 2 | 1 |" in text
+
+
+def test_a_test_whose_process_ended_first_is_a_failure_of_its_lane(tmp_path):
+    """A process that ended before its test did (a per-test time limit) failed
+    that test, even when a later run of the lane passed it."""
+    tree = _tree_with(
+        tmp_path,
+        {
+            UNREGISTERED_FILE: """
+import os
+from pathlib import Path
+
+def test_ends_the_process_once():
+    marker = Path(os.environ["FAKE_ATTEMPT_MARKER"])
+    if not marker.exists():
+        marker.touch()
+        os._exit(1)
+""",
+        },
+    )
+    records = tmp_path / "gfx942"
+    attempt = {"FAKE_ATTEMPT_MARKER": str(tmp_path / "attempted")}
+    _run_lane(tree, records, "gfx942", environment=attempt, statuses=(1,))
+    _run_lane(tree, records, "gfx942", environment=attempt)
+    source_paths = limbo_audit.SourcePaths(python_files_under_test_roots(tree))
+    lane = limbo_audit.lane_run("gfx942", read_run_records(records), source_paths)
+    assert limbo_audit.failed_tests([lane]) == [
+        limbo_audit.FailedTest(
+            UNREGISTERED_FILE, "test_ends_the_process_once", {"gfx942": ("unfinished",)}
+        )
+    ]
+
+
+def test_a_lane_that_ran_no_test_fails_the_audit(tmp_path):
+    """A lane whose every test skipped, each for a recorded reason, leaves no
+    test in limbo but is no evidence that the lane ran anything."""
+    tree = _tree_with(
+        tmp_path,
+        {
+            GFX950_FILE: """
+from rocke.tests.lanes import RUNNER_HARDWARE, skip_until
+
+def test_waits_for_gfx950():
+    skip_until(RUNNER_HARDWARE, reason="needs a gfx950 GPU")
+""",
+            UNREGISTERED_FILE: "def test_passes():\n    pass\n",
+        },
+    )
+    idle = _run_lane(tree, tmp_path / "gfx1100", "gfx1100", GFX950_FILE)
+    working = _run_lane(tree, tmp_path / "gfx942", "gfx942")
+    assert _audit(tree, {"gfx1100": idle, "gfx942": working}) == {}
+    report = tmp_path / "limbo.md"
+    assert _main(tree, {"gfx942": working}, report) == 0
+    assert _main(tree, {"gfx1100": idle, "gfx942": working}, report) == 1
+    text = report.read_text()
+    assert "Lanes that ran no test, so no evidence: gfx1100" in text
+    assert "| gfx1100 | gfx1100 | 0 | 0 |" in text
+
+
+_SIX_TESTS = "".join(f"def test_{index}():\n    pass\n\n" for index in range(6))
+
+
+def test_every_shard_fails_on_a_test_no_shard_of_a_lane_ran(tmp_path):
+    """One shard's records of a lane leave the other shards' tests without a
+    verdict there: listed always, and a failure under ``--every-shard``; the
+    records of every shard leave none."""
+    tree = _tree_with(tmp_path, {UNREGISTERED_FILE: _SIX_TESTS})
+
+    def shard(index: int, records: Path) -> Path:
+        return _run_lane(
+            tree,
+            records,
+            "gfx942",
+            "-p",
+            "rocke.tests.ctest_shard",
+            environment={"ROCKE_TEST_SHARD": f"{index}/3"},
+        )
+
+    one_shard = shard(0, tmp_path / "one_shard")
+    report = tmp_path / "limbo.md"
+    lanes = {"gfx942": one_shard}
+    listed = "Tests every shard of lane gfx942 left to another shard"
+    assert _main(tree, lanes, report) == 0
+    assert listed in report.read_text()
+    assert _main(tree, lanes, report, "--every-shard") == 1
+    assert listed in report.read_text()
+    every_shard = tmp_path / "every_shard"
+    for index in range(3):
+        shard(index, every_shard)
+    lanes = {"gfx942": every_shard}
+    assert _main(tree, lanes, report, "--every-shard") == 0
+    assert "left to another shard" not in report.read_text()

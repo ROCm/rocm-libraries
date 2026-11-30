@@ -128,12 +128,16 @@ Source: `tests/instances/test_rocke_multiarch.py`, `tests/golden/rocke_represent
    - The attention backward and fp8 fused-MoE kernels compile in a memory-capped fresh process when they emit `iglp_opt(1)`, so on a compiler without the fix they fail fast with `ComgrOutOfMemory` instead of taking the host's memory ([Compiling In A Fresh Process](../runtime/comgr_and_hipmodule.md#compiling-in-a-fresh-process)). Other kernels that emit it compile in-process, without the cap.
 
 9. **gfx950 conv dgrad: an LLVM 24 register-allocator defect (LCOMPILER-3317)**. Built by some
-   LLVM 24 compiler builds, some gfx950 dgrad kernels fault with an illegal memory access or return
-   wrong results; rocKE's IR is the same for every LLVM 24 build, and LLVM 20 builds these kernels
-   correctly. Dispatch does not refuse them, so a caller on an affected compiler can get them;
-   build with LLVM 20 until the compiler fix lands. Their tests are quarantined on gfx950 with the
-   affected compilers until then: the `QUARANTINED` records in
-   `python/rocke/tests/pending_lanes.py` name the compiler builds, the kernels and the defect.
+   LLVM 24 compiler builds, some gfx950 dgrad kernels of the dgrad benchmark sweep fault with an
+   illegal memory access or return wrong results; rocKE's IR is the same for every LLVM 24 build,
+   and LLVM 20 builds these kernels correctly.
+   - Dispatch cannot select them: it selects only registered instances, and none of these kernels
+     is one (`library/tests/dispatch/test_grouped_conv_dispatch.py` checks).
+   - A sweep tiling built outside the registered list with an affected compiler can still hit it;
+     build such tilings with LLVM 20 until the compiler fix lands.
+   - The sweep tests that build these kernels are quarantined on gfx950 with LLVM 24 until then:
+     the `QUARANTINED` record in `python/rocke/tests/pending_lanes.py` names the compiler builds,
+     the kernels and the defect.
 
 ## Proposed gap-closure priority
 Ordering for follow-up stories (to be confirmed with the team):
