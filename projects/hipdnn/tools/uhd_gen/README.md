@@ -706,9 +706,11 @@ value, 0 included, is a bound tensor. Not every matcher does: `gfx1151_wmma_atte
 `lse.uid` as the output's uid when stats are off (its `write_lse` says whether they are on)
 and leaves `scale.uid`, `bias.uid`, `sink.uid`, `q_offset.uid`, `page_table.uid` and
 `seq_len_*.uid` unbound when the tensor is absent, and `flydsl_rmsnorm` leaves `inv_rms.uid`
-unbound outside a training graph. A column some rows leave unbound enters a proposal only if
-it is one of hipDNN's optional features, which an engine's namespace never is, so such a
-column is left out of the proposal without an `omitted_proposals` entry. The uid of an
+unbound outside a training graph. A column some rows of one operation leave unbound enters a
+proposal only if it is one of hipDNN's optional features, which an engine's namespace never
+is, so such a column is left out of the proposal without an `omitted_proposals` entry. An
+identifier that some operations always publish and others never do (below) is read as the
+flag through a default of -1. The uid of an
 optional operand of a graph node (`graph.nodes[<i>].<operand>.uid`) is one of those features,
 and the flag reads it through its default,
 `{"!=": [{"value_or_default": ["$graph.nodes[0].bias.uid", -1]}, -1]}`, which is 0 on a row
@@ -728,6 +730,24 @@ absent input means. Aggregates follow the same rule: "no node of this type" may 
 but "work unknown" stays absent and is never silently 0. Whether a signature is usable on
 a corpus is therefore the evaluator's answer over the published feature maps
 (`check_signature_evaluates`), not a check that every referenced name is published.
+
+An automatic proposal reads a field every row publishes as a bare `$name`. A numeric field
+that some operations always publish and others never do (a convolution's stride beside a
+batchnorm, which has none) is proposed as `{"value_or_default": ["$name", -1]}`, so one
+engine-level model over several operations keeps each one's own fields. An operation is the
+row's `regime.operation`, or its graph's node types where rows carry no regime. A field
+missing from only some rows of an operation is not proposed. The exclusion rules below apply
+to these fields as to any other.
+
+It then adds the derived features of each operation family the corpus holds
+(`physics.py`: convolution in all three directions, and batchnorm). A tree cannot multiply
+two features, so it cannot form a convolution's implicit-GEMM sizes, groups or work tiles
+from raw dims; these expressions do, over fields the graphs already publish, each guarded
+so a graph of another operation reads -1, and specialized to the fields the engine
+publishes (a 2-D forward convolution's recipe reads no `dx` and no `dims[4]`). None reads a
+device field. An authored recipe and a `--feature-search` recipe get none of them. Adding a
+family for another operation is described in the `hipdnn-uhd` skill (`generate.md`,
+"Derived features").
 
 ### Optional features are read through a default
 
