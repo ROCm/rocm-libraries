@@ -756,6 +756,10 @@ std::string ExpectedKernel(const ForwardCase& c, bool lse, bool group)
     name += "_ndropout_nskip_nqscale_ntrload";
     if(!use_scheduled)
         name += "_kvlp_plk";
+    // gfx125 fp16/bf16 dense non-sched qr_tdm has no nsink blob: the nsink slot calls the sink
+    // twin.
+    if(!use_scheduled && c.mask == mask_enum::no_mask)
+        return name + "_sink";
     return name + "_nsink";
 }
 

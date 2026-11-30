@@ -703,9 +703,9 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
     )
 
 
-# gfx125 fp16/bf16 dense qr_tdm: the nsink slot runs the sink twin, so only a call with no sink of any kind
-# (traits, logit pointer, mask sink tokens) may take it.
-SINK_ALIAS_CHECK = "!t.has_sink && a.sink_ptr == nullptr && a.sink_size == 0"
+# gfx125 fp16/bf16 dense qr_tdm: the nsink slot runs the sink twin. It does not test a.sink_ptr: the twin
+# handles a null and a finite virtual sink.
+SINK_ALIAS_CHECK = "!t.has_sink && a.sink_size == 0"
 SINK_ALIAS_DTYPES = ("fp16", "bf16")
 SINK_ALIAS_MASKS = ("no", "s_no")
 
