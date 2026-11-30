@@ -36,7 +36,8 @@ void clear_reason(char* reason, size_t cap)
 }
 
 /* Only the gfx950-owned part of __post_init__, for shared preflight's callback.
- * The C field types already establish emit_lse's bool and spec's concrete type. */
+ * The C field types already establish the bools of emit_lse and dropout and spec's
+ * concrete type. */
 bool validate_arch(const void* ctx, char* reason, size_t cap)
 {
     const auto* s = static_cast<const rocke_gfx950_attention_dense_spec_t*>(ctx);
@@ -48,6 +49,13 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
+    if(s->dropout)
+    {
+        if(s->kv_segments > 1)
+            ROCKE_SPEC_FAIL(reason, cap, "dropout is not supported with kv_segments > 1");
+        if(s->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason, cap, "dropout is not supported with fp8 KV storage");
+    }
     if(s->lds_v_row_pad < 0 || s->lds_v_row_pad % 8 != 0)
         ROCKE_SPEC_FAIL(
             reason,
@@ -507,6 +515,8 @@ rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attent
         return ROCKE_ERR_VALUE;
     if(s->emit_lse && !append_literal(out->algorithm, out->num_algorithm, "lse"))
         return ROCKE_ERR_VALUE;
+    if(s->dropout && !append_literal(out->algorithm, out->num_algorithm, "do"))
+        return ROCKE_ERR_VALUE;
     if(s->kv_segments != 1
        && !append_part(out->algorithm, out->num_algorithm, "kvs", s->kv_segments))
         return ROCKE_ERR_VALUE;
@@ -637,7 +647,8 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
                         b.head_size,
                         b.block_n,
                         capacity);
-    if(!rocke_attention_dense_check_kv_segments(&b, s->kv_segments, s->emit_lse, reason, cap))
+    if(!rocke_attention_dense_check_kv_segments(
+           &b, s->kv_segments, s->emit_lse, s->dropout, reason, cap))
         return false;
     if(s->kv_storage_dtype != NULL)
     {
@@ -744,6 +755,15 @@ rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,
     if(s->kv_segments > 1)
         for(const char* name : ROCKE_DENSE_SEGMENT_PARAMS)
             rocke_signature_builder_ptr(&sig, name, "f32", "global");
+    if(s->dropout)
+    {
+        rocke_signature_builder_ptr(&sig, "dropout_seed_ptr", "i64", "global");
+        rocke_signature_builder_ptr(&sig, "dropout_offset_ptr", "i64", "global");
+        rocke_signature_builder_scalar(&sig, "dropout_seed", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_offset", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_threshold", "i32");
+        rocke_signature_builder_scalar(&sig, "dropout_scale", "f32");
+    }
     return rocke_signature_builder_build(&sig, items, count);
 }
 

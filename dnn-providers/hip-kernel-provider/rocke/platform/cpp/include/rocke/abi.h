@@ -166,7 +166,10 @@ extern "C" {
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
  *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
  * 24: rocke_attention_tiled_2d_spec_t gained dropout, a bool in its old tail
- *     padding: size unchanged, but an old caller leaves that byte unset. */
+ *     padding, and rocke_gfx950_attention_dense_spec_t gained dropout, a bool
+ *     after emit_lse in its old padding: sizes and offsets unchanged, but an
+ *     old caller leaves those bytes unset. rocke_attention_dense_check_kv_segments
+ *     takes a bool dropout after emit_lse, which changes its signature. */
 #define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
