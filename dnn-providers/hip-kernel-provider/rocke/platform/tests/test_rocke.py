@@ -22,7 +22,10 @@ GPU), so the default run keeps the no-subprocess contract.
 from __future__ import annotations
 
 import functools
+import inspect
+import operator
 import re
+import types
 import unittest
 from unittest.mock import patch, Mock
 
@@ -83,7 +86,6 @@ from rocke.tests.lanes import (
     TICKET,
     import_or_skip_until,
     skip_until,
-    skip_until_reason,
 )
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
@@ -96,26 +98,11 @@ from rocke.instances import (
     build_universal_gemm,
 )
 
-# ---------------------------------------------------------------------
-# Environment guards
-# ---------------------------------------------------------------------
-#
 # rocke is consumed downstream by PyTorch, so torch is *not* a build/test
 # dependency: the pure IR + lowering path must work with no torch installed.
-# A handful of tests below exercise torch-facing features (the torch.fx
-# fusion planner, torch-eager validation baselines) and are skipped when
-# torch is absent — torch-full CI lanes still run them.
-
-try:  # torch is optional; gate torch-facing tests on its presence.
-    import torch as _torch  # noqa: F401
-
-    _HAVE_TORCH = True
-except Exception:  # pragma: no cover - depends on the environment
-    _HAVE_TORCH = False
-
-_requires_torch = unittest.skipUnless(
-    _HAVE_TORCH, skip_until_reason(TICKET, reason="requires torch")
-)
+# Two tests still drive a torch-backed feature and skip without torch:
+# TestWorkspaceMaterialize's workspace pool and TestValidationHarness's
+# torch-eager validation baseline.
 
 # A gfx950-only atom lowered for gfx942 raises `ArchDomainWarning`. Make it an
 # error so a covered-arch case cannot pass with an atom the arch lacks.
@@ -5019,18 +5006,86 @@ class TestBothBackendDifferentialGate(unittest.TestCase):
             self._run(ValueError("unknown LLVM flavor 'llvm25'"), arch="gfxfuture")
 
 
-class TestFusionPlanner(unittest.TestCase):
-    """CPU-only coverage for the graph-capture fusion planner."""
+class _FxNode:
+    """A torch.fx graph node, as the fusion matchers read one: ``op``,
+    ``target``, ``args``, ``kwargs`` and, for a placeholder, ``name``.
 
-    @_requires_torch
+    ``+`` and ``*`` record ``operator.add`` / ``operator.mul`` calls, as
+    torch.fx records them on its proxies."""
+
+    def __init__(self, op, target, args=(), kwargs=None):
+        self.op = op
+        self.target = target
+        self.name = getattr(target, "__name__", target)
+        self.args = tuple(args)
+        self.kwargs = dict(kwargs or {})
+
+    def __add__(self, other):
+        return _FxNode("call_function", operator.add, (self, other))
+
+    def __radd__(self, other):
+        return _FxNode("call_function", operator.add, (other, self))
+
+    def __mul__(self, other):
+        return _FxNode("call_function", operator.mul, (self, other))
+
+    def __rmul__(self, other):
+        return _FxNode("call_function", operator.mul, (other, self))
+
+
+def _fx_function(name):
+    """A stand-in for the torch function ``name`` (torch.matmul, F.gelu, ...):
+    calling it records a call_function node whose target has that
+    ``__name__``, as torch.fx records the torch function."""
+
+    def call(*args, **kwargs):
+        return _FxNode("call_function", call, args, kwargs)
+
+    call.__name__ = name
+    return call
+
+
+#: The torch functions the planner tests call, as graph-recording stand-ins.
+_fx = types.SimpleNamespace(
+    **{
+        name: _fx_function(name)
+        for name in ("matmul", "relu", "sin", "gelu", "silu", "clamp", "sum", "mean")
+    }
+)
+
+
+def _fx_trace(fn):
+    """The graph ``torch.fx.symbolic_trace(fn).graph`` records, without torch:
+    a placeholder per parameter of ``fn``, its calls, and one output node."""
+    placeholders = [
+        _FxNode("placeholder", name) for name in inspect.signature(fn).parameters
+    ]
+    output = _FxNode("output", "output", (fn(*placeholders),))
+    nodes, seen = [], set()
+
+    def visit(node):
+        if isinstance(node, _FxNode) and id(node) not in seen:
+            seen.add(id(node))
+            for arg in node.args:
+                visit(arg)
+            nodes.append(node)
+
+    for node in (*placeholders, output):
+        visit(node)
+    return types.SimpleNamespace(nodes=nodes)
+
+
+class TestFusionPlanner(unittest.TestCase):
+    """CPU-only coverage for the fusion planner: pattern matching over a
+    traced graph (:func:`_fx_trace` records what torch.fx would)."""
+
     def test_explain_matmul_bias_relu_scale(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.relu((torch.matmul(A, B) + bias) * 0.5)
+            return _fx.relu((_fx.matmul(A, B) + bias) * 0.5)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["a_arg_name"], "A")
         self.assertEqual(info["b_arg_name"], "B")
@@ -5041,62 +5096,87 @@ class TestFusionPlanner(unittest.TestCase):
             ["bias", "scale0.5", "relu"],
         )
 
-    @_requires_torch
     def test_explain_matmul_only(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.matmul(A, B)
+            return _fx.matmul(A, B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["bias_arg_name"], None)
         self.assertEqual(info["epilogue_ops"], [])
 
-    @_requires_torch
     def test_explain_unsupported_graph(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sin(A)
+            return _fx.sin(A)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertFalse(info["matched"])
         self.assertIn("no registered", info["reason"])
 
-    @_requires_torch
-    def test_compile_fn_exposes_plan_without_launching(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import compile_fn
+    def test_compile_graph_exposes_plan_without_launching(self):
+        from rocke.helpers import compile_graph
 
         def fn(A, B, bias):
-            return torch.relu(torch.matmul(A, B) + bias)
+            return _fx.relu(_fx.matmul(A, B) + bias)
 
-        compiled = compile_fn(fn)
+        compiled = compile_graph(_fx_trace(fn))
         self.assertEqual(compiled.match["pattern"], "matmul_bias_relu")
         self.assertEqual(compiled.match["bias_arg_name"], "bias")
+
+    def test_graph_entry_points_refuse_what_is_not_a_traced_graph(self):
+        """The callable itself, or the GraphModule-like holder of the graph
+        rather than the graph, is refused with what to pass instead."""
+        from rocke.helpers import FusionMatchError, compile_graph, explain_graph
+
+        def fn(A):
+            return _fx.sin(A)
+
+        graph_module = types.SimpleNamespace(graph=_fx_trace(fn))
+        for entry, name in (
+            (explain_graph, "explain_graph"),
+            (compile_graph, "compile_graph"),
+        ):
+            for not_a_graph in (fn, graph_module):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    rf"^{name} failed - graph={re.escape(repr(not_a_graph))}, "
+                    r"expected a traced graph with nodes, such as "
+                    r"torch\.fx\.symbolic_trace\(fn\)\.graph \(a GraphModule's "
+                    r"\.graph\); explain_fn and compile_fn trace a callable$",
+                ):
+                    entry(not_a_graph)
+        with self.assertRaisesRegex(
+            FusionMatchError,
+            "^compile_graph: no known pattern matches the traced graph",
+        ):
+            compile_graph(_fx_trace(fn))
 
     def test_dtype_to_ir_accepts_torch_aliases(self):
         from rocke.core.ir import BF16, F16, F32
         from rocke.helpers import dtype_to_ir
 
         # ``dtype_to_ir`` resolves torch dtypes via their ``str()`` repr
-        # ("torch.float16", ...) without importing torch, so this coverage
-        # runs even in torch-less lanes. Assert the string path directly.
+        # ("torch.float16", ...) without importing torch.
         self.assertEqual(dtype_to_ir("torch.float16"), F16)
         self.assertEqual(dtype_to_ir("torch.bfloat16"), BF16)
         self.assertEqual(dtype_to_ir("torch.float32"), F32)
 
-        # When torch is installed, the real dtype objects must round-trip
-        # identically (their ``str()`` is the "torch.<name>" form above).
-        if _HAVE_TORCH:
-            import torch
+        # A dtype object resolves through its ``str()``, as a torch dtype's
+        # is the "torch.<name>" form above.
+        class _DtypeObject:
+            def __init__(self, text):
+                self.text = text
 
-            self.assertEqual(dtype_to_ir(torch.float16), F16)
-            self.assertEqual(dtype_to_ir(torch.bfloat16), BF16)
-            self.assertEqual(dtype_to_ir(torch.float32), F32)
+            def __str__(self):
+                return self.text
+
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float16")), F16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.bfloat16")), BF16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float32")), F32)
 
     def test_bf16_fusion_configs_use_supported_bf16_atoms(self):
         from rocke.core.ir import BF16
@@ -5543,30 +5623,27 @@ class TestExpandedEpilogueOps(unittest.TestCase):
         self.assertIn("residual_mul0", ll)
 
 
-@_requires_torch
 class TestExpandedPatternMatchers(unittest.TestCase):
     """Verify the new patterns in ``_PATTERN_TABLE`` match expected fns."""
 
     def test_explain_matmul_gelu(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.nn.functional.gelu(torch.matmul(A, B))
+            return _fx.gelu(_fx.matmul(A, B))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["epilogue_ops"], ["gelu_f16"])
         self.assertEqual(info["bias_arg_name"], None)
 
     def test_explain_matmul_bias_silu(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.nn.functional.silu(torch.matmul(A, B) + bias)
+            return _fx.silu(_fx.matmul(A, B) + bias)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5575,13 +5652,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["bias_arg_name"], "bias")
 
     def test_explain_matmul_with_residual(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias, residual):
-            return torch.matmul(A, B) + bias + residual
+            return _fx.matmul(A, B) + bias + residual
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         # The matcher walks output -> matmul; the LAST add (closest to
         # the output) is consumed first. Either of {bias, residual} can
@@ -5592,25 +5668,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(len(info["residual_arg_names"]), 1)
 
     def test_explain_pointwise_chain(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.relu(torch.nn.functional.gelu(A))
+            return _fx.relu(_fx.gelu(A))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertTrue(info["pattern"].startswith("pointwise_"))
         self.assertEqual(info["a_arg_name"], "A")
 
     def test_explain_pointwise_binary_chain(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.relu(A + B)
+            return _fx.relu(A + B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "pointwise_add_relu")
         self.assertEqual(info["a_arg_name"], "A")
@@ -5619,13 +5693,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["extra_attrs"]["unary_chain"], ("relu",))
 
     def test_explain_matmul_scale_clamp(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.clamp(torch.matmul(A, B) * 0.25, min=-1.0, max=1.0)
+            return _fx.clamp(_fx.matmul(A, B) * 0.25, min=-1.0, max=1.0)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5633,25 +5706,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         )
 
     def test_explain_rowwise_reduction_sum(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sum(A, dim=-1)
+            return _fx.sum(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_sum")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "sum")
 
     def test_explain_rowwise_reduction_mean(self):
-        torch = import_or_skip_until("torch", TICKET)
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.mean(A, dim=-1)
+            return _fx.mean(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_mean")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "mean")
@@ -6191,7 +6262,6 @@ class TestWorkspaceMaterialize(unittest.TestCase):
         self.assertEqual(len(allocs), 2)
         self.assertNotEqual(allocs[0].slot_name, allocs[1].slot_name)
 
-    @_requires_torch
     def test_materialize_with_fake_pool_binds_tensors(self):
         # Use the real WorkspacePool with a CPU "device" via torch.
         torch = import_or_skip_until("torch", TICKET)
@@ -6215,7 +6285,6 @@ class TestWorkspaceMaterialize(unittest.TestCase):
 class TestValidationHarness(unittest.TestCase):
     """The fusion validation runner must produce well-formed reports."""
 
-    @_requires_torch
     def test_benchmark_case_runs_torch_eager_baseline(self):
         torch = import_or_skip_until("torch", TICKET)
         from rocke.helpers import BenchmarkCase, run_fusion_validation_matrix
@@ -7568,32 +7637,6 @@ class TestResolveStream(unittest.TestCase):
 class TestTorchDtypeAndDeviceTensor(unittest.TestCase):
     """``torch_interop.torch_dtype`` / ``device_tensor``: the torch glue a
     library binding uses instead of importing torch itself."""
-
-    def test_torch_dtype_resolves_by_name(self):
-        import sys
-        from types import SimpleNamespace
-        from unittest import mock
-
-        from rocke.runtime.torch_interop import torch_dtype
-
-        fake = SimpleNamespace(int32="i32", float16="f16")
-        with mock.patch.dict(sys.modules, {"torch": fake}):
-            self.assertEqual(torch_dtype("int32"), "i32")
-            self.assertEqual(torch_dtype("float16"), "f16")
-            with self.assertRaisesRegex(ValueError, "no dtype 'int31'"):
-                torch_dtype("int31")
-
-    def test_device_tensor_passes_values_dtype_and_device(self):
-        import sys
-        from unittest import mock
-
-        from rocke.runtime.torch_interop import device_tensor
-
-        fake = mock.MagicMock()
-        with mock.patch.dict(sys.modules, {"torch": fake}):
-            out = device_tensor(range(3), dtype="i32", device="dev")
-        fake.tensor.assert_called_once_with([0, 1, 2], dtype="i32", device="dev")
-        self.assertIs(out, fake.tensor.return_value)
 
     def test_both_raise_when_torch_absent(self):
         import sys

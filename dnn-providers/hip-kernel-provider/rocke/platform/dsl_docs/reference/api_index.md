@@ -200,9 +200,9 @@ Autotuner, AutotuneConfig, AutotuneKey, AutotuneResult
 autotune_sweep, make_autotune_key, spec_replace
 
 # Fusion (helpers/fuse.py)
-compile_fn, explain_fn, fuse_matmul_bias_relu
+compile_fn, compile_graph, explain_fn, explain_graph, fuse_matmul_bias_relu
 EpilogueOp, BiasAdd, Cast, Clamp, GELU, ReLU, ResidualAdd, ResidualMul, Scale, SiLU
-FusedEpilogue, FusionMatchError, FusionPlan
+FusedEpilogue, FusionMatchError, FusionPlan, TracedGraph, TracedNode
 dtype_to_ir, ir_dtype_zero, ir_dtype_const, ir_dtype_global_load
 
 # Fusion infrastructure

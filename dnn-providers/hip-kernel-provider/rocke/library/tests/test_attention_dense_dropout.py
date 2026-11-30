@@ -150,7 +150,7 @@ class DropoutSpecTest(unittest.TestCase):
                     ValueError, r"^dropout is not supported with kv_segments > 1$"
                 ):
                     _spec(arch, causal=True, dropout=True, kv_segments=2)
-                with self.assertRaisesRegex(ValueError, "dropout must be a bool"):
+                with self.assertRaisesRegex(ValueError, r"dropout=.*, expected a bool"):
                     _spec(arch, dropout=1)
         with self.assertRaisesRegex(
             ValueError, r"^dropout is not supported with fp8 KV storage$"

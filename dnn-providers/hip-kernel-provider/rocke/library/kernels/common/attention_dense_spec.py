@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_bool_fields
 
 from kernels.common._attention_dense_paged import paged_cache_bytes, paged_tile_check
 from kernels.common.attention_dense_decode import (
@@ -286,8 +286,7 @@ class AttentionDenseSpec:
         if not 1 <= self.waves_per_eu <= 8:
             raise ValueError(f"waves_per_eu must be in [1, 8], got {self.waves_per_eu}")
 
-        if type(self.paged) is not bool:
-            raise ValueError(f"paged must be a bool, got {type(self.paged).__name__}")
+        require_bool_fields(self, "paged")
         if self.paged:
             if self.block_size <= 0:
                 raise ValueError("paged=True requires block_size > 0")
@@ -353,14 +352,8 @@ class AttentionDenseSpec:
         format is an arch-specific knob, so the arch whose loader implements one
         overrides this (gfx950 fp8).
 
-        This is the one arch override the SHARED checks read, via the KV extent
-        in :func:`check_dense_spec_preflight`. The C++ mirror of this spec has
-        no narrow-KV field, so it always computes that extent at 2 B, and a
-        narrow-KV spec would be sized as its wide twin there. Nothing hands the
-        mirror such a spec today: the field lives on the arch subclass, which
-        the mirror does not carry, exactly like ``kv_segments``, ``emit_lse``
-        and ``wide_lds_dma``. Giving the mirror a narrow KV format means giving
-        it the field and the width, not only this property.
+        Both the paged cache bound and the K/V extent in
+        :func:`check_dense_spec_preflight` use the concrete spec's width.
         """
         return 2
 

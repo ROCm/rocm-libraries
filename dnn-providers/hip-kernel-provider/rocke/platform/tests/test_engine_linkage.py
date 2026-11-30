@@ -145,6 +145,9 @@ PYTEST_WITH_SHARD_PLUGIN = [
 # What an entry that runs its share in worker processes puts right after the
 # plugin (platform/CMakeLists.txt, _ROCKE_INSTALLED_PYTEST_WORKERS).
 PYTEST_WORKERS = ["-p", "rocke.tests.ctest_workers", "--rocke-workers", "4"]
+# What the installed pytest entries of a provider build without the shared
+# engine load right after the shard plugin (platform/CMakeLists.txt).
+PYTHON_ENGINE_ONLY_PLUGIN = ["-p", "rocke.tests.python_engine_only"]
 EXPLICIT_GATES = {
     "rocke_library_counted_structural_gate",
     "rocke_library_counted_compiler_gate",
@@ -275,21 +278,38 @@ def configure_error_after_library_lists_edit(tmp_path, before, after):
     return " ".join(configured.stderr.split())
 
 
+# The start of the explicit gates' list in library/tests/ctest_lists.cmake: the
+# place the cases below plant an entry registered by hand, as the gates are, not
+# through rocke_library_pytest_entry.
+_EXPLICIT_GATES_LIST = "set(_ROCKE_EXPLICIT_PYTEST_GATES"
+
+
+def _hand_written_entry(launcher: str) -> str:
+    """CMake that appends an installed pytest entry run by ``launcher``, written
+    by hand rather than through rocke_library_pytest_entry, then a newline."""
+    return (
+        "string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "
+        f'"add_test(rocke_library_hand_written_pytest {launcher} x.py)\\n"\n'
+        '       "set_tests_properties(rocke_library_hand_written_pytest '
+        'PROPERTIES TIMEOUT 9)\\n")\n'
+    )
+
+
 @requires_cmake
 @requires_library_lists
 @pytest.mark.parametrize(
     ("before", "after", "reported"),
     [
         pytest.param(
-            "add_test(rocke_library_conv_fwd_aot_packaging_pytest ${_ROCKE_INSTALLED_PYTEST} ",
-            "add_test(rocke_library_conv_fwd_aot_packaging_pytest python -m pytest ",
-            "rocke_library_conv_fwd_aot_packaging_pytest",
+            _EXPLICIT_GATES_LIST,
+            _hand_written_entry("python -m pytest") + _EXPLICIT_GATES_LIST,
+            "rocke_library_hand_written_pytest",
             id="python-m-pytest",
         ),
         pytest.param(
-            "add_test(rocke_library_conv_fwd_aot_packaging_pytest ${_ROCKE_INSTALLED_PYTEST} ",
-            "add_test(rocke_library_conv_fwd_aot_packaging_pytest pytest ",
-            "rocke_library_conv_fwd_aot_packaging_pytest",
+            _EXPLICIT_GATES_LIST,
+            _hand_written_entry("pytest") + _EXPLICIT_GATES_LIST,
+            "rocke_library_hand_written_pytest",
             id="pytest-program",
         ),
         pytest.param(
@@ -555,25 +575,48 @@ def test_the_configure_records_the_engine_modules_it_builds(
 
 
 @requires_cmake
+@requires_library_lists
+@pytest.mark.skipif(os.name == "nt", reason="the parity entries are not on Windows")
+@pytest.mark.parametrize("pybind", [False, True], ids=["pybind-off", "pybind-on"])
+def test_the_selector_grid_parity_entry_exists_only_with_the_engine_module(
+    tmp_path, pybind
+):
+    """rocke_library_engine_parity_exhaustive_pytest runs only the selector
+    parity file, whose every case needs rocke_engine, so a build without the
+    module does not register it; the standard parity entry, whose IR checks
+    use the shared engine, is registered either way."""
+    arguments = [f"-DROCKE_BUILD_PYBIND={'ON' if pybind else 'OFF'}"]
+    if pybind:
+        pytest.importorskip("pybind11", reason="the binding's configure needs it")
+        arguments.append(f"-DPython3_EXECUTABLE={sys.executable}")
+    _, ctest_dir = configure_installed_ctest(tmp_path, *arguments)
+    names = {test["name"] for test in list_installed_ctest_entries(ctest_dir, tmp_path)}
+    assert "rocke_library_engine_parity_pytest" in names
+    assert ("rocke_library_engine_parity_exhaustive_pytest" in names) == pybind
+
+
+@requires_cmake
 @pytest.mark.parametrize(
-    "cmake_arguments, strict",
+    "cmake_arguments, engine_plugin",
     [
-        ((_PROVIDER, _SHARED_ENGINE), True),
-        ((_PROVIDER,), False),
-        ((_SHARED_ENGINE,), False),
+        ((_PROVIDER, _SHARED_ENGINE), "rocke.tests.require_cpp_engine"),
+        ((_PROVIDER,), "rocke.tests.python_engine_only"),
+        ((_SHARED_ENGINE,), None),
     ],
     ids=["shared-provider", "no-shared-engine", "shared-standalone"],
 )
-def test_pytest_entries_require_the_cpp_engine_where_it_is_installed(
-    tmp_path, cmake_arguments, strict
+def test_pytest_entries_declare_the_engine_their_build_installs(
+    tmp_path, cmake_arguments, engine_plugin
 ):
     """Where the build installs the shared engine beside the package, every
     installed pytest entry but the explicit gates loads
     rocke.tests.require_cpp_engine right after the shard plugin, so a missing
     engine fails it, and every GPU entry loads
     rocke.tests.differential_engines, so it runs the Python engine's kernels
-    and compares the C++ engine's with them; where the build installs none
-    there, no entry loads either."""
+    and compares the C++ engine's with them. A provider build that installs
+    none there loads rocke.tests.python_engine_only instead, so its entries run
+    the Python engine as a declared lane; a standalone install loads
+    neither."""
     _, ctest_dir = configure_installed_ctest(tmp_path, *cmake_arguments)
     pytest_entries = {
         test["name"]: test
@@ -581,18 +624,24 @@ def test_pytest_entries_require_the_cpp_engine_where_it_is_installed(
         if runs_pytest(test)
     }
     assert pytest_entries
+    strict = engine_plugin == "rocke.tests.require_cpp_engine"
+    engine_plugins = {
+        "rocke.tests.require_cpp_engine",
+        "rocke.tests.python_engine_only",
+    }
     for name, test in pytest_entries.items():
         command = test["command"]
         gpu = "gpu" in (entry_property(test, "LABELS") or [])
         assert ("rocke.tests.differential_engines" in command) == (strict and gpu), name
         if name in EXPLICIT_GATES:
-            assert "rocke.tests.require_cpp_engine" not in command, name
+            assert not engine_plugins & set(command), name
             continue
         assert command[1:6] == PYTEST_WITH_SHARD_PLUGIN, name
-        assert (
-            command[6:8] == ["-p", "rocke.tests.require_cpp_engine"]
-        ) == strict, name
-        assert ("rocke.tests.require_cpp_engine" in command) == strict, name
+        if engine_plugin is None:
+            assert not engine_plugins & set(command), name
+        else:
+            assert command[6:8] == ["-p", engine_plugin], name
+            assert engine_plugins & set(command) == {engine_plugin}, name
 
 
 @requires_cmake
@@ -761,7 +810,8 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
             configuration = command.index("-c") + 1
             assert command[configuration] == f"{test_ctest_rel}tests/pytest.ini"
             assert command[configuration + 1 : command.index("-v")] == paths, name
-            assert command[-2:] == ["-m", marker_expression], name
+            options = command[command.index("-v") :]
+            assert options[options.index("-m") + 1] == marker_expression, name
         # The backend width check is outside ordinary discovery, so its entry
         # names its one file and the tiling entries above never collect it.
         width_check = next(
@@ -988,6 +1038,13 @@ def test_installed_platform_pytest_parts_partition_the_suite(
         ),
     )
     tests = list_installed_ctest_entries(ctest_dir, tmp_path)
+    # A provider build without the shared engine (this configure's) runs its
+    # pytest entries on the Python engine alone.
+    pytest_prefix = [
+        *PYTEST_WITH_SHARD_PLUGIN,
+        *(PYTHON_ENGINE_ONLY_PLUGIN if provider_subdir else []),
+    ]
+    options_start = 1 + len(pytest_prefix) + len(PYTEST_WORKERS)
     parts = [test for test in tests if test["name"].startswith("rocke_pytest_")]
     plugin_tests = [
         test for test in tests if test["name"] == "rocke_ctest_shard_pytest"
@@ -1005,11 +1062,10 @@ def test_installed_platform_pytest_parts_partition_the_suite(
     selection_by_part = {}
     for part in parts:
         name, command = part["name"], part["command"]
-        assert command[1:6] == PYTEST_WITH_SHARD_PLUGIN, name
-        assert command[6:10] == PYTEST_WORKERS, name
+        assert command[1:options_start] == [*pytest_prefix, *PYTEST_WORKERS], name
         assert command[-len(suite_options) :] == suite_options, name
         selection_by_part[name.removeprefix("rocke_pytest_")] = command[
-            10 : -len(suite_options)
+            options_start : -len(suite_options)
         ]
         properties = {prop["name"]: prop["value"] for prop in part["properties"]}
         # Three labels, as the single entry had.
@@ -1061,7 +1117,7 @@ def test_installed_platform_pytest_parts_partition_the_suite(
 
     plugin_tests_file = f"{tests_root}/test_ctest_shard.py"
     assert plugin_tests["command"][1:] == [
-        *PYTEST_WITH_SHARD_PLUGIN,
+        *pytest_prefix,
         *PYTEST_WORKERS,
         plugin_tests_file,
         *suite_options,
@@ -1089,7 +1145,7 @@ def test_installed_platform_pytest_parts_partition_the_suite(
         test for test in tests if test["name"] == "rocke_platform_gpu_pytest"
     ]
     gpu_selection = [
-        *PYTEST_WITH_SHARD_PLUGIN,
+        *pytest_prefix,
         *PYTEST_WORKERS,
         tests_root,
         "--ignore",
@@ -1107,10 +1163,10 @@ def test_installed_platform_pytest_parts_partition_the_suite(
 def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
     """TheRock CI selects provider tests by tier label. The provider categories
     tier the parts by their name prefix, so every part, and a part a new CMake
-    group would add, gets the same labels, among them the standard and
-    ffm-quick tiers that the single entry ran in. They are not in the quick
-    tier, which holds only unit tests and basic enablement checks (TESTING.md
-    section 5.0.3). The tiling package's entries run
+    group would add, gets the same labels, among them the standard tier that
+    the single entry ran in. They are not in the quick tier, which holds only
+    unit tests and basic enablement checks (TESTING.md section 5.0.3), nor in
+    ffm-quick, which mirrors it. The tiling package's entries run
     tests outside tests/, so they are not parts and do not take their prefix;
     the categories tier each by its own name: rocke_tiling_pytest like the
     parts, rocke_tiling_gpu_pytest like the library's GPU entry, and
@@ -1119,8 +1175,7 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
     rocke_ctest_shard_pytest, rocke_tiling_backend_width_pytest,
     rocke_library_gdn_pytest, rocke_library_conv_fwd_aot_packaging_pytest and
     the GPU entries run in the standard, comprehensive and full tiers and not in
-    the quick tier. Another category keeps rocke_library_gdn_pytest and
-    rocke_library_conv_fwd_aot_packaging_pytest in the ffm-quick tier."""
+    the quick tier."""
     _, ctest_dir = configure_installed_ctest(tmp_path)
     names = [test["name"] for test in list_installed_ctest_entries(ctest_dir, tmp_path)]
     parts = [name for name in names if name.startswith("rocke_pytest_")]
@@ -1148,8 +1203,8 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
         tmp_path,
     )
     expected = labels.get(parts[0], set())
-    assert {"standard", "ffm-quick"} <= expected, expected
-    assert "quick" not in expected, expected
+    assert "standard" in expected, expected
+    assert not {"quick", "ffm-quick"} & expected, expected
     for name in [*parts, future_part, "rocke_tiling_pytest"]:
         assert labels.get(name) == expected, name
     library_gpu_labels = labels.get("rocke_library_gpu_pytest")
@@ -1170,13 +1225,27 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
             name,
             standard_labels,
         )
-        assert "quick" not in standard_labels, (name, standard_labels)
-    assert "ffm-quick" not in labels.get("rocke_ctest_shard_pytest", set())
-    for name in [
-        "rocke_library_gdn_pytest",
-        "rocke_library_conv_fwd_aot_packaging_pytest",
-    ]:
-        assert "ffm-quick" in labels.get(name, set()), name
+        assert not {"quick", "ffm-quick"} & standard_labels, (name, standard_labels)
+
+
+@requires_cmake
+def test_the_ffm_quick_tier_runs_exactly_the_quick_entries(tmp_path):
+    """The provider categories give ffm-quick, the fast-feedback tier, the quick
+    list itself, so an installed entry is in one exactly when it is in the
+    other, and quick's rules (unit tests and enablement checks, its time
+    budget) hold for ffm-quick too."""
+    _, ctest_dir = configure_installed_ctest(
+        tmp_path, f"-DROCKE_INSTALL_PROVIDER_CTEST_SUBDIR={PROVIDER_CTEST_SUBDIR}"
+    )
+    names = [test["name"] for test in list_installed_ctest_entries(ctest_dir, tmp_path)]
+    labels = provider_category_labels(names, tmp_path)
+    quick = {name for name in names if "quick" in labels.get(name, set())}
+    ffm_quick = {name for name in names if "ffm-quick" in labels.get(name, set())}
+    assert quick, "no installed entry runs in quick"
+    assert ffm_quick == quick, {
+        "ffm-quick only": sorted(ffm_quick - quick),
+        "quick only": sorted(quick - ffm_quick),
+    }
 
 
 @requires_cmake

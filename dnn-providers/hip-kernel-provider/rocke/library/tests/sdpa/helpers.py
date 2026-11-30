@@ -3,8 +3,8 @@
 
 """Case model, validity rules, input materialisation and oracle evaluation.
 
-Host-only (numpy); ``to_torch`` imports torch lazily, and ``to_device_arrays``
-makes the same arrays as rocKE ``DeviceArray`` s. The case table itself
+Host-only (numpy); ``to_device_arrays`` makes a launch's arrays as rocKE
+``DeviceArray`` s. The case table itself
 lives in ``cases.py``.
 
 Conventions
@@ -554,7 +554,7 @@ def lse_shape(case):
     return (case.b, case.h_q, case.s_q)
 
 
-def _launch_arrays(inputs, *, upload, zeros, view):
+def launch_arrays(inputs, *, upload, zeros, view):
     """The arrays of a kernel launch for ``inputs``, of one array kind.
 
     Returns a dict with q, k, v, o (zero-filled), bias or None, the length
@@ -581,35 +581,10 @@ def _launch_arrays(inputs, *, upload, zeros, view):
     return out
 
 
-def to_torch(inputs, device="cuda"):
-    """:func:`_launch_arrays` as torch tensors on ``device`` (strided views of
-    device buffers). Imports torch lazily."""
-    import torch
-
-    dtypes = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}
-
-    def upload(host, dtype):
-        tensor = torch.from_numpy(host)
-        return tensor.to(
-            device=device, dtype=tensor.dtype if dtype is None else dtypes[dtype]
-        )
-
-    return _launch_arrays(
-        inputs,
-        upload=upload,
-        zeros=lambda shape, dtype: torch.zeros(
-            shape, dtype=dtypes[dtype], device=device
-        ),
-        view=lambda buffer, desc: torch.as_strided(
-            buffer, desc.dims, desc.strides, desc.offset
-        ),
-    )
-
-
 def to_device_arrays(inputs):
-    """:func:`_launch_arrays` as :class:`rocke.runtime.device_array.DeviceArray`
-    views of device buffers, on HIP's current device, without torch."""
-    return _launch_arrays(
+    """:func:`launch_arrays` as :class:`rocke.runtime.device_array.DeviceArray`
+    views of device buffers, on HIP's current device."""
+    return launch_arrays(
         inputs,
         upload=lambda host, dtype: (
             DeviceArray(host)

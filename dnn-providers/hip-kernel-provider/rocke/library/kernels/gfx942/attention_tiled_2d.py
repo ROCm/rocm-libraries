@@ -47,7 +47,6 @@ from kernels.common._attention_dropout import (
 )
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
-from kernels.common._spec_checks import require_bool
 from kernels.common.attention_mask_type import band_mask_type
 from kernels.common.attention_tiled_2d_rules import (
     validate_skip_legacy_qreg,
@@ -91,6 +90,7 @@ from rocke.helpers.attention import (
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
+from rocke.helpers.spec import require_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     TensorDescriptor,
@@ -543,8 +543,11 @@ class UnifiedAttention2DTiledSpec:
     dropout: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
-        require_bool("emit_lse", self.emit_lse)
-        require_bool("dropout", self.dropout)
+        # The LSE output, dropout and the K and V read sources: a truthy
+        # non-bool such as "false" must be refused, not read as True.
+        require_bool_fields(
+            self, "emit_lse", "dropout", "use_k_hbm_direct", "use_v_hbm_direct"
+        )
         # The mask follows the 16x16x16 PV A operand (P from LDS or registers)
         # and the transposed 32x32x8 body's S^T; the non-transposed 32x32x8 body
         # holds P otherwise.
@@ -552,11 +555,6 @@ class UnifiedAttention2DTiledSpec:
             raise ValueError(
                 "dropout is not supported with the non-transposed 32x32x8 body"
             )
-        # The K and V read sources: a truthy non-bool such as "false" must be
-        # refused, not read as True. A ValueError: dispatch reads only a
-        # ValueError as "this spec cannot run".
-        require_bool("use_k_hbm_direct", self.use_k_hbm_direct)
-        require_bool("use_v_hbm_direct", self.use_v_hbm_direct)
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,

@@ -74,7 +74,7 @@ def test_unpinned_prefill_is_served_on_tiled_2d_with_dropout(arch):
 @pytest.mark.parametrize("bad", ["false", 0, 1, None])
 def test_attention_spec_rejects_non_boolean_dropout(bad):
     spec = dispatch_attention(_prefill_request("gfx950")).spec
-    with pytest.raises(ValueError, match="dropout must be a bool"):
+    with pytest.raises(ValueError, match=r"dropout=.*, expected a bool"):
         dataclasses.replace(spec, dropout=bad)
 
 
@@ -405,5 +405,5 @@ def test_every_dropout_carrier_is_listed():
     names = {f"{type(c).__module__}.{type(c).__name__}" for c in found}
     assert names == _DROPOUT_CARRIERS
     for carrier in found:
-        with pytest.raises(ValueError, match="dropout must be a bool"):
+        with pytest.raises(ValueError, match=r"dropout=.*, expected a bool"):
             dataclasses.replace(carrier, dropout=1)

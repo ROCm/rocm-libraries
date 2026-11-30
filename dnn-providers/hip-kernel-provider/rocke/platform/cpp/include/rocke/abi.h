@@ -161,6 +161,10 @@ extern "C" {
  *     (rocke_build_fused_moe_forward, rocke_fused_moe_forward_free and
  *     rocke_fused_moe_forward_lower_to_llvm) stay. rocke_topk_softmax_spec_t lost
  *     cross_wave_argmax, which no lowering read, so its size changes.
+ *     rocke_build_f64_mma_probe takes the target as a fourth argument
+ *     (const char* arch, required), which changes its signature. The per-part
+ *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
  * 24: rocke_attention_tiled_2d_spec_t gained dropout, a bool in its old tail
  *     padding: size unchanged, but an old caller leaves that byte unset. */
 #define ROCKE_ABI_VERSION 24

@@ -93,7 +93,7 @@ from rocke.helpers.attention import (
     dequant_fp8x8_to_dtype,
 )
 from rocke.helpers.schedule import MFMA, VALU, TRANS, DS_READ
-from rocke.helpers.spec import align_up as _align_up
+from rocke.helpers.spec import align_up as _align_up, require_bool_fields
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec as _AttentionDenseSpecBase,
     DENSE_TILE_GEOMETRIES,
@@ -150,7 +150,6 @@ from kernels.common._lse_store import (
     validate_varlen_keys,
     zero_keyless_row,
 )
-from kernels.common._spec_checks import require_bool
 
 LOG2E = 1.4426950408889634
 
@@ -239,8 +238,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     kv_segments: int = field(default=1, kw_only=True)
     # KV-cache storage format. None keeps KV at the compute dtype; "fp8e4m3"
     # reads 1-byte fp8 KV and dequants to dtype in the loader (Q stays dtype).
-    # Lives here, not on the shared spec: only this arch's loader decodes fp8,
-    # and the shared spec is the one the C++ engine mirrors.
+    # Lives here, not on the shared spec: only this arch's loader decodes fp8.
     kv_storage_dtype: str | None = field(default=None, kw_only=True)
     # Dropout on P (kernels.common._attention_dropout).
     dropout: bool = field(default=False, kw_only=True)
@@ -358,8 +356,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"kv_storage_dtype must be None or one of "
                 f"{sorted(_KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
             )
-        require_bool("emit_lse", self.emit_lse)
-        require_bool("dropout", self.dropout)
+        require_bool_fields(self, "emit_lse", "dropout")
         if self.dropout:
             # Both are inference forms: the KV split serves chunked prefill, and
             # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.

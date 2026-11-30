@@ -145,7 +145,7 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_conv_direct_wgrad_refusals_host)
 
 # YAML tier labels (ROCKE_ENGINE_test_categories_external.yaml lists every
-# test above) and the cpu timeout. Both reach only tests add_test()'d in the
+# test above) and the quick timeout. Both reach only tests add_test()'d in the
 # calling directory, so platform/tests' own calls do not cover them.
 include("${rocke_SOURCE_DIR}/tests/cmake/TestCategoryLabels.cmake")
-rocke_set_cpu_timeout_on_untimed_tests()
+rocke_set_quick_timeout_on_untimed_tests()

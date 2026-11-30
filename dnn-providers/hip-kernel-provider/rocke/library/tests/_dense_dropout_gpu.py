@@ -20,12 +20,13 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
-from rocke.numeric.compare import max_abs_error
+from rocke.numeric.compare import Tolerance
 from rocke.numeric.philox_dropout import dropout_scale, philox_keep_mask
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.ieee_compare import same_bits
 
 from ._dense_numeric_gpu import (
+    assert_close,
     dense_reference,
     filled,
     guarded,
@@ -128,11 +129,19 @@ def check_mask(run_dense, spec, *, form: str, p: float = 0.5) -> None:
     assert_mask_bit_exact(out, expected, spec.kernel_name())
 
 
-def check_output_and_lse(run_dense, spec, *, form: str, p: float, tol: float) -> None:
+def _kept_tolerance(tol: Tolerance, p: float) -> Tolerance:
+    """The kept probabilities are scaled by ``1 / (1 - p)``, so the output's
+    absolute rounding grows with them."""
+    return dataclasses.replace(tol, atol=tol.atol / (1.0 - p))
+
+
+def check_output_and_lse(
+    run_dense, spec, *, form: str, p: float, tol: Tolerance
+) -> None:
     """O against the reference with the oracle mask; LSE equal to dropout off.
 
-    ``spec`` has ``emit_lse``; ``tol`` is the dropout-off tolerance, scaled here by
-    ``1 / (1 - p)`` as the kept probabilities are.
+    ``spec`` has ``emit_lse``; ``tol`` is the dropout-off tolerance, its absolute part
+    scaled here by ``1 / (1 - p)`` as the kept probabilities are.
     """
     b, sq, sk, hq, hkv, d = (
         spec.batch,
@@ -156,15 +165,14 @@ def check_output_and_lse(run_dense, spec, *, form: str, p: float, tol: float) ->
     ref, _ = dense_reference(
         q, k, v, scale, causal=spec.causal, dropout=(keep, dropout_scale(p))
     )
-    err = max_abs_error(values(out), values(ref))
-    assert err < tol / (1.0 - p), f"{spec.kernel_name()}: max_abs={err:.3e}"
+    assert_close(out, ref, _kept_tolerance(tol, p), spec.kernel_name())
     assert same_bits(
         host_values(lse), host_values(lse_off)
     ), f"{spec.kernel_name()}: LSE differs from the dropout-off launch"
 
 
 def check_paged(
-    run_dense, paged_spec, contiguous_spec, *, form: str, p: float, tol: float
+    run_dense, paged_spec, contiguous_spec, *, form: str, p: float, tol: Tolerance
 ):
     """A paged launch equals its contiguous twin bit for bit (logical key positions
     feed the counter), and the twin matches the reference."""
@@ -207,5 +215,4 @@ def check_paged(
     ref, _ = dense_reference(
         q, k, v, scale, causal=True, dropout=(keep, dropout_scale(p))
     )
-    err = max_abs_error(values(out), values(ref))
-    assert err < tol / (1.0 - p), f"{contiguous_spec.kernel_name()}: max_abs={err:.3e}"
+    assert_close(out, ref, _kept_tolerance(tol, p), contiguous_spec.kernel_name())

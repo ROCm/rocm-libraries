@@ -28,12 +28,13 @@ from rocke.runtime.device_array import DeviceArray, host_values
 
 from ._attention_paged_reference import encode_half
 from ._attention_unified_support import paged_cache, random_half
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_dropout_gpu import (
     assert_mask_bit_exact,
     dropout_args,
     keep_mask,
 )
-from ._dense_numeric_gpu import filled, values
+from ._dense_numeric_gpu import assert_close, filled
 
 HQ, HKV, BLOCK = 8, 2, 16
 
@@ -173,9 +174,10 @@ def check_output_and_lse(case: Case, arch: str, body_of: Callable) -> None:
         dropout_mask=_keep(case, inputs.problem),
         dropout_scale=dropout_scale(case.p),
     )
-    tol = (2e-2 if case.dtype == "fp16" else 4e-2) / (1.0 - case.p)
-    err = float(np.abs(values(out) - ref).max())
-    assert err < tol, f"{case.name}: max_abs={err:.3e} (tol {tol:.1e})"
+    # The kept probabilities are scaled by 1 / (1 - p), and the output's
+    # absolute rounding with them.
+    tol = attention_tolerance(case.dtype, value_scale=1.0 / (1.0 - case.p))
+    assert_close(out, ref, tol, case.name)
     got, off_lse = (host_values(x).reshape(-1, HQ) for x in (lse, lse_off))
-    np.testing.assert_allclose(got, ref_lse, rtol=0, atol=2e-2)
+    assert_close(got, ref_lse, LSE_TOLERANCE, f"{case.name}: LSE")
     np.testing.assert_array_equal(got, off_lse)

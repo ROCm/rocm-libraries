@@ -1425,8 +1425,8 @@ class TestAttentionHelpers(unittest.TestCase):
             build_unified_attention_3d_tiled,
         )
         from kernels.common.attention_unified import (
-            _tiled_2d_signature,
-            _tiled_3d_signatures,
+            tiled_2d_signature,
+            tiled_3d_signatures,
         )
 
         common = dict(
@@ -1444,9 +1444,7 @@ class TestAttentionHelpers(unittest.TestCase):
                 k = build_unified_attention_2d_tiled(
                     UnifiedAttention2DTiledSpec(**common, use_additive_bias=use_ab)
                 )
-                sig = _tiled_2d_signature(
-                    "gfx950", "bf16", include_additive_bias=use_ab
-                )
+                sig = tiled_2d_signature("gfx950", "bf16", include_additive_bias=use_ab)
                 self.assertEqual([p.name for p in k.params], [a["name"] for a in sig])
                 self.assertEqual(
                     use_ab, any("additive_bias" in p.name for p in k.params)
@@ -1457,13 +1455,15 @@ class TestAttentionHelpers(unittest.TestCase):
                         **common, num_segments=4, use_additive_bias=use_ab
                     )
                 )
-                sig, _ = _tiled_3d_signatures(
+                sig, _ = tiled_3d_signatures(
                     "gfx950", "bf16", include_additive_bias=use_ab
                 )
                 self.assertEqual([p.name for p in seg.params], [a["name"] for a in sig])
 
     def test_unified_attention_additive_bias_must_be_bool(self):
         """The flag appends ABI params, so a truthy non-bool must not enable it."""
+        from rocke.tests.bool_flags import bool_flag_refusal
+
         from kernels import (
             UnifiedAttention2DTiledSpec,
             UnifiedAttention3DTiledSpec,
@@ -1479,13 +1479,13 @@ class TestAttentionHelpers(unittest.TestCase):
         )
         spec_common = dict(common, use_sinks=False, sliding_window=0, has_softcap=False)
         makers = {
-            "2d": lambda v: UnifiedAttention2DTiledSpec(
+            UnifiedAttention2DTiledSpec: lambda v: UnifiedAttention2DTiledSpec(
                 **spec_common, use_additive_bias=v
             ),
-            "3d": lambda v: UnifiedAttention3DTiledSpec(
+            UnifiedAttention3DTiledSpec: lambda v: UnifiedAttention3DTiledSpec(
                 **spec_common, num_segments=4, use_additive_bias=v
             ),
-            "problem": lambda v: UnifiedAttentionProblem(
+            UnifiedAttentionProblem: lambda v: UnifiedAttentionProblem(
                 **common,
                 total_q=64,
                 num_seqs=1,
@@ -1496,9 +1496,13 @@ class TestAttentionHelpers(unittest.TestCase):
         }
         for kind, make in makers.items():
             for bad in ("false", 1, None):
-                with self.subTest(kind=kind, value=bad):
-                    with self.assertRaisesRegex(ValueError, "must be a bool"):
+                with self.subTest(kind=kind.__name__, value=bad):
+                    with self.assertRaises(ValueError) as refusal:
                         make(bad)
+                    self.assertEqual(
+                        str(refusal.exception),
+                        bool_flag_refusal("use_additive_bias", bad, what=kind.__name__),
+                    )
 
     def test_unified_attention_2d_additive_bias_rejects_unrouted_paths(self):
         """Bias is emitted only on the 16x16 and plain transposed 32x32 paths,

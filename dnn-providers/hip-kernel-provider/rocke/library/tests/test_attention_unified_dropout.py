@@ -239,7 +239,7 @@ class DropoutSpecTest(unittest.TestCase):
             with self.subTest(**kw):
                 with self.assertRaisesRegex(ValueError, msg):
                     dataclasses.replace(off, dropout=True, **kw)
-        with self.assertRaisesRegex(ValueError, "dropout must be a bool"):
+        with self.assertRaisesRegex(ValueError, r"dropout=.*, expected a bool"):
             dataclasses.replace(off, dropout=1)
         # gfx942 needs no grouped-KV2 or fp8 dropout cases: its spec refuses both
         # with dropout off too.
@@ -270,8 +270,8 @@ class DropoutSpecTest(unittest.TestCase):
             au._tiled_cache_key(problem, arch),
         )
         n = len(PARAM_NAMES)
-        sig_on = au._tiled_2d_signature(arch, "bf16", emit_lse=True, dropout=True)
-        sig_off = au._tiled_2d_signature(arch, "bf16", emit_lse=True)
+        sig_on = au.tiled_2d_signature(arch, "bf16", emit_lse=True, dropout=True)
+        sig_off = au.tiled_2d_signature(arch, "bf16", emit_lse=True)
         self.assertEqual([a["name"] for a in sig_on[-n:]], PARAM_NAMES)
         self.assertEqual(sig_on[:-n], sig_off)
         kernel = t2.build_unified_attention_2d_tiled(on)
@@ -352,7 +352,7 @@ class DropoutProblemTest(unittest.TestCase):
                 self.assertTrue(
                     au.supports_native_unified_attention_tiled(causal, arch)[0]
                 )
-        with self.assertRaisesRegex(ValueError, "dropout must be a bool"):
+        with self.assertRaisesRegex(ValueError, r"dropout=.*, expected a bool"):
             _problem(dropout=1)
 
     def test_gfx942_4warp_builder_declines(self):

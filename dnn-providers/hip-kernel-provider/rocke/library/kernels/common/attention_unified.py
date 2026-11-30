@@ -63,6 +63,7 @@ from rocke.helpers.attention import (
 )
 
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
+from rocke.helpers.spec import require_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
@@ -70,7 +71,39 @@ from rocke.helpers.transforms import (
 from ._attention_additive_bias import append_additive_bias_signature
 from ._attention_dropout import dropout_launch_args, dropout_signature
 from ._lse_store import validate_unified_lse
-from ._spec_checks import require_bool
+
+__all__ = [
+    "UNIFIED_BLOCK_SIZES",
+    "UNIFIED_DTYPES",
+    "UNIFIED_HEAD_SIZES",
+    "Attention3DExecution",
+    "UnifiedAttention2DSpec",
+    "UnifiedAttention3DSpec",
+    "UnifiedAttentionProblem",
+    "UnifiedAttentionReduceSpec",
+    "attention_3d_workspace_nbytes",
+    "build_unified_attention_2d",
+    "build_unified_attention_3d",
+    "build_unified_attention_reduce",
+    "builder_supports_i64_kv_addr",
+    "clear_attention_3d_graph_cache",
+    "gfx942_3d_kv_needs_i64_addr",
+    "gfx942_4warp_launch_grid",
+    "gfx942_gqa_fold_eligible",
+    "kv_addr_width_for_builder",
+    "kv_cache_needs_i64_addr",
+    "prepare_unified_attention_torch",
+    "run_unified_attention_torch",
+    "runtime_kernarg_values",
+    "select_auto_path",
+    "supports_native_unified_attention",
+    "supports_native_unified_attention_3d_tiled",
+    "supports_native_unified_attention_coverage",
+    "supports_native_unified_attention_tiled",
+    "tiled_2d_signature",
+    "tiled_3d_signatures",
+    "unified_lse_path_gate",
+]
 
 # Alias the promoted log2-domain softcap helper under the local name used by
 # the scalar reference kernels (matches the gfx950 tiled modules' convention).
@@ -167,19 +200,14 @@ class UnifiedAttentionProblem:
     dropout: bool = False
 
     def __post_init__(self):
-        require_bool("emit_lse", self.emit_lse)
-        require_bool("dropout", self.dropout)
+        require_bool_fields(self, "emit_lse", "dropout")
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
         # Changes the kernel ABI (4 appended params), so a truthy non-bool such as
         # "false" must not silently enable it.
-        if type(self.use_additive_bias) is not bool:
-            raise ValueError(
-                "use_additive_bias must be a bool, got "
-                f"{type(self.use_additive_bias).__name__}"
-            )
+        require_bool_fields(self, "use_additive_bias")
 
     @property
     def causal(self) -> bool:
@@ -4407,7 +4435,7 @@ def _window_key(problem: UnifiedAttentionProblem, arch: str, path: str):
     return problem.sliding_window
 
 
-def _runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict:
+def runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict[str, int]:
     """Every runtime shape kernarg a tiled body can declare. The launcher packs
     only the ones its signature names."""
     return {
@@ -4417,15 +4445,15 @@ def _runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict:
     }
 
 
-def _tiled_2d_signature(
+def tiled_2d_signature(
     arch: str,
     dtype: str,
     *,
-    kv_dtype: Optional[str] = None,
+    kv_dtype: str | None = None,
     include_additive_bias: bool = False,
     emit_lse: bool = False,
     dropout: bool = False,
-):
+) -> list[dict]:
     """Launch signature of the tiled 2D kernels built for ``arch``."""
     spec_cls, _, _ = _tiled_2d_impl(arch)
     return _attn_signature(
@@ -4440,15 +4468,15 @@ def _tiled_2d_signature(
     )
 
 
-def _tiled_3d_signatures(
+def tiled_3d_signatures(
     arch: str,
     dtype: str,
     *,
-    kv_dtype: Optional[str] = None,
+    kv_dtype: str | None = None,
     strided_kv: bool = False,
     include_additive_bias: bool = False,
     emit_lse: bool = False,
-):
+) -> tuple[list[dict], list[dict]]:
     """Launch signatures of the tiled 3D segment and reduce kernels for ``arch``."""
     segment_cls, reduce_cls, _, _, _ = _tiled_3d_impl(arch)
     segment = _3d_signature(
@@ -4644,7 +4672,7 @@ def _attn_values(
         "out_scale": float(out_scale),
         "softcap": float(softcap),
         "num_seqs": int(problem.num_seqs),
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if include_bt_stride:
         vals["block_table_stride"] = int(bt_stride)
@@ -5028,7 +5056,7 @@ def _run_3d_tiled_on_stream(
         "additive_bias_batch_stride": int(additive_bias_batch_stride),
         "additive_bias_head_stride": int(additive_bias_head_stride),
         "additive_bias_sq_stride": int(additive_bias_sq_stride),
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if kv_cache_layout is not None:
         seg_vals.update(kv_cache_layout.arguments())
@@ -5038,7 +5066,7 @@ def _run_3d_tiled_on_stream(
         "segm_max_ptr": segm_max,
         "segm_expsum_ptr": segm_expsum,
         "seq_lens_ptr": seqused_k,
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if problem.emit_lse:
         red_vals["lse_ptr"] = lse
@@ -5830,7 +5858,7 @@ def _get_3d_pipeline(
     # problem.emit_lse matches the built reduce: an explicit tuning spec must
     # agree with it (paged: run_unified_attention_torch; strided:
     # _validate_strided_3d_spec refuses an LSE reduce).
-    seg_signature, red_signature = _tiled_3d_signatures(
+    seg_signature, red_signature = tiled_3d_signatures(
         arch,
         problem.dtype,
         strided_kv=strided_kv,
@@ -6026,7 +6054,7 @@ def _get_2d_launcher(
     launcher = KernelLauncher(
         hsaco=hsaco,
         kernel_name=kname,
-        signature=_tiled_2d_signature(
+        signature=tiled_2d_signature(
             arch,
             problem.dtype,
             include_additive_bias=problem.use_additive_bias,
@@ -6384,9 +6412,10 @@ def run_unified_attention_torch(
     ``alibi_slopes`` is an optional `[num_query_heads]` f32 tensor; when
     supplied, the kernel applies the ALiBi linear bias on each row.
     ``qq_bias`` is an optional 2D f32 query-to-query bias; ``qq_bias_stride_0``
-    is its first-axis stride (in elements). Both follow AITER's Triton
-    semantics exactly and require the corresponding ``problem.use_alibi`` /
-    ``problem.use_qq_bias`` flags to be set.
+    is its first-axis stride (in elements), which the kernels take as their
+    ``qq_bias_stride0`` argument (the name packed kernel descriptors record).
+    Both follow AITER's Triton semantics exactly and require the corresponding
+    ``problem.use_alibi`` / ``problem.use_qq_bias`` flags to be set.
 
     ``additive_bias`` is an f32 tensor read as
     ``bias[seq*batch_stride + q_head*head_stride + q_row*sq_stride + k]``
