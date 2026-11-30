@@ -361,6 +361,36 @@ def test_a_different_soname_raises_before_loading():
 # --- one HIP runtime -----------------------------------------------------------------------------
 
 
+def test_an_already_loaded_copy_is_judged_by_its_soname_not_its_file_name():
+    loaded = ["/x/libhipblaslt.so.1"]
+    sonames = {"/x/libhipblaslt.so.1": "libhipblaslt.so.0"}
+    with pytest.raises(L.HipblasLtLoadError, match="need libhipblaslt.so.1"):
+        L.compatible_already_loaded(loaded, "linux", "libhipblaslt.so.1", sonames.get)
+    sonames["/x/libhipblaslt.so.1"] = "libhipblaslt.so.1"
+    assert L.compatible_already_loaded(
+        loaded, "linux", "libhipblaslt.so.1", sonames.get
+    )
+    # With no readable SONAME, the file name decides.
+    assert L.compatible_already_loaded(
+        loaded, "linux", "libhipblaslt.so.1", lambda p: ""
+    )
+
+
+def test_another_hip_runtime_is_refused_before_loading():
+    needed = ["libtensilelite-host.so.1", "libamdhip64.so.7", "libc.so.6"]
+    sonames = {"/old/libamdhip64.so.7": "libamdhip64.so.5"}
+    with pytest.raises(L.HipblasLtLoadError, match="libamdhip64.so.5|/old/"):
+        L.check_hip_runtime_before_load(needed, list(sonames), "linux", sonames.get)
+    L.check_hip_runtime_before_load(
+        needed,
+        ["/r/libamdhip64.so.7"],
+        "linux",
+        {"/r/libamdhip64.so.7": "libamdhip64.so.7"}.get,
+    )
+    L.check_hip_runtime_before_load(needed, [], "linux", sonames.get)
+    L.check_hip_runtime_before_load(["libc.so.6"], list(sonames), "linux", sonames.get)
+
+
 def test_two_hip_runtimes_raise():
     loaded = [
         "/old/lib/libamdhip64.so.5",

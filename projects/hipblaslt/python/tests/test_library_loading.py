@@ -107,16 +107,49 @@ def test_build_time_fallback():
     assert r["source"] == "build", r
 
 
-def test_an_override_with_the_wrong_soname_is_refused_before_loading(tmp_path):
-    # Same file name, different SONAME: refused before it's mapped, so the process can recover.
-    real = hipblaslt.library.path
+def _copy_with_soname(real: str, dest_dir, swap_last: bytes) -> tuple[str, str, str]:
+    """A copy of `real` under its SONAME's file name, with the SONAME's last character changed:
+    (copy, real SONAME, new SONAME). The SONAME comes from the ELF, not the file name.
+    """
+    from hipblaslt import _loader
+
+    soname = _loader.elf_dynamic(real).soname.encode()
+    wrong = soname[:-1] + (swap_last if soname[-1:] != swap_last else b"9")
     data = open(real, "rb").read()
-    soname = os.path.basename(real).encode()
-    wrong = soname[:-1] + (b"0" if soname[-1:] != b"0" else b"9")
-    assert data.count(soname + b"\0") == 1
-    fake = tmp_path / os.path.basename(real)
-    fake.write_bytes(data.replace(soname + b"\0", wrong + b"\0"))
-    code = textwrap.dedent(
+    assert data.count(soname + b"\0") == 1, soname
+    copy = dest_dir / soname.decode()
+    copy.write_bytes(data.replace(soname + b"\0", wrong + b"\0"))
+    return str(copy), soname.decode(), wrong.decode()
+
+
+def _loaded_dirs() -> str:
+    """Every directory this process loads libraries from, so a copy in a temporary directory
+    finds the dependencies its own RPATH would have."""
+    from hipblaslt import _loader
+
+    dirs = dict.fromkeys(os.path.dirname(p) for p in _loader.loaded_libraries())
+    return os.pathsep.join(dirs)
+
+
+def _run_child(code: str, **env_overrides: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in _DROP}
+    env.update(env_overrides)
+    out = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-4000:]
+    return out.stdout.strip()
+
+
+def test_an_override_with_the_wrong_soname_is_refused_before_loading(tmp_path):
+    # Its file name says libhipblaslt.so.N; its SONAME doesn't. Refused before it's mapped, so
+    # the process can recover.
+    fake, _, wrong = _copy_with_soname(hipblaslt.library.path, tmp_path, b"0")
+    out = _run_child(
         f"""
         import os, warnings
         warnings.simplefilter("ignore")
@@ -124,24 +157,62 @@ def test_an_override_with_the_wrong_soname_is_refused_before_loading(tmp_path):
             import hipblaslt
             raise SystemExit("imported")
         except ImportError as e:
-            assert "{wrong.decode()}" in str(e), e
+            assert "{wrong}" in str(e), e
         assert not any("{fake}" in l for l in open("/proc/self/maps"))
         del os.environ["HIPBLASLT_PY_LIBRARY"]
         import hipblaslt
         print("recovered")
-        """
+        """,
+        HIPBLASLT_PY_LIBRARY=fake,
     )
-    env = {k: v for k, v in os.environ.items() if k not in _DROP}
-    env["HIPBLASLT_PY_LIBRARY"] = str(fake)
-    out = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
+    assert out.endswith("recovered")
+
+
+def test_an_already_loaded_copy_is_judged_by_its_soname(tmp_path):
+    # Something else loaded a libhipblaslt.so.N whose SONAME is another one. _core would load a
+    # second hipBLASLt beside it, so the import raises before importing _core.
+    real = hipblaslt.library.path
+    fake, needed, wrong = _copy_with_soname(real, tmp_path, b"0")
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "need {needed}" in str(e), e
+        mapped = {{l.split()[-1] for l in open("/proc/self/maps") if "libhipblaslt" in l}}
+        assert mapped == {{"{fake}"}}, mapped
+        print("refused")
+        """,
+        LD_LIBRARY_PATH=_loaded_dirs(),
     )
-    assert out.returncode == 0, out.stderr[-4000:]
-    assert out.stdout.strip().endswith("recovered")
+    assert out.endswith("refused")
+
+
+def test_another_hip_runtime_is_refused_before_hipblaslt_loads(tmp_path):
+    from hipblaslt import _loader
+
+    runtime = _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
+    fake, needed, wrong = _copy_with_soname(runtime, tmp_path, b"5")
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "{needed}" in str(e), e
+        assert not any("libhipblaslt" in l for l in open("/proc/self/maps"))
+        print("refused")
+        """,
+        LD_LIBRARY_PATH=_loaded_dirs(),
+    )
+    assert out.endswith("refused")
 
 
 def test_override_wins():

@@ -27,6 +27,7 @@ __all__ = [
     "Candidate",
     "candidate_libraries",
     "check_companions",
+    "check_hip_runtime_before_load",
     "check_override_can_take_effect",
     "check_single_hip_runtime",
     "check_single_hipblaslt",
@@ -184,20 +185,35 @@ def matches_lib_name(path: str, lib_name: str, platform: str) -> bool:
     return b == want or (platform != "win32" and b.startswith(want + "."))
 
 
+def _has_name(
+    path: str, name: str, platform: str, soname_of: Callable[[str], str] | None
+) -> bool:
+    """True if `path` is the library `name` names: by its SONAME when that can be read, since
+    the file name can say otherwise, and by its file name when it can't."""
+    soname = soname_of(path) if soname_of else ""
+    if soname:
+        return soname == name
+    return matches_lib_name(path, name, platform)
+
+
 def compatible_already_loaded(
-    loaded: Iterable[str], platform: str, lib_name: str
+    loaded: Iterable[str],
+    platform: str,
+    lib_name: str,
+    soname_of: Callable[[str], str] | None = None,
 ) -> str | None:
     """The libhipblaslt already in the process that _core can bind to, or None if there's none.
 
-    Raises if the one loaded has a different name, such as libhipblaslt.so.0 when _core needs
-    libhipblaslt.so.1: _core would then load a second hipBLASLt beside it.
+    Raises if the one loaded has a different SONAME, such as libhipblaslt.so.0 when _core needs
+    libhipblaslt.so.1, whatever its file is called: _core would then load a second hipBLASLt
+    beside it. `soname_of` reads a file's SONAME ("" if it can't).
     """
     already = loaded_hipblaslt(loaded, platform)
     if not already:
         return None
     name = library_file_name(platform, lib_name)
     for p in already:
-        if matches_lib_name(p, name, platform):
+        if _has_name(p, name, platform, soname_of):
             return p
     raise HipblasLtLoadError(
         f"This process already uses hipBLASLt from {already[0]}, but these bindings need {name}. "
@@ -285,6 +301,31 @@ def loaded_hip_runtimes(loaded: Iterable[str], platform: str) -> list[str]:
         ):
             out.append(p)
     return out
+
+
+def check_hip_runtime_before_load(
+    needed: Sequence[str],
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> None:
+    """Raise, before anything is loaded, if the process already has a HIP runtime other than the
+    one the chosen library needs (its NEEDED libamdhip64.so.N): loading it would map a second
+    runtime that can't be unloaded."""
+    wanted = [n for n in needed if _is_hip_runtime(n, platform)]
+    if not wanted:
+        return
+    others = [
+        p
+        for p in loaded_hip_runtimes(loaded, platform)
+        if not _has_name(p, wanted[0], platform, soname_of)
+    ]
+    if others:
+        raise HipblasLtLoadError(
+            f"This process already has the HIP runtime {others[0]}, but hipBLASLt needs "
+            f"{wanted[0]}, and the two can't share a process. Import hipblaslt before the code "
+            "that loaded it, or make sure one ROCm comes first on the search path."
+        )
 
 
 def check_single_hip_runtime(loaded: Iterable[str], platform: str) -> None:
@@ -605,6 +646,11 @@ def _rocm_sdk_find(name: str) -> list[str]:
         return []
 
 
+def _soname_of(path: str) -> str:
+    dynamic = elf_dynamic(path) if sys.platform != "win32" else None
+    return dynamic.soname if dynamic else ""
+
+
 def _preload(path: str, environ: Mapping[str, str]) -> None:
     try:
         if sys.platform == "win32":
@@ -648,7 +694,7 @@ def load(
     if override:
         check_override_can_take_effect(override, before, platform)
     else:
-        already = compatible_already_loaded(before, platform, lib_name)
+        already = compatible_already_loaded(before, platform, lib_name, _soname_of)
         if already:
             # Torch (or something else) got here first. _core binds to that copy by name, and
             # preloading another one would put two hipBLASLt builds in the process.
@@ -664,6 +710,9 @@ def load(
     if platform != "win32":
         dynamic = elf_dynamic(chosen.path)
         check_soname(chosen.path, dynamic.soname if dynamic else "", lib_name)
+        check_hip_runtime_before_load(
+            dynamic.needed if dynamic else [], before, platform, _soname_of
+        )
     # Companions already loaded from another build would make the preload fail with an
     # "undefined symbol" error, or, between ABI-compatible builds, load and mix silently.
     check_companions(chosen.path, before, platform)
