@@ -7,8 +7,8 @@ following third-party project.
 
 ## AITER
 
-- **Version:** see `aiter_pins.json` in this directory and the `SOURCE.md` in each
-  per-architecture directory
+- **Version:** see [`aiter_pins.json`](https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/asm/asm_kernels/aiter_pins.json) and the `SOURCE.md` in each
+  per-architecture directory of [`asm_kernels/`](https://github.com/ROCm/rocm-libraries/tree/develop/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/asm/asm_kernels)
 - **License:** MIT
 - **Project:** https://github.com/ROCm/aiter
 - **Use:** The prebuilt fmha_v3 forward and backward code objects (`.co`) under this

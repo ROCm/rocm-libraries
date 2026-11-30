@@ -19,7 +19,7 @@ https://github.com/ROCm/aiter
 
 https://github.com/ROCm/aotriton
 
-- **Vendored:** the FlyDSL gfx12 forward attention kernels and their Philox RNG, which every FlyDSL dropout path uses; the shared helper and ABI modules every FlyDSL backward kernel builds from.
+- **Vendored:** the FlyDSL gfx12 forward attention kernels and their Philox RNG, which every FlyDSL dropout path uses; shared helper and ABI modules used by FlyDSL backward kernels.
 - **Ported:** the FlyDSL gfx950 backward kernels and the gfx950 forward head_dim 256 path.
 - **Design follows:** the gfx11 backward loop structure and LDS tuning.
 
@@ -31,6 +31,6 @@ The DSL every FlyDSL kernel is written in, and the vendored FlyDSL kernels (comm
 
 ## Details
 
-Per-file provenance lives in [`flydsl/README.md`](flydsl/README.md), the per-directory `README.md` files under `flydsl/kernels_src/kernels/`, and [`src/engines/asm_sdpa_engine/asm/asm_kernels/README.md`](src/engines/asm_sdpa_engine/asm/asm_kernels/README.md).
+Per-file provenance lives in [`flydsl/README.md`](https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/hip-kernel-provider/flydsl/README.md), the per-directory `README.md` files under [`flydsl/kernels_src/kernels/`](https://github.com/ROCm/rocm-libraries/tree/develop/dnn-providers/hip-kernel-provider/flydsl/kernels_src/kernels), and [`asm_kernels/README.md`](https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/asm/asm_kernels/README.md).
 
-License terms are in [`flydsl/THIRD_PARTY_LICENSES.md`](flydsl/THIRD_PARTY_LICENSES.md), installed with the FlyDSL kernels, and in the ASM notice, [`src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md`](src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md), installed as `asm_sdpa/THIRD_PARTY_LICENSES.md`.
+License terms are in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (LekKit SHA-256), [`flydsl/THIRD_PARTY_LICENSES.md`](flydsl/THIRD_PARTY_LICENSES.md) (FlyDSL kernels) and the ASM notice, [`asm_sdpa/THIRD_PARTY_LICENSES.md`](https://github.com/ROCm/rocm-libraries/blob/develop/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md).

@@ -242,4 +242,4 @@ hip-kernel-provider uses kernels and code from the AITER, AOTriton and FlyDSL te
 
 This project is licensed under the terms described in [LICENSE](./LICENSE).
 
-It bundles third-party code and kernels from AITER, AOTriton and FlyDSL; their license notices are in [flydsl/THIRD_PARTY_LICENSES.md](./flydsl/THIRD_PARTY_LICENSES.md) and [src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md](./src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md).
+It bundles third-party code and kernels from AITER, AOTriton, FlyDSL and LekKit; their license notices are in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md), [flydsl/THIRD_PARTY_LICENSES.md](./flydsl/THIRD_PARTY_LICENSES.md) and [src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md](./src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md).
