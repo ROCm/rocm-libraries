@@ -6290,6 +6290,19 @@ class TestMainLoopLdsReads:
         c0.insert(0, (self._read("A n"), ("lr", "A", 0, 0, 2)))
         self._check(c0, c1)
 
+    def test_a_valu_between_the_load_and_the_wait_is_not_counted_as_vmem(self):
+        # Only the one load is outstanding and a VALU (not VMEM) sits before
+        # the wait, so vmcnt(1) does not retire the load; a read behind it is
+        # unsafe. Guards against counting every instruction as a VMEM op.
+        from rocisa.container import vgpr
+        from rocisa.instruction import SBarrier, SWaitCnt, VMovB32
+        c0 = [(self._load("A n+2"), ("gr", "A", 2, 0, 2)),
+              (VMovB32(dst=vgpr(40), src=0), None)]
+        c1 = [(SWaitCnt(vlcnt=1), None), (SBarrier(), None),
+              (self._read("A n+1"), ("lr", "A", 1, 0, 2))]
+        with pytest.raises(RuntimeError, match="fills before an s_waitcnt retires it"):
+            self._check(c0, c1)
+
 
 class TestMainLoopLdsOverwrites:
     """checkMainLoopLdsOverwrites: a direct-to-LDS load of MT n+2 (which
