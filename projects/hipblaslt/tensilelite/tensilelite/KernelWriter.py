@@ -1016,7 +1016,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     assert self.states.dcpThinFirstFills is None, "thin-first schedule: the previous refills were never placed"
     thickFill = self.codes.globalReadA if thickTc == "A" else self.codes.globalReadB
     assert any(item is thickFill for item in thick.items()), "thin-first schedule: the thick fill left its set"
-    thick.setItems([SWaitCnt(dscnt=0, comment="TDM decoupled: all ds_reads done before %s refill" % thickTc)]
+    # Under a cluster barrier a block boundary ahead of the thick refill keeps StinkyTofu's one handshake a trip on
+    # the thin refill: the thick refill's trigger then has nothing to lead its cluster signal over.
+    lead = [Label(self.labels.getNameInc("DcpThickFill"), "")] if kernel["ClusterBarrier"] else []
+    thick.setItems(lead + [SWaitCnt(dscnt=0, comment="TDM decoupled: all ds_reads done before %s refill" % thickTc)]
                    + [self._dcpThickFillPastK(kernel, item, 2) if item is thickFill else item
                       for item in thick.items()])
     # A block boundary keeps the thick reads after the thin refill, so its ds wait covers the thin reads only.

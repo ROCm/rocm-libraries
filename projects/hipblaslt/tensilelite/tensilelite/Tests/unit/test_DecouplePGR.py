@@ -789,7 +789,7 @@ _THICK_AXIS_CASES = [c + arm for c in _THICK_AXIS_CLUSTERS for arm in _CLUSTER_A
 
 
 # A scale riding the other data tensor's set (TDMFuse 2/3) and that set are shared along different cluster axes.
-_RIDING_UNDER_A_CLUSTER = "needs ClusterDim [1, 1] while an MX scale rides the other data tensor's set"
+_STASH_UNDER_A_CLUSTER = "needs ClusterDim [1, 1] while a stashed MX scale rides the other data tensor's set"
 _STASH_ON_THE_DOUBLE_BUFFERED_SET = ("needs four waves at TDMFuse=%d with MX scales on both tensors when the "
                                      "double-buffered %s carries them")
 
@@ -804,9 +804,6 @@ def test_solution_lets_the_double_buffered_tensor_multicast(
     if tdmFuse == 0 or scheduleIterAlg != 4:
         clause = "needs TDMFuse 1-3" if tdmFuse == 0 else "needs ScheduleIterAlg=4"
         assert sol.get("Valid") is not True and clause in out, out
-        return
-    if tdmFuse in (2, 3):
-        assert sol.get("Valid") is not True and _RIDING_UNDER_A_CLUSTER in out, out
         return
     assert sol.get("Valid") is True, out
     assert sol["Multicast"] and sol["ClusterBarrier"]
@@ -832,7 +829,7 @@ def test_divergent_segment_interleave_puts_the_single_buffered_comps_around_a_bl
     clusterDim = ([2, 1] if thin == "A" else [1, 2]) if clustered else [1, 1]
     sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, TDMFuse=tdmFuse,
                        LDSTrInst=False, ClusterDim=clusterDim, LDSSegmentInterleave=1,
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+                       InitCIterWmma=0 if clustered else -1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is True, out
     seg = sol["LDSSegInterleaveOffsets"]
     assert sol["LDSSegmentInterleave"] == 1 and seg["activeTC"] == thin
@@ -962,7 +959,8 @@ def test_thin_first_runs_with_the_divergent_segment_interleave(
     thin = "A" if pgrA < pgrB else "B"
     clusterDim = ([2, 1] if thin == "A" else [1, 2]) if clustered else [1, 1]
     sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, LDSTrInst=False,
-                       ClusterDim=clusterDim, LDSSegmentInterleave=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+                       ClusterDim=clusterDim, LDSSegmentInterleave=1, InitCIterWmma=0 if clustered else -1,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is True and sol["LDSSegmentInterleave"] == 1 and DP.dcpThinFirst(sol), out
     stride = sol["LDSSegInterleaveOffsets"]["dcpThickStride"]
     errs, asm = _emitDerived(sol, assembler)
@@ -1914,15 +1912,26 @@ def test_tail_folding_shows_on_an_equal_pair_at_tdmfuse_0_without_mx_scales(_gp_
 _UNSCALED = {"MacDataTypeB": "F8", "MXBlockA": 0, "MXBlockB": 0}
 
 
-@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
-@pytest.mark.parametrize("tdmFuse, unscaled", [(2, "MXBlockA"), (3, "MXBlockB")])
-def test_one_sided_mx_divergent_pair_stays_rejected_under_a_cluster(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, unscaled, pgrA, pgrB, clusterDim, thin):
+def _assertRiderTakesItsOwnMask(asm, rider):
+    """A scale riding the other data tensor's set multicasts along its own tensor's axis, or not at all."""
+    masks = re.findall(r"^s_or_b32 s\[sgprtdm%s\w*Group1\], \S+, s\[sgprMulticastMask(\w)\]" % rider, asm, re.M)
+    assert all(side == rider[-1] for side in masks), masks
+
+
+# A riding scale has a wave of its own in its host's set: its Group1 takes its own tensor's multicast mask, and the
+# one cluster handshake a trip leads the single-buffered refill whichever side carries it.
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_riding_mx_scale_runs_under_every_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
-                       ProblemType={"MacDataTypeB": "F8", unscaled: 0})
-    assert sol.get("Valid") is not True
-    assert _RIDING_UNDER_A_CLUSTER in out, out
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpRidingScale(sol) and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+    _assertRiderTakesItsOwnMask(asm, DP.dcpRidingScale(sol))
 
 
 # (TDMFuse, unscaled tensor): the live scale rides its own tensor's set, or (TDMFuse 2 with MXSB, 3 with MXSA) the other's.
@@ -1946,17 +1955,40 @@ def test_thin_first_runs_with_one_mx_scale_on_its_own_set(
         assert len(fills) == 1 and advances and fills[0] < min(advances), (tc, fills, advances)
 
 
+def _assertOneHandshakeLeadsTheThinRefill(asm, thin):
+    """One cluster handshake a trip: its signal and its wait both ahead of the single-buffered refill."""
+    loop = asm.split("label_LoopBeginL:", 1)[1].split("label_LoopEndL:", 1)[0]
+    lines = [line.split("//")[0].strip() for line in loop.splitlines()]
+    signals = [i for i, line in enumerate(lines) if line == "s_barrier_signal -3"]
+    waits = [i for i, line in enumerate(lines) if line == "s_barrier_wait -3"]
+    fill = [i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % thin)]
+    assert len(signals) == len(waits) == len(fill) == 1, (signals, waits, fill)
+    assert signals[0] < waits[0] < fill[0], (signals, waits, fill)
+
+
 @pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
 @pytest.mark.parametrize("tdmFuse, unscaled", _ONE_SCALE_OWN_SET)
-def test_thin_first_with_one_mx_scale_stays_rejected_under_a_cluster(
+def test_thin_first_with_one_mx_scale_handshakes_at_the_thin_refill_under_a_cluster(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, unscaled, pgrA, pgrB, clusterDim, thin):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
                        PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
                        ProblemType={"MacDataTypeB": "F8", unscaled: 0})
-    riding = (tdmFuse, unscaled) in ((2, "MXBlockA"), (3, "MXBlockB"))
-    assert sol.get("Valid") is not True
-    assert (_RIDING_UNDER_A_CLUSTER if riding else
-            "needs ClusterDim [1, 1] when a data tensor has a descriptor set of its own on every wave") in out, out
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, thin)
+
+
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_unscaled_thin_first_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, ProblemType=_UNSCALED)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol) and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
 
 
 # Under a cluster only the single-buffered side's HalfPLR (A bit 0, B bit 1) passes the cluster rules.
@@ -2007,7 +2039,7 @@ def test_unscaled_divergent_pair_with_halfplr_stays_rejected_under_a_cluster(
                        HalfPLR=2 if thick == "B" else 1, InitCIterWmma=1, PrefetchGlobalReadA=pgrA,
                        PrefetchGlobalReadB=pgrB, ProblemType=_UNSCALED)
     assert sol.get("Valid") is not True
-    assert "needs ClusterDim [1, 1] when a data tensor has a descriptor set of its own on every wave" in out, out
+    assert "needs ClusterDim [1, 1] with HalfPLR=" in out, out
 
 
 @pytest.mark.parametrize("clustered", [False, True])
@@ -2018,9 +2050,6 @@ def test_divergent_pair_takes_a_global_split_u(
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, GlobalSplitU=3,
                        ClusterDim=clusterDim if clustered else [1, 1], PrefetchGlobalReadA=pgrA,
                        PrefetchGlobalReadB=pgrB)
-    if clustered:
-        assert sol.get("Valid") is not True and _RIDING_UNDER_A_CLUSTER in out, out
-        return
     assert sol.get("Valid") is True, out
     assert (sol["GlobalSplitU"], sol["GlobalSplitUAlgorithm"]) == (3, "MultipleBuffer"), out
     assert sol["InternalSupportParams"]["SupportUserGSU"] is True
@@ -2089,13 +2118,15 @@ def test_thin_first_runs_without_mx_scales(_gp_gfx1250, gfx1250_iim, assembler, 
 
 
 @pytest.mark.parametrize("pgrA, pgrB, mi, vw", _UNSCALED_SEGMENT_INTERLEAVE)
-def test_thin_first_without_mx_scales_stays_rejected_under_a_cluster(
+def test_thin_first_without_mx_scales_handshakes_at_the_thin_refill_under_a_cluster(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, vw):
     sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
         MatrixInstruction=mi, TDMFuse=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
-        ClusterDim=[2, 1] if pgrA < pgrB else [1, 2], **{vw: 2}))
-    assert sol.get("Valid") is not True
-    assert "needs ClusterDim [1, 1] when a data tensor has a descriptor set of its own on every wave" in out, out
+        ClusterDim=[2, 1] if pgrA < pgrB else [1, 2], InitCIterWmma=0, **{vw: 2}))
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
 
 _TWO_WAVE_PAIRS = [(1, 2, [1, 1], "A"), (1, 2, [2, 1], "A"), (1, 2, [4, 1], "A"),
                    (2, 1, [1, 1], "B"), (2, 1, [1, 2], "B"), (2, 1, [1, 4], "B")]
@@ -2113,7 +2144,7 @@ def test_two_wave_both_scale_divergent_pair_opens_at_tdmfuse_2_and_3(
     if scheduleIterAlg != 4:
         expected = "needs ScheduleIterAlg=4"
     elif clusterDim != [1, 1]:
-        expected = _RIDING_UNDER_A_CLUSTER
+        expected = _STASH_UNDER_A_CLUSTER
     elif owner != thin:
         expected = _STASH_ON_THE_DOUBLE_BUFFERED_SET % (tdmFuse, owner)
     else:
@@ -2164,9 +2195,9 @@ def test_two_wave_both_scale_divergent_pair_emits_under_a_cluster_at_a_deeper_de
         _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim, thin, tdmFuse, depthU):
     sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
                        WorkGroup=[32, 2, 1], DepthU=depthU, TDMFuse=tdmFuse, ClusterDim=clusterDim,
-                       ScheduleIterAlg=4, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+                       ScheduleIterAlg=4, InitCIterWmma=0, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     if tdmFuse >= 2:
-        assert sol.get("Valid") is not True and _RIDING_UNDER_A_CLUSTER in out, out
+        assert sol.get("Valid") is not True and _STASH_UNDER_A_CLUSTER in out, out
         return
     assert sol.get("Valid") is True and sol["NumWaves"] == 2, out
     errs, asm = _emitDerived(sol, assembler)
@@ -2372,7 +2403,7 @@ def test_stashed_scale_divergent_pair_stays_rejected_under_a_1d_cluster(
     sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
                        WorkGroup=[32, 2, 1], ClusterDim=clusterDim, TDMFuse=tdmFuse, ScheduleIterAlg=scheduleIterAlg,
                        InitCIterWmma=initCIterWmma, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    expected = "needs ScheduleIterAlg=4" if scheduleIterAlg != 4 else _RIDING_UNDER_A_CLUSTER
+    expected = "needs ScheduleIterAlg=4" if scheduleIterAlg != 4 else _STASH_UNDER_A_CLUSTER
     assert sol.get("Valid") is not True and expected in out, out
 
 
@@ -2454,16 +2485,65 @@ def test_auto_pair_ranking_lets_thin_first_give_the_single_buffered_side_peers()
         assert pgrAutoPairRanking(2, _postConversionState(ClusterDim=clusterDim), _F8F4) == free
 
 
-@pytest.mark.parametrize("clusterDim", [[2, 4], [4, 4]])
+@pytest.mark.parametrize("clusterDim", [[4, 1], [1, 4], [2, 4], [4, 4]])
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_solution_runs_thin_first_under_a_2d_cluster(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
-                                                     clusterDim):
+def test_solution_runs_thin_first_under_1d_and_2d_clusters(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
+                                                           clusterDim):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4, HalfPLR=0,
                        PrefetchLocalRead=1, InnerUnroll=1, ExpandPointerSwap=False, GlobalSplitU=1, StaggerU=0,
                        ClusterDim=clusterDim, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is True, out
     assert DP.dcpThinFirst(sol) and sol["Multicast"] and sol["ClusterBarrier"]
     assert DP.dcpThinFirstStinkyTofuOptions(sol) == DP.DCP_THIN_FIRST_CLUSTER_OPTIONS
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+
+# Under a cluster the init-C copy of the first sub-iteration rejoins the loop at sub-iteration 1, so the
+# single-buffered refill (sub-iteration LoopIters - PrefetchLocalRead - 1) has to be the first one, or the kernel
+# drops the copy with InitCIterWmma 0.
+@pytest.mark.parametrize("overrides, clause", [
+    ({"DepthU": 256}, None),
+    ({"DepthU": 512}, "needs InitCIterWmma=0 or PrefetchLocalRead=3 under ClusterDim [2, 4]: the single-buffered "
+                      "refill sits in sub-iteration 2"),
+    ({"DepthU": 512, "InitCIterWmma": 0}, None),
+    ({"DepthU": 512, "PrefetchLocalRead": 3}, None),
+    ({"DepthU": 512, "PrefetchLocalRead": 2}, "needs InitCIterWmma=0 or PrefetchLocalRead=3"),
+    ({"DepthU": 512, "PrefetchLocalRead": 2, "InitCIterWmma": 0}, None),
+    ({"DepthU": 512, "InnerUnroll": 2}, None),
+    ({"DepthU": 1024, "InnerUnroll": 2}, "needs InitCIterWmma=0 or PrefetchLocalRead=3"),
+])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_refills_in_the_init_c_copy_under_a_cluster(pgrA, pgrB, overrides, clause):
+    ks = _thinFirstClusterKernel(pgrA, pgrB, [2, 4], **dict({"MatrixInstK": 128, "InitCIterWmma": 1}, **overrides))
+    reason = DP.dcpThinFirstUnsupportedReason(ks)
+    assert reason is None if clause is None else (reason is not None and clause in reason), reason
+
+
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("plr, iu, initC", [(2, 1, 0), (3, 1, -1), (1, 2, -1)])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_with_deeper_local_reads_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, plr, iu, initC, clusterDim):
+    shape = {} if pgrA < pgrB else _TWO_WAVE_MIRROR
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=512, PrefetchLocalRead=plr, InnerUnroll=iu,
+                       InitCIterWmma=initC, ClusterDim=clusterDim, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB, **shape)
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim", [(1, 2, [2, 1]), (2, 1, [1, 2])])
+def test_thin_first_rejects_a_late_refill_with_the_init_c_copy_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim):
+    shape = {} if pgrA < pgrB else _TWO_WAVE_MIRROR
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=512, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, **shape)
+    assert sol.get("Valid") is not True
+    assert "needs InitCIterWmma=0 or PrefetchLocalRead=3 under ClusterDim %s" % clusterDim in out, out
 
 
 @pytest.mark.parametrize("scheduleIterAlg", [0, 3])

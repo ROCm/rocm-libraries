@@ -551,13 +551,10 @@ def dcpThinFirstUnsupportedReason(ks):
         # One descriptor set per side, so each wave issues one fill per side with its own token.
         return ("needs TDMFuse=1 with MX scales on both tensors, A and B on a set each on every wave, or one MX "
                 "data tensor's set carrying the MX scales")
-    if dcpScaleRidesTheOtherSet(ks) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
-        # The riding scale and its host set are shared along different cluster axes.
-        return "needs ClusterDim [1, 1] while an MX scale rides the other data tensor's set"
-    if (tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks)) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
-        # The cluster handshake has to land in front of the single-buffered refill, which these layouts do not
-        # get yet.
-        return "needs ClusterDim [1, 1] when a data tensor has a descriptor set of its own on every wave"
+    if tdmStashedMembers(ks) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
+        # A riding scale with a wave of its own multicasts along its own tensor's axis (its member's Group1 takes that
+        # mask) under the one cluster handshake a trip; a stashed one trades its set's mask around every issue.
+        return "needs ClusterDim [1, 1] while a stashed MX scale rides the other data tensor's set"
     if tdmStashedMembers(ks) and dcpLdsSide(tdmStashedMembers(ks)[0], ks) == dcpThickTensor(ks):
         # The last-trip NULL clears the resident's enable word only; the stash would need its own, every trip.
         return ("needs four waves at TDMFuse=%u with MX scales on both tensors when the double-buffered %s carries "
@@ -566,6 +563,8 @@ def dcpThinFirstUnsupportedReason(ks):
     if ks["HalfPLR"]:
         # Halving the single-buffered tensor moves its refill to the end of the trip (KernelWriter).
         if clusterEnabled(ks.get("ClusterDim", [1, 1])):
+            # The HalfPLR loop holds several trips with a conditional exit after each; StinkyTofu keeps one cluster
+            # handshake per loop head, so the later trips would run without one.
             return "needs ClusterDim [1, 1] with HalfPLR=%u" % ks["HalfPLR"]
     if ks["PrefetchLocalRead"] < 1:
         # The thin refill sits between the two sides' reads of one sub-iteration.
@@ -576,10 +575,13 @@ def dcpThinFirstUnsupportedReason(ks):
         # sub-iteration before the first next-tile reads.
         return ("needs PrefetchLocalRead below the %u sub-iterations of a trip; got %u"
                 % (ks["DepthU"] // stepK, ks["PrefetchLocalRead"]))
-    if (ks["PrefetchLocalRead"] > 1 or ks["InnerUnroll"] > 1) and clusterEnabled(ks.get("ClusterDim", [1, 1])):
-        # StinkyTofu's cluster handshake has to lead the single-buffered refill of every trip.
-        return ("needs ClusterDim [1, 1] with PrefetchLocalRead=%u and InnerUnroll=%u"
-                % (ks["PrefetchLocalRead"], ks["InnerUnroll"]))
+    refillIter = ks["DepthU"] // stepK - ks["PrefetchLocalRead"] - 1 if stepK else 0
+    if refillIter > 0 and ks.get("InitCIterWmma", -1) != 0 and clusterEnabled(ks.get("ClusterDim", [1, 1])):
+        # The init-C copy of the first sub-iteration rejoins the loop at sub-iteration 1. A later single-buffered
+        # refill would put the trip's cluster handshake in the loop tail both entries share.
+        return ("needs InitCIterWmma=0 or PrefetchLocalRead=%u under ClusterDim %s: the single-buffered refill sits "
+                "in sub-iteration %u, after the init-C copy rejoins the loop"
+                % (refillIter + ks["PrefetchLocalRead"], list(ks["ClusterDim"]), refillIter))
     if ks.get("TDMPlusLdsBuf", 0):
         return "does not support TDMPlusLdsBuf, which rotates every LDS token"
     if ks.get("ExpandPointerSwap", False):
@@ -591,8 +593,9 @@ def dcpThinFirstUnsupportedReason(ks):
 
 
 # StinkyTofu options for the thin-first schedule under a cluster barrier. ReduceClusterBarrierPerLoop keeps, in each
-# loop, the handshake whose signal can lead its wait the furthest; in this schedule that is the single-buffered
-# refill's trigger, so the kernel gets one handshake per loop trip, in front of that refill. The signal lead is
+# loop, the handshake whose signal can lead its wait the furthest; the writer starts a block right ahead of the
+# double-buffered refill, so that is the single-buffered refill's trigger in every layout, and the kernel gets one
+# handshake per loop trip, in front of that refill. The signal lead is
 # in StinkyTofu's estimated cycles; pinning it keeps the placement off its per-loop heuristic.
 DCP_THIN_FIRST_CLUSTER_OPTIONS = {"ReduceClusterBarrierPerLoop": 1, "ClusterBarrierRule3SignalLeadCycles": 200}
 
