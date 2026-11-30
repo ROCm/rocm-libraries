@@ -19,11 +19,18 @@
 // - ConvDgradGeneric1d (CT_GENERIC 1): one dx element per lane, gathering over the dy channels of
 //   its group and the taps that reach it. Any filter width, stride, dilation, padding and groups,
 //   channels-first or channels-last.
+//
+// Both kernels write every dx element, as 0 where no tap reaches it. With CT_HAS_BIAS 1 they take
+// a bias pointer after `dx` (one value per dx channel, the dtype of the data) and add bias[c] in
+// fp32 before the one rounding, so dx positions no tap reaches get the bias.
 
 #include <hip/hip_runtime.h>
 
 #ifndef CT_GENERIC
 #define CT_GENERIC 0
+#endif
+#ifndef CT_HAS_BIAS
+#define CT_HAS_BIAS 0
 #endif
 
 #ifndef CT_DTYPE
@@ -142,6 +149,9 @@ extern "C" __global__ void __launch_bounds__(CT_BLOCK_SIZE)
     ConvDgradFma1d(const data_t* __restrict__ dy,
                    const weight_t* __restrict__ w,
                    data_t* __restrict__ dx,
+#if CT_HAS_BIAS
+                   const data_t* __restrict__ bias,
+#endif
                    int ci_n,
                    int co_n,
                    int len_dy,
@@ -251,6 +261,10 @@ extern "C" __global__ void __launch_bounds__(CT_BLOCK_SIZE)
         if(co0 + c >= co_n)
             break;
         data_t* yp = dx + static_cast<size_t>(co0 + c) * len_dx;
+#if CT_HAS_BIAS
+        // Wave-uniform: the wave's channels.
+        const float bv = to_float(bias[co0 + c]);
+#endif
 #pragma unroll
         for(int j = 0; j < CT_QR; ++j)
         {
@@ -259,8 +273,13 @@ extern "C" __global__ void __launch_bounds__(CT_BLOCK_SIZE)
             for(int r = 0; r < CT_S; ++r)
             {
                 const int o = CT_S * q + r - pad;
+#if CT_HAS_BIAS
+                const float v = acc[r][c][j] + bv;
+#else
+                const float v = acc[r][c][j];
+#endif
                 if(o >= 0 && o < len_dx)
-                    yp[o] = from_float(acc[r][c][j]);
+                    yp[o] = from_float(v);
             }
         }
     }
@@ -279,6 +298,9 @@ extern "C" __global__ void __launch_bounds__(CT_BLOCK_SIZE)
     ConvDgradGeneric1d(const data_t* __restrict__ dy,
                        const data_t* __restrict__ w,
                        data_t* __restrict__ dx,
+#if CT_HAS_BIAS
+                       const data_t* __restrict__ bias,
+#endif
                        int n_n,
                        int c_n,
                        int k_n,
@@ -329,6 +351,9 @@ extern "C" __global__ void __launch_bounds__(CT_BLOCK_SIZE)
                 acc = __builtin_fmaf(to_float(dy[dy_index]), to_float(w[w_index]), acc);
             }
         }
+#if CT_HAS_BIAS
+        acc += to_float(bias[c]);
+#endif
         dx[e] = from_float(acc);
     }
 }
