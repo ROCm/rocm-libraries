@@ -988,10 +988,10 @@ TEST(TestFlydslSdpaHeadPad, LaysOutTheWorkspaceWithTheLseScratchAndTheCompactTab
     EXPECT_EQ(stats.units, 2);
     EXPECT_EQ(stats.paddedUnits, 2);
     // The graph's LSE strides in units; the scratch's token-major ones.
-    EXPECT_EQ(stats.strideBatch, 2 * 37 * HEADS);
+    EXPECT_EQ(stats.strideBatch, HEADS * 2 * 37);
     EXPECT_EQ(stats.strideHead, 2);
     EXPECT_EQ(stats.strideSequence, 2 * HEADS);
-    EXPECT_EQ(stats.padded.batch, 2 * 37 * HEADS);
+    EXPECT_EQ(stats.padded.batch, HEADS * 2 * 37);
     EXPECT_EQ(stats.padded.head, 2);
     EXPECT_EQ(stats.padded.sequence, 2 * HEADS);
     EXPECT_EQ(stats.compact, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE);
@@ -1124,7 +1124,7 @@ public:
             auto* table = static_cast<int32_t*>(call.tableOut);
             for(int32_t entry = 0; entry <= call.batch; ++entry)
             {
-                store(table + entry, static_cast<int32_t>(entry * call.sequence));
+                store(table + entry, entry * call.sequence);
             }
         }
         const bool packed = rowOffset != nullptr;
@@ -1408,6 +1408,7 @@ void expectGappedOriginsLaunchCorrectly(bool bothLengths)
 
     // The launch: the copies in, the engine, then O's and the LSE's copies out.
     std::vector<std::string> expectedEvents;
+    expectedEvents.reserve(plan.inputs.size());
     for(size_t index = 0; index < plan.inputs.size(); ++index)
     {
         expectedEvents.push_back("copy " + std::to_string(index));
@@ -1564,10 +1565,11 @@ TEST(TestFlydslSdpaHeadPad, DeclinesAHeadMajorPackedGraph)
             ASSERT_NE(padded, nullptr);
             const auto inner = padded->contextFor(control.context());
             const auto& q = tensorOf(inner, FLYDSL_SDPA_RDNA_Q_UID);
-            EXPECT_EQ(stridesOf(q), (std::vector<int64_t>{37 * 4 * 64, 64, 4 * 64, 1}));
+            EXPECT_EQ(stridesOf(q),
+                      (std::vector<int64_t>{int64_t{37} * 4 * 64, 64, int64_t{4} * 64, 1}));
             EXPECT_EQ(q.ragged_offset_multiplier(), q.strides()->Get(2));
             EXPECT_EQ(stridesOf(tensorOf(inner, FLYDSL_SDPA_RDNA_STATS_UID)),
-                      (std::vector<int64_t>{37 * 4, 1, 4, 1}));
+                      (std::vector<int64_t>{int64_t{37} * 4, 1, 4, 1}));
         }
         const GraphFixture fixture(withHeadMajorPacking(spec));
         EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);

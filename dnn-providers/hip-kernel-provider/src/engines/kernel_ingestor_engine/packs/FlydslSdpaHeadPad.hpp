@@ -914,16 +914,16 @@ inline HeadPadPlan
         const auto& tensor = *findTensor(context, padded.scratchStats);
         const auto* dims = tensor.dims();
         const auto* strides = tensor.strides();
-        constexpr int64_t units = 2;
+        constexpr int64_t STATS_UNITS = 2;
         const int64_t batch = dims->Get(BATCH_AXIS);
         const int64_t heads = dims->Get(HEAD_AXIS);
         const int64_t sequence = dims->Get(SEQ_AXIS);
         const auto elements = checkedProduct({batch, sequence, heads});
-        const auto planeThreads = checkedProduct({sequence, units});
+        const auto planeThreads = checkedProduct({sequence, STATS_UNITS});
         const auto planes = checkedProduct({batch, heads});
         if(!elements.has_value() || !planeThreads.has_value() || !planes.has_value()
            || *planeThreads > INT32_LIMIT || *planes > HEAD_PAD_GRID_Y_LIMIT
-           || *elements > std::numeric_limits<int64_t>::max() / (2 * units))
+           || *elements > std::numeric_limits<int64_t>::max() / (2 * STATS_UNITS))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -932,7 +932,7 @@ inline HeadPadPlan
         // The LSE is packed: its sequence stride is real, every other axis of one has none.
         const auto stride = [&](uint32_t axis) {
             return dims->Get(axis) == 1 && axis != SEQ_AXIS ? int64_t{0}
-                                                            : strides->Get(axis) * units;
+                                                            : strides->Get(axis) * STATS_UNITS;
         };
         HeadPadOperand stats;
         stats.uid = padded.scratchStats;
@@ -941,14 +941,15 @@ inline HeadPadPlan
         stats.batch = static_cast<int32_t>(batch);
         stats.heads = static_cast<int32_t>(heads);
         stats.sequence = static_cast<int32_t>(sequence);
-        stats.units = static_cast<int32_t>(units);
-        stats.paddedUnits = static_cast<int32_t>(units);
+        stats.units = static_cast<int32_t>(STATS_UNITS);
+        stats.paddedUnits = static_cast<int32_t>(STATS_UNITS);
         stats.strideBatch = stride(BATCH_AXIS);
         stats.strideHead = stride(HEAD_AXIS);
         stats.strideSequence = stride(SEQ_AXIS);
-        stats.padded = HeadPadLayout{sequence * heads * units, units, heads * units};
+        stats.padded
+            = HeadPadLayout{sequence * heads * STATS_UNITS, STATS_UNITS, heads * STATS_UNITS};
         stats.offset = offset;
-        stats.bytes = static_cast<size_t>(*elements * 2 * units);
+        stats.bytes = static_cast<size_t>(*elements * 2 * STATS_UNITS);
         stats.planeThreads = *planeThreads;
         stats.planes = *planes;
         stats.compact = HEAD_PAD_COMPACT_SOURCE;

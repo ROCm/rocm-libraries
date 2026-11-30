@@ -648,6 +648,7 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
         }
     }
     std::vector<const KernelDefinition*> kernels;
+    kernels.reserve(definitions.size());
     for(const auto& definition : definitions)
     {
         kernels.push_back(&definition);

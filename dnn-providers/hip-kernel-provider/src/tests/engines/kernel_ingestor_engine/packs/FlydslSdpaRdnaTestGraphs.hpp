@@ -500,7 +500,7 @@ inline SdpaGraphSpec
     spec.stats = SdpaStats::LSE;
     spec.crossCheckWithCpuReference = true;
     const auto count = static_cast<size_t>(batch);
-    std::vector<int32_t> slots(count, 2);
+    const std::vector<int32_t> slots(count, 2);
     std::vector<int32_t> lengthsQ(count);
     std::vector<int32_t> lengthsKv(count);
     std::vector<int32_t> origins(count);

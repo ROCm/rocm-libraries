@@ -683,7 +683,7 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
     }
     const auto operand = sdpa_graph::describeOperand("bias", *bias);
     const auto view = stridedBiasView(*bias, problem);
-    if(view.has_value() && !(view->viewBytes.has_value() && *view->viewBytes <= INT32_LIMIT))
+    if(view.has_value() && (!view->viewBytes.has_value() || *view->viewBytes > INT32_LIMIT))
     {
         return operand + ": one (batch, head) view spans "
                + (view->viewBytes.has_value() ? std::to_string(*view->viewBytes) + " bytes"

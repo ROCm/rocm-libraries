@@ -465,6 +465,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
         }
     }
     std::vector<const KernelDefinition*> kernels;
+    kernels.reserve(definitions.size());
     for(const auto& definition : definitions)
     {
         kernels.push_back(&definition);
