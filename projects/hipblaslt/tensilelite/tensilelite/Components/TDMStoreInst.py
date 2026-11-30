@@ -256,22 +256,46 @@ def tdmStoreLdsPads(state):
   one and steps down the list while the padded tile alone takes the kernel past MaxLDS, so a derived pad never rejects
   a kernel that fits without it; an explicit TDMStoreLdsPad is kept as given and checked by tdmStoreRejectReason.
 
-  Without SourceSwap the 16 lanes of a half-wave stage 16 columns of the tile, VectorWidthB columns apart. Their
-  addresses then differ by a multiple of the pitch, MacroTile0 * bpe bytes, which is a multiple of the 256 bytes of the
-  64 four-byte LDS banks for the usual tiles, so all 16 lanes start in the same bank and their DS stores serialize. A
-  pad of 8 bytes per column moves neighbouring lanes VectorWidthB * 2 banks apart, so that for a VectorWidthB of up to
-  8 at most four of them share a bank; as a single value it measured fastest over the tile shapes swept, and 4 bytes is
-  the fallback. An element of 8 bytes or more pads by one element. With SourceSwap the 16 lanes of a half-wave stage
-  consecutive rows of one column, 32 contiguous bytes, so no pitch puts two of them in one bank; the two half-waves of
-  a wave can share banks, and at a VectorWidthB of 8 no pad of whole DWORDs separates them. A pad would only cost LDS
-  and TDM traffic: the pad is 0, as it is without TDMStoreInst. Every pad is a whole number of DWORDs, and a pad that
-  would take tile_dim0 past 16 bits is left out. A pad of 8 bytes leaves the 16-byte staging stores of odd columns
-  8-byte aligned, which is correct in the UNALIGNED alignment mode only (tdmStoreRejectReason)."""
-  if not state["TDMStoreInst"] or state["SourceSwap"]:
+  The LDS has 64 banks of 4 bytes, so a staging store serializes on the lanes that write different dwords of one bank.
+  A pad of P bytes per column moves column c of the staged tile by c * P bytes. The unpadded pitch, MacroTile0 * bpe
+  bytes, is normally a multiple of the 256 bytes the banks span, so without a pad every staged column starts in the
+  same bank and only the pad decides which banks the lanes of a store reach.
+
+  Without SourceSwap the 16 lanes of a half-wave stage 16 columns, VectorWidthB columns apart, each lane writing rows of
+  its output vector, and the other half-wave stages the next eight rows of the same columns. Neighbouring lanes are then
+  VectorWidthB * P bytes apart, and when each lane stages its vector in 16-byte stores, StoreVectorWidth * bpe of 16
+  or more, those stores cover the banks without overlap only when that distance is an odd multiple of 16 bytes; a
+  wider vector takes several 16-byte stores, each at the same lane spacing. At an odd VectorWidthB a pad of 16 bytes
+  does this, provided MacroTile0 * bpe is a multiple of 32 bytes, which holds for every MacroTile0 a multiple of 16
+  with D of 2 bytes or more; it also keeps every column 16-byte aligned. Narrower stores keep 8 bytes: at an odd
+  VectorWidthB the stores of a half-wave already reach separate banks with 8 bytes. At an even VectorWidthB the pad is
+  8 bytes: at a VectorWidthB of 2 the distance is 16 bytes, and above it at most VectorWidthB / 2 lanes share a bank.
+  A pad below 8 bytes would separate those lanes but leaves the 16-byte stores of odd columns only 4-byte aligned, so
+  it is only the fallback while 8 bytes do not fit. An element of 8 bytes or more pads by whole elements.
+
+  With SourceSwap the 16 lanes of a half-wave stage consecutive rows of one column, so no pitch puts two of them in one
+  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad. At a
+  VectorWidthB of 1 or 2, when a lane stages at most 2 bytes (StoreVectorWidth * bpe), a pad of 4 bytes moves the second
+  half-wave onto other banks, so that the 32 lanes of a store reach different banks. At a VectorWidthB of 4 it would
+  separate the half-waves as well, but it did not change the time when timed, and at a VectorWidthB of 8 no pad of whole
+  DWORDs separates them, so above a VectorWidthB of 2 the pad is 0, as it is when a lane stages more than 2 bytes and
+  without TDMStoreInst.
+
+  Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad of 8 bytes
+  leaves the 16-byte staging stores of odd columns 8-byte aligned, which is correct in the UNALIGNED alignment mode
+  only (tdmStoreRejectReason)."""
+  if not state["TDMStoreInst"]:
     return [0]
   bpe = int(state["ProblemType"]["DestDataType"].numBytes())
   units = _dataUnits(bpe)
-  pads = [max(1, 8 // bpe)] + ([4 // bpe] if bpe <= 4 else [])
+  vwb = state["VectorWidthB"]
+  if state["SourceSwap"]:
+    padBytes = [4] if vwb <= 2 and state["StoreVectorWidth"] * bpe <= 2 else []
+  else:
+    oddVwb = state["EnableMatrixInstruction"] and vwb % 2 == 1 and state["MacroTile0"] * bpe % 32 == 0
+    store16 = state["StoreVectorWidth"] * bpe >= 16
+    padBytes = ([16] if oddVwb and store16 else []) + [8] + ([4] if bpe <= 4 else [])
+  pads = list(dict.fromkeys(max(1, b // bpe) for b in padBytes))
   return [pad for pad in pads if (state["MacroTile0"] + pad) * units <= TDM_TILE_DIM_MAX] + [0]
 
 
