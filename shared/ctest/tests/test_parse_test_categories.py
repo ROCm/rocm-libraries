@@ -537,6 +537,20 @@ class TestCliIntegration(unittest.TestCase):
         self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("invalid --additional-label value", result.stderr)
 
+    def test_cli_invalid_test_name_prefix_exits_with_invalid_config_status(self):
+        result, _ = self._run_parser(
+            PATTERNS_ONLY_YAML, "--test-name-prefix", "bad;prefix"
+        )
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+        self.assertIn("invalid --test-name-prefix value", result.stderr)
+
+    def test_cli_invalid_resource_group_exits_with_invalid_config_status(self):
+        result, _ = self._run_parser(
+            PATTERNS_ONLY_YAML, "--resource-group", "bad;group"
+        )
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+        self.assertIn("invalid --resource-group value", result.stderr)
+
     @staticmethod
     def _suite_properties(text, suite):
         """Parse `set_tests_properties(<suite> PROPERTIES ...)` into a dict.

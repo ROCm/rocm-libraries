@@ -187,6 +187,21 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
         self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("invalid regular expression", result.stderr)
 
+    def test_missing_yaml_file_is_not_an_invalid_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(_CTEST_DIR / "parse_ctest_categories.py"),
+                    str(Path(directory) / "absent.yaml"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not found", result.stderr)
+
     def test_valid_yaml_exits_zero(self):
         result = self._run("quick:\n  test_patterns: ['plain_binary']\n")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -134,7 +134,10 @@ endfunction()
 #   parse_error - Standard error of the parser
 function(_report_test_category_parse_failure parse_result what yaml_file parse_error)
     if(parse_result EQUAL 2)
-        message(FATAL_ERROR "Invalid ${what} ${yaml_file}:\n${parse_error}")
+        message(
+            FATAL_ERROR
+            "Invalid ${what} ${yaml_file} (the parser rejected the YAML or its arguments):\n${parse_error}"
+        )
     endif()
     message(WARNING "Failed to parse ${what} ${yaml_file}: ${parse_error}")
 endfunction()

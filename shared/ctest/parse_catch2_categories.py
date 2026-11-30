@@ -5,9 +5,10 @@ import platform
 import argparse
 import contextlib
 
-# Exit status when the YAML is rejected: the project's configuration is wrong and has to be
-# fixed. TestCategories.cmake turns this status into a configure error. Every other failure
-# exits with 1 (missing or unreadable file, Python errors) and stays a CMake warning.
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
 EXIT_INVALID_CONFIG = 2
 
 # Allowlist patterns for YAML-sourced values

@@ -21,9 +21,10 @@ _REGEX_META = re.compile(r"[.*+?^${}()|[\]\\]")
 
 TIER_ORDER = ["quick", "standard", "comprehensive", "full"]
 
-# Exit status when the YAML is rejected: the project's configuration is wrong and has to be
-# fixed. TestCategories.cmake turns this status into a configure error. Every other failure
-# exits with 1 (missing or unreadable file, Python errors) and stays a CMake warning.
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
 EXIT_INVALID_CONFIG = 2
 
 # Matches the test name in CTest add_test() invocations. Supports both
