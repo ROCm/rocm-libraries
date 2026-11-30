@@ -1,16 +1,25 @@
 # RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyDAGSchedulerPass --wmma-queue-cover-cycles=16 --ds-spread --print-output
 #
 # An after barrier (token 0), the tensor_load it gates, and a before barrier (token 1) whose claim
-# windows overlap: the exclusive-overlap resolver places them with `gap` or `proportional`. The
-# before barrier's wait is not preceded by a stall long enough to drain the WMMA queue (the
-# tensor_load it fences was issued an iteration earlier), so issuing it keeps the queue instead of
-# taking it as empty. The queue is still full, so the released ds_load goes straight after the
-# wait. Without this the reset would put a WMMA ahead of it to refill the queue.
+# windows overlap: the exclusive-overlap resolver places them with `gap` or `proportional` and
+# orders barrierAfter -> tensor_load -> barrierBefore.
 #
-# The after barrier keeps its reset: its drain is dropped, so the stall in front of it is expected.
+# The after wait takes the WMMA queue as empty, so a WMMA refills it before the tensor_load (with
+# no reset the tensor_load would follow the wait directly).
+#
+# The order was kept: the after barrier and its tensor_load issued in front of the before barrier.
+# The overlap means the region is short of WMMAs, so the before stage's ds loads go first: the
+# before wait keeps the queue and the released ds_load goes straight after it. With a reset a WMMA
+# would go first.
 #
 # CHECK-LABEL: @before_wait_keeps_queue
-# CHECK: LDS1 = "st.s_barrier_wait"(-1, LDS1)
+# CHECK:      LDS0 = "st.s_barrier_signal"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_wait"(-1, LDS0)
+# CHECK-NEXT: v[1120:1127] = "st.v_wmma_f32_16x16x32_bf16"
+# CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"
+# CHECK-NEXT: v[1128:1135] = "st.v_wmma_f32_16x16x32_bf16"
+# CHECK-NEXT: LDS1 = "st.s_barrier_signal"(-1, LDS1)
+# CHECK-NEXT: LDS1 = "st.s_barrier_wait"(-1, LDS1)
 # CHECK-NEXT: "st.ds_load_b128"(v13, LDS1)
 
 st.func @before_wait_keeps_queue() {

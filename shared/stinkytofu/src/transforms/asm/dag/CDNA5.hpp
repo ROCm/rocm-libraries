@@ -748,12 +748,31 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // before stages; it can keep the last ds_load's issue floor, but cannot also
     // promise this barrier's drain.
     std::unordered_set<const StinkyInstruction*> barrierDrainDropped_;
-    // Before barriers whose exclusive-overlap placement was resolved (gap or proportional).
-    // A before barrier wait is not preceded by the long stall the queue-reset model assumes
-    // (the tensor_load it fences was issued an iteration earlier), so issuing it keeps the WMMA
-    // queue instead of resetting and refilling it. After barriers are not listed: their drain
-    // is dropped, so the stall in front of them is expected and the reset stays.
-    std::unordered_set<const StinkyInstruction*> beforeOverlapBarriers_;
+    // Before barriers of a resolved exclusive overlap (gap or proportional) whose after group
+    // gates a tensor_load, each mapped to what the resolver orders in front of it: the after
+    // barriers and their tensor_loads (barrierAfter -> tensor_load -> barrierBefore).
+    // See waitDrainsWmmaQueue().
+    std::unordered_map<const StinkyInstruction*, std::vector<const StinkyInstruction*>>
+        beforeOverlapPrereqs_;
+    // Barriers and tensor_loads scheduled so far in this region. The resolver's order is only a
+    // request (a cycle-forming hard constraint is dropped), so a prerequisite above counts once it
+    // is here.
+    std::unordered_set<const StinkyInstruction*> issuedBarriersAndTensorLoads_;
+    // Whether issuing this barrier wait takes the WMMA queue as empty. The stall in front of a
+    // wait (s_wait_dscnt / s_wait_tensorcnt, inserted after scheduling, not simulated) is assumed
+    // to let the queued WMMAs finish. The exception is a policy, not a hardware claim: an
+    // exclusive overlap means the region is short of WMMAs, so after the before wait the stage's
+    // ds loads are spread first (priority chain, L5 over L4) and the queue is kept so no refill
+    // goes ahead of them. It applies only when the planned layout happened: the after barriers and
+    // their tensor_loads issued in front of the wait. Every other wait drains the queue.
+    bool waitDrainsWmmaQueue(const StinkyInstruction& wait) const {
+        const auto it = beforeOverlapPrereqs_.find(&wait);
+        if (it == beforeOverlapPrereqs_.end()) return true;
+        return !std::all_of(it->second.begin(), it->second.end(),
+                            [&](const StinkyInstruction* prereq) {
+                                return issuedBarriersAndTensorLoads_.count(prereq) != 0;
+                            });
+    }
     // The drain the pacer keeps in front of `barrier`: its planned B, or the ds credit lifetime in
     // WMMA windows for a barrier with no after threshold.
     int barrierDrain(const StinkyInstruction& barrier) const {
@@ -1146,6 +1165,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
                           << " queuedCover=" << queuedCoverCycles() << "\n";
         });
         if (waitAlu_) waitAlu_->commit(inst);
+        if (isBarrier(inst) || isTensorLoad(inst)) issuedBarriersAndTensorLoads_.insert(&inst);
         const auto nodeIt = regionNodeId_.find(&inst);
         if (nodeIt != regionNodeId_.end()) {
             const unsigned id = nodeIt->second;
@@ -2932,12 +2952,8 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
         }
         if (barrier) {
             modelInstIssue(*barrier->inst);
-            // A before barrier whose overlap placement was resolved keeps the queue: nothing in
-            // front of it stalls long enough to drain it.
             const bool queueReset =
-                isBarrierWait(*barrier->inst) && beforeOverlapBarriers_.count(barrier->inst) == 0;
-            // The stall in front of a barrier wait (s_wait_dscnt / s_wait_tensorcnt, not simulated)
-            // lets the queued WMMAs finish: take the WMMA queue as empty.
+                isBarrierWait(*barrier->inst) && waitDrainsWmmaQueue(*barrier->inst);
             if (queueReset) resetActiveWindow();
             // This barrier may be opening a ds stage whose batches were counted from its planned
             // window. It can issue later than that (a predecessor was held, an SCC chain, an open
@@ -3317,7 +3333,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         bool afterWait = false;
         if (regionStart != blockBegin) {
             auto* prev = dyn_cast<StinkyInstruction>(std::prev(regionStart).getNodePtr());
-            afterWait = prev != nullptr && isBarrierWait(*prev);
+            afterWait = prev != nullptr && isBarrierWait(*prev) && waitDrainsWmmaQueue(*prev);
         }
         if (headerStart) headerFillPending_ = false;
         queueResetAtStart = headerStart || afterWait;
@@ -3337,7 +3353,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     barrierDsLoadCounts_.clear();
     barrierDrainWmmas_.clear();
     barrierDrainDropped_.clear();
-    beforeOverlapBarriers_.clear();
+    beforeOverlapPrereqs_.clear();
+    issuedBarriersAndTensorLoads_.clear();
     if (hasWMMAInRegion_) {
         // Layer 1/3 (base merge):
         // Build one threshold map from two independent estimators:
@@ -3717,10 +3734,15 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                     }
                     layer2BarrierOverlapCandidates_.push_back(std::move(overlapCandidate));
 
-                    // Gap and proportional both resolve the overlap: the before barrier keeps
-                    // the WMMA queue when its wait issues (see beforeOverlapBarriers_).
-                    for (StinkyInstruction* barrierBefore : beforeGroup.barriers)
-                        beforeOverlapBarriers_.insert(barrierBefore);
+                    if (!afterGroup.descendantLoads.empty()) {
+                        for (StinkyInstruction* barrierBefore : beforeGroup.barriers) {
+                            auto& prereqs = beforeOverlapPrereqs_[barrierBefore];
+                            prereqs.insert(prereqs.end(), afterGroup.barriers.begin(),
+                                           afterGroup.barriers.end());
+                            prereqs.insert(prereqs.end(), afterGroup.descendantLoads.begin(),
+                                           afterGroup.descendantLoads.end());
+                        }
+                    }
 
                     const bool demandFits =
                         totalNeeded + separationSlack < totalWmma &&
