@@ -839,7 +839,7 @@ install(TARGETS hip_kernel_provider EXPORT hip-kernel-provider
 )
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
 
-# Credits the AITER, AOTriton and FlyDSL teams whose kernels and code the provider ships.
+# Credits the AITER, AOTriton and FlyDSL teams and LekKit's SHA-256, whose code the provider ships.
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/ACKNOWLEDGEMENTS.md" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
 
 # The provider library always compiles src/utilities/sha256.*, so its license notice always ships.

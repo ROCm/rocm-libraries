@@ -236,7 +236,7 @@ policies are maintained in hipDNN:
 
 ## Acknowledgements
 
-hip-kernel-provider uses kernels and code from the AITER, AOTriton and FlyDSL teams. See [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md).
+hip-kernel-provider uses kernels and code from the AITER, AOTriton and FlyDSL teams, and LekKit's SHA-256. See [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md).
 
 ## License
 
