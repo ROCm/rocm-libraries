@@ -123,6 +123,11 @@ bool smallk_ok(const rocke_direct_nchw_fwd_spec_t* s, char* reason, size_t reaso
         rocke_spec_set_reason(reason, reason_cap, "smallk: no commit_skew/load_spread");
         return false;
     }
+    if(s->persist || s->persist_ep)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "smallk: no persist/persist_ep");
+        return false;
+    }
     if(s->lds_pad || s->lds_wpad || s->stage_group != 4 || s->pin_prefetch)
     {
         rocke_spec_set_reason(

@@ -387,6 +387,16 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("smallk", why)
 
+    def test_smallk_refuses_persist(self):
+        knobs = dict(next(iter(nchw_fwd_knobs(1, 3))))
+        p = _problem(1, 32, 32, 64, 3)
+        for extra in ({"persist": 1}, {"persist": 1, "persist_ep": 1}):
+            ok, why = is_valid_direct_nchw_fwd_spec(
+                DirectNchwFwdSpec(problem=p, **{**knobs, **extra})
+            )
+            self.assertFalse(ok, extra)
+            self.assertIn("smallk: no persist/persist_ep", why)
+
     def test_split_fold_runs_as_a_flat_problem(self):
         from benchmarks.common.direct_kernel_sweep import plan_for
         from kernels.conv.direct_aot_jobs import DirectCaps, _caps_jobs

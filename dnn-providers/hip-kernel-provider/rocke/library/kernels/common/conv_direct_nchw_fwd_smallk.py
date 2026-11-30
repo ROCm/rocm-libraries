@@ -108,6 +108,8 @@ def smallk_reason(spec) -> "str | None":
         return "smallk: no split_c/col_split/whole_halo"
     if spec.commit_skew or spec.load_spread:
         return "smallk: no commit_skew/load_spread"
+    if spec.persist or spec.persist_ep:
+        return "smallk: no persist/persist_ep"
     if spec.lds_pad or spec.lds_wpad or spec.stage_group != 4 or spec.pin_prefetch:
         return "smallk: keep lds_pad/lds_wpad 0, stage_group 4, no pin_prefetch"
     if not (0 <= p.PAD_W <= 8) or p.KW - 1 - p.PAD_W > 8:
