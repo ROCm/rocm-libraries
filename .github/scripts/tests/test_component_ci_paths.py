@@ -82,54 +82,160 @@ class MiopenProseSelectionTest(unittest.TestCase):
         self.assertTrue(detect_changed_components(changed)["tensilelite_coverage"])
 
     def test_source_renamed_into_docs_runs_miopen(self):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith("GIT_")
-            and k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_NAME")
-        }
+        env = clean_env()
         with tempfile.TemporaryDirectory() as repo:
-
-            def git(*args):
-                subprocess.run(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=ci",
-                        "-c",
-                        "user.email=ci@ci",
-                        "-c",
-                        "commit.gpgsign=false",
-                        *args,
-                    ],
-                    cwd=repo,
-                    env=env,
-                    check=True,
-                    capture_output=True,
-                )
-
             source = Path(repo, "projects/miopen/src/sample.cpp")
             source.parent.mkdir(parents=True)
             source.write_text("int sample() { return 1; }\n" * 20)
-            git("init", "-q")
-            git("add", "-A")
-            git("commit", "-qm", "base")
+            git(repo, env, "init", "-q")
+            git(repo, env, "add", "-A")
+            git(repo, env, "commit", "-qm", "base")
             Path(repo, "projects/miopen/docs").mkdir()
             git(
-                "mv", "projects/miopen/src/sample.cpp", "projects/miopen/docs/sample.md"
+                repo,
+                env,
+                "mv",
+                "projects/miopen/src/sample.cpp",
+                "projects/miopen/docs/sample.md",
             )
-            git("commit", "-qm", "move")
+            git(repo, env, "commit", "-qm", "move")
 
             env["BASE_REF"] = "HEAD^"
-            output = subprocess.run(
-                [sys.executable, str(SCRIPTS_DIR / "component_ci.py")],
-                cwd=repo,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.splitlines()
-        self.assertIn("miopen=true", output)
+            outputs = run_component_ci(repo, env)
+        self.assertEqual(outputs["miopen"], "true")
+
+
+class DiffBaseTest(unittest.TestCase):
+    """What a push or pull request is diffed against.
+
+    The checkout is a depth-2, blob-less clone, as actions/checkout makes it
+    for Configure CI. A local upstream stands in for GitHub. Its last push
+    landed two commits, and only the first touched MIOpen.
+    """
+
+    def setUp(self):
+        self.env = clean_env()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        upstream = Path(tmp.name, "upstream")
+        for name in ("projects/miopen/src/a.cpp", "shared/stinkytofu/a.cpp"):
+            Path(upstream, name).parent.mkdir(parents=True)
+            Path(upstream, name).write_text("base\n")
+        git(upstream, self.env, "init", "-q")
+        # GitHub serves any reachable commit by SHA, and blob-less clones.
+        git(upstream, self.env, "config", "uploadpack.allowAnySHA1InWant", "true")
+        git(upstream, self.env, "config", "uploadpack.allowFilter", "true")
+        git(upstream, self.env, "add", "-A")
+        git(upstream, self.env, "commit", "-qm", "base")
+        self.before = git(upstream, self.env, "rev-parse", "HEAD")
+        for name in ("projects/miopen/src/a.cpp", "shared/stinkytofu/a.cpp"):
+            Path(upstream, name).write_text("changed\n")
+            git(upstream, self.env, "commit", "-qam", f"change {name}")
+
+        self.checkout = Path(tmp.name, "checkout")
+        git(
+            tmp.name,
+            self.env,
+            "clone",
+            "-q",
+            "--depth=2",
+            "--filter=blob:none",
+            upstream.as_uri(),
+            str(self.checkout),
+        )
+        self.head_parent = git(self.checkout, self.env, "rev-parse", "HEAD^")
+
+    def run_event(self, event: str, **env: str) -> dict[str, str]:
+        return run_component_ci(
+            self.checkout, {**self.env, "GITHUB_EVENT_NAME": event, **env}
+        )
+
+    def assert_runs_everything(self, outputs: dict[str, str]):
+        self.assertEqual(
+            {key: outputs[key] for key in COMPONENTS},
+            dict.fromkeys(COMPONENTS, "true"),
+        )
+        self.assertEqual(outputs["diff_base"], "")
+
+    def test_push_sees_every_commit_it_landed(self):
+        outputs = self.run_event("push", PUSH_BEFORE=self.before, PUSH_FORCED="false")
+        self.assertEqual(outputs["miopen"], "true")
+        self.assertEqual(outputs["stinkytofu"], "true")
+        self.assertEqual(outputs["geko"], "false")
+        self.assertEqual(outputs["diff_base"], self.before)
+
+    def test_pull_request_diffs_against_head_parent(self):
+        # A pull request's HEAD is the merge commit, so HEAD^ is the base tip.
+        outputs = self.run_event("pull_request", PUSH_BEFORE=self.before)
+        self.assertEqual(outputs["miopen"], "false")
+        self.assertEqual(outputs["stinkytofu"], "true")
+        self.assertEqual(outputs["diff_base"], self.head_parent)
+
+    def test_new_branch_runs_everything(self):
+        outputs = self.run_event("push", PUSH_BEFORE="0" * 40, PUSH_FORCED="false")
+        self.assert_runs_everything(outputs)
+
+    def test_force_push_runs_everything(self):
+        outputs = self.run_event("push", PUSH_BEFORE=self.before, PUSH_FORCED="true")
+        self.assert_runs_everything(outputs)
+
+    def test_unusable_before_runs_everything(self):
+        for before in ("", "1" * 40, "--not-a-sha"):
+            with self.subTest(before=before):
+                outputs = self.run_event(
+                    "push", PUSH_BEFORE=before, PUSH_FORCED="false"
+                )
+                self.assert_runs_everything(outputs)
+
+    def test_manual_run_runs_everything(self):
+        self.assert_runs_everything(self.run_event("workflow_dispatch"))
+
+
+def clean_env() -> dict[str, str]:
+    """The environment minus git and GitHub Actions state the CI job sets."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GIT_", "GITHUB_"))
+        and k not in ("BASE_REF", "PUSH_BEFORE", "PUSH_FORCED")
+    }
+
+
+def git(cwd: str | Path, env: dict[str, str], *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=ci",
+            "-c",
+            "user.email=ci@ci",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def run_component_ci(cwd: str | Path, env: dict[str, str]) -> dict[str, str]:
+    """Runs component_ci.py and returns the outputs it would set."""
+    lines = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "component_ci.py")],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    return dict(
+        line.split("=", 1)
+        for line in lines
+        if line.partition("=")[0].isidentifier() and "=" in line
+    )
 
 
 if __name__ == "__main__":

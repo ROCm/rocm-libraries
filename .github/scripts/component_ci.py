@@ -9,6 +9,8 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - tensilelite_coverage=true/false
   - hipblaslt_logic_corpus=true/false
   - hipblaslt_rocjitsu_scripts=true/false
+  - diff_base=<sha>, the commit the changes were diffed against, or empty when
+    every component runs
 
 Each component defines a set of path patterns. If any changed file matches,
 that component is marked as triggered. A component may also list exclusions:
@@ -20,6 +22,8 @@ Usage:
 """
 
 import os
+import re
+import subprocess
 
 from ci_utils import get_modified_paths, matches_paths, set_github_output
 
@@ -123,20 +127,68 @@ def detect_changed_components(changed_files: set[str]) -> dict[str, bool]:
     return results
 
 
-def main():
-    base_ref = os.environ.get("BASE_REF", "HEAD^")
-    is_workflow_dispatch = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+def resolve_diff_base() -> str | None:
+    """Returns the commit to diff HEAD against, or None to run every component.
 
-    if is_workflow_dispatch:
+    A pull request's HEAD is the merge commit, so HEAD^ (the BASE_REF default)
+    is the base tip and the diff is the whole pull request. A push can land
+    several commits, so it diffs against the branch's previous tip
+    (PUSH_BEFORE), fetched here because the checkout is shallow. A push with no
+    usable previous tip (a new branch, a force push, or a failed fetch) runs
+    everything.
+    """
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event == "workflow_dispatch":
+        return None
+    if event != "push":
+        base_ref = os.environ.get("BASE_REF", "HEAD^")
+        return subprocess.run(
+            ["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    before = os.environ.get("PUSH_BEFORE", "")
+    if os.environ.get("PUSH_FORCED") == "true":
+        print("Force push: running every component.")
+        return None
+    # A push that creates a branch reports an all-zero before.
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", before) or set(before) == {"0"}:
+        print(f"No previous tip ({before!r}): running every component.")
+        return None
+    try:
+        subprocess.run(
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", before],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=300,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        print(f"::warning::Could not fetch {before}; running every component.")
+        print(e.stderr)
+        return None
+    return before
+
+
+def main():
+    diff_base = resolve_diff_base()
+
+    if diff_base is None:
         changed = {key: True for key in COMPONENTS}
     else:
         # Both sides of a rename: moving a source file to an excluded or
         # unrelated path must still trigger the component it left.
-        changed_files = get_modified_paths(base_ref, detect_renames=False)
+        changed_files = get_modified_paths(diff_base, detect_renames=False)
         changed = detect_changed_components(changed_files)
 
+    print(f"Diff base: {diff_base}")
     print(f"Changed components: {changed}")
     outputs = {k: str(v).lower() for k, v in changed.items()}
+    # Lanes that scope their own checks diff against the same commit; empty
+    # means everything runs.
+    outputs["diff_base"] = diff_base or ""
     set_github_output(outputs)
 
 
