@@ -1345,22 +1345,18 @@ _CONFIGS[117] = {**_CONFIGS[107], "emit_lse": True}
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
-    # One message names the three score paths the bias is not emitted on.
-    111: (
-        r"use_additive_bias does not support use_transposed_invariant_hoist, "
-        r"use_transposed_mask_once, or the non-transposed 32x32 path"
-    ),
+    111: r"additive bias failed - use_transposed_mask_once=True, expected False",
     112: r"use_register_pv v1 does not support ALiBi, QQ bias, or additive bias",
     113: (
-        r"use_additive_bias does not support use_transposed_invariant_hoist, "
-        r"use_transposed_mask_once, or the non-transposed 32x32 path"
+        r"additive bias failed - use_transposed_invariant_hoist=True, "
+        r"expected False"
     ),
     114: (
-        r"use_additive_bias does not support use_transposed_invariant_hoist, "
-        r"use_transposed_mask_once, or the non-transposed 32x32 path"
+        r"additive bias failed - use_transposed_qk_32x32=False with "
+        r"use_mfma_32x32=True, expected True"
     ),
-    115: r"use_grouped_kv2_softmax v1 does not support .*additive bias",
-    116: r"transposed softmax VALU opts do not support .*additive bias",
+    115: r"additive bias failed - use_grouped_kv2_softmax=True, expected False",
+    116: r"additive bias failed - use_transposed_mask_limit=True, expected False",
 }
 
 # --- idx75-76: fp8 K in LDS on each 32x32 QK path.

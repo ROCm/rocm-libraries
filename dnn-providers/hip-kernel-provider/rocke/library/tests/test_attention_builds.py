@@ -1543,7 +1543,7 @@ class TestAttentionHelpers(unittest.TestCase):
         for name, knobs in variants.items():
             with self.subTest(variant=name):
                 with self.assertRaisesRegex(
-                    ValueError, "use_additive_bias does not support"
+                    ValueError, "gfx950 tiled 2D additive bias failed"
                 ):
                     replace(spec, **knobs)
                 # The same variant without bias is still a valid spec.

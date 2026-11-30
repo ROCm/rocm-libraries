@@ -456,8 +456,12 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
+    /* A direct K or V read is an i32 offset into the one cache buffer resource,
+     * so it cannot reach the pages past 2 GiB that i64 addressing exists for:
+     * they would read as zero. */
     {
         const char* const hbm_names[] = {"use_k_hbm_direct", "use_v_hbm_direct"};
+        const char* const operands[] = {"K", "V"};
         const bool hbm_on[] = {s->use_k_hbm_direct, s->use_v_hbm_direct};
         for(int i = 0; i < 2; ++i)
         {
@@ -465,9 +469,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
             {
                 rocke_attn2d_set_err(b,
                                      ROCKE_ERR_VALUE,
-                                     "%s reads K/V with i32 offsets; it cannot be combined "
-                                     "with use_i64_kv_addr",
-                                     hbm_names[i]);
+                                     "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+                                     "%s=True, expected %s=False: the direct %s read is an i32 "
+                                     "offset into one %s cache buffer resource, which cannot "
+                                     "reach pages past 2 GiB",
+                                     hbm_names[i],
+                                     hbm_names[i],
+                                     operands[i],
+                                     operands[i]);
                 return false;
             }
         }

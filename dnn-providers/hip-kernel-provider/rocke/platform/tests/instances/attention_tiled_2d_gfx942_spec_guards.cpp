@@ -286,13 +286,19 @@ static void test_2d_reject_messages(void)
     expect_2d_validate_message(
         "2d/v_hbm_direct_i64",
         &spec,
-        "use_v_hbm_direct reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr");
+        "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+        "use_v_hbm_direct=True, expected use_v_hbm_direct=False: the direct V read is an i32 "
+        "offset "
+        "into one V cache buffer resource, which cannot reach pages past 2 GiB");
     spec.use_v_hbm_direct = false;
     spec.use_k_hbm_direct = true;
     expect_2d_validate_message(
         "2d/k_hbm_direct_i64",
         &spec,
-        "use_k_hbm_direct reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr");
+        "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+        "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the direct K read is an i32 "
+        "offset "
+        "into one K cache buffer resource, which cannot reach pages past 2 GiB");
 
     spec = spec_2d(64, 0, 32, 32, "bf16");
     expect_2d_validate_message("2d/block_size_zero", &spec, "block_size must be positive, got 0");

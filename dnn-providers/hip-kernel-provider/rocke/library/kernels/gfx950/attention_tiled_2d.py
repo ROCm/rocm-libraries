@@ -191,6 +191,14 @@ _warp_xor_reduce_sum = warp_xor_reduce_sum
 _warp_xor_reduce_sum_32lane = warp_xor_reduce_sum_32lane
 
 
+# The additive-bias refusals of the spec, one per knob (the C++ validator,
+# rocke_gfx950_attention_tiled_2d_validate_post_init_rules, has the same texts).
+_BIAS_REFUSAL = "gfx950 tiled 2D additive bias failed"
+_BIAS_SCORE_PATHS = (
+    "the bias is added on the 16x16 and plain transposed 32x32 score paths only"
+)
+
+
 @dataclass(frozen=True)
 class UnifiedAttention2DTiledSpec:
     # Problem fields this body reads as trailing i32 kernargs instead of baking
@@ -636,34 +644,32 @@ class UnifiedAttention2DTiledSpec:
         ok, reason = validate_transposed_softmax_valu_opts(self)
         if not ok:
             raise ValueError(reason)
-        # Checked after the shared rules: the C++ spec has no additive-bias
-        # field, so both engines then report the same first refusal.
-        if self.use_transposed_mask_limit and self.use_additive_bias:
-            raise ValueError(
-                "transposed softmax VALU opts do not support additive bias - "
-                "use_additive_bias=True, expected False"
-            )
-        # Additive bias is emitted only on the score paths the selectors route a
-        # bias problem to (16x16 and the plain transposed 32x32 path); the hoisted
-        # and mask-once query-head variants and non-transposed 32x32 are not.
-        if self.use_additive_bias and (
-            self.use_transposed_invariant_hoist
-            or self.use_transposed_mask_once
-            or (self.use_mfma_32x32 and not self.use_transposed_qk_32x32)
-        ):
-            raise ValueError(
-                "use_additive_bias does not support use_transposed_invariant_hoist, "
-                "use_transposed_mask_once, or the non-transposed 32x32 path"
-            )
+        # The additive bias is added only on the 16x16 and the plain transposed
+        # 32x32 score paths, outside the transposed softmax VALU opts and the
+        # grouped-KV2 softmax; one refusal per knob that leaves those paths.
+        if self.use_additive_bias:
+            for knob in (
+                "use_transposed_mask_limit",
+                "use_transposed_invariant_hoist",
+                "use_transposed_mask_once",
+            ):
+                if getattr(self, knob):
+                    raise ValueError(
+                        f"{_BIAS_REFUSAL} - {knob}=True, expected False "
+                        f"({_BIAS_SCORE_PATHS})"
+                    )
+            if self.use_mfma_32x32 and not self.use_transposed_qk_32x32:
+                raise ValueError(
+                    f"{_BIAS_REFUSAL} - use_transposed_qk_32x32=False with "
+                    f"use_mfma_32x32=True, expected True ({_BIAS_SCORE_PATHS})"
+                )
         ok, reason = validate_grouped_kv2_and_early_v(self)
         if not ok:
             raise ValueError(reason)
-        # Checked after the shared rules: the C++ spec has no additive-bias
-        # field, so both engines then report the same first refusal.
         if self.use_grouped_kv2_softmax and self.use_additive_bias:
             raise ValueError(
-                "use_grouped_kv2_softmax v1 does not support additive bias - "
-                "use_additive_bias=True, expected False"
+                f"{_BIAS_REFUSAL} - use_grouped_kv2_softmax=True, expected False "
+                "(the grouped-KV2 softmax does not add the bias)"
             )
         if self.use_v_double_buffer:
             # v1 wires the V[i+1] prefetch through both the early-V and the

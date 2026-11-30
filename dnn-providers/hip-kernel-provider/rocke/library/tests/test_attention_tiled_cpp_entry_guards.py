@@ -535,47 +535,41 @@ def test_2d_entries_refuse_the_spec_rules_like_python(
 
 
 # The gfx942 spec refuses grouped-KV2 and the fp8 K/V cache in its first checks,
-# whatever the target; its C++ rules word them differently.
-_GFX942_GATE_PY = (
+# whatever the target, with the same text in both engines.
+_GFX942_GATE = (
     "gfx942 tiled-2D attention supports only the narrow 16x16x16 default path and "
     "the K=8 32x32x8 wide path; these are not available on gfx942: {knobs}"
 )
-_GFX942_GATE_CPP = (
-    "gfx942 tiled-2D attention supports only the narrow 16x16x16 default path; "
-    "gfx950-only knobs are not available on gfx942"
+_GFX942_FP8_KV = (
+    "gfx942 tiled-2D attention does not support the fp8 K/V cache "
+    "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)"
 )
+
+
+def _gfx942_refusal(rule, change, reason):
+    return _Refusal(rule=rule, change=change, py_reason=reason, cpp_reason=reason)
+
+
 _GFX942_REFUSALS = [
-    _Refusal(
-        rule="grouped-KV2",
-        change={"use_grouped_kv2_softmax": True},
-        py_reason=_GFX942_GATE_PY.format(knobs="use_grouped_kv2_softmax"),
-        cpp_reason=_GFX942_GATE_CPP,
+    _gfx942_refusal(
+        "grouped-KV2",
+        {"use_grouped_kv2_softmax": True},
+        _GFX942_GATE.format(knobs="use_grouped_kv2_softmax"),
     ),
-    _Refusal(
-        rule="grouped-KV2 on the transposed 32x32 path",
-        change=_GKV2_R4,
-        py_reason=_GFX942_GATE_PY.format(
-            knobs="use_mfma_32x32, use_grouped_kv2_softmax"
-        ),
-        cpp_reason=_GFX942_GATE_CPP,
+    _gfx942_refusal(
+        "grouped-KV2 on the transposed 32x32 path",
+        _GKV2_R4,
+        _GFX942_GATE.format(knobs="use_mfma_32x32, use_grouped_kv2_softmax"),
     ),
-    _Refusal(
-        rule="early-V with grouped-KV2",
-        change={"use_grouped_kv2_softmax": True, "use_early_v_schedule": True},
-        py_reason=_GFX942_GATE_PY.format(knobs="use_grouped_kv2_softmax"),
-        cpp_reason=_GFX942_GATE_CPP,
+    _gfx942_refusal(
+        "early-V with grouped-KV2",
+        {"use_grouped_kv2_softmax": True, "use_early_v_schedule": True},
+        _GFX942_GATE.format(knobs="use_grouped_kv2_softmax"),
     ),
-    _Refusal(
-        rule="early-V with fp8 K/V",
-        change={"use_early_v_schedule": True, **_FP8_KV},
-        py_reason=(
-            "gfx942 tiled-2D attention does not support the fp8 K/V cache "
-            "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)"
-        ),
-        cpp_reason=(
-            "gfx942 tiled-2D attention has no fp8 K/V cache path "
-            "(kv_storage_dtype must be None on gfx942)"
-        ),
+    _gfx942_refusal(
+        "early-V with fp8 K/V",
+        {"use_early_v_schedule": True, **_FP8_KV},
+        _GFX942_FP8_KV,
     ),
 ]
 
@@ -611,8 +605,8 @@ def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
         pytest.param(
             _GFX950_GKV2,
             {"use_additive_bias": True},
-            "use_grouped_kv2_softmax v1 does not support additive bias - "
-            "use_additive_bias=True, expected False",
+            "gfx950 tiled 2D additive bias failed - use_grouped_kv2_softmax=True, "
+            "expected False (the grouped-KV2 softmax does not add the bias)",
             id="grouped-KV2 additive bias",
         ),
         pytest.param(
@@ -625,8 +619,9 @@ def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
         pytest.param(
             _GFX950_VALU,
             {"use_additive_bias": True},
-            "transposed softmax VALU opts do not support additive bias - "
-            "use_additive_bias=True, expected False",
+            "gfx950 tiled 2D additive bias failed - use_transposed_mask_limit=True, "
+            "expected False (the bias is added on the 16x16 and plain transposed "
+            "32x32 score paths only)",
             id="VALU opts additive bias",
         ),
         pytest.param(
@@ -641,10 +636,9 @@ def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
 def test_gfx950_2d_spec_refuses_additive_bias_with_shared_rule_knobs(
     accepted, change, reason
 ):
-    """Python alone refuses additive bias here, after the shared rules.
-
-    The C++ spec has no additive-bias field.
-    """
+    """Additive bias is refused here after the shared rules. The C++ engine
+    refuses the same configs with the same texts (the gfx950 tiled-2D parity
+    emitter pins them for run_diff)."""
     with pytest.raises(ValueError) as py_err:
         dataclasses.replace(Gfx950Spec2D(**accepted), **change)
     assert str(py_err.value) == reason
