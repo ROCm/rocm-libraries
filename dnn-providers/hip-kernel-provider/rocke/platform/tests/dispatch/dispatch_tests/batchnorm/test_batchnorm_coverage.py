@@ -83,6 +83,64 @@ class TestRequestAndWaveGuards(unittest.TestCase):
         self.assertTrue(plans)
 
 
+class TestSavedStatsDtype(unittest.TestCase):
+    """Forward kinds store Mean / InvStd in the I/O dtype; every backward kind
+    reads them in the same dtype, so a forward launch feeds backward directly."""
+
+    @staticmethod
+    def _stats_types(kernel):
+        return {
+            p.name: p.type.pointee.name
+            for p in kernel.params
+            if p.name in ("Mean", "InvStd")
+        }
+
+    def test_forward_saved_and_backward_read_dtypes_agree(self):
+        for dt in ("f16", "bf16", "f32"):
+            v = 4 if dt == "f32" else 8
+            vec16 = 4 if dt == "f32" else 8
+            kernels = {
+                "static": bn.build_batchnorm2d(
+                    bn.BatchNorm2DSpec(
+                        n=4, c=8, h=8, w=8, dtype=dt, save_mean_invstd=True
+                    )
+                ),
+                "split_apply": bn.build_batchnorm2d_split_dyn_apply(
+                    bn.BatchNorm2DSplitDynSpec(dtype=dt, vec=min(v, 4))
+                ),
+                "mcw_train": bn.build_batchnorm2d_mcw_train(
+                    bn.BatchNorm2DMcwSpec(mode="train", dtype=dt)
+                ),
+                "ro_train": ro.build_batchnorm2d_ro_train(
+                    ro.BatchNorm2DRoSpec(dtype=dt, vec=min(vec16, 4))
+                ),
+                "bwd": bn.build_batchnorm2d_bwd_dynamic(
+                    bn.BatchNorm2DBwdSpec(dtype=dt)
+                ),
+                "bwd_split_reduce": bn.build_batchnorm2d_bwd_split_reduce(
+                    bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=min(v, 4))
+                ),
+                "bwd_split_apply": bn.build_batchnorm2d_bwd_split_apply(
+                    bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=min(v, 4))
+                ),
+                "mcw_bwd": bn.build_batchnorm2d_mcw_bwd(
+                    bn.BatchNorm2DMcwSpec(mode="bwd", dtype=dt)
+                ),
+                "ro_bwd": ro.build_batchnorm2d_ro_bwd(
+                    ro.BatchNorm2DRoSpec(dtype=dt, vec=min(vec16, 4))
+                ),
+            }
+            if dt != "f32":
+                for mode in ("train", "bwd"):
+                    kernels["nhwc_" + mode] = bn.build_batchnorm2d_nhwc(
+                        bn.BatchNorm2DNhwcSpec(mode=mode, dtype=dt), "fused"
+                    )
+            for name, kernel in kernels.items():
+                got = self._stats_types(kernel)
+                self.assertEqual(set(got), {"Mean", "InvStd"}, (dt, name))
+                self.assertEqual(set(got.values()), {dt}, (dt, name))
+
+
 class TestShippedSets(unittest.TestCase):
     def test_mcw_shipped_set_has_58_candidates(self):
         sizes = {k: len(v) for k, v in dsp._MCW_SHIPPED.items()}

@@ -36,6 +36,13 @@ static inline int rocke_bn_wave_size_ok(int w)
     return w > 0 && (w & (w - 1)) == 0;
 }
 
+/* Python i32_index_fits: true when `extent` elements plus the `margin` a kernel's
+ * loops may index past the end stay below the i32 limit (2^31). */
+static inline int rocke_bn_i32_index_fits(long long extent, long long margin)
+{
+    return extent + margin < (1LL << 31);
+}
+
 /* Python _bwd_coefs(b, s1, s2, scale, mean, invstd, m_f): out = (a, k2, k3)
  * with dx = a * dy - k2 * (x - mean) - k3. */
 void rocke_bn_bwd_coefs(rocke_ir_builder_t* b,

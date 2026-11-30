@@ -38,7 +38,7 @@ For setup and the most common flags in context, see
 
 | Variable | Values (default) | Purpose |
 |---|---|---|
-| `ROCKE_NORM_CACHE_ONLY` | `1` (unset) | Read by `library/benchmarks/common/norm_kernel_cache.py` only: a norm / batchnorm AOT cache miss raises instead of compiling the kernel, so a GPU-pinned run phase never compiles. Cache keys include a digest of the batchnorm / layernorm kernel sources, so a kernel edit is a miss. |
+| `ROCKE_NORM_CACHE_ONLY` | `1` (unset) | Read by `library/benchmarks/common/norm_kernel_cache.py` only: a norm / batchnorm AOT cache miss raises instead of compiling the kernel, so a GPU-pinned run phase never compiles. Cache keys include a digest of the whole `rocke` Python source tree (builders, helpers, lowerers) and the LLVM flavor, so an edit to any of them, or a different toolchain flavor, is a miss. |
 
 ## hipDNN provider
 

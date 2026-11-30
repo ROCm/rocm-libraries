@@ -179,7 +179,7 @@ bool rocke_batchnorm2d_mcw_admits(const rocke_batchnorm2d_mcw_spec_t* spec,
         if(spec->slots != mcw_ceil_pow2((int)((per + lpc - 1) / lpc)))
             return mcw_reject(reason, reason_cap, "slots do not match the spatial size");
     }
-    if((long long)n * c * hw + rocke_batchnorm2d_mcw_block_size(spec) >= (1LL << 31))
+    if(!rocke_bn_i32_index_fits((long long)n * c * hw, rocke_batchnorm2d_mcw_block_size(spec)))
         return mcw_reject(reason, reason_cap, "element count out of i32 range");
     return true;
 }
@@ -559,9 +559,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_mcw_bwd(rocke_ir_builder_t* b,
     rocke_value_t* X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     rocke_value_t* dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     rocke_value_t* Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    rocke_value_t* Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    rocke_value_t* InvStd
-        = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    rocke_value_t* Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    rocke_value_t* InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     rocke_value_t* dX = rocke_bn_ptr_param(b, "dX", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
     rocke_value_t* dScale
         = rocke_bn_ptr_param(b, "dScale", rocke_f32(), ROCKE_BN_PARAM_WRITEONLY, 0);
@@ -574,8 +573,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_mcw_bwd(rocke_ir_builder_t* b,
     mcw_ctx_t ctx;
     mcw_ctx_init(b, spec, &ctx, p_n, p_c, p_h, p_w);
     rocke_value_t* lds = mcw_lds(b, spec, 2);
-    rocke_value_t* mean = rocke_b_global_load_f32(b, Mean, ctx.channel, 4);
-    rocke_value_t* invstd = rocke_b_global_load_f32(b, InvStd, ctx.channel, 4);
+    rocke_value_t* mean = rocke_b_load_scalar_as_f32(b, Mean, ctx.channel, spec->dtype);
+    rocke_value_t* invstd = rocke_b_load_scalar_as_f32(b, InvStd, ctx.channel, spec->dtype);
     rocke_value_t* scale = rocke_b_global_load_f32(b, Scale, ctx.channel, 4);
     rocke_value_t** idx = mcw_alloc_vals(b, NE);
     rocke_value_t** ok = mcw_alloc_vals(b, NE);

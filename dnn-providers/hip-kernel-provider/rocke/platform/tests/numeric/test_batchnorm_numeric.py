@@ -160,11 +160,10 @@ class _Bwd:
             .astype(np.float32)
             .astype(np.float64)
         )  # noqa: E731
-        self.scale, self.mean, self.invstd = (
-            f32(0.5, 1.5),
-            f32(-0.1, 0.1),
-            f32(0.8, 1.2),
-        )
+        # Saved statistics are in the data dtype (what the forward kinds store).
+        self.scale = f32(0.5, 1.5)
+        self.mean = round_to_dtype(f32(-0.1, 0.1), dtype)
+        self.invstd = round_to_dtype(f32(0.8, 1.2), dtype)
         self.ref = batchnorm_backward_reference(
             self.x, self.dy, self.scale, self.mean, self.invstd, channel_axis=axis
         )
@@ -173,8 +172,8 @@ class _Bwd:
             "x": d(self.x, dtype),
             "dy": d(self.dy, dtype),
             "scale": d(self.scale, "f32"),
-            "mean": d(self.mean, "f32"),
-            "invstd": d(self.invstd, "f32"),
+            "mean": d(self.mean, dtype),
+            "invstd": d(self.invstd, dtype),
             "dx": NormBuffer(mem, dtype),
             "dscale": NormBuffer((c,), "f32"),
             "dbias": NormBuffer((c,), "f32"),

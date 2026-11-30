@@ -210,7 +210,7 @@ bool rocke_batchnorm2d_nhwc_admits(const rocke_batchnorm2d_nhwc_spec_t* spec,
         rocke_spec_set_reason(reason, reason_cap, "channel tile more than twice C");
         return false;
     }
-    if(rows * c + (long long)spec->block_size * spec->vec * spec->unroll >= (1LL << 31))
+    if(!rocke_bn_i32_index_fits(rows * c, (long long)spec->block_size * spec->vec * spec->unroll))
     {
         rocke_spec_set_reason(reason, reason_cap, "element count out of i32 range");
         return false;
@@ -696,6 +696,21 @@ static void nhwc_f32_vector(rocke_ir_builder_t* b,
     }
 }
 
+/* [load_scalar_as_f32(ptr, ch0s + v, dtype=dtype) for v]: saved Mean / InvStd. */
+static void nhwc_saved_vector(rocke_ir_builder_t* b,
+                              const nhwc_ctx_t* ctx,
+                              rocke_value_t* ptr,
+                              const char* dtype,
+                              rocke_value_t** out)
+{
+    int v;
+    for(v = 0; v < ctx->VEC; ++v)
+    {
+        rocke_value_t* idx = rocke_b_add(b, ctx->ch0s, rocke_b_const_i32(b, v));
+        out[v] = rocke_b_load_scalar_as_f32(b, ptr, idx, dtype);
+    }
+}
+
 /* _nhwc_scale_shift: per-channel (scale, shift) with y = x * scale + shift. */
 static void nhwc_scale_shift(rocke_ir_builder_t* b,
                              const nhwc_ctx_t* ctx,
@@ -1033,8 +1048,8 @@ static void nhwc_bwd_params(rocke_ir_builder_t* b,
     {
         P->Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
     }
-    P->Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    P->InvStd = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    P->Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    P->InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     if(!fused)
     {
         P->Workspace
@@ -1095,8 +1110,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_nhwc_bwd(rocke_ir_builder_t* b,
     split = fused ? rocke_b_const_i32(b, 0) : rocke_b_block_id_x(b);
     nhwc_ctx_init(b, &ctx, spec, P.N, P.C, P.H, P.W, split);
     nhwc_lds(b, spec, &lds_a, &lds_b);
-    nhwc_f32_vector(b, &ctx, P.Mean, mean);
-    nhwc_f32_vector(b, &ctx, P.InvStd, invstd);
+    nhwc_saved_vector(b, &ctx, P.Mean, spec->dtype, mean);
+    nhwc_saved_vector(b, &ctx, P.InvStd, spec->dtype, invstd);
     if(fused)
     {
         r_lo = rocke_b_const_i32(b, 0);

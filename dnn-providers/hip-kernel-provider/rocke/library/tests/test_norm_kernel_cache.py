@@ -90,3 +90,39 @@ def test_batchnorm_tooling_imports_without_torch():
         text=True,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_key_misses_when_flavor_or_source_changes(monkeypatch):
+    from benchmarks.common import norm_kernel_cache as nkc
+
+    kn = _spec(True).kernel_name()
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
+    k20 = cache_key(**_COMMON, kernel_name=kn)
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm24")
+    k24 = cache_key(**_COMMON, kernel_name=kn)
+    assert k20 != k24
+    # an edit to any rocke source (here simulated through the digest) is a miss
+    monkeypatch.setattr(nkc, "_SOURCE_DIGEST", "edited-helper")
+    assert cache_key(**_COMMON, kernel_name=kn) != k24
+
+
+def test_ro_run_check_reads_err():
+    import numpy as np
+    import pytest
+
+    from benchmarks.common.norm_ro_launch import RoRun
+
+    class _Err:
+        def __init__(self, v):
+            self.v = v
+
+        def read(self):
+            return np.array([self.v], dtype=np.int32)
+
+    run = RoRun.__new__(RoRun)  # no device: only ``err`` matters for check()
+    run.err = _Err(0)
+    run.check()
+    for bad in (1, 7):
+        run.err = _Err(bad)
+        with pytest.raises(RuntimeError, match="timed out"):
+            run.check()

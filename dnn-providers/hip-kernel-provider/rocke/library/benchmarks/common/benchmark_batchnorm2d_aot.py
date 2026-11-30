@@ -506,8 +506,8 @@ def _bwd_bufs(args, layout="NCHW"):
         "dy": _uniform(shape, dtype, -1.0, 1.0),
         "dx": NormBuffer(shape, dtype),
         "scale": _uniform((c,), "f32", 0.5, 1.5),
-        "mean": _uniform((c,), "f32", -0.1, 0.1),
-        "invstd": _uniform((c,), "f32", 0.8, 1.2),
+        "mean": _uniform((c,), dtype, -0.1, 0.1),
+        "invstd": _uniform((c,), dtype, 0.8, 1.2),
         "dscale": NormBuffer((c,), "f32"),
         "dbias": NormBuffer((c,), "f32"),
     }

@@ -222,6 +222,16 @@ class BatchNorm2DSpec:
         )
 
 
+# Flat element indexes of every batchnorm kernel are i32.
+I32_ELEMENT_LIMIT = 1 << 31
+
+
+def i32_index_fits(extent: int, margin: int = 0) -> bool:
+    """True when ``extent`` elements plus the ``margin`` a kernel's loops may index
+    past the end (a tile / block step) stay below the i32 limit."""
+    return int(extent) + int(margin) < I32_ELEMENT_LIMIT
+
+
 def _wave_size_error(spec) -> str:
     """Refusal text for a ``wave_size`` that is not a positive power of two, else ``""``."""
     w = spec.wave_size
@@ -2102,7 +2112,7 @@ def flat_infer_admits(
     """Runtime-shape admission for one flat inference candidate."""
     hw = h * w
     total = n * c * hw
-    if total <= 0 or total + spec.tile_elems >= 2**31:
+    if total <= 0 or not i32_index_fits(total, spec.tile_elems):
         return False, "element count out of i32 range"
     if total % spec.vec != 0:
         return False, "N*C*H*W not a multiple of vec"
@@ -2663,8 +2673,8 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
 #               = a * dy - k2 * (x - mean) - k3
 #       with a = scale * invstd, k2 = a * invstd * dscale / M, k3 = a * dbias / M
 #
-# Inputs ``X``/``dY``/``dX`` use the data dtype; ``Scale``, the saved
-# ``Mean``/``InvStd`` and the outputs ``dScale``/``dBias`` are always f32 (the
+# Inputs ``X``/``dY``/``dX`` and the saved ``Mean``/``InvStd`` (the dtype the
+# forward kinds store them in) use the data dtype; ``Scale`` and the outputs ``dScale``/``dBias`` are always f32 (the
 # MIOpen driver's ``bnormfp16``/``bnormbfp16`` accumulation type).  Both
 # reductions are plain sums, so partial results of any decomposition merge by
 # addition (no Welford state, no counts).
@@ -2942,8 +2952,8 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     P = _bwd_params(b, spec)
     X, dY = P["X"], P["dY"]
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
-    Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, readonly=True)
-    InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, readonly=True)
+    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    InvStd = b.param("InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     dScale = b.param("dScale", PtrType(F32, "global"), noalias=True, writeonly=True)
     dBias = b.param("dBias", PtrType(F32, "global"), noalias=True, writeonly=True)
@@ -2982,8 +2992,8 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
             channel = b.add(b.mul(base_channel, b.const_i32(CPB)), b.const_i32(cb))
             if cb > 0:
                 b.sync()
-        mean_c = b.global_load_f32(Mean, channel)
-        invstd_c = b.global_load_f32(InvStd, channel)
+        mean_c = load_scalar_as_f32(b, Mean, channel, dtype=spec.dtype)
+        invstd_c = load_scalar_as_f32(b, InvStd, channel, dtype=spec.dtype)
         scale_c = b.global_load_f32(Scale, channel)
 
         def row_of(og, _ch=channel):
@@ -3074,8 +3084,8 @@ def build_batchnorm2d_bwd_split_reduce(spec: BatchNorm2DBwdSplitSpec) -> KernelD
     b.kernel.attrs["max_workgroup_size"] = BS
     P = _bwd_params(b, spec)
     X, dY = P["X"], P["dY"]
-    Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, readonly=True)
-    InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, readonly=True)
+    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    InvStd = b.param("InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True)
     Workspace = b.param("Workspace", PtrType(F32, "global"), noalias=True)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
@@ -3099,8 +3109,8 @@ def build_batchnorm2d_bwd_split_reduce(spec: BatchNorm2DBwdSplitSpec) -> KernelD
         for nm in ("lds_s1", "lds_s2")
     )
     seg_last = b.smax(b.sub(seg_len, b.const_i32(1)), b.const_i32(0))
-    mean_c = b.global_load_f32(Mean, channel)
-    invstd_c = b.global_load_f32(InvStd, channel)
+    mean_c = load_scalar_as_f32(b, Mean, channel, dtype=spec.dtype)
+    invstd_c = load_scalar_as_f32(b, InvStd, channel, dtype=spec.dtype)
 
     s1, s2 = _bwd_accumulate(
         b,
@@ -3153,8 +3163,8 @@ def build_batchnorm2d_bwd_split_apply(spec: BatchNorm2DBwdSplitSpec) -> KernelDe
     P = _bwd_params(b, spec)
     X, dY = P["X"], P["dY"]
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
-    Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, readonly=True)
-    InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, readonly=True)
+    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    InvStd = b.param("InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True)
     Workspace = b.param(
         "Workspace", PtrType(F32, "global"), noalias=True, readonly=True
     )
@@ -3196,8 +3206,8 @@ def build_batchnorm2d_bwd_split_apply(spec: BatchNorm2DBwdSplitSpec) -> KernelDe
     )
     t1, t2 = _bwd_block_sums(b, _SumSpec(spec), p1, p2, lds, tid)
 
-    mean_c = b.global_load_f32(Mean, channel)
-    invstd_c = b.global_load_f32(InvStd, channel)
+    mean_c = load_scalar_as_f32(b, Mean, channel, dtype=spec.dtype)
+    invstd_c = load_scalar_as_f32(b, InvStd, channel, dtype=spec.dtype)
     scale_c = b.global_load_f32(Scale, channel)
     owner = b.land(b.cmp_eq(sh_id, b.const_i32(0)), b.cmp_eq(sn_id, b.const_i32(0)))
     owner = b.land(owner, b.cmp_eq(tid, b.const_i32(0)))
@@ -3341,7 +3351,7 @@ def nhwc_admits(
         return False, "C not a multiple of vec"
     if spec.tile_channels // 2 >= c:
         return False, "channel tile more than twice C"
-    if rows * c + spec.block_size * spec.vec * spec.unroll >= 2**31:
+    if not i32_index_fits(rows * c, spec.block_size * spec.vec * spec.unroll):
         return False, "element count out of i32 range"
     return True, ""
 
@@ -3839,8 +3849,10 @@ def _nhwc_bwd_params(b, spec, kind):
         P["Scale"] = b.param(
             "Scale", PtrType(F32, "global"), noalias=True, readonly=True
         )
-    P["Mean"] = b.param("Mean", PtrType(F32, "global"), noalias=True, readonly=True)
-    P["InvStd"] = b.param("InvStd", PtrType(F32, "global"), noalias=True, readonly=True)
+    P["Mean"] = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    P["InvStd"] = b.param(
+        "InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True
+    )
     if kind != "fused":
         P["Workspace"] = b.param(
             "Workspace",
@@ -3888,11 +3900,15 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
     )
     lds_a, lds_b = _nhwc_lds(b, spec)
     mean = [
-        b.global_load_f32(P["Mean"], b.add(ctx.ch0s, b.const_i32(v)))
+        load_scalar_as_f32(
+            b, P["Mean"], b.add(ctx.ch0s, b.const_i32(v)), dtype=spec.dtype
+        )
         for v in range(VEC)
     ]
     invstd = [
-        b.global_load_f32(P["InvStd"], b.add(ctx.ch0s, b.const_i32(v)))
+        load_scalar_as_f32(
+            b, P["InvStd"], b.add(ctx.ch0s, b.const_i32(v)), dtype=spec.dtype
+        )
         for v in range(VEC)
     ]
     if kind == "fused":
@@ -4092,7 +4108,7 @@ def mcw_admits(
         return False, "spatial size not a multiple of vec"
     if spec.slots != _ceil_pow2(-(-(hw // spec.vec) // spec.lpc)):
         return False, "slots do not match the spatial size"
-    if n * c * hw + spec.block_size >= 2**31:
+    if not i32_index_fits(n * c * hw, spec.block_size):
         return False, "element count out of i32 range"
     return True, ""
 
@@ -4274,8 +4290,8 @@ def build_batchnorm2d_mcw_bwd(spec: BatchNorm2DMcwSpec) -> KernelDef:
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     dY = b.param("dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
-    Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, readonly=True)
-    InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, readonly=True)
+    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    InvStd = b.param("InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     dScale = b.param("dScale", PtrType(F32, "global"), noalias=True, writeonly=True)
     dBias = b.param("dBias", PtrType(F32, "global"), noalias=True, writeonly=True)
@@ -4284,8 +4300,8 @@ def build_batchnorm2d_mcw_bwd(spec: BatchNorm2DMcwSpec) -> KernelDef:
 
     ctx = _McwCtx(b, spec, p_n, p_c, p_h, p_w)
     lds = _mcw_lds(b, spec, 2)
-    mean = b.global_load_f32(Mean, ctx.channel)
-    invstd = b.global_load_f32(InvStd, ctx.channel)
+    mean = load_scalar_as_f32(b, Mean, ctx.channel, dtype=spec.dtype)
+    invstd = load_scalar_as_f32(b, InvStd, ctx.channel, dtype=spec.dtype)
     scale = b.global_load_f32(Scale, ctx.channel)
     elems = ctx.elems()
     xs = [_mcw_load(b, spec, X, idx) for idx, _ in elems]

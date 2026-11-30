@@ -56,25 +56,38 @@ from benchmarks.common.norm_bench_common import compile_candidate
 
 
 def _code_digest() -> str:
-    """Digest of the kernel-source modules a cached artifact is built from.
+    """Digest of everything a cached artifact is built from.
 
-    Part of every key, so editing a kernel builder invalidates the cache instead
-    of serving the old binary under an unchanged candidate name.
+    The whole ``rocke`` Python source tree (builders, helpers, lowerers) plus the
+    LLVM flavor the IR is lowered for. Part of every key, so a change to a
+    builder, a shared helper, the lowerer or the toolchain flavor is a cache miss
+    instead of serving the old binary under an unchanged candidate name.
     """
-    global _CODE_DIGEST
-    if _CODE_DIGEST is None:
-        import rocke.instances.common.batchnorm2d as _bn
-        import rocke.instances.common.batchnorm2d_ro as _ro
-        import rocke.instances.common.layernorm2d as _ln
+    global _SOURCE_DIGEST
+    if _SOURCE_DIGEST is None:
+        import rocke
 
+        root = Path(rocke.__file__).resolve().parent
         h = hashlib.sha1()
-        for mod in (_bn, _ro, _ln):
-            h.update(Path(mod.__file__).read_bytes())
-        _CODE_DIGEST = h.hexdigest()[:12]
-    return _CODE_DIGEST
+        for p in sorted(root.rglob("*.py")):
+            h.update(p.relative_to(root).as_posix().encode("utf-8"))
+            h.update(p.read_bytes())
+        _SOURCE_DIGEST = h.hexdigest()[:12]
+    return f"{_SOURCE_DIGEST}|{_llvm_flavor()}"
 
 
-_CODE_DIGEST: "str | None" = None
+def _llvm_flavor() -> str:
+    """The LLVM flavor lowering would pick now (``unresolved`` if it cannot be
+    determined, e.g. no COMGR and no ``ROCKE_LLVM_FLAVOR``)."""
+    from rocke.core.lower_llvm import _resolve_llvm_flavor
+
+    try:
+        return _resolve_llvm_flavor()
+    except Exception:  # noqa: BLE001 - key input only; compile reports the real error
+        return "unresolved"
+
+
+_SOURCE_DIGEST: "str | None" = None
 
 
 def _load_or_compile(path: Path, name: str, build) -> Any:

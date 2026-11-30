@@ -3124,7 +3124,7 @@ bool rocke_batchnorm2d_flat_infer_admits(const rocke_batchnorm2d_flat_infer_spec
     hw = (long long)h * (long long)w;
     total = (long long)n * (long long)c * hw;
     if(total <= 0
-       || total + (long long)rocke_batchnorm2d_flat_infer_tile_elems(spec) >= (1LL << 31))
+       || !rocke_bn_i32_index_fits(total, (long long)rocke_batchnorm2d_flat_infer_tile_elems(spec)))
     {
         bn_set_reason(reason, reason_cap, "element count out of i32 range");
         return false;

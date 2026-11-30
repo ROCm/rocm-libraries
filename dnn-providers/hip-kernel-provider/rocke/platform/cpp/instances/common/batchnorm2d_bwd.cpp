@@ -618,8 +618,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_bwd_dynamic(rocke_ir_builder_t* b,
     X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    InvStd = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     dX = rocke_bn_ptr_param(b, "dX", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
     dScale = rocke_bn_ptr_param(b, "dScale", rocke_f32(), ROCKE_BN_PARAM_WRITEONLY, 0);
     dBias = rocke_bn_ptr_param(b, "dBias", rocke_f32(), ROCKE_BN_PARAM_WRITEONLY, 0);
@@ -677,8 +677,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_bwd_dynamic(rocke_ir_builder_t* b,
                 rocke_b_sync(b);
             }
         }
-        mean_c = rocke_b_global_load_f32(b, Mean, channel, 4);
-        invstd_c = rocke_b_global_load_f32(b, InvStd, channel, 4);
+        mean_c = rocke_b_load_scalar_as_f32(b, Mean, channel, spec->dtype);
+        invstd_c = rocke_b_load_scalar_as_f32(b, InvStd, channel, spec->dtype);
         scale_c = rocke_b_global_load_f32(b, Scale, channel, 4);
 
         rows.ng = NG;
@@ -901,8 +901,8 @@ rocke_kernel_def_t*
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
     X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
-    Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    InvStd = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     Workspace = rocke_bn_ptr_param(b, "Workspace", rocke_f32(), ROCKE_BN_PARAM_PLAIN, 0);
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
     p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
@@ -918,8 +918,8 @@ rocke_kernel_def_t*
     t = rocke_b_sub(b, cm.g.seg_len, c);
     c = rocke_b_const_i32(b, 0);
     seg_last = rocke_b_smax(b, t, c);
-    mean_c = rocke_b_global_load_f32(b, Mean, cm.channel, 4);
-    invstd_c = rocke_b_global_load_f32(b, InvStd, cm.channel, 4);
+    mean_c = rocke_b_load_scalar_as_f32(b, Mean, cm.channel, spec->dtype);
+    invstd_c = rocke_b_load_scalar_as_f32(b, InvStd, cm.channel, spec->dtype);
 
     rows.ng = 1;
     rows.lidihw = NULL;
@@ -1013,8 +1013,8 @@ rocke_kernel_def_t*
     X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    InvStd = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     Workspace = rocke_bn_ptr_param(b, "Workspace", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
     dX = rocke_bn_ptr_param(b, "dX", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
     dScale = rocke_bn_ptr_param(b, "dScale", rocke_f32(), ROCKE_BN_PARAM_WRITEONLY, 0);
@@ -1042,8 +1042,8 @@ rocke_kernel_def_t*
     bwd_block_sums(
         b, BS, spec->fast_reduce, spec->wave_size, p1, p2, cm.lds_a, cm.lds_c, cm.tid, &t1, &t2);
 
-    mean_c = rocke_b_global_load_f32(b, Mean, cm.channel, 4);
-    invstd_c = rocke_b_global_load_f32(b, InvStd, cm.channel, 4);
+    mean_c = rocke_b_load_scalar_as_f32(b, Mean, cm.channel, spec->dtype);
+    invstd_c = rocke_b_load_scalar_as_f32(b, InvStd, cm.channel, spec->dtype);
     scale_c = rocke_b_global_load_f32(b, Scale, cm.channel, 4);
     e0 = rocke_b_cmp_eq(b, cm.g.sh_id, rocke_b_const_i32(b, 0));
     e1 = rocke_b_cmp_eq(b, cm.g.sn_id, rocke_b_const_i32(b, 0));

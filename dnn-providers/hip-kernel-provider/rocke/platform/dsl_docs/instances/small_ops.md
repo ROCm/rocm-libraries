@@ -684,7 +684,7 @@ its runtime admission check accepts.
 Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel and
 the NHWC kinds (`f16` / `bf16` only). `f32` uses vector widths 2 and 4; 16-bit data
 uses 2 to 8. Running statistics are always `f32`; the saved mean / inverse standard
-deviation of a training forward use the data dtype, those of a backward are `f32`.
+deviation of a training forward and those a backward reads use the data dtype.
 
 | Kind | Spec | Direction | Launches |
 |---|---|---|---|
@@ -700,12 +700,9 @@ deviation of a training forward use the data dtype, those of a backward are `f32
 Semantics shared by the training kinds: `Y` and the saved inverse standard
 deviation use the biased variance; the running variance is updated with the
 unbiased variance (all kinds except the static one-block and static two-launch
-split forward kernels of the base PR, which update it with the biased batch
+split forward kernels, which update it with the biased batch
 variance), `var * M / max(M - 1, 1)` for `M = N*H*W` samples per channel,
-and the running mean with the batch mean. Known limitation: the forward kinds save `Mean` / `InvStd` in the I/O dtype
-while every backward kind reads them as f32, so for f16 / bf16 the saved
-buffers of a forward launch are not directly usable by backward (the harness
-passes f32 statistics); saving f32 in every forward kind is a follow-up. A thread that owns no elements
+and the running mean with the batch mean. Every forward kind saves `Mean` / `InvStd` in the I/O dtype and every backward kind reads them in the I/O dtype, so the saved buffers of a forward launch feed backward directly. A thread that owns no elements
 contributes an empty Welford partial (not NaN). Backward takes the saved `Mean` / `InvStd` and
 produces `dX`, `dScale`, `dBias`:
 

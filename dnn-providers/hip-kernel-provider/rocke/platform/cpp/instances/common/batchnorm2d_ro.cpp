@@ -98,8 +98,9 @@ bool rocke_batchnorm2d_is_valid_ro_spec(const rocke_batchnorm2d_ro_spec_t* spec,
         snprintf(msg, sizeof msg, "vec %d not in %s", spec->vec, f32 ? "(2, 4)" : "(4, 8)");
         return ro_reject(reason, reason_cap, msg);
     }
-    if(!rocke_bn_wave_size_ok(spec->wave_size) || spec->block_size % spec->wave_size
-       || spec->block_size > 1024 || spec->block_size < 64)
+    if(!rocke_bn_wave_size_ok(spec->wave_size))
+        return ro_reject(reason, reason_cap, "wave_size must be a positive power of two");
+    if(spec->block_size % spec->wave_size || spec->block_size > 1024 || spec->block_size < 64)
         return ro_reject(
             reason, reason_cap, "block_size must be a multiple of the wave size, <= 1024");
     if(spec->regs < 1 || spec->regs > RO_MAX_REGS)
@@ -128,7 +129,7 @@ bool rocke_batchnorm2d_ro_plan(const rocke_batchnorm2d_ro_spec_t* spec,
         return false;
     if(n <= 0 || c <= 0 || hw <= 0 || sn_req < 1 || sh_req < 1)
         return false;
-    if(hw % spec->vec || (long long)n * c * hw >= (1LL << 31))
+    if(hw % spec->vec || !rocke_bn_i32_index_fits((long long)n * c * hw, 0))
         return false;
     hw_chunk = ro_cdiv(hw, sh_req);
     hw_chunk = ro_cdiv(hw_chunk, spec->vec) * spec->vec;
@@ -624,9 +625,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_ro_bwd(rocke_ir_builder_t* b,
     rocke_value_t* X = rocke_bn_ptr_param(b, "X", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     rocke_value_t* dY = rocke_bn_ptr_param(b, "dY", io_ty, ROCKE_BN_PARAM_READONLY, 16);
     rocke_value_t* Scale = rocke_bn_ptr_param(b, "Scale", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    rocke_value_t* Mean = rocke_bn_ptr_param(b, "Mean", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
-    rocke_value_t* InvStd
-        = rocke_bn_ptr_param(b, "InvStd", rocke_f32(), ROCKE_BN_PARAM_READONLY, 0);
+    rocke_value_t* Mean = rocke_bn_ptr_param(b, "Mean", io_ty, ROCKE_BN_PARAM_READONLY, 0);
+    rocke_value_t* InvStd = rocke_bn_ptr_param(b, "InvStd", io_ty, ROCKE_BN_PARAM_READONLY, 0);
     rocke_value_t* dX = rocke_bn_ptr_param(b, "dX", io_ty, ROCKE_BN_PARAM_WRITEONLY, 16);
     rocke_value_t* dScale
         = rocke_bn_ptr_param(b, "dScale", rocke_f32(), ROCKE_BN_PARAM_WRITEONLY, 0);
@@ -646,8 +646,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_ro_bwd(rocke_ir_builder_t* b,
     rocke_value_t* w_id = ro_loop_open(b, &P, &L, &branch);
     {
         ro_item_t it = ro_item(b, P.p_c, P.p_n, L.HW, P.p_nch, P.p_hwch, P.p_sh, P.p_sn, w_id);
-        rocke_value_t* mean_c = rocke_b_global_load_f32(b, Mean, it.ch, 4);
-        rocke_value_t* invstd_c = rocke_b_global_load_f32(b, InvStd, it.ch, 4);
+        rocke_value_t* mean_c = rocke_b_load_scalar_as_f32(b, Mean, it.ch, spec->dtype);
+        rocke_value_t* invstd_c = rocke_b_load_scalar_as_f32(b, InvStd, it.ch, spec->dtype);
         rocke_value_t* scale_c = rocke_b_global_load_f32(b, Scale, it.ch, 4);
         rocke_value_t* xr[RO_MAX_REGS];
         rocke_value_t* dr[RO_MAX_REGS];

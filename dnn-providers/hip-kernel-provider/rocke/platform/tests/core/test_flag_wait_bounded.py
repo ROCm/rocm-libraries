@@ -9,6 +9,8 @@ polls at least once (``max_polls <= 0`` still loads the flag), in both lowerers.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from rocke.core.ir import I32, IRBuilder, PtrType
@@ -58,6 +60,20 @@ def test_verifier_flags_a_wrong_arity_and_a_bad_ordering():
     op.attrs["ordering"] = "acquire"
     op.operands.pop()
     assert any("expected 4 operands" in d.message for d in verify(b.kernel))
+    # the result count is checked on its own, with the operands intact
+    b = _kernel()
+    op = next(
+        o for o in b.kernel.body.ops if o.name == "memref.global_flag_wait_ge_bounded"
+    )
+    results = list(op.results)
+    op.results.clear()
+    assert any(
+        "4 operands / 1 result, got 4 / 0" in d.message for d in verify(b.kernel)
+    )
+    op.results.extend(results + results)
+    assert any(
+        "4 operands / 1 result, got 4 / 2" in d.message for d in verify(b.kernel)
+    )
 
 
 def test_llvm_text_is_a_bounded_acquire_loop_at_the_scope():
@@ -65,6 +81,11 @@ def test_llvm_text_is_a_bounded_acquire_loop_at_the_scope():
     assert "load atomic i32, ptr addrspace(1)" in ll
     assert 'syncscope("workgroup") acquire' in ll
     assert "icmp sge i32" in ll
+    # budget term: ``poll.next >= max_polls`` (the 1000 passed by ``_kernel``),
+    # and the loop stops on the flag or the budget
+    assert re.search(r"icmp sge i32 %\S+, 1000\b", ll)
+    assert re.search(r"= or i1 %\S+, %\S+", ll)
+    assert re.search(r"poll\S* = phi i32 \[ 0, %", ll)
 
 
 def test_hip_text_polls_at_least_once_for_every_max_polls():
