@@ -11,6 +11,7 @@ for trailing refusals.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -167,16 +168,11 @@ def _main(monkeypatch, capsys, *flags, env=None):
     """check_native_golden.main() on emitters that do not exist (each checked
     family fails with "emitter not found"); returns (exit code, the keys it
     checked)."""
-    # main() sets ROCKE_LLVM_FLAVOR per check; deleting it here restores it after.
-    for name in (
-        "ROCKE_TEST_SHARD",
-        "GTEST_SHARD_INDEX",
-        "GTEST_TOTAL_SHARDS",
-        "ROCKE_LLVM_FLAVOR",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in (env or {}).items():
-        monkeypatch.setenv(name, value)
+    # main() writes ROCKE_LLVM_FLAVOR per check (the made-up flavors here), so
+    # it runs on a copy of the environment, which monkeypatch then drops.
+    shard_variables = ("ROCKE_TEST_SHARD", "GTEST_SHARD_INDEX", "GTEST_TOTAL_SHARDS")
+    environment = {k: v for k, v in os.environ.items() if k not in shard_variables}
+    monkeypatch.setattr(os, "environ", {**environment, **(env or {})})
     emitters = [f"{fam}={fam}-emitter-that-does-not-exist" for fam in FAMILIES]
     monkeypatch.setattr(
         sys,
