@@ -1069,34 +1069,6 @@ void add_device_grouped_conv2d_bwd_data_xdl_cshuffle_v1_nhwgk_gkyxc_nhwgc_f32_in
 
 // Tuned instances (f16, tuned_v1)
 #ifdef CK_ENABLE_FP16
-void add_device_grouped_conv2d_bwd_data_wavelet_xdl_v3_tuned_v1_nhwgk_gkyxc_nhwgc_f16_instances_part1(
-    std::vector<std::unique_ptr<DeviceGroupedConvBwdDataMultipleD<2,
-                                                                  NHWGK,
-                                                                  GKYXC,
-                                                                  Empty_Tuple,
-                                                                  NHWGC,
-                                                                  F16,
-                                                                  F16,
-                                                                  Empty_Tuple,
-                                                                  F16,
-                                                                  PassThrough,
-                                                                  PassThrough,
-                                                                  PassThrough>>>& instances);
-
-void add_device_grouped_conv2d_bwd_data_wavelet_xdl_v3_tuned_v1_nhwgk_gkyxc_nhwgc_f16_instances_part2(
-    std::vector<std::unique_ptr<DeviceGroupedConvBwdDataMultipleD<2,
-                                                                  NHWGK,
-                                                                  GKYXC,
-                                                                  Empty_Tuple,
-                                                                  NHWGC,
-                                                                  F16,
-                                                                  F16,
-                                                                  Empty_Tuple,
-                                                                  F16,
-                                                                  PassThrough,
-                                                                  PassThrough,
-                                                                  PassThrough>>>& instances);
-
 #endif
 
 } // namespace instance

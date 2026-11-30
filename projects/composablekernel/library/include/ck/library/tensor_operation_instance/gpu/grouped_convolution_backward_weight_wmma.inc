@@ -212,18 +212,6 @@ void add_device_grouped_conv2d_bwd_weight_wmma_tuned_v1_nhwgc_gkyxc_nhwgk_f16_in
                                                            PassThrough,
                                                            PassThrough>>>& instances);
 
-void add_device_grouped_conv2d_bwd_weight_two_stage_wmma_tuned_v1_nhwgc_gkyxc_nhwgk_f16_instances_part1(
-    std::vector<std::unique_ptr<DeviceGroupedConvBwdWeight<2,
-                                                           NHWGC,
-                                                           GKYXC,
-                                                           NHWGK,
-                                                           F16,
-                                                           F16,
-                                                           F16,
-                                                           PassThrough,
-                                                           PassThrough,
-                                                           PassThrough>>>& instances);
-
 #endif
 
 } // namespace instance

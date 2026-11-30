@@ -39,10 +39,7 @@ template <index_t NDimSpatial,
           ConvolutionBackwardWeightSpecialization ConvSpec>
 using device_grouped_conv_bwd_weight_v3_wmma_tuned_v1_f16_instances_part1 = std::tuple<
     // clang-format off
-    DeviceGroupedConvBwdWeight_Wmma_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 128, 16, 64, 256, 8, 16, 16, 1, 1, S<32, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 1, 8, 1, S<32, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, 1, 1, S<1, 16, 1, 8>, 8, BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1, F16, F16, 1, 1, false, false>,
-    DeviceGroupedConvBwdWeight_Wmma_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 256, 16, 128, 512, 8, 16, 16, 1, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 1, 8, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, 1, 1, S<1, 16, 1, 16>, 8, BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1, F16, F16, 1, 1, false, false>,
-    DeviceGroupedConvBwdWeight_Wmma_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 256, 64, 64, 512, 8, 16, 16, 2, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, 1, 1, S<1, 32, 1, 8>, 8, BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1, F16, F16, 1, 1, false, false>,
-    DeviceGroupedConvBwdWeight_Wmma_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 256, 32, 128, 512, 8, 16, 16, 2, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, S<64, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, 1, 1, S<1, 16, 1, 16>, 8, BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1, F16, F16, 1, 1, false, false>
+    DeviceGroupedConvBwdWeight_Wmma_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 128, 16, 64, 256, 8, 16, 16, 1, 1, S<32, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 1, 8, 1, S<32, 4, 1>, S<2, 0, 1>, S<2, 0, 1>, 1, 8, 8, 1, 1, 1, S<1, 16, 1, 8>, 8, BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1, F16, F16, 1, 1, false, false>
     // clang-format on
     >;
 

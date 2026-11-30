@@ -1766,18 +1766,6 @@ void add_device_grouped_conv2d_bwd_weight_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk
                                                            PassThrough,
                                                            PassThrough>>>& instances);
 
-void add_device_grouped_conv2d_bwd_weight_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk_f16_instances_part2(
-    std::vector<std::unique_ptr<DeviceGroupedConvBwdWeight<2,
-                                                           NHWGC,
-                                                           GKYXC,
-                                                           NHWGK,
-                                                           F16,
-                                                           F16,
-                                                           F16,
-                                                           PassThrough,
-                                                           PassThrough,
-                                                           PassThrough>>>& instances);
-
 #endif
 
 } // namespace instance
