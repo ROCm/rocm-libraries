@@ -40,6 +40,10 @@ class LogicalPeepholePassImpl : public Pass {
     static constexpr const char* PassName = "LogicalPeepholePass";
     static char ID;
 
+    LogicalPeepholePassImpl() = default;
+    explicit LogicalPeepholePassImpl(std::vector<std::string> enabledPatterns)
+        : enabledPatterns(std::move(enabledPatterns)) {}
+
     PassID getPassID() const override {
         return &ID;
     }
@@ -54,6 +58,19 @@ class LogicalPeepholePassImpl : public Pass {
         // Create pattern matcher registry
         std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> patterns =
             hlir_patterns::createAllPatterns();
+
+        // Restrict to the requested subset by name when an allowlist was given.
+        // Empty allowlist == run every pattern (unit tests / intrinsic-compiler).
+        if (!enabledPatterns.empty()) {
+            std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> selected;
+            for (auto& pattern : patterns) {
+                if (std::find(enabledPatterns.begin(), enabledPatterns.end(),
+                              std::string(pattern->getName())) != enabledPatterns.end()) {
+                    selected.push_back(std::move(pattern));
+                }
+            }
+            patterns = std::move(selected);
+        }
 
         // Process all basic blocks
         for (BasicBlock& bb : func) {
@@ -71,15 +88,22 @@ class LogicalPeepholePassImpl : public Pass {
 
    private:
     size_t optimizationCount = 0;
+    std::vector<std::string> enabledPatterns;
 
     void runOnBasicBlock(BasicBlock& bb,
                          std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>>& patterns) {
-        // Collect all LogicalInstructions from the IRList
+        // Collect all LogicalInstructions from the IRList.
+        // NOTE: a basic block at this stage may be a *mixed* tree -- in the
+        // gfx1250 logical-IR migration the function holds native asm-level nodes
+        // (IRType::StinkyTofu, i.e. StinkyInstruction) interleaved with the
+        // migrated high-level nodes (IRType::LogicalIR, i.e. LogicalInstruction).
+        // Use dyn_cast so we pick up only genuine LogicalInstructions and quietly
+        // skip everything else; a blind cast<> here would assert/abort the moment
+        // it met a native StinkyInstruction.
         std::vector<LogicalInstruction*> instructions;
         for (IRBase& irNode : bb) {
-            if (irNode.getType() == IRBase::IRType::StinkyTofu) {
-                // LogicalInstruction inherits from IRBase with type StinkyTofu
-                instructions.push_back(cast<LogicalInstruction>(&irNode));
+            if (auto* logicalInst = dyn_cast<LogicalInstruction>(&irNode)) {
+                instructions.push_back(logicalInst);
             }
         }
 
@@ -189,8 +213,8 @@ char LogicalPeepholePassImpl::ID = 0;
 }  // anonymous namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createLogicalPeepholePass() {
-    return std::make_unique<LogicalPeepholePassImpl>();
+std::unique_ptr<Pass> createLogicalPeepholePass(std::vector<std::string> enabledPatterns) {
+    return std::make_unique<LogicalPeepholePassImpl>(std::move(enabledPatterns));
 }
 
 }  // namespace stinkytofu
