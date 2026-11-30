@@ -89,16 +89,17 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReadKernelCacheFromFile(hiptensorHan
 //! @brief Creates and initializes a tensor descriptor.
 //! @details This function allocates an instance of `hiptensorTensorDescriptor_t`. Call `hiptensorDestroyTensorDescriptor()` to free this instance.
 //! @param[in] handle An opaque handle representing the hipTensor library context.
-//! @param[out] desc A pointer to the `hiptensorTensorDescriptor_t` object to be allocated.
+//! @param[out] desc A pointer to the `hiptensorTensorDescriptor_t` object to be allocated. It is left unchanged when an error is returned.
 //! @param[in] numModes The number of modes (dimensions) for the tensor.
-//! @param[in] lens An array specifying the extent (length) of each mode; all values must be greater than zero.
-//! @param[in] strides An array where `strides[i]` is the displacement between consecutive elements in the i-th mode. If `NULL`, a generalized packed column-major memory layout is assumed (strides increase monotonically from left to right).
+//! @param[in] lens An array specifying the extent (length) of each mode; all values must be greater than zero. May be `NULL` only when `numModes` is zero.
+//! @param[in] strides An array where `strides[i]` is the displacement between consecutive elements in the i-th mode; negative strides are not supported. If `NULL`, a generalized packed column-major memory layout is assumed (strides increase monotonically from left to right).
 //! @param[in] dataType The data type of the tensor elements.
 //! @param[in] alignmentRequirement The memory alignment requirement for the tensor.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` if the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` if the handle is not initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` if the handle is not initialized or `desc` is `NULL`.
 //! @retval `HIPTENSOR_STATUS_ARCH_MISMATCH` if the data type is not supported.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` if any parameters are invalid.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` if any parameters are invalid, for example `lens` is `NULL` with `numModes` greater than zero, or an extent is not positive.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` if a stride is negative.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorCreateTensorDescriptor(const hiptensorHandle_t      handle,
                                     hiptensorTensorDescriptor_t* desc,
@@ -159,12 +160,21 @@ HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorDestroyOperationDescriptor(hiptensorOperationDescriptor_t desc);
 
 //! @brief Configures an attribute in a `hiptensorOperationDescriptor_t` object.
+//!
+//! @details `sizeInBytes` must match the attribute: the size of its value for
+//! `HIPTENSOR_OPERATION_DESCRIPTOR_TAG` (`uint32_t`), `SCALAR_TYPE` (`hiptensorDataType_t`),
+//! `FLOPS` and `MOVED_BYTES` (`float`); one `uint32_t` per mode of the output tensor for
+//! `PADDING_LEFT` and `PADDING_RIGHT`; and one element of the output tensor's data type for
+//! `PADDING_VALUE`.
 //! @param[in] handle Opaque handle for the hipTensor library context.
 //! @param[in] desc The `hiptensorOperationDescriptor_t` object being modified.
 //! @param[in] attr The attribute to configure.
 //! @param[in] buf Pointer to the buffer containing the attribute's new value.
 //! @param[in] sizeInBytes Size of the `buf` in bytes.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` when successful, otherwise returns an error code.
+//! @retval `HIPTENSOR_STATUS_SUCCESS` When the attribute is set.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `desc` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorOperationDescriptorSetAttribute(const hiptensorHandle_t                 handle,
                                              hiptensorOperationDescriptor_t          desc,
@@ -173,12 +183,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
                                              size_t                                  sizeInBytes);
 
 //! @brief Extracts an attribute from a `hiptensorOperationDescriptor_t` object.
+//!
+//! @details `sizeInBytes` must match the attribute, as for
+//! `hiptensorOperationDescriptorSetAttribute`. The padding attributes read as zero until they are
+//! set.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in] desc The `hiptensorOperationDescriptor_t` object to examine.
 //! @param[in] attr The attribute to extract.
 //! @param[out] buf Pointer to the buffer where the attribute value will be written.
 //! @param[in] sizeInBytes The buffer size in bytes.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` when successful, otherwise returns an error code.
+//! @retval `HIPTENSOR_STATUS_SUCCESS` When the attribute is read.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `desc` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorOperationDescriptorGetAttribute(const hiptensorHandle_t                 handle,
                                              hiptensorOperationDescriptor_t          desc,
@@ -207,10 +224,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlanPreference(hiptensorPlanP
 //! @param[in,out] pref Opaque structure that narrows the search space for viable kernel candidates.
 //! @param[in] attr The attribute to configure.
 //! @param[in] buf Buffer (of size `sizeInBytes`) containing the new value for `attr`.
-//! @param[in] sizeInBytes Size of `buf` in bytes.
+//! @param[in] sizeInBytes Size of `buf` in bytes; must be the size of the attribute's value.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `pref` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorPlanPreferenceSetAttribute(const hiptensorHandle_t            handle,
                                         hiptensorPlanPreference_t          pref,
@@ -223,9 +241,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] plan The existing plan (created via `hiptensorCreatePlan` or `hiptensorCreatePlanAutotuned`).
 //! @param[in] attr The attribute to retrieve.
 //! @param[out] buf Buffer that will contain the requested attribute information upon successful return.
-//! @param[in] sizeInBytes Size of `buf` in bytes.
+//! @param[in] sizeInBytes Size of `buf` in bytes; must be the size of the attribute's value (`uint64_t` for `HIPTENSOR_PLAN_REQUIRED_WORKSPACE`).
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `plan` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHandle_t  handle,
                                                              const hiptensorPlan_t    plan,
                                                              hiptensorPlanAttribute_t attr,
