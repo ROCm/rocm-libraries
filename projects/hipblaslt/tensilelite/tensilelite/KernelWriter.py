@@ -54,7 +54,7 @@ from .KernelWriterModules import *
 from .Component import Component, LraTileProperties
 from .Components.SwizzledTdmLayout import SwizzledTdmGeometry
 from .Components.Signature import UserArgumentsInfo
-from .Components.PersistentLoop import PersistentKernelState
+from .Components.PersistentLoop import PersistentKernelState, PAP_ZERO_ITER_SKIP_MASK
 from .Components.StreamK import StreamKKernelState
 from .Components.CustomSchedule import customMainLoopSchedule
 from .Components.ClusterLoad import ClusterLoadTDM
@@ -62,7 +62,7 @@ from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
-from .Components.TDMFuse import tdmWavePartition
+from .Components.TDMFuse import tdmStashedMembers, tdmWavePartition
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
@@ -290,6 +290,16 @@ class StateValues:
   rapInPapNextTilePrefetch: bool         = False
   # An NGLL emitted the PAP decode leaf, so the NLL issue tests its ready bit.
   papDecodeLeafEmitted: bool             = False
+  # LDS token of the bank the NLL's PAP group writes, while it is emitted.
+  # None leaves the group on ldsTensorTokenIdx.
+  papClassicLoadToken: Optional[int]     = None
+  # (bank PAP writes, bank the last NLL reads) while a PLR0 PAP group is emitted
+  # to issue after the NLL's barrier (_papIssueAfterNllSyncTokens), the loads
+  # held back until that barrier, and whether they must branch on the latched
+  # zero-iteration skip (PAP_ZERO_ITER_SKIP_MASK).
+  papIssueAfterSync: Optional[Tuple[int, int]] = None
+  papDeferredIssue: Optional[Module]     = None
+  papDeferredZeroIterGuard: bool         = False
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   numVgprBufferPackA: int                = 0
@@ -3782,7 +3792,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(self.calculateStagger(kernel, tP))
       moduleTmp = self.directToLdsM0Update(kernel, 0, tP, skipWait)
       module.add(replaceHolder(moduleTmp, 0))
-      module.add(self.globalReadDo(kernel, 0, tP))
+      deferred = getattr(self.states, "papDeferredIssue", None)
+      # Held back to issue after the NLL's barrier; see _papIssueAfterNllSyncTokens.
+      (deferred if deferred is not None else module).add(self.globalReadDo(kernel, 0, tP))
 
     def emitTensorLoad(tP, skipWait=False):
       tc = tP["tensorChar"]
@@ -3830,22 +3842,34 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if papPrefetchUsesStagger:
         module.add(self.declareStaggerParms(kernel))
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
-      _emitGlobalReadsSplatFirst(
-        kernel, tensorParameters1st, tensorParameters2nd,
-        lambda: emitTensorLoad(tensorParameters1st),
-        lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-        lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      # Tag the loads with the bank they write, not the one the NLL reads; the
+      # token state after the issue is unchanged.
+      issueToken = getattr(self.states, "papClassicLoadToken", None)
+      previousToken = self.states.ldsTensorTokenIdx
+      if issueToken is not None:
+        self.states.ldsTensorTokenIdx = issueToken
+      try:
+        _emitGlobalReadsSplatFirst(
+          kernel, tensorParameters1st, tensorParameters2nd,
+          lambda: emitTensorLoad(tensorParameters1st),
+          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      finally:
+        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
     # read would start at the K-advanced base, where tensor dim1 (SizeL) no
     # longer bounds K, and can run past the end of A/B.
     skipZeroIterLoads = None
-    if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
-        and self.states.currentTileWork.k_start is not None):
+    zeroIterGuard = (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
+                     and self.states.currentTileWork.k_start is not None)
+    if zeroIterGuard and nextLoopCounter is None:
+      nextLoopCounter = self.loopCounterName(kernel, self.states.unrollIdx)
+    # Loads held back to issue after the NLL's barrier branch on a latched test instead (below).
+    deferredIssue = getattr(self.states, "papDeferredIssue", None) is not None
+    if zeroIterGuard and not deferredIssue:
       skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
-      if nextLoopCounter is None:
-        nextLoopCounter = self.loopCounterName(kernel, self.states.unrollIdx)
       module.add(SCmpEQU32(src0=sgpr(nextLoopCounter), src1=0,
                            comment="PAP: next K range has no full DepthU iteration?"))
       module.add(SCBranchSCC1(labelName=skipZeroIterLoads.getLabelName(),
@@ -3863,6 +3887,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if skipZeroIterLoads is not None:
       module.add(skipZeroIterLoads)
     module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=1, comment="first PGR group for next persistent iter prefetched"))
+    if zeroIterGuard and deferredIssue:
+      # The next loop count does not live until the deferred issue. Latch its
+      # zero-iteration test for that issue to branch on (PersistentLoop.prefetch).
+      with self.allocTmpSgpr(1, tag="PAP zero-iteration latch") as tmp:
+        module.add(SCmpEQU32(src0=sgpr(nextLoopCounter), src1=0,
+                             comment="PAP: next K range has no full DepthU iteration?"))
+        module.add(SCSelectB32(dst=sgpr(tmp.idx), src0=hex(PAP_ZERO_ITER_SKIP_MASK), src1=0,
+                               comment="PAP: latch the zero-iteration skip for the deferred issue"))
+        module.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"),
+                          src1=sgpr(tmp.idx), comment="PAP: zero-iteration skip bit, cleared at the deferred issue"))
+      self.states.papDeferredZeroIterGuard = True
     if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
         and not (kernel["enableTDMA"] and kernel["enableTDMB"])):
       module.add(self.papDtlSaveLdsBank(kernel, tensorParametersA, tensorParametersB))
@@ -4634,8 +4669,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and self.isPrefetchAcrossPersistentEnabled(kernel))
 
     if isPapNll:
-      module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                               skipBarrier=papPriorSync))
+      # The NLL reads one bank while PAP refills the bank the previous trip
+      # released. Name that bank, or the NLL's reads wait for the next tile's loads.
+      outerToken = self.states.papClassicLoadToken
+      outerIssueAfterSync = self.states.papIssueAfterSync
+      if not self.states.dcpTokenGate:
+        self.states.papClassicLoadToken = self._papClassicWriteToken(kernel)
+      self.states.papIssueAfterSync = self._papIssueAfterNllSyncTokens(kernel)
+      try:
+        module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                 skipBarrier=papPriorSync))
+      finally:
+        self.states.papClassicLoadToken = outerToken
+        self.states.papIssueAfterSync = outerIssueAfterSync
 
     # generate no Load Loop Body code
     module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
@@ -12199,6 +12245,84 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     earlier; a prefetch of it would reach up to DepthU - 1 elements past K."""
     return kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
 
+  @staticmethod
+  def _countTensorLoads(*modules):
+    """tensor_load_to_lds instructions in `modules` (modules or instructions)."""
+    count = 0
+    for mod in modules:
+      if isinstance(mod, TensorLoadToLds):
+        count += 1
+      elif mod is not None and hasattr(mod, "flatitems"):
+        count += sum(1 for item in mod.flatitems() if isinstance(item, TensorLoadToLds))
+    return count
+
+  def _papPlr0TokenPlanned(self, kernel):
+    """PLR0 PGR2 TDM kernel whose LDS barriers the token planner places (not DCP)."""
+    return (self._usesMainLoopTokenBarrierPlanner(kernel)
+            and self.states.numItersPLR == 0 and not self.states.dcpTokenGate
+            and kernel["enableTDMA"] and kernel["enableTDMB"]
+            and kernel["PrefetchGlobalRead"] == 2)
+
+  def _papClassicWriteToken(self, kernel):
+    """Token of the LDS bank the NLL's PAP group writes.
+
+    With PLR >= 1 the read token has already swapped to the bank the NLL reads,
+    so PAP writes the other one. PLR0 swaps it at the start of the NLL body,
+    after the PAP group, so ldsReadTokenIdx still names the bank PAP writes. A
+    wrong tag hides the write-after-read on that bank from the token planner.
+    A spatial cluster keeps its own explicit release barrier ahead of the issue.
+    """
+    if self._papPlr0TokenPlanned(kernel) and not persistentSpatialCluster(kernel):
+      return self.states.ldsReadTokenIdx
+    return self._nextLdsToken(self.states.ldsReadTokenIdx)
+
+  def _papIssueAfterNllSyncTokens(self, kernel):
+    """(bank PAP writes, bank the NLL reads) when the PAP group issues after the NLL barrier.
+
+    In a PLR0 TDM kernel whose barriers the token planner places, the last NLL
+    reads bank Q while PAP refills bank P, which the NLL before it released. The
+    planner puts the NLL's "wait for Q's data" barrier after an in-place PAP
+    issue, so that wait also retires the PAP group. The group issues instead
+    after one barrier that carries both tokens: the other waves are done with P,
+    Q's data has landed, and the PAP group stays in flight through the NLL.
+    None keeps the in-place issue. Only the last NLL asks: HalfPLR and RAP
+    force SuppressNoLoadLoop, PAP rejects sparse, and subtile PAP (gfx950) has
+    no TDM.
+    """
+    if not self._papPlr0TokenPlanned(kernel):
+      return None
+    # Spatial clusters gate the issue on their own cluster handoff.
+    if persistentSpatialCluster(kernel):
+      return None
+    # Stashed members rewrite descriptor fields outside the held-back loads,
+    # which would then read the descriptor as last rewritten. TDMSplit's
+    # descriptor updates are inside globalReadDo and would be held back with its
+    # loads, but those loads take the split-bank tokens (memTokenLdsSplit),
+    # which papIssueSync does not name.
+    if kernel["TDMSplit"] or tdmStashedMembers(kernel):
+      return None
+    bankP = self.states.ldsReadTokenIdx
+    bankQ = self._nextLdsToken(bankP)
+    if bankP == bankQ:
+      return None
+    return (bankP, bankQ)
+
+  def papIssueSync(self, kernel, tokens, comment):
+    """Barrier that completes the NLL's data and the other waves' reads of the PAP bank.
+
+    A tensorcnt-contract barrier: it drains the tensor counter (the PAP group has
+    not issued yet), and the token planner keeps it and starts both tokens clean
+    after it.
+    """
+    tokens = sorted(set(tokens))
+    module = Module("PAP issue sync")
+    module.add(SWaitCnt(dscnt=0, comment="%s: reads of the PAP bank done" % comment))
+    barrier = SBarrier(tensorcnt=0, comment="%s: NLL data landed, PAP bank free, %s"
+                       % (comment, ", ".join("sync LDS%u" % t for t in tokens)))
+    barrier.setMemToken(MemTokenData(tokens))
+    module.add(barrier)
+    return module
+
   def _tailLoopBarrierTokens(self, kernel):
     # Explicit tail barriers must list every token; the auto-barrier pass doesn't cover them.
     tokens = [self.states.memTokenLdsBuffer0]
@@ -12292,14 +12416,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           keptItems.append(item)
         elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment:
+             and "PGR bypass sync" not in item.comment \
+             and getattr(item, "tensorcnt", -1) < 0:
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
           # prologue arrive, are placed deliberately by other components and
           # carry no LDS token, so preserve them rather than dropping a half of
           # a cluster handshake. The PGR bypass syncs are matched on the comment
-          # attribute: str() drops comments under --disable-asm-comments.
+          # attribute: str() drops comments under --disable-asm-comments. A
+          # tensorcnt-contract barrier (papIssueSync) is kept as placed.
           removedCount += 1
           continue
         else:
@@ -12613,6 +12739,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       access = _classifyTokenAccess(item)
       tokens = _getTokenList(item)
+      if isinstance(item, SBarrier) and getattr(item, "tensorcnt", -1) >= 0:
+        # A contracted rendezvous (papIssueSync) already completes the named
+        # banks. Do not rebuild a duplicate join before the following reads.
+        for token in tokens:
+          tokenState[token] = "standby"
+          loopEntryOverride.pop(token, None)
+          loopPendingTokens.discard(token)
+        continue
       if access is None and tokens:
         print2(f"[postMainLoopBarrierCheckAndReset] WARNING: instruction {type(item).__name__} has tokens {tokens} but no classified access — barrier may be missing")
       if access is None or not tokens:
