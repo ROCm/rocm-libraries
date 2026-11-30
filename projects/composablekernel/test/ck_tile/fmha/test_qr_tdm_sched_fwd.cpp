@@ -161,7 +161,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
      1,
      SequencePointers::Batch,
      128},
-    {"D192BottomRightK513N64",
+    {"D192BottomRightK513N128",
      192,
      128,
      513,
@@ -170,7 +170,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
      2,
      1,
      SequencePointers::Batch,
-     64},
+     128},
     {"D192Q127Fallback",
      192,
      127,
@@ -395,7 +395,7 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      512,
      512,
      true},
-    {"D192GroupMultiMSquareCausalN128Bhsd",
+    {"D192GroupMultiMSquareCausalM64N64Bhsd",
      192,
      512,
      512,
@@ -404,7 +404,7 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      2,
      1,
      SequencePointers::Packed,
-     128,
+     64,
      true,
      -1,
      0,
@@ -651,7 +651,7 @@ constexpr std::array<ForwardCase, 12> kPartialQueryCases{{
      63,
      513,
      true},
-    {"D192BatchPartialQBottomRightN64Bhsd",
+    {"D192BatchPartialQBottomRightN128Bhsd",
      192,
      1000,
      1100,
@@ -660,7 +660,7 @@ constexpr std::array<ForwardCase, 12> kPartialQueryCases{{
      2,
      1,
      SequencePointers::Batch,
-     64},
+     128},
     {"D192BatchPartialQLocalN64",
      192,
      300,
@@ -674,7 +674,7 @@ constexpr std::array<ForwardCase, 12> kPartialQueryCases{{
      true,
      31,
      7},
-    {"D192BatchAlignedTopLeftN64NoPad",
+    {"D192BatchAlignedTopLeftN128NoPad",
      192,
      512,
      1024,
@@ -683,7 +683,7 @@ constexpr std::array<ForwardCase, 12> kPartialQueryCases{{
      2,
      1,
      SequencePointers::Batch,
-     64},
+     128},
     // One valid row in the last query tile, and the window's lower edge crosses that row exactly at
     // a key-tile boundary (y = -64, key tile 192): the valid-row bound must include the last row.
     {"D64BatchLocalOneRowTail",
@@ -1048,10 +1048,319 @@ constexpr std::array<ForwardCase, 4> kSchedM128MultiTileCases{{
      128},
 }};
 
-constexpr int kCaseCount = static_cast<int>(
+// D192 group-mode cached-prefix M64xN128 dispatch (m64_blocks <= cus), small-grid M64xN64
+// causal/SWA dispatch, and retained N64 causal fallbacks. Unshadowed M128xN128 group causal
+// coverage lives in D192GroupPackedUnshadowedM128N128 (256-CU) and
+// D192GroupPacked96CuUnshadowedM128N128 (both 96-CU and 256-CU). Appended after earlier inputs so
+// prior case indices stay stable.
+constexpr std::array<ForwardCase, 5> kD192CausalSelectorCases{{
+    {"D192GroupPackedBottomRightExtendN128",
+     192,
+     128,
+     6500,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     128,
+     6100},
+    {"D192BatchBottomRightK511N64",
+     192,
+     128,
+     511,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Batch,
+     64},
+    {"D192GroupGridAboveCuBottomRightN64",
+     192,
+     128,
+     512,
+     mask_enum::mask_bottom_right,
+     false,
+     1,
+     1,
+     SequencePointers::AboveCuGrid,
+     64},
+    {"D192GroupPerSequenceShortWindowM64N64",
+     192,
+     256,
+     2048,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::PerSequence,
+     64,
+     true,
+     511,
+     0,
+     192,
+     1536},
+    {"D192GroupPackedShortCausalM64N64",
+     192,
+     128,
+     1024,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     64,
+     true,
+     -1,
+     0,
+     128,
+     769},
+}};
+
+// D128 group-mode sparse long-K M64xN256 dispatch and M64xN128 sliding-window / sub-threshold-K
+// fallbacks. Appended after all prior arrays so existing case indices remain unchanged.
+constexpr std::array<ForwardCase, 10> kD128N256SelectorCases{{
+    {"D128GroupPackedLongPrefixM64N256",
+     128,
+     128,
+     8500,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     128,
+     8000},
+    {"D128GroupPackedLongWindowM64N128",
+     128,
+     256,
+     8500,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     128,
+     true,
+     2047,
+     0,
+     192,
+     8000},
+    {"D128GroupPackedMediumPrefixM64N256",
+     128,
+     128,
+     4200,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     128,
+     4000},
+    {"D128GroupPackedSubThresholdKM64N128",
+     128,
+     128,
+     4096,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     128,
+     4095},
+    {"D64GroupPackedLongPrefixM64N256",
+     64,
+     128,
+     4500,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     128,
+     4200},
+    {"D64GroupPackedTwoWaveM64N256",
+     64,
+     2048,
+     6500,
+     mask_enum::mask_bottom_right,
+     false,
+     8,
+     2,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     2048,
+     6200},
+    {"D192GroupPackedSparseLongKM64N128",
+     192,
+     512,
+     4500,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     2,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     512,
+     4200},
+    {"D192GroupPackedMultiWaveLongPrefixM128N96",
+     192,
+     1024,
+     5200,
+     mask_enum::mask_bottom_right,
+     false,
+     17,
+     1,
+     SequencePointers::Packed,
+     96,
+     true,
+     -1,
+     0,
+     1,
+     4200},
+    {"D192GroupPackedUnshadowedM128N128",
+     192,
+     1536,
+     6500,
+     mask_enum::mask_bottom_right,
+     false,
+     8,
+     2,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     1536,
+     6500},
+    {"D192BatchTwoWaveSquareCausalM128N128",
+     192,
+     4096,
+     4096,
+     mask_enum::mask_bottom_right,
+     false,
+     8,
+     2,
+     SequencePointers::Batch,
+     128},
+}};
+
+// Dense (no_mask) long-K group cases with non-multiple K tails across all four new nmask tiles
+// (D64 64x256, D128 64x256, D192 64x128, D192 128x96) plus an unshadowed D192 M128xN128 group
+// causal case sized within one CU wave on both 96-CU and 256-CU devices (78 M128 blocks, 156 M64
+// blocks, seqlen_k = 12,500 < 4 * 1664 * 2 = 13,312). Appended to preserve prior case indices.
+constexpr std::array<ForwardCase, 5> kDenseLongKAndUnshadowedCases{{
+    {"D64GroupPackedDenseM64N256",
+     64,
+     128,
+     4301,
+     mask_enum::no_mask,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     100,
+     4131},
+    {"D128GroupPackedDenseM64N256",
+     128,
+     128,
+     4301,
+     mask_enum::no_mask,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     256,
+     true,
+     -1,
+     0,
+     100,
+     4131},
+    {"D192GroupPackedDenseM64N128",
+     192,
+     128,
+     4301,
+     mask_enum::no_mask,
+     false,
+     2,
+     1,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     100,
+     4131},
+    {"D192GroupPackedDenseMultiWaveM128N96",
+     192,
+     1024,
+     5201,
+     mask_enum::no_mask,
+     false,
+     17,
+     1,
+     SequencePointers::Packed,
+     96,
+     true,
+     -1,
+     0,
+     7,
+     4291},
+    {"D192GroupPacked96CuUnshadowedM128N128",
+     192,
+     1664,
+     6500,
+     mask_enum::mask_bottom_right,
+     false,
+     3,
+     1,
+     SequencePointers::Packed,
+     128,
+     true,
+     -1,
+     0,
+     1664,
+     6000},
+}};
+
+constexpr int kPreFollowupCaseCount = static_cast<int>(
     kCases.size() + kAdditionalCases.size() + kVirtualSinkCases.size() + kSelectorCases.size() +
     kPartialQueryCases.size() + kD64WideTileCases.size() + kD64ExpandedCases.size() +
     kSchedM128GridCases.size() + kSchedM128MultiTileCases.size());
+
+constexpr int kCaseCount =
+    static_cast<int>(kPreFollowupCaseCount + kD192CausalSelectorCases.size() +
+                     kD128N256SelectorCases.size() + kDenseLongKAndUnshadowedCases.size());
 
 const ForwardCase& GetCase(int index)
 {
@@ -1078,7 +1387,16 @@ const ForwardCase& GetCase(int index)
     index -= static_cast<int>(kD64ExpandedCases.size());
     if(index < static_cast<int>(kSchedM128GridCases.size()))
         return kSchedM128GridCases[index];
-    return kSchedM128MultiTileCases[index - kSchedM128GridCases.size()];
+    index -= static_cast<int>(kSchedM128GridCases.size());
+    if(index < static_cast<int>(kSchedM128MultiTileCases.size()))
+        return kSchedM128MultiTileCases[index];
+    index -= static_cast<int>(kSchedM128MultiTileCases.size());
+    if(index < static_cast<int>(kD192CausalSelectorCases.size()))
+        return kD192CausalSelectorCases[index];
+    index -= static_cast<int>(kD192CausalSelectorCases.size());
+    if(index < static_cast<int>(kD128N256SelectorCases.size()))
+        return kD128N256SelectorCases[index];
+    return kDenseLongKAndUnshadowedCases[index - kD128N256SelectorCases.size()];
 }
 
 enum class ValuePattern
@@ -1239,26 +1557,116 @@ std::vector<float> Decode(const std::vector<Data>& data)
     return decoded;
 }
 
+// Parse bn0 from "_batch_b<bm0>x<bn0>x" or "_group_b<bm0>x<bn0>x" without matching bn1 ("x64x32x").
+std::size_t ParseSelectedKeyTileSize(const std::string& kernel_name)
+{
+    auto pos = kernel_name.find("_batch_b");
+    if(pos != std::string::npos)
+        pos += std::string_view{"_batch_b"}.size();
+    else
+    {
+        pos = kernel_name.find("_group_b");
+        if(pos == std::string::npos)
+            return 0u;
+        pos += std::string_view{"_group_b"}.size();
+    }
+    const auto x1 = kernel_name.find('x', pos);
+    if(x1 == std::string::npos)
+        return 0u;
+    const auto x2 = kernel_name.find('x', x1 + 1);
+    if(x2 == std::string::npos)
+        return 0u;
+    return static_cast<std::size_t>(std::stoul(kernel_name.substr(x1 + 1, x2 - x1 - 1)));
+}
+
+// Host-side dispatch specification mirroring fmha_fwd.py for the GPU numeric suite; threshold
+// mutation boundaries are independently tested in test_fmha_fwd_codegen.py.
 std::string ExpectedKernel(const ForwardCase& c,
                            bool lse,
                            bool group,
                            std::size_t m128_blocks,
+                           std::size_t m64_blocks,
                            int num_cus,
-                           int max_seqlen_q)
+                           int seqlen_q,
+                           int max_seqlen_q,
+                           int seqlen_k,
+                           int batch)
 {
     const int value_dimension = c.dimension == 64 ? 64 : 128;
-    const int n               = c.virtual_sink ? 64 : c.expected_n;
     // Finite virtual sinks use the qr_tdm fallback; sched is specialized for null sink.
     const bool use_scheduled = c.scheduled && !c.virtual_sink;
     // Group-mode D64 and D128 scheduled N128 take the M64 tile when the M128 grid leaves CUs idle,
-    // or fills each CU once with at least 2048 query rows; for D128 the latter only without a
-    // sliding window (GFX125_D64_SCHED_M64_CONSTRAINT and GFX125_D128_SCHED_M64_CONSTRAINT in the
-    // codegen). Batch mode has no M64 sched tile.
+    // or fills each CU once with at least 2048 query rows (excluding sliding windows unless D64 K
+    // is at most 2*max_q*batch without K length pointers). D192 scheduled N64 also takes M64 in
+    // group mode on masked window_right==0 launches that leave CUs idle (SWA or short K) or fill
+    // one M128 block per CU on short causal triangles <= 2048 rows.
     const std::size_t cus = static_cast<std::size_t>(num_cus);
-    const bool fill_once =
-        m128_blocks <= cus && max_seqlen_q >= 2048 && (c.dimension == 64 || c.window_size_left < 0);
-    const bool sched_m64 = use_scheduled && group && (c.dimension == 64 || c.dimension == 128) &&
-                           n == 128 && (m128_blocks < cus || fill_once);
+    const bool has_k_ptrs =
+        c.pointers == SequencePointers::PerSequence || c.pointers == SequencePointers::Cumulative;
+    const bool dense_or_causal_unrestricted =
+        c.mask == mask_enum::no_mask ||
+        ((c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
+         c.window_size_left < 0 && c.window_size_right == 0);
+    const bool sched_m64_n256 = use_scheduled && group && dense_or_causal_unrestricted &&
+                                !has_k_ptrs && static_cast<long long>(seqlen_k) >= 4096LL * batch &&
+                                ((c.dimension == 128 && m64_blocks <= cus &&
+                                  static_cast<long long>(seqlen_k) >= 4LL * max_seqlen_q * batch) ||
+                                 (c.dimension == 64 && m64_blocks <= 2 * cus &&
+                                  static_cast<long long>(seqlen_k) >= 3LL * max_seqlen_q * batch));
+    const bool sched_m64_d192_n128 =
+        use_scheduled && group && c.dimension == 192 && dense_or_causal_unrestricted &&
+        !has_k_ptrs && m64_blocks <= cus && static_cast<long long>(seqlen_k) >= 4096LL * batch &&
+        static_cast<long long>(seqlen_k) >= 4LL * max_seqlen_q * batch;
+    const bool has_any_cu_q =
+        c.pointers == SequencePointers::Cumulative || IsBatchCumulative(c.pointers);
+    const bool has_batch_q_ptr = c.pointers == SequencePointers::PerSequence;
+    const bool sched_d192_m128_n128 =
+        use_scheduled && c.dimension == 192 && !has_k_ptrs &&
+        static_cast<long long>(seqlen_k) >= 512LL * (group ? batch : 1) &&
+        ((c.mask == mask_enum::no_mask && m128_blocks <= cus) ||
+         ((c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
+          c.window_size_left < 0 && c.window_size_right == 0 &&
+          (m128_blocks <= cus ||
+           (m128_blocks <= 2 * cus && max_seqlen_q >= 4096 && !has_any_cu_q &&
+            (!group ? (!has_batch_q_ptr && seqlen_q == max_seqlen_q && seqlen_k == max_seqlen_q)
+                    : (batch == 1 && seqlen_q == max_seqlen_q && seqlen_k == max_seqlen_q))))));
+    const bool sched_d192_n96 = use_scheduled && group && c.dimension == 192 &&
+                                !sched_d192_m128_n128 && dense_or_causal_unrestricted &&
+                                !has_k_ptrs && max_seqlen_q >= 128 && m128_blocks > cus &&
+                                static_cast<long long>(seqlen_k) - seqlen_q >= 4096LL * batch;
+    // bm0=64 tiles sort ahead of bm0=128 tiles in fmha_fwd.py, so check D192 M64xN64 before
+    // M128xN128.
+    const bool sched_m64_d192 =
+        use_scheduled && group && c.dimension == 192 && !sched_m64_d192_n128 &&
+        (c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
+        c.window_size_right == 0 &&
+        ((m128_blocks < cus &&
+          (c.window_size_left >= 0 ||
+           (!has_k_ptrs && static_cast<long long>(seqlen_k) <= 6144LL * batch))) ||
+         (m128_blocks <= cus && c.window_size_left < 0 && !has_k_ptrs && max_seqlen_q <= 2048 &&
+          static_cast<long long>(seqlen_k) <= 2LL * max_seqlen_q * batch));
+    const int base_n     = c.dimension == 192 && (c.expected_n == 128 || c.expected_n == 96) ? 64
+                           : ((c.dimension == 64 || c.dimension == 128) && c.expected_n == 256)
+                               ? 128
+                               : c.expected_n;
+    const int n          = c.virtual_sink         ? 64
+                           : sched_m64_n256       ? 256
+                           : sched_m64_d192_n128  ? 128
+                           : sched_m64_d192       ? 64
+                           : sched_d192_m128_n128 ? 128
+                           : sched_d192_n96       ? 96
+                                                  : base_n;
+    const bool fill_once = m128_blocks <= cus && max_seqlen_q >= 2048 &&
+                           (c.mask == mask_enum::no_mask || c.window_size_left < 0 ||
+                            (c.dimension == 64 && c.window_size_right == 0 &&
+                             static_cast<long long>(c.window_size_left) <= 2LL * max_seqlen_q) ||
+                            (c.dimension == 64 && !has_k_ptrs &&
+                             static_cast<long long>(seqlen_k) <= 2LL * max_seqlen_q * batch));
+    const bool sched_m64_n128 = use_scheduled && group &&
+                                (c.dimension == 64 || c.dimension == 128) && n == 128 &&
+                                (m128_blocks < cus || fill_once);
+    const bool sched_m64 =
+        sched_m64_n256 || sched_m64_n128 || sched_m64_d192 || sched_m64_d192_n128;
     const int m      = c.scheduled && !sched_m64 ? 128 : 64;
     std::string name = "fmha_fwd_d" + std::to_string(c.dimension) + "_" + kDataType +
                        (group ? "_group_b" : "_batch_b") + std::to_string(m) + "x" +
@@ -1266,7 +1674,7 @@ std::string ExpectedKernel(const ForwardCase& c,
                        std::to_string(c.dimension) + "_r4x1x1_r4x1x1_w16x16x32_w16x16x32";
     if(use_scheduled)
     {
-        const int occupancy = c.dimension == 64 ? 3 : c.expected_n == 64 ? 2 : 1;
+        const int occupancy = c.dimension == 64 ? (n == 256 ? 2 : 3) : (n == 64 || n == 96) ? 2 : 1;
         name += "_o" + std::to_string(occupancy) + "_qr_tdm_sched_vr_";
         if(c.dimension == 64)
         {
@@ -1472,6 +1880,8 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
         args.cu_seqlen_k_ptr = k_cumulative_device.GetDeviceBuffer();
     const auto grid_blocks =
         static_cast<std::size_t>(batch) * c.query_heads * ((args.max_seqlen_q + 127) / 128);
+    const auto m64_grid_blocks =
+        static_cast<std::size_t>(batch) * c.query_heads * ((args.max_seqlen_q + 63) / 64);
     const int selector_begin =
         static_cast<int>(kCases.size() + kAdditionalCases.size() + kVirtualSinkCases.size());
     if(case_index >= selector_begin &&
@@ -1531,7 +1941,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                 ASSERT_GT((first_key / c.expected_n) * c.expected_n, 0);
             }
         }
-        if(sequences.group)
+        if(sequences.group && c.pointers != SequencePointers::Packed)
         {
             ASSERT_GT(sequences.q_starts[1], sequences.q_lengths[0]);
             ASSERT_GT(sequences.k_starts[1], sequences.k_lengths[0]);
@@ -1551,12 +1961,23 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
         ASSERT_GE(args.seqlen_k, 512 * (sequences.group ? batch : 1));
         ASSERT_EQ(args.seqlen_k_ptr, nullptr);
         ASSERT_EQ(args.cu_seqlen_k_ptr, nullptr);
-        ASSERT_LE(grid_blocks, static_cast<std::size_t>(properties.multiProcessorCount));
-        if(c.square_causal)
+        // On >= 256-CU devices these cases stay within the N128 wave cap; on smaller partitions
+        // (such as 96-CU) ExpectedKernel verifies dispatch to the multi-wave N96/N64 fallback.
+        if(properties.multiProcessorCount >= 256)
+        {
+            const std::size_t max_n128_blocks =
+                (!sequences.group && args.max_seqlen_q >= 4096 && args.seqlen_q == args.seqlen_k)
+                    ? 2u * static_cast<std::size_t>(properties.multiProcessorCount)
+                    : static_cast<std::size_t>(properties.multiProcessorCount);
+            ASSERT_LE(grid_blocks, max_n128_blocks);
+        }
+        if(c.mask != mask_enum::no_mask)
+        {
             ASSERT_TRUE(c.mask == mask_enum::mask_top_left ||
                         c.mask == mask_enum::mask_bottom_right);
-        else
-            ASSERT_EQ(c.mask, mask_enum::no_mask);
+            ASSERT_LT(args.window_size_left, 0);
+            ASSERT_EQ(args.window_size_right, 0);
+        }
     }
     if(c.pointers == SequencePointers::AboveCuGrid)
     {
@@ -1568,7 +1989,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
         ASSERT_EQ(args.seqlen_k_ptr, nullptr);
         ASSERT_EQ(args.cu_seqlen_k_ptr, nullptr);
         if(c.dimension == 192)
-            ASSERT_EQ(c.mask, mask_enum::no_mask);
+            ASSERT_TRUE(c.mask == mask_enum::no_mask || c.mask == mask_enum::mask_bottom_right);
         ASSERT_EQ(grid_blocks,
                   (static_cast<std::size_t>(properties.multiProcessorCount) + 1) *
                       ((c.query_length + 127) / 128));
@@ -1601,8 +2022,12 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                              lse,
                              sequences.group,
                              grid_blocks,
+                             m64_grid_blocks,
                              properties.multiProcessorCount,
-                             args.max_seqlen_q));
+                             args.seqlen_q,
+                             args.max_seqlen_q,
+                             args.seqlen_k,
+                             batch));
     o_device.FromDevice(o.data());
     if(lse)
         lse_device.FromDevice(lse_data.data());
@@ -1611,6 +2036,20 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     std::vector<reference::Sequence> reference_sequences;
     std::vector<reference::Output> outputs;
     std::size_t logical_rows = 0;
+    const int max_seqlen_k =
+        *std::max_element(sequences.k_lengths.begin(), sequences.k_lengths.end());
+    std::size_t total_logical_rows = 0;
+    for(int sequence = 0; sequence < batch; ++sequence)
+        total_logical_rows +=
+            static_cast<std::size_t>(sequences.q_lengths[sequence]) * c.query_heads;
+    // Preserve 100% exhaustive row checks on all pre-existing cases and small/medium inputs; on
+    // newly added multi-thousand-token multi-head wave-threshold cases (> 50M row-key pairs per
+    // run x 6 parameter combinations), check every WMMA/M64/M128 boundary and tail row per
+    // 128-row query tile while still scanning 100% of output and LSE elements.
+    const bool sample_tile_boundary_rows =
+        case_index >= kPreFollowupCaseCount &&
+        total_logical_rows * static_cast<std::size_t>(max_seqlen_k) > 50'000'000ULL;
+    std::size_t expected_checked_rows = 0;
     for(int sequence = 0; sequence < batch; ++sequence)
     {
         const auto query_offset =
@@ -1647,6 +2086,33 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                        (right >= 0 && column > center + right);
             };
         }
+        if(sample_tile_boundary_rows)
+        {
+            const int q_len = sequences.q_lengths[sequence];
+            for(int base = 0; base < q_len; base += 128)
+            {
+                // Cover first and last row of all 8 WMMA 16-row sub-tiles (Waves 0..3 x m_iter
+                // 0..1) inside every 128-row block (and both M64 halves).
+                for(int off : {0, 15, 16, 31, 32, 47, 48, 63, 64, 79, 80, 95, 96, 111, 112, 127})
+                {
+                    if(base + off < q_len)
+                        input.sampled_query_rows.push_back(static_cast<std::size_t>(base + off));
+                }
+            }
+            if(q_len >= 2)
+                input.sampled_query_rows.push_back(static_cast<std::size_t>(q_len - 2));
+            if(q_len >= 1)
+                input.sampled_query_rows.push_back(static_cast<std::size_t>(q_len - 1));
+            std::sort(input.sampled_query_rows.begin(), input.sampled_query_rows.end());
+            input.sampled_query_rows.erase(
+                std::unique(input.sampled_query_rows.begin(), input.sampled_query_rows.end()),
+                input.sampled_query_rows.end());
+            expected_checked_rows += input.sampled_query_rows.size() * input.query_heads;
+        }
+        else
+        {
+            expected_checked_rows += input.query_length * input.query_heads;
+        }
         logical_rows += input.query_length * input.query_heads;
         reference_sequences.push_back(std::move(input));
         const auto output_offset =
@@ -1662,10 +2128,27 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     }
     // Empty sampled_query_rows means every logical row. The oracle retains FP32
     // softmax probabilities; it does not quantize P to match the device pipeline.
-    const auto expected = reference::Compute(reference_sequences);
-    const reference::AccuracyContract contract{
-        std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7,
-        static_cast<std::size_t>(c.virtual_sink ? 64 : c.expected_n)};
+    const auto expected               = reference::Compute(reference_sequences);
+    const std::size_t actual_key_tile = ParseSelectedKeyTileSize(selected_kernel);
+    ASSERT_GT(actual_key_tile, 0u) << selected_kernel;
+    if(!c.virtual_sink && c.pointers != SequencePointers::AboveCuGrid)
+    {
+        EXPECT_EQ(ParseSelectedKeyTileSize(ExpectedKernel(c,
+                                                          lse,
+                                                          sequences.group,
+                                                          grid_blocks,
+                                                          m64_grid_blocks,
+                                                          256,
+                                                          args.seqlen_q,
+                                                          args.max_seqlen_q,
+                                                          args.seqlen_k,
+                                                          batch)),
+                  static_cast<std::size_t>(c.expected_n));
+    }
+    if(properties.multiProcessorCount >= 256 && !c.virtual_sink)
+        EXPECT_EQ(actual_key_tile, static_cast<std::size_t>(c.expected_n));
+    const reference::AccuracyContract contract{std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7,
+                                               actual_key_tile};
     const auto metrics = reference::Compare(reference_sequences, expected, outputs, {}, contract);
     std::cout << std::setprecision(10) << "independent_fp32 checked_rows=" << metrics.checked_rows
               << " checked_o=" << metrics.checked_elements
@@ -1684,10 +2167,10 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
               << " nonfinite_o=" << metrics.nonfinite_output_count
               << " invalid_lse=" << metrics.invalid_lse_count << " passed=" << metrics.passed
               << '\n';
-    EXPECT_EQ(metrics.checked_rows, logical_rows);
-    EXPECT_EQ(metrics.checked_elements, logical_rows * value_dimension);
+    EXPECT_EQ(metrics.checked_rows, expected_checked_rows);
+    EXPECT_EQ(metrics.checked_elements, expected_checked_rows * value_dimension);
     EXPECT_EQ(metrics.scanned_output_elements, logical_rows * value_dimension);
-    EXPECT_EQ(metrics.checked_lse_rows, lse ? logical_rows : 0);
+    EXPECT_EQ(metrics.checked_lse_rows, lse ? expected_checked_rows : 0);
     EXPECT_EQ(metrics.scanned_lse_rows, lse ? logical_rows : 0);
     EXPECT_TRUE(metrics.passed);
 
@@ -1710,6 +2193,58 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
             ++stray_o;
     }
     EXPECT_EQ(stray_o, 0u);
+
+    // On < 256-CU partitions (such as 96-CU DPX), also execute cases sized for 256-CU wave limits
+    // under ScopedFmhaFwdTestTopologyOverride{256u, 8u} so their target expected_n tiles run on
+    // GPU.
+    if(properties.multiProcessorCount < 256 && !c.virtual_sink &&
+       actual_key_tile != static_cast<std::size_t>(c.expected_n) &&
+       value_pattern == ValuePattern::Signed)
+    {
+        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu{256u, 8u};
+        std::vector<Data> o_256(o_layout.elements, ck_tile::type_convert<Data>(nan));
+        std::vector<float> lse_256(lse_layout.elements, nan);
+        o_device.ToDevice(o_256.data());
+        lse_device.ToDevice(lse_256.data());
+        selected_kernel.clear();
+        const float result_256 = fmha_fwd(traits, args, stream);
+        ASSERT_GE(result_256, 0.0f);
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        const std::size_t key_tile_256 = ParseSelectedKeyTileSize(selected_kernel);
+        EXPECT_EQ(key_tile_256, static_cast<std::size_t>(c.expected_n)) << selected_kernel;
+        o_device.FromDevice(o_256.data());
+        if(lse)
+            lse_device.FromDevice(lse_256.data());
+        const auto o_float_256 = Decode(o_256);
+        std::vector<reference::Output> outputs_256;
+        outputs_256.reserve(batch);
+        for(int sequence = 0; sequence < batch; ++sequence)
+        {
+            const auto output_offset =
+                o_layout.SequenceOffset(sequence, sequences.q_starts[sequence], sequences.group);
+            reference::Output out_256{o_layout.View(o_float_256, output_offset), std::nullopt};
+            if(lse)
+            {
+                const auto lse_offset = lse_layout.SequenceOffset(
+                    sequence, sequences.q_starts[sequence], sequences.group);
+                out_256.lse = lse_layout.View(lse_256, lse_offset);
+            }
+            outputs_256.push_back(out_256);
+        }
+        const reference::AccuracyContract contract_256{
+            std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, key_tile_256};
+        const auto metrics_256 =
+            reference::Compare(reference_sequences, expected, outputs_256, {}, contract_256);
+        EXPECT_TRUE(metrics_256.passed);
+        std::size_t stray_256 = 0;
+        for(std::size_t i = 0; i < o_float_256.size(); ++i)
+        {
+            if(!logical_o[i] && !std::isnan(o_float_256[i]))
+                ++stray_256;
+        }
+        EXPECT_EQ(stray_256, 0u);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1726,5 +2261,602 @@ INSTANTIATE_TEST_SUITE_P(
                 : std::get<2>(case_info.param) == ValuePattern::Constant ? "ConstantV"
                                                                          : "NonnegativeV");
     });
+
+using QrTdmSchedWgpL2AndDualQ = ck_tile::test::Gfx125FmhaTest;
+
+TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
+{
+    struct GroupGridScenario
+    {
+        const char* name;
+        int dimension;
+        int query_heads;
+        int kv_heads;
+        std::vector<int32_t> q_lengths;
+        std::vector<int32_t> k_lengths;
+        bool expect_dual_q_256cu;
+    };
+
+    std::vector<int32_t> b64_q(64, 128);
+    b64_q.back() = 90;
+    std::vector<int32_t> b64_k(64, 512);
+    b64_k.back() = 400;
+
+    const std::array<GroupGridScenario, 9> scenarios{{
+        {"D64Group512PairedWgpL2", 64, 16, 2, {2048, 1500}, {2048, 1800}, false},
+        {"D64Group512M64N256WgpL2", 64, 8, 2, {2048, 1900}, {8192, 8192}, false},
+        {"D128Group1024T1GqaL2", 128, 16, 2, b64_q, b64_k, false},
+        {"D128Group512PersistentDualQ", 128, 64, 1, {2048}, {2304}, true},
+        {"D128Group512MultiBatchDualQ",
+         128,
+         16,
+         2,
+         {2048, 2048, 2048, 1900},
+         {2048, 2048, 2048, 2048},
+         true},
+        {"D192Group512MultiBatchDualQ",
+         192,
+         16,
+         16,
+         {2048, 2048, 2048, 1900},
+         {2048, 2048, 2048, 2048},
+         true},
+        {"D192Group1024MhaWgpL2",
+         192,
+         16,
+         16,
+         {2048, 2048, 2048, 1900},
+         {4500, 4500, 4500, 4500},
+         false},
+        {"D192Group1024MhaN96WgpL2",
+         192,
+         16,
+         16,
+         {2048, 2048, 2048, 1900},
+         {6500, 6500, 6500, 6500},
+         false},
+        {"D192Group512N96DualQ", 192, 64, 8, {2048}, {6500}, true},
+    }};
+
+    for(const auto& sc : scenarios)
+    {
+        for(bool lse : {false, true})
+        {
+            SCOPED_TRACE(std::string{sc.name} + (lse ? "_lse" : "_nlse"));
+            const int batch           = static_cast<int>(sc.q_lengths.size());
+            const int value_dimension = sc.dimension == 192 ? 128 : sc.dimension;
+            const auto q_starts       = Starts(sc.q_lengths);
+            const auto k_starts       = Starts(sc.k_lengths);
+            const int physical_q_rows = q_starts.back();
+            const int physical_k_rows = k_starts.back();
+
+            const Layout q_layout(
+                batch, sc.query_heads, physical_q_rows, sc.dimension, false, true);
+            const Layout k_layout(batch, sc.kv_heads, physical_k_rows, sc.dimension, false, true);
+            const Layout v_layout(
+                batch, sc.kv_heads, physical_k_rows, value_dimension, false, true);
+            const Layout o_layout(
+                batch, sc.query_heads, physical_q_rows + 128, value_dimension, false, true);
+            const Layout lse_layout(batch, sc.query_heads, physical_q_rows, 1, true, true);
+
+            const auto q =
+                MakeInput(q_layout, sc.q_lengths, q_starts, sc.query_heads, sc.dimension, true, 0);
+            const auto k =
+                MakeInput(k_layout, sc.k_lengths, k_starts, sc.kv_heads, sc.dimension, true, 1);
+            const auto v =
+                MakeInput(v_layout, sc.k_lengths, k_starts, sc.kv_heads, value_dimension, true, 2);
+            const auto q_float = Decode(q);
+            const auto k_float = Decode(k);
+            const auto v_float = Decode(v);
+            const float nan    = std::numeric_limits<float>::quiet_NaN();
+            std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
+            std::vector<float> lse_data(lse_layout.elements, nan);
+
+            ck_tile::DeviceMem q_device(q.size() * sizeof(Data)), k_device(k.size() * sizeof(Data)),
+                v_device(v.size() * sizeof(Data)), o_device(o.size() * sizeof(Data)),
+                lse_device(lse_data.size() * sizeof(float)),
+                q_starts_device(q_starts.size() * sizeof(int32_t)),
+                k_starts_device(k_starts.size() * sizeof(int32_t));
+            q_device.ToDevice(q.data());
+            k_device.ToDevice(k.data());
+            v_device.ToDevice(v.data());
+            o_device.ToDevice(o.data());
+            lse_device.ToDevice(lse_data.data());
+            q_starts_device.ToDevice(q_starts.data());
+            k_starts_device.ToDevice(k_starts.data());
+
+            fmha_fwd_args args{};
+            std::string selected_kernel;
+            args.selected_kernel_name = &selected_kernel;
+            args.q_ptr                = q_device.GetDeviceBuffer();
+            args.k_ptr                = k_device.GetDeviceBuffer();
+            args.v_ptr                = v_device.GetDeviceBuffer();
+            args.o_ptr                = o_device.GetDeviceBuffer();
+            args.lse_ptr              = lse ? lse_device.GetDeviceBuffer() : nullptr;
+            args.seqstart_q_ptr       = q_starts_device.GetDeviceBuffer();
+            args.seqstart_k_ptr       = k_starts_device.GetDeviceBuffer();
+            args.batch                = batch;
+            args.nhead_q              = sc.query_heads;
+            args.nhead_k              = sc.kv_heads;
+            args.hdim_q               = sc.dimension;
+            args.hdim_v               = value_dimension;
+            args.seqlen_q             = physical_q_rows;
+            args.seqlen_k             = physical_k_rows;
+            args.max_seqlen_q         = *std::max_element(sc.q_lengths.begin(), sc.q_lengths.end());
+            args.scale_s              = 0.125f;
+            args.stride_q             = q_layout.row_stride;
+            args.stride_k             = k_layout.row_stride;
+            args.stride_v             = v_layout.row_stride;
+            args.stride_o             = o_layout.row_stride;
+            args.nhead_stride_q       = q_layout.head_stride;
+            args.nhead_stride_k       = k_layout.head_stride;
+            args.nhead_stride_v       = v_layout.head_stride;
+            args.nhead_stride_o       = o_layout.head_stride;
+            args.nhead_stride_lse     = lse_layout.head_stride;
+            args.mask_type            = static_cast<int>(mask_enum::mask_bottom_right);
+            args.window_size_left     = -1;
+            args.window_size_right    = 0;
+
+            fmha_fwd_traits traits{};
+            traits.hdim_q        = sc.dimension;
+            traits.hdim_v        = value_dimension;
+            traits.data_type     = kDataType;
+            traits.is_group_mode = true;
+            traits.is_v_rowmajor = true;
+            traits.mask_type     = mask_enum::mask_bottom_right;
+            traits.bias_type     = bias_enum::no_bias;
+            traits.has_lse       = lse;
+            traits.qscale_type   = quant_scale_enum::no_scale;
+
+            const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
+            const bool is_m64_n256 =
+                std::string_view{sc.name}.find("M64N256") != std::string_view::npos;
+            const char* expected_tile_256cu =
+                is_m64_n256 ? "b64x256"
+                : std::string_view{sc.name}.find("N96") != std::string_view::npos
+                    ? "b128x96"
+                    : (sc.dimension == 192 ? "b128x64" : "b128x128");
+            const char* expected_tile_96cu =
+                std::string_view{sc.name}.find("N96") != std::string_view::npos
+                    ? "b128x96"
+                    : (sc.dimension == 192 ? "b128x64" : "b128x128");
+            const unsigned int expected_q_tiles = static_cast<unsigned int>(
+                is_m64_n256 ? ((args.max_seqlen_q + 63) / 64) : ((args.max_seqlen_q + 127) / 128));
+
+            auto assert_kargs_and_grids = [&](bool expect_256cu, bool expect_dual_q) {
+                using Epilogue = ck_tile::Default2DEpilogue<
+                    ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
+                if(sc.dimension == 64 && is_m64_n256)
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<64, true, true, false, Data, 256, 64, 64>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_FALSE(kargs_probe.double_q_tiles);
+                    EXPECT_EQ(grids_probe.y, expected_q_tiles);
+                }
+                else if(sc.dimension == 64)
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<64, true, true, false, Data, 128, 64, 128>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_FALSE(kargs_probe.double_q_tiles);
+                    EXPECT_EQ(grids_probe.y, expected_q_tiles);
+                }
+                else if(sc.dimension == 128)
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<128, true, true, false, Data, 128, 128, 128>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_EQ(kargs_probe.double_q_tiles, expect_dual_q);
+                    EXPECT_EQ(grids_probe.y,
+                              expect_dual_q ? expected_q_tiles / 2u : expected_q_tiles);
+                }
+                else if(std::string_view{sc.name}.find("N96") != std::string_view::npos)
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<192, true, true, false, Data, 96, 128, 128>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_EQ(kargs_probe.double_q_tiles, expect_dual_q);
+                    EXPECT_EQ(grids_probe.y,
+                              expect_dual_q ? expected_q_tiles / 2u : expected_q_tiles);
+                }
+                else
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<192, true, true, false, Data, 64, 128, 128>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_EQ(kargs_probe.double_q_tiles, expect_dual_q);
+                    EXPECT_EQ(grids_probe.y,
+                              expect_dual_q ? expected_q_tiles / 2u : expected_q_tiles);
+                }
+            };
+
+            {
+                ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu_8xcc{256u, 8u};
+                assert_kargs_and_grids(true, sc.expect_dual_q_256cu);
+                const float elapsed = fmha_fwd(traits, args, stream);
+                ASSERT_GE(elapsed, 0.0f);
+                ASSERT_EQ(hipGetLastError(), hipSuccess);
+                ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                EXPECT_NE(selected_kernel.find(expected_tile_256cu), std::string::npos);
+                EXPECT_NE(selected_kernel.find("qr_tdm_sched"), std::string::npos);
+            }
+
+            o_device.FromDevice(o.data());
+            if(lse)
+                lse_device.FromDevice(lse_data.data());
+            const auto o_float = Decode(o);
+
+            std::vector<reference::Sequence> reference_sequences;
+            std::vector<reference::Output> outputs;
+            std::size_t sampled_total_rows = 0;
+            std::size_t logical_rows       = 0;
+            for(int seq = 0; seq < batch; ++seq)
+            {
+                reference::Sequence input;
+                input.q = q_layout.View(q_float, q_layout.SequenceOffset(seq, q_starts[seq], true));
+                input.k = k_layout.View(k_float, k_layout.SequenceOffset(seq, k_starts[seq], true));
+                input.v = v_layout.View(v_float, v_layout.SequenceOffset(seq, k_starts[seq], true));
+                input.query_length    = sc.q_lengths[seq];
+                input.key_length      = sc.k_lengths[seq];
+                input.query_heads     = sc.query_heads;
+                input.kv_heads        = sc.kv_heads;
+                input.query_dimension = sc.dimension;
+                input.value_dimension = value_dimension;
+                input.score_scale     = args.scale_s;
+                const int alignment   = sc.k_lengths[seq] - sc.q_lengths[seq];
+                input.is_masked       = [alignment](std::size_t query, std::size_t key) {
+                    return static_cast<int64_t>(key) > static_cast<int64_t>(query) + alignment;
+                };
+                for(int row = 0; row < sc.q_lengths[seq]; row += 128)
+                {
+                    for(int off : {0, 16, 32, 48, 64, 80, 96, 112, 127})
+                    {
+                        if(row + off < sc.q_lengths[seq])
+                            input.sampled_query_rows.push_back(static_cast<std::size_t>(row + off));
+                    }
+                }
+                if(sc.q_lengths[seq] > 0)
+                    input.sampled_query_rows.push_back(
+                        static_cast<std::size_t>(sc.q_lengths[seq] - 1));
+                std::sort(input.sampled_query_rows.begin(), input.sampled_query_rows.end());
+                input.sampled_query_rows.erase(
+                    std::unique(input.sampled_query_rows.begin(), input.sampled_query_rows.end()),
+                    input.sampled_query_rows.end());
+                sampled_total_rows += input.sampled_query_rows.size() * input.query_heads;
+                logical_rows += input.query_length * input.query_heads;
+                reference_sequences.push_back(std::move(input));
+
+                reference::Output out{
+                    o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
+                    std::nullopt};
+                if(lse)
+                    out.lse = lse_layout.View(lse_data,
+                                              lse_layout.SequenceOffset(seq, q_starts[seq], true));
+                outputs.push_back(out);
+            }
+
+            const auto expected           = reference::Compute(reference_sequences);
+            const std::size_t sc_key_tile = ParseSelectedKeyTileSize(selected_kernel);
+            ASSERT_GT(sc_key_tile, 0u) << selected_kernel;
+            const reference::AccuracyContract contract{
+                std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, sc_key_tile};
+            const auto metrics =
+                reference::Compare(reference_sequences, expected, outputs, {}, contract);
+            EXPECT_EQ(metrics.checked_rows, sampled_total_rows);
+            EXPECT_EQ(metrics.scanned_output_elements, logical_rows * value_dimension);
+            EXPECT_EQ(metrics.scanned_lse_rows, lse ? logical_rows : 0);
+            EXPECT_TRUE(metrics.passed);
+
+            std::vector<bool> logical_o(o_float.size(), false);
+            for(int seq = 0; seq < batch; ++seq)
+            {
+                const auto output_offset = o_layout.SequenceOffset(seq, q_starts[seq], true);
+                for(int head = 0; head < sc.query_heads; ++head)
+                    for(int row = 0; row < sc.q_lengths[seq]; ++row)
+                        for(int dim = 0; dim < value_dimension; ++dim)
+                            logical_o[output_offset + head * o_layout.head_stride +
+                                      row * o_layout.row_stride + dim] = true;
+            }
+            std::size_t stray_o = 0;
+            for(std::size_t i = 0; i < o_float.size(); ++i)
+            {
+                if(!logical_o[i] && !std::isnan(o_float[i]))
+                    ++stray_o;
+            }
+            EXPECT_EQ(stray_o, 0u);
+
+            // Also verify the 96-CU / 3-XCC partition topology path (both dispatcher
+            // get_num_cus() and kernel Kargs/grids) against the same FP32 reference.
+            ck_tile::ScopedFmhaFwdTestTopologyOverride guard_96cu_3xcc{96u, 3u};
+            assert_kargs_and_grids(false, false);
+            std::fill(o.begin(), o.end(), ck_tile::type_convert<Data>(nan));
+            std::fill(lse_data.begin(), lse_data.end(), nan);
+            o_device.ToDevice(o.data());
+            lse_device.ToDevice(lse_data.data());
+            selected_kernel.clear();
+            const float elapsed_96cu = fmha_fwd(traits, args, stream);
+            ASSERT_GE(elapsed_96cu, 0.0f);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_NE(selected_kernel.find(expected_tile_96cu), std::string::npos);
+            o_device.FromDevice(o.data());
+            if(lse)
+                lse_device.FromDevice(lse_data.data());
+            const auto o_float_96cu = Decode(o);
+            std::vector<reference::Output> outputs_96cu;
+            outputs_96cu.reserve(batch);
+            for(int seq = 0; seq < batch; ++seq)
+            {
+                reference::Output out_96{
+                    o_layout.View(o_float_96cu, o_layout.SequenceOffset(seq, q_starts[seq], true)),
+                    std::nullopt};
+                if(lse)
+                    out_96.lse = lse_layout.View(
+                        lse_data, lse_layout.SequenceOffset(seq, q_starts[seq], true));
+                outputs_96cu.push_back(out_96);
+            }
+            const std::size_t sc_key_tile_96cu = ParseSelectedKeyTileSize(selected_kernel);
+            ASSERT_GT(sc_key_tile_96cu, 0u) << selected_kernel;
+            const reference::AccuracyContract contract_96cu{
+                std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, sc_key_tile_96cu};
+            const auto metrics_96cu =
+                reference::Compare(reference_sequences, expected, outputs_96cu, {}, contract_96cu);
+            EXPECT_TRUE(metrics_96cu.passed);
+            std::size_t stray_o_96cu = 0;
+            for(std::size_t i = 0; i < o_float_96cu.size(); ++i)
+            {
+                if(!logical_o[i] && !std::isnan(o_float_96cu[i]))
+                    ++stray_o_96cu;
+            }
+            EXPECT_EQ(stray_o_96cu, 0u);
+        }
+    }
+}
+
+template <typename Kernel>
+struct GroupWgpL2KernelProbe
+{
+    static constexpr ck_tile::index_t kBlockSize = 32;
+
+    struct Args
+    {
+        ck_tile::FmhaFwdTileIndex* out;
+        typename Kernel::Kargs kargs;
+    };
+
+    CK_TILE_DEVICE void operator()(Args args) const
+    {
+        if(threadIdx.x != 0)
+            return;
+        const auto [q_tile, v_tile, head, batch] = Kernel::GetTileIndex(args.kargs);
+        const ck_tile::index_t linear            = static_cast<ck_tile::index_t>(blockIdx.x) +
+                                        static_cast<ck_tile::index_t>(gridDim.x) *
+                                            (static_cast<ck_tile::index_t>(blockIdx.y) +
+                                             static_cast<ck_tile::index_t>(gridDim.y) *
+                                                 static_cast<ck_tile::index_t>(blockIdx.z));
+        args.out[linear] = {q_tile, v_tile, head, batch};
+    }
+};
+
+TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCache)
+{
+    // 1. Verify cached host topology query matches direct HIP queries without test overrides.
+    ck_tile::ClearFmhaFwdTestTopologyOverride();
+    EXPECT_FALSE(ck_tile::HasFmhaFwdTestTopologyOverride());
+    const auto [cached_cus, cached_xccs] = ck_tile::get_num_cus_and_xccs();
+    const auto [topo_cus, topo_xccs]     = ck_tile::GetFmhaFwdCuXccTopology();
+    EXPECT_EQ(cached_cus, static_cast<std::uint32_t>(ck_tile::get_num_cus()));
+    EXPECT_EQ(cached_xccs, static_cast<std::uint32_t>(ck_tile::get_num_xccs()));
+    EXPECT_GE(cached_xccs, 1u);
+    if(cached_cus >= 96u)
+        EXPECT_GT(cached_xccs, 1u);
+    EXPECT_EQ(topo_cus, cached_cus);
+    EXPECT_EQ(topo_xccs, cached_xccs);
+    EXPECT_TRUE(ck_tile::is_gfx125_supported());
+    EXPECT_TRUE(ck_tile::IsFmhaFwdGfx125Supported());
+
+    using Epilogue =
+        ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
+    alignas(16) char dummy_buf[64]{};
+    int32_t dummy_starts[65]{};
+    ck_tile::DeviceMem out_dev(1024 * sizeof(ck_tile::FmhaFwdTileIndex));
+
+    auto make_group_args = [&](int dim, int b, int h, int hkv, int max_q, int sk) {
+        const int dv = dim == 192 ? 128 : dim;
+        fmha_fwd_args a{};
+        a.q_ptr = a.k_ptr = a.v_ptr = a.o_ptr = dummy_buf;
+        a.seqstart_q_ptr = a.seqstart_k_ptr = dummy_starts;
+        a.batch                             = b;
+        a.nhead_q                           = h;
+        a.nhead_k                           = hkv;
+        a.hdim_q                            = dim;
+        a.hdim_v                            = dv;
+        a.seqlen_q                          = b * max_q;
+        a.seqlen_k                          = sk;
+        a.max_seqlen_q                      = max_q;
+        a.stride_q                          = h * dim;
+        a.stride_k                          = hkv * dim;
+        a.stride_v                          = hkv * dv;
+        a.stride_o                          = h * dv;
+        a.nhead_stride_q = a.nhead_stride_k = dim;
+        a.nhead_stride_v = a.nhead_stride_o = dv;
+        a.mask_type                         = static_cast<int>(mask_enum::mask_bottom_right);
+        a.window_size_left                  = -1;
+        a.window_size_right                 = 0;
+        return a;
+    };
+
+    auto run_probe = [&](auto kernel_tag, fmha_fwd_args a, std::uint32_t cus, std::uint32_t xccs) {
+        using Kernel = decltype(kernel_tag);
+        using Probe  = GroupWgpL2KernelProbe<Kernel>;
+        ck_tile::ScopedFmhaFwdTestTopologyOverride guard{cus, xccs};
+        auto [kargs, grids] = fmha_fwd_create_kargs_and_grids<Kernel>(a);
+        if constexpr(!Kernel::kSupportsGroupWgpL2)
+        {
+            EXPECT_FALSE(kargs.enable_256cu_wgp_l2);
+            if(cus == 256u && xccs == 8u)
+                kargs.enable_256cu_wgp_l2 = true;
+        }
+        const std::size_t total = static_cast<std::size_t>(grids.x) * grids.y * grids.z;
+        const typename Probe::Args pargs{
+            static_cast<ck_tile::FmhaFwdTileIndex*>(out_dev.GetDeviceBuffer()), kargs};
+        ck_tile::launch_kernel(
+            ck_tile::stream_config{nullptr, false, 0},
+            ck_tile::make_kernel<1, ck_tile::gfx125_t>(Probe{}, grids, dim3(32), 0, pargs));
+        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+        std::vector<ck_tile::FmhaFwdTileIndex> host_out(total);
+        out_dev.FromDevice(host_out.data(), total * sizeof(ck_tile::FmhaFwdTileIndex));
+        return host_out;
+    };
+
+    auto expect_bijection =
+        [](const std::vector<ck_tile::FmhaFwdTileIndex>& mapped, int b, int h, int t) {
+            ASSERT_EQ(mapped.size(), static_cast<std::size_t>(b * h * t));
+            std::vector<int> seen(mapped.size(), 0);
+            for(const auto& m : mapped)
+            {
+                ASSERT_GE(m.q_tile, 0);
+                ASSERT_LT(m.q_tile, t);
+                ASSERT_EQ(m.v_tile, 0);
+                ASSERT_GE(m.head, 0);
+                ASSERT_LT(m.head, h);
+                ASSERT_GE(m.batch, 0);
+                ASSERT_LT(m.batch, b);
+                ++seen[static_cast<std::size_t>((m.batch * h + m.head) * t + m.q_tile)];
+            }
+            for(int c : seen)
+                EXPECT_EQ(c, 1);
+        };
+
+    // 2. Single-wave 512-WG D64 M64xN256 (152 KiB <= 160 KiB): Kernel::GetTileIndex must take
+    //    GroupWgpL2 at 256 CU / 8 XCC (complementary Q tiles on same (batch, head)) and fall back
+    //    to Path::Grid at 96 CU / 3 XCC or with a finite sliding window.
+    {
+        using Prob =
+            typename ck_tile::test::Model<64, true, true, false, Data, 256, 64, 64>::Problem;
+        using Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>, Epilogue>;
+        const auto base_args  = make_group_args(64, 2, 8, 2, 2048, 16384); // B=2, H=8, T=32 -> 512
+        const auto mapped_256 = run_probe(Kernel{}, base_args, 256u, 8u);
+        expect_bijection(mapped_256, 2, 8, 32);
+        for(int l : {0, 7, 64, 255})
+        {
+            EXPECT_EQ(mapped_256[l].batch, mapped_256[l + 256].batch);
+            EXPECT_EQ(mapped_256[l].head, mapped_256[l + 256].head);
+            EXPECT_EQ(mapped_256[l].q_tile + mapped_256[l + 256].q_tile, 31);
+        }
+        const auto mapped_96 = run_probe(Kernel{}, base_args, 96u, 3u);
+        expect_bijection(mapped_96, 2, 8, 32);
+        EXPECT_EQ(mapped_96[0].batch, 0);
+        EXPECT_EQ(mapped_96[256].batch, 1); // Path::Grid: L=256 advances z=batch from 0 to 1
+
+        auto win_args             = base_args;
+        win_args.window_size_left = 128;
+        const auto mapped_win     = run_probe(Kernel{}, win_args, 256u, 8u);
+        EXPECT_EQ(mapped_win[0].batch, 0);
+        EXPECT_EQ(mapped_win[256].batch, 1);
+    }
+
+    // 3. Multi-wave 1024-WG D128 M128xN128 (D128SingleTileGqa: B=64, H=16, HKV=2, T=1) and
+    //    D192 M128xN96 (D192M128MultiTile: B=4, H=16, HKV=16, T=16): verify Kernel::GetTileIndex
+    //    wires kGroupMultiWave on GPU rather than falling back to Path::Grid.
+    {
+        using D128Prob =
+            typename ck_tile::test::Model<128, true, true, false, Data, 128, 128, 128>::Problem;
+        using D128Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D128Prob>, Epilogue>;
+        const auto d128_args  = make_group_args(128, 64, 16, 2, 128, 32768);
+        const auto mapped_128 = run_probe(D128Kernel{}, d128_args, 256u, 8u);
+        expect_bijection(mapped_128, 64, 16, 1);
+        for(int l : {0, 7, 128, 512, 767})
+        {
+            EXPECT_EQ(mapped_128[l].batch, mapped_128[l + 256].batch);
+            EXPECT_EQ(mapped_128[l].head / 8, mapped_128[l + 256].head / 8);
+            EXPECT_EQ(mapped_128[l + 256].head - mapped_128[l].head, 4);
+        }
+
+        using D192N96Prob =
+            typename ck_tile::test::Model<192, true, true, false, Data, 96, 128, 128>::Problem;
+        using D192N96Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D192N96Prob>, Epilogue>;
+        const auto d192_args  = make_group_args(192, 4, 16, 16, 2048, 26000);
+        const auto mapped_192 = run_probe(D192N96Kernel{}, d192_args, 256u, 8u);
+        expect_bijection(mapped_192, 4, 16, 16);
+        for(int l : {0, 7, 128, 512, 767})
+        {
+            EXPECT_EQ(mapped_192[l].batch, mapped_192[l + 256].batch);
+            EXPECT_EQ(mapped_192[l].head, mapped_192[l + 256].head);
+            EXPECT_EQ(mapped_192[l].q_tile + mapped_192[l + 256].q_tile, 15);
+        }
+    }
+
+    // 4. Excluded tiles: read-first D64 M128xN64 and 172 KiB (> 160 KiB) D192 M128xN128 must keep
+    //    enable_256cu_wgp_l2 false in MakeKargs and retain Path::Grid on GPU even when forced true.
+    {
+        using D128Prob =
+            typename ck_tile::test::Model<128, true, true, false, Data, 128, 128, 128>::Problem;
+        using D128Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D128Prob>, Epilogue>;
+        const auto dual_q_args = make_group_args(128, 1, 64, 8, 2048, 2048);
+        if(cached_cus == 256u && cached_xccs == 8u)
+        {
+            auto [prod_kargs, prod_grids] =
+                fmha_fwd_create_kargs_and_grids<D128Kernel>(dual_q_args);
+            EXPECT_FALSE(ck_tile::HasFmhaFwdTestTopologyOverride());
+            EXPECT_TRUE(prod_kargs.enable_256cu_wgp_l2);
+            EXPECT_TRUE(prod_kargs.double_q_tiles);
+            EXPECT_EQ(prod_grids.y, 8u);
+        }
+        {
+            ck_tile::ScopedFmhaFwdTestTopologyOverride guard_non_gfx125{256u, 8u, false};
+            auto [neg_kargs, neg_grids] = fmha_fwd_create_kargs_and_grids<D128Kernel>(dual_q_args);
+            EXPECT_FALSE(neg_kargs.enable_256cu_wgp_l2);
+            EXPECT_FALSE(neg_kargs.double_q_tiles);
+            EXPECT_EQ(neg_grids.y, 16u);
+        }
+
+        using D64N64Prob =
+            typename ck_tile::test::Model<64, true, true, false, Data, 64, 64, 128>::Problem;
+        using D64N64Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D64N64Prob>, Epilogue>;
+        const auto d64_n64 = run_probe(
+            D64N64Kernel{}, make_group_args(64, 2, 16, 2, 2048, 4096), 256u, 8u); // 2*16*16 = 512
+        expect_bijection(d64_n64, 2, 16, 16);
+        EXPECT_EQ(d64_n64[0].batch, 0);
+        EXPECT_EQ(d64_n64[256].batch, 1);
+
+        using D192N128Prob =
+            typename ck_tile::test::Model<192, true, true, false, Data, 128, 128, 128>::Problem;
+        using D192N128Kernel =
+            ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D192N128Prob>,
+                                   Epilogue>;
+        const auto d192_n128 =
+            run_probe(D192N128Kernel{}, make_group_args(192, 2, 16, 2, 2048, 8192), 256u, 8u);
+        expect_bijection(d192_n128, 2, 16, 16);
+        EXPECT_EQ(d192_n128[0].batch, 0);
+        EXPECT_EQ(d192_n128[256].batch, 1);
+    }
+}
 
 } // namespace

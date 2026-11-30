@@ -2023,30 +2023,37 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             };
 
             auto load_next_k = [&]() {
-                // Fixed boundary: the next K TDM transfer follows softmax.
-                if constexpr(kMx) // raw async scale loads, as above
-                    __builtin_amdgcn_s_wait_asynccnt(0);
-                block_sync_lds<v_lds_insts>();
-                if constexpr(kMx)
-                {
-                    CompilerMemoryFence();
-                    ReadMxScalesFromLds(MxScaleLanePtr(mx_k_read), k_scales);
-                    PadMxKScales(k_scales);
-                    ReadMxScalesFromLds(MxScaleLanePtr(mx_v_read), v_scales);
-                }
-                // The K transfer here feeds iteration i+2, beyond the already prefetched K1.
-                if constexpr(kHasSink)
-                {
-                    if(i_total_loops == num_sink_loop - 2 && i_total_loops + 2 < num_total_loop)
-                        move_tile_window(k_dram_window, {logical_seqlen_k_start - sink_seq_end, 0});
-                }
-                move_tile_window(k_dram_window, {kN0, 0});
-                if constexpr(kLdsSegSplit)
-                    k_lds_write_window.set_bottom_tensor_view_data_ptr(
-                        k_seg(k_lds_cur_ptr, seg_write));
-                else
-                    k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
-                LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
+                Schedule::template RunNextK<Mode>(
+                    [&]() { s_wait_tensorcnt<Policy::kVPrefetchTensorCount>(); },
+                    [&]() {
+                        // Fixed boundary: the next K TDM transfer follows softmax.
+                        if constexpr(kMx) // raw async scale loads, as above
+                            __builtin_amdgcn_s_wait_asynccnt(0);
+                        block_sync_lds<v_lds_insts>();
+                        if constexpr(kMx)
+                        {
+                            CompilerMemoryFence();
+                            ReadMxScalesFromLds(MxScaleLanePtr(mx_k_read), k_scales);
+                            PadMxKScales(k_scales);
+                            ReadMxScalesFromLds(MxScaleLanePtr(mx_v_read), v_scales);
+                        }
+                        // The K transfer here feeds iteration i+2, beyond the already prefetched
+                        // K1.
+                        if constexpr(kHasSink)
+                        {
+                            if(i_total_loops == num_sink_loop - 2 &&
+                               i_total_loops + 2 < num_total_loop)
+                                move_tile_window(k_dram_window,
+                                                 {logical_seqlen_k_start - sink_seq_end, 0});
+                        }
+                        move_tile_window(k_dram_window, {kN0, 0});
+                        if constexpr(kLdsSegSplit)
+                            k_lds_write_window.set_bottom_tensor_view_data_ptr(
+                                k_seg(k_lds_cur_ptr, seg_write));
+                        else
+                            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
+                        LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
+                    });
             };
 
             auto advance_iteration = [&]() {

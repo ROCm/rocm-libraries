@@ -36,13 +36,110 @@ struct FmhaFwdTileIndex
 };
 
 // The kernel supplies pipeline/architecture eligibility separately from runtime
-// layout and sequence properties. No Kargs fields or launch ABI are added.
+// layout, sequence, and topology properties.
 struct FmhaFwdWorkgroupFeatures
 {
     bool is_bhsd         = false;
     bool uniform_lengths = false;
     bool square_causal   = false; // right window 0; finite left unless mask_type is MASK_GENERIC
+    bool enable_256cu_wgp_l2 = false;
+    bool unrestricted_causal = false; // window_size_left < 0 && window_size_right == 0
 };
+
+enum class FmhaFwdGroupWgpL2MultiWaveKind
+{
+    None,
+    D128SingleTileGqa,
+    D192M128MultiTile,
+};
+
+template <index_t QKHeaddim, index_t M0, index_t N0>
+CK_TILE_HOST_DEVICE constexpr FmhaFwdGroupWgpL2MultiWaveKind GetFmhaFwdGroupWgpL2MultiWaveKind()
+{
+    if constexpr(QKHeaddim == 128 && M0 == 128 && N0 == 128)
+        return FmhaFwdGroupWgpL2MultiWaveKind::D128SingleTileGqa;
+    else if constexpr(QKHeaddim == 192 && M0 == 128 && (N0 == 64 || N0 == 96))
+        return FmhaFwdGroupWgpL2MultiWaveKind::D192M128MultiTile;
+    else
+        return FmhaFwdGroupWgpL2MultiWaveKind::None;
+}
+
+CK_TILE_HOST_DEVICE constexpr bool FmhaFwdIsPow2U32(uint32_t x)
+{
+    return x > 0u && (x & (x - 1u)) == 0u;
+}
+
+CK_TILE_HOST_DEVICE constexpr uint32_t FmhaFwdCtzU32(uint32_t x)
+{
+    return x == 0u ? 0u : static_cast<uint32_t>(__builtin_ctz(x));
+}
+
+// Topology and L2/MALL locality constants for 256-CU / 8-XCC gfx1250 group-mode qr_tdm_sched.
+// Hardware workgroup-placement traces on 256-CU / 8-XCC gfx1250 show round-robin XCC dispatch
+// first (xcc = L % 8), then CU within XCC (cu_in_xcc = (L / 8) % 32), placing L and L + 256 as
+// the two co-resident workgroups on the same CU/WGP (second = (L / 256) % 2).
+struct FmhaFwdGroupWgpL2Config
+{
+    static constexpr uint32_t kTargetCus         = 256u;
+    static constexpr uint32_t kTargetXccs        = 8u;
+    static constexpr uint32_t kNumL2Domains      = 2u;
+    static constexpr uint32_t kXccsPerDomain     = kTargetXccs / kNumL2Domains;
+    static constexpr uint32_t kCusPerXcc         = kTargetCus / kTargetXccs;
+    static constexpr uint32_t kSingleWaveWgs     = 2u * kTargetCus;
+    static constexpr uint32_t kMultiWaveWgs      = 4u * kTargetCus;
+    static constexpr uint32_t kWgsPerDomain      = kTargetCus / kNumL2Domains;
+    static constexpr uint32_t kMaxGqaRatio       = kWgsPerDomain;
+    static constexpr uint32_t kXccMask           = kTargetXccs - 1u;
+    static constexpr uint32_t kXccShift          = FmhaFwdCtzU32(kTargetXccs);
+    static constexpr uint32_t kCusPerXccMask     = kCusPerXcc - 1u;
+    static constexpr uint32_t kDomainXccShift    = FmhaFwdCtzU32(kXccsPerDomain);
+    static constexpr uint32_t kDomainXccMask     = kXccsPerDomain - 1u;
+    static constexpr uint32_t kSecondSlotShift   = FmhaFwdCtzU32(kTargetCus);
+    static constexpr uint32_t kSuperGroupShift   = FmhaFwdCtzU32(kSingleWaveWgs);
+    static constexpr uint32_t kWgsPerDomShift    = FmhaFwdCtzU32(kWgsPerDomain);
+    static constexpr index_t kGfx1250LdsArenaB   = 320 * 1024;
+    static constexpr index_t kMaxSmemTwoWgsPerCu = kGfx1250LdsArenaB / 2; // 163,840 B
+
+    // Nibble xcc (0..7) maps physical gfx1250 XCC id to logical XCC index lx (0..7) grouped into
+    // two 4-XCC die/MALL-L2 locality domains measured via cross-XCC L2 bandwidth probes on 8-XCC
+    // gfx1250:
+    //   physical XCC {0, 1, 2, 6} -> domain 0 (lx = 0, 1, 2, 3)
+    //   physical XCC {4, 5, 3, 7} -> domain 1 (lx = 4, 5, 6, 7)
+    static constexpr uint32_t kLogicalXccFromPhysicalLut = 0x32176540u;
+
+    CK_TILE_HOST_DEVICE static constexpr bool ValidateXccDomainBijection()
+    {
+        uint32_t seen_mask = 0u;
+        for(uint32_t xcc = 0u; xcc < kTargetXccs; ++xcc)
+        {
+            const uint32_t lx = (kLogicalXccFromPhysicalLut >> (xcc * 4u)) & kXccMask;
+            seen_mask |= (1u << lx);
+        }
+        return seen_mask == ((1u << kTargetXccs) - 1u);
+    }
+};
+static_assert(
+    FmhaFwdIsPow2U32(FmhaFwdGroupWgpL2Config::kTargetCus) &&
+    FmhaFwdIsPow2U32(FmhaFwdGroupWgpL2Config::kTargetXccs) &&
+    FmhaFwdIsPow2U32(FmhaFwdGroupWgpL2Config::kXccsPerDomain) &&
+    FmhaFwdIsPow2U32(FmhaFwdGroupWgpL2Config::kCusPerXcc) &&
+    FmhaFwdIsPow2U32(FmhaFwdGroupWgpL2Config::kWgsPerDomain) &&
+    (1u << FmhaFwdGroupWgpL2Config::kXccShift) == FmhaFwdGroupWgpL2Config::kTargetXccs &&
+    (1u << FmhaFwdGroupWgpL2Config::kSecondSlotShift) == FmhaFwdGroupWgpL2Config::kTargetCus &&
+    (1u << FmhaFwdGroupWgpL2Config::kSuperGroupShift) == FmhaFwdGroupWgpL2Config::kSingleWaveWgs &&
+    (1u << FmhaFwdGroupWgpL2Config::kWgsPerDomShift) == FmhaFwdGroupWgpL2Config::kWgsPerDomain);
+static_assert(FmhaFwdGroupWgpL2Config::ValidateXccDomainBijection(),
+              "kLogicalXccFromPhysicalLut must form a bijection on XCCs 0..7");
+
+template <typename T>
+CK_TILE_HOST_DEVICE constexpr T FmhaFwdFirstLane(T value)
+{
+#if defined(__HIP_DEVICE_COMPILE__)
+    return amd_wave_read_first_lane(value);
+#else
+    return value;
+#endif
+}
 
 // Existing opt-in tm5r topology assumptions. These are not inferred from num_xcds
 // and must be revalidated before enabling the experiment on another target.
@@ -211,16 +308,230 @@ MapFmhaFwdGlobalCausalWorkgroup(const FmhaFwdWorkgroupGrid& grid, const FmhaFwdW
     return {grid.num_qv_tiles - 1 - rank, 0, bh - i_batch * grid.num_heads, i_batch};
 }
 
+template <FmhaFwdGroupWgpL2MultiWaveKind MultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None>
+CK_TILE_HOST_DEVICE constexpr bool CanMapFmhaFwdGroupWgpL2(const FmhaFwdWorkgroupFeatures& features,
+                                                           const FmhaFwdWorkgroupGrid& grid,
+                                                           index_t nhead_ratio_qk)
+{
+    using Config = FmhaFwdGroupWgpL2Config;
+    if(!features.enable_256cu_wgp_l2 || !features.unrestricted_causal || grid.num_v_tiles != 1 ||
+       grid.has_padded_seqlen_k || grid.num_batches <= 0 || grid.num_heads <= 0 ||
+       grid.num_qv_tiles <= 0)
+        return false;
+
+    const uint32_t B = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
+    const uint32_t H = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+    const uint32_t T = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+    const uint32_t R =
+        static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
+    const uint64_t total64 = static_cast<uint64_t>(B) * H * T;
+    if(total64 > 0xffffffffULL)
+        return false;
+    const uint32_t total = static_cast<uint32_t>(total64);
+
+    const bool allow_multi_wave = [&]() {
+        if constexpr(MultiWave == FmhaFwdGroupWgpL2MultiWaveKind::D128SingleTileGqa)
+            return B >= 2u && R >= 2u && T == 1u && total == Config::kMultiWaveWgs;
+        else if constexpr(MultiWave == FmhaFwdGroupWgpL2MultiWaveKind::D192M128MultiTile)
+            return B >= 2u && T >= 2u && total == Config::kMultiWaveWgs;
+        else
+            return false;
+    }();
+    if(total != Config::kSingleWaveWgs && !allow_multi_wave)
+        return false;
+    if(!FmhaFwdIsPow2U32(R) || R > Config::kMaxGqaRatio)
+        return false;
+
+    const uint32_t r_sh   = FmhaFwdCtzU32(R);
+    const uint32_t HKV    = H >> r_sh;
+    const uint64_t bhkv64 = static_cast<uint64_t>(B) * HKV;
+    if(HKV == 0u || (HKV << r_sh) != H || bhkv64 > 0xffffffffULL)
+        return false;
+    const uint32_t bhkv = static_cast<uint32_t>(bhkv64);
+    if(!FmhaFwdIsPow2U32(HKV) || !FmhaFwdIsPow2U32(bhkv))
+        return false;
+
+    if(T >= 2u && (T & 1u) == 0u)
+    {
+        const uint32_t half_T = T >> 1u;
+        return FmhaFwdIsPow2U32(half_T) && (bhkv >= 2u || (half_T << r_sh) >= Config::kTargetCus);
+    }
+    if(T == 1u && R >= 2u)
+    {
+        const uint32_t half_R = R >> 1u;
+        return half_R <= Config::kWgsPerDomain && bhkv >= 2u;
+    }
+    return false;
+}
+
+// Zero-division group-mode WGP co-resident pairing and 4-XCC L2 GQA domain pinning.
+// Caller must satisfy CanMapFmhaFwdGroupWgpL2<MultiWave>(features, grid, nhead_ratio_qk).
+CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex MapFmhaFwdGroupWgpL2Workgroup(
+    const FmhaFwdWorkgroupGrid& grid, const FmhaFwdWorkgroup& block, index_t nhead_ratio_qk)
+{
+    using Config     = FmhaFwdGroupWgpL2Config;
+    const uint32_t B = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
+    const uint32_t H = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+    const uint32_t T = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+    const uint32_t R =
+        static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
+    const uint32_t L =
+        static_cast<uint32_t>(FmhaFwdFirstLane(FmhaFwdLinearWorkgroupId(grid, block)));
+
+    const uint32_t r_sh   = FmhaFwdCtzU32(R);
+    const uint32_t HKV    = H >> r_sh;
+    const uint32_t bhkv   = B * HKV;
+    const uint32_t hkv_sh = FmhaFwdCtzU32(HKV);
+    const uint32_t xcc    = L & Config::kXccMask;
+    const uint32_t lx     = (Config::kLogicalXccFromPhysicalLut >> (xcc * 4u)) & Config::kXccMask;
+    const uint32_t dom_id = lx >> Config::kDomainXccShift;
+    const uint32_t in_dom =
+        (((L >> Config::kXccShift) & Config::kCusPerXccMask) << Config::kDomainXccShift) |
+        (lx & Config::kDomainXccMask);
+    const uint32_t super_id  = L >> Config::kSuperGroupShift;
+    const uint32_t dom_group = (super_id << 1u) | dom_id;
+    const uint32_t second    = (L >> Config::kSecondSlotShift) & 1u;
+
+    if(T >= 2u && (T & 1u) == 0u)
+    {
+        const uint32_t half_T          = T >> 1u;
+        const uint32_t max_p_dom       = Config::kWgsPerDomain >> r_sh;
+        const uint32_t chunk_p         = half_T <= max_p_dom ? half_T : max_p_dom;
+        const uint32_t cp_sh           = FmhaFwdCtzU32(chunk_p);
+        const uint32_t streams_per_dom = Config::kWgsPerDomain >> (r_sh + cp_sh);
+        const uint32_t spd_sh          = FmhaFwdCtzU32(streams_per_dom);
+        const uint32_t low_sh          = spd_sh + r_sh;
+        const uint32_t p_in_chunk      = in_dom >> low_sh;
+        const uint32_t rem_low         = in_dom & ((1u << low_sh) - 1u);
+        const uint32_t s_in_dom        = rem_low >> r_sh;
+        const uint32_t gqa_idx         = rem_low & (R - 1u);
+        const uint32_t dg_per_qc       = bhkv >> spd_sh;
+        const uint32_t dg_sh           = FmhaFwdCtzU32(dg_per_qc);
+        const uint32_t q_chunk         = dom_group >> dg_sh;
+        const uint32_t kv_dom_idx      = dom_group & (dg_per_qc - 1u);
+        const uint32_t kv_stream       = (kv_dom_idx << spd_sh) | s_in_dom;
+        const uint32_t batch           = kv_stream >> hkv_sh;
+        const uint32_t kv_head         = kv_stream & (HKV - 1u);
+        const uint32_t head            = (kv_head << r_sh) | gqa_idx;
+        const uint32_t q_pair          = (q_chunk << cp_sh) | p_in_chunk;
+        const uint32_t q_tile          = second ? q_pair : (T - 1u - q_pair);
+        return {static_cast<index_t>(q_tile),
+                0,
+                static_cast<index_t>(head),
+                static_cast<index_t>(batch)};
+    }
+
+    const uint32_t half_R    = R >> 1u;
+    const uint32_t hr_sh     = r_sh - 1u;
+    const uint32_t spd_sh    = Config::kWgsPerDomShift - hr_sh;
+    const uint32_t s_in_dom  = in_dom >> hr_sh;
+    const uint32_t gqa_half  = in_dom & (half_R - 1u);
+    const uint32_t kv_stream = (dom_group << spd_sh) | s_in_dom;
+    const uint32_t batch     = kv_stream >> hkv_sh;
+    const uint32_t kv_head   = kv_stream & (HKV - 1u);
+    const uint32_t gqa_idx   = second ? (gqa_half + half_R) : gqa_half;
+    const uint32_t head      = (kv_head << r_sh) | gqa_idx;
+    return {0, 0, static_cast<index_t>(head), static_cast<index_t>(batch)};
+}
+
+// Shared Kargs-level contract check for persistent dual-Q launches, called by both
+// CanUseFmhaFwdPersistentDoubleQ and FmhaFwdKernel::IsSupportedArgument.
+CK_TILE_HOST_DEVICE constexpr bool CanExecuteFmhaFwdPersistentDoubleQ(bool enable_256cu_wgp_l2,
+                                                                      index_t num_heads,
+                                                                      index_t nhead_ratio_qk,
+                                                                      index_t num_v_tiles,
+                                                                      bool has_seqlen_q_ptr,
+                                                                      bool has_seqlen_k_ptr,
+                                                                      bool has_cu_seqlen_q_ptr,
+                                                                      bool has_cu_seqlen_k_ptr,
+                                                                      index_t window_size_left,
+                                                                      index_t window_size_right)
+{
+    using Config = FmhaFwdGroupWgpL2Config;
+    if(!enable_256cu_wgp_l2 || num_heads <= 0 || nhead_ratio_qk <= 0 ||
+       (num_heads % nhead_ratio_qk) != 0 || num_v_tiles != 1 || has_seqlen_q_ptr ||
+       has_seqlen_k_ptr || has_cu_seqlen_q_ptr || has_cu_seqlen_k_ptr || window_size_left >= 0 ||
+       window_size_right != 0)
+        return false;
+    const uint32_t r   = static_cast<uint32_t>(nhead_ratio_qk);
+    const uint32_t hkv = static_cast<uint32_t>(num_heads / nhead_ratio_qk);
+    return FmhaFwdIsPow2U32(r) && r <= Config::kMaxGqaRatio && FmhaFwdIsPow2U32(hkv);
+}
+
+// Single host/device owner for 512-WG persistent dual-Q eligibility. Delegates directly to
+// CanExecuteFmhaFwdPersistentDoubleQ and CanMapFmhaFwdGroupWgpL2 on the halved Q grid so host
+// launch compression and device MapFmhaFwdGroupWgpL2Workgroup agree on every tuple.
+CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_256cu_wgp_l2,
+                                                                  index_t batch,
+                                                                  index_t num_heads,
+                                                                  index_t nhead_k,
+                                                                  index_t max_seqlen_q,
+                                                                  index_t seqlen_k,
+                                                                  index_t kM0,
+                                                                  index_t num_v_tiles,
+                                                                  bool has_seqlen_q_ptr,
+                                                                  bool has_seqlen_k_ptr,
+                                                                  bool has_cu_seqlen_q_ptr,
+                                                                  bool has_cu_seqlen_k_ptr,
+                                                                  index_t window_size_left,
+                                                                  index_t window_size_right)
+{
+    using Config = FmhaFwdGroupWgpL2Config;
+    if(batch <= 0 || nhead_k <= 0 || (num_heads % nhead_k) != 0 || kM0 <= 0 || max_seqlen_q <= 0)
+        return false;
+    const index_t nhead_ratio_qk = num_heads / nhead_k;
+    if(!CanExecuteFmhaFwdPersistentDoubleQ(enable_256cu_wgp_l2,
+                                           num_heads,
+                                           nhead_ratio_qk,
+                                           num_v_tiles,
+                                           has_seqlen_q_ptr,
+                                           has_seqlen_k_ptr,
+                                           has_cu_seqlen_q_ptr,
+                                           has_cu_seqlen_k_ptr,
+                                           window_size_left,
+                                           window_size_right))
+        return false;
+
+    const index_t q_tiles = integer_divide_ceil(max_seqlen_q, kM0);
+    if(q_tiles < 2 || (q_tiles % 2) != 0)
+        return false;
+
+    // Measured on gfx1250 256-CU BF16 group prefill (clang 24, 2026-11-28): compressing 1024 WGs
+    // into 512 persistent paired-Q WGs wins on single-batch causal launches and on multi-batch
+    // causal launches with max_seqlen_q >= 2048 and average K <= 2 * max_seqlen_q; longer multi-
+    // batch prefixes have low row-length skew and run faster as 1024 independent WGs.
+    const bool high_causal_skew =
+        batch == 1 ||
+        (max_seqlen_q >= 2048 && static_cast<long long>(seqlen_k) <= 2LL * batch * max_seqlen_q);
+    if(!high_causal_skew)
+        return false;
+
+    const index_t compressed_q_tiles = q_tiles / 2;
+    if(static_cast<long long>(batch) * num_heads * compressed_q_tiles !=
+       static_cast<long long>(Config::kSingleWaveWgs))
+        return false;
+
+    FmhaFwdWorkgroupFeatures features{};
+    features.enable_256cu_wgp_l2 = true;
+    features.unrestricted_causal = true;
+    const FmhaFwdWorkgroupGrid compressed_grid{
+        num_heads, compressed_q_tiles, batch, num_v_tiles, false};
+    return CanMapFmhaFwdGroupWgpL2<FmhaFwdGroupWgpL2MultiWaveKind::None>(
+        features, compressed_grid, num_heads / nhead_k);
+}
+
 // Map a normalized physical workgroup directly to its logical tile. Pipeline
 // eligibility is compile-time; only layout, sequence and topology facts are runtime.
 // Paired opt-in and its fallback take precedence over the measured XCD grouping.
 template <bool HasMask,
           bool EnableHeadMajor,
           bool EnableBatchCausal,
-          bool EnablePaired                  = false,
-          bool EnableXcdCausal               = false,
-          bool EnableGlobalCausal            = false,
-          bool GlobalCausalAssumeSingleQTile = false>
+          bool EnablePaired                             = false,
+          bool EnableXcdCausal                          = false,
+          bool EnableGlobalCausal                       = false,
+          bool GlobalCausalAssumeSingleQTile            = false,
+          bool EnableGroupWgpL2                         = false,
+          FmhaFwdGroupWgpL2MultiWaveKind GroupMultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None>
 CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
 MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     const FmhaFwdWorkgroupGrid& grid,
@@ -278,6 +589,12 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         PairedCausal,
         XcdCausal,
     };
+    if constexpr(HasMask && EnableGroupWgpL2)
+    {
+        if(CanMapFmhaFwdGroupWgpL2<GroupMultiWave>(features, grid, nhead_ratio_qk))
+            return FmhaFwdBroadcastTileIndex(
+                MapFmhaFwdGroupWgpL2Workgroup(grid, block, nhead_ratio_qk));
+    }
     const auto path = [&]() {
         // This source structure is codegen-sensitive with HIP 7.16 on gfx1250:
         // checking XCD eligibility first added ~0.2 us to small causal kernels.

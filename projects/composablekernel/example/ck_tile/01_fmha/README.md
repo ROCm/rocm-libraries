@@ -74,35 +74,65 @@ soft cap, quantization, or sink tokens; LSE output is optional. Other configurat
 the existing pipeline candidates.
 Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-sink
 logit uses the existing `qr_tdm` fallback. This runtime pointer is independent
-of the compile-time sink-token flag.
+of the compile-time sink-token flag. In `-m generic` builds, the non-local
+`CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
+lower-left attention windows (`window_size_left >= 0`) across all forward
+pipelines in `IsSupportedArgument` (returning `-1` from `fmha_fwd` rather than
+ignoring the window; shifted-right causal with `window_size_left < 0` and
+`window_size_right != 0` falls back from `qr_tdm_sched` to `qr_tdm`).
 
 The generated API tries matching scheduled traits first, ordered by ascending
-query tile height (`bm0`). In group mode, D64/V64 and D128/V128 first try a
-64-by-128 Q/K sequence tile when the 128-row grid leaves CUs idle or fills each
-CU once with at least 2048 query rows (for D128 only without a sliding window;
-`GFX125_D64_SCHED_M64_CONSTRAINT` and `GFX125_D128_SCHED_M64_CONSTRAINT` in
-`codegen/ops/fmha_fwd.py`), with D64's 64-by-128 tile also gated by
-`GFX125_D64_N128_CONSTRAINT` (attached to every D64 `bn0 == 128` scheduled
-trait). Otherwise (and in batch mode, which emits no 64-row scheduled tile),
-D64/V64 tries a 128-by-128 Q/K sequence tile under `GFX125_D64_N128_CONSTRAINT`
-and then a 128-by-64 tile matching the existing `qr_tdm` M128 geometry; all D64
-scheduled tiles use a compiler minimum-waves-per-EU hint of three. The launch
-API retains the historical `MinBlockPerCu` name; this hint does not establish
-achieved workgroup residency. Aligned batch K lengths use unpadded sequence
-traits; tails and group mode use padded traits. Every scheduled geometry forms
-row maxima by pairwise two-wide vector reductions (`PairLocalMax`); D64's
-128-by-64 tile places each next-stage LDS read before the current WMMA,
-preserving read counts and stage-tail waits. Generated D64/D128/D192 scheduled
-sources enable expert scheduling mode. D128/V128 uses a 128-by-128 Q/K sequence
-tile when its group-mode 64-by-128 tile does not apply (in batch mode yielding
-queries shorter than 640 rows on large grids to `qr_tdm_pingpong`, while in
-group mode `qr_tdm_sched` runs from 128 rows and unsupported features fall
-through to `qr_tdm_pingpong` or `qr_tdm`). D192 tries a 128-by-128 tile when
-average K length is at least 512, the Q grid fits within the CU count, logical
-length pointers are absent, and the mask is dense or square causal. Otherwise it
-uses a 128-by-64 tile. Group mode compares packed K length against 512 times the
-batch count; its square-causal check compares packed Q/K totals. When
-`max_seqlen_q` is below 128, the existing fallback candidates are used.
+query tile height (`bm0`). In group mode, D64/V64 first tries a 64-by-256 Q/K
+sequence tile (`occupancy 2`) on dense or unrestricted causal launches without K
+length pointers when the M64 grid fits within `2 * num_cus` and average K length
+is at least `max(4096, 3 * max_seqlen_q)`, then a 64-by-128 tile (`occupancy 3`)
+when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
+query rows on dense, unrestricted causal, or sliding-window / short-K launches
+where `window_size_left <= 2 * max_seqlen_q` or average `K <= 2 * max_seqlen_q`
+without K length pointers (`GFX125_D64_SCHED_M64_N256_CONSTRAINT` and
+`GFX125_D64_SCHED_M64_CONSTRAINT` in `codegen/ops/fmha_fwd.py`); every D64
+`bn0 in (128, 256)` scheduled trait also inherits `GFX125_D64_N128_CONSTRAINT`
+(plus `GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT` for `-m generic` causal).
+Otherwise (and in batch mode, which emits no 64-row scheduled tile), D64/V64
+tries a 128-by-128 tile (`occupancy 3`) under `GFX125_D64_N128_CONSTRAINT` and
+then a 128-by-64 tile (`occupancy 3`) matching the existing `qr_tdm` M128
+geometry. The launch API retains the historical `MinBlockPerCu` name; this hint
+does not establish achieved workgroup residency. Aligned batch K lengths use
+unpadded sequence traits; tails and group mode use padded traits. Every
+scheduled geometry merges pairwise two-wide vector maxima across both MSBs of
+each 16-row WMMA group before a single cross-half `PermuteLaneX16`
+(`MergedRowMax`), batches four score pairs before `v_exp_f32`, and defers
+cross-lane row-sum reduction to mainloop exit; D64's 128-by-64 tile places each
+next-stage LDS read before the current WMMA, preserving read counts and
+stage-tail waits. Generated D64/D128/D192 scheduled sources enable expert
+scheduling mode. D128/V128 (`occupancy 1`) tries a group-mode 64-by-256 tile
+when the M64 grid fits within one block per CU on dense or unrestricted causal
+launches without K length pointers and average K length is at least
+`max(4096, 4 * max_seqlen_q)`, otherwise tries its group-mode 64-by-128 tile
+when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
+query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
+unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), and
+falls back to a 128-by-128 tile (in batch mode yielding queries shorter than 640
+rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
+runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or
+`qr_tdm`). In group mode, D192/V128 first tries a 64-by-128 tile (`occupancy 1`)
+when the M64 grid fits within `num_cus` on dense or unrestricted causal launches
+without K length pointers and average K length is at least
+`max(4096, 4 * max_seqlen_q)`, then a 64-by-64 tile (`occupancy 2`) on masked
+`window_size_right == 0` launches that leave CUs idle on M128 or fill one M128
+block per CU on short causal triangles up to 2048 rows. Otherwise D192 tries a
+128-by-128 tile (`occupancy 1`) when average K length is at least 512, K length
+pointers are absent, and the launch is dense or unrestricted causal within one
+CU wave (or non-ragged square unrestricted causal of at least 4096 rows within
+two CU waves in batch mode or single-sequence group mode), then in group mode a
+128-by-96 tile (`occupancy 2`) on multi-wave (`get_num_blocks(128) > num_cus`)
+dense or unrestricted causal launches without K length pointers from 128 query
+rows with average `seqlen_k - seqlen_q >= 4096`, and otherwise a 128-by-64 tile
+(`occupancy 2`). All D128 and D192/V128 scheduled tiles (both M64 and M128)
+stage output tiles through dead `K0 + K1` LDS slots for async global stores when
+output alignment and `(bm0 - 1) * stride_o * 2 + 256 <= 2^32` permit, falling
+back to `qr_tdm` on unaligned output strides. When `max_seqlen_q` is below 128,
+the existing fallback candidates are used.
 
 WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, including top-left/bottom-right
@@ -138,13 +168,29 @@ and no bias, dropout, LSE, sink, softcap, or quantization scale. Groups contain
 Larger sequences and other cases retain the existing mapping. The opt-in paired-XCC experiment,
 including its fallback order, takes precedence over this grouping.
 
-The non-causal XCD path is unchanged. The BHSD and general-grid XCD fallbacks
-have the same logical head-major order. They retain separate batch-first and
-tile-first arithmetic forms because merging them measured slower in the early
-gfx1250 standalone experiment.
-Both share the corrected Q/V decoding: masking reverses the Q dimension only.
-Unit tests check the complete mapping; GPU tests exercise `GetTileIndex()`
-thresholds and fallbacks. The launch interface and Kargs are unchanged.
+On 256-CU / 8-XCC `gfx125` devices (`FmhaFwdKernel::MakeKargs` sets
+`enable_256cu_wgp_l2` and `double_q_tiles`, paired with `FmhaFwdKernel::GridSize`),
+group-mode masked `qr_tdm_sched` tiles that fit two co-resident workgroups in the 320 KiB LDS
+arena (`<= 160 KiB` per workgroup, excluding short-K read-first D64 `128x64`)
+take `MapFmhaFwdGroupWgpL2Workgroup()` inside `MapFmhaFwdWorkgroup()` for
+unrestricted causal power-of-two GQA/MHA grids without K-padding or multi-V
+splits (512-WG
+single-wave complementary `(T - 1 - p, p)` WGP pairing plus 4-XCC L2/MALL GQA
+domain pinning, and `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
+D192 `128x64` / `128x96`), while `CanUseFmhaFwdPersistentDoubleQ()`
+compresses eligible 1024-WG high-skew causal launches on D128 `128x128` and D192
+`128x64` / `128x96` into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
+Other topologies (such as 96-CU / 3-XCC partitions) leave both flags false and
+retain `Path::Grid`. The non-causal XCD path is unchanged. The BHSD and
+general-grid XCD fallbacks have the same logical head-major order. They retain
+separate batch-first and tile-first arithmetic forms because merging them
+measured slower in the early gfx1250 standalone experiment. Both share the
+corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
+the complete mapping and sweep host dual-Q eligibility against device mapping
+coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
+overrides. Batch-mode `Kargs` is
+unchanged; group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles` and
+`enable_256cu_wgp_l2`.
 
 The mapper's coordinate coverage does not expand a pipeline's supported head
 dimensions. In particular, the QR TDM paths still assume a single V tile when
@@ -175,31 +221,41 @@ pipeline. The LDS arena packs K0, K1, V0, and V1 in order. Q uses the K arena
 during the prologue before the synchronization that permits K reuse.
 
 With `SimplifiedGenericAttentionMask`, causal and window masks classify partial Q
-edge tiles by their valid rows and, without sink tokens, form each row's key
-bounds once; generic masks keep the conservative edge test, and generic and sink
-masks keep the per-element predicate. Without sink tokens or bias, the K loop counts down from the
-prefetched V window, except D192 N128, which keeps the index loop to limit
-register pressure. D192 N64 and dense D192 N128 prepare selected LDS read bases
-early; masked D192 N128 keeps ordinary reads.
+edge tiles by their valid rows, while `GenericAttentionMask` keeps the
+conservative edge test; without sink tokens, both `SimplifiedGenericAttentionMask`
+and `GenericAttentionMask` form each row's key bounds once (`GetRowRangeUnsigned`
+and `ApplyRowRangeMask`), and sink-token masks keep the per-element predicate.
+Without sink tokens or bias, every
+scheduled geometry (including D192 N128) counts the K loop down from the
+prefetched V window (`Policy::UseCountdownLoop`). Every scheduled geometry
+except read-first D64 `128x64` prepares selected LDS read bases early
+(`Policy::UseEarlyLdsBases`), with D128 `64x256` also precomputing a mid-tile
+`v_hi` base (`kVFootprintBytes > 65535`).
 
-The default tile schedule is `FmhaTdmSchedSequentialTileSchedule`. D64 N64 uses
-`FmhaTdmSchedReadFirstPlacement`, which issues each row's reads and fences before
-its WMMA. D64 N128 and D128/D192 use `FmhaTdmSchedWmmaFirstPlacement`, with a
-leading read on selected D128 stages. Each row divides its reads into two groups around a fence.
-BF16 D192/N128 uses `FmhaTdmSchedExplicitRowReadSchedule` with a concrete read
-placement and streams output rescale through the first PV stage. The other
-geometries use `FmhaTdmSchedEvenlyInterleavedReadSchedule`, which distributes
-the fixed read count across WMMA rows. In particular, FP16 D192/N128 uses evenly
-interleaved reads and rescales after softmax; it does not select the BF16
-explicit placement or streaming rescale. `DeferTensorReady` moves the V prefetch
-tensor wait from the score phase to after split softmax Part01 and before Part2.
-It applies to D128 batch/group kernels, including masked kernels, and to BF16
-D192/N64 dense batch/group kernels. LSE does not change this choice; sink-token
-and bias problems are excluded. D64, FP16 D192/N64, and both D192/N128 dtypes
-retain the score-phase wait. D128 rescales output before Part2; BF16 D192/N128
-streams rescale through the first PV stage; the remaining geometries rescale
-after Part2. Compile-time checks enforce matching geometry, stage counts, WMMA
-counts, and rescale modes.
+The default tile schedule is `FmhaTdmSchedSequentialTileSchedule`. D64 `128x64`
+uses `FmhaTdmSchedReadFirstPlacement`, which issues each row's reads and fences
+before its WMMA. All other scheduled geometries use
+`FmhaTdmSchedWmmaFirstPlacement`, with a leading read on selected D128 stages.
+Each row divides its reads into two groups around a fence. BF16 D192 `128x128`
+uses `FmhaTdmSchedExplicitRowReadSchedule` with a concrete read placement and
+streams output rescale through the first PV stage. All other geometries
+(including FP16 D192 `128x128` and both D192 `64x128` dtypes) use
+`FmhaTdmSchedEvenlyInterleavedReadSchedule`, which distributes the fixed read
+count across WMMA rows. `DeferTensorReady` moves the V prefetch tensor wait from
+the score phase to after split softmax Part01 and before Part2 (with
+`FuseNextKBarrier` fusing the deferred tensor wait into `load_next_k`'s LDS
+barrier when prefetch counts are one). It applies to D128 batch/group kernels,
+including masked kernels, and to BF16 D192 `128x64` dense batch/group kernels;
+sink-token and bias problems are excluded, and other geometries retain the
+score-phase wait. Source-kept geometries (all scheduled tiles except D64
+`128x64` and streaming BF16 D192 `128x128`) materialize converted `P` fragments
+before PV and rescale output before Part2 (including FP16 D192 `128x128`, with
+D128 `128x128` skipping finite unchanged-max row-group rescales via
+`v_ballot_b32`); BF16 D192 `128x128` keeps per-stage `P` slicing and streams
+rescale through the first PV stage, while D64 `128x64` rescales after Part2. Two-WG-per-CU M128 tiles (D128 `128x128` and D192 `128x64` / `128x96`)
+assign wave priorities `2 / 0 / 1` across QK (including iteration setup),
+score/softmax (through `P` materialization), and PV. Compile-time checks enforce
+matching geometry, stage counts, WMMA counts, and rescale modes.
 
 For a new placement, supply a policy's third template argument (the tile
 schedule) and implement its local callbacks. The executor executes those

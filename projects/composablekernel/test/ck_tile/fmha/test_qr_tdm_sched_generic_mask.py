@@ -23,10 +23,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-# One blob per pipeline path that reaches the generic-mask predicate: the countdown loop
-# (D64, D128, D192 N64), the index loop (D192 N128), K-padding, group mode, the group-mode
-# M64 tiles and fp16. The value is (file name pattern, FmhaMasks alias of the blob): "mc"
-# blobs use the causal form and "mg" blobs the windowed form of GenericAttentionMask.
+# One blob per pipeline path that reaches the generic-mask predicate across countdown-loop
+# geometries (D64, D128, D192 M128 and M64/N96/N256), K-padding, group mode, and fp16, plus
+# a dedicated sink-enabled (!kUseCountdownLoop) GenericAttentionMask syntax check below.
 # Pin both D64 tile widths so filename ordering cannot replace N64 causal coverage with N128,
 # and the group tile heights so "b128x" sorting before "b64x" cannot hide the M64 tiles.
 _SELECTED_BLOBS = {
@@ -62,12 +61,32 @@ _SELECTED_BLOBS = {
         r"^fmha_fwd_d192_bf16_batch_b128x64x.*_nbias_mg_lse_",
         "GenericMask",
     ),
-    "d192_n128_index_causal": (
+    "d192_n128_countdown_causal": (
         r"^fmha_fwd_d192_bf16_batch_b128x128x.*_nbias_mc_lse_",
         "CausalMask",
     ),
     "d192_n64_fp16_causal": (
         r"^fmha_fwd_d192_fp16_batch_b128x64x.*_nbias_mc_nlse_",
+        "CausalMask",
+    ),
+    "d192_n96_group_causal": (
+        r"^fmha_fwd_d192_bf16_group_b128x96x.*_nbias_mc_lse_",
+        "CausalMask",
+    ),
+    "d64_m64_n256_causal": (
+        r"^fmha_fwd_d64_bf16_group_b64x256x.*_nbias_mc_lse_",
+        "CausalMask",
+    ),
+    "d128_m64_n256_causal": (
+        r"^fmha_fwd_d128_bf16_group_b64x256x.*_nbias_mc_lse_",
+        "CausalMask",
+    ),
+    "d192_m64_n64_causal": (
+        r"^fmha_fwd_d192_bf16_group_b64x64x.*_nbias_mc_lse_",
+        "CausalMask",
+    ),
+    "d192_m64_n128_causal": (
+        r"^fmha_fwd_d192_bf16_group_b64x128x.*_nbias_mc_lse_",
         "CausalMask",
     ),
 }
@@ -195,11 +214,60 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
     def test_d192_n64_countdown_window(self):
         self.check("d192_n64_countdown_window")
 
-    def test_d192_n128_index_causal(self):
-        self.check("d192_n128_index_causal")
+    def test_d192_n128_countdown_causal(self):
+        self.check("d192_n128_countdown_causal")
 
     def test_d192_n64_fp16_causal(self):
         self.check("d192_n64_fp16_causal")
+
+    def test_d192_n96_group_causal(self):
+        self.check("d192_n96_group_causal")
+
+    def test_d64_m64_n256_causal(self):
+        self.check("d64_m64_n256_causal")
+
+    def test_d128_m64_n256_causal(self):
+        self.check("d128_m64_n256_causal")
+
+    def test_d192_m64_n64_causal(self):
+        self.check("d192_m64_n64_causal")
+
+    def test_d192_m64_n128_causal(self):
+        self.check("d192_m64_n128_causal")
+
+    def test_index_loop_generic_mask_sink_instantiation(self):
+        sink_src = self.blob_dir / "index_loop_generic_mask_sink.cpp"
+        sink_src.write_text(
+            """#include "fmha_fwd.hpp"
+using Shape = ck_tile::TileFmhaShape<ck_tile::sequence<128, 128, 32, 128, 32, 192>,
+                                     ck_tile::sequence<4, 1, 1>,
+                                     ck_tile::sequence<16, 16, 32>,
+                                     ck_tile::sequence<4, 1, 1>,
+                                     ck_tile::sequence<16, 16, 32>,
+                                     true>;
+using Traits = ck_tile::TileFmhaTraits<true, true, true, true, false,
+                                       ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                                       false, true, false,
+                                       ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE,
+                                       1, false, true>;
+using Problem = ck_tile::BlockFmhaPipelineProblem<
+    ck_tile::bf16_t, ck_tile::bf16_t, ck_tile::bf16_t, float, float, ck_tile::bf16_t,
+    std::uint8_t, float, ck_tile::bf16_t, float, ck_tile::bf16_t, Shape, false,
+    ck_tile::ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+    ck_tile::GenericAttentionMask<true, true>, false, Traits>;
+using Policy = ck_tile::FmhaTdmSchedPolicyFor<Problem>;
+static_assert(!Policy::UseCountdownLoop<Problem>());
+using Pipeline = ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Problem, Policy>;
+using Epilogue = ck_tile::Default2DEpilogue<
+    ck_tile::Default2DEpilogueProblem<float, ck_tile::bf16_t, true, true>>;
+using Kernel = ck_tile::FmhaFwdKernel<Pipeline, Epilogue>;
+__global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kernel{}(kargs); }
+""",
+            encoding="utf-8",
+        )
+        result = self.compile_blob(sink_src)
+        errors = "\n".join(_ERROR_LINE.findall(result.stdout)[:10])
+        self.assertEqual(result.returncode, 0, errors or result.stdout[-4000:])
 
 
 if __name__ == "__main__":

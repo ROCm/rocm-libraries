@@ -142,8 +142,10 @@ struct FmhaTdmSchedMode
     static constexpr bool kPostSoftmaxFragmentRescale =
         !kEarlyOutputRescale && !kStreamOutputRescale;
     static constexpr bool kDeferTensorReady = Policy::template DeferTensorReady<Problem>();
+    static constexpr bool kFuseNextKBarrier = Policy::template FuseNextKBarrier<Problem>();
     static constexpr bool kIsLegal =
         !(kEarlyOutputRescale && kStreamOutputRescale) &&
+        (!kFuseNextKBarrier || kDeferTensorReady) &&
         Policy::Schedule::kNumQkStages == Geometry::kQkStages &&
         Policy::Schedule::kNumPvStages == Geometry::kPvStages &&
         Policy::Schedule::kQkWmmasPerStage == Geometry::kQkWmmasPerStage &&
@@ -400,7 +402,7 @@ struct FmhaTdmSchedSequentialTileSchedule
     {
         static_assert(Mode::kIsLegal);
         part01();
-        if constexpr(Mode::kDeferTensorReady)
+        if constexpr(Mode::kDeferTensorReady && !Mode::kFuseNextKBarrier)
             wait_v();
         if constexpr(Mode::kEarlyOutputRescale)
             static_for<0, Mode::SelectedPolicy::OutputFragments::kNumFragments, 1>{}(
@@ -409,6 +411,16 @@ struct FmhaTdmSchedSequentialTileSchedule
         if constexpr(Mode::kPostSoftmaxFragmentRescale)
             static_for<0, Mode::SelectedPolicy::OutputFragments::kNumFragments, 1>{}(
                 [&](auto ordinal) { rescale(ordinal); });
+    }
+
+    template <typename Mode, typename WaitV, typename SyncAndLoadNextK>
+    CK_TILE_HOST_DEVICE static constexpr void RunNextK(WaitV&& wait_v,
+                                                       SyncAndLoadNextK&& sync_and_load_next_k)
+    {
+        static_assert(Mode::kIsLegal);
+        if constexpr(Mode::kDeferTensorReady && Mode::kFuseNextKBarrier)
+            wait_v();
+        sync_and_load_next_k();
     }
 
     template <typename Mode, index_t Stage, typename RescaleEmitter>

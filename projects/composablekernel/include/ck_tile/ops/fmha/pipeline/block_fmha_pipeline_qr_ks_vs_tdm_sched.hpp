@@ -116,10 +116,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr bool kUsesBatchLocalCausalOrder =
         Geometry::kHeadDimQK == 64 || Geometry::kHeadDimQK == 128;
     static constexpr index_t kBlockPerCu = Policy::kBlockPerCu;
-    // Q is staged in the K1 slot so Q, K0 and V0 load together.
-    static constexpr bool kOverlapQKVPrologue =
-        Geometry::kHeadDimQK == 128 && Geometry::kN == 128 &&
-        Policy::template GetSmemSizeQ<Problem>() <= Policy::kKFootprintBytes;
+    // Q is staged in the K1 slot so Q, K0 and V0 load together when selected by Policy.
+    static constexpr bool kOverlapQKVPrologue = Policy::template OverlapQKVPrologue<Problem>();
 
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     using QKBlockGemm = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
@@ -173,10 +171,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     }
 
     // Per-pixel mask with the bounds of each score row formed once (see ApplyRowRangeMask). Sink
-    // tokens and the generic mask keep the per-element predicate. The row ranges follow
-    // IsOutOfBoundUnsigned for every head dim.
+    // tokens keep the per-element predicate. The row ranges follow GetRowRangeUnsigned for both
+    // SimplifiedGenericAttentionMask<true> and GenericAttentionMask<true, IsLocal>.
     static constexpr bool kRowRangeMask =
-        !kHasSink && std::is_same_v<FmhaMask, SimplifiedGenericAttentionMask<true>>;
+        !kHasSink && FmhaMask::IsMasking &&
+        (std::is_same_v<FmhaMask, SimplifiedGenericAttentionMask<true>> ||
+         is_generic_attention_mask_v<FmhaMask>);
 
     // Causal/window mask of one score tile: each row's valid key range is formed once, so every
     // element costs one add, one unsigned compare and one select.
@@ -252,7 +252,6 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
 
         using SaccBlockTileType = decltype(gemm_0.MakeCBlockTile());
-        auto s_acc              = SaccBlockTileType{};
 
         // reduction function for softmax
         const auto f_max        = [](auto e0, auto e1) { return max(e0, e1); };
@@ -454,16 +453,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             integer_divide_ceil(physical_seqlen_k_end - physical_seqlen_k_start, kN0) +
             num_sink_loop;
 
-        constexpr bool kUseCountdownLoop = Policy::template UseCountdownLoop<Problem>();
-        // The V TDM issue recomputes its clamped global stride locally (fewer long-lived SGPRs).
-        // Tied to the countdown loop for BF16 N128/V128: D128 with and without a mask. D192 N128
-        // is excluded with the countdown loop; without the countdown loop it was not measured.
-        constexpr bool kRematerializeVStride =
-            kUseCountdownLoop && kN0 == 128 && kN1 == 128 && std::is_same_v<VDataType, bf16_t>;
-        bool even_buffer           = true;
-        index_t i_total_loops      = 0;
-        index_t remaining_loops    = num_total_loop;
-        constexpr index_t k1_loops = kN0 / kK1;
+        constexpr bool kUseCountdownLoop     = Policy::template UseCountdownLoop<Problem>();
+        constexpr bool kRematerializeVStride = Policy::template RematerializeVStride<Problem>();
+        bool even_buffer                     = true;
+        index_t i_total_loops                = 0;
+        index_t remaining_loops              = num_total_loop;
+        constexpr index_t k1_loops           = kN0 / kK1;
 
         static_assert(1 <= k1_loops);
 
@@ -551,6 +546,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                             KDataType* __restrict__ v_lds_write_ptr,
                             KDataType* __restrict__ v_lds_read_ptr) {
             typename Policy::PreparedLdsReadContext prepared_lds_reads{};
+            SaccBlockTileType s_acc;
 
             decltype(load_tile_transpose(v_lds_read_window)) v_tile;
             [[maybe_unused]] float pv_output_scale_m0 = 1.0f;
@@ -583,12 +579,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 Schedule::template RunPvStagePrelude<Mode, decltype(stage)::value>(
                     [&](auto ordinal) { rescale_fragment(ordinal); });
 
-                // V slices of the last Policy::kWmmaSourceKeepDepth WMMAs of this stage (see
-                // Policy::KeepFragmentAlive; pv_keep_b the newest).
-                constexpr index_t kKeepDepth = Policy::kWmmaSourceKeepDepth;
+                // Keep both V (SRC0) and P (SRC1) slices of recent WMMAs alive across adjacent LDS
+                // reads so register reuse does not trigger s_wait_alu va_vdst(0) WAR drains.
+                constexpr index_t kKeepDepth = Policy::template GetWmmaSourceKeepDepth<Problem>();
+                constexpr index_t kPvW       = Schedule::kPvWmmasPerStage;
+                constexpr index_t kHalfW     = kPvW / BlockGemm::MIterPerWarp;
                 [[maybe_unused]] BWarpTensor pv_keep_b;
                 [[maybe_unused]] BWarpTensor pv_keep_b2;
                 [[maybe_unused]] BWarpTensor pv_keep_b3;
+                [[maybe_unused]] BWarpTensor pv_keep_b4;
+                [[maybe_unused]] AWarpTensor pv_keep_a0;
+                [[maybe_unused]] AWarpTensor pv_keep_a1;
                 auto emit_wmma = [&](auto, auto wmma) {
                     constexpr index_t ordinal = decltype(wmma)::value;
                     if constexpr(kKeepDepth >= 1 && ordinal > 0)
@@ -597,6 +598,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
                     if constexpr(kKeepDepth >= 3 && ordinal > 2)
                         Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
+                    if constexpr(kKeepDepth >= 4 && ordinal > 3)
+                        Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
+                    if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 &&
+                                 ordinal >= kHalfW && ordinal < kHalfW + kKeepDepth)
+                        Policy::KeepFragmentAlive(pv_keep_a0.get_thread_buffer());
                     constexpr index_t d_msb       = ordinal / Policy::OutputFragments::kNumN;
                     constexpr index_t n           = ordinal % Policy::OutputFragments::kNumN;
                     constexpr index_t m_iter      = d_msb / 2;
@@ -619,11 +625,18 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     WarpGemm{}(c_warp_tensor, a_warp_tensor, b_warp_tensor);
                     o_acc.at(wmma) =
                         c_warp_tensor.get_thread_buffer().template get_as<fp32x8_t>(number<0>{});
+                    if constexpr(kKeepDepth >= 4 && ordinal > 2)
+                        pv_keep_b4 = pv_keep_b3;
                     if constexpr(kKeepDepth >= 3 && ordinal > 1)
                         pv_keep_b3 = pv_keep_b2;
                     if constexpr(kKeepDepth >= 2 && ordinal > 0)
                         pv_keep_b2 = pv_keep_b;
                     pv_keep_b = b_warp_tensor;
+                    if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 &&
+                                 ordinal == kHalfW - 1)
+                        pv_keep_a0 = a_warp_tensor;
+                    if constexpr(kKeepDepth >= 1 && ordinal == kPvW - 1)
+                        pv_keep_a1 = a_warp_tensor;
                 };
 
                 auto emit_rescale = [&](auto ordinal) {
@@ -639,9 +652,20 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     Policy::KeepFragmentAlive(pv_keep_b2.get_thread_buffer());
                 if constexpr(kKeepDepth >= 3 && Schedule::kPvWmmasPerStage > 2)
                     Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
+                if constexpr(kKeepDepth >= 4 && Schedule::kPvWmmasPerStage > 3)
+                    Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
+                if constexpr(kKeepDepth >= 1)
+                    Policy::KeepFragmentAlive(pv_keep_a1.get_thread_buffer());
             };
 
-            auto run_pv = [&](const auto& p_tile) {
+            auto run_pv = [&](const auto& p_tile_in) {
+                auto p_tile = p_tile_in;
+                if constexpr(Policy::kMaterializePvOperandA)
+                {
+                    Policy::MaterializeFragment(p_tile.get_thread_buffer());
+                    __builtin_amdgcn_sched_barrier(0);
+                }
+                Policy::EnterPvWavePriority();
                 if constexpr(1 < k1_loops)
                 {
                     static_for<0, k1_loops - 1, 1>{}([&](auto i_k1) {
@@ -708,8 +732,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             };
 
             auto run_qk = [&] {
-                // STAGE 1, QK gemm
-                clear_tile(s_acc); // initialize C
+                // STAGE 1, QK gemm (every slice of s_acc is overwritten by set_slice_tile below)
                 constexpr auto gemm_0_su  = Policy::template GetQKBlockGemmSu<Problem>();
                 auto k_lds_su_read_window = make_tile_window(
                     k_lds_read_view,
@@ -758,6 +781,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             };
 
             auto process_score = [&]() {
+                Policy::EnterScoreWavePriority();
                 // QK scores are ready for bias, masking, and softmax.
                 // STAGE 2: scale_s, add bias (prefill path, mirrors baseline)
                 if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
@@ -951,10 +975,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                   std::is_same_v<SMPLComputeDataType, float>);
                     float delta_m0;
                     float delta_m1;
+                    bool need_rescale_m0 = true;
+                    bool need_rescale_m1 = true;
                     Schedule::template RunSplitSoftmax<Mode>(
                         [&]() {
-                            Policy::template RunSplitSoftmaxPart01<Problem>(
-                                s_new, m, scale_s, delta_m0, delta_m1);
+                            Policy::template RunSplitSoftmaxPart01<Problem>(s_new,
+                                                                            m,
+                                                                            scale_s,
+                                                                            delta_m0,
+                                                                            delta_m1,
+                                                                            need_rescale_m0,
+                                                                            need_rescale_m1);
                         },
                         [&]() { s_wait_tensorcnt_barrier<Policy::kVPrefetchTensorCount>(); },
                         [&](auto ordinal) {
@@ -964,11 +995,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                             const float scale_m1 = Mode::kEarlyOutputRescale
                                                        ? SplitSoftmax::Exp2(delta_m1)
                                                        : pv_output_scale_m1;
-                            Policy::template RescaleOutputFragment<decltype(ordinal)::value>(
-                                o_acc, scale_m0, scale_m1);
+                            Policy::template RescaleOutputFragmentWithSkip<
+                                decltype(ordinal)::value>(
+                                o_acc, scale_m0, scale_m1, need_rescale_m0, need_rescale_m1);
                         },
                         [&](auto) {
-                            Policy::template RunSplitSoftmaxPart2AndGetScale<Problem>(
+                            Policy::template RunSplitSoftmaxPart2AndGetScale<Problem, true>(
                                 s_new,
                                 m,
                                 l,
@@ -984,21 +1016,28 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             };
 
             auto load_next_k = [&]() {
-                // Fixed boundary: the next K TDM transfer follows softmax.
-                block_sync_lds<v_lds_insts>();
-                // The K transfer here feeds iteration i+2, beyond the already prefetched K1.
-                if constexpr(kHasSink)
-                {
-                    if(i_total_loops == num_sink_loop - 2 && i_total_loops + 2 < num_total_loop)
-                        move_tile_window(k_dram_window,
-                                         {physical_seqlen_k_start - sink_seq_end, 0});
-                }
-                move_tile_window(k_dram_window, {kN0, 0});
-                k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_write_ptr);
-                load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+                Schedule::template RunNextK<Mode>(
+                    [&]() { s_wait_tensorcnt<Policy::kVPrefetchTensorCount>(); },
+                    [&]() {
+                        // Fixed boundary: the next K TDM transfer follows softmax.
+                        block_sync_lds<v_lds_insts>();
+                        // The K transfer here feeds iteration i+2, beyond the already prefetched
+                        // K1.
+                        if constexpr(kHasSink)
+                        {
+                            if(i_total_loops == num_sink_loop - 2 &&
+                               i_total_loops + 2 < num_total_loop)
+                                move_tile_window(k_dram_window,
+                                                 {physical_seqlen_k_start - sink_seq_end, 0});
+                        }
+                        move_tile_window(k_dram_window, {kN0, 0});
+                        k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_write_ptr);
+                        load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+                    });
             };
 
             auto advance_iteration = [&]() {
+                Policy::EnterQkWavePriority();
                 // Fixed boundary: wait for the next K tile before advancing.
                 s_wait_tensorcnt_barrier<Policy::kKPrefetchTensorCount>();
             };
@@ -1014,6 +1053,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         }; // mainloop
 
         const index_t num_pipeline_loop = num_total_loop;
+        Policy::EnterQkWavePriority();
         do
         {
             bool is_even_loop    = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
@@ -1036,6 +1076,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 i_total_loops++;
             }
         } while(kUseCountdownLoop ? remaining_loops > 0 : i_total_loops < num_pipeline_loop);
+        Policy::ExitMainloopWavePriority();
+        Policy::FinalizeRowSum(l);
 
         // Reconstruct the CK tensor only at the final normalization boundary.
         auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
