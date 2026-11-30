@@ -88,6 +88,7 @@ def test_paths_outside_logic_and_validators_select_nothing(script, project, tmp_
         "projects/hipblaslt/tensilelite/tox.ini",
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/logic_corpus.py",
         ".github/workflows/component-ci-logic-corpus.yml",
+        "projects/hipblaslt/tensilelite/tensilelite/KernelWriterAssembly.py",
     )
     assert script._changed_architectures(project, listFile) == set()
 
@@ -99,6 +100,15 @@ def test_paths_outside_logic_and_validators_select_nothing(script, project, tmp_
         "projects/hipblaslt/tensilelite/tensilelite/logic/known_bugs.yaml",
         "projects/hipblaslt/tensilelite/tensilelite/CustomYamlLoader.py",
         "projects/hipblaslt/scripts/run_tensile_logic_check.py",
+        # Code outside logic/ that --check-all validates with (ROCM-33914).
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/MatrixInstruction.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/WorkGroup.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
     ],
 )
 def test_a_changed_validator_checks_everything(script, tmp_path, validator):

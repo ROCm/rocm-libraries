@@ -260,12 +260,16 @@ The hermetic suite
 changes only logic YAML triggers no TensileLite lane, and the build-wired `--check-all` is scoped to
 the architectures that pull-request builds target. `Component CI: hipBLASLt Logic Corpus`
 ([`component-ci-logic-corpus.yml`](../../../.github/workflows/component-ci-logic-corpus.yml)) closes
-both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, the corpus
-test plumbing, or the SolutionUID codec (`tensilelite/SolutionIdGen.py`), and runs
+both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, the code
+they validate with outside `logic/` (`SolutionStructs/Validators/`, `SolutionStructs/Problem.py`,
+`Common/Architectures.py`, `Common/Capabilities.py`, `Common/GlobalParameters.py`,
+`Common/ValidParameters.py` and rocisa's `hardware_caps.hpp`), the corpus test plumbing, or the
+SolutionUID codec (`tensilelite/SolutionIdGen.py`), and runs
 `tox -e logic-corpus`: `TensileLogic --check-all --strict-known-bugs`, then
 every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1`. The check covers the
 architectures whose logic the change touched, whether or not a pull-request build targets them, and
-the whole corpus when a validator or `known_bugs.yaml` changed or on a manual run. (The whole corpus
+the whole corpus when a validator, the code it validates with, or `known_bugs.yaml` changed, or on a
+manual run ([ROCM-33914](https://amd.atlassian.net/browse/ROCM-33914)). (The whole corpus
 takes about half an hour on the lane's four-core runner, which is why it is not the default.) It is CPU-only, on a
 GitHub-hosted runner, and rolls up to the required `Component CI Summary`, so a failure blocks the
 merge ([ROCM-33834](https://amd-hub.atlassian.net/browse/ROCM-33834)).

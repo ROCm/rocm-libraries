@@ -54,14 +54,24 @@ COMPONENTS = {
     ],
     # The logic corpus is tuning data outside tensilelite/, so a change to it
     # alone triggers no TensileLite lane. This one validates the whole corpus
-    # and runs the unit tests that read it; the validator, the tests' corpus
-    # plumbing, and the SolutionUID codec that the uniqueness test reads
-    # trigger it too.
+    # and runs the unit tests that read it; the validator, the code it
+    # validates with, the tests' corpus plumbing, and the SolutionUID codec
+    # that the uniqueness test reads trigger it too.
     "hipblaslt_logic_corpus": [
         "projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic/**",
         "projects/hipblaslt/scripts/run_tensile_logic_check.py",
         "projects/hipblaslt/tensilelite/tensilelite/logic/**",
         "projects/hipblaslt/tensilelite/tensilelite/CustomYamlLoader.py",
+        # What --check-all validates with outside logic/. Keep in step with
+        # the validators in run_tensile_logic_check.py, which check the whole
+        # corpus when one of these changes.
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/**",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/logic_corpus.py",
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
         "test_solution_uid_uniqueness.py",

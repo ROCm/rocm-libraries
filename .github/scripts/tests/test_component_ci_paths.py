@@ -49,6 +49,36 @@ class ComponentCIPathsTest(unittest.TestCase):
         )
 
 
+class LogicCorpusSelectionTest(unittest.TestCase):
+    # Code outside logic/ that TensileLogic --check-all validates with. A change
+    # to one can reject or accept logic for an architecture that no
+    # pull-request build targets (ROCM-33914).
+    CHECK_ALL_DEPENDENCIES = [
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
+        "MatrixInstruction.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
+        "WorkGroup.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+    ]
+
+    def test_check_all_dependency_runs_logic_corpus(self):
+        for path in self.CHECK_ALL_DEPENDENCIES:
+            with self.subTest(path=path):
+                changed = detect_changed_components({path})
+                self.assertTrue(changed["hipblaslt_logic_corpus"])
+
+    def test_other_tensilelite_code_skips_logic_corpus(self):
+        path = "projects/hipblaslt/tensilelite/tensilelite/KernelWriterAssembly.py"
+        changed = detect_changed_components({path})
+        self.assertFalse(changed["hipblaslt_logic_corpus"])
+        self.assertTrue(changed["tensilelite_coverage"])
+
+
 class MiopenProseSelectionTest(unittest.TestCase):
     DOCS = {
         "projects/miopen/README.md",
