@@ -81,7 +81,6 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_ABSOLUTE, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
-from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
@@ -93,6 +92,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -926,6 +926,20 @@ def _usesFp8LdsConfig(dtype, state):
     path: this module is shared with hipBLASLt, whose int8 kernels must not move.
     """
     return dtype.is8bitFloat() or (bool(state["ProblemType"]["Sparse"]) and dtype.isInt8())
+
+
+def _defaultVectorWidth(regPerElem):
+  """Starting auto VectorWidth: elements per dword, halved to a power of two.
+
+  F6/BF6 pack 21 elements per dword (4 // 0.1875), and halving from 21 gives
+  10 and 5, which are not powers of two. Skipping those keeps every
+  power-of-two width the old search could reach (F6 still lands on 2), so only
+  the other choices change.
+  """
+  vw = max(1, int(4 // regPerElem))
+  while vw & (vw - 1):
+    vw //= 2
+  return vw
 
 
 class Solution(collections.abc.Mapping):
@@ -3482,7 +3496,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -3497,7 +3511,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthB"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -3693,7 +3707,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthA"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -3721,7 +3735,7 @@ class Solution(collections.abc.Mapping):
     if state["VectorWidthB"] == -1:
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
-        optVW = int(4 // regPerElem)
+        optVW = _defaultVectorWidth(regPerElem)
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -3920,6 +3934,14 @@ class Solution(collections.abc.Mapping):
         state,
         isaInfoMap[isa].asmCaps,
         printRejectionReason):
+      return
+
+    if state["TDMStoreInst"] and not isaInfoMap[isa].asmCaps["HasTDM"]:
+      reject(state, printRejectionReason, "TDMStoreInst requires asmCaps HasTDM")
+      return
+    tdmStoreReject = tdmStoreRejectReason(state)
+    if tdmStoreReject:
+      reject(state, printRejectionReason, tdmStoreReject)
       return
 
     tdmInst: int = state["TDMInst"]
@@ -4583,6 +4605,10 @@ class Solution(collections.abc.Mapping):
     # audited configs -- exactly 40 both times. Anything in 29..52 reproduces both
     # bounds, so there is roughly a fifth of a k-tile of margin either side.
     storeOverhead = 40
+    # With TDMStoreInst on the NonEdge store goes through the TDM block, which holds one more VGPR:
+    # the staged tile's base.
+    if state.get("TDMStoreInst", False):
+      storeOverhead += 1
     slack = (isaInfoMap[isa].regCaps["MaxVgpr"] - valuC
              - elementsPerThread * vgprsPerElement - storeOverhead)
     if slack < residentPerKTile:
@@ -6226,6 +6252,32 @@ class Solution(collections.abc.Mapping):
       # own its free0 elements in pairs. The divisibility check below turns an
       # incompatible VectorWidthA into a rejection.
       state["StoreVectorWidth"] = max(state["StoreVectorWidth"], 2)
+
+    # On matrix-instruction kernels, a VectorWidth that is not a power of two
+    # generates kernels that compute wrong results (seen on gfx1250 with 3, 5
+    # and 6), and the store coordinate code multiplies by VectorWidthA with a
+    # log2-based shift. The config validator still allows 3 and 6, and TDM
+    # kernels whose LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad
+    # check that would otherwise reject them. WaveTileContiguousA lays out the
+    # A wave tile without VectorWidthA, so it is exempt.
+    if state["EnableMatrixInstruction"]:
+      for tc in ("A", "B"):
+        vw = state["VectorWidth%s" % tc]
+        if tc == "A" and state.get("WaveTileContiguousA"):
+          continue
+        if vw < 1 or (vw & (vw - 1)) != 0:
+          reject(state, printRejectionReason,
+                 "VectorWidth%s %u is not a power of two" % (tc, vw))
+          return
+
+    # The epilogue load/store encoders and the halved edge-store widths in
+    # NotLocalFullTileElements only handle power-of-two vector widths.
+    svw = state["StoreVectorWidth"]
+    if svw < 1 or (svw & (svw - 1)) != 0:
+      reject(state, printRejectionReason,
+             "StoreVectorWidth %u is not a power of two (VectorWidthA=%u)"
+             % (svw, state["VectorWidthA"]))
+      return
 
     if state.get("WaveTileContiguousA") and state["EnableMatrixInstruction"]:
       nativeStoreWidth = 1 if state["SourceSwap"] else state["MIOutputVectorWidth"]
@@ -7891,7 +7943,16 @@ class Solution(collections.abc.Mapping):
       state["LdsOffsetBias"] = epilogueOffset
       state["LdsOffsetBiasNonGSU"] = epilogueOffset
       state["LdsOffsetBiasGSU"] = epilogueOffset
-    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize)
+    # The TDM block stages the D tile from a 256-byte boundary after the LDS that is live while it is
+    # written, the vectors, which every store batch reads. The tile lies over the main-loop buffers: every
+    # wave is done with them before the tile is staged, and tdmStoreRejectReason rejects
+    # PrefetchAcrossPersistent, whose next tile's loads would write them during the epilogue.
+    tdmStoreBytes = tdmStoreLdsBytes(state)
+    assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
+    liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
+    state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
+    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+    ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes
     if state["ProblemType"]["OutputAmaxD"]:
@@ -7939,7 +8000,10 @@ class Solution(collections.abc.Mapping):
     state["LdsNumBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
-      reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS" % ( ldsSize, state["MaxLDS"]))
+      ldsWhy = ""
+      if tdmStoreBytes:
+        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
+      reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
       return
@@ -8047,12 +8111,6 @@ class Solution(collections.abc.Mapping):
       if state["LoopIters"] - (state["PrefetchLocalRead"] * wlrMultiple) < 0 :
         reject(state, printRejectionReason, "with PrefetchLocalRead %u LoopIters %u LocalReadVectorWidthB %u, not enough LoopIters to prefetch %ux%u iterations, " \
           % (state["PrefetchLocalRead"],state["LoopIters"],state["LocalReadVectorWidthB"], state["PrefetchLocalRead"] , wlrMultiple) )
-
-    # Only the gfx1250 MX scale-VGPR interleave reads MXScaleVgprInterleaveExtraVgpr.
-    if state["MXScaleVgprInterleaveExtraVgpr"] and not (
-        state["ISA"][:2] == (12, 5) and state["ProblemType"]["MXBlockA"] and state["ProblemType"]["MXBlockB"]):
-      reject(state, printRejectionReason, "MXScaleVgprInterleaveExtraVgpr requires gfx1250 with MX scales on both A and B")
-      return
 
     if state["PrefetchGL2"] == 0:
       state["PrefetchGL2Inc64Bit"] = False
@@ -8340,6 +8398,11 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "packedC0 Assembly requires AF0EM>=VectorWidth or not VectorStore (for stores)")
 
+    tdmStoreReject = tdmStoreVectorRejectReason(state)
+    if tdmStoreReject:
+      reject(state, printRejectionReason, tdmStoreReject)
+      return
+
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     state["AssignedDerivedParameters"] = True
 
@@ -8548,12 +8611,6 @@ class Solution(collections.abc.Mapping):
       kMax = Solution.rapMaxResidentKTiles(
           state, problemType, isa, isaInfoMap, packedC0, packedC1)
       state["_RAPNumResidentKTiles"] = max(state["PrefetchGlobalRead"] + 1, kMax or 0)
-
-    # MXScaleVgprInterleaveExtraVgpr only changes the scale layout when the conflict-free layout does not
-    # fit the default VGPR span. Elsewhere True builds the same kernel as False under another name, so fold
-    # it into False (undecidable cases keep True). Last, so every derived input is final.
-    if state["MXScaleVgprInterleaveExtraVgpr"] and extraVgprMatters(state, isaInfoMap[isa]) is False:
-      state["MXScaleVgprInterleaveExtraVgpr"] = False
 
   ########################################
   @ staticmethod
