@@ -27,7 +27,8 @@ GlobalParameters:
 BenchmarkProblems:
   #######################################
   # TN - MXF8F4SS Block32, E8, TDMFuse sweep with an equal PrefetchGlobalReadA/B pair
-  # (divergent and auto pairs: decouple_pgr_gfx1250.yaml)
+  # (divergent and auto pairs: decouple_pgr_gfx1250.yaml, decouple_pgr_cluster_gfx1250.yaml and
+  # decouple_pgr_persistent_gfx1250.yaml)
   #######################################
   -
     - # ProblemType, TN
