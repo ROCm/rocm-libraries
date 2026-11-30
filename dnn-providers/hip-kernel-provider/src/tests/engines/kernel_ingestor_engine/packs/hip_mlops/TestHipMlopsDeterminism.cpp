@@ -72,8 +72,9 @@
  * same plan, so nothing here should depend on scheduling; this suite is what holds the engines
  * to that.
  *
- * The suite runs on one device, so it proves the claim for the device it runs on; RFC 0025
- * claims determinism per (graph, configuration, device).
+ * The suite runs on one device, so it proves the claim for the device it runs on. RFC 0025
+ * makes each claim for an engine and a finalized graph, never per configuration or knob, so
+ * the suite runs every knob instance: the claim holds whichever one is chosen.
  */
 namespace
 {
