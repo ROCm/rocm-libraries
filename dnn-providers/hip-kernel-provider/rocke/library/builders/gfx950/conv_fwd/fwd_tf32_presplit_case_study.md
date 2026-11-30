@@ -161,6 +161,30 @@ what is left:
 - No split VALU: a smaller gain than no global reads.
 - Uniform (scalar) k decode in the A/B addresses: within noise.
 
+## Splitting once in global memory: the filter image
+
+The pre-split store still splits an element once per load: a filter element
+once per M tile, an input element once per filter tap and N tile. A kernel
+built with `tf32_global_presplit_b` (`gpsb`) reads the filter's pre-split
+image instead, written by the `conv_tf32_presplit` pre-pass: per chunk of the
+loader's vector width, the bf16 `big` halves then the `small` halves, in the
+fp32 chunk's own bytes. The loader's addressing, bounds and buffer sizes are
+the fp32 ones; the store takes the loaded vector apart (two bitcasts) instead
+of splitting it. The halves are the same values and the MFMA order is
+unchanged, so the result is bit-for-bit the in-kernel split's.
+
+- The pre-pass is one 16-byte load and one 16-byte store per thread, at the
+  copy rate of the tensor. For the filter that is small and, in real use,
+  cacheable across calls; the benchmark runs and times it on every launch and
+  `--verify` checks the whole sequence.
+- Pre-splitting the input as well (`gpsa`) removes the rest of the split, but
+  its pre-pass moves the whole activation tensor once more: on the large
+  layers it costs about what the kernel saves, so the AOT grid builds the
+  filter-only twin (next to every 16-byte register-staged TF32 kernel and
+  variant, split-K included). The spec and identity still take both.
+- On the smallest layers the extra launch is visible; the ranking keeps the
+  plain kernel there.
+
 ## Not taken
 
 - A row pad of 4 (conflict-free `32x32x16` fragment reads): no gain.
@@ -177,6 +201,7 @@ what is left:
   `sched_group_barrier` patterns: no gain.
 - Async DMA kernels keep the emulated path: the tile lands in LDS without a
   register stop to split it in.
+- The both-operand global pre-split twin in the AOT grid (see above).
 
 ## Replay
 
@@ -190,6 +215,7 @@ python3 -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache <cach
 rocprofv3 --pmc SQ_VALU_MFMA_BUSY_CYCLES SQ_ACTIVE_INST_VALU SQ_WAVE_CYCLES -d prof -o run -- \
     python3 -m benchmarks.common.benchmark_implicit_gemm_conv --run-from-cache <cache> \
     --arch gfx950 --dtype tf32 --miopen-file one_case.txt --kernels-file one_kernel.txt
-python3 -m pytest tests/test_conv_fwd_tf32.py
+python3 -m pytest tests/test_conv_fwd_tf32.py tests/test_conv_tf32_presplit.py
+python3 -m pytest tests/test_conv_fwd_correctness.py -k GlobalPresplit
 cd ../platform && python3 tools/check_byte_identity.py --only conv_implicit_gemm
 ```
