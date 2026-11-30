@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import ctypes
 import struct
-from typing import Any, List, Mapping, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Callable, List, Mapping, Sequence
 
 # The scalar kernel-argument types a packer takes, each with its ``struct``
 # format character, its size and its alignment in bytes. A pointer
@@ -31,6 +32,57 @@ SCALAR_ARG_FORMATS: Mapping[str, tuple[str, int, int]] = {
     "i64": ("q", 8, 8),
     "f32": ("f", 4, 4),
 }
+
+
+@dataclass(frozen=True)
+class KernargSlot:
+    """One kernel argument's place in the kernarg buffer: its ``name`` and
+    ``type`` as the signature gives them, its byte ``offset`` (aligned to the
+    argument's own alignment), its ``size`` in bytes and its ``struct`` format
+    character ``fmt``."""
+
+    name: str
+    type: str
+    offset: int
+    size: int
+    fmt: str
+
+
+def kernarg_slots(signature: Sequence[Mapping[str, Any]]) -> tuple[KernargSlot, ...]:
+    """Where each argument of ``signature`` sits in the kernarg buffer, by the
+    AMDGPU kernarg ABI's natural-alignment rule: a pointer or ``i64`` at an
+    8-byte boundary, an ``i32`` or ``f32`` at a 4-byte one. The one layout
+    :func:`pack_args` and :func:`compile_packer` pack.
+
+    Raises ``ValueError`` for an argument type that is neither a pointer
+    (``ptr<...>``) nor one of :data:`SCALAR_ARG_FORMATS`."""
+    slots = []
+    offset = 0
+    for arg in signature:
+        name = str(arg["name"])
+        ty = str(arg["type"])
+        if ty.startswith("ptr<"):
+            fmt_char, size, align = "Q", 8, 8
+        elif ty in SCALAR_ARG_FORMATS:
+            fmt_char, size, align = SCALAR_ARG_FORMATS[ty]
+        else:
+            raise ValueError(f"unsupported kernel arg type {ty!r} for {name}")
+        offset += (-offset) % align
+        slots.append(KernargSlot(name, ty, offset, size, fmt_char))
+        offset += size
+    return tuple(slots)
+
+
+def _slots_format(slots: Sequence[KernargSlot]) -> str:
+    """The little-endian ``struct`` format of ``slots``, with explicit padding
+    bytes before each slot its alignment moved."""
+    parts, end = ["<"], 0
+    for slot in slots:
+        if slot.offset > end:
+            parts.append(f"{slot.offset - end}x")
+        parts.append(slot.fmt)
+        end = slot.offset + slot.size
+    return "".join(parts)
 
 
 def _as_i32_bits(v: int) -> int:
@@ -74,39 +126,29 @@ def pack_args(
 
     Supported types: ``ptr<..., global>``, ``i32``, ``i64``, ``f32``.
     """
-    # The Python struct format is built with no implicit padding;
-    # we insert explicit ``B`` bytes when alignment requires it.
-    fmt_parts: List[str] = ["<"]
+    slots = kernarg_slots(signature)
     packed: List[Any] = []
-    offset = 0
-    for arg in signature:
-        name = str(arg["name"])
-        ty = str(arg["type"])
-        if name not in values:
-            raise KeyError(f"missing kernel arg {name!r}")
-        v = values[name]
-        if ty.startswith("ptr<"):
-            fmt_char, size, align = "Q", 8, 8
-            arg_val: Any = device_pointer(v)
-        elif ty in SCALAR_ARG_FORMATS:
-            fmt_char, size, align = SCALAR_ARG_FORMATS[ty]
-            if ty == "f32":
-                arg_val = float(v)
-            elif ty == "i32":
-                arg_val = _as_i32_bits(int(v))
-            else:
-                arg_val = int(v)
-        else:
-            raise ValueError(f"unsupported kernel arg type {ty!r} for {name}")
-        # Insert padding bytes so this arg lands at its natural alignment.
-        pad = (-offset) % align
-        if pad:
-            fmt_parts.append(f"{pad}x")
-            offset += pad
-        fmt_parts.append(fmt_char)
-        packed.append(arg_val)
-        offset += size
-    return struct.pack("".join(fmt_parts), *packed)
+    for slot in slots:
+        if slot.name not in values:
+            raise KeyError(f"missing kernel arg {slot.name!r}")
+        packed.append(_coercer(slot.type)(values[slot.name]))
+    return struct.pack(_slots_format(slots), *packed)
+
+
+def _i32_bits(v: Any) -> int:
+    return _as_i32_bits(int(v))
+
+
+def _coercer(ty: str) -> Callable[[Any], Any]:
+    """What turns a value into the ``struct`` value of a kernel argument of
+    type ``ty`` (a type :func:`kernarg_slots` took)."""
+    if ty.startswith("ptr<"):
+        return device_pointer
+    if ty == "f32":
+        return float
+    if ty == "i32":
+        return _i32_bits
+    return int
 
 
 def compile_packer(signature: Sequence[Mapping[str, Any]]):
@@ -124,44 +166,17 @@ def compile_packer(signature: Sequence[Mapping[str, Any]]):
     reuse it; the effect is proportionally largest where per-launch
     host work is smallest.
     """
-    fmt_parts: List[str] = ["<"]
-    # plan: (name, kind) with kind in {"ptr", "f32", "i32", "int"} -- the
-    # only per-call work is reading values[name] and coercing by kind.
-    plan: List[Tuple[str, str]] = []
-    offset = 0
-    for arg in signature:
-        name = str(arg["name"])
-        ty = str(arg["type"])
-        if ty.startswith("ptr<"):
-            fmt_char, size, align, kind = "Q", 8, 8, "ptr"
-        elif ty in SCALAR_ARG_FORMATS:
-            fmt_char, size, align = SCALAR_ARG_FORMATS[ty]
-            kind = "f32" if ty == "f32" else ("i32" if ty == "i32" else "int")
-        else:
-            raise ValueError(f"unsupported kernel arg type {ty!r} for {name}")
-        pad = (-offset) % align
-        if pad:
-            fmt_parts.append(f"{pad}x")
-            offset += pad
-        fmt_parts.append(fmt_char)
-        plan.append((name, kind))
-        offset += size
-    packer_struct = struct.Struct("".join(fmt_parts))
+    slots = kernarg_slots(signature)
+    # The only per-call work is reading values[name] and coercing it.
+    plan = [(slot.name, _coercer(slot.type)) for slot in slots]
+    packer_struct = struct.Struct(_slots_format(slots))
 
     def packer(values: Mapping[str, Any]) -> bytes:
         out: List[Any] = []
-        for name, kind in plan:
+        for name, coerce in plan:
             if name not in values:
                 raise KeyError(f"missing kernel arg {name!r}")
-            v = values[name]
-            if kind == "ptr":
-                out.append(device_pointer(v))
-            elif kind == "f32":
-                out.append(float(v))
-            elif kind == "i32":
-                out.append(_as_i32_bits(int(v)))
-            else:
-                out.append(int(v))
+            out.append(coerce(values[name]))
         return packer_struct.pack(*out)
 
     return packer
