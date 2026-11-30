@@ -768,7 +768,6 @@ inline std::vector<KernelArgument> withBiasTail(const AttentionDenseTestArch& ar
         signature.end(), bias.begin() + static_cast<std::ptrdiff_t>(DENSE_SHAPE_COUNT), bias.end());
     return signature;
 }
-}
 
 /// A KPACK descriptor for @p arch's engine recording @p signature, carrying the completed
 /// D128 metadata prepare() reads: head_size and the (@p blockM, @p blockN) tile.
