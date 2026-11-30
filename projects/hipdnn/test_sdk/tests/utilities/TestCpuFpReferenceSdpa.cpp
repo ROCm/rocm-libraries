@@ -2261,7 +2261,7 @@ void expectSinkGradientsMatchFiniteDifferences(const SinkGradCase& c)
                                      .setDropout(keepMaskPtr, dropoutScale, dropoutScaleInv)
                                      .setSink(&sink, &dSink));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         fwd();
         return computeDotProductLoss(dO, o);
     };

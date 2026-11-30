@@ -588,8 +588,8 @@ TEST_F(TestSdpaBwdOperationFromNode, GetAttributeWorksAfterFromNode)
 
 TEST_F(TestSdpaBwdOperationFromNode, GetAttributeReadsSinkRngDeterministicAndSeqLenAfterFromNode)
 {
-    auto node = createAllNode();
-    auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
+    const auto node = createAllNode();
+    const auto desc = SdpaBwdOperationDescriptor::fromNode(node, _tensorMap);
 
     bool deterministic = false;
     int64_t count = 0;

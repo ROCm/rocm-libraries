@@ -715,7 +715,7 @@ std::vector<uint8_t> buildSdpaBwdGraphBuffer(bool withSink)
     {
         attrs.sink_token_tensor_uid = SINK_UID;
     }
-    auto sdpaAttrs = fb::CreateSdpaBackwardAttributes(builder, &attrs);
+    const auto sdpaAttrs = fb::CreateSdpaBackwardAttributes(builder, &attrs);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -724,14 +724,14 @@ std::vector<uint8_t> buildSdpaBwdGraphBuffer(bool withSink)
                              fb::NodeAttributes::SdpaBackwardAttributes,
                              sdpaAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};

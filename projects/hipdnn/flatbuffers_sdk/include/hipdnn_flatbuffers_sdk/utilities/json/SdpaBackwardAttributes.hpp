@@ -76,7 +76,8 @@ inline auto to<data_objects::SdpaBackwardAttributes>(flatbuffers::FlatBufferBuil
     auto& params = entry.at("parameters");
 
     // Reads an optional int64 key that older bundle JSONs do not carry: absent or null yields nullopt.
-    auto optionalInt64 = [](const nlohmann::json& obj, const char* key) -> std::optional<int64_t> {
+    const auto optionalInt64
+        = [](const nlohmann::json& obj, const char* key) -> std::optional<int64_t> {
         if(!obj.contains(key) || obj.at(key).is_null())
         {
             return std::nullopt;

@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hipdnn_frontend::detail
@@ -723,11 +724,15 @@ inline Error validateSdpaSinkTensor(const std::shared_ptr<graph::TensorAttribute
         return {};
     }
     const auto& dims = tensor->get_dim();
-    HIPDNN_RETURN_IF_TRUE(dims.size() != 4 || dims[0] != 1 || dims[1] != numHeadsQ || dims[2] != 1
-                              || dims[3] != 1,
-                          ErrorCode::INVALID_VALUE,
-                          nodeName + ": " + role + " must have dims [1, H_q, 1, 1] with H_q="
-                              + std::to_string(numHeadsQ));
+    if(dims.size() != 4 || dims[0] != 1 || dims[1] != numHeadsQ || dims[2] != 1 || dims[3] != 1)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have dims [1, H_q, 1, 1] with H_q=";
+        message += std::to_string(numHeadsQ);
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
     const auto effective = effectiveTensorDataType(tensor, ioDataType);
     const bool typedOnTensor = tensor->get_data_type() != DataType::NOT_SET
                                && !TensorAttributesAccess::isDataTypeFromContext(*tensor);
@@ -735,12 +740,15 @@ inline Error validateSdpaSinkTensor(const std::shared_ptr<graph::TensorAttribute
     const bool sixteenBitMatchesQ
         = typedOnTensor && effective == qEffectiveDataType
           && (effective == DataType::BFLOAT16 || effective == DataType::HALF);
-    HIPDNN_RETURN_IF_TRUE(
-        effective != DataType::FLOAT && !sixteenBitMatchesQ,
-        ErrorCode::INVALID_VALUE,
-        nodeName + ": " + role
-            + " must have FLOAT data type, or BFLOAT16/HALF equal to Q's data type set on the "
-              "tensor");
+    if(effective != DataType::FLOAT && !sixteenBitMatchesQ)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have FLOAT data type, or BFLOAT16/HALF equal to Q's data type set on the "
+                   "tensor";
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
     return {};
 }
 
@@ -757,17 +765,26 @@ inline Error validateSdpaPhiloxOperand(const std::shared_ptr<graph::TensorAttrib
         return {};
     }
     const auto effective = effectiveTensorDataType(tensor, ioDataType);
-    HIPDNN_RETURN_IF_TRUE(effective != DataType::INT32 && effective != DataType::INT64,
-                          ErrorCode::INVALID_VALUE,
-                          nodeName + ": " + role + " must have INT32 or INT64 data type");
+    if(effective != DataType::INT32 && effective != DataType::INT64)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have INT32 or INT64 data type";
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
     const auto& dims = tensor->get_dim();
     const bool singleElement
         = !dims.empty() && dims.size() <= 4
           && std::all_of(dims.begin(), dims.end(), [](int64_t dim) { return dim == 1; });
-    HIPDNN_RETURN_IF_FALSE(singleElement,
-                           ErrorCode::INVALID_VALUE,
-                           nodeName + ": " + role
-                               + " must be a single element (all dims 1, rank 1 to 4)");
+    if(!singleElement)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must be a single element (all dims 1, rank 1 to 4)";
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
     return {};
 }
 

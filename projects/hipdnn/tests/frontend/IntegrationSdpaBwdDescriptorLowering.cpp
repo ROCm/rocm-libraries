@@ -409,14 +409,14 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdWithAllOptionalTensorsAndSca
     sdpaAttrs.set_diagonal_band_right_bound(128);
     sdpaAttrs.set_diagonal_alignment(DiagonalAlignment::BOTTOM_RIGHT);
 
-    auto sinkToken = std::make_shared<TensorAttributes>();
+    const auto sinkToken = std::make_shared<TensorAttributes>();
     sinkToken->set_uid(K_SDPA_BWD_TENSOR_SINK_TOKEN_UID)
         .set_name("SINK_TOKEN")
         .set_data_type(DataType::FLOAT);
     sinkToken->set_dim(toVec(K_SDPA_BWD_TENSOR_SINK_TOKEN_DIMS));
     sinkToken->set_stride(toVec(K_SDPA_BWD_TENSOR_SINK_TOKEN_STRIDES));
 
-    auto dsinkToken = std::make_shared<TensorAttributes>();
+    const auto dsinkToken = std::make_shared<TensorAttributes>();
     dsinkToken->set_uid(K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID)
         .set_name("DSINK_TOKEN")
         .set_data_type(DataType::FLOAT)
@@ -424,7 +424,7 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdWithAllOptionalTensorsAndSca
     dsinkToken->set_dim(toVec(K_SDPA_BWD_TENSOR_DSINK_TOKEN_DIMS));
     dsinkToken->set_stride(toVec(K_SDPA_BWD_TENSOR_DSINK_TOKEN_STRIDES));
 
-    auto rngDump = std::make_shared<TensorAttributes>();
+    const auto rngDump = std::make_shared<TensorAttributes>();
     rngDump->set_uid(K_SDPA_BWD_TENSOR_RNG_DUMP_UID)
         .set_name("RNG_DUMP")
         .set_data_type(DataType::FLOAT)
@@ -668,7 +668,7 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdWithAllOptionalTensorsAndSca
 // hint, so every graph that sets one must carry a packed tensor.
 TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdMaxTotalSeqLenLowersWithRaggedQ)
 {
-    auto graph = std::make_shared<TestableGraph>();
+    const auto graph = std::make_shared<TestableGraph>();
     graph->set_name("MaxTotalSdpaBwdGraph")
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT)
@@ -683,22 +683,22 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdMaxTotalSeqLenLowersWithRagg
         t->set_dim(toVec(dims)).set_stride(toVec(strides));
         return t;
     };
-    auto q = makeTensor(
+    const auto q = makeTensor(
         K_SDPA_BWD_TENSOR_Q_UID, "Q", K_SDPA_BWD_TENSOR_Q_DIMS, K_SDPA_BWD_TENSOR_Q_STRIDES);
-    auto k = makeTensor(
+    const auto k = makeTensor(
         K_SDPA_BWD_TENSOR_K_UID, "K", K_SDPA_BWD_TENSOR_K_DIMS, K_SDPA_BWD_TENSOR_K_STRIDES);
-    auto v = makeTensor(
+    const auto v = makeTensor(
         K_SDPA_BWD_TENSOR_V_UID, "V", K_SDPA_BWD_TENSOR_V_DIMS, K_SDPA_BWD_TENSOR_V_STRIDES);
-    auto o = makeTensor(
+    const auto o = makeTensor(
         K_SDPA_BWD_TENSOR_O_UID, "O", K_SDPA_BWD_TENSOR_O_DIMS, K_SDPA_BWD_TENSOR_O_STRIDES);
-    auto dO = makeTensor(
+    const auto dO = makeTensor(
         K_SDPA_BWD_TENSOR_DO_UID, "dO", K_SDPA_BWD_TENSOR_DO_DIMS, K_SDPA_BWD_TENSOR_DO_STRIDES);
-    auto stats = makeTensor(K_SDPA_BWD_TENSOR_STATS_UID,
-                            "Stats",
-                            K_SDPA_BWD_TENSOR_STATS_DIMS,
-                            K_SDPA_BWD_TENSOR_STATS_STRIDES);
+    const auto stats = makeTensor(K_SDPA_BWD_TENSOR_STATS_UID,
+                                  "Stats",
+                                  K_SDPA_BWD_TENSOR_STATS_DIMS,
+                                  K_SDPA_BWD_TENSOR_STATS_STRIDES);
 
-    auto raggedOffset = std::make_shared<TensorAttributes>();
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
     raggedOffset->set_uid(120)
         .set_name("RAGGED_OFFSET_Q")
         .set_data_type(DataType::INT64)

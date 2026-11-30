@@ -434,7 +434,7 @@ namespace
 // The default backward graph with the six ALMIOPEN-3184 fields set, repacked.
 flatbuffers::FlatBufferBuilder makeSdpaBwdGraphWithSinkRngDumpAndHints()
 {
-    auto source = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const auto source = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
     const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
     auto* attrs = graphT->nodes.at(0)->attributes.AsSdpaBackwardAttributes();
     attrs->sink_token_tensor_uid = 110;
@@ -453,7 +453,7 @@ flatbuffers::FlatBufferBuilder makeSdpaBwdGraphWithSinkRngDumpAndHints()
 
 TEST(TestJson, SdpaBackwardSinkRngDumpDeterministicAndSeqLenHintsRoundTrip)
 {
-    auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
+    const auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
     const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
     const nlohmann::json graphJson = *graph;
     const auto& nodeJson = graphJson.at("nodes").at(0);
@@ -471,7 +471,7 @@ TEST(TestJson, SdpaBackwardSinkRngDumpDeterministicAndSeqLenHintsRoundTrip)
 
 TEST(TestJson, SdpaBackwardJsonWritesAllNewKeysEvenWhenUnset)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
     const nlohmann::json graphJson = *GetGraph(graphBuilder.GetBufferPointer());
     const auto& nodeJson = graphJson.at("nodes").at(0);
 
@@ -486,7 +486,7 @@ TEST(TestJson, SdpaBackwardJsonWritesAllNewKeysEvenWhenUnset)
 TEST(TestJson, SdpaBackwardJsonWithoutNewKeysReadsAsNullAndFalse)
 {
     // A bundle JSON written before sink, rng dump, determinism and the sequence-length hints.
-    auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
+    const auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
     nlohmann::json graphJson = *GetGraph(graphBuilder.GetBufferPointer());
     auto& nodeJson = graphJson.at("nodes").at(0);
     nodeJson.at("inputs").erase("sink_token_tensor_uid");
@@ -515,7 +515,7 @@ TEST(TestJson, SdpaBackwardBufferWithNewFieldsUnsetReadsAsNullAndFalse)
     // A buffer built with none of the new fields set reads them back as null / false. This
     // checks the accessors' defaults only; it cannot detect a vtable slot shift against a buffer
     // written by an older schema.
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
     const auto* attrs = GetGraph(graphBuilder.GetBufferPointer())
                             ->nodes()
                             ->Get(0)

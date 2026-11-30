@@ -1038,10 +1038,10 @@ TEST(TestSdpaFwdNode, PreValidateSinkShapeAndType)
 TEST(TestSdpaFwdNode, PreValidateSinkDataTypeReferentIsQ)
 {
     const auto validate = [](DataType qType, DataType sinkType, DataType io) {
-        auto q = makeTensor4D(2, 8, 16, 64);
+        const auto q = makeTensor4D(2, 8, 16, 64);
         q->set_data_type(qType);
         auto attrs = makeMinimalAttrs(q, makeTensor4D(2, 2, 32, 64), makeTensor4D(2, 2, 32, 64));
-        auto sink = std::make_shared<TensorAttributes>();
+        const auto sink = std::make_shared<TensorAttributes>();
         sink->set_dim({1, 8, 1, 1}).set_data_type(sinkType);
         attrs.set_sink_token(sink);
         GraphAttributes graphAttrs;
@@ -1079,7 +1079,7 @@ TEST(TestSdpaFwdNode, PreValidateSinkTypeFilledFromTheGraphIsUntyped)
         const SdpaFwdNode node(std::move(attrs), graphAttrs);
         return node.pre_validate_node().code;
     };
-    auto sink = std::make_shared<TensorAttributes>();
+    const auto sink = std::make_shared<TensorAttributes>();
     sink->set_dim({1, 8, 1, 1});
     sink->fill_from_context(graphAttrs);
     ASSERT_EQ(sink->get_data_type(), DataType::HALF);
@@ -1106,9 +1106,9 @@ TEST(TestSdpaFwdNode, PreValidateSeedOffsetShapeAndType)
         t->set_dim(dims).set_data_type(type);
         return t;
     };
-    auto hostSeed = std::make_shared<TensorAttributes>();
+    const auto hostSeed = std::make_shared<TensorAttributes>();
     hostSeed->set_value(int32_t{42});
-    auto hostOffset = std::make_shared<TensorAttributes>();
+    const auto hostOffset = std::make_shared<TensorAttributes>();
     hostOffset->set_value(int32_t{0});
     EXPECT_EQ(validate(hostSeed, hostOffset), error_code_t::OK);
     EXPECT_EQ(validate(typed({1, 1, 1, 1}, DataType::INT64), typed({1, 1, 1, 1}, DataType::INT64)),
@@ -1196,7 +1196,7 @@ TEST(TestSdpaFwdNode, GraphValidateAcceptsASinkTypedInQsDataType)
         t->set_uid(uid).set_dim(dims).set_stride(hipdnn_data_sdk::utilities::generateStrides(dims));
         return t;
     };
-    auto sink = makeInput(4, {1, 8, 1, 1});
+    const auto sink = makeInput(4, {1, 8, 1, 1});
     sink->set_data_type(DataType::HALF);
     SdpaAttributes attrs;
     attrs.set_sink_token(sink);

@@ -1263,7 +1263,7 @@ TEST(TestSdpaFwdPlanSink, BothDtypes)
     };
     CpuReferenceGraphExecutor executor;
     const auto applicable = [&](DataType sinkType, DataType ioType) {
-        auto graphBuilder = graphFor(sinkType, ioType);
+        const auto graphBuilder = graphFor(sinkType, ioType);
         return executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     };
     EXPECT_TRUE(applicable(DataType::FLOAT, DataType::HALF));
@@ -1296,7 +1296,7 @@ TEST(TestSdpaFwdPlanSink, BothDtypes)
     Tensor<half> oFloatSink(dims);
     Tensor<half> oHalfSink(dims);
     const auto run = [&](DataType sinkType, void* sink, Tensor<half>& o) {
-        auto graphBuilder = graphFor(sinkType, DataType::HALF);
+        const auto graphBuilder = graphFor(sinkType, DataType::HALF);
         executor.execute(graphBuilder.GetBufferPointer(),
                          graphBuilder.GetSize(),
                          {{1, q.memory().hostData()},

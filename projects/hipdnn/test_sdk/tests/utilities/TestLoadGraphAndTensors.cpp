@@ -759,7 +759,7 @@ TEST(TestLoadGraphAndTensors, LoadsSdpaBwdBundleWithSinkRngDumpDeterministicAndH
     const auto jsonPath = dir.path() / "SdpaBwd.json";
     writeSdpaBwdBundle(jsonPath, true);
 
-    auto res = loadGraphAndTensors(jsonPath);
+    const auto res = loadGraphAndTensors(jsonPath);
 
     const auto* attrs = res.graph().nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
@@ -788,7 +788,7 @@ TEST(TestLoadGraphAndTensors, LoadsSdpaBwdBundleWrittenBeforeTheNewKeys)
     const auto jsonPath = dir.path() / "SdpaBwd.json";
     writeSdpaBwdBundle(jsonPath, false);
 
-    auto res = loadGraphAndTensors(jsonPath);
+    const auto res = loadGraphAndTensors(jsonPath);
 
     const auto* attrs = res.graph().nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
     ASSERT_NE(attrs, nullptr);

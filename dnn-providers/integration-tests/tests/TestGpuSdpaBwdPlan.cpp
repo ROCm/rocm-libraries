@@ -739,7 +739,7 @@ SinkBwdResult runSinkBwd(bool gpu, DataType sinkType)
     spec.dBias = false;
     spec.sinkType = sinkType;
     spec.dSink = true;
-    auto graph = makeRawSdpaBwdGraph(spec);
+    const auto graph = makeRawSdpaBwdGraph(spec);
 
     const std::vector<int64_t> qDims = {1, spec.heads, spec.seqQ, EXEC_HEAD_DIM};
     const std::vector<int64_t> kvDims = {1, spec.heads, spec.seqKv, EXEC_HEAD_DIM};
@@ -952,7 +952,7 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
 
     // The gradients of one graph, concatenated.
     const auto run = [&](const RawBwdSpec& spec, const std::unordered_map<int64_t, void*>& extras) {
-        auto graph = makeRawSdpaBwdGraph(spec);
+        const auto graph = makeRawSdpaBwdGraph(spec);
         Tensor<bfloat16> dQ(qDims);
         Tensor<bfloat16> dK(kvDims);
         Tensor<bfloat16> dV(kvDims);

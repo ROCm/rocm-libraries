@@ -344,14 +344,14 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdWithCompatibleOptionalAttributesViaCApi
     sdpaNode->attributes.causal_mask = true;
 
     // Sink, its gradient and the Philox keep-mask dump; deterministic request.
-    auto sink = std::make_shared<TensorAttributes>();
+    const auto sink = std::make_shared<TensorAttributes>();
     sink->set_uid(K_SDPA_BWD_TENSOR_SINK_TOKEN_UID)
         .set_name("SINK_TOKEN")
         .set_data_type(DataType::FLOAT);
     sink->set_dim(toVec(K_SDPA_BWD_TENSOR_SINK_TOKEN_DIMS))
         .set_stride(toVec(K_SDPA_BWD_TENSOR_SINK_TOKEN_STRIDES));
 
-    auto dSink = std::make_shared<TensorAttributes>();
+    const auto dSink = std::make_shared<TensorAttributes>();
     dSink->set_uid(K_SDPA_BWD_TENSOR_DSINK_TOKEN_UID)
         .set_name("DSINK_TOKEN")
         .set_data_type(DataType::FLOAT)
@@ -359,7 +359,7 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdWithCompatibleOptionalAttributesViaCApi
     dSink->set_dim(toVec(K_SDPA_BWD_TENSOR_DSINK_TOKEN_DIMS))
         .set_stride(toVec(K_SDPA_BWD_TENSOR_DSINK_TOKEN_STRIDES));
 
-    auto rngDump = std::make_shared<TensorAttributes>();
+    const auto rngDump = std::make_shared<TensorAttributes>();
     rngDump->set_uid(K_SDPA_BWD_TENSOR_RNG_DUMP_UID)
         .set_name("RNG_DUMP")
         .set_data_type(DataType::FLOAT)
@@ -660,11 +660,11 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdLiftWithoutFinalization)
 // flatbuffer -> backend -> frontend round trip, and an unset hint stays unset.
 TEST_F(IntegrationSdpaBwdLifting, MaxTotalSeqLenRoundTripsWithRaggedQ)
 {
-    auto originalGraph = buildSdpaBwdGraph();
+    const auto originalGraph = buildSdpaBwdGraph();
     auto* sdpaNode = dynamic_cast<SdpaBwdNode*>(originalGraph->getSubNodes()[0].get());
     ASSERT_NE(sdpaNode, nullptr);
 
-    auto raggedOffset = std::make_shared<TensorAttributes>();
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
     raggedOffset->set_uid(120)
         .set_name("RAGGED_OFFSET_Q")
         .set_data_type(DataType::INT64)
@@ -681,7 +681,7 @@ TEST_F(IntegrationSdpaBwdLifting, MaxTotalSeqLenRoundTripsWithRaggedQ)
     const detail::ScopedHipdnnBackendDescriptor graphDesc(data.data(), data.size());
     ASSERT_TRUE(graphDesc.valid()) << "Failed to create backend graph descriptor";
 
-    auto liftedGraph = std::make_shared<TestableGraph>();
+    const auto liftedGraph = std::make_shared<TestableGraph>();
     result = liftedGraph->fromBackendDescriptor(graphDesc.get());
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 

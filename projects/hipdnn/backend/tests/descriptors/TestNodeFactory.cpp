@@ -226,7 +226,7 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeSdpaBwdSinkRngDumpAndHints)
     constexpr int64_t DSINK_UID = 111;
     constexpr int64_t RNG_DUMP_UID = 112;
 
-    auto makeTensor = [](int64_t uid, const std::array<int64_t, 4>& dims) {
+    const auto makeTensor = [](int64_t uid, const std::array<int64_t, 4>& dims) {
         TensorAttributesT t;
         t.uid = uid;
         t.data_type = DataType::FLOAT;
@@ -236,9 +236,9 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeSdpaBwdSinkRngDumpAndHints)
     };
 
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorMap;
-    auto addRequired = [&](int64_t uid,
-                           const std::array<int64_t, 4>& dims,
-                           const std::array<int64_t, 4>& strides) {
+    const auto addRequired = [&](int64_t uid,
+                                 const std::array<int64_t, 4>& dims,
+                                 const std::array<int64_t, 4>& strides) {
         TensorAttributesT t;
         t.uid = uid;
         t.data_type = DataType::FLOAT;
@@ -281,10 +281,10 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeSdpaBwdSinkRngDumpAndHints)
     node.compute_data_type = DataType::FLOAT;
     node.attributes.Set(attrs);
 
-    auto graphOp = NodeFactory::createOperationFromNode(node, tensorMap);
+    const auto graphOp = NodeFactory::createOperationFromNode(node, tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    auto desc = std::static_pointer_cast<SdpaBwdOperationDescriptor>(graphOp);
+    const auto desc = std::static_pointer_cast<SdpaBwdOperationDescriptor>(graphOp);
     ASSERT_NE(desc->getSinkTokenDesc(), nullptr);
     ASSERT_NE(desc->getDsinkTokenDesc(), nullptr);
     ASSERT_NE(desc->getRngDumpDesc(), nullptr);

@@ -146,9 +146,9 @@ TEST(TestSdpaBackwardAttributes, SetOptionalInputTensors)
     EXPECT_EQ(attrs.get_dropout_scale_inv(), dropoutScaleInv);
     EXPECT_EQ(attrs.get_dbias(), dbias);
 
-    auto sink = makeTensor(20);
-    auto dsink = makeTensor(21);
-    auto rngDump = makeTensor(22);
+    const auto sink = makeTensor(20);
+    const auto dsink = makeTensor(21);
+    const auto rngDump = makeTensor(22);
     attrs.set_sink_token(sink).set_dsink_token(dsink).set_rng_dump(rngDump);
     EXPECT_EQ(attrs.get_sink_token(), sink);
     EXPECT_EQ(attrs.get_dsink_token(), dsink);
@@ -501,9 +501,9 @@ TEST(TestSdpaBackwardAttributes, NativeUnsupportedScoreModBprop)
 TEST(TestSdpaBackwardAttributes, SinkRngDumpAndDeterministicSettersAreAccepted)
 {
     SdpaBackwardAttributes attrs;
-    auto sink = makeTensor(71);
-    auto dsink = makeTensor(72);
-    auto rngDump = makeTensor(70);
+    const auto sink = makeTensor(71);
+    const auto dsink = makeTensor(72);
+    const auto rngDump = makeTensor(70);
     attrs.set_sink_token(sink)
         .set_dsink_token(dsink)
         .set_rng_dump(rngDump)
@@ -526,9 +526,9 @@ TEST(TestSdpaBackwardAttributes, SinkRngDumpAndDeterministicSettersAreAccepted)
 TEST(TestSdpaBackwardAttributes, SinkRngDumpTensorSettersAcceptRvalues)
 {
     SdpaBackwardAttributes attrs;
-    auto sink = makeTensor(71);
-    auto dsink = makeTensor(72);
-    auto rngDump = makeTensor(70);
+    const auto sink = makeTensor(71);
+    const auto dsink = makeTensor(72);
+    const auto rngDump = makeTensor(70);
     attrs.set_sink_token(std::shared_ptr<TensorAttributes>(sink))
         .set_dsink_token(std::shared_ptr<TensorAttributes>(dsink))
         .set_rng_dump(std::shared_ptr<TensorAttributes>(rngDump));

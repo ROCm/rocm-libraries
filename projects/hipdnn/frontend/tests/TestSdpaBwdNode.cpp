@@ -1422,9 +1422,9 @@ error_code_t validateSeedOffset(const std::shared_ptr<TensorAttributes>& seed,
 
 TEST(TestSdpaBwdNode, PreValidateAcceptsSeedOffsetSetValueInt32)
 {
-    auto seed = std::make_shared<TensorAttributes>();
+    const auto seed = std::make_shared<TensorAttributes>();
     seed->set_value(int32_t{42});
-    auto offset = std::make_shared<TensorAttributes>();
+    const auto offset = std::make_shared<TensorAttributes>();
     offset->set_value(int32_t{0});
     EXPECT_EQ(validateSeedOffset(seed, offset), error_code_t::OK);
 }

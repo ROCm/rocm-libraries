@@ -414,7 +414,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDbias)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSinkToken)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SINK_TOKEN_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -425,7 +425,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorSinkToken)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDsinkToken)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_DSINK_TOKEN_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -436,7 +436,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDsinkToken)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorRngDump)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_RNG_DUMP_EXT,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -487,7 +487,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMaskBottomRight)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetIsDeterministicAlgorithm)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     bool val = true;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_IS_DETERMINISTIC_ALGORITHM_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
@@ -540,7 +540,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetRightBound)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetMaxTotalSeqLenQ)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t val = 4096;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &val));
@@ -551,7 +551,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetMaxTotalSeqLenQ)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetMaxTotalSeqLenKv)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t val = 8192;
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &val));
@@ -981,7 +981,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAllBooleanAttributes)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetIsDeterministicAlgorithm)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     bool val = true;
     desc->setAttribute(
@@ -1002,7 +1002,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetIsDeterministicAlgorithm)
 TEST_F(TestSdpaBwdOperationDescriptor, GetIsDeterministicAlgorithmDefaultsToFalse)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     bool result = true;
     int64_t count = 0;
@@ -1176,7 +1176,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetRightBoundUnsetReturnsCount0)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenQ)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     int64_t val = 4096;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_Q_EXT, HIPDNN_TYPE_INT64, 1, &val);
@@ -1198,7 +1198,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenQ)
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenKv)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setAllAttributesExcept({});
     int64_t val = 8192;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_MAX_TOTAL_SEQ_LEN_KV_EXT, HIPDNN_TYPE_INT64, 1, &val);
@@ -1220,7 +1220,7 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetMaxTotalSeqLenKv)
 TEST_F(TestSdpaBwdOperationDescriptor, GetMaxTotalSeqLenUnsetReturnsCount0)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t count = 99;
     desc->getAttribute(
