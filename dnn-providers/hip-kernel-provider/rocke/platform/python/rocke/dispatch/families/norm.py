@@ -84,12 +84,12 @@ _FAST_REDUCE = (False, True)
 
 # ``cheap_reduce`` candidate axis (layernorm only, same shape as
 # ``_FAST_REDUCE``): False (default, numerically-stable Welford) and True
-# (MIOpen-style naive ``E[X^2] - E[X]^2`` two-pass reduction -- see
-# ``LayerNorm2DSpec``'s docstring for the stability trade-off). Mutually
-# exclusive with ``fast_reduce`` (``is_valid_spec`` rejects both set); the
-# candidate loop below skips that combination rather than registering an
-# always-invalid candidate. ``False`` is always the highest-priority value,
-# same default-OFF-lever contract as ``_FAST_REDUCE``.
+# (MIOpen-style naive ``E[X^2] - E[X]^2`` two-pass reduction, now clamped at
+# 0 before rsqrt -- see ``LayerNorm2DSpec``'s docstring for the stability
+# trade-off). Combines with ``fast_reduce`` (the wave-prologue pair
+# reduction); the candidate loop below registers all four combinations.
+# ``False`` is always the highest-priority value, same default-OFF-lever
+# contract as ``_FAST_REDUCE``.
 _CHEAP_REDUCE = (False, True)
 
 # Static selection priority: lower wins. Vec dominates (wider vector loads
@@ -250,6 +250,7 @@ def _make_candidate(
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=_build,
+        opt_in=fast_reduce or cheap_reduce,
     )
     return candidate
 
