@@ -32,6 +32,8 @@ from dispatch.dsa import (  # noqa: E402
     IndexerRequest,
     TopkRequest,
     dispatch_dsa_topk,
+    dispatch_dsa_topk_all,
+    registered_topk_combos,
     topk_candidates,
     topk_sweep_space,
 )
@@ -101,6 +103,38 @@ class TestTopkSelection(unittest.TestCase):
 
     def test_sweep_space_offers_the_candidate(self):
         self.assertEqual(len(topk_sweep_space(_req())), 1)
+
+
+class TestTopkSweepEntryPoints(unittest.TestCase):
+    """The three family sweep entry points required of a new operator family.
+
+    A family that exposes only production dispatch is invisible to the
+    multi-engine bench, so registering a candidate would not be enough to have
+    it swept.
+    """
+
+    def test_registered_combos_lists_the_candidate(self):
+        combos = registered_topk_combos(_req())
+        self.assertEqual(len(combos), 1)
+        candidate, _spec = combos[0]
+        self.assertEqual(candidate.name, "dsa_topk_radix")
+
+    def test_dispatch_all_returns_every_eligible_kernel(self):
+        results = dispatch_dsa_topk_all(_req())
+        self.assertEqual([r.candidate.name for r in results], ["dsa_topk_radix"])
+
+    def test_dispatch_all_carries_a_kernel_id(self):
+        (result,) = dispatch_dsa_topk_all(_req())
+        self.assertTrue(result.kernel_id.spec_hash)
+        self.assertTrue(result.kernel_id.request_hash)
+
+    def test_all_three_short_circuit_on_a_refused_request(self):
+        """A malformed or dense-fallback request yields nothing, never raises."""
+        for bad in (_req(seqlen_k=256, k=256), _req(k=0), _req(arch="gfx1151")):
+            with self.subTest(req=bad):
+                self.assertEqual(registered_topk_combos(bad), ())
+                self.assertEqual(topk_sweep_space(bad), ())
+                self.assertEqual(dispatch_dsa_topk_all(bad), ())
 
 
 class TestTopkRefusals(unittest.TestCase):

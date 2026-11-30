@@ -131,18 +131,42 @@ def topk_candidates() -> Tuple[KernelCandidate, ...]:
     return DSA_TOPK_REGISTRY.candidates()
 
 
+def _topk_kernel_id(
+    req: TopkRequest, candidate: KernelCandidate, spec: Any
+) -> KernelId:
+    return make_kernel_id(req, candidate, spec, op="dsa_topk")
+
+
+# The three family sweep entry points, over the top-k registry. They delegate to
+# the generic registry rather than hand-rolling the walk, following the
+# families/norm.py template, and each short-circuits on request errors so a
+# malformed request yields nothing instead of raising mid-walk.
+
+
+def registered_topk_combos(
+    req: OperatorRequest,
+) -> Tuple[Tuple[KernelCandidate, Any], ...]:
+    """Every registered top-k candidate that can launch ``req``.
+
+    Probes opt-in variants and expands each candidate's ``sweep_space``.
+    Production :func:`dispatch_dsa_topk` is unchanged.
+    """
+    if _topk_request_errors(req):
+        return ()
+    return DSA_TOPK_REGISTRY.combos(req)
+
+
 def topk_sweep_space(req: OperatorRequest) -> Sequence[Any]:
     if _topk_request_errors(req):
         return ()
-    specs = []
-    seen = set()
-    for candidate in DSA_TOPK_REGISTRY.supported(req):
-        spec = candidate.select_spec(req)
-        h = stable_json_hash(asdict(spec), n=16)
-        if h not in seen:
-            seen.add(h)
-            specs.append(spec)
-    return tuple(specs)
+    return DSA_TOPK_REGISTRY.sweep_space(req)
+
+
+def dispatch_dsa_topk_all(req: TopkRequest) -> Tuple[DispatchResult, ...]:
+    """Every eligible top-k kernel for ``req``, including opt-in variants."""
+    if _topk_request_errors(req):
+        return ()
+    return DSA_TOPK_REGISTRY.dispatch_all(req, kernel_id=_topk_kernel_id)
 
 
 def dispatch_dsa_topk(
@@ -151,7 +175,7 @@ def dispatch_dsa_topk(
     """Select the top-k selection kernel for ``req``."""
     candidate = DSA_TOPK_REGISTRY.select(req, ranker=ranker or priority_ranker)
     spec = candidate.select_spec(req)
-    kid = make_kernel_id(req, candidate, spec, op="dsa_topk")
+    kid = _topk_kernel_id(req, candidate, spec)
     return DispatchResult(
         request=req,
         candidate=candidate,
@@ -183,10 +207,12 @@ __all__ = [
     "IndexerRequest",
     "TopkRequest",
     "dispatch_dsa_topk",
+    "dispatch_dsa_topk_all",
     "dispatch_lightning_indexer",
     "indexer_candidates",
     "indexer_sweep_space",
     "priority_ranker",
+    "registered_topk_combos",
     "topk_candidates",
     "topk_sweep_space",
 ]
