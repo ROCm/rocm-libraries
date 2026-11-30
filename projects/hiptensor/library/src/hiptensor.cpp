@@ -699,6 +699,12 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
         return status;
     }
 
+    if(auto status = hiptensor::checkUnaryOperator("hiptensorCreatePermutation", opA, "opA");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     (*desc)->mTag        = 0u;
@@ -790,6 +796,23 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
 
     if(auto status
        = hiptensor::checkComputeDescriptor("hiptensorCreateElementwiseBinary", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    for(auto const& [op, opName] : {std::pair{opA, "opA"}, std::pair{opC, "opC"}})
+    {
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateElementwiseBinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    if(auto status
+       = hiptensor::checkBinaryOperator("hiptensorCreateElementwiseBinary", opAC, "opAC");
        status != HIPTENSOR_STATUS_SUCCESS)
     {
         return status;
@@ -898,6 +921,27 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
         return status;
     }
 
+    for(auto const& [op, opName] :
+        {std::pair{opA, "opA"}, std::pair{opB, "opB"}, std::pair{opC, "opC"}})
+    {
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateElementwiseTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    for(auto const& [op, opName] : {std::pair{opAB, "opAB"}, std::pair{opABC, "opABC"}})
+    {
+        if(auto status
+           = hiptensor::checkBinaryOperator("hiptensorCreateElementwiseTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
     *desc                = new hiptensorOperationDescriptor();
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -967,6 +1011,22 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
     }
 
     if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreateReduction", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    for(auto const& [op, opName] : {std::pair{opA, "opA"}, std::pair{opC, "opC"}})
+    {
+        if(auto status = hiptensor::checkUnaryOperator("hiptensorCreateReduction", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    if(auto status
+       = hiptensor::checkBinaryOperator("hiptensorCreateReduction", opReduce, "opReduce");
        status != HIPTENSOR_STATUS_SUCCESS)
     {
         return status;

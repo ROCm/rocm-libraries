@@ -68,16 +68,16 @@ TEST(TestMiopenPluginPublic, ExecuteOpGraphWithOverridesReturnsNotApplicable)
     const std::array<const int64_t*, 1> stridesPerTensor = {strides.data()};
 
     // Null handle and context: the entry must reject without touching either.
-    auto status = hipdnnEnginePluginExecuteOpGraphWithOverrides(nullptr,
-                                                                nullptr,
-                                                                nullptr,
-                                                                nullptr,
-                                                                0,
-                                                                1,
-                                                                &uid,
-                                                                &rank,
-                                                                shapes.data(),
-                                                                stridesPerTensor.data());
+    const auto status = hipdnnEnginePluginExecuteOpGraphWithOverrides(nullptr,
+                                                                      nullptr,
+                                                                      nullptr,
+                                                                      nullptr,
+                                                                      0,
+                                                                      1,
+                                                                      &uid,
+                                                                      &rank,
+                                                                      shapes.data(),
+                                                                      stridesPerTensor.data());
     EXPECT_EQ(status, hipdnnPluginStatus_t::HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
 
     const char* error = nullptr;
