@@ -2245,6 +2245,20 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
     if(rocke_comgr_lib)
         list(APPEND _pyenv "ROCKE_COMGR_LIB=${rocke_comgr_lib}")
     endif()
+    # test_shipped_model_optionals.py lints every shipped UHD model through hipDNN's feature
+    # evaluator: the superbuild's target, else the installed tool. Without one the test skips,
+    # as uhd_gen's suites do, unless the build requires those suites.
+    if(TARGET hipdnn_uhd_features)
+        list(APPEND _pyenv "HIPDNN_UHD_FEATURE_EVALUATOR=$<TARGET_FILE:hipdnn_uhd_features>")
+    else()
+        find_program(HKP_UHD_FEATURE_EVALUATOR hipdnn_uhd_features)
+        if(HKP_UHD_FEATURE_EVALUATOR)
+            list(APPEND _pyenv "HIPDNN_UHD_FEATURE_EVALUATOR=${HKP_UHD_FEATURE_EVALUATOR}")
+        endif()
+    endif()
+    if(HIPDNN_REQUIRE_UHD_GEN_TESTS)
+        list(APPEND _pyenv "HIPDNN_REQUIRE_UHD_GEN_TESTS=1")
+    endif()
 
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -c "import pytest"
@@ -2274,6 +2288,14 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
                      ${_rocke_ignore})
     set_tests_properties(hip-kernel-provider-hkp-pack PROPERTIES
         ENVIRONMENT "${_pyenv}")
+
+    # The quick entry runs hipdnn_uhd_features (test_shipped_model_optionals.py), which in a
+    # Windows address-sanitizer build needs the sanitizer, ROCm and build DLL directories on
+    # PATH, as uhd_gen_tests and the census entries get them.
+    if(DEFINED TEST_ENVIRONMENT_MODIFICATION)
+        set_tests_properties(hip-kernel-provider-hkp-pack-quick hip-kernel-provider-hkp-pack
+            PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+    endif()
 
     # Both entries are add_test()'d in this scope, so the YAML's test_patterns match them
     # via the directory-property loop. EXPLICIT_TESTS is avoided:
