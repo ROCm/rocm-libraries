@@ -1604,6 +1604,9 @@ std::shared_ptr<LogicalInstruction> createLogicalFromRocisa(
     }
     LogicalInstruction* logical = IRBase::createIR<LogicalInstruction>(opcode);
     logical->comment = inst.comment;
+    // gfx1250 logical-IR (stage-2): carry the exp-coeff hex marker from Python so
+    // LogicalPeepholePass::rewriteExpCoeffToHex converts the same exps ConvertCoeffToHex would.
+    logical->hexExpCoeff = inst.hexExpCoeff;
     fillLogicalOperands(logical, &inst, asmCaps, hasVgprMsb, archId);
     applyLogicalPayload(logical, &inst, asmCaps);
     return makeLogicalInstructionShared(logical);

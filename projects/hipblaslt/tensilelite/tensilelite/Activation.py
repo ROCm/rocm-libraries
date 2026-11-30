@@ -347,6 +347,12 @@ class ActivationModule:
         # We only need to run CombineInstructions if the called module calls another
         # module inside.
         self.needCombine = False
+        # gfx1250 logical-IR migration (stage-2): set by the caller when the activation
+        # stream will be flipped to LogicalLeaf, so postProcess defers its build-time
+        # coefficient passes to the C++ LogicalPeepholePass. For a composite activation
+        # (needCombine) this skips BOTH CombineInstructions and ConvertCoeffToHex (they
+        # are coupled through getMagic), which the peephole reproduces fold-then-hex.
+        self.skipCombine = False
         # Cache
         self.cacheDict = {}
         self.useCache = False
@@ -420,9 +426,26 @@ class ActivationModule:
         return usage
 
     def postProcess(self, cDataType, module):
-        if self.needCombine:
+        # gfx1250 logical-IR migration (stage-2): on the trial/logicalize path a
+        # composite activation (needCombine) hands BOTH build-time coefficient passes
+        # to the C++ LogicalPeepholePass -- CombineInstructions (FuseInstruction) and
+        # ConvertCoeffToHex. They must move together: ConvertCoeffToHex/getMagic hexes
+        # the fused exp coefficient, so fusion must see the original double first, then
+        # the hex is re-applied in C++ (fold-then-hex). Non-composite activations keep
+        # ConvertCoeffToHex here (nothing fuses, no precision coupling).
+        deferToPeephole = self.needCombine and self.skipCombine
+        if self.needCombine and not self.skipCombine:
             CombineInstructions(module)
-        module = ConvertCoeffToHex(module, cDataType, self.usePK)
+        if not deferToPeephole:
+            module = ConvertCoeffToHex(module, cDataType, self.usePK)
+        else:
+            # The hex is deferred to the C++ LogicalPeepholePass, which sees a flat
+            # instruction stream and cannot reproduce ConvertCoeffToHex's "nested
+            # Module('Exp') only" selection (silu/swish flatten their Sigmoid via
+            # addModuleAsFlatItems, so their exp is NOT in an 'Exp' module and must
+            # stay decimal). Mark the same exps here, where the module tree still
+            # exists, so the peephole converts byte-identically to the Python path.
+            MarkExpCoeffForPeephole(module)
         return module
 
     def assignGpr(self, module, vgprIdx, sgprIdx):
@@ -449,6 +472,9 @@ class ActivationModule:
 
     def setAlt(self, alt: bool):
         self.isAlt = alt
+
+    def setSkipCombine(self, skip: bool):
+        self.skipCombine = skip
 
     ################################################################################
     ################################################################################
@@ -1327,6 +1353,32 @@ def ConvertCoeffToHex(module, cDataType, isPack):
         if isinstance(item, Module):
             newItem = ConvertCoeffToHex(item, cDataType, isPack)
             module.setItem(itemIdx, newItem)
+    return module
+
+def MarkExpCoeffForPeephole(module):
+    """gfx1250 logical-IR (stage-2) defer-path companion to ConvertCoeffToHex.
+
+    ConvertCoeffToHex hexes getItem(0).srcs[0] of every nested Module("Exp"). On
+    the defer path that hex is done later by the C++ LogicalPeepholePass, which
+    sees a flat instruction stream and cannot reproduce the "Module('Exp') only"
+    selection: a silu/swish Sigmoid is flattened into the parent via
+    addModuleAsFlatItems, so its exp is NOT inside an "Exp" module and
+    ConvertCoeffToHex leaves that coefficient decimal. Walk the SAME module tree
+    here (while it still exists) and flag the Module("Exp") exp (VExpF32); the
+    peephole finds each flagged v_exp's producing mul and hexes exactly the set
+    ConvertCoeffToHex would -- byte-identical to the Python path, and a no-op for
+    the flattened silu/swish exps that must stay decimal.
+
+    Only VExpF32 is flagged because the peephole's rewriteExpCoeffToHex handles
+    only the f32 mul->v_exp shape (the activation compute type is f32/HPA here)."""
+    if (module.name == "Exp"):
+        for item in module.items():
+            if isinstance(item, VExpF32):
+                item.hexExpCoeff = True
+        return module
+    for item in module.items():
+        if isinstance(item, Module):
+            MarkExpCoeffForPeephole(item)
     return module
 
 def HolderToGpr(module, idx, pf):

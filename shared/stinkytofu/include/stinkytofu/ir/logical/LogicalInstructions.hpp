@@ -80,6 +80,13 @@ class LogicalInstruction : public IRBase {
     /// remove, not delete.
     bool ownedExternally = false;
 
+    /// gfx1250 logical-IR (stage-2): set on a v_exp whose preceding exp-step mul coefficient
+    /// must be rewritten to its f32-hex literal by LogicalPeepholePass::rewriteExpCoeffToHex.
+    /// Copied from rocisa::Instruction::hexExpCoeff in createLogicalFromRocisa; it marks exactly
+    /// the nested Module("Exp") exps that Python Activation.ConvertCoeffToHex would hex, so the
+    /// peephole leaves flattened silu/swish exps decimal -- byte-identical to the Python path.
+    bool hexExpCoeff = false;
+
     std::vector<StinkyRegister> dests;  ///< Destination registers
     std::vector<StinkyRegister> srcs;   ///< Source registers
     std::string comment;                ///< Optional comment

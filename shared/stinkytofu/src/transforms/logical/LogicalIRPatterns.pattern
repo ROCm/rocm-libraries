@@ -349,8 +349,8 @@ ir pattern ActivationFaithfulAddFMA_F32 {
   constraints {
     HasOneUse($fma_result)        // FMA result consumed only by this ADD
     SameValue($add_dst, $fma_result)  // in-place self-add (Python requires dst==fma)
-    IsConstant($fma_const)
-    IsConstant($add_const)
+    IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
+    IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
   }
   rewrite {
     $new_const = AddConstants($fma_const, $add_const)
@@ -368,8 +368,8 @@ ir pattern ActivationFaithfulAddFMA_F16 {
   constraints {
     HasOneUse($fma_result)
     SameValue($add_dst, $fma_result)
-    IsConstant($fma_const)
-    IsConstant($add_const)
+    IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
+    IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
   }
   rewrite {
     $new_const = AddConstants($fma_const, $add_const)

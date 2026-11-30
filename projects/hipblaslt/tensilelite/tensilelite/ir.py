@@ -422,6 +422,22 @@ def maybe_logical_leaf(inst):
   return inst
 
 
+def activation_logicalizes():
+  """True when an activation stream built now will later be flipped to LogicalLeaf
+  (and therefore fused by the C++ LogicalPeepholePass instead of Python
+  Activation.CombineInstructions/FuseInstruction).
+
+  This mirrors maybe_logical_leaf's gate *minus* the region check: the activation
+  logical_region is opened only at flip time (_logicalizeActivationMath), after the
+  stream has already been built and had postProcess run on it, so _region_active is
+  not yet set when the caller must decide whether to skip CombineInstructions. The
+  subtile exclusion is applied by the caller (it is the same guard that makes
+  _logicalizeActivationMath a no-op on subtile)."""
+  return (_active_version.get() in _LOGICAL_ISAS
+          and not _kernel_logical_disabled.get()
+          and _trial_enabled())
+
+
 # Instruction names installed as call-time dispatchers. A dispatched name still
 # builds rocisa unless _backend() routes it to logical (ISA + region + trial), so
 # adding a name here is safe even when the same opcode is used outside any

@@ -63,7 +63,16 @@ class Pass;
 /// pass into the production lowering pipeline with only the faithful activation
 /// fusion families enabled, so the remaining (more aggressive) patterns stay
 /// dormant until the migration is complete.
+///
+/// *convertExpCoeffToHex* (gfx1250 logical-IR migration, stage-2) ports the
+/// Python Activation.ConvertCoeffToHex side of the activation lowering: after the
+/// fusion patterns have run, the coefficient of the v_mul feeding each v_exp is
+/// rewritten to its f32 bit-pattern hex literal (matching Python's getMagic). The
+/// trial path skips ConvertCoeffToHex in Python for composite activations so the
+/// fusion folds the original double coefficients here, then this re-applies the
+/// hex form -- byte-identical to Python fuse-then-hex. Off by default so unit
+/// tests and other callers are unaffected; only the production pipeline sets it.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createLogicalPeepholePass(
-    std::vector<std::string> enabledPatterns = {});
+    std::vector<std::string> enabledPatterns = {}, bool convertExpCoeffToHex = false);
 
 }  // namespace stinkytofu
