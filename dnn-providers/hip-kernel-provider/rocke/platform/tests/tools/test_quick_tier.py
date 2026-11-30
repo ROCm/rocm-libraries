@@ -69,6 +69,7 @@ _STAGING_MERGE_UNTIMED = frozenset(
         "rocke_buffer_load_hip",
         "rocke_gfx942_attention_4warp_gqa_lower_to_llvm",
         "rocke_library_attention_bwd_hipdnn_pytest",
+        "rocke_library_attention_dense_bias_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_native_golden_ll",
     }

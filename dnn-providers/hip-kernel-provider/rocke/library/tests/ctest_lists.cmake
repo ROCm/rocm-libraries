@@ -830,6 +830,15 @@ rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
 
+# Dense additive-bias numeric lanes, gfx942 and gfx950. Their own entry, selected by
+# name like the two above; one process, no workers, so each distinct kernel compiles
+# once. A GPU of another arch skips its device cases.
+rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest GPU
+  TESTS test_attention_dense_bias_gfx942_gpu.py test_attention_dense_bias_gfx950_gpu.py
+  ARGUMENTS -v -rs
+  LABELS ckc python attention gpu
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+
 # Strided dense attention numeric lane, gfx942 and gfx950: one launch matrix per
 # body that reads the launch-time strides. Its own entry, selected by name like
 # the two above; a GPU of another arch skips the device cases while the host
@@ -892,9 +901,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "test_attention_dense_gfx942_numeric.py"
-    "test_attention_dense_bias_gfx942_gpu.py"
     "test_attention_bias_convert.py"
-    "test_attention_dense_bias_gfx950_gpu.py"
     "test_attention_dense_strict_numeric.py"
     "test_sdpa_declines_gpu.py"
     "test_attention_scalar_block_table_numeric.py"
