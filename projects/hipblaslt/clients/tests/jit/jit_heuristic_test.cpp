@@ -1,5 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+#include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_adaptive_sm_count.hpp"
 #include "test_helpers.hpp"
 #include <Tensile/LocalKernelIndex.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -460,6 +461,41 @@ namespace
         hipblasLtMatmulDescDestroy(desc);
         hipblasLtDestroy(handle);
     }
+
+#ifndef HIPBLASLT_JIT_HEURISTIC_IGNORED
+    // A launch binds the JIT library before an adaptive re-selection, so a JIT
+    // result must not carry the adaptive tag.
+    void testAdaptive()
+    {
+        const hipblaslt_jit_test::ReplayFixture replay(HIPBLASLT_JIT_DATA);
+        hipblaslt_jit::addHeuristicBackend(replay.backend);
+        const int32_t scheduling = HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO;
+        JIT_REQUIRE(
+            "StreamK tile scheduling",
+            hipblasLtMatmulDescSetAttribute(replay.desc,
+                                            HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
+                                            &scheduling,
+                                            sizeof(scheduling))
+                == HIPBLAS_STATUS_SUCCESS);
+        hipblasLtMatmulPreference_t pref{};
+        JIT_REQUIRE("preference", hipblasLtMatmulPreferenceCreate(&pref) == HIPBLAS_STATUS_SUCCESS);
+        JIT_REQUIRE("workspace preference",
+                    hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                          HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                          &workspaceLimit,
+                                                          sizeof(workspaceLimit))
+                        == HIPBLAS_STATUS_SUCCESS);
+
+        const Layouts wide(M, N, kWide);
+        const auto    listed = queryC(replay.handle, replay.desc, pref, wide, 1);
+        requireOnlyJit("adaptive", listed, wideSuffix, replay.handle);
+        uint32_t hint = 0;
+        JIT_REQUIRE("an adaptive query tagged a JIT algorithm",
+                    !rocblaslt::adaptive_sm::algoTag(listed.results.front().algo.data, &hint));
+        runFirst(replay.handle, replay.desc, replay.stream, kWide, &listed.results.front());
+        hipblasLtMatmulPreferenceDestroy(pref);
+    }
+#endif
 }
 
 #ifdef HIPBLASLT_JIT_HEURISTIC_IGNORED
@@ -489,5 +525,16 @@ TEST_CASE("heuristic forced", "[jit-gpu]")
     hipblaslt_jit_test::setJitMode("2");
     hipblaslt_jit_test::LibraryScratch library("heuristic-forced");
     test("forced");
+}
+
+// Mode 2 returns before the adaptive tag; mode 1 ranks this untuned size's JIT
+// result first and reaches it.
+TEST_CASE("heuristic fallback-adaptive", "[jit-gpu]")
+{
+    hipblaslt_jit_test::setJitMode("1");
+    JIT_REQUIRE("Cannot set HIPBLASLT_ADAPTIVE_SM_COUNT",
+                setenv("HIPBLASLT_ADAPTIVE_SM_COUNT", "1", 1) == 0);
+    hipblaslt_jit_test::LibraryScratch library("heuristic-fallback-adaptive");
+    testAdaptive();
 }
 #endif

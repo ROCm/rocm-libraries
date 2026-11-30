@@ -53,6 +53,7 @@
 #include "utility.hpp"
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #ifdef HIPBLASLT_ENABLE_JIT
 #include "../../hipblaslt-jit-heuristic.hpp"
@@ -3840,10 +3841,13 @@ rocblaslt_status
         // Tag the top Tensile result with the hint it was ranked for so a launch
         // under a different adaptive hint can re-select, and give it enough
         // workspace for a re-grid or a re-selection. A tuning-file result is not
-        // tagged; the other results and AlgoCheck report the plain size.
+        // tagged; the other results and AlgoCheck report the plain size. Nor is a
+        // JIT result: the launch binds the JIT library before re-selecting, so a
+        // re-selected index would launch through it.
         if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
-           && *(int*)heuristicResultsArray[0].algo.data >= 0)
+           && *(int*)heuristicResultsArray[0].algo.data >= 0
+           && !TensileLite::isJitKernelIndex(*(int*)heuristicResultsArray[0].algo.data))
         {
             using namespace rocblaslt::adaptive_sm;
             auto& r0 = heuristicResultsArray[0];

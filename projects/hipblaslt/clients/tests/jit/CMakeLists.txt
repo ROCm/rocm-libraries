@@ -194,7 +194,7 @@ target_link_libraries(hipblaslt-jit-heuristic-test PRIVATE
     roc::hipblaslt roc::tensilelite-host hip::device)
 target_compile_definitions(hipblaslt-jit-heuristic-test PRIVATE
     "HIPBLASLT_JIT_DATA=\"${hipblaslt_jit_data}\"")
-foreach(mode IN ITEMS off fallback forced)
+foreach(mode IN ITEMS off fallback forced fallback-adaptive)
     hipblaslt_jit_catch_test(jit-heuristic-${mode} jit-gpu hipblaslt-jit-heuristic-test
         "heuristic ${mode}")
 endforeach()
