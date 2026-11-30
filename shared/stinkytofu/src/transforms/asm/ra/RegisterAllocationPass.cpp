@@ -212,8 +212,8 @@ struct UnbankableChoice {
     std::span<const AllocationScope::HeldRange> held;
     /// Auto chose the treatment by trying, rather than being told.
     bool automatic = false;
-    /// Why allocating them was refused, when Auto went on to hold them.
-    std::string allocateRefusal;
+    /// Why holding them was refused, when Auto went on to allocate them.
+    std::string holdRefusal;
 };
 
 /// What the report says about how matrix operands were placed. Empty at the
@@ -440,7 +440,7 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
     // cannot fall below them, and under Allocate the constraint is still in
     // force even though nothing is frozen -- a silent report there would read
     // as no constraint at all. "auto" marks a treatment found by trying; the
-    // refusal that sent Auto on to holding follows on a line of its own.
+    // refusal that sent Auto on to allocating follows on a line of its own.
     const std::string chosen = unbankable.automatic ? "auto " : "";
     if (!unbankable.held.empty()) {
         text += " unbankable[" + chosen + "held";
@@ -458,9 +458,9 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
         text += "\n  pinned the matrix operands because placing them by shape was refused: " +
                 nested(matrix.shapeRefusal);
     }
-    if (!unbankable.allocateRefusal.empty())
+    if (!unbankable.holdRefusal.empty())
         text +=
-            "\n  held them because the allocate attempt was refused: " + unbankable.allocateRefusal;
+            "\n  allocated them because the hold attempt was refused: " + unbankable.holdRefusal;
     if (!plan.dropped.empty())
         text += "\n  coloured without the bank plan, which was refused: " + plan.dropped;
     // Last, so every line above reads as it did before.
@@ -834,17 +834,20 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
     if (std::optional<std::string> problem = unsupportedCapability(function, allocator))
         return Expected<AllocationResult>::Error(*problem);
 
-    // Which treatments to try, in order. Auto tries Allocate, then Hold,
-    // because each refuses kernels the other colours. Holding differs from
-    // allocating only when such an operand exists, so without one Auto is a
-    // single attempt. The ceiling is collected either way; Allocate places
-    // under it and Hold leaves it nothing to move.
+    // Which treatments to try, in order. Auto tries both, because each
+    // refuses kernels the other colours, and Hold first: the schedule was made
+    // for the producer's registers, and allocating the operands anew can add
+    // write-after-read waits it never saw. Holding differs from allocating only
+    // when such an operand exists, so without one Auto is a single attempt.
+    // The ceiling is collected either way; Allocate places under it and Hold
+    // leaves it nothing to move.
     using Unbankable = RegisterAllocationOptions::UnbankableOperands;
     const bool automatic = options.unbankableOperands == Unbankable::Auto;
     std::vector<Unbankable> attempts{options.unbankableOperands};
     if (automatic) {
-        attempts = {Unbankable::Allocate};
-        if (!facts.unbankable.empty()) attempts.push_back(Unbankable::Hold);
+        attempts = facts.unbankable.empty()
+                       ? std::vector<Unbankable>{Unbankable::Allocate}
+                       : std::vector<Unbankable>{Unbankable::Hold, Unbankable::Allocate};
     }
 
     std::vector<std::string> refusals;
@@ -904,7 +907,7 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
         if (options.report && report != nullptr) {
             UnbankableChoice choice{held, automatic, {}};
             if (!refusals.empty())
-                choice.allocateRefusal = withoutFunctionName(function, refusals.front());
+                choice.holdRefusal = withoutFunctionName(function, refusals.front());
             *report = shadowReport(function, *allocated, facts.intervals, run.constraints, scope,
                                    run.rules, facts.target, choice, allocator.name(), facts.loops,
                                    options.caps, matrix, plan);
@@ -919,8 +922,8 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
 
     if (refusals.size() == 1) return Expected<AllocationResult>::Error(refusals.front());
     std::string message = "@" + function.getName() +
-                          ": refused whether the operands that cannot name a bank are allocated "
-                          "or held";
+                          ": refused whether the operands that cannot name a bank are held or "
+                          "allocated";
     for (size_t i = 0; i < refusals.size(); ++i) {
         message += "\n  " + std::string(unbankableOperandsName(attempts[i])) + ": " +
                    withoutFunctionName(function, refusals[i]);

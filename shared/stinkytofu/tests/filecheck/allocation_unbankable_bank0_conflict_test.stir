@@ -19,14 +19,14 @@
 # overlaps B and D and takes a third. Three registers for the path leave five
 # for six values that are live throughout, so one of those is refused. The
 # producer fits the path in two, and holding the scale values where it put them
-# keeps that, so auto colours the function on its second attempt. The report
-# says why it needed one.
+# keeps that. auto holds them first, so it colours the function on its first
+# attempt, and nothing was refused.
 #
 # allocation_unbankable_bank0_allocate_test.stir runs the same kernel under
 # unbankable=allocate alone, which refuses it.
 #
 # CHECK: unbankable[auto held v248:255]
-# CHECK-NEXT: held them because the allocate attempt was refused: no v register at or below index 255 is free for
+# CHECK-NOT: was refused
 # CHECK: coloured {{[0-9]+}} value(s) with greedy-compact
 # CHECK-LABEL: @allocation_unbankable_bank0_conflict
 # CHECK-NOT: NotAllocated
