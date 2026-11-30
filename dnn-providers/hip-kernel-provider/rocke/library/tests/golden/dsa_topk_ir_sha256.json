@@ -1,0 +1,174 @@
+{
+  "aliases": {},
+  "arches": {
+    "gfx942": {
+      "flavors": {
+        "llvm20": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102478,
+              "sha256": "13fe21e2d56e60118436ba95866d8244910e50b98216de6dbcc353c80a747f37"
+            },
+            "radix4_b64": {
+              "bytes": 99293,
+              "sha256": "4515150e6b79278f799cc1f64fd1e99fee6ccf66c8251e3de0e0fe7ff10e0042"
+            },
+            "radix8_b1024": {
+              "bytes": 84329,
+              "sha256": "96183bc93e13af797b19c8ec3d1c87be0806547252feaaf1aeee609d8197c852"
+            },
+            "radix8_b256": {
+              "bytes": 81215,
+              "sha256": "7c66a4fb978a0b4711342cdb644f8bc043e890f06f1446626d1af3a943da1717"
+            }
+          }
+        },
+        "llvm22": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102485,
+              "sha256": "87efa3a6afb986ce30d3d4e5de2a17e97c290a8bff6b9a6c645b454b169a7495"
+            },
+            "radix4_b64": {
+              "bytes": 99300,
+              "sha256": "1fc8dd1c86c3316c2ac2e0c79d4ca5df3945596208a58eb3e48e2ea06092b972"
+            },
+            "radix8_b1024": {
+              "bytes": 84336,
+              "sha256": "d78212cae29a705409763908c31a2bb8c13440edb71566b851eb11cdd1848ab4"
+            },
+            "radix8_b256": {
+              "bytes": 81222,
+              "sha256": "f5b10ad38f8874b1354cb43c2580a836ce318fbe037e9a30bdfb8c2b64934975"
+            }
+          }
+        },
+        "llvm23": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102549,
+              "sha256": "3c7e66768c2dd341b79319336dee50456d95ab31c5591fc8e26a0e17af34ee0d"
+            },
+            "radix4_b64": {
+              "bytes": 99364,
+              "sha256": "1a8c256cf9c675b23cf626b40c3fb75c35d1b571c48a31778eac0a59ee24b238"
+            },
+            "radix8_b1024": {
+              "bytes": 84400,
+              "sha256": "8659ab40ea119318224662d95c78fc2e35137d6b66beb7d983a31aa6703254e5"
+            },
+            "radix8_b256": {
+              "bytes": 81286,
+              "sha256": "dac0830cb2d80e0ff4a6d2a61a7a070350b6405bd928aae9c7686ebc872179fa"
+            }
+          }
+        },
+        "llvm24": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102549,
+              "sha256": "3c7e66768c2dd341b79319336dee50456d95ab31c5591fc8e26a0e17af34ee0d"
+            },
+            "radix4_b64": {
+              "bytes": 99364,
+              "sha256": "1a8c256cf9c675b23cf626b40c3fb75c35d1b571c48a31778eac0a59ee24b238"
+            },
+            "radix8_b1024": {
+              "bytes": 84400,
+              "sha256": "8659ab40ea119318224662d95c78fc2e35137d6b66beb7d983a31aa6703254e5"
+            },
+            "radix8_b256": {
+              "bytes": 81286,
+              "sha256": "dac0830cb2d80e0ff4a6d2a61a7a070350b6405bd928aae9c7686ebc872179fa"
+            }
+          }
+        }
+      }
+    },
+    "gfx950": {
+      "flavors": {
+        "llvm20": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102478,
+              "sha256": "13fe21e2d56e60118436ba95866d8244910e50b98216de6dbcc353c80a747f37"
+            },
+            "radix4_b64": {
+              "bytes": 99293,
+              "sha256": "4515150e6b79278f799cc1f64fd1e99fee6ccf66c8251e3de0e0fe7ff10e0042"
+            },
+            "radix8_b1024": {
+              "bytes": 84329,
+              "sha256": "96183bc93e13af797b19c8ec3d1c87be0806547252feaaf1aeee609d8197c852"
+            },
+            "radix8_b256": {
+              "bytes": 81215,
+              "sha256": "7c66a4fb978a0b4711342cdb644f8bc043e890f06f1446626d1af3a943da1717"
+            }
+          }
+        },
+        "llvm22": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102485,
+              "sha256": "87efa3a6afb986ce30d3d4e5de2a17e97c290a8bff6b9a6c645b454b169a7495"
+            },
+            "radix4_b64": {
+              "bytes": 99300,
+              "sha256": "1fc8dd1c86c3316c2ac2e0c79d4ca5df3945596208a58eb3e48e2ea06092b972"
+            },
+            "radix8_b1024": {
+              "bytes": 84336,
+              "sha256": "d78212cae29a705409763908c31a2bb8c13440edb71566b851eb11cdd1848ab4"
+            },
+            "radix8_b256": {
+              "bytes": 81222,
+              "sha256": "f5b10ad38f8874b1354cb43c2580a836ce318fbe037e9a30bdfb8c2b64934975"
+            }
+          }
+        },
+        "llvm23": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102549,
+              "sha256": "3c7e66768c2dd341b79319336dee50456d95ab31c5591fc8e26a0e17af34ee0d"
+            },
+            "radix4_b64": {
+              "bytes": 99364,
+              "sha256": "1a8c256cf9c675b23cf626b40c3fb75c35d1b571c48a31778eac0a59ee24b238"
+            },
+            "radix8_b1024": {
+              "bytes": 84400,
+              "sha256": "8659ab40ea119318224662d95c78fc2e35137d6b66beb7d983a31aa6703254e5"
+            },
+            "radix8_b256": {
+              "bytes": 81286,
+              "sha256": "dac0830cb2d80e0ff4a6d2a61a7a070350b6405bd928aae9c7686ebc872179fa"
+            }
+          }
+        },
+        "llvm24": {
+          "cases": {
+            "radix4_b256": {
+              "bytes": 102549,
+              "sha256": "3c7e66768c2dd341b79319336dee50456d95ab31c5591fc8e26a0e17af34ee0d"
+            },
+            "radix4_b64": {
+              "bytes": 99364,
+              "sha256": "1a8c256cf9c675b23cf626b40c3fb75c35d1b571c48a31778eac0a59ee24b238"
+            },
+            "radix8_b1024": {
+              "bytes": 84400,
+              "sha256": "8659ab40ea119318224662d95c78fc2e35137d6b66beb7d983a31aa6703254e5"
+            },
+            "radix8_b256": {
+              "bytes": 81286,
+              "sha256": "dac0830cb2d80e0ff4a6d2a61a7a070350b6405bd928aae9c7686ebc872179fa"
+            }
+          }
+        }
+      }
+    }
+  },
+  "schema": "dsa_topk.ir_golden_sha256/v1"
+}

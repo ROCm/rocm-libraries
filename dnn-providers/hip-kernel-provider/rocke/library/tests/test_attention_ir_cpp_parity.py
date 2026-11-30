@@ -42,6 +42,7 @@ _FAMILIES = (
     "attention_d256",
     "attention_d128_swa",
     "lightning_indexer",
+    "dsa_topk",
 )
 
 

@@ -661,8 +661,10 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 set(_ROCKE_LIBRARY_DSA_TESTS
     "test_dsa_indexer_gfx942_spec.py"
     "test_dsa_topk_spec.py"
+    "test_dsa_topk_golden.py"
     "dispatch/dsa/test_gfx942_wiring.py"
-    "dispatch/dsa/test_gfx950_wiring.py")
+    "dispatch/dsa/test_gfx950_wiring.py"
+    "dispatch/dsa/test_topk_wiring.py")
 rocke_library_pytest_entry(rocke_library_dsa_pytest
   TESTS ${_ROCKE_LIBRARY_DSA_TESTS}
   ARGUMENTS -v -rs --timeout=30
