@@ -28,7 +28,8 @@ Changing a generator's stream
 
 When switching from one stream to another, you must complete all work previously queued by the
 generator on the old stream, including ``hiprandGenerateSeeds``, using the ``hipStreamSynchronize(old_stream)``
-API before setting the new stream.
+API before setting the new stream. This doesn't apply to host generators created with
+``hiprandCreateGeneratorHost``, which run each call synchronously and don't use the stream.
 
 .. code-block:: cpp
 
@@ -54,6 +55,11 @@ per-thread.
    To avoid blocking the host, you can instead make the new stream wait for the work queued on the old
    stream: call ``hipEventRecord(event, old_stream)`` and then ``hipStreamWaitEvent(new_stream, event, 0)``
    before the next generator call on the new stream.
+
+The same applies to a HIP graph that captured generator calls: each launch uses the generator's
+internal state on the stream passed to ``hipGraphLaunch``. Order each launch with all other work that
+uses the same generator, including generator calls on its current stream and launches of other graphs
+that use the generator.
 
 Device API
 ===============================

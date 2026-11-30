@@ -187,9 +187,11 @@ so create one of those per device as well.
 Changing a generator's stream
 =============================
 
-A generator queues all of its work, including ``rocrand_initialize_generator`` and every
-``rocrand_generate*`` call, on the stream set with ``rocrand_set_stream``.
-These calls return before the work has finished.
+A device generator, or a host generator created with ``rocrand_create_generator_host``, queues all of
+its work, including ``rocrand_initialize_generator`` and every ``rocrand_generate*`` call, on the stream
+set with ``rocrand_set_stream``. These calls return before the work has finished.
+A host generator created with ``rocrand_create_generator_host_blocking`` instead runs each call
+synchronously on the calling thread and ignores the stream, so this section doesn't apply to it.
 
 When switching from one stream to another, you must complete all work previously queued by the
 generator on the old stream using the ``hipStreamSynchronize(old_stream)`` API before setting the new stream.
@@ -232,3 +234,10 @@ outside of the recorded section. See the following example (error handling is om
 
 .. literalinclude:: ../../test/hipgraphs_doc_sample.hpp
     :language: c++
+
+A graph that contains generator calls uses the generator's internal state each time it's launched.
+It runs on the stream passed to ``hipGraphLaunch``, which can differ from the stream set with
+``rocrand_set_stream``. For the same reason as described in `Changing a generator's stream`_,
+order each launch with all other work that uses the same generator, including generator calls on
+its current stream and launches of other graphs that use the generator. For example, launch them on
+the same stream, or synchronize the streams or make one wait for the other with an event.
