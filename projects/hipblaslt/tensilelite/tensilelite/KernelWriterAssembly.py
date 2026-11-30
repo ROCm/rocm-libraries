@@ -100,7 +100,8 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreAbsorbsBRotate, tdmStoreBlocks, tdmStoreLdsBaseRegs, \
+  tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
@@ -11531,7 +11532,9 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   def _bRotateUnswapAcc(self, kernel):
     """LDSSegmentBRotate: SIMD pair 1 read B tile j from tile (j + WT1/2) mod WT1, so its
-    accumulator tile (i, j) holds C(i, rot(j)). Swap the two B halves back before the epilogue."""
+    accumulator tile (i, j) holds C(i, rot(j)). Swap the two B halves back before the epilogue.
+    Where the TDM block stages the halves at the columns they hold (tdmStoreAbsorbsBRotate), the
+    GSU == 1 pass stores through it, so only the GSU>1 pass swaps."""
     module = Module("bRotateUnswapAcc")
     wt0, wt1 = kernel["MIWaveTile"][0], kernel["MIWaveTile"][1]
     accsPerTile = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] \
@@ -11539,6 +11542,11 @@ class KernelWriterAssembly(KernelWriter):
     assert wt1 % 2 == 0 and accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, \
       "LDSSegmentBRotate: unexpected accumulator layout"
     skip = Label(self.labels.getUniqueNamePrefix("BRotate_Unswap_End"), "")
+    if tdmStoreAbsorbsBRotate(kernel):
+      with self.allocTmpSgpr(1, tag="bRotateUnswapGSU") as tmpSgprGSU:
+        module.add(SAndB32(dst=sgpr(tmpSgprGSU.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SCmpEQU32(src0=sgpr(tmpSgprGSU.idx), src1=1, comment="GSU == 1 ?"))
+      module.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="GSU == 1: the TDM block stages the halves rotated"))
     self._emitTdmWaveParitySCCAuto(module, kernel, "B-rotate: SIMD pair 1 (odd wave)?")
     module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
     half = wt1 // 2
@@ -17273,6 +17281,10 @@ class KernelWriterAssembly(KernelWriter):
   # Shift Vector Components d0,1
   ##############################################################################
   def shiftVectorComponents(self, kernel, tP):
+    # The shift along N moves values between the accumulators of one wave tile, which on the GSU1 pass of a kernel
+    # whose TDM block stages the B-rotate halves still hold the other half's columns in an odd wave.
+    assert not (tP["isB"] and tdmStoreAbsorbsBRotate(kernel)), \
+      "ShiftVectorComponents along N needs the B-rotate halves swapped back"
     component = Component.ShiftVectorComponents.find(self)
     if component:
       return component(self, kernel, tP)
@@ -19528,6 +19540,10 @@ class KernelWriterAssembly(KernelWriter):
       if globalWriteMode == "MBSKBuffer":
         # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
         tdmVectorWidths, tdmNonEdge = [], False
+      # endSummation skips the B-rotate swap on exactly the GSU1 pass of such a kernel: that pass must store only
+      # through the TDM block, which stages the halves at the columns they hold, and no other pass through it.
+      assert not tdmStoreAbsorbsBRotate(kernel) or (globalWriteMode == "GSU1") == bool(tdmVectorWidths), \
+        "B-rotate staging needs the TDM block on the GSU1 pass only, not on %s" % globalWriteMode
 
       for fdIdx in reversed(range(len(factorDims))):
         factorDim = factorDims[fdIdx]
@@ -19587,7 +19603,7 @@ class KernelWriterAssembly(KernelWriter):
                 edgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
           else:
             tdmStoreBlock = vectorWidth in tdmVectorWidths
-            tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmStoreBlock else None
+            tdmStoreLdsBase = self.vgprPool.checkOut(tdmStoreLdsBaseRegs(kernel), "tdmStoreLdsBase") if tdmStoreBlock else None
             currentInstLength, activationTypeStr = \
             self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                           applyAlpha, beta, edge, atomic,
@@ -19661,7 +19677,7 @@ class KernelWriterAssembly(KernelWriter):
                     nonEdgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
               else:
                 nonEdgeModule = Module("Non_Edge_B%u_FD%u_VW%u" % (beta, factorDim, vectorWidth))
-                tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmNonEdge else None
+                tdmStoreLdsBase = self.vgprPool.checkOut(tdmStoreLdsBaseRegs(kernel), "tdmStoreLdsBase") if tdmNonEdge else None
                 currentInstLength, activationTypeStr = \
                 self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                               applyAlpha, beta, False, atomic,
