@@ -46,6 +46,7 @@ from tests.sdpa.request_cases import (
     packed,
     paged,
     ragged_offset,
+    dropout_dump_refusals,
     seeded_dropout,
 )
 
@@ -110,9 +111,6 @@ _DECLINED_CASES = {
     "dropout_scale": replace(
         _BASE, dropout=replace(seeded_dropout(), scale=packed((1,)))
     ),
-    "rng_dump": replace(
-        _BASE, dropout=replace(seeded_dropout(), rng_dump=packed((2, 4, 8, 8)))
-    ),
     "paged": paged(_BASE),
     "block_mask": replace(_BASE, block_mask=packed((2, 4, 1, 1), "uint8")),
     "fp8": _unified_request(dtype="fp8_e4m3", fp8=SdpaFp8(descale_q=packed((1,)))),
@@ -147,7 +145,6 @@ _NOT_YET_IMPLEMENTED_FEATURES = {
     "sinks",
     "dropout_mask",
     "dropout_scale",
-    "rng_dump",
     "paged",
     "block_mask",
     "fp8",
@@ -622,6 +619,19 @@ def test_varlen_dropout_is_admitted_here_and_declined_by_dense(arch, length_mode
     assert not ok and reason.startswith(f"{length_mode}: ")
     problem = attention_problem(to_attention_request(req))
     assert (problem.max_seqlen_q, problem.max_seqlen_k) == (req.s_q, req.s_kv)
+
+
+def test_seeded_dropout_with_an_rng_dump_is_served():
+    _admitted(
+        replace(_BASE, dropout=replace(seeded_dropout(), rng_dump=packed((2, 4, 8, 8))))
+    )
+
+
+@pytest.mark.parametrize("why", sorted(dropout_dump_refusals(_BASE)))
+def test_rng_dump_the_launch_cannot_write_is_declined(why):
+    group, fragment = dropout_dump_refusals(_BASE)[why]
+    reason = _declined(replace(_BASE, dropout=group))
+    assert reason.startswith("dropout: ") and fragment in reason, reason
 
 
 @pytest.mark.parametrize("why", sorted(DROPOUT_VALUE_REFUSALS))

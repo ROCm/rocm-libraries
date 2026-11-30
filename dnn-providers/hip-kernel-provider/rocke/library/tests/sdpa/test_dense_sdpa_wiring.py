@@ -36,6 +36,7 @@ from tests.sdpa.request_cases import (
     packed,
     paged,
     ragged_offset,
+    dropout_dump_refusals,
     seeded_dropout,
 )
 
@@ -121,9 +122,6 @@ _DECLINED_CASES = {
     "dropout_scale": replace(
         _BASE, dropout=replace(seeded_dropout(), scale=packed((1,)))
     ),
-    "rng_dump": replace(
-        _BASE, dropout=replace(seeded_dropout(), rng_dump=packed((2, 4, S, S)))
-    ),
     "paged": paged(_BASE),
     "block_mask": replace(_BASE, block_mask=packed((2, 4, 1, 1), "uint8")),
     "fp8": _dense_request(dtype="fp8_e4m3", fp8=SdpaFp8(descale_q=packed((1,)))),
@@ -161,7 +159,6 @@ _NOT_YET_IMPLEMENTED_FEATURES = {
     "sinks",
     "dropout_mask",
     "dropout_scale",
-    "rng_dump",
     "paged",
     "block_mask",
     "fp8",
@@ -389,6 +386,19 @@ def test_by_value_int32_seed_and_offset_are_served():
     _admitted(req)
 
 
+def test_seeded_dropout_with_an_rng_dump_is_served():
+    _admitted(
+        replace(_BASE, dropout=replace(seeded_dropout(), rng_dump=packed((2, 4, S, S))))
+    )
+
+
+@pytest.mark.parametrize("why", sorted(dropout_dump_refusals(_BASE)))
+def test_rng_dump_the_launch_cannot_write_is_declined(why):
+    group, fragment = dropout_dump_refusals(_BASE)[why]
+    reason = _declined(replace(_BASE, dropout=group))
+    assert reason.startswith("dropout: ") and fragment in reason, reason
+
+
 @pytest.mark.parametrize("why", sorted(DROPOUT_VALUE_REFUSALS))
 def test_dropout_the_kernels_cannot_take_is_declined(why):
     group, fragment = DROPOUT_VALUE_REFUSALS[why]
@@ -403,3 +413,10 @@ def test_varlen_dropout_is_left_to_unified(length_mode):
     and the unified gate serves it (test_unified_sdpa_wiring.py)."""
     req = replace(_DECLINED_CASES[length_mode], dropout=seeded_dropout())
     assert _declined(req).startswith(f"{length_mode}: ")
+
+
+def test_rng_dump_array_without_its_descriptor_is_refused():
+    from dispatch.sdpa.bind_shared import dropout_dump_input
+
+    with pytest.raises(ValueError, match="the request has no rng_dump"):
+        dropout_dump_input(_BASE, {"rng_dump": object()})

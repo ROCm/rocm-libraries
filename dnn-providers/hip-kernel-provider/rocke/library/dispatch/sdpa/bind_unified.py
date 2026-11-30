@@ -58,6 +58,7 @@ from .bind_shared import (
     check_dtype,
     declined_table,
     dropout_launch_inputs,
+    dropout_dump_input,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -113,6 +114,7 @@ SDPA_UNIFIED_FEATURES = frozenset(
         "ragged",
         "lse",
         "dropout",
+        "rng_dump",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -134,7 +136,6 @@ _DECLINED = declined_table(
         "sinks",
         "dropout_mask",
         "dropout_scale",
-        "rng_dump",
         "paged",
         "block_mask",
         "fp8",
@@ -536,11 +537,28 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
 
     # Refuses missing or malformed seed/offset before anything is allocated.
     dropout_launch_inputs(req, tensors)
+    rng_dump = dropout_dump_input(req, tensors)
     plan = _LaunchPlan(req, tensors)
     if plan.problem.total_q:
         validate_tuning_attention_tensors(plan.problem, plan.kernel_tensors())
     scale = float(req.scale)
     device = tensors["q"].device
+    dump = None
+    if rng_dump is not None:
+        from kernels.common.attention_dropout_dump import prepare_dropout_dump
+
+        problem = plan.problem
+        dump = prepare_dropout_dump(
+            rng_dump,
+            arch=req.arch,
+            mask_shape=(
+                problem.num_seqs,
+                problem.num_query_heads,
+                problem.max_seqlen_q,
+                problem.max_seqlen_k,
+            ),
+            others={n: t for n, t in tensors.items() if n != "rng_dump"},
+        )
 
     def launch(*, stream: Any = None) -> None:
         """Pack, launch and unpack, all on the current stream."""
@@ -560,6 +578,9 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
                 lse=plan.lse,
                 **dropout,
             )
+        if dump is not None:
+            # Also with no query token: the dump covers the declared extents.
+            dump(stream=launch_on, **dropout)
         plan.unpack(launch_on)
 
     return TorchBinding(launch=launch, grid=(0, 0, 0), block=(0, 0, 0))

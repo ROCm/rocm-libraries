@@ -45,6 +45,7 @@ __all__ = [
     "band_text",
     "check_dtype",
     "declined_table",
+    "dropout_dump_input",
     "dropout_launch_inputs",
     "host_ints",
     "keeps_asked_keys",
@@ -221,7 +222,6 @@ _SHARED_DECLINE_REASONS = {
     "sinks": "NOT_YET_IMPLEMENTED: no reference oracle for sink tokens",
     "dropout_mask": "NOT_YET_IMPLEMENTED: the {family} kernels take no explicit dropout mask",
     "dropout_scale": "NOT_YET_IMPLEMENTED: the {family} kernels take no dropout scale tensor",
-    "rng_dump": "NOT_YET_IMPLEMENTED: the {family} kernels do not write the dropout mask",
     "paged": "NOT_YET_IMPLEMENTED: the page-table format is not mapped (see SdpaPaged)",
     "block_mask": "NOT_YET_IMPLEMENTED: the {family} kernels take no block mask",
     "fp8": "NOT_YET_IMPLEMENTED: the {family} kernels take no descale/scale tensors",
@@ -340,6 +340,38 @@ def _dropout_rejects(req: SdpaRequest, family: str) -> tuple[bool, str] | None:
                 f"dropout: the device {name} is {t.alignment}-byte aligned; the "
                 f"{family} kernels declare an 8-byte aligned pointer"
             )
+    return _dropout_dump_rejects(req, family, p)
+
+
+def _dropout_dump_rejects(req: SdpaRequest, family: str, p: float):
+    """The dump a separate kernel writes after the attention launch: the dense
+    FLOAT keep mask at the declared extents, also for ragged and padded graphs
+    (SdpaSemanticsRegister SEM-015)."""
+    dump = req.dropout.rng_dump
+    if dump is None:
+        return None
+    if p == 0.0:
+        return False, (
+            f"dropout: NOT_YET_IMPLEMENTED: the {family} launch dumps no mask at "
+            "probability 0"
+        )
+    expected = (req.batch, req.h_q, req.s_q, req.s_kv)
+    if dump.dtype != "fp32" or dump.dims != expected or dump.ragged:
+        return False, (
+            f"dropout: the rng_dump must be FLOAT of dims {expected} "
+            f"([B, H_q, Sq, Skv]), got {dump.dtype} of dims {dump.dims}"
+        )
+    row_major = tuple(int(np.prod(expected[i + 1 :], dtype=np.int64)) for i in range(4))
+    if any(d > 1 and s != r for d, s, r in zip(dump.dims, dump.strides, row_major)):
+        return False, (
+            f"dropout: the {family} launch writes a contiguous rng_dump, got "
+            f"strides {dump.strides}"
+        )
+    if dump.alignment < 4:
+        return False, (
+            f"dropout: the rng_dump is {dump.alignment}-byte aligned; the dump "
+            "kernel declares a 4-byte aligned pointer"
+        )
     return None
 
 
@@ -406,6 +438,27 @@ def dropout_launch_inputs(req: SdpaRequest, tensors: Mapping[str, Any]) -> dict:
             raise ValueError(f"{key}={value} does not fit the request's INT64")
         out[key] = value
     return out
+
+
+def dropout_dump_input(req: SdpaRequest, tensors: Mapping[str, Any]):
+    """The caller's ``rng_dump`` array (``tensors["rng_dump"]``), checked
+    against its descriptor's dtype, or ``None`` when the request has none.
+    Read once, at bind; the binder's dump launch checks the rest."""
+    desc = None if req.dropout is None else req.dropout.rng_dump
+    dump = tensors.get("rng_dump")
+    if desc is None:
+        if dump is not None:
+            raise ValueError(
+                "rng_dump: tensors['rng_dump'] given, but the request has no "
+                "rng_dump; it would stay unwritten"
+            )
+        return None
+    if dump is None:
+        raise ValueError(
+            "rng_dump: the request has an rng_dump; pass tensors['rng_dump']"
+        )
+    check_dtype("rng_dump", dump, desc)
+    return dump
 
 
 # --- operands ------------------------------------------------------------------

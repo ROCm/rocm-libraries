@@ -357,6 +357,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_gfx942.py"
     "test_attention_dense_dropout.py"
     "test_attention_unified_dropout.py"
+    "test_attention_dropout_dump.py"
     "test_attention_combo_sweep_fp8.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
@@ -768,6 +769,7 @@ set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_attention_unified_mask_gfx950_numeric.py"
     "test_attention_unified_swa_sink_gfx950_numeric.py"
     "test_attention_unified_dropout_gfx950_numeric.py"
+    "test_attention_dropout_dump_gfx950_numeric.py"
     # Each score modifier and each transposed 32x32 route once; the mixes run
     # in rocke_library_attention_biased_mixes_gpu_pytest below.
     "test_attention_tiled_2d_gfx950_biased_numeric.py::test_each_modifier_on_each_route")
@@ -847,6 +849,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "test_attention_dense_gfx942_numeric.py"
     "test_attention_unified_dropout_gfx942_numeric.py"
+    "test_attention_dropout_dump_gfx942_numeric.py"
     "test_attention_dense_strict_numeric.py"
     "test_sdpa_declines_gpu.py"
     "test_attention_scalar_block_table_numeric.py"

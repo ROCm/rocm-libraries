@@ -12,6 +12,8 @@ torch is needed.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from rocke.tests.gpu import probe_device_arch
 from rocke.tests.lanes import arch_skip_reason
@@ -67,6 +69,21 @@ def test_seeded_dropout_matches_the_request_reference(by_value):
         right_bound=0,
         stats=packed((2, 4, 256, 1)),
         dropout=seeded_dropout(0.2, by_value=by_value),
+    )
+    assert sdpa_dense_admits(req) == (True, "ok")
+    bind_and_check_request(sdpa_dense_bind, req, seed=7)
+
+
+def test_rng_dump_is_the_mask_the_kernel_drew():
+    """The causal dump covers the keys the kernel skips too, and O matches the
+    reference drawn with it, as hipDNN's harness relies on."""
+    req = make_request(
+        arch=ARCH,
+        s_q=256,
+        s_kv=256,
+        d=128,
+        right_bound=0,
+        dropout=replace(seeded_dropout(0.2), rng_dump=packed((2, 4, 256, 256))),
     )
     assert sdpa_dense_admits(req) == (True, "ok")
     bind_and_check_request(sdpa_dense_bind, req, seed=7)

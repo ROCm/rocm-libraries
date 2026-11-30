@@ -50,6 +50,7 @@ from .bind_shared import (
     band_text,
     declined_table,
     dropout_launch_inputs,
+    dropout_dump_input,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -97,6 +98,7 @@ SDPA_DENSE_FEATURES = frozenset(
         "noncausal_window",
         "lse",
         "dropout",
+        "rng_dump",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -123,7 +125,6 @@ _DECLINED = declined_table(
         "ragged",
         "dropout_mask",
         "dropout_scale",
-        "rng_dump",
         "paged",
         "block_mask",
         "fp8",
@@ -357,9 +358,13 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     _, probe, spec = served[0]
     # Refuses missing or malformed seed/offset before anything is allocated.
     dropout_launch_inputs(req, tensors)
+    rng_dump = dropout_dump_input(req, tensors)
     plan = _DensePlan(req, tensors)
+    kernel_tensors = plan.kernel_tensors()
+    if rng_dump is not None:
+        kernel_tensors["rng_dump"] = rng_dump
     binding = bind_dense_attention_torch(
-        probe, spec, plan.kernel_tensors(), scale=float(req.scale)
+        probe, spec, kernel_tensors, scale=float(req.scale)
     )
     device = tensors["q"].device
 

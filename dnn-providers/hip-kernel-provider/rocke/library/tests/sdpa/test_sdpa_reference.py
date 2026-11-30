@@ -20,6 +20,7 @@ import zlib
 from dataclasses import replace
 
 import numpy as np
+from rocke.numeric.philox_dropout import philox_keep_mask
 import pytest
 
 from dispatch.sdpa import SdpaBias, SdpaFp8, SdpaTensor
@@ -37,7 +38,6 @@ NOT_IMPLEMENTED = {
     "alibi": "alibi",
     "dropout_mask": "dropout_mask",
     "dropout_scale": "dropout_scale",
-    "rng_dump": "rng_dump",
     "paged": "paged",
     "block_mask": "block_mask",
     "sinks": "sinks",
@@ -565,6 +565,30 @@ def test_dropout_keeps_lse_and_drops_some_probabilities(name):
     off = sdpa_reference_from_request(replace(req, dropout=None), tensors)
     np.testing.assert_array_equal(got["stats"], off["stats"])
     assert not np.allclose(got["o"], off["o"])
+
+
+def test_rng_dump_is_the_keep_mask_and_changes_nothing_else():
+    """hipDNN reads the dump as the mask its reference applies, so the dump is
+    the oracle's keep mask, and asking for it leaves O and LSE as they were."""
+    req = CASES["rng_dump"]
+    tensors = make_tensors(req, seed=5)
+    got = sdpa_reference_from_request(req, tensors)
+    plain = sdpa_reference_from_request(
+        replace(req, dropout=replace(req.dropout, rng_dump=None)), tensors
+    )
+    batch, h_q, s_q, _ = req.q.dims
+    expected = philox_keep_mask(
+        batch,
+        h_q,
+        s_q,
+        req.s_kv,
+        req.dropout.probability,
+        int(tensors["dropout_seed"]),
+        int(tensors["dropout_offset"]),
+    )
+    np.testing.assert_array_equal(got["rng_dump"], expected.astype(np.float32))
+    for name in ("o", "stats"):
+        np.testing.assert_array_equal(got[name], plain[name])
 
 
 def test_ragged_dropout_draws_the_padded_problems_mask():

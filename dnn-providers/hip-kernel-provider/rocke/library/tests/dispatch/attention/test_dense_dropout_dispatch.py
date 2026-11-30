@@ -253,6 +253,80 @@ def test_dropout_p_is_not_a_launch_option(arch, runner):
         binding.launch(dropout_p=0.5)
 
 
+@pytest.fixture
+def dump_calls(monkeypatch, runner):
+    """Records dump launches in ``runner``'s list, after the attention calls,
+    so the order shows; the dump-array check and compile are no-ops."""
+    from kernels.common import attention_dropout_dump
+
+    monkeypatch.setattr(
+        attention_dropout_dump,
+        "prepare_dropout_dump",
+        lambda rng_dump, **kw: lambda **launch: runner.append(
+            {"rng_dump": rng_dump} | kw | launch
+        ),
+    )
+    return runner
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_rng_dump_is_written_after_attention_over_its_mask(arch, dump_calls):
+    dump = object()
+    binding = _bound(arch, 0.25, _tensors(rng_dump=dump), stream=5)
+    binding.launch(dropout_seed=3, dropout_offset=8)
+    attention, written = dump_calls
+    spec = attention["spec"]
+    assert written["rng_dump"] is dump
+    assert written["mask_shape"] == (
+        spec.batch,
+        spec.num_query_heads,
+        spec.seqlen_q,
+        spec.seqlen_kv,
+    )
+    assert (written["arch"], written["stream"]) == (arch, 5)
+    assert (
+        written["dropout_seed"],
+        written["dropout_offset"],
+        written["dropout_p"],
+    ) == (
+        3,
+        8,
+        0.25,
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_bad_rng_dump_is_refused_before_the_attention_launch(arch, runner):
+    from rocke.tests.host_arrays import HostArray
+
+    binding = _bound(arch, 0.25, _tensors(dropout_seed=1, dropout_offset=0))
+    with pytest.raises(ValueError, match="rng_dump must have dtype float32"):
+        binding.launch(rng_dump=HostArray((1, 1, 1, 1), "fp16"))
+    assert not runner
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_dropout_dump_compile_failure_queues_no_attention_launch(
+    arch, dump_calls, monkeypatch
+):
+    from kernels.common import attention_dropout_dump
+
+    def fail(rng_dump, **kw):
+        raise RuntimeError("dump compile failed")
+
+    monkeypatch.setattr(attention_dropout_dump, "prepare_dropout_dump", fail)
+    binding = _bound(arch, 0.25, _tensors(rng_dump=object()))
+    with pytest.raises(RuntimeError, match="dump compile failed"):
+        binding.launch(dropout_seed=3, dropout_offset=8)
+    assert not dump_calls
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_rng_dump_with_dropout_off_is_refused(arch, runner):
+    with pytest.raises(ValueError, match="rng_dump given but request.dropout_p is 0"):
+        _bound(arch, 0.0, _tensors(rng_dump=object()))
+
+
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_binding_refuses_a_spec_that_disagrees_on_dropout(arch):
     req = _pinned(_request(arch, dropout_p=0.25), _DENSE_SPEC_IDS[arch][0])

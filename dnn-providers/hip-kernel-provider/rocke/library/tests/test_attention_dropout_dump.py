@@ -1,0 +1,124 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""The dropout dump kernel on the host: arch refusal, name, ABI, both engines'
+IR, and the launch checks of the dump array."""
+
+from __future__ import annotations
+
+import pytest
+
+from kernels.common import attention_dropout_dump as dump
+from kernels.common._attention_dropout import DROPOUT_PARAMS
+from rocke.core.lower_llvm import lower_kernel_to_llvm
+from rocke.tests.engines import skip_without_cpp_engine
+from rocke.tests.host_arrays import HostArray
+
+ARCHES = ("gfx942", "gfx950")
+_SHAPE = (2, 3, 70, 203)
+_DROPOUT = {"dropout_seed": 7, "dropout_offset": 11, "dropout_p": 0.25}
+
+
+def test_unknown_arch_is_refused():
+    with pytest.raises(ValueError, match="arch must be one of gfx942, gfx950"):
+        dump.build_attention_dropout_dump(
+            dump.AttentionDropoutDumpSpec(), arch="gfx1100"
+        )
+
+
+def test_launch_on_unknown_arch_is_refused():
+    with pytest.raises(ValueError, match="arch must be one of gfx942, gfx950"):
+        dump.run_dropout_dump(HostArray(_SHAPE, "fp32"), arch="gfx1100", **_DROPOUT)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_name_and_abi(arch):
+    spec = dump.AttentionDropoutDumpSpec()
+    names = [p["name"] for p in dump.attention_dropout_dump_signature(spec)]
+    assert names == ["rng_dump", *(n for n, _ in DROPOUT_PARAMS), "seqlen_kv"]
+    kernel = dump.build_attention_dropout_dump(spec, arch=arch)
+    assert kernel.name == spec.kernel_name() == "rocke_attention_dropout_dump"
+    assert [p.name.lstrip("%") for p in kernel.params] == names
+
+
+def test_grid_is_one_workgroup_per_row():
+    assert dump.attention_dropout_dump_grid(_SHAPE) == ((2 * 3 * 70, 1, 1), (256, 1, 1))
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_cpp_engine_lowers_the_same_ir(arch):
+    from rocke.core.backend import BackendError
+    from rocke.helpers.compile import _lower_llvm_via_backend
+
+    kernel = dump.build_attention_dropout_dump(
+        dump.AttentionDropoutDumpSpec(), arch=arch
+    )
+    try:
+        cpp = _lower_llvm_via_backend(kernel, arch=arch, backend="cpp", spec=None)
+    except BackendError as e:
+        skip_without_cpp_engine(e, f"C++ engine not importable: {str(e)[:200]}")
+    assert cpp == lower_kernel_to_llvm(kernel, arch=arch)
+
+
+def _run(rng_dump, **kw):
+    return dump.run_dropout_dump(rng_dump, arch="gfx942", **_DROPOUT, **kw)
+
+
+@pytest.mark.parametrize(
+    ("array", "message"),
+    [
+        (HostArray(_SHAPE, "fp16"), "rng_dump must have dtype float32, got fp16"),
+        (
+            HostArray(_SHAPE[1:], "fp32"),
+            r"rng_dump must be a non-empty \[B, Hq, Sq, Skv\]",
+        ),
+        (
+            HostArray((2, 3, 0, 203), "fp32"),
+            r"rng_dump must be a non-empty \[B, Hq, Sq, Skv\]",
+        ),
+        (
+            HostArray(_SHAPE, "fp32", strides=(3 * 70 * 204, 70 * 204, 204, 1)),
+            "rng_dump must be contiguous",
+        ),
+        (HostArray(_SHAPE, "fp32", device=None), "rng_dump must be in device memory"),
+    ],
+    ids=["dtype", "rank", "empty", "strided", "host"],
+)
+def test_dump_array_refusals(array, message):
+    with pytest.raises(ValueError, match=message):
+        _run(array)
+
+
+def test_dump_overlapping_another_array_is_refused():
+    rng_dump = HostArray(_SHAPE, "fp32")
+    with pytest.raises(ValueError, match="rng_dump overlaps out"):
+        _run(rng_dump, others={"out": rng_dump, "lse": None})
+
+
+def test_dump_overlapping_the_device_seed_is_refused():
+    rng_dump = HostArray(_SHAPE, "fp32")
+    with pytest.raises(ValueError, match="rng_dump overlaps dropout_seed"):
+        dump.check_dropout_dump(
+            rng_dump, others={"dropout_offset": 11, "dropout_seed": rng_dump}
+        )
+
+
+def test_dump_past_the_launch_grid_is_refused():
+    rows = (1 << 32) // 256
+    with pytest.raises(ValueError, match="beyond the launch grid"):
+        dump.check_dropout_dump(HostArray((rows // 64, 64, 1, 1), "fp32"))
+    dump.check_dropout_dump(HostArray((rows // 64 - 1, 64, 1, 1), "fp32"))
+
+
+def test_dump_on_another_device_is_refused():
+    with pytest.raises(ValueError, match="rng_dump and out must be on the same device"):
+        _run(
+            HostArray(_SHAPE, "fp32"), others={"out": HostArray((4,), "bf16", device=1)}
+        )
+
+
+def test_dump_of_another_mask_shape_is_refused():
+    with pytest.raises(
+        ValueError, match=r"rng_dump shape \(2, 3, 70, 203\) != the attention mask's"
+    ):
+        _run(HostArray(_SHAPE, "fp32"), mask_shape=(2, 3, 70, 204))
