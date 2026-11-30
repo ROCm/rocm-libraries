@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+
 _ROCKE = Path(__file__).resolve().parents[1]
 _BUILDER = _ROCKE / "builders" / "gfx942" / "kda"
 sys.path.insert(0, str(_BUILDER))

@@ -318,6 +318,24 @@ GOLDENS: tuple[Golden, ...] = (
         ),
         fingerprint=DOCUMENT,
     ),
+    # The dense launch-time stride admission's cases, read by the Python rules'
+    # test and by the hip-kernel-provider's C++ twin of the rules.
+    Golden(
+        name="attention_dense_stride_vectors",
+        files=("platform/tests/golden/attention_dense_stride_vectors.json",),
+        checked_by=("library/tests/test_attention_dense_strided_admission.py",),
+        record=(
+            RecordStep(
+                cwd="library",
+                argv=(
+                    "tests/test_attention_dense_strided_admission.py",
+                    "--regenerate",
+                ),
+                pythonpath=("../platform/python", "."),
+            ),
+        ),
+        fingerprint=UNFINGERPRINTED,
+    ),
     Golden(
         name="tensor_transforms_emit",
         files=(

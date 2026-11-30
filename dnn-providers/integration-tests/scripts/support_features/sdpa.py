@@ -23,6 +23,11 @@ size-1 s: both are ``(h*d, d, 0, 1)`` on b, h, s, d. Both are ``sbhd``, so
 an expand along s of a bhsd q is ``sbhd`` too. An expand along h,
 ``(s*d, 0, d, 1)``, would be the uncatalogued ``hbsd``, so it is ``bhsd``.
 
+The forward catalog also names a ``bhsd`` or ``bshd`` q with a stride larger than
+the dense product ``_padded``: a packed QKV buffer, a batch slice, a padded token
+stride. The backward catalog keeps the plain names, so a padded backward q stays
+``bhsd`` or ``bshd``.
+
 Exclusive groups (exactly one feature per graph): ``dtype``, ``head_dim``,
 ``heads``, ``layout``, ``mask``, ``seq``, ``scale``. ``dtype`` is q's. The rest
 are optional inputs and outputs, each present or not, and two precision
@@ -107,6 +112,8 @@ LAYOUTS = {
     (0, 2, 3, 1): "bsdh",
     (2, 0, 1, 3): "sbhd",
 }
+# Forward only: the padded form of a LAYOUTS name (``padded_layout``).
+PADDED_LAYOUTS = {"bhsd": "bhsd_padded", "bshd": "bshd_padded"}
 
 FEATURES = (
     Feature("dtype:bf16", ("q_tensor_uid",)),
@@ -121,6 +128,14 @@ FEATURES = (
     Feature("heads:gqa", QK_FIELDS, "fewer k/v heads than q heads, more than one"),
     Feature("heads:mqa", QK_FIELDS, "one k/v head"),
     *(Feature(f"layout:{name}", ("q_tensor_uid",)) for name in LAYOUTS.values()),
+    *(
+        Feature(
+            f"layout:{name}",
+            ("q_tensor_uid",),
+            f"{plain} order, a stride larger than the dense product",
+        )
+        for plain, name in PADDED_LAYOUTS.items()
+    ),
     Feature("layout:ragged", ("q_tensor_uid",), "q packed by per-batch offsets"),
     *(
         Feature(
@@ -287,6 +302,34 @@ def broadcast(tensor: dict) -> bool:
     )
 
 
+def padded_layout(
+    q: dict, name: str, order: tuple[int, ...], padded: dict[str, str]
+) -> str:
+    """``padded[name]`` when every stride of q is at least the dense product of
+    its ``order`` and one is larger, else ``name``.
+
+    Dims of extent one hold no memory of their own: they are left out of the
+    dense product and their strides are not judged. A stride-0 (broadcast) dim
+    counts in the product but its stride is not judged. Rows that overlap (a
+    stride below its dense product), and a padded layout ``padded`` has no name
+    for (``sbhd``, ``bsdh``), keep the plain name.
+    """
+    if name not in padded:
+        return name
+    dims, strides = q["dims"], q["strides"]
+    spanned = [dim for dim in order if dims[dim] != 1]
+    dense, extent = {}, 1
+    for dim in reversed(spanned):
+        dense[dim] = extent
+        extent *= dims[dim]
+    judged = [dim for dim in spanned if strides[dim] != 0]
+    if any(strides[dim] < dense[dim] for dim in judged) or all(
+        strides[dim] == dense[dim] for dim in judged
+    ):
+        return name
+    return padded[name]
+
+
 def core_features(
     node: dict,
     attrs: dict,
@@ -298,6 +341,7 @@ def core_features(
     decode: bool,
     ragged: bool,
     mixed_input: bool,
+    padded_layouts: dict[str, str] | None = None,
 ) -> set[str]:
     """The exclusive groups shared by forward and backward.
 
@@ -309,6 +353,8 @@ def core_features(
     ``precision:mixed_input`` or raises. ``dtypes`` maps a data_type as
     serialized to its dtype value; ``head_dims`` and ``layouts`` are the
     catalogued values of their groups, keyed as ``HEAD_DIMS`` and ``LAYOUTS``.
+    ``padded_layouts`` maps a layout name to its padded form (``padded_layout``),
+    as the forward catalog does; without it a padded q keeps its plain name.
     """
     inputs = node.get("inputs") or {}
     q, k, v = (tensors_by_uid[inputs[f"{port}_tensor_uid"]] for port in "qkv")
@@ -345,6 +391,8 @@ def core_features(
         if order not in layouts:
             raise FeatureError(f"q stride order {order} is not a catalogued layout")
         layout = layouts[order]
+        if padded_layouts:
+            layout = padded_layout(q, layout, order, padded_layouts)
 
     features = {
         f"dtype:{dtypes[dtype]}",
@@ -406,6 +454,7 @@ def extract(node: dict, tensors_by_uid: dict) -> set[str]:
         decode=True,
         ragged=True,
         mixed_input=True,
+        padded_layouts=PADDED_LAYOUTS,
     )
 
     for port in "qkv":

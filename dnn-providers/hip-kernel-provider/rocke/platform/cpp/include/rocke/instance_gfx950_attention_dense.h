@@ -30,7 +30,8 @@ extern "C" {
 #endif
 
 #define ROCKE_GFX950_DENSE_MAX_TILES 7
-#define ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS 11
+/* The shape and fast-division kernargs (at most 11), then the 12 strides. */
+#define ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS 23
 
 typedef struct rocke_gfx950_attention_dense_spec
 {
@@ -40,6 +41,7 @@ typedef struct rocke_gfx950_attention_dense_spec
     bool emit_lse; /* false */
     int right_bound; /* 0 */
     int kv_segments; /* 1 */
+    bool use_additive_bias; /* false */
     int lds_num_buffers; /* 2 */
     int lds_k_row_pad; /* 8 */
     double lazy_rescale_threshold; /* 8.0 */

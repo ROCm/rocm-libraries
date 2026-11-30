@@ -34,6 +34,9 @@
 #   REFUSAL_MISMATCH   both rejected, but with different messages, in a family
 #                      whose refusals are compared (REFUSAL_COMPARED_FAMILIES)
 #                                                              (drift)
+#   REJECTION_MISMATCH a config the Python emitter lists in _EXPECTED_REJECTIONS
+#                      that was not rejected by both engines with stderr
+#                      matching the listed regex                (drift)
 #   ASYMMETRIC         one empty / rc disagree                 (drift)
 #   CRASH              either side died on a signal (rc < 0)   (drift)
 #   END                both report "unknown config" (range end; stops the family)
@@ -47,12 +50,14 @@
 # Build output goes to /tmp (repo tree is slow NFS). No git operations.
 
 import argparse
+import ast
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -229,7 +234,15 @@ def collect_ref_shas(results):
 
 MAX_CFG = 256  # default cap on config enumeration per family
 # conv_direct_grouped's fp32 / tf32 configs start at index 201 and run past 256.
-FAMILY_MAX_CFG = {"gfx1250_lowering": 512, "conv_direct_grouped": 512}
+# A family past its cap fails check_native_golden.py (it asks for one more
+# config), so raise the cap here rather than dropping configs.
+FAMILY_MAX_CFG = {
+    "attention_bwd_body": 512,
+    "attention_bwd_spec": 512,
+    "attention_bwd_unified_main": 512,
+    "conv_direct_grouped": 512,
+    "gfx1250_lowering": 512,
+}
 TIMEOUT = 120  # seconds per emitter invocation
 
 
@@ -802,12 +815,47 @@ def _same_refusal(c_emission: Emission, p_emission: Emission) -> bool:
     return native is not None and native == python_refusal_message(p_emission)
 
 
+def expected_rejections(py_emitter: Path) -> dict[int, str]:
+    """``_EXPECTED_REJECTIONS`` ({config index: regex}) from a Python emitter.
+
+    Read with ``ast`` rather than imported: importing an emitter pulls in the
+    whole engine. A missing table means no config has a pinned reason."""
+    tree = ast.parse(py_emitter.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "_EXPECTED_REJECTIONS"
+            for t in node.targets
+        ):
+            return {int(k): str(v) for k, v in ast.literal_eval(node.value).items()}
+    return {}
+
+
+def check_expected_rejection(
+    verdict: str, c_emission: Emission, p_emission: Emission, pattern: str
+) -> str:
+    """Hold a config with a pinned rejection to that reason.
+
+    BOTH_REJECTED only says both engines exited non-zero; it stays green for any
+    reason, including a typo. A listed config must be rejected by both engines
+    with stderr matching ``pattern``; otherwise it is REJECTION_MISMATCH.
+    Verdicts that are already drift are kept as they are."""
+    if verdict == "BOTH_REJECTED":
+        rx = re.compile(pattern)
+        if rx.search(c_emission.error) and rx.search(p_emission.error):
+            return verdict
+        return "REJECTION_MISMATCH"
+    if verdict == "IDENTICAL":
+        return "REJECTION_MISMATCH"
+    return verdict
+
+
 # Per-config verdicts that force the family to DRIFT: the engines disagreed, or
 # one of them misbehaved outright (CRASH is either side dying, CANON_ERROR is the
 # canonicalizer refusing the text). STRUCT_DRIFT/CANON_ERROR/CANON_EQUAL come
 # from the canonical re-triage in the hashed family comparison.
 DRIFT_VERDICTS = (
     "MISMATCH",
+    "REJECTION_MISMATCH",
     "ASYMMETRIC",
     "REFUSAL_MISMATCH",
     "STRUCT_DRIFT",
@@ -891,6 +939,7 @@ def _batch_complete(emissions: list[Emission], mode: str, limit: int = MAX_CFG) 
 def _run_family_hashed(name, binpath, mode, canonical, src_dir, flavor=None):
     """Run both emitters once when comparison needs hashes, not raw text."""
     limit = config_limit(name)
+    rejections = expected_rejections(src_dir / f"{name}_emit.py")
     emitter_workers = min(2, available_cpus())
     with ThreadPoolExecutor(max_workers=emitter_workers) as emitters:
         c_future = emitters.submit(
@@ -953,11 +1002,17 @@ def _run_family_hashed(name, binpath, mode, canonical, src_dir, flavor=None):
         verdict, shas = classify_emissions(
             c_emission, p_emission, name in REFUSAL_COMPARED_FAMILIES
         )
+        if idx in rejections:
+            verdict = check_expected_rejection(
+                verdict, c_emission, p_emission, rejections[idx]
+            )
         if canonical and _canonical_form_missing(c_emission, p_emission):
             # Equal bytes do not excuse it: there is no canonical hash to
             # compare, record or check.
             verdict = "CANON_ERROR"
-        elif canonical and verdict == "MISMATCH":
+        # A pinned rejection that both engines built stays a failure: canonical
+        # re-triage must not turn it into the passing CANON_EQUAL.
+        elif canonical and verdict == "MISMATCH" and idx not in rejections:
             if c_emission.canonical_sha == p_emission.canonical_sha:
                 verdict = "CANON_EQUAL"
             else:

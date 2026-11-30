@@ -52,11 +52,30 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry: nothing. Keep it that way: a new gap
-# fails here, and so does a listed one that no longer fails.
+# What each column fails today, by entry: the entries the SDPA staging merge
+# added, which no CI job of this branch has timed yet. Record each from a CI
+# job's log (check_entry_times.py record) and remove it here; a new gap fails
+# here, and so does a listed one that no longer fails.
+_STAGING_MERGE_UNTIMED = frozenset(
+    {
+        "rocke_attention_arch_caps",
+        "rocke_attention_bwd_dma_slab_int64",
+        "rocke_attention_bwd_ring_slot_schedule",
+        "rocke_attention_bwd_spec_reinit",
+        "rocke_attention_tiled_2d_gfx942_spec_guards",
+        "rocke_attention_unified_problem",
+        "rocke_attention_unified_routing",
+        "rocke_attention_unified_selectors",
+        "rocke_buffer_load_hip",
+        "rocke_gfx942_attention_4warp_gqa_lower_to_llvm",
+        "rocke_library_attention_bwd_hipdnn_pytest",
+        "rocke_library_attention_strided_gpu_pytest",
+        "rocke_native_golden_ll",
+    }
+)
 _KNOWN_GAPS = {
-    "linux": frozenset(),
-    "windows": frozenset(),
+    "linux": _STAGING_MERGE_UNTIMED,
+    "windows": _STAGING_MERGE_UNTIMED,
 }
 
 

@@ -132,18 +132,18 @@ void rocke_gfx942_attn2d_issue_v_transposed(rocke_gfx942_attn2d_build_ctx_t* ctx
 
     for(call = 0; call < V_T_ITEMS_PER_THREAD; ++call)
     {
-        /* item = call*THREADS + tid */
-        rocke_value_t* item = rocke_b_add(
-            b,
-            rocke_b_mul(b, rocke_b_const_i32(b, call), rocke_b_const_i32(b, ctx->THREADS)),
-            ctx->tid);
+        /* item = call*THREADS + tid. Operands are bound to temps in the Python
+         * builder's left-to-right order: C leaves argument evaluation order
+         * unspecified, and the value numbering follows build order. */
+        rocke_value_t* call_c = rocke_b_const_i32(b, call);
+        rocke_value_t* threads_c = rocke_b_const_i32(b, ctx->THREADS);
+        rocke_value_t* item = rocke_b_add(b, rocke_b_mul(b, call_c, threads_c), ctx->tid);
         if(need_item_guard)
         {
             /* item = select(item < total_items, item, 0) */
-            item = rocke_b_select(b,
-                                  rocke_b_cmp_lt(b, item, rocke_b_const_i32(b, total_items)),
-                                  item,
-                                  rocke_b_const_i32(b, 0));
+            rocke_value_t* in_range = rocke_b_cmp_lt(b, item, rocke_b_const_i32(b, total_items));
+            rocke_value_t* zero = rocke_b_const_i32(b, 0);
+            item = rocke_b_select(b, in_range, item, zero);
         }
         rocke_value_t* col = rocke_b_div(b, item, tg);
         rocke_value_t* g = rocke_b_mod(b, item, tg);

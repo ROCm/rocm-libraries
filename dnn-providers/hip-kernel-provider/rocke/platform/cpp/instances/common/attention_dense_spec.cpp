@@ -36,6 +36,22 @@ const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_G
 const char* const ROCKE_DENSE_SEGMENT_PARAMS[3]
     = {"segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr"};
 
+const char* const ROCKE_DENSE_STRIDE_PARAMS[ROCKE_DENSE_STRIDE_COUNT] = {"stride_q_batch",
+                                                                         "stride_q_head",
+                                                                         "stride_q_token",
+                                                                         "stride_k_batch",
+                                                                         "stride_k_head",
+                                                                         "stride_k_token",
+                                                                         "stride_v_batch",
+                                                                         "stride_v_head",
+                                                                         "stride_v_token",
+                                                                         "stride_o_batch",
+                                                                         "stride_o_head",
+                                                                         "stride_o_token"};
+
+const char* const ROCKE_DENSE_ADDITIVE_BIAS_STRIDE_PARAMS[3]
+    = {"additive_bias_batch_stride", "additive_bias_head_stride", "additive_bias_sq_stride"};
+
 namespace
 {
 
@@ -1131,8 +1147,47 @@ bool rocke_attention_dense_fastdiv_values(const rocke_attention_dense_spec_t* s,
     return true;
 }
 
-bool rocke_attention_dense_check_kv_segments(
-    const rocke_attention_dense_spec_t* s, int segments, bool emit_lse, char* reason, size_t cap)
+bool rocke_attention_dense_packed_launch_strides(const rocke_attention_dense_spec_t* s,
+                                                 int32_t out[ROCKE_DENSE_STRIDE_COUNT],
+                                                 char* reason,
+                                                 size_t cap)
+{
+    if(s == NULL || out == NULL)
+        ROCKE_SPEC_FAIL(reason, cap, "attention dense packed strides are NULL");
+    /* q, k, v, o: their heads and sequence lengths. */
+    const int64_t heads[4]
+        = {s->num_query_heads, s->num_kv_heads, s->num_kv_heads, s->num_query_heads};
+    const int64_t seqlens[4] = {s->seqlen_q, s->seqlen_kv, s->seqlen_kv, s->seqlen_q};
+    const int64_t d = s->head_size;
+    for(int t = 0; t < 4; ++t)
+    {
+        /* Packed [B, S, H, D] strides in (batch, head, token) order. */
+        const int64_t packed[3] = {seqlens[t] * heads[t] * d, d, heads[t] * d};
+        const int64_t extent[3] = {s->batch, heads[t], seqlens[t]};
+        for(int a = 0; a < 3; ++a)
+        {
+            /* An extent-1 axis is never stepped: batch and head 0, token D. */
+            const int64_t value = extent[a] == 1 ? (a == 2 ? d : 0) : packed[a];
+            if(value > INT32_MAX)
+                ROCKE_SPEC_FAIL(reason,
+                                cap,
+                                "%s=%lld is at or past 2^31; the dense stride kernargs are i32",
+                                ROCKE_DENSE_STRIDE_PARAMS[3 * t + a],
+                                (long long)value);
+            out[3 * t + a] = (int32_t)value;
+        }
+    }
+    if(reason != NULL && cap > 0)
+        reason[0] = '\0';
+    return true;
+}
+
+bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t* s,
+                                             int segments,
+                                             bool emit_lse,
+                                             bool additive_bias,
+                                             char* reason,
+                                             size_t cap)
 {
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
@@ -1143,12 +1198,12 @@ bool rocke_attention_dense_check_kv_segments(
                         ROCKE_DENSE_MAX_KV_SEGMENTS,
                         segments);
     if(segments > 1
-       && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || s->ragged || s->varlen
-           || s->paged))
+       && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || additive_bias
+           || s->ragged || s->varlen || s->paged))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "kv_segments > 1 runs on the default grid only, without sliding window, "
-                        "sinks, LSE output, ragged, varlen or paged");
+                        "sinks, LSE output, additive bias, ragged, varlen or paged");
     if(segments > 1)
     {
         const ExactProduct extent(
