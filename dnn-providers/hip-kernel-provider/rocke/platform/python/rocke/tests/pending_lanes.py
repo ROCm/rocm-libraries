@@ -94,8 +94,8 @@ compiler is one of them. The pytest roots of ``QUARANTINE_TREES`` skip it with
 the reason ``quarantined: <issue>`` (``rocke.tests.quarantine``), so it stays
 visible in every report; ``ROCKE_QUARANTINE=ignore`` runs it anyway. Rules
 stricter than a pending entry's hold it: its expiry is at most
-``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` entries may be
-quarantined at once.
+``QUARANTINE_MAX_DAYS`` away, and the registry may hold out at most
+``QUARANTINE_CAP`` tests at once (:func:`held_out_test_count`).
 
     QuarantinedTest(
         test_id="platform/tests/test_example.py::test_case[gfx942]",
@@ -115,7 +115,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -150,6 +150,7 @@ __all__ = [
     "MeasuredBudget",
     "PendingTest",
     "QuarantinedTest",
+    "held_out_test_count",
     "measured_budget_kernels",
     "measured_scratch_allowance",
     "python_files_under_test_roots",
@@ -529,9 +530,10 @@ QUARANTINE_TREES: tuple[str, ...] = (
     "library/tests",
     "platform/python/rocke/tests/helpers/tiling",
 )
-# At most this many entries are quarantined at once, so quarantine cannot
-# become the backlog: at the cap, a new entry needs one cleared first. An entry
-# that names several tests or cases of one defect counts once.
+# At most this many tests are held out by quarantine at once
+# (held_out_test_count), so quarantine cannot become the backlog: at the cap, a
+# new quarantine needs a held-out test cleared first. An entry that names
+# several tests of a class counts each of them.
 QUARANTINE_CAP = 10
 # A quarantined test's skip reason: this, then its issue.
 QUARANTINE_SKIP_PREFIX = "quarantined: "
@@ -547,7 +549,7 @@ class QuarantinedTest:
     pytest node name of a test function: ``...::test_x[gfx942]`` names one
     parameter of ``test_x``, ``...::test_x`` (or ``...::TestX::test_x``) all of
     them. A class alone is refused: one entry would hold out every test in it,
-    and ``QUARANTINE_CAP`` counts entries. ``tests`` names test functions of a
+    which ``QUARANTINE_CAP`` could not count. ``tests`` names test functions of a
     class ``test_id`` names: ``("test_a", "test_b")`` on ``...::TestX`` holds
     out ``TestX::test_a`` and ``TestX::test_b``, one record for one defect
     across several tests of one class. One entry holds out each test (see
@@ -605,8 +607,8 @@ class QuarantinedTest:
             raise ValueError(
                 f"QuarantinedTest failed - test_id={self.test_id!r}, expected a "
                 "test function or one of its cases, or a class with the tests it "
-                "holds out; a class alone would hold out every test in it as one "
-                "entry of QUARANTINE_CAP"
+                "holds out; a class alone would hold out every test in it, which "
+                "QUARANTINE_CAP cannot count"
             )
         if len(set(self.tests)) != len(self.tests):
             raise ValueError(
@@ -744,6 +746,14 @@ def quarantined_test(
     most one covers the item."""
     entries = QUARANTINED if quarantined is None else quarantined
     return next((entry for entry in entries if entry.covers(path, node_name)), None)
+
+
+def held_out_test_count(entries: Iterable[QuarantinedTest]) -> int:
+    """How many tests ``entries`` hold out, the number ``QUARANTINE_CAP``
+    limits: each test function or case an entry names
+    (:attr:`QuarantinedTest.test_nodes`), so an entry that names several
+    tests of a class counts each of them."""
+    return sum(len(entry.test_nodes) for entry in entries)
 
 
 def _waiting(
