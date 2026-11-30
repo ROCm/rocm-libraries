@@ -58,7 +58,16 @@ namespace rocisa
         if(!leaf.rocisaInst)
             return {};
         auto dst = _dstSgpr(leaf.rocisaInst->getParams());
-        if(!dst || dst->isOff || dst->regNum <= 0)
+        if(!dst || dst->regNum <= 0)
+            return {};
+        // Activation holders keep their relative index in rocisaInst even
+        // after makeLogicalLeaf converts the operand to a physical register.
+        if(const auto* holder = dynamic_cast<const HolderContainer*>(dst.get()))
+        {
+            if(const auto physicalIdx = holder->getDeferredPhysicalIdx())
+                return {*physicalIdx, dst->regNum};
+        }
+        if(dst->isOff)
             return {};
         if(!dst->regName)
             return {dst->regIdx, dst->regNum};

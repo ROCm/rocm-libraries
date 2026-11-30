@@ -6,7 +6,7 @@ import pytest
 import rocisa
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
 from rocisa.code import KernelBody, Label, LogicalLeaf, Module, RegSet, TextBlock, ValueSet
-from rocisa.container import mgpr, sgpr, vgpr
+from rocisa.container import Holder, mgpr, sgpr, vgpr
 from rocisa.instruction import (
     SAddU32,
     SBranch,
@@ -215,6 +215,21 @@ def test_named_sgpr_write_by_a_logical_leaf_only_clobbers_its_register(_gfx1250_
 
     assert body.items() == [binding, first_s8, first_s9, leaf, restore_s8]
     assert leaf.rocisaInst.dst.regIdx == -1
+
+
+def test_deferred_sgpr_holder_write_by_a_leaf_clobbers_the_physical_register(_gfx1250_isa):
+    # Activation stamps the base before making the leaf. Its rocisa view still
+    # holds the relative index 1, but conversion emits a write to s8.
+    holder = sgpr(Holder(idx=1))
+    holder.setResolveBase(7)
+    leaf = _make_leaf(SMovB32(holder, 2))
+    first_s8, first_s1 = SMovB32(sgpr(8), 1), SMovB32(sgpr(1), 1)
+    restore_s8 = SMovB32(sgpr(8), 1)
+
+    body, _ = _run(first_s8, first_s1, leaf, restore_s8, SMovB32(sgpr(1), 1))
+
+    assert body.items() == [first_s8, first_s1, leaf, restore_s8]
+    assert leaf.rocisaInst.dst.regIdx == 1
 
 
 def test_aliased_sgpr_range_written_by_a_leaf_uses_current_binding(_gfx1250_isa):
