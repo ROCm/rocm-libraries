@@ -50,9 +50,12 @@ include = ["rocke*"]
 
 [tool.setuptools.package-data]
 # The tensor_transforms emit tests compare the printed IR with these goldens.
-# The heuristics tests read their own requirements file.
+# The heuristics tests read their own requirements file. The GEMM selector's
+# LightGBM models (dispatch/gemm/selector_models/*.model.txt) ship with their
+# *.meta.json sidecars: the wheel must carry both.
 rocke = [
     "**/*.json",
     "tests/helpers/tiling/tensor_transforms/golden/*.txt",
     "heuristics/tests/requirements.txt",
+    "dispatch/gemm/selector_models/*.model.txt",
 ]
