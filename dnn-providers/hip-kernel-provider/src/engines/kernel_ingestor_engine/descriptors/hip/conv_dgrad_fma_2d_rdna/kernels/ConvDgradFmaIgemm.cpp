@@ -23,13 +23,16 @@
 // MICRO_M x MICRO_N register tile in fp32. One K_gemm iteration covers one tap and TILE_C dy
 // channels. dy and the weights are read in place (channels-first weights K x (C / groups) x
 // taps, channels-last weights K x taps x (C / groups)), so no workspace is needed. dx positions
-// no tap reaches are written as 0. Offsets are long long: long is 32 bits in HIP device code
-// built on Windows.
+// no tap reaches are written as 0 (as the bias, with CONV_HAS_BIAS). Offsets are long long: long
+// is 32 bits in HIP device code built on Windows.
 //
 // Compile-time parameters (one set per UKD):
 //   CONV_DTYPE          0 = fp32, 1 = fp16, 2 = bf16
 //   CONV_CHANNELS_LAST  0 = NCDHW dx / NKDHW dy / KCZYX weights, 1 = NDHWC / NDHWK / KZYXC
 //   TILE_N              dx channels per workgroup: 128, 64 or 32 (MICRO_N = TILE_N / 16)
+//   CONV_HAS_BIAS       1 = add bias[c] (one value per dx channel, the dtype of the data) to every
+//                       dx element before it is stored; the kernel then takes the bias pointer
+//                       after `dx`
 
 #ifndef CONV_DTYPE
 #define CONV_DTYPE 0
@@ -39,6 +42,9 @@
 #endif
 #ifndef TILE_N
 #define TILE_N 128
+#endif
+#ifndef CONV_HAS_BIAS
+#define CONV_HAS_BIAS 0
 #endif
 
 #define TILE_M 128
@@ -141,6 +147,9 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
     ConvDgradFmaIgemm(const data_t* __restrict__ dy,
                       const data_t* __restrict__ wei,
                       data_t* __restrict__ dx,
+#if CONV_HAS_BIAS
+                      const data_t* __restrict__ bias,
+#endif
                       int N,
                       int C,
                       int Di,
@@ -340,6 +349,16 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
         }
     }
 
+#if CONV_HAS_BIAS
+    // The bias of this thread's dx channels, added in fp32 before the one rounding.
+    float bv[MICRO_N];
+    for(int j = 0; j < MICRO_N; ++j)
+    {
+        const int c = c0 + tn + j * (TILE_N / MICRO_N);
+        bv[j] = c < Cg ? to_float(bias[static_cast<long long>(g) * Cg + c]) : 0.f;
+    }
+#endif
+
     for(int i = 0; i < MICRO_M; ++i)
     {
         const long long m = m0 + tm + i * (TILE_M / MICRO_M);
@@ -364,8 +383,13 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
         for(int j = 0; j < MICRO_N; ++j)
         {
             const int c = c0 + tn + j * (TILE_N / MICRO_N);
+#if CONV_HAS_BIAS
+            const float v = acc[i][j] + bv[j];
+#else
+            const float v = acc[i][j];
+#endif
             if(c < Cg)
-                dx_m[c * dx_cstride] = from_float(acc[i][j]);
+                dx_m[c * dx_cstride] = from_float(v);
         }
     }
 }

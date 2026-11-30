@@ -1,0 +1,210 @@
+# Source of truth for the shipped hipkernel:hip_conv_dgrad_bias_fma_2d_rdna catalog: the backward
+# data of a 2-D convolution (the forward of a ConvTranspose2d) followed by a per-dx-channel bias
+# ADD, for the gfx11 (RDNA3/3.5) and gfx12 (RDNA4) targets. Its variants are those of
+# hipkernel:hip_conv_dgrad_fma_2d_rdna built with the bias epilogue (CONV_HAS_BIAS) of
+# ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp, shared with that bundle. No variant
+# needs a workspace.
+#
+# The native matcher (HipConvDgradBiasFma2dRdnaNative.cpp) admits a conv_dgrad node whose virtual
+# output feeds a pointwise ADD with a bias of one value per dx channel, and picks the tile as the
+# unfused engine does (ConvRdnaDgradFma.cpp, tileN), so each graph has one candidate.
+
+dialect: packaged
+authored_subpath: hip/conv_dgrad_bias_fma_2d_rdna
+engine:
+  name: hipkernel:hip_conv_dgrad_bias_fma_2d_rdna
+  sdk_version: "1.0.0"
+  knobs: []
+  heuristic: native
+
+kmd_fields:
+- name: kernel_family
+  type: string
+- name: dtype
+  type: string
+- name: layout
+  type: string
+- name: tile_n
+  type: int
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: hip
+workspace_policy: none
+
+packs:
+- name: hip_conv_dgrad_bias_fma_2d_rdna
+  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  kernels:
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_FIRST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_FIRST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nchw_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_FIRST, tile_n: 128}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_LAST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_LAST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f32_nhwc_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: FLOAT, layout: CHANNELS_LAST, tile_n: 128}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_FIRST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_FIRST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nchw_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_FIRST, tile_n: 128}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_LAST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_LAST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.f16_nhwc_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: HALF, layout: CHANNELS_LAST, tile_n: 128}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_FIRST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_FIRST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nchw_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_FIRST, tile_n: 128}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n32
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, TILE_N: 32, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_LAST, tile_n: 32}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n64
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, TILE_N: 64, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_LAST, tile_n: 64}
+    priority: 0
+  - name: hip_conv_dgrad_bias_fma_2d_rdna.bf16_nhwc_tile_n128
+    kernel_source:
+      kind: hip
+      source: ../conv_dgrad_fma_2d_rdna/kernels/ConvDgradFmaIgemm.cpp
+      entry: ConvDgradFmaIgemm
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, TILE_N: 128, CONV_HAS_BIAS: 1}
+    metadata: {kernel_family: dgrad_fma_igemm, dtype: BFLOAT16, layout: CHANNELS_LAST, tile_n: 128}
+    priority: 0
+
+# hip kernels are compiled from source by hkp_pack and hydrate no builder object, so every
+# field is matcher-only.
+specialization:
+  metadata_fields: []
+  matcher_only_fields: [kernel_family, dtype, layout, tile_n]
+  bindings: {}
+  vocabulary: {}
