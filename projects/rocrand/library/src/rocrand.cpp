@@ -468,7 +468,7 @@ rocrand_status ROCRANDAPI rocrand_create_poisson_distribution(
     {
         return ROCRAND_STATUS_OUT_OF_RANGE;
     }
-    if(!std::isfinite(lambda) || lambda <= 0.0)
+    if(!std::isfinite(lambda) || lambda <= 0.0 || lambda > poisson_table_max_lambda)
     {
         return ROCRAND_STATUS_OUT_OF_RANGE;
     }
@@ -533,8 +533,12 @@ rocrand_status ROCRANDAPI
             return ROCRAND_STATUS_OUT_OF_RANGE;
         }
         sum += probabilities[i];
+        if(!std::isfinite(sum))
+        {
+            return ROCRAND_STATUS_OUT_OF_RANGE;
+        }
     }
-    if(!std::isfinite(sum) || sum <= 0.0)
+    if(sum <= 0.0)
     {
         return ROCRAND_STATUS_OUT_OF_RANGE;
     }

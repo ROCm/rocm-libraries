@@ -26,7 +26,9 @@
 #include "test_common.hpp"
 #include "test_rocrand_common.hpp"
 
+#include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <vector>
@@ -87,10 +89,11 @@ void test_out_of_range(GenerateFunc generate_func)
     rocrand_generator generator;
     ROCRAND_CHECK(rocrand_create_generator(&generator, rng_type));
 
-    const size_t size = 256;
-    T*           data;
+    const size_t      size         = 256;
+    constexpr uint8_t fill_pattern = 0xAB;
+    T*                data;
     HIP_CHECK(hipMallocHelper(&data, size * sizeof(T)));
-    HIP_CHECK(hipMemset(data, 0xAB, size * sizeof(T)));
+    HIP_CHECK(hipMemset(data, fill_pattern, size * sizeof(T)));
     HIP_CHECK(hipDeviceSynchronize());
 
     for(const double lambda : invalid_lambdas)
@@ -103,7 +106,7 @@ void test_out_of_range(GenerateFunc generate_func)
     std::vector<T> h_data(size);
     HIP_CHECK(hipMemcpy(h_data.data(), data, size * sizeof(T), hipMemcpyDeviceToHost));
     std::vector<T> expected(size);
-    std::memset(expected.data(), 0xAB, size * sizeof(T));
+    std::memset(expected.data(), fill_pattern, size * sizeof(T));
     EXPECT_EQ(h_data, expected);
 
     HIP_CHECK(hipFree(data));
@@ -273,13 +276,26 @@ TEST(rocrand_generate_poisson_tests, create_poisson_distribution_out_of_range_te
 {
     EXPECT_EQ(rocrand_create_poisson_distribution(100.0, nullptr), ROCRAND_STATUS_OUT_OF_RANGE);
 
-    for(const double lambda : invalid_lambdas)
+    std::vector<double> lambdas(std::begin(invalid_lambdas), std::end(invalid_lambdas));
+    // Too large for the table method
+    lambdas.push_back(1.5e9);
+    lambdas.push_back(1e12);
+    lambdas.push_back(std::numeric_limits<double>::max());
+
+    for(const double lambda : lambdas)
     {
         SCOPED_TRACE(testing::Message() << "with lambda = " << lambda);
         rocrand_discrete_distribution distribution = nullptr;
         EXPECT_EQ(rocrand_create_poisson_distribution(lambda, &distribution),
                   ROCRAND_STATUS_OUT_OF_RANGE);
     }
+}
+
+TEST(rocrand_generate_poisson_tests, create_poisson_distribution_max_lambda_test)
+{
+    rocrand_discrete_distribution distribution = nullptr;
+    ASSERT_EQ(rocrand_create_poisson_distribution(1e9, &distribution), ROCRAND_STATUS_SUCCESS);
+    EXPECT_EQ(rocrand_destroy_discrete_distribution(distribution), ROCRAND_STATUS_SUCCESS);
 }
 
 TEST(rocrand_generate_poisson_tests, create_discrete_distribution_out_of_range_test)

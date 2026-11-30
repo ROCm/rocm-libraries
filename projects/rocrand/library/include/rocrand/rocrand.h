@@ -741,6 +741,7 @@ rocrand_status ROCRANDAPI rocrand_get_version(int* version);
  * - ROCRAND_STATUS_ALLOCATION_FAILED if memory could not be allocated \n
  * - ROCRAND_STATUS_OUT_OF_RANGE if \p discrete_distribution pointer was null \n
  * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, infinite or NaN \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is greater than 1e9 \n
  * - ROCRAND_STATUS_SUCCESS if the histogram was constructed successfully \n
  */
 rocrand_status ROCRANDAPI rocrand_create_poisson_distribution(
