@@ -554,7 +554,7 @@ inline void executeThroughTheEngine(const MlopsEngine& engine,
     const auto applicable = engineManager.getApplicableEngineIds(handle, graph);
     ASSERT_TRUE(containsId(applicable, engineId)) << "engine not applicable to the graph";
 
-    hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
+    const hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
     EXPECT_CALL(unpinned, isValid()).WillRepeatedly(::testing::Return(false));
     EXPECT_CALL(unpinned, engineId()).WillRepeatedly(::testing::Return(engineId));
     const PinnedEngineConfig pinned(engineId, knobs);

@@ -47,7 +47,6 @@ using namespace hip_kernel_provider::kernel_ingestor_engine;
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using hipdnn_plugin_sdk::ingestor::BoundTokens;
 using hipdnn_plugin_sdk::ingestor::KernelDefinition;
-using hipdnn_plugin_sdk::ingestor::MatchContext;
 using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
@@ -319,7 +318,7 @@ class FusedOperands
 public:
     static constexpr size_t N = 2;
     static constexpr size_t C = 3;
-    static constexpr size_t SPATIAL = 4 * 5;
+    static constexpr size_t SPATIAL = size_t{4} * 5;
     static constexpr size_t COUNT = N * C * SPATIAL;
 
     FusedOperands()
@@ -480,7 +479,7 @@ TEST(TestBatchnormInferencePointwiseDevice, TheEngineServesAndExecutesTheFusedGr
         const auto applicable = engineManager.getApplicableEngineIds(handle, graph);
         ASSERT_NE(std::find(applicable.begin(), applicable.end(), engineId), applicable.end());
 
-        hipdnn_test_sdk::utilities::MockEngineConfig engineConfig;
+        const hipdnn_test_sdk::utilities::MockEngineConfig engineConfig;
         EXPECT_CALL(engineConfig, isValid()).WillRepeatedly(::testing::Return(false));
         EXPECT_CALL(engineConfig, engineId()).WillRepeatedly(::testing::Return(engineId));
 

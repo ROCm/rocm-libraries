@@ -769,18 +769,18 @@ double batchnormInferenceScore(const MatchContext& context,
 resample::ResampleFwdParams resampleFwdParams(const MatchContext& context)
 {
     const auto& node = context.graph.getNodeWrapper(0);
-    return resample::ResampleFwdParams(node.attributesAs<data_objects::ResampleFwdAttributes>(),
-                                       context.graph.getTensorMap(),
-                                       node.computeDataType());
+    return {node.attributesAs<data_objects::ResampleFwdAttributes>(),
+            context.graph.getTensorMap(),
+            node.computeDataType()};
 }
 
 /// The resample backward params of the graph.
 resample::ResampleBwdParams resampleBwdParams(const MatchContext& context)
 {
     const auto& node = context.graph.getNodeWrapper(0);
-    return resample::ResampleBwdParams(node.attributesAs<data_objects::ResampleBwdAttributes>(),
-                                       context.graph.getTensorMap(),
-                                       node.computeDataType());
+    return {node.attributesAs<data_objects::ResampleBwdAttributes>(),
+            context.graph.getTensorMap(),
+            node.computeDataType()};
 }
 
 /// The resample configuration @p kernel builds: its `block_size`.
@@ -865,9 +865,8 @@ double resampleBwdScore(const MatchContext& /*context*/,
 /// The layernorm forward params of the graph.
 layernorm::LayernormFwdParams layernormFwdParams(const MatchContext& context)
 {
-    return layernorm::LayernormFwdParams(
-        context.graph.getNodeWrapper(0).attributesAs<data_objects::LayernormAttributes>(),
-        context.graph.getTensorMap());
+    return {context.graph.getNodeWrapper(0).attributesAs<data_objects::LayernormAttributes>(),
+            context.graph.getTensorMap()};
 }
 
 /// The layernorm forward configuration @p kernel builds: its `local_size` workgroup.
@@ -917,9 +916,9 @@ double layernormFwdScore(const MatchContext& /*context*/,
 /// The layernorm backward params of the graph.
 layernorm::LayernormBwdParams layernormBwdParams(const MatchContext& context)
 {
-    return layernorm::LayernormBwdParams(
+    return {
         context.graph.getNodeWrapper(0).attributesAs<data_objects::LayernormBackwardAttributes>(),
-        context.graph.getTensorMap());
+        context.graph.getTensorMap()};
 }
 
 /// The layernorm backward configuration @p kernel builds: whether its `parallel` reduction
@@ -1092,10 +1091,10 @@ public:
         = 0;
 };
 
-/// A flatbuffer optional uid as a std::optional.
+/// A flatbuffer optional uid as a std::optional (flatbuffers::Optional is std::optional in C++17).
 std::optional<int64_t> optionalUid(const flatbuffers::Optional<int64_t>& uid)
 {
-    return uid.has_value() ? std::optional<int64_t>(uid.value()) : std::nullopt;
+    return uid;
 }
 
 /// The device pointer bound to @p uid, or null for an absent optional operand.
@@ -1726,7 +1725,7 @@ public:
         , _variance(variance)
         , _scale(params.scale()->uid())
         , _bias(params.bias()->uid())
-        , _epsilon(std::move(epsilon))
+        , _epsilon(epsilon)
         , _strides{build.channelStride, build.spatialStride, build.batchStride}
         , _activation(activationArguments(params.optActivation()))
     {

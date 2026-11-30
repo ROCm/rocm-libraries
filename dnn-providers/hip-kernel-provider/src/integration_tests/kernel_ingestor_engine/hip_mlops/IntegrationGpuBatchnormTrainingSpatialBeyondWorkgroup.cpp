@@ -233,8 +233,8 @@ protected:
         const auto value = [&](int64_t b, int64_t c, int64_t i) {
             return static_cast<double>(static_cast<float>(x[(b * C + c) * spatial + i]));
         };
-        const double count = static_cast<double>(n * spatial);
-        const double tolerance = static_cast<double>(
+        const auto count = static_cast<double>(n * spatial);
+        const auto tolerance = static_cast<double>(
             hipdnn_test_sdk::utilities::batchnorm::getToleranceTraining<float>());
         for(int64_t c = 0; c < C; ++c)
         {
@@ -305,16 +305,27 @@ protected:
     hipStream_t _stream = nullptr;
 };
 
+// The data type goes in the suite name (the provider's test name rules).
+class IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroupFp16
+    : public IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup
+{
+};
+
+class IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroupFp32
+    : public IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup
+{
+};
+
 } // namespace
 
 // fp16 x upcast to an fp32 y: 32 x 2 x 1024 x 1024, 2^25 values per channel
-TEST_F(IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup, Fp16UpcastN32Spatial1024x1024)
+TEST_F(IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroupFp16, UpcastN32Spatial1024x1024)
 {
     runCase<Fp16>(32, 1024, 1024);
 }
 
 // fp32 with two batches: 2 x 2 x 4096 x 4096, 2^25 values per channel
-TEST_F(IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup, Fp32N2Spatial4096x4096)
+TEST_F(IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroupFp32, N2Spatial4096x4096)
 {
     runCase<float>(2, 4096, 4096);
 }

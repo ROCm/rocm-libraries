@@ -822,12 +822,12 @@ jobs:
 
       # The provider's unit and integration suites (the HipMlops pack and runtime suites
       # compile only where the production root ships the HipMlops bundles) and every
-      # hip-kernel-provider-mlops-<op> lane, graph capture included.
-      # `full` selects each binary once, as in the Linux lane.
+      # hip-kernel-provider-mlops-<op> lane, graph capture included, and the name check of
+      # those suites. `full` selects each binary once, as in the Linux lane.
       - name: Run tests
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -L '^full$' \
-            -R '^(hip_kernel_provider_tests|hip_kernel_provider_integration_tests|hip-kernel-provider-mlops-)'
+            -R '^(hip_kernel_provider_tests|hip_kernel_provider_integration_tests|hip-kernel-provider-mlops-|hip-kernel-provider_test_name_validation$)'
 
   hipdnn_build_summary:
     name: hipDNN Superbuild Summary

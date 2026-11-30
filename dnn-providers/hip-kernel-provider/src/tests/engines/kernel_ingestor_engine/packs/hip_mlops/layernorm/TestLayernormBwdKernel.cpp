@@ -165,13 +165,12 @@ TEST(TestLayernormBwdKernel, WorkspaceSizeIsZeroWithStatisticsAndOnePassReductio
 TEST(TestLayernormBwdKernel, WorkspaceSizeParallelIsNonzero)
 {
     // The answer depends on the number of multiprocessors
-    constexpr auto multiProcessorCount = static_cast<int64_t>(MULTI_PROCESSOR_COUNT);
-    auto [fbb, params]
-        = createParamsFromGraph({3072 * multiProcessorCount, 1024 * multiProcessorCount, 32, 1},
-                                {4, 3, 32 * multiProcessorCount, 32});
+    constexpr auto PROCESSORS = static_cast<int64_t>(MULTI_PROCESSOR_COUNT);
+    auto [fbb, params] = createParamsFromGraph({3072 * PROCESSORS, 1024 * PROCESSORS, 32, 1},
+                                               {4, 3, 32 * PROCESSORS, 32});
 
-    // The answer is `sizeof(float) * 2 * innerSize * parallelSize` = `4 * 2 * (32 * 32 * 3 * multiProcessorCount) * 2` = `49152 * multiProcessorCount`
-    EXPECT_EQ(defaultWorkspaceBytes(params), 49152u * multiProcessorCount);
+    // The answer is `sizeof(float) * 2 * innerSize * parallelSize` = `4 * 2 * (32 * 32 * 3 * PROCESSORS) * 2` = `49152 * PROCESSORS`
+    EXPECT_EQ(defaultWorkspaceBytes(params), 49152u * PROCESSORS);
 }
 
 TEST(TestLayernormBwdKernel, WorkspaceSizeWithoutOptionalTensorsIsNonzero)

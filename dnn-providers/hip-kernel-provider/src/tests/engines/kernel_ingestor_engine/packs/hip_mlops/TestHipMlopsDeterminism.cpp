@@ -1538,6 +1538,7 @@ public:
     std::vector<std::vector<std::byte>> readOutputs() const
     {
         std::vector<std::vector<std::byte>> bytes;
+        bytes.reserve(_outputs.size());
         for(const auto index : _outputs)
         {
             bytes.push_back(_tensors[index].buffer->read());
@@ -1647,7 +1648,7 @@ void expectRepeatsBitwise(const MlopsEngine& engine,
     ASSERT_TRUE(containsId(engineManager.getApplicableEngineIds(handle, wrapper), engineId))
         << "engine not applicable to the graph";
 
-    hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
+    const hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
     EXPECT_CALL(unpinned, isValid()).WillRepeatedly(::testing::Return(false));
     EXPECT_CALL(unpinned, engineId()).WillRepeatedly(::testing::Return(engineId));
     const PinnedEngineConfig pinned(engineId, knobs);

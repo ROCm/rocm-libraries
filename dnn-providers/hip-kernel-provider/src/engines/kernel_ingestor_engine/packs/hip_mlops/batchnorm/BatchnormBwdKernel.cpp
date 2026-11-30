@@ -276,94 +276,90 @@ BatchnormKernelBuild buildBatchnormBwdKernel(const BatchnormBwdParams& params,
              {static_cast<unsigned int>(xgridsize / xlocalsize), 1, 1}}};
         return {std::move(options), variant, std::move(launches)};
     }
+
+    if(problem.isLayoutChannelLast())
+    {
+        xgridsize
+            = xlocalsize
+              * ((problem.channels() / kernelConfig.vectorsize + xlocalsize - 1) / xlocalsize);
+        ygridsize = ylocalsize * ((problem.inCstride() + ylocalsize - 1) / ylocalsize);
+    }
     else
     {
-        if(problem.isLayoutChannelLast())
+        xgridsize = xlocalsize * ((problem.channels() + xlocalsize - 1) / xlocalsize);
+        ygridsize
+            = ylocalsize
+              * ((problem.inCstride() / kernelConfig.vectorsize + ylocalsize - 1) / ylocalsize);
+    }
+    zgridsize = zlocalsize
+                * ((problem.batches() / kernelConfig.batchElements + zlocalsize - 1) / zlocalsize);
+
+    stashMethod = getStashMethod(problem,
+                                 stashValuesBwd,
+                                 ylocalsize,
+                                 zlocalsize,
+                                 kernelConfig.batchElements,
+                                 kernelConfig.vectorsize);
+
+    if(problem.isLayoutChannelLast() && problem.channels() % 2 == 0 && xlocalsize % 2 == 0)
+    {
+        xlocalsizeFinal = 2;
+        zlocalsizeFinal = zgridsize / zlocalsize * zlocalsize;
+        ylocalsizeFinal
+            = (xlocalsize * ylocalsize * zlocalsize) / xlocalsizeFinal / zlocalsizeFinal;
+        if(ylocalsizeFinal == 0)
         {
-            xgridsize
-                = xlocalsize
-                  * ((problem.channels() / kernelConfig.vectorsize + xlocalsize - 1) / xlocalsize);
-            ygridsize = ylocalsize * ((problem.inCstride() + ylocalsize - 1) / ylocalsize);
+            ylocalsizeFinal = 1;
+        }
+    }
+    ldsSize = static_cast<unsigned int>(xlocalsize * ylocalsize * zlocalsize);
+
+    options.update("HIP_PLUGIN_BN_GRP0", xlocalsize);
+    options.update("HIP_PLUGIN_BN_GRP1", ylocalsize);
+    options.update("HIP_PLUGIN_BN_GRP2", zlocalsize);
+    options.update("HIP_PLUGIN_BN_BATCH_ELEMENTS", kernelConfig.batchElements);
+    options.update("HIP_PLUGIN_BN_LDS_SIZE", ldsSize);
+    options.update("HIP_PLUGIN_BN_VEC_SIZE", kernelConfig.vectorsize);
+    options.update("HIP_PLUGIN_BN_STASH_METHOD", stashMethod);
+    options.update("HIP_PLUGIN_BN_GRPS0", xgridsize / xlocalsize);
+    options.update("HIP_PLUGIN_BN_GRPS1", ygridsize / ylocalsize);
+    options.update("HIP_PLUGIN_BN_GRPS2", zgridsize / zlocalsize);
+    options.update("HIP_PLUGIN_BN_GRP0_FINAL", xlocalsizeFinal);
+    options.update("HIP_PLUGIN_BN_GRP1_FINAL", ylocalsizeFinal);
+    options.update("HIP_PLUGIN_BN_GRP2_FINAL", zlocalsizeFinal);
+
+    // The five launches of variant 2; a run with saved statistics makes 0, 1 and 4.
+    const std::array<const char*, 5> entryPoints
+        = {usesSavedStats ? "BatchNormBwdSpatialDScaleDBias" : "BatchNormBwdSpatialMeanVariance",
+           usesSavedStats ? "BatchNormBwdSpatialFinalDScaleDBias"
+                          : "BatchNormBwdSpatialFinalMeanVariance",
+           usesSavedStats ? "BatchNormBwdSpatialDX" : "BatchNormBwdSpatialDScaleDBias",
+           usesSavedStats ? "BatchNormBwdSpatialDX" : "BatchNormBwdSpatialFinalDScaleDBias",
+           "BatchNormBwdSpatialDX"};
+
+    std::vector<BatchnormLaunch> launches;
+    for(size_t i = 0; i < 5; ++i)
+    {
+        if(i == 1 || i == 3)
+        {
+            launches.push_back({entryPoints[i],
+                                {static_cast<unsigned int>(xlocalsizeFinal),
+                                 static_cast<unsigned int>(ylocalsizeFinal),
+                                 static_cast<unsigned int>(zlocalsizeFinal)},
+                                {static_cast<unsigned int>(xgridsize / xlocalsizeFinal), 1, 1}});
         }
         else
         {
-            xgridsize = xlocalsize * ((problem.channels() + xlocalsize - 1) / xlocalsize);
-            ygridsize
-                = ylocalsize
-                  * ((problem.inCstride() / kernelConfig.vectorsize + ylocalsize - 1) / ylocalsize);
+            launches.push_back({entryPoints[i],
+                                {static_cast<unsigned int>(xlocalsize),
+                                 static_cast<unsigned int>(ylocalsize),
+                                 static_cast<unsigned int>(zlocalsize)},
+                                {static_cast<unsigned int>(xgridsize / xlocalsize),
+                                 static_cast<unsigned int>(ygridsize / ylocalsize),
+                                 static_cast<unsigned int>(zgridsize / zlocalsize)}});
         }
-        zgridsize
-            = zlocalsize
-              * ((problem.batches() / kernelConfig.batchElements + zlocalsize - 1) / zlocalsize);
-
-        stashMethod = getStashMethod(problem,
-                                     stashValuesBwd,
-                                     ylocalsize,
-                                     zlocalsize,
-                                     kernelConfig.batchElements,
-                                     kernelConfig.vectorsize);
-
-        if(problem.isLayoutChannelLast() && problem.channels() % 2 == 0 && xlocalsize % 2 == 0)
-        {
-            xlocalsizeFinal = 2;
-            zlocalsizeFinal = zgridsize / zlocalsize * zlocalsize;
-            ylocalsizeFinal
-                = (xlocalsize * ylocalsize * zlocalsize) / xlocalsizeFinal / zlocalsizeFinal;
-            if(ylocalsizeFinal == 0)
-            {
-                ylocalsizeFinal = 1;
-            }
-        }
-        ldsSize = static_cast<unsigned int>(xlocalsize * ylocalsize * zlocalsize);
-
-        options.update("HIP_PLUGIN_BN_GRP0", xlocalsize);
-        options.update("HIP_PLUGIN_BN_GRP1", ylocalsize);
-        options.update("HIP_PLUGIN_BN_GRP2", zlocalsize);
-        options.update("HIP_PLUGIN_BN_BATCH_ELEMENTS", kernelConfig.batchElements);
-        options.update("HIP_PLUGIN_BN_LDS_SIZE", ldsSize);
-        options.update("HIP_PLUGIN_BN_VEC_SIZE", kernelConfig.vectorsize);
-        options.update("HIP_PLUGIN_BN_STASH_METHOD", stashMethod);
-        options.update("HIP_PLUGIN_BN_GRPS0", xgridsize / xlocalsize);
-        options.update("HIP_PLUGIN_BN_GRPS1", ygridsize / ylocalsize);
-        options.update("HIP_PLUGIN_BN_GRPS2", zgridsize / zlocalsize);
-        options.update("HIP_PLUGIN_BN_GRP0_FINAL", xlocalsizeFinal);
-        options.update("HIP_PLUGIN_BN_GRP1_FINAL", ylocalsizeFinal);
-        options.update("HIP_PLUGIN_BN_GRP2_FINAL", zlocalsizeFinal);
-
-        // The five launches of variant 2; a run with saved statistics makes 0, 1 and 4.
-        const std::array<const char*, 5> entryPoints = {
-            usesSavedStats ? "BatchNormBwdSpatialDScaleDBias" : "BatchNormBwdSpatialMeanVariance",
-            usesSavedStats ? "BatchNormBwdSpatialFinalDScaleDBias"
-                           : "BatchNormBwdSpatialFinalMeanVariance",
-            usesSavedStats ? "BatchNormBwdSpatialDX" : "BatchNormBwdSpatialDScaleDBias",
-            usesSavedStats ? "BatchNormBwdSpatialDX" : "BatchNormBwdSpatialFinalDScaleDBias",
-            "BatchNormBwdSpatialDX"};
-
-        std::vector<BatchnormLaunch> launches;
-        for(size_t i = 0; i < 5; ++i)
-        {
-            if(i == 1 || i == 3)
-            {
-                launches.push_back(
-                    {entryPoints[i],
-                     {static_cast<unsigned int>(xlocalsizeFinal),
-                      static_cast<unsigned int>(ylocalsizeFinal),
-                      static_cast<unsigned int>(zlocalsizeFinal)},
-                     {static_cast<unsigned int>(xgridsize / xlocalsizeFinal), 1, 1}});
-            }
-            else
-            {
-                launches.push_back({entryPoints[i],
-                                    {static_cast<unsigned int>(xlocalsize),
-                                     static_cast<unsigned int>(ylocalsize),
-                                     static_cast<unsigned int>(zlocalsize)},
-                                    {static_cast<unsigned int>(xgridsize / xlocalsize),
-                                     static_cast<unsigned int>(ygridsize / ylocalsize),
-                                     static_cast<unsigned int>(zgridsize / zlocalsize)}});
-            }
-        }
-        return {std::move(options), variant, std::move(launches)};
     }
+    return {std::move(options), variant, std::move(launches)};
 }
 
 } // namespace hip_kernel_provider::batchnorm
