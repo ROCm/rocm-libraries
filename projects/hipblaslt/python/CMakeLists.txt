@@ -64,23 +64,19 @@ if(DEFINED SKBUILD_PROJECT_VERSION
         "the hipBLASLt CMake found (${hipblaslt_VERSION}, in ${hipblaslt_DIR}).")
 endif()
 
-# Where the build-time hipBLASLt lives. hipblaslt/_build_info.py records it for the import-time
-# lookup's last fallback, and Linux RUNPATH points at it.
-get_target_property(_hipblaslt_lib roc::hipblaslt IMPORTED_LOCATION_RELEASE)
-if(NOT _hipblaslt_lib)
-    get_target_property(_hipblaslt_lib roc::hipblaslt LOCATION)
-endif()
-get_filename_component(HIPBLASLT_PY_BUILD_LIB_DIR "${_hipblaslt_lib}" DIRECTORY)
+# The libraries _core links, as generator expressions, so they come from whichever imported
+# configuration CMake links (an export can have only RelWithDebInfo, say). file(GENERATE) below
+# writes them into hipblaslt/_build_info.py, for the import-time checks and lookup.
+# Where the build-time hipBLASLt lives; Linux RUNPATH points at it too.
+set(HIPBLASLT_PY_BUILD_LIB_DIR "$<TARGET_FILE_DIR:roc::hipblaslt>")
 # The name _core's NEEDED entry uses: the SONAME on Linux, the DLL name on Windows.
-get_target_property(HIPBLASLT_PY_LIB_NAME roc::hipblaslt IMPORTED_SONAME_RELEASE)
-if(NOT HIPBLASLT_PY_LIB_NAME)
-    get_filename_component(HIPBLASLT_PY_LIB_NAME "${_hipblaslt_lib}" NAME)
+if(WIN32)
+    set(HIPBLASLT_PY_LIB_NAME "$<TARGET_FILE_NAME:roc::hipblaslt>")
+else()
+    set(HIPBLASLT_PY_LIB_NAME "$<TARGET_SONAME_FILE_NAME:roc::hipblaslt>")
 endif()
 # The HIP runtime the build used, which may live outside hipBLASLt's prefix.
-get_target_property(HIPBLASLT_PY_HIP_RUNTIME hip::amdhip64 IMPORTED_LOCATION_RELEASE)
-if(NOT HIPBLASLT_PY_HIP_RUNTIME)
-    get_target_property(HIPBLASLT_PY_HIP_RUNTIME hip::amdhip64 LOCATION)
-endif()
+set(HIPBLASLT_PY_HIP_RUNTIME "$<TARGET_FILE:hip::amdhip64>")
 get_target_property(_hipblaslt_inc roc::hipblaslt INTERFACE_INCLUDE_DIRECTORIES)
 list(GET _hipblaslt_inc 0 HIPBLASLT_PY_BUILD_INCLUDE_DIR)
 # hipblas-common can live in a different prefix (invoke build installs hipBLASLt on its own).
@@ -112,7 +108,9 @@ else()
 endif()
 
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/csrc/_build_info.py.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/_build_info.py" @ONLY)
+               "${CMAKE_CURRENT_BINARY_DIR}/_build_info.py.in" @ONLY)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/_build_info.py"
+              INPUT "${CMAKE_CURRENT_BINARY_DIR}/_build_info.py.in")
 
 install(TARGETS _core DESTINATION hipblaslt)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_build_info.py" DESTINATION hipblaslt)
