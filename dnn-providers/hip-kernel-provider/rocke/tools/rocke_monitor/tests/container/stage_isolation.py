@@ -12,6 +12,11 @@ a throwaway container with no network). Fake logins and keys only; every check r
   a Python subprocess nor any sudo but the broker's reaches it; the broker refuses everything but rk's GitHub writes
   (approve, merge-now, dismiss, --premises in any spelling, spec-post, the login's file, a link to it, a configuration
   that writes where the write user keeps it), and rk's writes reach it.
+- The write lock across the broker: a process of the monitor's that holds the write lock on the deployment's state
+  folder runs the writer's `rk queue-notice 7` through sudo and the broker, as writer.routed builds the call (an
+  outward command, which takes the write lock before it answers): it goes on at once under its caller's lock, and
+  answers. The same call from a process of the monitor's user that does not descend from the holder waits while the
+  holder keeps the lock, and goes on once it lets go.
 - The PR runners, as the job scripts run PR code (rkmon_lib/prcode.py SHELL: prslot, prc, prr, prkeep)
   and as `rk pr-run` does: rkpr1 to rkpr16, each with a group of its own and in the runners' group, one per slot, the
   slots made at the start. PR code runs as the runner of the slot its job took, with the listed environment only (no
@@ -83,7 +88,7 @@ import tarfile
 PKG = "/opt/rocke_monitor"
 sys.path.insert(0, PKG)
 from rkmon_lib import container_layout as L  # noqa: E402
-from rkmon_lib import code_volume, gh, paths, prcode, writer_run  # noqa: E402
+from rkmon_lib import code_volume, control, gh, paths, prcode, writer_run  # noqa: E402
 from rkmon_lib import secrets_registry as sr  # noqa: E402
 
 pr_env = paths.worker_module("pr_env")  # the environment PR code gets
@@ -212,6 +217,35 @@ END_SLOTS = (
     f"import sys; sys.path.insert(0, {PKG!r}); from rkmon_lib import review; "
     "print(*(review.end_slots({}) or ['nothing to say']), sep='\\n')"
 )
+# The writer's rk, run by a process of the monitor's that holds the write lock (writes_under_the_lock): `rk queue-notice
+# 7`, a GitHub write of the monitor's own (rkmon_lib/outward.py: gate OWN, sent to the writer). Its feature, the merge
+# queue's queue notices, is on in this configuration (by default) and reads no network, so rkmon.py run_command takes
+# the write lock for it, or goes on under its caller's, and only then runs its body, whose answer for a PR the queue
+# does not hold is QUEUE_ANSWER: that answer shows the command got past the lock.
+QUEUE_CALL, QUEUE_ANSWER = ["queue-notice", "7"], "#7 needs no queue notice right now"
+# What the holder runs as the monitor's user: it takes the write lock on the deployment's state folder (the folder rk
+# locks: Store().dir) and says so, with the call writer.routed builds for QUEUE_CALL (sudo and the broker, the monitor's
+# own write); runs that call and says how it ended (its exit code, its output and the seconds it took, at most the
+# second argument's); then keeps the lock until its standard input closes.
+HOLDER = r"""
+import json, subprocess, sys, time
+pkg, limit, call = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
+sys.path.insert(0, pkg)
+from rkmon_lib import control, writer
+from rkmon_lib.store import Store
+routed = writer.routed(call, own=True)
+with control.write_lock(Store().dir, 10) as held:
+    print(json.dumps({"held": held, "routed": routed}), flush=True)
+    t = time.monotonic()
+    try:
+        r = subprocess.run(routed, capture_output=True, text=True, timeout=limit)
+        got = {"rc": r.returncode, "out": r.stdout + r.stderr}
+    except (subprocess.TimeoutExpired, TypeError) as exc:
+        got = {"rc": None, "out": str(exc)}
+    got["s"] = round(time.monotonic() - t, 1)
+    print(json.dumps(got), flush=True)
+    sys.stdin.read()
+"""
 
 
 def start_step(name: str) -> str:
@@ -623,6 +657,99 @@ def write_login(p: Proof) -> None:
         f"rk post 7 {BODY} --dry-run",
     )
     p.run("rkmon", edit.format(v=""))
+
+
+def _said(p: Proof, good: bool, what: str, cmd: str, rc, out: str) -> None:
+    """One check's verdict (Proof.expect), and what it ran as the monitor's user, as Proof.check prints them."""
+    good = p.expect(good, what, out)
+    print(f"     as rkmon: {cmd[:240]}\n     exit {rc}")
+    for line in out.strip().splitlines()[: 4 if good else 40]:
+        print(f"     | {line[:200]}")
+
+
+def writes_under_the_lock(p: Proof) -> None:
+    """The writer's rk, run through the broker by a process of the monitor's that holds the write lock (as rk post
+    --premises runs the writer's rk post), goes on at once under that lock (rkmon_lib/control.py command_write_lock).
+    Run by a process of the monitor's user that does not descend from the holder, it waits while the holder keeps the
+    lock and goes on once it lets go; its refusal after the full wait is the unit tests' (tests/test_control.py).
+    """
+    print("\n--- the write lock: the writer goes on under the lock its caller holds")
+    limit = control.WRITE_WAIT_S / 2
+    holder = subprocess.Popen(
+        [RUNUSER, "-u", "rkmon", "--", "python3", "-I", "-B", "-c", HOLDER]
+        + [PKG, str(limit), *QUEUE_CALL],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=SESSION_ENV,
+        cwd=L.WORK_DIR,
+    )
+    try:
+        lines = [holder.stdout.readline(), holder.stdout.readline()]
+        try:
+            first, got = (json.loads(line) for line in lines)
+        except ValueError:
+            first, got = {}, {"rc": None, "out": "".join(lines), "s": limit}
+        routed = first.get("routed") or []
+        call = " ".join(routed)
+        _said(
+            p,
+            first.get("held") is True
+            and got["rc"] == 0
+            and QUEUE_ANSWER in got["out"]
+            and "the write lock is still held" not in got["out"]
+            and got["s"] < limit / 2,
+            "a process of the monitor's holds the write lock and runs the writer's rk queue-notice through the broker: "
+            f"it goes on at once under that lock and answers (in {got['s']} s; a command waits up to "
+            f"{control.WRITE_WAIT_S} s for a lock another process holds)",
+            call,
+            got["rc"],
+            got["out"],
+        )
+        # The same call from a process that does not descend from the holder: it is still waiting after three times
+        # what the call under the lock took (5 s at least), and goes on once the holder lets go.
+        hold = min(max(5.0, 3 * got["s"]), 30.0)
+        rc, out, waited = None, "the holder named no call", False
+        if routed:
+            other = subprocess.Popen(
+                [RUNUSER, "-u", "rkmon", "--", *routed],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=SESSION_ENV,
+                cwd=L.WORK_DIR,
+            )
+            try:
+                other.wait(timeout=hold)
+            except subprocess.TimeoutExpired:
+                waited = True
+            holder.stdin.close()  # the holder lets go
+            try:
+                out, _ = other.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                other.kill()
+                out, _ = other.communicate()
+            rc = other.returncode
+        _said(
+            p,
+            waited and rc == 0 and QUEUE_ANSWER in out,
+            "the same call from a process of the monitor's user that does not descend from the holder waits while the "
+            f"holder keeps the lock (still waiting after {hold:.0f} s), and goes on once it lets go",
+            call,
+            rc,
+            out,
+        )
+    finally:
+        if not holder.stdin.closed:
+            holder.stdin.close()
+        try:
+            holder.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
+        holder.stdout.close()
 
 
 def pr_runners(p: Proof) -> None:
@@ -1776,6 +1903,7 @@ def isolation_stage(home: pathlib.Path, port: int) -> int:
     setup(p)
     root_step(p)
     write_login(p)
+    writes_under_the_lock(p)
     pr_runners(p)
     scratch_folder(p)
     kept_slot(p)

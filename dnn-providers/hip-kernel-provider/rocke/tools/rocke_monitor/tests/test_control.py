@@ -40,6 +40,43 @@ from rkmon_lib.store import Store, empty_state  # noqa: E402
 
 OLD = "2000-01-01T00:00:00Z"
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(300)"]
+# A process that runs `rk post 7 FILE` as rk runs an outward command, the write lock included (rkmon.py run_command),
+# with the configuration in CFG_FILE and the state in STATE, waiting at most WAIT seconds for a write lock that another
+# process holds (control.WRITE_WAIT_S). Only the command's own work (_run_command) is replaced: it prints SAID.
+OUTWARD = r"""
+import json, pathlib, sys
+root, cfg_file, state, wait, file, said = sys.argv[1:]
+sys.path.insert(0, root)
+import rkmon
+from rkmon_lib import control
+from rkmon_lib.store import Store
+cfg = json.loads(pathlib.Path(cfg_file).read_text(encoding="utf-8"))
+rkmon.load_config = lambda: cfg
+rkmon.Store = lambda: Store(pathlib.Path(state))
+control.WRITE_WAIT_S = float(wait)
+rkmon._run_command = lambda args, cfg, store: print(said, flush=True) or 0
+sys.exit(rkmon.main(["post", "7", file]))
+"""
+
+
+def outward_command(
+    folder: pathlib.Path, cfg: dict, state: pathlib.Path, wait: float, said: str
+) -> list[str]:
+    """The command line of an OUTWARD process, its configuration CFG and its post's file written in FOLDER."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "outward_cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
+    (folder / "outward_post.md").write_text("a post\n", encoding="utf-8")
+    return [
+        sys.executable,
+        "-c",
+        OUTWARD,
+        str(ROOT),
+        str(folder / "outward_cfg.json"),
+        str(state),
+        str(wait),
+        str(folder / "outward_post.md"),
+        said,
+    ]
 
 
 def gone(pid: int) -> bool:
@@ -135,6 +172,39 @@ class _Monitor(unittest.TestCase):
                 break
             time.sleep(0.02)
         return job
+
+    def a_write_in_flight(self) -> tuple[subprocess.Popen, int]:
+        """A process of the monitor's (registered) that holds the write lock and runs a child under it, as rk post
+        --premises runs the writer's rk post: the holder, and its child's pid."""
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import pathlib, subprocess, sys, time; sys.path.insert(0, %r)\n"
+                    "from rkmon_lib import control\n"
+                    "with control.write_lock(pathlib.Path(%r)):\n"
+                    "    child = subprocess.Popen(%r)\n"
+                    "    print(child.pid, flush=True); time.sleep(300)\n"
+                )
+                % (str(ROOT), str(self.store.dir), SLEEPER),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.children.append(holder)
+        child = int(holder.stdout.readline())
+        holder.stdout.close()
+        self.addCleanup(self.end, child)
+        procs.register(self.run_dir, "tick", pid=holder.pid)
+        return holder, child
+
+    @staticmethod
+    def end(pid: int) -> None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 class TestKill(_Monitor):
@@ -248,6 +318,89 @@ class TestKill(_Monitor):
         slow.stdout.close()
         self.assertEqual(marker.read_text(), "the whole write")
 
+    def test_a_write_in_flight_is_left_alone_with_the_processes_it_runs(self):
+        """They may write under its lock (control.command_write_lock): the kill leaves them alone with it."""
+        holder, child = self.a_write_in_flight()
+        driver = self.spawn(register="driver")
+        out = []
+        control.kill_all(self.cfg, self.store, wait=0.3, out=out.append)
+        driver.wait(timeout=10)
+        text = "\n".join(out)
+        self.assertIn(f"pid {holder.pid}): it is left alone to finish", text)
+        self.assertIn(f"KILLED pid {driver.pid} (review driver", text)
+        self.assertIsNone(holder.poll())
+        self.assertFalse(gone(child), "a process the write in flight runs was killed")
+        self.assertNotIn(f"pid {child} ", text)
+
+
+class TestTheWriteLockOfACommand(_Monitor):
+    """An outward command takes the write lock as rk runs it (rkmon.py run_command: control.command_write_lock), in a
+    process of its own, the lock a real one: a command whose process descends from the lock's holder goes on at once
+    under the holder's lock, as the writer's rk post that rk post --premises runs through sudo does; any other waits
+    for the holder, and is refused after the wait."""
+
+    REFUSED = "REFUSED: the write lock is still held (another outward write, or rk stop or rk kill); try again"
+
+    def test_a_command_the_holder_runs_goes_on_at_once_under_its_lock(self):
+        wait = 30
+        cmd = outward_command(
+            self.base / "child", self.cfg, self.store.dir, wait, "went on"
+        )
+        with control.write_lock(self.store.dir) as held:
+            self.assertTrue(held)
+            t = time.monotonic()
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=2 * wait)
+            took = time.monotonic() - t
+            # The lock is still this process's: the command took none of its own, and let none go.
+            self.assertEqual(control.write_lock_holder(self.store.dir), os.getpid())
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "went on"), p.stderr)
+        self.assertLess(took, wait / 2)
+
+    def test_a_command_of_another_process_waits_for_the_holder_and_is_refused(self):
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import pathlib, sys, time; sys.path.insert(0, %r)\n"
+                    "from rkmon_lib import control\n"
+                    "with control.write_lock(pathlib.Path(%r)):\n"
+                    "    print('holding', flush=True); time.sleep(300)\n"
+                )
+                % (str(ROOT), str(self.store.dir)),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.children.append(holder)
+        self.assertEqual(holder.stdout.readline().strip(), "holding")
+        holder.stdout.close()
+        wait = 1
+        cmd = outward_command(
+            self.base / "child", self.cfg, self.store.dir, wait, "went on"
+        )
+        t = time.monotonic()
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        took = time.monotonic() - t
+        self.assertEqual((p.returncode, p.stdout.strip()), (4, self.REFUSED), p.stderr)
+        self.assertGreaterEqual(took, wait)
+        self.assertEqual(control.write_lock_holder(self.store.dir), holder.pid)
+
+    def test_the_parents_end_at_a_pid_that_went_to_a_later_process(self):
+        """A parent starts before its child: a pid named as a parent whose process started later went to another
+        process since, and the walk ends there (procs.ancestors)."""
+        table = {
+            30: {"pid": 30, "ppid": 20, "start": 9},
+            20: {"pid": 20, "ppid": 10, "start": 12},
+            10: {"pid": 10, "ppid": 1, "start": 1},
+        }
+        self.assertEqual(procs.ancestors(30, table), {30})
+        table[20]["start"] = 8
+        self.assertEqual(procs.ancestors(30, table), {30, 20, 10, 1})
+        self.assertLessEqual(
+            {os.getpid(), os.getppid()}, procs.ancestors(os.getpid())
+        )  # read from /proc
+
 
 class TestStop(_Monitor):
     def test_stop_ends_the_running_pieces_and_start_resumes(self):
@@ -323,6 +476,21 @@ class TestStop(_Monitor):
             "the container's orchestrator (rk orchestrate) sends /rocke-monitor resume",
             "\n".join(out),
         )
+
+    def test_a_write_in_flight_is_left_alone_with_the_processes_it_runs(self):
+        """They may write under its lock (control.command_write_lock): the stop leaves them alone with it."""
+        holder, child = self.a_write_in_flight()
+        driver = self.spawn(register="driver")
+        out = []
+        with nothing_runs():
+            control.stop(self.cfg, self.store, write_wait=0.3, out=out.append, grace=5)
+        driver.wait(timeout=10)
+        text = "\n".join(out)
+        self.assertIn(f"pid {holder.pid}): it is left alone to finish", text)
+        self.assertIn(f"STOPPED pid {driver.pid} (review driver", text)
+        self.assertIsNone(holder.poll())
+        self.assertFalse(gone(child), "a process the write in flight runs was stopped")
+        self.assertEqual(store_mod.stopped(self.store.load())["how"], "stop")
 
     def test_start_saves_the_state_only_when_it_lifts_a_stop_or_a_drain(self):
         """rk start clears a stop or a drain; a home with neither keeps its state file as it was, and a home with

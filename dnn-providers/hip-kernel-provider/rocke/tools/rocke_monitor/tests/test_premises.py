@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import rkmon  # noqa: E402
 from rkmon_lib import (  # noqa: E402
@@ -34,6 +35,9 @@ from rkmon_lib import (  # noqa: E402
     webdash,
 )
 from rkmon_lib.store import Store, empty_state  # noqa: E402
+
+# A process that runs an outward rk command's own path, the write lock included.
+from test_control import outward_command  # noqa: E402
 
 REAL_RUN = subprocess.run
 LINE1 = (
@@ -1459,6 +1463,27 @@ class TestPostPremises(unittest.TestCase):
         self.held_since_the_checks(
             "UNPOSTED: the monitor is in standby, so the verified review stays unposted, kept as an unsent item: "
             "PR_UNPOSTED_7.md."
+        )
+
+    def test_in_the_container_the_writers_post_goes_on_under_this_posts_write_lock(
+        self,
+    ):
+        """In the container the post is the writer's `rk post`, through sudo, while this `rk post --premises` holds the
+        write lock, as every outward command does. The writer's takes it as every outward command does (rkmon.py
+        run_command) and goes on at once under its caller's lock: here a process that runs that path, the lock a real
+        one, waiting 30 s at most for another holder."""
+        said = "posted: https://github.com/ROCm/r/pull/7#issuecomment-1"
+        writer_post = outward_command(
+            self.d / "writer", self.cfg, self.store.dir, 30, said
+        )
+        with mock.patch.object(
+            premises, "writer", types.SimpleNamespace(routed=lambda argv: writer_post)
+        ):
+            code, lines = self.post()
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(
+            lines[len(self.premise_lines()) : len(self.premise_lines()) + 2],
+            [said, "logged save (verify) for 7"],
         )
 
     def test_an_after_list_runs_without_a_shell(self):

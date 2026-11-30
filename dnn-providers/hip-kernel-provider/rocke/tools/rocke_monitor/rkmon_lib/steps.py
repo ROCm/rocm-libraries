@@ -178,7 +178,10 @@ IMAGE_TEST_STAGES = {
     "hip": "the image's hipcc compiles for each of the review's GPU targets, as rk doctor checks",
     "rocm": "docker/install_rocm.sh installs from a stand-in installers' folder and download",
     "atlassian": "docker/install_atlassian.sh installs from a stand-in download",
-    "isolation": "the session cannot reach the write login, and a PR runner reads no secret and writes only its slot",
+    "isolation": (
+        "the session cannot reach the write login, the writer goes on under the write lock its caller holds, and a PR "
+        "runner reads no secret and writes only its slot"
+    ),
     "canary": "no PR runner finds a private value's canary, and the monitor's user cannot read the writer's volume",
     "ids": "other user ids than the image's: the start takes them on, the volumes follow, and the isolation stands",
     "start": "a container started as compose starts it ends at once on docker stop",

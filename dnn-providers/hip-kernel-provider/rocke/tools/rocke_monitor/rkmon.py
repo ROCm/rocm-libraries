@@ -4140,8 +4140,9 @@ def run_command(args, cfg: dict) -> int:
         if not outward(args):
             return _run_command(args, cfg, store)
         # Every outward write holds the write lock from its first write to its ledger entry: rk stop and rk kill wait
-        # for it, so no GitHub write is cut in half (rkmon_lib/control.py).
-        with control.write_lock(store.dir, control.WRITE_WAIT_S) as held:
+        # for it, so no GitHub write is cut in half. One whose process descends from the lock's holder (the writer's
+        # rk post that rk post --premises runs) goes on under the holder's lock (rkmon_lib/control.py).
+        with control.command_write_lock(store.dir, control.WRITE_WAIT_S) as held:
             if not held:
                 print(
                     "REFUSED: the write lock is still held (another outward write, or rk stop or rk kill); try again"

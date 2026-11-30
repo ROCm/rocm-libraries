@@ -19,11 +19,13 @@ refused, until `rk start`; a reboot ends it (rkmon_lib/store.py stopped). The Cl
 loop) is stopped from Claude Code: `/rocke-monitor off` ends the loop and runs `rk pause`.
 
 Every outward GitHub write is one `rk` command that keeps the write lock (`write_lock`) from before its first write to
-after its ledger entry. Stop and kill take that lock first, waiting a short, bounded time, so no write is cut in half;
-a write still in flight after the wait is left alone to finish (its process is never one of the monitor's own), and
-the lock keeps a new one from starting meanwhile. The processes come from rkmon_lib/procs.py; in the container, the
-PR runners' processes, which this user cannot signal, are stopped by the launcher as each runner (rkmon_lib/prcode.py
-stop_all).
+after its ledger entry; a command whose process descends from the lock's holder goes on under the holder's lock
+(`command_write_lock`: the writer's `rk post` that the monitor's `rk post --premises` runs through sudo). Stop and kill
+take that lock first, waiting a short, bounded time, so no write is cut in half; a write still in flight after the wait
+is left alone to finish (its holder and the processes descended from it are never among those a stop or a kill ends),
+and the lock keeps a new one from starting meanwhile. The processes come from rkmon_lib/procs.py; in the container,
+the PR runners' processes, which this user cannot signal, are stopped by the launcher as each runner
+(rkmon_lib/prcode.py stop_all).
 
 A tick at once, `rk tick-now` (`ask_tick`): a request in the state folder (TICK_NOW), which the tick loop that runs
 here takes (`take_tick`) within seconds, and then starts a tick through its own path, so its lines go where every
@@ -48,8 +50,8 @@ from . import store as _store
 from .store import draining, flock_within, halted, now, stopped
 
 WRITE_LOCK = "write.lock"
-# How long an outward write command waits for the write lock (another write, or rk stop or rk kill), as the writer
-# waits too: rkmon.py run_command.
+# How long an outward write command waits for the write lock that a process it does not descend from holds (another
+# write, or rk stop or rk kill): rkmon.py run_command, through command_write_lock.
 WRITE_WAIT_S = 120
 STATE_WAIT_S = (
     120  # the most a stop waits for a tick in progress to finish before it stops it
@@ -66,9 +68,10 @@ DRAIN_WHY = (
 ENTRY_POINT_SAYS = "rkmon-container: "
 CLAUDE_SIDE = "The Claude side: "
 # The commands that send and run whole in one process (rkmon_lib/outward.py: gate OWN): each takes the write lock from
-# before its first write to after its ledger entry. The writer's sends for another process (gate GATED) take none:
-# the command that asks for one may have it already (rk teams-breakage), and the writer would wait on it. A stop
-# refuses both, but a protective one (PROTECTIVE: it only takes auto-merge off, so it goes even then).
+# before its first write to after its ledger entry, or goes on under it when a process it descends from holds it
+# (command_write_lock). The writer's sends for another process (gate GATED) take none: the tick asks for them while it
+# holds the state lock, and the write lock is taken before the state lock, never after it. A stop refuses both, but a
+# protective one (PROTECTIVE: it only takes auto-merge off, so it goes even then).
 WRITES = outward.names(gate=outward.OWN)
 PROTECTIVE = outward.names(protective=True)
 # Commands that start work: refused while stopped (each says so and exits 0). Remote GPU jobs already in a cluster's
@@ -131,6 +134,40 @@ def write_lock_holder(state_dir: pathlib.Path) -> int | None:
     except (OSError, ValueError):
         return None
     return pid if str(procs.start_time(pid)) == start else None
+
+
+def held_by_ancestor(state_dir: pathlib.Path) -> bool:
+    """Whether the write lock's holder (write_lock_holder) is this process or one it descends from (procs.ancestors,
+    read from /proc as any user may read it: the writer runs as a user of its own, through sudo). False when the chain
+    of parents cannot be read up to the holder."""
+    holder = write_lock_holder(state_dir)
+    return holder is not None and holder in procs.ancestors(os.getpid())
+
+
+@contextlib.contextmanager
+def command_write_lock(state_dir: pathlib.Path, timeout: float = WRITE_WAIT_S):
+    """The write lock as an outward command takes it (rkmon.py run_command), yielding whether the command may write.
+    When this process or one it descends from holds it (held_by_ancestor: the monitor's `rk post --premises`, which
+    runs the writer's `rk post` through sudo and waits for it), the command goes on at once under that lock, which the
+    holder keeps until its own write ends. Else it is write_lock, which waits for any other holder up to `timeout`
+    seconds. rk stop and rk kill take write_lock itself."""
+    if held_by_ancestor(state_dir):
+        yield True
+        return
+    with write_lock(state_dir, timeout) as held:
+        yield held
+
+
+def _others(cfg: dict, store, holder: int | None, table, env) -> list[dict]:
+    """The monitor's processes (processes) that a stop or a kill ends: all but the outward write still in flight, the
+    write lock's holder HOLDER (None when the stop or the kill has the lock) and every process descended from it,
+    which may write under its lock (command_write_lock)."""
+    table = procs.table() if table is None else table
+    return [
+        e
+        for e in processes(cfg, store, table, env)
+        if holder is None or holder not in procs.ancestors(e["pid"], table)
+    ]
 
 
 # --- the state ----------------------------------------------------------------------------------------------------------
@@ -458,12 +495,12 @@ def stop(
             )
         )
     with write_lock(store.dir, write_wait) as held:
+        holder = None if held else write_lock_holder(store.dir)
         if not held:
             out(
-                f"an outward write is still in flight after {write_wait:.0f} s (pid {write_lock_holder(store.dir)}): "
-                "it is left alone to finish"
+                f"an outward write is still in flight after {write_wait:.0f} s (pid {holder}): it is left alone to "
+                "finish"
             )
-        spare = {write_lock_holder(store.dir)} if not held else set()
         try:
             with store.locked(timeout=STATE_WAIT_S):
                 st = store.load()
@@ -474,9 +511,8 @@ def stop(
         ):  # a tick, an advance or the review driver still has it: stop it, then mark
             busy = [
                 e
-                for e in processes(cfg, store, table, env)
+                for e in _others(cfg, store, holder, table, env)
                 if e["kind"] in ("tick", "review-advance", "driver")
-                and e["pid"] not in spare
             ]
             procs.terminate(busy, grace, kill, sleep)
             try:
@@ -500,8 +536,8 @@ def stop(
         # rk drain sees the stop at its next look, and ends as it says (DRAINED: nothing is left to drain).
         victims = [
             e
-            for e in processes(cfg, store, table, env)
-            if e["pid"] not in spare and e["kind"] != _drain.KIND
+            for e in _others(cfg, store, holder, table, env)
+            if e["kind"] != _drain.KIND
         ]
         done = procs.terminate(victims, grace, kill, sleep)
         pr_lines = prcode.stop_all()
@@ -562,7 +598,7 @@ def kill_all(
             out(
                 f"an outward write is still in flight after {wait:.0f} s (pid {holder}): it is left alone to finish"
             )
-        victims = [e for e in processes(cfg, store, table, env) if e["pid"] != holder]
+        victims = _others(cfg, store, holder, table, env)
         done = procs.send(victims, signal.SIGKILL, kill)
         for line in describe(done):
             out(f"KILLED {line}")

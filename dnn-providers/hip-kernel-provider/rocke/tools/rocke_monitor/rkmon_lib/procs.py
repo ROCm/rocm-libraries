@@ -185,11 +185,23 @@ def job_dirs(state_dir) -> dict[str, dict]:
 # --- ours -----------------------------------------------------------------------------------------------------------------
 
 
-def _ancestors(pid: int, procs: dict) -> set[int]:
-    out, cur = set(), pid
+def ancestors(
+    pid: int, procs: dict | None = None, proc: pathlib.Path = PROC
+) -> set[int]:
+    """PID and every process it descends from: by PROCS (a `table`), else read from /proc one process at a time,
+    whoever's it is (any user may read a process's stat). The walk ends at a process it cannot read, and before one
+    that started after the process that named it its parent (its pid went to another process since), so the set may
+    come up short, never long."""
+    out, cur, child_start = set(), pid, None
     while cur and cur not in out:
+        s = procs.get(cur) if procs is not None else stat(cur, proc)
+        start = (s or {}).get("start")
+        if start is not None and child_start is not None and start > child_start:
+            break
         out.add(cur)
-        cur = (procs.get(cur) or {}).get("ppid") or 0
+        if not s:
+            break
+        cur, child_start = s.get("ppid") or 0, start
     return out
 
 
@@ -203,7 +215,7 @@ def ours(
     procs = table() if procs is None else procs
     me = me or os.getpid()
     uid = os.getuid()
-    spare = _ancestors(me, procs) | {1}
+    spare = ancestors(me, procs) | {1}
     roots: dict[int, tuple[str, str]] = {}
     for rec in registered(run_dir, procs):
         roots[rec["pid"]] = (rec.get("kind") or "monitor", rec.get("what") or "")
