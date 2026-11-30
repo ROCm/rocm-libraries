@@ -94,6 +94,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
+from .Components.DecouplePGR import dcpThickTensor, dcpThinFirst
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
@@ -316,6 +317,12 @@ def _scaffoldRecordsReads(writer) -> bool:
 ################################################################################
 # Assembly Kernel
 ################################################################################
+def tdmPairIncsName(tcA, tcB):
+  """The increment SGPR of a two-member TDM call, named A side first whatever the call order."""
+  first, second = (tcA, tcB) if tcA.endswith("A") else (tcB, tcA)
+  return "tdm%s%sIncs" % (first, second)
+
+
 class KernelWriterAssembly(KernelWriter):
 
   ##############################################################################
@@ -699,7 +706,7 @@ class KernelWriterAssembly(KernelWriter):
       assert tdmKDimStepIsAddrInc(kernel, tcA) and tdmKDimStepIsAddrInc(kernel, tcB), \
         "%s/%s step K differently and not by bytes" % (tcA, tcB)
       with self.allocTmpSgpr(1, tag="tailFoldingShrinkTdmKDimStep") as tmpSgprRes:
-        module.add(SLShiftLeftB32(dst=sgpr(tmpSgprRes.idx), shiftHex=hex(16), src=sgpr("tdm%s%sIncs" % (tcA, tcB)),
+        module.add(SLShiftLeftB32(dst=sgpr(tmpSgprRes.idx), shiftHex=hex(16), src=sgpr(tdmPairIncsName(tcA, tcB)),
                                   comment="RAP: this wave's K step is its address increment"))
         module.add(SSubU32(dst=sgpr(group1), src0=sgpr(group1), src1=sgpr(tmpSgprRes.idx),
                            comment="RAP: K dim -= the k-tile the address just advanced"))
@@ -3434,8 +3441,6 @@ class KernelWriterAssembly(KernelWriter):
       msg = "tail LDS reset has one block stride and a divergent pair has two"
     elif self.states.overflowedResources == 13:
       msg = "3 LDS buffers need the GIR frame contract, which does not cover this kernel"
-    elif self.states.overflowedResources == 14:
-      msg = "decoupled-PGR cluster handshake missing or broken"
     else:
       msg = "unknown"
 
@@ -16245,17 +16250,26 @@ class KernelWriterAssembly(KernelWriter):
 
     #TDM Wave Separated
     if tdmA and tdmB and tPA and tPB and numWaves > 1:
+      # The thin-first schedule advances each set where its own fill issues, so an every-wave pair splits its advance.
+      splitPair = dcpThinFirst(kernel) and (tdmSharedScaleSetActive(kernel) or (
+        tdmPairOnEveryWave(kernel, "A", "B") and not ("MX" in tPA or "MX" in tPB)))
       incCodeA = imod.add(Module("globalReadIncrementA"))
       if kernel["_HalfPLR"] and prefetchIndex == 0:
         incCodeA.add(self.graIncrementMask(kernel, tPA, tPB))
       incCodeA.add(self.tdmIncrementABWaveSperated(kernel, tPA, tPB, loopIdx, prefetchIndex,
-                                                  hoistedWrapUSel=self.tdmWrapUSelHoisted(kernel)))
+                                                  hoistedWrapUSel=self.tdmWrapUSelHoisted(kernel),
+                                                  sets=("A",) if splitPair else None))
       # makeSchedule expects both increment modules to exist. For non-MX wave-separated
       # TDM, B is intentionally empty because the A module advances the aliased A/B SRD.
       incCodeB = imod.add(Module("globalReadIncrementB"))
+      if splitPair:
+        incCodeB.add(self.tdmIncrementABWaveSperated(kernel, tPA, tPB, loopIdx, prefetchIndex, sets=("B",)))
       if "MX" in tPA or "MX" in tPB:
-        # The MX scale pair is never hoisted; it selects WrapUMXSA/WrapUMXSB in-loop.
-        incCodeB.add(self.tdmIncrementABWaveSperated(kernel, tPA.get("MX"), tPB.get("MX"), loopIdx, prefetchIndex,
+        # The MX scale pair is never hoisted; it selects WrapUMXSA/WrapUMXSB in-loop. Under the thin-first schedule
+        # a stashed scale advances with its set's side.
+        stashed = tdmStashedMembers(kernel) if splitPair else ()
+        incScale = incCodeA if stashed and dcpLdsSide(stashed[0], kernel) == "A" else incCodeB
+        incScale.add(self.tdmIncrementABWaveSperated(kernel, tPA.get("MX"), tPB.get("MX"), loopIdx, prefetchIndex,
                                                     hoistedWrapUSel=False))
       return imod
 
@@ -17741,6 +17755,40 @@ class KernelWriterAssembly(KernelWriter):
     """True when decoupled A and B use different LDS block counts."""
     decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
     return decoupled and numLdsBlkA != numLdsBlkB
+
+  def _dcpThickFillPastK(self, kernel, fill, limit):
+    """`fill` through a NULL descriptor and with no advance once LoopCounterL <= `limit`.
+
+    Its tile would then be past the end of K. A NULL descriptor moves nothing, but the load
+    still issues and retires on tensorcnt, so every derived gate keeps its value. Without the
+    advance the thick descriptor stops at the thin one's tile, where the K tail loop resumes.
+    """
+    thickTc = dcpThickTensor(kernel)
+    if self.tdmFusePaired(kernel):
+      # Under TDMFuse=1 with both scales the A/B call advances A's set, the scale call B's.
+      assert 0 in tdmWavePartition(kernel, "A")[1], \
+        "the thin-first schedule needs A's data on wave 0 of the paired descriptor sets"
+      incs = tdmPairIncsName("A", "B") if thickTc == "A" else tdmPairIncsName("MXSA", "MXSB")
+    elif tdmSharedScaleSetActive(kernel):
+      # The scale's set advances by its per-wave increment, the other data tensor's set by its own.
+      owner, _ = tdmSharedSetOrder(kernel, "A", "B")
+      assert thickTc == owner or not self.useConstSgprGlobalReadIncsForTc(thickTc), \
+        "the thin-first schedule needs an increment register for the double-buffered set"
+      incs = tdmPairIncsName("A", "B") if thickTc == owner else "GlobalReadIncs%s" % thickTc
+    else:
+      # A and B on a set each on every wave: the double-buffered set advances by its own increment.
+      assert tdmPairOnEveryWave(kernel, "A", "B") and not self.useConstSgprGlobalReadIncsForTc(thickTc), \
+        "the thin-first schedule needs a set per side on every wave with an increment register"
+      incs = "GlobalReadIncs%s" % thickTc
+    word = sgpr("tdm%sGroup0+0" % thickTc)
+    mod = Module("DCP thick fill, NULL past the end of K")
+    mod.add(SCmpLeU32(src0=self.loopCounter(kernel, self.states.unrollIdx), src1=limit,
+                      comment="thick tile past the end of K?"))
+    mod.add(SCMovB32(dst=word, src=0, comment="NULL descriptor: issues and retires, moves nothing"))
+    mod.add(SCMovB32(dst=sgpr(incs), src=0, comment="and no further thick advance"))
+    mod.add(fill)
+    mod.add(SMovB32(dst=word, src=1, comment="thick enable word back on"))
+    return mod
 
 
   def _tdmDecoupledBlocks(self, kernel, tc):
@@ -29409,7 +29457,7 @@ class KernelWriterAssembly(KernelWriter):
 
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     group0Name = f"tdm{self._tdmPairedParityOrder(kernel, tPA, tPB)[0]['tensorChar']}Group0"
 
     # A shared scale set offsets its owner once; the other data tensor remains independent.
@@ -29494,7 +29542,7 @@ class KernelWriterAssembly(KernelWriter):
     mod = Module("TDM StreamK tail K-offset Wave Separated")
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     # (descriptor set, increment) per set this call moves, split as in
     # tdmApplyTileKOffsetWaveSeparated: tdmABIncs exists only for a set two tensors share.
     if self.tdmPairOnEveryWave(kernel, tPA, tPB):
@@ -30249,7 +30297,7 @@ class KernelWriterAssembly(KernelWriter):
     return mod
 
   def tdmIncrementABWaveSperated(self, kernel, tPA, tPB, loopIdx=None, prefetchIndex=0,
-                                 hoistedWrapUSel=False) -> Module:
+                                 hoistedWrapUSel=False, sets=None) -> Module:
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     if tPA is None or tPB is None:
       mod = Module("TDMGlobalIncrementsWaveSeparated")
@@ -30272,7 +30320,7 @@ class KernelWriterAssembly(KernelWriter):
     tcA: str = tPA['tensorChar']
     tcB: str = tPB['tensorChar']
     mod = Module("TDMGlobalIncrementsWaveSeparated")
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     tdmGroup0 = f"tdm{self._tdmPairedParityOrder(kernel, tPA, tPB)[0]['tensorChar']}Group0"
 
     # Separate descriptors advance independently, each by its own GlobalReadIncs,
@@ -30292,21 +30340,26 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(comp.incrementGlobalAddr(self, f"tdm{tc}Group0", f"GlobalReadIncs{tc}"))
         return mod
       tcA, tcB = tdmSharedSetOrder(kernel, tcA, tcB)
+      wanted = lambda tc: sets is None or tc in sets
       if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
         # Use the preselected WrapU for the shared owner and the independent
         # WrapU for the other data tensor.
-        self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
-                                       f"tdm{tcA}Group0", sgpr(incSgprName), f"WrapU{tcA}",
-                                       post=(lambda inc: self.tailFoldMixedSet(kernel, f"tdm{tcA}Group1", tcA, incSel=inc,
-                                                                              wrapPrefetchIndex=prefetchIndex)) if tf else None)
-        self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
-                                       f"tdm{tcB}Group0", sgpr(f"GlobalReadIncs{tcB}"),
-                                       f"WrapU{tcB}",
-                                       post=(lambda inc: self.tailFoldTensorKDim(kernel, f"tdm{tcB}Group1", tcB, incSel=inc,
-                                                                                 wrapPrefetchIndex=prefetchIndex)) if tf else None)
+        if wanted(tcA):
+          self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
+                                         f"tdm{tcA}Group0", sgpr(incSgprName), f"WrapU{tcA}",
+                                         post=(lambda inc: self.tailFoldMixedSet(kernel, f"tdm{tcA}Group1", tcA, incSel=inc,
+                                                                                wrapPrefetchIndex=prefetchIndex)) if tf else None)
+        if wanted(tcB):
+          self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
+                                         f"tdm{tcB}Group0", sgpr(f"GlobalReadIncs{tcB}"),
+                                         f"WrapU{tcB}",
+                                         post=(lambda inc: self.tailFoldTensorKDim(kernel, f"tdm{tcB}Group1", tcB, incSel=inc,
+                                                                                   wrapPrefetchIndex=prefetchIndex)) if tf else None)
       else:
-        mod.add(comp.incrementGlobalAddr(self, f"tdm{tcA}Group0", incSgprName))
-        mod.add(comp.incrementGlobalAddr(self, f"tdm{tcB}Group0", f"GlobalReadIncs{tcB}"))
+        if wanted(tcA):
+          mod.add(comp.incrementGlobalAddr(self, f"tdm{tcA}Group0", incSgprName))
+        if wanted(tcB):
+          mod.add(comp.incrementGlobalAddr(self, f"tdm{tcB}Group0", f"GlobalReadIncs{tcB}"))
         if tf:
           mod.add(self.tailFoldMixedSet(kernel, f"tdm{tcA}Group1", tcA, incOperand=sgpr(incSgprName)))
           mod.add(self.tailFoldTensorKDim(kernel, f"tdm{tcB}Group1", tcB,
@@ -30318,7 +30371,7 @@ class KernelWriterAssembly(KernelWriter):
     elif self.tdmPairOnEveryWave(kernel, tPA, tPB):
       # Every wave advances both sets, each by its own increment and WrapU (tail folding: and its own K dim).
       tf = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
-      for tc in (tcA, tcB):
+      for tc in (sets or (tcA, tcB)):
         if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
           self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex, f"tdm{tc}Group0",
                                          sgpr(f"GlobalReadIncs{tc}"), f"WrapU{tc}",
@@ -30469,7 +30522,7 @@ class KernelWriterAssembly(KernelWriter):
       return mod
     tcA: str = tpA["tensorChar"]
     tcB: str = tpB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     # Each set of an every-wave pair advances by its own GlobalReadIncs.
     if self.tdmPairOnEveryWave(kernel, tpA, tpB):
       return mod
