@@ -48,6 +48,7 @@ from kernels.common._attention_dense_strides import (
 )
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.runtime.device_array import ArrayInfo
 
 from .sdpa.helpers import strided_view
 
@@ -424,6 +425,11 @@ def place_window(array: np.ndarray, place: Place, dims: tuple, writeable=False):
     )
 
 
+# The HIP device ordinal every view and LSE buffer claims (one device per test
+# process); the runner's array checks compare it between the arrays of a launch.
+DEVICE = 0
+
+
 class Buffer:
     """A flat host array (the truth) with a device mirror made by a backend."""
 
@@ -449,17 +455,34 @@ class Buffer:
         """The address of the first element past the guard band."""
         return self.ptr()
 
+    def elements_from(self, address: int) -> int:
+        """How many of the buffer's elements lie at ``address`` and after it."""
+        return (self.addr + self.host.nbytes - address) // self.itemsize
+
 
 class LseView:
     """The caller-owned LSE buffer as the runner reads it: a contiguous FP32
-    ``[B, Hq, Sq, 1]`` tensor (the buffer's guard bands stay outside it)."""
+    ``[B, Hq, Sq, 1]`` array (the buffer's guard bands stay outside it), described
+    to the runner's array checks by :meth:`info`."""
 
-    is_cuda = True
-    device = None
-    dtype = np.dtype(np.float32)
+    def __init__(self, buf: Buffer, shape: tuple, dtype: str = "fp32"):
+        self.buf, self.shape, self.dtype = buf, shape, dtype
 
-    def __init__(self, buf: Buffer, shape: tuple):
-        self.buf, self.shape = buf, shape
+    def info(self) -> ArrayInfo:
+        """What the runner's LSE checks read (``rocke.runtime.device_array``)."""
+        return ArrayInfo(
+            shape=self.shape,
+            strides=tuple(self.stride()),
+            dtype=self.dtype,
+            element_size=self.element_size(),
+            data_ptr=self.data_ptr(),
+            device=DEVICE,
+            backed_elements=self.buf.elements_from(self.data_ptr()),
+        )
+
+    def values(self) -> np.ndarray:
+        """Not read by the runner: the LSE is the kernel's output."""
+        raise AssertionError("the runner does not read the LSE buffer's values")
 
     def data_ptr(self) -> int:
         """The address of the first LSE element."""
@@ -470,8 +493,8 @@ class LseView:
         return math.prod(self.shape)
 
     def element_size(self) -> int:
-        """Bytes per element (FP32)."""
-        return 4
+        """Bytes per element of its dtype."""
+        return 4 if self.dtype == "fp32" else 2
 
     def stride(self, dim=None):
         """The contiguous strides in elements (one of them with ``dim``)."""
@@ -484,16 +507,33 @@ class LseView:
 
 
 class View:
-    """A duck-typed ``[B, S, H, D]`` tensor over one :class:`Buffer`: what the runner
-    reads (``shape``, ``stride()``, ``data_ptr()``), nothing else."""
+    """A ``[B, S, H, D]`` array of element type ``dtype`` over one :class:`Buffer`:
+    what the stride admission reads (``shape``, ``stride()``, ``data_ptr()``), and
+    the :meth:`info` the runner's array checks read, nothing else."""
 
-    is_cuda = True
-    device = None
-
-    def __init__(self, buf: Buffer, place: Place, dims: tuple, shift: int = 0):
+    def __init__(
+        self, buf: Buffer, place: Place, dims: tuple, dtype: str, shift: int = 0
+    ):
         self.buf, self.place, self.dims, self.shift = buf, place, dims, shift
+        self.dtype = dtype
         b, h, s, d = dims
         self.shape = (b, s, h, d)
+
+    def info(self) -> ArrayInfo:
+        """What the runner's array checks read (``rocke.runtime.device_array``)."""
+        return ArrayInfo(
+            shape=self.shape,
+            strides=tuple(self.stride()),
+            dtype=self.dtype,
+            element_size=self.element_size(),
+            data_ptr=self.data_ptr(),
+            device=DEVICE,
+            backed_elements=self.buf.elements_from(self.data_ptr()),
+        )
+
+    def values(self) -> np.ndarray:
+        """Not read by the runner: the backends move the buffers' bytes."""
+        raise AssertionError("the runner does not read a view's values")
 
     def stride(self, dim=None):
         """The strides in elements of ``[B, S, H, D]``, as the launch is told."""
@@ -520,7 +560,7 @@ class View:
 
     def shifted(self, elements: int) -> View:
         """The same view moved ``elements`` elements further into the buffer."""
-        return View(self.buf, self.place, self.dims, self.shift + elements)
+        return View(self.buf, self.place, self.dims, self.dtype, self.shift + elements)
 
     def window(self, array: np.ndarray, writeable: bool = False) -> np.ndarray:
         """The view's elements of ``array`` (the buffer's flat contents) as
@@ -928,6 +968,7 @@ class Problem:
                 self.buffers[case.places[role].buf],
                 case.places[role],
                 shape.dims(role, d),
+                dtype,
             )
             for role in ROLES
         }
