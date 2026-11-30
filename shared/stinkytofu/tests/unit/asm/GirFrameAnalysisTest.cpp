@@ -1966,6 +1966,54 @@ TEST(GirFrameAnalysisTest, PlanCoverageNamesTheFenceOwningACrossAgentHazard) {
     EXPECT_FALSE(marked.byHazard.front().hasUnfencedPath);
 }
 
+TEST(GirFrameAnalysisTest, PlanCoverageDoesNotUseAnIncompleteSplitPair) {
+    Function function("incomplete_split_pair");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* block = function.createBasicBlock("entry");
+
+    StinkyInstruction* producer = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 0, 8);
+    producer->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+    StinkyInstruction* completedFence = builder.createFence();
+    StinkyInstruction* signal =
+        builder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250));
+    signal->addSrcReg(StinkyRegister(-1));
+    signal->addSrcReg(StinkyRegister(RegType::LDS, 0, 1));
+    signal->addDestReg(StinkyRegister(RegType::LDS, 0, 1));
+    StinkyInstruction* consumer = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
+    consumer->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    StinkyInstruction* wait = builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250));
+    wait->addSrcReg(StinkyRegister(-1));
+    wait->addSrcReg(StinkyRegister(RegType::LDS, 0, 1));
+    wait->addDestReg(StinkyRegister(RegType::LDS, 0, 1));
+    StinkyInstruction* laterConsumer = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 4, 20);
+    laterConsumer->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    ASSERT_EQ(hazards.hazards.size(), 2u);
+
+    const GirPlanFenceCoverage plan = buildGirPlanFenceCoverage(frames, hazards);
+    ASSERT_EQ(plan.byHazard.size(), 2u);
+    for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+        const GirHazardFenceCover& cover = plan.byHazard[h];
+        ASSERT_EQ(cover.owners.size(), 1u);
+        if (hazards.hazards[h].consumer == consumer)
+            EXPECT_EQ(cover.owners.front().anchor, completedFence);
+        else if (hazards.hazards[h].consumer == laterConsumer)
+            EXPECT_EQ(cover.owners.front().anchor, signal);
+        else
+            FAIL() << "unexpected RAW consumer";
+    }
+}
+
 // The import pass is what hands the module's contract to each function; without it the analysis
 // above has nothing to read.
 TEST(GirFrameAnalysisTest, ContractImportPassPutsTheModuleContractOnTheFunction) {

@@ -216,6 +216,10 @@ Three ordering rules live here:
   of an `s_barrier_signal -1` / `s_barrier_wait -1` pair satisfy `isBarrier`, so
   returning the later one would place a drain *between* the halves — the wave
   would announce completion before its own writes had landed.
+- **The pair must be complete before the query point.** If scheduling puts the
+  hazard consumer between signal and wait, that signal has not synchronized the
+  workgroup and cannot own the hazard. The preceding completed fence remains
+  the owner.
 - **Predecessors are examined in program order.** `frames.edges` is hashed on
   the block address, so predecessor lists are explicitly sorted before choosing
   the nearest preceding fence.

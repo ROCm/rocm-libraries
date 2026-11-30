@@ -103,6 +103,11 @@ RegionDAG buildRegisterDependencyDAG(IRList::iterator regionStart, IRList::itera
 void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
                             const GirPlanFenceCoverage& fenceCoverage);
 
+/// After all scheduler-policy constraints have been merged, copy every all-wave wait edge onto
+/// its paired signal. This must run after ReadyQueue::onInitRegion(), which is where the existing
+/// wait-side WAR constraints are requested.
+void mirrorGirFenceWaitEdges(RegionDAG& dag);
+
 /// Print each DAG node and its successor IDs. \p hardConstraintEdges, if given, marks which
 /// edges are scheduler-policy links (not real register dependencies) merged into \p dag by
 /// the caller, so debug output can still tell the two apart even though they now share one

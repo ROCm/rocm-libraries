@@ -984,6 +984,33 @@ static GirHazardFenceCover coverOfHazard(
     const auto closesPair = [](const StinkyInstruction& inst) {
         return isBarrierWait(inst) && isSplitBarrierAllWave(inst);
     };
+    std::map<const BasicBlock*, std::map<const StinkyInstruction*, size_t>> pairWaitIndices;
+    const auto matchingWaitIndex = [&](const StinkyInstruction* signal) -> std::optional<size_t> {
+        const BasicBlock* block = signal ? signal->getParent() : nullptr;
+        if (!block) return std::nullopt;
+        auto [entry, fresh] = pairWaitIndices.try_emplace(block);
+        if (fresh) {
+            const StinkyInstruction* pendingSignal = nullptr;
+            size_t index = 0;
+            for (const IRBase& ir : *block) {
+                auto* inst = dyn_cast<const StinkyInstruction>(&ir);
+                if (!inst) continue;
+                const size_t here = index++;
+                if (opensPair(*inst)) {
+                    pendingSignal = inst;
+                    continue;
+                }
+                if (closesPair(*inst) && pendingSignal) {
+                    entry->second.emplace(pendingSignal, here);
+                    pendingSignal = nullptr;
+                    continue;
+                }
+                if (isBarrier(*inst)) pendingSignal = nullptr;
+            }
+        }
+        auto wait = entry->second.find(signal);
+        return wait == entry->second.end() ? std::nullopt : std::optional<size_t>{wait->second};
+    };
     const auto scan = [&](Step& step, size_t end, bool includeVirtualAtEnd) {
         size_t index = 0;
         for (IRBase& ir : *step.node.block) {
@@ -1002,6 +1029,12 @@ static GirHazardFenceCover coverOfHazard(
             }
             if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
                 continue;
+            // A signal is only the name of a completed split fence. If this path reaches its
+            // consumer before the matching wait, keep the preceding completed fence as owner.
+            if (opensPair(*inst) && end != std::numeric_limits<size_t>::max()) {
+                const std::optional<size_t> wait = matchingWaitIndex(inst);
+                if (wait && *wait >= end) continue;
+            }
             if (closesPair(*inst) && step.anchor && step.anchorNode == step.node &&
                 opensPair(*step.anchor))
                 continue;

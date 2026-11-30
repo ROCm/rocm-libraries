@@ -836,6 +836,10 @@ static void scheduleRegionWithMovableSideEffects(
         PASS_DEBUG(std::cerr << "[DAG hard constraint] skip cycle-forming link " << predecessorId
                              << " -> " << successorId << "\n");
 
+    // GIR WAR deferral requests the wait-side edge above. A split all-wave fence is one logical
+    // dependency point, so its signal must carry the same edge before the DAG is scheduled.
+    dag::mirrorGirFenceWaitEdges(regionDag);
+
     PASS_DEBUG(dag::dumpDAGGraph(regionDag, std::cerr, mergedHardConstraintEdges));
 
     // Kahn's algorithm with stable pick (by original order)

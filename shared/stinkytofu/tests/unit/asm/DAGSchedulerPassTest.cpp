@@ -4374,6 +4374,7 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
@@ -4385,6 +4386,471 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(producer, wait));
     EXPECT_TRUE(ordered(signal, consumer));
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceMirrorsWaitEdgesAddedAfterFramePlanning) {
+    StinkyInstruction* predecessor =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* successor = createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirPlanFenceCoverage coverage;
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::addEdgeById(&regionDag.nodes[regionDag.instToId.at(predecessor)],
+                     &regionDag.nodes[regionDag.instToId.at(wait)], regionDag.graph);
+    dag::addEdgeById(&regionDag.nodes[regionDag.instToId.at(wait)],
+                     &regionDag.nodes[regionDag.instToId.at(successor)], regionDag.graph);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_FALSE(ordered(predecessor, signal));
+    EXPECT_FALSE(ordered(signal, successor));
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    EXPECT_TRUE(ordered(predecessor, signal));
+    EXPECT_TRUE(ordered(signal, successor));
+}
+
+// A matching WAR relation owned by a neighboring path must not cross this split pair. Exact
+// owner hazards keep their existing handling and unrelated scalar work remains free.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsMissingWarPathAndLeavesScalarFree) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* scalar = createSCmpWritingScc(bb, /*srcSgpr=*/90);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard owningWar;
+    owningWar.kind = GirHazardKind::WAR;
+    owningWar.producer = priorRead;
+    owningWar.consumer = overwrite;
+    owningWar.crossAgent = true;
+    owningWar.gap = 1;
+    owningWar.storage = 3;
+    hazards.hazards.push_back(owningWar);
+    GirFrameHazard fartherWar = owningWar;
+    fartherWar.producer = laterRead;
+    hazards.hazards.push_back(fartherWar);
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_TRUE(ordered(priorRead, signal));
+    EXPECT_TRUE(ordered(priorRead, wait));
+    EXPECT_TRUE(ordered(signal, laterRead));
+    EXPECT_TRUE(ordered(wait, laterRead));
+    EXPECT_FALSE(ordered(signal, scalar));
+    EXPECT_FALSE(ordered(wait, scalar));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsRingAliasedWarRead) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    priorRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 9, 1));
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 1;
+    aliasedWar.consumerAction = 2;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(priorRead)].contains(regionDag.instToId.at(signal)));
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(priorRead)].contains(regionDag.instToId.at(wait)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsFollowingForwardRingAlias) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    laterRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 1;
+    aliasedWar.consumerAction = 2;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(wait)].contains(regionDag.instToId.at(laterRead)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectLoopWrapRingAlias) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    laterRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 2;
+    aliasedWar.consumerAction = 1;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    EXPECT_FALSE(
+        regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
+    EXPECT_FALSE(
+        regionDag.graph[regionDag.instToId.at(wait)].contains(regionDag.instToId.at(laterRead)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsNonNeighborButNotExactNeighborWarRead) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* fartherRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/7);
+    fartherRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 2, 2, 1, 1, -1, false}}});
+    StinkyInstruction* neighborRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/8);
+    neighborRead->addModifier<GirActionData>(
+        GirActionData{21, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 9, 1));
+    StinkyInstruction* remoteFartherRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteFartherRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 2, 2, 1, 1, -1, false}}});
+    StinkyInstruction* remoteNeighborRead = createDsReadB128InBlock(other, arch, 16, 316);
+    remoteNeighborRead->addModifier<GirActionData>(
+        GirActionData{31, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard fartherWar;
+    fartherWar.kind = GirHazardKind::WAR;
+    fartherWar.producer = remoteFartherRead;
+    fartherWar.consumer = overwrite;
+    fartherWar.crossAgent = true;
+    fartherWar.gap = 2;
+    fartherWar.storage = 7;
+    GirFrameHazard neighborWar = fartherWar;
+    neighborWar.producer = remoteNeighborRead;
+    neighborWar.gap = 1;
+    neighborWar.storage = 8;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, fartherWar, neighborWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(3);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_TRUE(ordered(signal, fartherRead));
+    EXPECT_TRUE(ordered(wait, fartherRead));
+    EXPECT_FALSE(ordered(signal, neighborRead));
+    EXPECT_FALSE(ordered(wait, neighborRead));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectPrecedingExactWarPath) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* beforeRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/5);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerWar;
+    ownerWar.kind = GirHazardKind::WAR;
+    ownerWar.producer = ownerRead;
+    ownerWar.consumer = overwrite;
+    ownerWar.crossAgent = true;
+    ownerWar.gap = 1;
+    ownerWar.storage = 6;
+    GirFrameHazard beforeWar = ownerWar;
+    beforeWar.producer = beforeRead;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerWar, beforeWar};
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_FALSE(ordered(beforeRead, signal));
+    EXPECT_FALSE(ordered(beforeRead, wait));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectMixedDirectionWarPaths) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* beforeRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* afterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 4, 1));
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/5);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerWar;
+    ownerWar.kind = GirHazardKind::WAR;
+    ownerWar.producer = ownerRead;
+    ownerWar.consumer = overwrite;
+    ownerWar.crossAgent = true;
+    ownerWar.gap = 1;
+    ownerWar.storage = 6;
+    GirFrameHazard beforeWar = ownerWar;
+    beforeWar.producer = beforeRead;
+    GirFrameHazard afterWar = ownerWar;
+    afterWar.producer = afterRead;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerWar, beforeWar, afterWar};
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(3);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_FALSE(ordered(beforeRead, signal));
+    EXPECT_FALSE(ordered(beforeRead, wait));
+    EXPECT_FALSE(ordered(signal, afterRead));
+    EXPECT_FALSE(ordered(wait, afterRead));
+}
+
+// All-path closure is specific to the two physical halves of an all-wave fence. A regular frame
+// fence keeps the exact hazard endpoints that elected it and must not absorb another path merely
+// because that path has an endpoint in the same static block.
+TEST_F(DAGSchedulerPassTest, NonSplitGirFenceKeepsExactOwnerEndpoints) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    StinkyInstruction* anchor = createSCmpWritingScc(bb, /*srcSgpr=*/90);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard owningWar;
+    owningWar.kind = GirHazardKind::WAR;
+    owningWar.producer = priorRead;
+    owningWar.consumer = overwrite;
+    owningWar.crossAgent = true;
+    owningWar.gap = 1;
+    hazards.hazards.push_back(owningWar);
+
+    GirFrameHazard fartherWar = owningWar;
+    fartherWar.producer = laterRead;
+    hazards.hazards.push_back(fartherWar);
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = anchor;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_TRUE(ordered(priorRead, anchor));
+    EXPECT_FALSE(ordered(anchor, laterRead));
 }
 
 // A loop-carried pair names this trip's producer and the NEXT trip's consumer, so the whole of
@@ -4420,6 +4886,7 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedGirHazardPinsTheFenceWithoutASameTripEdg
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
+    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
