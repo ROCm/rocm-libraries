@@ -150,6 +150,7 @@ typedef struct rocke_attn_tiled_fp8_kv_loader
     rocke_value_t* kv_head_idx;
     rocke_tensor_descriptor_t* kv_desc; /* paged K/V byte descriptor */
     const rocke_type_t* dtype;
+    rocke_value_t* seq_len; /* V rows past it read the sequence's last row */
 } rocke_attn_tiled_fp8_kv_loader_t;
 
 /* issue_dequant_loads(kv_tile_idx, buf_idx, lds_token): per-thread fp8 ->

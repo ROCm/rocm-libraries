@@ -24,6 +24,7 @@
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, rocke_make_c_warp_dstr_encoding */
 #include "rocke/helper_rocke.helpers.distribution.h" /* rocke_tile_distribution_t, calculate_x */
+#include "rocke/instance_attention_kv_seq_tail_internal.h" /* rocke_kv_tile_page_id, last_row */
 #include "rocke/instance_attention_tiled_common_internal.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
@@ -428,6 +429,9 @@ void rocke_attn_tiled_fp8_issue_dequant_loads(const rocke_attn_tiled_fp8_kv_load
     lds = is_v ? ld->v_lds : ld->k_lds;
     src = is_v ? ld->value : ld->key;
 
+    /* V rows past the sequence read its last row instead. */
+    rocke_value_t* v_last_row
+        = is_v ? rocke_kv_last_row_in_sequence(b, ld->seq_len, kv_tile_idx, ld->T) : NULL;
     for(call = 0; call < chunks_per_thread; ++call)
     {
         rocke_value_t* chunk_call = rocke_b_const_i32(b, call);
@@ -439,8 +443,10 @@ void rocke_attn_tiled_fp8_issue_dequant_loads(const rocke_attn_tiled_fp8_kv_load
          * explicitly so C arg-eval order does not reorder value creation. */
         rocke_value_t* col_mod = rocke_b_mod(b, chunk_id, rocke_b_const_i32(b, cols_per_row));
         rocke_value_t* col = rocke_b_mul(b, col_mod, rocke_b_const_i32(b, CHUNK));
+        /* V: the global row it is read from; the LDS row stays `row`. */
+        rocke_value_t* src_row = is_v ? rocke_b_smin(b, row, v_last_row) : row;
         rocke_value_t* linear_half_first
-            = rocke_b_add(b, rocke_b_mul(b, row, rocke_b_const_i32(b, ld->HD)), col);
+            = rocke_b_add(b, rocke_b_mul(b, src_row, rocke_b_const_i32(b, ld->HD)), col);
         rocke_value_t* voff = fp8_kv_voff(ld, kv_tile_idx, linear_half_first);
         rocke_value_t* fp8_vec
             = rocke_b_global_load_vN(b, src, voff, rocke_fp8e4m3(), CHUNK, CHUNK);
@@ -517,6 +523,8 @@ void rocke_attn_tiled_fp8_issue_v_mfma_stripe(const rocke_attn_tiled_fp8_kv_load
     chunks_per_thread = total_chunks / ld->THREADS;
     cols_per_row = ld->HD / CHUNK; /* HD // fp8_elems_per_chunk */
 
+    /* Rows past the sequence read its last row instead. */
+    rocke_value_t* last_row = rocke_kv_last_row_in_sequence(b, ld->seq_len, kv_tile_idx, ld->T);
     for(call = 0; call < chunks_per_thread; ++call)
     {
         rocke_value_t* chunk_call = rocke_b_const_i32(b, call);
@@ -528,8 +536,10 @@ void rocke_attn_tiled_fp8_issue_v_mfma_stripe(const rocke_attn_tiled_fp8_kv_load
          * C's arg-eval order does not allocate const(CHUNK) first. */
         rocke_value_t* col_mod = rocke_b_mod(b, chunk_id, rocke_b_const_i32(b, cols_per_row));
         rocke_value_t* col = rocke_b_mul(b, col_mod, rocke_b_const_i32(b, CHUNK));
+        /* The global row it is read from; the LDS row stays `token`. */
+        rocke_value_t* src_token = rocke_b_smin(b, token, last_row);
         rocke_value_t* linear_first
-            = rocke_b_add(b, rocke_b_mul(b, token, rocke_b_const_i32(b, ld->HD)), col);
+            = rocke_b_add(b, rocke_b_mul(b, src_token, rocke_b_const_i32(b, ld->HD)), col);
         rocke_value_t* voff = fp8_kv_voff(ld, kv_tile_idx, linear_first);
         rocke_value_t* fp8_vec
             = rocke_b_global_load_vN(b, ld->value, voff, rocke_fp8e4m3(), CHUNK, CHUNK);
@@ -654,25 +664,14 @@ void rocke_attn_tiled_fast_paged_kv_blocks(rocke_ir_builder_t* b,
                                            rocke_value_t** out_block0,
                                            rocke_value_t** out_block1)
 {
-    rocke_value_t* logical_block0 = rocke_b_mul(b, kv_tile_idx, rocke_b_const_i32(b, 2));
-    rocke_value_t* logical_block1 = rocke_b_add(b, logical_block0, rocke_b_const_i32(b, 1));
-    rocke_value_t* idx0 = rocke_b_add(b, seq_base, logical_block0);
-    rocke_value_t* idx1 = rocke_b_add(b, seq_base, logical_block1);
-    /* Python evaluates masked_global_load args left-to-right: the cmp_lt mask is
-     * created BEFORE the const(0) default. C arg-eval order is unspecified, so
-     * bind the mask + default in source order to keep the value numbering. */
-    rocke_value_t* mask0 = rocke_b_cmp_lt(b, idx0, block_table_max_idx);
-    rocke_value_t* def0 = rocke_b_const_i32(b, 0);
-    rocke_value_t* block0
-        = rocke_b_masked_global_load(b, block_tables, idx0, mask0, def0, rocke_i32(), 4);
-    rocke_value_t* mask1 = rocke_b_cmp_lt(b, idx1, block_table_max_idx);
-    rocke_value_t* def1 = rocke_b_const_i32(b, 0);
-    rocke_value_t* block1
-        = rocke_b_masked_global_load(b, block_tables, idx1, mask1, def1, rocke_i32(), 4);
+    rocke_value_t* block0 = rocke_kv_tile_page_id(
+        b, block_tables, seq_base, block_table_max_idx, kv_tile_idx, 0, NULL, 2);
+    rocke_value_t* block1 = rocke_kv_tile_page_id(
+        b, block_tables, seq_base, block_table_max_idx, kv_tile_idx, 1, NULL, 2);
     if(out_block0)
-        *out_block0 = rocke_b_to_sgpr_u32(b, block0);
+        *out_block0 = block0;
     if(out_block1)
-        *out_block1 = rocke_b_to_sgpr_u32(b, block1);
+        *out_block1 = block1;
 }
 
 rocke_value_t* rocke_attn_tiled_load_page_id_window(rocke_ir_builder_t* b,

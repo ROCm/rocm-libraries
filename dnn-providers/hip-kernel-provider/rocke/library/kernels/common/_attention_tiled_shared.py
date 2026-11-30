@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from kernels.common._attention_kv_seq_tail import last_row_in_sequence, tile_page_id
 from kernels.common._fmha_common import gqa_ratio
 from kernels.common._spec_checks import require_bool
 from rocke.core.ir import BF16, F16, F32, FP8E4M3, I32, IRBuilder, Type, Value
@@ -288,6 +289,8 @@ class Fp8KvSyncLoader:
     i64_kv_addr: bool
     elems_per_chunk: int
     chunks_per_thread: int
+    seq_len: Value
+    tile_size: int
 
     def issue_dequant_loads(
         self, kv_tile_idx: Value, buf_idx: Value, lds_token: str
@@ -324,6 +327,10 @@ class Fp8KvSyncLoader:
             f"{self.elems_per_chunk}); the packed-cvt path needs the chunk "
             f"to split cleanly into 2× <4 x fp8> sub-chunks."
         )
+        if lds_token == "V":  # V rows past the sequence read its last row instead
+            v_last_row = last_row_in_sequence(
+                b, self.seq_len, kv_tile_idx, self.tile_size
+            )
         for call in range(self.chunks_per_thread):
             chunk_id = b.add(
                 b.mul(b.const_i32(call), b.const_i32(self.threads)),
@@ -334,8 +341,10 @@ class Fp8KvSyncLoader:
                 b.mod(chunk_id, b.const_i32(self.hd // self.elems_per_chunk)),
                 b.const_i32(self.elems_per_chunk),
             )
+            # V: the global row it is read from; the LDS row stays ``row``.
+            src_row = b.smin(row, v_last_row) if lds_token == "V" else row
             linear_half_first = b.add(
-                b.mul(row, b.const_i32(self.hd)),
+                b.mul(src_row, b.const_i32(self.hd)),
                 col,
             )
             if self.i64_kv_addr:
@@ -419,6 +428,8 @@ class Fp8KvSyncLoader:
         vec store stays b64 and there is no scalar-byte regression.
         """
         b = self.b
+        # Rows past the sequence read its last row instead.
+        last_row = last_row_in_sequence(b, self.seq_len, kv_tile_idx, self.tile_size)
         for call in range(self.chunks_per_thread):
             chunk_id = b.add(
                 b.mul(b.const_i32(call), b.const_i32(self.threads)),
@@ -429,7 +440,9 @@ class Fp8KvSyncLoader:
                 b.mod(chunk_id, b.const_i32(self.hd // self.elems_per_chunk)),
                 b.const_i32(self.elems_per_chunk),
             )
-            linear_first = b.add(b.mul(token, b.const_i32(self.hd)), col)
+            # The global row it is read from; the LDS row stays ``token``.
+            src_token = b.smin(token, last_row)
+            linear_first = b.add(b.mul(src_token, b.const_i32(self.hd)), col)
             voff, _ = self.paged_kv_desc.offset(
                 b,
                 tile_idx=kv_tile_idx,
@@ -574,27 +587,19 @@ def fast_paged_kv_blocks(
     The fast paged-KV descriptor covers each tile with two cache blocks. Loads
     past ``block_table_max_idx`` read 0. Returns both ids as SGPR values.
     """
-    logical_block0 = b.mul(kv_tile_idx, b.const_i32(2))
-    logical_block1 = b.add(logical_block0, b.const_i32(1))
-    idx0 = b.add(seq_base, logical_block0)
-    idx1 = b.add(seq_base, logical_block1)
-    block0 = b.masked_global_load(
-        block_tables,
-        idx0,
-        b.cmp_lt(idx0, block_table_max_idx),
-        b.const_i32(0),
-        dtype=I32,
-        align=4,
+    block0, block1 = (
+        tile_page_id(
+            b,
+            block_tables,
+            seq_base,
+            block_table_max_idx,
+            kv_tile_idx,
+            blk,
+            2,
+        )
+        for blk in range(2)
     )
-    block1 = b.masked_global_load(
-        block_tables,
-        idx1,
-        b.cmp_lt(idx1, block_table_max_idx),
-        b.const_i32(0),
-        dtype=I32,
-        align=4,
-    )
-    return b.to_sgpr_u32(block0), b.to_sgpr_u32(block1)
+    return block0, block1
 
 
 def dequant_fp8_lds_to_bf16(
