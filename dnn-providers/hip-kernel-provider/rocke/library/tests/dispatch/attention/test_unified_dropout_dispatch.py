@@ -327,6 +327,64 @@ def test_seed_bound_with_dropout_off_is_refused(arch, runner):
         _bound(arch, 0.0, dropout_seed=1, dropout_offset=0)
 
 
+def _dump_shape(arch):
+    from dispatch.attention.common import _tuning_problem
+
+    problem = _tuning_problem(
+        _pinned(
+            _prefill_request(arch, dropout_p=0.25), _NARROW_2D_SPEC.format(arch=arch)
+        )
+    )
+    return (
+        problem.num_seqs,
+        problem.num_query_heads,
+        problem.max_seqlen_q,
+        problem.max_seqlen_k,
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_rng_dump_is_written_after_attention_over_its_mask(arch, runner, monkeypatch):
+    from kernels.common import attention_dropout_dump
+
+    real_check = attention_dropout_dump.check_dropout_dump
+
+    def prepare(rng_dump, **kw):
+        real_check(rng_dump, mask_shape=kw["mask_shape"], others=kw["others"])
+        return lambda **launch: runner.append({"rng_dump": rng_dump} | kw | launch)
+
+    monkeypatch.setattr(attention_dropout_dump, "prepare_dropout_dump", prepare)
+    dump = _array(_dump_shape(arch), "fp32")
+    _bound(arch, 0.25, rng_dump=dump).launch(dropout_seed=3, dropout_offset=8)
+    attention, written = runner
+    assert "problem" in attention and written["rng_dump"] is dump
+    assert written["mask_shape"] == _dump_shape(arch) and written["arch"] == arch
+    assert (
+        written["dropout_seed"],
+        written["dropout_offset"],
+        written["dropout_p"],
+    ) == (
+        3,
+        8,
+        0.25,
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_rng_dump_of_another_shape_is_refused_before_the_attention_launch(arch, runner):
+    b, h, s_q, s_kv = _dump_shape(arch)
+    binding = _bound(arch, 0.25, rng_dump=_array((b, h, s_q, s_kv + 1), "fp32"))
+    with pytest.raises(ValueError, match="rng_dump shape .* != the attention mask's"):
+        binding.launch(dropout_seed=1, dropout_offset=0)
+    assert not runner
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_rng_dump_with_dropout_off_is_refused(arch, runner):
+    with pytest.raises(ValueError, match="rng_dump given but request.dropout_p is 0"):
+        _bound(arch, 0.0, rng_dump=_array(_dump_shape(arch), "fp32"))
+
+
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_binding_rejects_a_problem_that_disagrees_on_dropout(arch, monkeypatch):
     from dispatch.attention import bindings

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from rocke.dispatch.core import TorchBinding
@@ -278,6 +279,15 @@ _DENSE_OPTIONAL_INPUTS = {
 }
 # Read per launch as well as at bind time: a training step changes them every call.
 _DROPOUT_INPUTS = ("dropout_seed", "dropout_offset")
+# The launch's arrays rng_dump must not overlap: the dump reads the seed and
+# offset, and a later launch reads the rest.
+_DENSE_DROPOUT_DUMP_DISJOINT = (
+    ("q", "k", "v", "out", "lse", "sinks")
+    + ("cu_seqlens_q", "cu_seqlens_kv", "block_tables", "kv_lens")
+    + _DROPOUT_INPUTS
+)
+_UNIFIED_DROPOUT_DUMP_DISJOINT = ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k")
+_UNIFIED_DROPOUT_DUMP_DISJOINT += ("block_table", "sinks", "alibi_slopes", "qq_bias")
 
 
 def _dropout_inputs(request, given: Mapping[str, Any]) -> dict:
@@ -306,10 +316,39 @@ def _refuse_stray_dropout_inputs(request, tensors: Mapping[str, Any]) -> None:
     dropout off fail here. With dropout on they may still come per launch."""
     if float(request.dropout_p) == 0.0:
         _dropout_inputs(request, tensors)
+        _dropout_dump_input(request, tensors)
+
+
+def _dropout_dump_input(request, given: Mapping[str, Any]):
+    """The caller's ``rng_dump`` array, or ``None``; refused with dropout off,
+    where there is no mask to dump."""
+    rng_dump = given.get("rng_dump")
+    if rng_dump is not None and float(request.dropout_p) == 0.0:
+        raise ValueError("rng_dump given but request.dropout_p is 0 (dropout off)")
+    return rng_dump
+
+
+def _run_with_dropout_dump(
+    request, run, rng_dump, dropout, *, stream, mask_shape, others
+):
+    """``run()`` (the attention launch), then the dump of the mask it drew
+    (hipDNN's RNG dump) on the same stream."""
+    if rng_dump is None:
+        return run()
+    from kernels.common.attention_dropout_dump import prepare_dropout_dump
+
+    dump = prepare_dropout_dump(
+        rng_dump, arch=request.arch, mask_shape=mask_shape, others=others
+    )
+    result = run()
+    dump(stream=stream, **dropout)
+    return result
 
 
 _DENSE_SCALAR_OPTIONS = frozenset({"scale", "stream"})
-_DENSE_LAUNCH_OPTIONS = _DENSE_SCALAR_OPTIONS.union(*_DENSE_OPTIONAL_INPUTS.values())
+_DENSE_LAUNCH_OPTIONS = _DENSE_SCALAR_OPTIONS.union(
+    *_DENSE_OPTIONAL_INPUTS.values(), {"rng_dump"}
+)
 _DENSE_BIND_OPTIONS = _DENSE_SCALAR_OPTIONS | {"unsafe_skip_paged_value_validation"}
 # Taken only by an fp8 KV spec: on any other spec a scale would be dropped silently.
 _DENSE_FP8_SCALE_OPTIONS = frozenset({"k_scale", "v_scale"})
@@ -437,14 +476,29 @@ def bind_dense_attention_torch(
                     f"{request.arch} dense runner does not accept {name!r}"
                 )
             call[name] = value
-        call.update(
-            _dropout_inputs(
-                request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_INPUTS}
-            )
+        dropout = _dropout_inputs(
+            request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_INPUTS}
+        )
+        call.update(dropout)
+        rng_dump = _dropout_dump_input(
+            request, {"rng_dump": _kw.get("rng_dump", tensors.get("rng_dump"))}
         )
         if spec.paged:
             call["validate_paged"] = not unsafe_skip
-        return run(**call)
+        return _run_with_dropout_dump(
+            request,
+            lambda: run(**call),
+            rng_dump,
+            dropout,
+            stream=call["stream"],
+            mask_shape=(
+                spec.batch,
+                spec.num_query_heads,
+                spec.seqlen_q,
+                spec.seqlen_kv,
+            ),
+            others={n: call.get(n) for n in _DENSE_DROPOUT_DUMP_DISJOINT},
+        )
 
     return TorchBinding(
         launch=launch,
@@ -549,7 +603,16 @@ def bind_tuning_attention_torch(
 
     def launch(**_kw):
         _reject_additive_bias_inputs(_kw, "launch kwargs")
-        return run_unified_attention_torch(
+        dropout = _dropout_inputs(
+            request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_INPUTS}
+        )
+        rng_dump = _dropout_dump_input(
+            request, {"rng_dump": _kw.get("rng_dump", tensors.get("rng_dump"))}
+        )
+        lse = _kw.get("lse", tensors.get("lse"))
+        launch_stream = int(_kw.get("stream", stream))
+        run = partial(
+            run_unified_attention_torch,
             problem=problem,
             q=tensors["q"],
             k=tensors["k"],
@@ -566,12 +629,26 @@ def bind_tuning_attention_torch(
             alibi_slopes=_kw.get("alibi_slopes", tensors.get("alibi_slopes")),
             qq_bias=_kw.get("qq_bias", tensors.get("qq_bias")),
             backend=backend,
-            stream=int(_kw.get("stream", stream)),
+            stream=launch_stream,
             tuning_spec=spec,
-            lse=_kw.get("lse", tensors.get("lse")),
-            **_dropout_inputs(
-                request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_INPUTS}
+            lse=lse,
+            **dropout,
+        )
+        return _run_with_dropout_dump(
+            request,
+            run,
+            rng_dump,
+            dropout,
+            stream=launch_stream,
+            mask_shape=(
+                problem.num_seqs,
+                problem.num_query_heads,
+                problem.max_seqlen_q,
+                problem.max_seqlen_k,
             ),
+            others={n: tensors.get(n) for n in _UNIFIED_DROPOUT_DUMP_DISJOINT}
+            | {"lse": lse}
+            | dropout,
         )
 
     return TorchBinding(

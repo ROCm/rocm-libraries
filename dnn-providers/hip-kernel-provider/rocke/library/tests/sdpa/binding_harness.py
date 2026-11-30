@@ -198,7 +198,8 @@ def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> N
 
     For requests the case table cannot express, such as seeded dropout: a
     by-value seed or offset is passed as an int, a device one as a
-    one-element int64 array.
+    one-element int64 array; an rng_dump must equal the reference's keep
+    mask bit for bit.
     """
     host = make_tensors(req, seed=seed)
     for name in ("q", "k", "v"):
@@ -230,11 +231,18 @@ def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> N
             tensors[key] = (
                 host[key] if by_value else DeviceArray(np.array([host[key]], np.int64))
             )
+    dump = None if req.dropout is None else req.dropout.rng_dump
+    if dump is not None:
+        # NaN: an element the dump kernel never writes cannot pass.
+        tensors["rng_dump"] = DeviceArray(np.full(dump.dims, np.nan, np.float32))
     binding = bind(req, tensors)
     binding.launch()
     binding.launch()
     Runtime().sync()
     want = sdpa_reference_from_request(req, host)
+    if dump is not None:
+        got_dump = np.asarray(host_values(tensors["rng_dump"]))
+        np.testing.assert_array_equal(got_dump, want["rng_dump"])
     valid = want["row_valid"]
     got_o = _logical_o(req, tensors["o"], host.get("ragged_offset_q"))
     np.testing.assert_allclose(

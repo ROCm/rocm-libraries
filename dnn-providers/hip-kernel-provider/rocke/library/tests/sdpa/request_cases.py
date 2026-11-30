@@ -160,6 +160,39 @@ DROPOUT_VALUE_REFUSALS = {
 }
 
 
+def dropout_dump_refusals(req) -> dict:
+    """Seeded dropout groups with an rng_dump the SDPA gates decline for
+    ``req``, with a fragment of the "dropout: ..." reason; ``rng_dump`` of
+    ``seeded_dropout`` at ``req``'s ``[B, H_q, Sq, Skv]`` is served."""
+    dims = (req.batch, req.h_q, req.s_q, req.s_kv)
+    b, h, s_q, s_kv = dims
+    padded_rows = SdpaTensor(
+        "fp32", dims, (h * s_q * (s_kv + 1), s_q * (s_kv + 1), s_kv + 1, 1)
+    )
+    return {
+        "probability_zero": (
+            replace(seeded_dropout(0.0), rng_dump=packed(dims)),
+            "dumps no mask at probability 0",
+        ),
+        "fp16": (
+            replace(seeded_dropout(), rng_dump=packed(dims, "fp16")),
+            "rng_dump must be FLOAT",
+        ),
+        "short_keys": (
+            replace(seeded_dropout(), rng_dump=packed((b, h, s_q, s_kv - 1))),
+            "rng_dump must be FLOAT",
+        ),
+        "padded_rows": (
+            replace(seeded_dropout(), rng_dump=padded_rows),
+            "writes a contiguous rng_dump",
+        ),
+        "unaligned": (
+            replace(seeded_dropout(), rng_dump=replace(packed(dims), alignment=2)),
+            "4-byte aligned",
+        ),
+    }
+
+
 def _lse(b: int = 2, h: int = 4, s: int = 8) -> SdpaTensor:
     return packed((b, h, s, 1), "fp32")
 

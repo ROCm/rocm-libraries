@@ -147,7 +147,6 @@ def _dropout(req: SdpaRequest, tensors: Mapping) -> tuple[Any, Any]:
 UNSUPPORTED_FEATURES = (
     "dropout_mask",
     "dropout_scale",
-    "rng_dump",
     "paged",
     "block_mask",
     "sinks",
@@ -191,13 +190,14 @@ def sdpa_reference_from_request(
     Per batch, the effective lengths come from ``seq_len_*`` when present, else
     from the ragged offsets, else the full extent; the diagonal offset uses the
     effective lengths. Returns float32 logical arrays: ``o`` ``(B, H_q, S_q, D_v)``,
-    ``stats`` ``(B, H_q, S_q, 1)``, and ``row_valid`` ``(B, S_q)``. Rows past a
-    batch's ``s_q`` hold 0 in ``o`` and ``-inf`` in ``stats``, as in hipDNN's
-    golden generator; kernels may leave them unwritten, so compare only
-    ``row_valid`` rows.
+    ``stats`` ``(B, H_q, S_q, 1)``, ``row_valid`` ``(B, S_q)``, and ``rng_dump``
+    ``(B, H_q, S_q, S_kv)`` (the keep mask, 1.0 or 0.0) when the request has
+    one. Rows past a batch's ``s_q`` hold 0 in ``o`` and ``-inf`` in
+    ``stats``, as in hipDNN's golden generator; kernels may leave them
+    unwritten, so compare only ``row_valid`` rows.
 
     Raises ``NotImplementedError`` naming the feature for an explicit dropout
-    mask, dropout scale tensor or rng_dump, paged KV, block masks, sinks, ALiBi,
+    mask, dropout scale tensor, paged KV, block masks, sinks, ALiBi,
     FP8 softmax/output scaling, and max/sum_exp outputs, which this oracle does not model yet (hipDNN's CPU reference does).
     """
     features = req.features()
@@ -284,8 +284,11 @@ def sdpa_reference_from_request(
     )
     out = out * descale_v[:, :, None, None]
     row_valid = np.arange(s_q)[None, :] < q_eff[:, None]
-    return {
+    result = {
         "o": out.astype(np.float32),
         "stats": lse[..., None].astype(np.float32),
         "row_valid": row_valid,
     }
+    if req.dropout is not None and req.dropout.rng_dump is not None:
+        result["rng_dump"] = keep.astype(np.float32)
+    return result

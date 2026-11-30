@@ -108,6 +108,16 @@ def test_seeded_dropout_matches_the_request_reference(length_mode, by_value):
     bind_and_check_request(sdpa_unified_bind, req, seed=7)
 
 
+@pytest.mark.parametrize("length_mode", ["dense", "padded", "ragged"])
+def test_rng_dump_is_the_mask_the_kernel_drew(length_mode):
+    """The dump over the declared extents equals the reference's mask, and O
+    matches the reference drawn with it, as hipDNN's harness relies on."""
+    req = _dropout_request(length_mode, by_value=False)
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 24, 40))))
+    assert sdpa_unified_admits(req) == (True, "ok")
+    bind_and_check_request(sdpa_unified_bind, req, seed=7)
+
+
 _TORCH_CASES = torch_caller_cases(_CASES)
 
 
