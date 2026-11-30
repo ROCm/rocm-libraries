@@ -157,7 +157,7 @@ def test_small_k_epilogue_writes_dw_transposed():
     """The dW offset is ``kk * KH * KW * cpg + (KH * KW - 1 - tap) * cpg``: the
     remap multiplies the channel by KH * KW * cpg (1600 here; the kernel's own
     filter stride is KH * KW * kpg = 75, which must not be the one used) and
-    subtracts the tap from KH * KW - 1."""
+    subtracts the tap from KH * KW - 1; the flipped tap is scaled by cpg."""
     problem = DirectConvProblem(
         N=2, H=17, W=23, groups=1, cpg=64, kpg=3, KH=5, KW=5, PAD=2, stride=1
     )
@@ -180,6 +180,21 @@ def test_small_k_epilogue_writes_dw_transposed():
     ] in operands("arith.sub")
     muls = operands("arith.muli") + operands("arith.mul")
     assert any(1600 in m for m in muls)
+    # The flipped tap is scaled by cpg (64), not kpg: the mul that consumes the
+    # flip's subtraction has cpg as its other operand.
+    flips = {
+        id(op.results[0])
+        for op in ops
+        if op.name in ("arith.subi", "arith.sub")
+        and const.get(id(op.operands[0])) == 5 * 5 - 1
+    }
+    tap_muls = [
+        [const.get(id(v)) for v in op.operands if id(v) not in flips]
+        for op in ops
+        if op.name in ("arith.muli", "arith.mul")
+        and any(id(v) in flips for v in op.operands)
+    ]
+    assert tap_muls and all(m == [64] for m in tap_muls)
 
 
 def test_direct_wgrad_small_k_variant_builds_the_small_k_spec():
