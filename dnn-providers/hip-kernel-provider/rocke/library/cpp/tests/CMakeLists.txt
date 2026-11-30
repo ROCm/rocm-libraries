@@ -60,7 +60,8 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
 # verdicts and reasons against Python's.
 add_executable(rocke_conv_implicit_gemm_dgrad_spec_guards conv_implicit_gemm_dgrad_spec_guards.cpp)
 target_include_directories(rocke_conv_implicit_gemm_dgrad_spec_guards
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity")
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity"
+                                   "${ROCKE_PARITY_STDIO_DIR}")
 target_link_libraries(rocke_conv_implicit_gemm_dgrad_spec_guards PRIVATE rocke_library_core)
 if(UNIX)
   target_link_libraries(rocke_conv_implicit_gemm_dgrad_spec_guards PRIVATE m)
