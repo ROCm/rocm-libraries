@@ -26,46 +26,19 @@ SOFTWARE.
 #include "rpp_cpu_simd_math.hpp"
 
 /*
-bilateral_filter -- HOST kernel
+bilateral_filter -- HOST kernel. Spec: utilities/test/src/reference/bilateral_filter_ref.hpp
 
-Spec (the gtest golden, utilities/test/src/reference/bilateral_filter_ref.hpp, is the authority):
+  dst = sum(w * v) / sum(w) over a KxK window (K = 3/5/7/9), each channel on its own, with
+  w = exp(-(dy^2 + dx^2) / (2 sigmaS^2)) * exp(-(v - v0)^2 / (2 sigmaR^2)), sigmas per image.
+  REPLICATE border clamped to the ROI. U8/I8 round then clamp; F16/F32 clamp to [0, 1].
 
-  For every image n, every channel c, every output pixel (j, i) of the ROI:
-
-    r  = kernelSize / 2
-    v0 = src(y0 + j, x0 + i)                                          centre pixel
-    v  = src(y0 + clampY(j + dy), x0 + clampX(i + dx))                for dy, dx in [-r, r]
-    w  = exp(-(dy^2 + dx^2) / (2 * stdDevSpaceTensor[n]^2))
-       * exp(-(v - v0)^2    / (2 * stdDevRangeTensor[n]^2))
-    dst(j, i) = sum(w * v) / sum(w)
-
-  - Square KxK window (all K^2 taps), kernelSize in {3, 5, 7, 9}.
-  - Each channel is filtered on its own: v, v0 are values of the SAME channel.
-  - REPLICATE border clamped to the ROI, not the image: clampY to [0, roiHeight - 1],
-    clampX to [0, roiWidth - 1]. Pixels outside the ROI are never read.
-  - Source is read at the ROI offset (x0, y0); output is written from the destination origin.
-  - Standard deviations are per image (index by batchCount, not [0]).
-  - stdDevRangeTensor is in the stored units, so (v - v0) needs no rescaling for any dtype; the
-    I8 -128 shift cancels in the difference.
-  - Store: U8/I8 round to nearest then clamp ([0,255] / [-128,127]); F16/F32 clamp to [0,1].
-
-Structure
-
-  The range weight depends on the centre pixel, so the fixed-coefficient convolution tricks of
-  gaussian_filter (permute/blend of pre-multiplied rows) do not apply. Instead every layout pair is
-  reduced to one planar F32 core through explicit layout conversions:
-
-    1. Load    src layout (NHWC / NCHW) -> per-channel planar F32 row, border-replicated by
-padLength on both sides, so the core never branches on borders.
-    2. Filter  planar F32 rows -> planar F32 output row. AVX2: 8 output pixels per pass, the range
-               weight from fast_exp_avx, round/clamp fused before the store.
-    3. Store   planar F32 output row -> dst layout (NHWC / NCHW).
-
-  Each thread keeps a ring of the kernelSize converted rows its current output row needs, so every
-  source row is converted once per thread, not kernelSize times.
-
-  Threading follows gaussian_filter: the batch loop is parallel, and for a single image
-  get_intra_image_threads() splits the ROI rows into contiguous per-thread bands instead.
+  Every layout pair runs through one planar F32 core:
+    1. Load:   src row -> planar F32 rows padded with the edge pixel (F16 via F16C helpers).
+    2. Filter: AVX2, 8 pixels per pass, w = 2^(diff^2 * negRangeExp2Factor + log2Spatial),
+               floored at 2^-125 (no denormals). The scalar tail uses spatial * exp().
+    3. Store:  planar F32 -> dst layout (F16 via F16C helpers).
+  A per-thread ring of K rows converts each source row once. Threads: one per image for a
+  batch, row bands (get_intra_image_threads) for a single image.
 
   Test: rpp_tests --gtest_filter='Image_Filter/BilateralFilter*HOST_*'
 */
@@ -74,16 +47,15 @@ namespace rpp_bilateral_filter {
 
 constexpr int MAX_KERNEL_SIZE = 9;
 
-// Range-exponent floor for fast_exp_avx: below about -87.3 its 2^i reconstruction leaves the normal
-// float range (and -inf, from the FLT_MAX-capped factor of a tiny sigma, gives NaN). exp(-87) is
-// ~1.6e-38, which is zero weight for any pixel value.
-constexpr Rpp32f RANGE_EXPONENT_FLOOR = -87.0f;
+constexpr Rpp64f LOG2E = 1.4426950408889634;
+
+// Weight exponent floor: 2^-125 is still a normal float (no denormals) and is zero weight
+constexpr Rpp32f RANGE_EXP2_FLOOR = -125.0f;
 
 inline void create_bilateral_spatial_kernel_host(Rpp32f* spatialKernel, Rpp32f stdDevSpace,
                                                  int kernelSize) {
     int kernelHalfSize = kernelSize / 2;
-    // double: in float, 2 * sigma^2 underflows for sigma below ~4e-20 and the factor becomes inf,
-    // so the centre tap's 0 * inf gives NaN instead of a weight of 1
+    // double: in float a tiny sigma makes the factor inf, and 0 * inf = NaN at the centre
     Rpp64f mulFactor = 1.0 / (2.0 * (Rpp64f)stdDevSpace * stdDevSpace);
 
     for (int i = -kernelHalfSize; i <= kernelHalfSize; i++) {
@@ -94,7 +66,21 @@ inline void create_bilateral_spatial_kernel_host(Rpp32f* spatialKernel, Rpp32f s
     }
 }
 
-// |v - v0| of two 8-bit values is an integer in [0, 255], so the scalar path looks it up
+// log2 of the spatial weights for the AVX2 path, in double and clamped (no -inf for tiny sigma)
+inline void create_bilateral_spatial_log2_kernel_host(Rpp32f* log2SpatialKernel, Rpp32f stdDevSpace,
+                                                      int kernelSize) {
+    int kernelHalfSize = kernelSize / 2;
+    Rpp64f mulFactor = LOG2E / (2.0 * (Rpp64f)stdDevSpace * stdDevSpace);
+    for (int i = -kernelHalfSize; i <= kernelHalfSize; i++) {
+        for (int j = -kernelHalfSize; j <= kernelHalfSize; j++) {
+            Rpp64f exponent = -(i * i + j * j) * mulFactor;
+            log2SpatialKernel[(i + kernelHalfSize) * kernelSize + (j + kernelHalfSize)] =
+                (Rpp32f)std::max(exponent, (Rpp64f)RANGE_EXP2_FLOOR);
+        }
+    }
+}
+
+// Range weights for 8-bit |v - v0| in [0, 255] (scalar path)
 inline void create_bilateral_range_lut_host(Rpp32f* rangeLut, Rpp64f mulFactor) {
     for (int i = 0; i < 256; i++) rangeLut[i] = std::exp(-(i * i) * mulFactor);
 }
@@ -104,7 +90,7 @@ constexpr bool is_8bit() {
     return std::is_same<T, Rpp8u>::value || std::is_same<T, Rpp8s>::value;
 }
 
-// Output values stay in the stored units: U8 [0,255], I8 [-128,127], F16/F32 [0,1]
+// Store range: U8 [0,255], I8 [-128,127], F16/F32 [0,1]
 template <typename T>
 constexpr Rpp32f store_min() {
     return std::is_same<T, Rpp8s>::value ? -128.0f : 0.0f;
@@ -120,11 +106,26 @@ inline Rpp32f finalize_scalar(Rpp32f value) {
     return std::min(std::max(value, store_min<T>()), store_max<T>());
 }
 
+#if __AVX2__
+// 2^x for x in [-125, 0]: 2^round(x) via the exponent bits, 2^frac via a degree-6 polynomial
+inline __m256 bilateral_exp2_avx2(__m256 x) {
+    __m256 n = _mm256_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256 f = _mm256_sub_ps(x, n);
+    __m256 p = _mm256_set1_ps(1.535336188319500e-4f);
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.339887440266574e-3f));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(9.618437357674640e-3f));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.550332471162809e-2f));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(2.402264791363012e-1f));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(6.931472028550421e-1f));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0f));
+    __m256i exponent = _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23);
+    return _mm256_castsi256_ps(_mm256_add_epi32(exponent, _mm256_castps_si256(p)));
+}
+#endif
+
 // -------------------- Stage 1 - src layout -> planar F32 --------------------
 
-// Converts one ROI source row into `channels` planar F32 rows of paddedWidth elements, laid out
-// channel after channel at dstRows. The image row sits at [padLength, padLength + roiWidth); the
-// padLength columns either side replicate the ROI edge pixel.
+// One source row -> planar F32 rows, padded by padLength edge pixels on each side
 template <typename T>
 inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidth, Rpp32s padLength,
                                Rpp32s channels, Rpp32s paddedWidth, Rpp32f* dstRows) {
@@ -135,7 +136,22 @@ inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidt
             Rpp32f* dstR = dstRows + padLength;
             Rpp32f* dstG = dstR + paddedWidth;
             Rpp32f* dstB = dstG + paddedWidth;
-            for (int x = 0; x < roiWidth; x++) {
+            int x = 0;
+#if __AVX2__
+            if constexpr (std::is_same<T, Rpp16f>::value) {
+                // The helper reads 29 halves for 24: stop 10 pixels early to stay in the row
+                if (wStride == 3) {
+                    for (; x + 10 <= roiWidth; x += 8) {
+                        __m256 p[3];
+                        rpp_load24_f16pkd3_to_f32pln3_avx(srcRow + 3 * x, p);
+                        _mm256_storeu_ps(dstR + x, p[0]);
+                        _mm256_storeu_ps(dstG + x, p[1]);
+                        _mm256_storeu_ps(dstB + x, p[2]);
+                    }
+                }
+            }
+#endif
+            for (; x < roiWidth; x++) {
                 T* px = srcRow + x * wStride;
                 dstR[x] = (Rpp32f)px[0];
                 dstG[x] = (Rpp32f)px[1];
@@ -152,11 +168,21 @@ inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidt
         for (int c = 0; c < channels; c++) {
             T* src = srcRow + c * srcDescPtr->strides.cStride;
             Rpp32f* dst = dstRows + c * paddedWidth + padLength;
-            for (int x = 0; x < roiWidth; x++) dst[x] = (Rpp32f)src[x];
+            int x = 0;
+#if __AVX2__
+            if constexpr (std::is_same<T, Rpp16f>::value) {
+                for (; x + 8 <= roiWidth; x += 8) {  // F16C, reads exactly 8 halves
+                    __m256 p;
+                    rpp_load8_f16_to_f32_avx(src + x, &p);
+                    _mm256_storeu_ps(dst + x, p);
+                }
+            }
+#endif
+            for (; x < roiWidth; x++) dst[x] = (Rpp32f)src[x];
         }
     }
 
-    // Replicate the ROI edge into the horizontal padding
+    // Replicate the ROI edge into the padding
     for (int c = 0; c < channels; c++) {
         Rpp32f* row = dstRows + c * paddedWidth;
         std::fill(row, row + padLength, row[padLength]);
@@ -166,21 +192,19 @@ inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidt
 
 // -------------------- Stage 2 - planar F32 bilateral core --------------------
 
-// Filters one channel's output row. srcRows[k] is the padded F32 row under window row k (column 0
-// is ROI column -padLength), so output pixel x reads srcRows[k][x .. x + kernelSize - 1].
-// dstRow receives values already rounded (U8/I8) and clamped to the stored range.
+// Filters one channel's row; srcRows[k] is padded window row k. Output is rounded and clamped.
 template <int kernelSize, typename T>
 inline void bilateral_filter_row_f32pln(Rpp32f** srcRows, Rpp32f* dstRow, Rpp32s roiWidth,
-                                        const Rpp32f* spatialKernel, Rpp32f rangeMulFactor,
-                                        const Rpp32f* rangeLut) {
+                                        const Rpp32f* spatialKernel,
+                                        const Rpp32f* log2SpatialKernel, Rpp32f rangeMulFactor,
+                                        Rpp32f negRangeExp2Factor, const Rpp32f* rangeLut) {
     constexpr int padLength = kernelSize / 2;
     int x = 0;
 #if __AVX2__
-    // Vector loads reach srcRows[k][x + kernelSize - 1 + 7] < roiWidth + 2 * padLength, so no
-    // overread: the padded row ends exactly where the last vector's window does
+    // The padding covers the last vector's window, so there is no overread
     Rpp32s alignedLength = roiWidth & ~7;
-    __m256 pNegRangeMulFactor = _mm256_set1_ps(-rangeMulFactor);
-    __m256 pExpFloor = _mm256_set1_ps(RANGE_EXPONENT_FLOOR);
+    __m256 pNegRangeExp2Factor = _mm256_set1_ps(negRangeExp2Factor);
+    __m256 pExp2Floor = _mm256_set1_ps(RANGE_EXP2_FLOOR);
     __m256 pMin = _mm256_set1_ps(store_min<T>());
     __m256 pMax = _mm256_set1_ps(store_max<T>());
     for (; x < alignedLength; x += 8) {
@@ -188,19 +212,22 @@ inline void bilateral_filter_row_f32pln(Rpp32f** srcRows, Rpp32f* dstRow, Rpp32s
         __m256 pSum = avx_p0, pWeightSum = avx_p0;
         for (int i = 0; i < kernelSize; i++) {
             Rpp32f* srcRow = srcRows[i] + x;
-#pragma unroll
+            // Not unrolled: unrolled, it spills to the stack on every tap (up to 2x slower)
+#pragma nounroll
             for (int j = 0; j < kernelSize; j++) {
                 __m256 pPixel = _mm256_loadu_ps(srcRow + j);
                 __m256 pDiff = _mm256_sub_ps(pPixel, pCentre);
+                // log2(spatial * range weight), floored
                 __m256 pExponent = _mm256_max_ps(
-                    _mm256_mul_ps(_mm256_mul_ps(pDiff, pDiff), pNegRangeMulFactor), pExpFloor);
-                __m256 pWeight = _mm256_mul_ps(_mm256_set1_ps(spatialKernel[i * kernelSize + j]),
-                                               fast_exp_avx(pExponent));
+                    _mm256_fmadd_ps(_mm256_mul_ps(pDiff, pDiff), pNegRangeExp2Factor,
+                                    _mm256_set1_ps(log2SpatialKernel[i * kernelSize + j])),
+                    pExp2Floor);
+                __m256 pWeight = bilateral_exp2_avx2(pExponent);
                 pSum = _mm256_fmadd_ps(pWeight, pPixel, pSum);
                 pWeightSum = _mm256_add_ps(pWeightSum, pWeight);
             }
         }
-        // The centre tap's weight is exactly 1 * exp(0), so pWeightSum >= 1
+        // The centre weight is 1, so pWeightSum >= 1
         __m256 pResult = _mm256_div_ps(pSum, pWeightSum);
         if constexpr (is_8bit<T>())
             pResult = _mm256_round_ps(pResult, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
@@ -233,8 +260,7 @@ inline void bilateral_filter_row_f32pln(Rpp32f** srcRows, Rpp32f* dstRow, Rpp32s
 
 // -------------------- Stage 3 - planar F32 -> dst layout --------------------
 
-// srcRows holds `channels` finalized planar F32 rows of roiWidth elements, channel after channel.
-// The values are already integral and in range for U8/I8, so the conversion is exact.
+// Finalized planar F32 rows -> dst layout (exact: values are already rounded and clamped)
 template <typename T>
 inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDescPtr,
                                   Rpp32s roiWidth, Rpp32s channels) {
@@ -245,7 +271,20 @@ inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDes
             Rpp32f* srcR = srcRows;
             Rpp32f* srcG = srcR + roiWidth;
             Rpp32f* srcB = srcG + roiWidth;
-            for (int x = 0; x < roiWidth; x++) {
+            int x = 0;
+#if __AVX2__
+            if constexpr (std::is_same<T, Rpp16f>::value) {
+                // Writes exactly 24 halves, so it never touches another thread's row
+                if (wStride == 3) {
+                    for (; x + 8 <= roiWidth; x += 8) {
+                        __m256 p[3] = {_mm256_loadu_ps(srcR + x), _mm256_loadu_ps(srcG + x),
+                                       _mm256_loadu_ps(srcB + x)};
+                        rpp_store24_f32pln3_to_f16pkd3_avx(dstRow + 3 * x, p);
+                    }
+                }
+            }
+#endif
+            for (; x < roiWidth; x++) {
                 T* px = dstRow + x * wStride;
                 px[0] = (T)srcR[x];
                 px[1] = (T)srcG[x];
@@ -262,7 +301,16 @@ inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDes
         for (int c = 0; c < channels; c++) {
             Rpp32f* src = srcRows + c * roiWidth;
             T* dst = dstRow + c * dstDescPtr->strides.cStride;
-            for (int x = 0; x < roiWidth; x++) dst[x] = (T)src[x];
+            int x = 0;
+#if __AVX2__
+            if constexpr (std::is_same<T, Rpp16f>::value) {
+                for (; x + 8 <= roiWidth; x += 8) {  // F16C, writes exactly 8 halves
+                    __m256 p = _mm256_loadu_ps(src + x);
+                    rpp_store8_f32_to_f16_avx(dst + x, &p);
+                }
+            }
+#endif
+            for (; x < roiWidth; x++) dst[x] = (T)src[x];
         }
     }
 }
@@ -273,14 +321,13 @@ using namespace rpp_bilateral_filter;
 
 // -------------------- Per-image implementation --------------------
 
-// Rows of the ROI are split into contiguous bands, one per thread (intraThreads > 1 only for a
-// single image; for a batch the caller's loop is the parallel one and this runs on one thread).
-// Within a band a ring of kernelSize planar F32 rows per channel slides down the image: ring slot
-// (u mod kernelSize) holds unclamped source row u, converted from ROI row clamp(u, 0, roiHeight-1).
+// One row band per thread. A ring of kernelSize planar rows slides down the band: slot u % K
+// holds source row clamp(u, 0, roiHeight - 1).
 template <int kernelSize, typename T>
 static RppStatus bilateral_filter_host_impl(T* srcPtrImage, RpptDescPtr srcDescPtr, T* dstPtrImage,
                                             RpptDescPtr dstDescPtr, const Rpp32f* spatialKernel,
-                                            Rpp32f rangeMulFactor, const Rpp32f* rangeLut,
+                                            const Rpp32f* log2SpatialKernel, Rpp32f rangeMulFactor,
+                                            Rpp32f negRangeExp2Factor, const Rpp32f* rangeLut,
                                             RpptROI roi, Rpp32u intraThreads) {
     constexpr int padLength = kernelSize / 2;
     Rpp32s roiWidth = roi.xywhROI.roiWidth;
@@ -316,19 +363,19 @@ static RppStatus bilateral_filter_host_impl(T* srcPtrImage, RpptDescPtr srcDescP
                                    channels, paddedWidth, ringSlot(u));
             };
 
-            // Prime the window rows above the first output row, plus the rows below it but one
+            // Prime the first window
             for (int u = rowBegin - padLength; u < rowBegin + padLength; u++) loadRow(u);
 
             for (int i = rowBegin; i < rowEnd; i++) {
-                loadRow(i + padLength);  // the one new row this output row needs
+                loadRow(i + padLength);  // one new row per output row
 
                 for (int c = 0; c < channels; c++) {
                     Rpp32f* srcRows[kernelSize];
                     for (int k = 0; k < kernelSize; k++)
                         srcRows[k] = ringSlot(i - padLength + k) + c * paddedWidth;
-                    bilateral_filter_row_f32pln<kernelSize, T>(srcRows, outRows + c * roiWidth,
-                                                               roiWidth, spatialKernel,
-                                                               rangeMulFactor, rangeLut);
+                    bilateral_filter_row_f32pln<kernelSize, T>(
+                        srcRows, outRows + c * roiWidth, roiWidth, spatialKernel, log2SpatialKernel,
+                        rangeMulFactor, negRangeExp2Factor, rangeLut);
                 }
                 store_row_from_f32pln(outRows, dstPtrImage + i * dstDescPtr->strides.hStride,
                                       dstDescPtr, roiWidth, channels);
@@ -345,10 +392,11 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                        RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    // A single image skips the batch-level team so its intra-image region below is not nested
-    // (nested regions are inactive by default and would run on one thread)
+    // n == 1 skips this team so the intra-image region isn't nested. At most n threads: extra
+    // ones would only spin.
     omp_set_dynamic(0);
-#pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
+#pragma omp parallel for if (dstDescPtr->n > 1) \
+    num_threads(std::min(handle.GetNumThreads(), dstDescPtr->n))
     for (int batchCount = 0; batchCount < dstDescPtr->n; batchCount++) {
         RpptROI roi;
         RpptROIPtr roiPtrInput = &roiTensorPtrSrc[batchCount];
@@ -357,15 +405,14 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
         T* srcPtrImage = srcPtr + batchCount * srcDescPtr->strides.nStride;
         T* dstPtrImage = dstPtr + batchCount * dstDescPtr->strides.nStride;
 
-        // 1 for a batch (this loop is already parallel), row bands for a tall single image
+        // 1 for a batch, row bands for a tall single image
         Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
 
         Rpp32f spatialKernel[MAX_KERNEL_SIZE * MAX_KERNEL_SIZE];
         create_bilateral_spatial_kernel_host(spatialKernel, stdDevSpaceTensor[batchCount],
                                              kernelSize);
 
-        // Computed in double, then saturated to the largest float so the per-tap float exponent
-        // sees 0 * FLT_MAX = 0 (weight 1) at diff == 0 rather than 0 * inf = NaN for a tiny sigma.
+        // Saturated to FLT_MAX: at diff == 0, 0 * FLT_MAX = 0, while 0 * inf would be NaN
         Rpp64f rangeStdDev = stdDevRangeTensor[batchCount];
         Rpp64f rangeMulFactor64 = 1.0 / (2.0 * rangeStdDev * rangeStdDev);
         Rpp32f rangeMulFactor =
@@ -374,26 +421,33 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
         Rpp32f rangeLut[256];
         if constexpr (is_8bit<T>()) create_bilateral_range_lut_host(rangeLut, rangeMulFactor64);
 
+        // Base-2 factors for the AVX2 path, saturated the same way
+        Rpp32f log2SpatialKernel[MAX_KERNEL_SIZE * MAX_KERNEL_SIZE];
+        create_bilateral_spatial_log2_kernel_host(log2SpatialKernel, stdDevSpaceTensor[batchCount],
+                                                  kernelSize);
+        Rpp32f negRangeExp2Factor =
+            -std::min(rangeMulFactor64 * LOG2E, (Rpp64f)std::numeric_limits<Rpp32f>::max());
+
         switch (kernelSize) {
             case 3:
                 bilateral_filter_host_impl<3>(srcPtrImage, srcDescPtr, dstPtrImage, dstDescPtr,
-                                              spatialKernel, rangeMulFactor, rangeLut, roi,
-                                              intraThreads);
+                                              spatialKernel, log2SpatialKernel, rangeMulFactor,
+                                              negRangeExp2Factor, rangeLut, roi, intraThreads);
                 break;
             case 5:
                 bilateral_filter_host_impl<5>(srcPtrImage, srcDescPtr, dstPtrImage, dstDescPtr,
-                                              spatialKernel, rangeMulFactor, rangeLut, roi,
-                                              intraThreads);
+                                              spatialKernel, log2SpatialKernel, rangeMulFactor,
+                                              negRangeExp2Factor, rangeLut, roi, intraThreads);
                 break;
             case 7:
                 bilateral_filter_host_impl<7>(srcPtrImage, srcDescPtr, dstPtrImage, dstDescPtr,
-                                              spatialKernel, rangeMulFactor, rangeLut, roi,
-                                              intraThreads);
+                                              spatialKernel, log2SpatialKernel, rangeMulFactor,
+                                              negRangeExp2Factor, rangeLut, roi, intraThreads);
                 break;
             case 9:
                 bilateral_filter_host_impl<9>(srcPtrImage, srcDescPtr, dstPtrImage, dstDescPtr,
-                                              spatialKernel, rangeMulFactor, rangeLut, roi,
-                                              intraThreads);
+                                              spatialKernel, log2SpatialKernel, rangeMulFactor,
+                                              negRangeExp2Factor, rangeLut, roi, intraThreads);
                 break;
             default:
                 break;  // rejected by the dispatch layer
