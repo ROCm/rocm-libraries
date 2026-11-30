@@ -100,6 +100,9 @@ globalParameters["BoundsCheck"] = 0  # Bounds check
 globalParameters["ValidationMaxToPrint"] = 4  # maximum number of mismatches to print
 globalParameters["ValidationPrintValids"] = False  # print matches too
 # steps
+globalParameters["ForceResultsFile"] = (
+    False  # write benchmark results CSVs even without LibraryLogic or Ductile, for external readers
+)
 globalParameters["ForceRedoBenchmarkProblems"] = (
     True  # if False and benchmarking already complete, then benchmarking will be skipped when TensileLite is re-run
 )
@@ -680,6 +683,7 @@ defaultBenchmarkCommonParameters = [
     {"StreamKFixupTreeReduction": [0]},
     {"DebugStreamK": [0]},
     {"DebugPersistentKernelLoopForever": [False]},
+    {"DebugDisableInstrMask": [0]},
     {"ActivationFused": [True]},
     {"ActivationFuncCall": [True]},
     {"ActivationAlt": [False]},
@@ -711,6 +715,7 @@ defaultBenchmarkCommonParameters = [
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
     {"TDMLoadWaveSync": [False]},
+    {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
     {"MXLoadInst": ["Auto"]},
     # SwInstructionPrefetch — StinkyTofu software instruction-prefetch mode (single integer):

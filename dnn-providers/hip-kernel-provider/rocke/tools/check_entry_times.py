@@ -14,9 +14,11 @@ entry runs whole on every shard.
 The check combines three inputs:
 
 - The time each ``rocke_*`` entry costs when run whole, per operating system,
-  from ``entry_times.json`` beside this file, recorded from CI logs; and the
-  time of each slow test of a split pytest entry (``test_seconds``), recorded
-  from logs of runs with pytest's ``--durations`` report.
+  from ``entry_times.json`` beside this file, recorded from CI logs of that
+  system's pull-request runners (Linux gfx942, Windows gfx110X), so a time is
+  what the entry costs on those targets and no other target is modelled; and
+  the time of each slow test of a split pytest entry (``test_seconds``),
+  recorded from logs of runs with pytest's ``--durations`` report.
 - The live CTest registration: which tiers an entry is in, and whether it
   splits across shards. Relabelling an entry is judged without re-measuring it.
 - Each split entry of a sharded tier, listed with its own command, working
@@ -50,7 +52,8 @@ A tier fails when an entry alone is over the tier's budget on a shard, or when
 a shard's sum is over the tier's limit: its budget, or the ceiling
 ``entry_times.json`` records for that tier and operating system. A ceiling
 holds a tier that is already over budget where it is today, so it cannot grow
-further while the fix lands. Ceilings only go down: lower one with
+further while the fix lands; one not above its budget holds nothing and fails
+the check. Ceilings only go down: lower one with
 ``lower-ceiling`` as the tier gets cheaper (it refuses to raise one, and drops
 it once the tier's slowest shard fits its budget); ``record`` keeps them as
 they are. Each run prints every shard's projection, the margin of the slowest
@@ -62,7 +65,14 @@ pytest entry whose tests were all measured (``tests_measured``) and whose
 recorded test times (``test_seconds``) are all within it. A
 tier that runs no GPU entries (quick) fails on an entry registered as GPU work
 (the GPU resource lock or the GPU label), unless ``GPU_ENTRY_ALLOWLIST`` names
-it with its reason.
+it with its reason. Every tier fails on an entry whose CTest ``TIMEOUT`` is over
+``TIMEOUT_CAP_FACTOR`` times its budget, so a hang ends that entry, under its
+own name, well inside the CI step.
+
+``check`` also prints the projection of each tier in ``SCHEDULED_TIERS``
+(comprehensive), which has no budget yet, and fails on nothing there. Its
+entries without a time are named and left out, and a split entry that only
+such a tier runs divides evenly, as its cases are not listed.
 
 ``check`` judges one operating system: the one it runs on, or ``--column``.
 The registration it lists is that system's, so another system's column cannot
@@ -80,7 +90,11 @@ entry runs::
 
 Refresh one operating system's times from ``ctest -V`` logs of CI test jobs
 (any tier, any shard; entries the logs do not show passing keep their previous
-time).
+time). A time that falls below ``RECORD_DROP_FRACTION`` of the entry's previous
+one is refused unless ``--accept-drops`` is given: a run that skipped most of
+an entry's tests still passes. Each recorded entry moves under its ``--source``
+text in the column's ``sources``, so every time keeps the description of the
+run that measured it.
 A split entry's whole time is the sum over its shards of each shard's median;
 when the logs lack a shard, it is the shard count times the median shard. Test
 seconds come from the logs that carry pytest's ``--durations`` report, for the
@@ -152,11 +166,16 @@ __all__ = [
     "CI_TIERS",
     "ENTRY_TIMES_PATH",
     "GPU_ENTRY_ALLOWLIST",
+    "RECORD_DROP_FLOOR_SECONDS",
+    "RECORD_DROP_FRACTION",
+    "SCHEDULED_TIERS",
     "STEP_LIMIT_SECONDS",
     "TEST_SECONDS_FLOOR",
+    "TIMEOUT_CAP_FACTOR",
     "RegisteredEntry",
     "TierLayout",
     "TierVerdict",
+    "ceiling_breaches",
     "collect_entry_keys",
     "entry_seconds_from_ctest_logs",
     "evaluate_tiers",
@@ -164,15 +183,20 @@ __all__ = [
     "gpu_entry_breaches",
     "host_column",
     "item_budget_breaches",
+    "large_drops",
     "load_entry_times",
     "lowered_ceiling",
     "measured_entries_from_ctest_logs",
     "pruned_column",
+    "recorded_sources",
     "recorded_test_seconds",
     "registered_entries",
+    "scheduled_tier_report",
     "slow_test_seconds_from_ctest_logs",
+    "source_breaches",
     "split_entry_shard_seconds",
     "tier_breaches",
+    "timeout_cap_breaches",
     "untimed_entries",
 ]
 
@@ -183,11 +207,23 @@ ROCKE_ENTRY_PREFIX = "rocke_"
 # CI selects a tier with `-L '^<tier>$' -LE ex_gpu`.
 EXCLUDED_LABEL = "ex_gpu"
 STEP_LIMIT_SECONDS = 1800.0
+# The most CTest TIMEOUT an entry of a CI tier may have is this many times the
+# tier's budget: a hang then ends the entry, named in the CI log, well inside
+# the step, and the shard's other entries still run. The limits of
+# platform/tests/cmake/TestTimeouts.cmake keep to it.
+TIMEOUT_CAP_FACTOR = 2.0
 # A lowered ceiling is the projection rounded up to this many seconds.
 CEILING_STEP_SECONDS = 10
 # `record` keeps the test seconds of the tests at least this slow; the time of
 # the faster ones stays in what the keys without a weight share.
 TEST_SECONDS_FLOOR = 1.0
+# `record` refuses, unless told to accept it, a time that falls below this
+# share of the entry's previous time by at least RECORD_DROP_FLOOR_SECONDS: a
+# log of a run that skipped most of an entry's tests (another target's GPU
+# tests, a missing prerequisite) still passes, and its time would hide the
+# entry's real cost. The floor keeps run-to-run noise of fast entries out.
+RECORD_DROP_FRACTION = 0.5
+RECORD_DROP_FLOOR_SECONDS = 1.0
 # Collecting one entry takes seconds; a collection still running after this
 # long is stuck.
 _COLLECTION_TIMEOUT_SECONDS = 600.0
@@ -216,6 +252,13 @@ class TierLayout:
     item_budget_seconds: float | None = None
     runs_gpu_entries: bool = True
 
+    @property
+    def timeout_cap_seconds(self) -> float:
+        """The most CTest ``TIMEOUT`` an entry of the tier may have:
+        ``TIMEOUT_CAP_FACTOR`` times its budget. Judged for ``CI_TIERS`` only;
+        the budget of a ``SCHEDULED_TIERS`` layout stands in for the step."""
+        return TIMEOUT_CAP_FACTOR * self.budget_seconds
+
     def __post_init__(self) -> None:
         if self.shards < 1 or self.budget_seconds <= 0:
             raise ValueError(
@@ -235,8 +278,10 @@ class TierLayout:
 # Shard counts and the 30-minute step are TheRock's test configuration for the
 # provider (fetch_test_configurations.py and test_component.yml). The budgets
 # are TESTING.md's Q1, Q2 and S4 (section 5.0.3 says what each tier is for and
-# why). The budgets are ratchets: fix a breach at its source (a cheaper test, a
-# smaller shard key, a different tier), never by raising them.
+# why). Fix a breach at its source (a cheaper test, a smaller shard key, a
+# different tier), not by raising a budget. A budget changes only together with
+# its TESTING.md row and the reason given there, as S4 did from 420 s to 540 s
+# to stay under a third of the step.
 CI_TIERS = (
     TierLayout(
         "quick",
@@ -246,6 +291,17 @@ CI_TIERS = (
         runs_gpu_entries=False,
     ),
     TierLayout("standard", shards=4, budget_seconds=540.0),
+)
+
+# The tiers CI runs that have no rocKE budget yet (TESTING.md section 5.0.3):
+# `check` prints each shard's projection and names the entries it cannot count,
+# but fails on nothing. The nightly runs comprehensive as 4 shards in the same
+# 30-minute step, and the tier labels cascade, so a comprehensive shard runs
+# every quick, standard and comprehensive entry. Until rocKE gives the tier a
+# budget, the step limit is the one bound its shards have, so it stands in the
+# layout's budget field; the report calls it the step, not a budget.
+SCHEDULED_TIERS = (
+    TierLayout("comprehensive", shards=4, budget_seconds=STEP_LIMIT_SECONDS),
 )
 
 # The entries registered as GPU work that still run in a tier that runs no GPU
@@ -270,6 +326,7 @@ class RegisteredEntry:
     working_directory: str | None = None
     skip_return_code: int | None = None
     resource_locks: frozenset[str] = frozenset()
+    timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.workers < 1:
@@ -440,19 +497,68 @@ def registered_entries(tests: Iterable[Mapping]) -> list[RegisteredEntry]:
                 working_directory=properties.get("WORKING_DIRECTORY"),
                 skip_return_code=properties.get("SKIP_RETURN_CODE"),
                 resource_locks=frozenset(properties.get("RESOURCE_LOCK", ())),
+                timeout_seconds=properties.get("TIMEOUT"),
             )
         )
     return entries
 
 
 def load_entry_times(path: Path = ENTRY_TIMES_PATH) -> dict[str, dict]:
-    """``{column: {"source": str, "seconds": {entry: whole seconds},
-    "test_seconds": {entry: {test node id: seconds}},
+    """``{column: {"sources": {source: [entry]}, "seconds": {entry: whole
+    seconds}, "test_seconds": {entry: {test node id: seconds}},
     "tests_measured": [entry], "ceilings": {tier label: seconds}}}``;
+    ``sources`` says, per ``record --source`` text, the entries whose time it
+    recorded (:func:`source_breaches` holds it to one source per timed entry);
     ``tests_measured`` names the entries whose every test of at least
-    ``TEST_SECONDS_FLOOR`` is in ``test_seconds``. All but ``source`` and
+    ``TEST_SECONDS_FLOOR`` is in ``test_seconds``. All but ``sources`` and
     ``seconds`` are optional."""
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def recorded_sources(
+    sources: Mapping[str, Sequence[str]], source: str, recorded: Iterable[str]
+) -> dict[str, list[str]]:
+    """``sources`` after a ``record`` from ``source`` of the ``recorded``
+    entries: they move to ``source`` from wherever they were, a source left
+    with no entry is dropped, and each source's entries are sorted."""
+    moved = set(recorded)
+    updated = {
+        text: sorted(set(entries) - moved)
+        for text, entries in sources.items()
+        if text != source
+    }
+    updated[source] = sorted(moved | set(sources.get(source, ())))
+    return {text: entries for text, entries in updated.items() if entries}
+
+
+def source_breaches(column_name: str, column: Mapping[str, Any]) -> list[str]:
+    """One failure per way ``column``'s ``sources`` misdescribe its times: a
+    source with no text or no entry, an entry under two sources, an entry with
+    a time but no source, and a source naming an entry without a time."""
+    found = []
+    where = f"{column_name} sources"
+    sources = column.get("sources", {})
+    timed = set(column.get("seconds", {}))
+    seen: dict[str, str] = {}
+    for text, entries in sources.items():
+        if not text.strip() or not entries:
+            found.append(
+                f"{where}: {text!r} lists {len(entries)} entries, expected a "
+                "description and at least one entry"
+            )
+        for name in entries:
+            if name in seen:
+                found.append(f"{where}: {name} is under two sources, expected one")
+            seen[name] = text
+    found += [
+        f"{where}: {name} has a time but no source; record it again"
+        for name in sorted(timed - set(seen))
+    ]
+    found += [
+        f"{where}: {name} has a source but no time; prune it"
+        for name in sorted(set(seen) - timed)
+    ]
+    return found
 
 
 def _cost_scale(measured: Mapping[str, float], declared: Mapping[str, float]) -> float:
@@ -584,6 +690,23 @@ def evaluate_tiers(
     return verdicts
 
 
+def _untimed_names(
+    entries: Iterable[RegisteredEntry],
+    whole_seconds: Mapping[str, float],
+    tiers: Sequence[TierLayout],
+) -> list[str]:
+    """The entries one of ``tiers`` runs that ``whole_seconds`` has no time
+    for, sorted."""
+    return sorted(
+        {
+            entry.name
+            for entry in entries
+            if any(entry.runs_in(tier) for tier in tiers)
+            and entry.name not in whole_seconds
+        }
+    )
+
+
 def untimed_entries(
     entries: Iterable[RegisteredEntry],
     entry_times: Mapping[str, Mapping],
@@ -591,18 +714,35 @@ def untimed_entries(
 ) -> list[str]:
     """One failure per column and entry that a CI tier runs and the column has
     no time for: such an entry would otherwise count as 0 s."""
-    in_ci = sorted(
-        {entry.name for entry in entries if any(entry.runs_in(t) for t in tiers)}
-    )
+    entries = list(entries)
     return [
         f"{column}: {name} has no time in the data, so no shard counts it; run "
         f"it in a CI job and record its time from the job's `ctest -V` log: "
         f"check_entry_times.py record --column {column} --source "
         f'"<which jobs and dates>" LOG...'
         for column, recorded in entry_times.items()
-        for name in in_ci
-        if name not in recorded["seconds"]
+        for name in _untimed_names(entries, recorded["seconds"], tiers)
     ]
+
+
+def scheduled_tier_report(
+    verdict: TierVerdict,
+    entries: Iterable[RegisteredEntry],
+    whole_seconds: Mapping[str, float],
+) -> str:
+    """One line for a tier of ``SCHEDULED_TIERS``: each shard's projection
+    (``verdict``, from ``whole_seconds``) against the step limit, and the
+    ``entries`` it runs that have no time, which the projection leaves out."""
+    per_shard = " / ".join(f"{seconds:.0f}" for seconds in verdict.shard_seconds)
+    untimed = _untimed_names(entries, whole_seconds, [verdict.tier])
+    line = (
+        f"{verdict.column} {verdict.tier.label} ({verdict.tier.shards} shard(s)), "
+        f"not checked (no budget yet): {per_shard} s per shard, slowest "
+        f"{verdict.slowest_seconds:.0f} s of the {STEP_LIMIT_SECONDS:.0f} s step"
+    )
+    if untimed:
+        line += f"; not counted, without a time: {', '.join(untimed)}"
+    return line
 
 
 def item_budget_breaches(
@@ -658,6 +798,26 @@ def item_budget_breaches(
     return found
 
 
+def ceiling_breaches(
+    entry_times: Mapping[str, Mapping], tiers: Sequence[TierLayout] = CI_TIERS
+) -> list[str]:
+    """One failure per column and tier whose recorded ceiling is not above the
+    tier's budget. A ceiling only holds a tier that is over its budget, so one
+    at or below the budget constrains nothing the budget does not (or holds
+    the tier tighter than its own rule) and is removed instead."""
+    found = []
+    for column, recorded in entry_times.items():
+        ceilings = recorded.get("ceilings", {})
+        found += [
+            f"{column} {tier.label}: ceiling {ceilings[tier.label]:.0f} s is not "
+            f"above the {tier.budget_seconds:.0f} s budget, so it holds nothing; "
+            "remove it from entry_times.json"
+            for tier in tiers
+            if tier.label in ceilings and ceilings[tier.label] <= tier.budget_seconds
+        ]
+    return found
+
+
 def gpu_allowlist_breaches(
     allowlist: Mapping[str, str] = GPU_ENTRY_ALLOWLIST,
 ) -> list[str]:
@@ -702,6 +862,29 @@ def gpu_entry_breaches(
     return found
 
 
+def timeout_cap_breaches(
+    entries: Iterable[RegisteredEntry], tiers: Sequence[TierLayout] = CI_TIERS
+) -> list[str]:
+    """One failure per tier and entry it runs whose CTest ``TIMEOUT`` is over
+    the tier's ``timeout_cap_seconds``. An entry without a ``TIMEOUT`` is not
+    judged here: the configure stops on an installed one (platform/CMakeLists.txt)."""
+    entries = list(entries)
+    found = []
+    for tier in tiers:
+        cap = tier.timeout_cap_seconds
+        found += [
+            f"{tier.label}: {entry.name} has CTest TIMEOUT "
+            f"{entry.timeout_seconds:g} s, over the tier's cap of {cap:g} s "
+            f"({TIMEOUT_CAP_FACTOR:g} x its {tier.budget_seconds:g} s budget); give "
+            "it the limit of its class in platform/tests/cmake/TestTimeouts.cmake"
+            for entry in entries
+            if entry.runs_in(tier)
+            and entry.timeout_seconds is not None
+            and entry.timeout_seconds > cap
+        ]
+    return found
+
+
 def tier_breaches(
     entries: Iterable[RegisteredEntry],
     entry_times: Mapping[str, Mapping],
@@ -710,15 +893,19 @@ def tier_breaches(
 ) -> list[str]:
     """Every failure of the tiers' rules, as ``check`` reports them: an entry a
     tier runs with no time (:func:`untimed_entries`), an item over its tier's
-    item budget (:func:`item_budget_breaches`), a GPU entry in a tier that runs
+    item budget (:func:`item_budget_breaches`), a CTest ``TIMEOUT`` over the
+    tier's cap (:func:`timeout_cap_breaches`), a GPU entry in a tier that runs
     none (:func:`gpu_entry_breaches`), an allowlist that is not one entry with
-    a reason (:func:`gpu_allowlist_breaches`) and each shard over its limits
+    a reason (:func:`gpu_allowlist_breaches`), a ceiling that holds nothing
+    (:func:`ceiling_breaches`) and each shard over its limits
     (:meth:`TierVerdict.breaches` of ``verdicts``, the :func:`evaluate_tiers`
     of the same entries, data and tiers)."""
     entries = list(entries)
     return [
         *untimed_entries(entries, entry_times, tiers),
+        *ceiling_breaches(entry_times, tiers),
         *item_budget_breaches(entries, entry_times, tiers),
+        *timeout_cap_breaches(entries, tiers),
         *gpu_entry_breaches(entries, tiers),
         *gpu_allowlist_breaches(),
         *(breach for verdict in verdicts for breach in verdict.breaches()),
@@ -729,15 +916,16 @@ def pruned_column(
     column: Mapping[str, Any], entries: Iterable[RegisteredEntry]
 ) -> tuple[dict[str, Any], list[str]]:
     """``column`` (one operating system's data) without the entry times,
-    slow-test times and measured marks of entries that ``entries`` does not
-    register, and the names it dropped from any of them, sorted. Its other
-    keys (source, ceilings) are kept as they are.
+    slow-test times, measured marks and sources of entries that ``entries``
+    does not register, and the names it dropped from any of them, sorted. A
+    source left with no entry is dropped; the ceilings are kept as they are.
     """
     registered = {entry.name for entry in entries}
     timed = (
         set(column.get("seconds", {}))
         | set(column.get("test_seconds", {}))
         | set(column.get("tests_measured", ()))
+        | {name for names in column.get("sources", {}).values() for name in names}
     )
     dropped = sorted(timed - registered)
     kept = dict(column)
@@ -756,6 +944,12 @@ def pruned_column(
         kept["tests_measured"] = [
             name for name in column["tests_measured"] if name in registered
         ]
+    if "sources" in column:
+        kept_sources = {
+            text: [name for name in names if name in registered]
+            for text, names in column["sources"].items()
+        }
+        kept["sources"] = {text: names for text, names in kept_sources.items() if names}
     return kept, dropped
 
 
@@ -1062,6 +1256,22 @@ def measured_entries_from_ctest_logs(logs: Iterable[Path]) -> list[str]:
     )
 
 
+def large_drops(
+    previous: Mapping[str, float], recorded: Mapping[str, float]
+) -> list[str]:
+    """One line per entry whose ``recorded`` time is below
+    ``RECORD_DROP_FRACTION`` of its ``previous`` time by at least
+    ``RECORD_DROP_FLOOR_SECONDS``, sorted by name. An entry without a previous
+    time is new, not a drop."""
+    return [
+        f"{name}: {previous[name]:.2f} s -> {seconds:.2f} s"
+        for name, seconds in sorted(recorded.items())
+        if name in previous
+        and seconds < RECORD_DROP_FRACTION * previous[name]
+        and previous[name] - seconds >= RECORD_DROP_FLOOR_SECONDS
+    ]
+
+
 def recorded_test_seconds(
     column: Mapping[str, Any],
     test_seconds: Mapping[str, Mapping[str, float]],
@@ -1143,6 +1353,9 @@ def _check(arguments: argparse.Namespace) -> int:
     verdicts = evaluate_tiers(entries, column, entry_keys)
     for verdict in verdicts:
         print(verdict.summary())
+    seconds = column[arguments.column]["seconds"]
+    for verdict in evaluate_tiers(entries, column, entry_keys, SCHEDULED_TIERS):
+        print(scheduled_tier_report(verdict, entries, seconds))
     breaches = tier_breaches(entries, column, verdicts)
     for breach in breaches:
         print(f"FAIL {breach}")
@@ -1158,7 +1371,19 @@ def _record(arguments: argparse.Namespace) -> int:
             "`ctest -V` output of a test job"
         )
     column = entry_times.setdefault(arguments.column, {})
-    column["source"] = arguments.source
+    drops = large_drops(column.get("seconds", {}), seconds)
+    if drops and not arguments.accept_drops:
+        raise ValueError(
+            f"record failed - {arguments.column} drops={len(drops)}, expected no "
+            f"time below {RECORD_DROP_FRACTION:g} of its previous value: "
+            + "; ".join(drops)
+            + "; record these entries from a log of a run that ran their tests "
+            "(a run on their own target), or pass --accept-drops if they "
+            "really got cheaper"
+        )
+    column["sources"] = recorded_sources(
+        column.get("sources", {}), arguments.source, seconds
+    )
     column["seconds"] = dict(sorted({**column.get("seconds", {}), **seconds}.items()))
     test_seconds = slow_test_seconds_from_ctest_logs(arguments.logs)
     measured = measured_entries_from_ctest_logs(arguments.logs)
@@ -1289,6 +1514,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     record.add_argument("--column", required=True, help="operating system, e.g. linux")
     record.add_argument("--source", required=True, help="which jobs and dates")
+    record.add_argument(
+        "--accept-drops",
+        action="store_true",
+        help=(
+            f"record times below {RECORD_DROP_FRACTION:g} of their previous "
+            "value too"
+        ),
+    )
     record.add_argument("logs", type=Path, nargs="+", help="ctest -V logs (.gz ok)")
     record.set_defaults(run=_record)
 
