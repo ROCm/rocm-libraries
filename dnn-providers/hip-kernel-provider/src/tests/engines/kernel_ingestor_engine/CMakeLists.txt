@@ -157,8 +157,8 @@ endforeach()
 # build tree from the rocKE source tree, never committed. The input is each arch's shipped kernel
 # descriptor pack (`*_attention_dense.kdp.json`, which records the rocKE spec each kernel is built
 # from), found under the production source root the pack step compiles from; with none the table is
-# empty and the census says so. The driver and the `_gfx942_u3d_*` paths are the ones above: the
-# driver runs any table generator it is given, so this gfx950 and gfx942 table shares them.
+# empty and the census says so. The driver and the `_rocke_table_*` paths are the ones above; the
+# kernel descriptor packs reach the generator as its arguments.
 set(_dense_served_args)
 set(_dense_served_inputs)
 foreach(_arch gfx950 gfx942)
@@ -173,16 +173,16 @@ foreach(_arch gfx950 gfx942)
         list(APPEND _dense_served_inputs "${_kdp}")
     endif()
 endforeach()
-set(_dense_served_inc "${_gfx942_u3d_generated}/AttentionDenseServedSetTable.inc")
+set(_dense_served_inc "${_rocke_table_generated}/AttentionDenseServedSetTable.inc")
 add_custom_command(
     OUTPUT "${_dense_served_inc}"
     COMMAND "${Python3_EXECUTABLE}" -I
-            "${_gfx942_u3d_packs}/gen_gfx942_attention_unified_3d_table.py"
-            "${_gfx942_u3d_packs}/gen_attention_dense_served_set.py"
+            "${_rocke_table_packs}/gen_rocke_table.py"
+            "${_rocke_table_packs}/gen_attention_dense_served_set.py"
             --out "${_dense_served_inc}" --depfile "${_dense_served_inc}.d"
             ${_dense_served_args}
-    DEPENDS "${_gfx942_u3d_packs}/gen_gfx942_attention_unified_3d_table.py"
-            "${_gfx942_u3d_packs}/gen_attention_dense_served_set.py"
+    DEPENDS "${_rocke_table_packs}/gen_rocke_table.py"
+            "${_rocke_table_packs}/gen_attention_dense_served_set.py"
             ${_dense_served_inputs}
     DEPFILE "${_dense_served_inc}.d"
     COMMENT "Generating the dense attention served-set table from rocKE"
@@ -190,7 +190,7 @@ add_custom_command(
 add_custom_target(hkp_dense_served_set_table DEPENDS "${_dense_served_inc}"
                   COMMENT "dense attention served-set table generated from rocKE")
 add_dependencies(hip_kernel_provider_census_tests hkp_dense_served_set_table)
-target_include_directories(hip_kernel_provider_census_tests PRIVATE "${_gfx942_u3d_generated}")
+target_include_directories(hip_kernel_provider_census_tests PRIVATE "${_rocke_table_generated}")
 
 # The dense stride predicate's C++ twin is held to the vectors file rocKE's Python predicate
 # is held to (TestAttentionDenseStrides). rocKE owns the file, so the test reads it from the
