@@ -3,9 +3,9 @@
 
 """On-GPU numeric lane for the gfx950 dense kernel's additive bias.
 
-Launches the kernels through ``rocke.runtime`` from numpy arrays (no torch) and checks
+Launches the kernels from numpy arrays copied to ``DeviceArray``s (no torch) and checks
 an fp32 ``[B|1, Hq|1, Sq|1, Skv]`` bias against the float64 oracle in
-``_dense_bias_common`` (inputs, 16-bit storage, tolerances, bias layouts and the launch
+``_dense_bias_common`` (inputs, tolerances, bias layouts and the launch
 are shared with the gfx942 lane), which adds the bias after the scale as hipDNN does.
 The matrix crosses every bias shape with every mask the grid body serves (none,
 top-left, bottom-right with Sq != Skv, sliding window), then dtype x head size, then
@@ -20,12 +20,12 @@ not by this file.
 Most cases run at two tiles, both built by the dispatch factory: ``factory-tile``, the
 ``gfx950_dense_grid`` candidate's default spec (block_m 256 except under a window),
 and ``catalog-tile``, the configuration the hipDNN catalog ships its bias kernels at
-(the ``gfx950_dense_qbminor`` candidate at block_m 128 / block_n 64). The numeric cases
-launch through ``_dense_bias_common.launch_dense_bias``, which packs the kernargs the
-way ``run_attention_dense_torch`` does, minus its host checks (those are the host
-twin's: ``test_attention_dense_bias_gfx950.py``); the LSE-overlap and host-offset
-refusals and the dispatcher binding go through the runner itself, on ``DeviceArray``
-operands.
+(the ``gfx950_dense_qbminor`` candidate at block_m 128 / block_n 64). Every case
+launches through the shipped runner, ``run_attention_dense_torch``, on ``DeviceArray``
+operands, so its host checks, bias strides and kernarg packing are under test: the
+numeric cases through ``_dense_bias_common.launch_dense_bias``, the LSE-overlap and
+host-offset refusals and the dispatcher binding by calling the runner and the binding
+directly.
 
     HIP_VISIBLE_DEVICES=0 python -m pytest tests/test_attention_dense_bias_gfx950_gpu.py
 
@@ -40,7 +40,19 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from _dense_bias_common import (
+from dispatch.attention import (
+    AttentionRequest,
+    attention_tuning_spec,
+    dispatch_attention,
+)
+from kernels.gfx950.attention_dense import run_attention_dense_torch
+from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.numeric.storage import round_to
+from rocke.runtime.device_array import DeviceArray
+from rocke.tests.gpu import current_device_arch_in
+from rocke.tests.host_arrays import HostArray
+
+from ._dense_bias_common import (
     BIAS_SHAPES,
     MASKS,
     SHAPE_FOR_MASK,
@@ -53,21 +65,9 @@ from _dense_bias_common import (
     misaligned_bias_view,
     padded_bias_view,
     reference,
-    round_to,
     sink_logits,
     tolerance,
 )
-from dispatch.attention import (
-    AttentionRequest,
-    attention_tuning_spec,
-    dispatch_attention,
-)
-from kernels.gfx950.attention_dense import run_attention_dense_torch
-from rocke.numeric.sdpa_reference import sdpa_reference
-from rocke.runtime.device_array import DeviceArray
-from rocke.tests.gpu import current_device_arch_in
-from rocke.tests.host_arrays import HostArray
-
 from ._dense_numeric_gpu import filled, upload, values
 
 pytestmark = pytest.mark.gpu
