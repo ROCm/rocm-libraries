@@ -120,7 +120,12 @@ __all__ = [
 # to it too, and so is the CK-formula fallback of both dgrad and wgrad (wgrad
 # moves to the workspace first where one fits); only an explicit degree is the
 # caller's own.
-ATOMIC_16BIT_MAX_SPLIT_K = 128
+#
+# Lowered from 128 to 64 (experiment): the gfx950 wgrad sweep showed real
+# failures already at degree 128 (not just 256+), e.g.
+# n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1 -- see the split-K atomic
+# precision investigation. Re-measure perf impact before keeping this.
+ATOMIC_16BIT_MAX_SPLIT_K = 64
 
 # ws_bytes is an i32 kernarg, so a two-stage workspace above this overflows it.
 MAX_WGRAD_WS_BYTES = (1 << 31) - 4
