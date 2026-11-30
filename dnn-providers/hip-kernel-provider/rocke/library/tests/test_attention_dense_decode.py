@@ -434,7 +434,7 @@ def test_build_driver_runs_the_census_generator_with_the_decode_count(tmp_path):
         [
             sys.executable,
             "-I",
-            str(_PACKS / "gen_gfx942_attention_unified_3d_table.py"),
+            str(_PACKS / "gen_rocke_table.py"),
             str(_GENERATOR),
             "--out",
             str(table),
