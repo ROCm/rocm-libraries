@@ -361,7 +361,7 @@ TEST(SynchronizerValidatorReporting, DirtySolutionReportsFailureOnce)
 
 namespace
 {
-    enum class TransferFailure { None, Readback, Clear };
+    enum class TransferFailure { None, Readback, Clear, Reduce };
 
     // The Synchronizer lives in host memory. By default the reduction kernel
     // "cannot launch" (as on a device without its code object), so the checks
@@ -400,6 +400,8 @@ namespace
         bool reduceBuffer(int, void const* device, size_t bytes, uint32_t& any) override
         {
             reductions++;
+            if(failure == TransferFailure::Reduce)
+                throw std::runtime_error("reduction failed");
             if(!deviceReduction)
                 return false;
             auto words = static_cast<uint32_t const*>(device);
@@ -1017,6 +1019,27 @@ TEST(SynchronizerValidatorSolutionLoop, ReductionReadsBackOnlyDirtyBuffers)
     EXPECT_EQ(loop.reporter->logged,
               "Synchronizer left dirty after run iteration (gemm 0): 1/4 ints nonzero, first at "
               "int offset 2 -- the kernel did not reset it on exit.\n");
+}
+
+// A reduction that fails fails the solution, even with a clean buffer. Treating the error as
+// "clean" or as "fall back to the host" would let a broken reduction pass.
+TEST(SynchronizerValidatorSolutionLoop, FailedReductionFailsTheSolution)
+{
+    SolutionLoop loop;
+    loop.validator->deviceReduction = true;
+    loop.validator->failure         = TransferFailure::Reduce;
+
+    loop.listeners.preSolution(nullptr);
+    loop.beginIteration();
+    loop.warmup();
+    EXPECT_THROW(loop.endIteration(), std::runtime_error);
+    loop.listeners.postSolution();
+
+    EXPECT_EQ(loop.validator->reductions, 1);
+    EXPECT_EQ(loop.validator->reads, 0);
+    EXPECT_EQ(loop.lastVerdict(), "FAILED");
+    EXPECT_EQ(loop.failedVerdicts(), 1);
+    EXPECT_EQ(loop.listeners.error(), 1);
 }
 
 // Without a code object for the device the check falls back to the host
