@@ -110,6 +110,20 @@ def test_timeout_fails_even_if_run_sh_exits_zero_before_the_kill(tmp_path, monke
     assert proc.returncode == 0
 
 
+def test_windows_kill_takes_the_whole_process_tree(monkeypatch):
+    """Windows has no process groups here, so the kill must name the tree, not only run.bat."""
+    commands = []
+    monkeypatch.setattr(cw.subprocess, "run", lambda args, **kwargs: commands.append(args))
+    monkeypatch.setattr(cw.os, "name", "nt")
+    proc = MagicMock(pid=4321)
+
+    cw._killClientProcessGroup(proc)
+
+    assert commands == [["taskkill", "/F", "/T", "/PID", "4321"]]
+    proc.kill.assert_not_called()
+    proc.wait.assert_called_once()
+
+
 def test_interrupt_under_timeout_kills_the_client_group(tmp_path, monkeypatch):
     """In its own session the client misses a terminal Ctrl-C, so runClient kills the group before re-raising."""
     _setParameters(monkeypatch, timeout=60)

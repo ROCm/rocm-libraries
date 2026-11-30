@@ -276,7 +276,10 @@ def _deviceScalarAlphaConfig(configPath, scalar, primary):
 
 
 def _killClientProcessGroup(process):
-  """Kill ``process`` (run.sh, started as a session leader) and everything it started."""
+  """Kill ``process`` (run.sh or run.bat) and everything it started.
+
+  On POSIX, ``process`` must have been started as a session leader.
+  """
   if os.name == "nt":
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
