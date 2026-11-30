@@ -435,8 +435,9 @@ struct K2Block
     }
 };
 
-// Halo loader: VEC channels of PASSES halo pixels per thread, zero outside the input.
-template <class T, int BC, int VEC, int THREADS, int HALO>
+// Halo loader: VEC channels of PASSES halo pixels per thread, zero outside the input. KD 1 (2-D):
+// every load reads plane 0, so its window is built once at init.
+template <class T, int BC, int VEC, int THREADS, int HALO, int KD = 0>
 struct K2HaloLoad
 {
     typedef typename K1Raw<VEC * sizeof(T)>::type Raw;
@@ -449,6 +450,7 @@ struct K2HaloLoad
     // (input plane id for load, depth tap t for loadRun), 64-bit. hOff is relative to it.
     const T* img;
     long long from0, step;
+    __amdgpu_buffer_rsrc_t rsrc0; // KD 1: the window of plane 0
     int kv, prow, hp, cIn;
     int hOff[PASSES];
     Raw r[PASSES];
@@ -464,6 +466,8 @@ struct K2HaloLoad
         step = static_cast<long long>(a.hi) * a.wi * a.c;
         img = static_cast<const T*>(a.x) + b.img * (a.di * step);
         from0 = static_cast<long long>(b.oh0 - a.ph) * a.wi * a.c;
+        if constexpr(KD == 1)
+            rsrc0 = k2Window(img, from0);
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
@@ -483,7 +487,6 @@ struct K2HaloLoad
     // tap's planes moving the window by whole planes), and bit t of taps whether depth tap t
     // reaches an input plane (none outside the input's rows and columns, or past the stage).
     unsigned taps[PASSES];
-    template <int KD>
     __device__ void initRun(const K2Args& a, const K2Block& b, int tid)
     {
         kv = (tid % PT) * VEC;
@@ -533,7 +536,11 @@ struct K2HaloLoad
     // wait for them merges to vmcnt(0).
     __device__ void load(int id, int c0)
     {
-        const __amdgpu_buffer_rsrc_t rsrc = k2Window(img, from0 + id * step);
+        __amdgpu_buffer_rsrc_t rsrc;
+        if constexpr(KD == 1)
+            rsrc = rsrc0;
+        else
+            rsrc = k2Window(img, from0 + id * step);
         const int c = c0 + kv;
         const unsigned live = 0u - static_cast<unsigned>(c < cIn);
 #pragma unroll
@@ -1030,7 +1037,7 @@ __device__ __attribute__((always_inline)) void k2ConvMma(const K2Args& a CONV_EP
     static_assert(RUN == 0 || (CF == 0 && RING == 0 && BL == 0), "run tile");
     typedef typename K1If<CF != 0,
                           K2HaloLoadCf<T, BC, THREADS, k2CfTasks(BM, R, S, BC, CF_RUN), CF_RUN>,
-                          K2HaloLoad<T, BC, VEC, THREADS, HALO>>::type Loader;
+                          K2HaloLoad<T, BC, VEC, THREADS, HALO, KD>>::type Loader;
     typedef typename Atom::frag Frag;
 
     // Two halo stages; the epilogue strips reuse the stage just consumed (after a barrier).
@@ -1060,7 +1067,7 @@ __device__ __attribute__((always_inline)) void k2ConvMma(const K2Args& a CONV_EP
 
     Loader ld;
     if constexpr(RUN != 0)
-        ld.template initRun<KD>(a, b, tid);
+        ld.initRun(a, b, tid);
     else
         ld.init(a, b, tid);
     // Split-C: this block's channel chunks [cb, cb + nChL).
@@ -1736,7 +1743,7 @@ __device__ __attribute__((always_inline)) void k2ConvFma(const K2Args& a CONV_EP
         = TN < 16 / static_cast<int>(sizeof(T)) ? TN : 16 / static_cast<int>(sizeof(T));
     constexpr int SETS = RING ? KD : 1;
     static_assert(TN % SV == 0, "TN");
-    typedef K2HaloLoad<T, BC, VEC, THREADS, HALO> Loader;
+    typedef K2HaloLoad<T, BC, VEC, THREADS, HALO, KD> Loader;
     typedef typename K1Raw<SV * sizeof(T)>::type Raw;
 
     __shared__ __attribute__((aligned(16))) float lds[2 * STAGE];

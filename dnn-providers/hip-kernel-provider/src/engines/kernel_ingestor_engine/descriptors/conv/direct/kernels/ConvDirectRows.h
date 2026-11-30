@@ -1303,18 +1303,28 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
               + rb;
         return k2Window(static_cast<const T*>(a.x), row * (a.wi * a.c));
     };
+    // The window of chunk v of tile tc: built once per chunk by its caller and handed to each of
+    // the chunk's dma calls, which then cost no 64-bit math per step.
+    auto chunkWindow = [&](const Tile& tc, int v) __attribute__((always_inline))
+    {
+        int cc, plane;
+        chunkOf(tc, v, cc, plane);
+        const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
+        return window(tc, plane, pok, rowBase(tc));
+    };
 
     // This wave's DMA instructions [i0, i1) of chunk cc of tile tc into stage st. Lane l takes
     // column x = XPI xg + l / G and slot l % G, so its granule g = (l % G - x) mod G is the same
     // for every instruction. Out-of-image pixels and channels past c read as zero.
 #if K2R_DMA16
-    auto dma = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
+    auto dma
+        = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1, const __amdgpu_buffer_rsrc_t& xr)
+            __attribute__((always_inline))
     {
         int cc, plane;
         chunkOf(tc, v, cc, plane);
         const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
         const int rb = rowBase(tc);
-        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int lx = ln / G;
@@ -1354,7 +1364,9 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
     // Dword DMA: sub-instruction j of run (h, xg) fills granules 16 j .. 16 j + 15 of the run,
     // lane l granule 16 j + l / 4 (column x = that / G, slot that % G) and its dword l % 4. The
     // fetch address is the rotation's inverse, as above, plus the dword.
-    auto dma = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
+    auto dma
+        = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1, const __amdgpu_buffer_rsrc_t& xr)
+            __attribute__((always_inline))
     {
         int cc, plane;
         chunkOf(tc, v, cc, plane);
@@ -1362,7 +1374,6 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         constexpr int SUB = K2R_DMA_SUB;
         constexpr int SPAN = WAVE / SUB; // granules per instruction
         const int rb = rowBase(tc);
-        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int dword = (ln % SUB) * (4 / static_cast<int>(sizeof(T)));
@@ -1450,6 +1461,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         constexpr int cs = decltype(CUR)::value;
         const Raw16* cur = cs ? st1 : st0;
         Raw16* nxt = cs ? st0 : st1;
+        const __amdgpu_buffer_rsrc_t dmaWin = chunkWindow(dmaTile, dmaCc);
         k2StaticFor<0, NQ>([&](auto Q) __attribute__((always_inline)) {
             constexpr int q = decltype(Q)::value;
             constexpr int s = q / KK, kk = (q % KK) * KA;
@@ -1462,7 +1474,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
             if constexpr(q < DSTEPS)
             {
                 if(pf)
-                    dma(nxt, dmaTile, dmaCc, q * DPS, (q + 1) * DPS);
+                    dma(nxt, dmaTile, dmaCc, q * DPS, (q + 1) * DPS, dmaWin);
             }
             Frag xin[NR];
             {
@@ -1650,7 +1662,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
                 acc[p][j] = typename Atom::acc{};
     };
     zero();
-    dma(st0, tc, 0, 0, IPW);
+    dma(st0, tc, 0, 0, IPW, chunkWindow(tc, 0));
     __builtin_amdgcn_s_waitcnt(K2R_VMCNT0);
     k2rBarrier();
     if constexpr(PP == 1)
