@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormApplicabilityChecks.hpp"
 #include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormFwdTrainingKernel.hpp"
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
@@ -200,7 +201,7 @@ TEST(TestBatchnormFwdTrainingActivParams, HasRunningStatsReturnsFalseWhenNotProv
 // Missing Tensor Tests
 // ============================================================================
 
-TEST(TestBatchnormFwdTrainingActivParams, ThrowsHipdnnPluginExceptionForMissingEpsilonTensor)
+TEST(TestBatchnormFwdTrainingActivParams, GraphCheckRefusesAMissingEpsilonTensor)
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
@@ -302,11 +303,21 @@ TEST(TestBatchnormFwdTrainingActivParams, ThrowsHipdnnPluginExceptionForMissingE
     auto* activAttrs = actNode.attributes_as_PointwiseAttributes();
     ASSERT_NE(activAttrs, nullptr);
 
-    // makeScalarOperand looks up the epsilon uid via tensorMap.find() and throws a
-    // HipdnnPluginException (not std::out_of_range) so the error carries a clear
-    // message and status code across the extern "C" plugin boundary.
-    EXPECT_THROW(BatchnormFwdTrainingParams(*bnAttrs, *activAttrs, graph.getTensorMap()),
-                 hipdnn_plugin_sdk::HipdnnPluginException);
+    // The graph match refuses the graph before any params object is built: the validator's
+    // checkEpsilonSupported() resolves the epsilon uid with makeScalarOperand, which throws a
+    // HipdnnPluginException (not std::out_of_range) so the error carries a clear message and
+    // status code across the extern "C" plugin boundary.
+    BatchnormValidator validator(graph.getTensorMap());
+    try
+    {
+        validator.checkFwdTrainingActivationTensorConfigSupported(*bnAttrs, *activAttrs);
+        ADD_FAILURE() << "the missing epsilon tensor was not refused";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("Epsilon tensor uid not found"), std::string::npos)
+            << e.what();
+    }
 }
 
 // ============================================================================
