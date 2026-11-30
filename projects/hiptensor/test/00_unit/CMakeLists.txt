@@ -89,10 +89,15 @@ add_hiptensor_unit_test(concurrency_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrency_test.cpp
     )
+add_hiptensor_unit_test(tensor_descriptor_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tensor_descriptor_test.cpp
+    )
 add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp
     )
+
 # The rocKE backend's kernels through the public API (HIPTENSOR_BACKEND=rocke, no fallback).
 if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
     # The C++ pack builder lists the kernels, attributes, routes and JIT classes rocKE's Python
@@ -197,6 +202,7 @@ if(HIPTENSOR_ENABLE_ROCKE_BACKEND)
             HIPTENSOR_ROCKE_TEST_TARGETS="${_ROCKE_TEST_TARGETS}")
     endforeach()
 endif()
+
 add_hiptensor_unit_test(scalar_alignment_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/scalar_alignment_test.cpp
