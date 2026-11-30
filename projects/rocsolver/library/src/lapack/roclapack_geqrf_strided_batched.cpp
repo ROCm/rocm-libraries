@@ -123,14 +123,10 @@ try
         auto const ipiv = (ipiv_arg == nullptr) ? nullptr : ipiv_arg + bid * stridep;
 
         // execution
-        auto const istat = rocsolver_geqrf_template<false, true, T>(
+        ROCBLAS_CHECK(rocsolver_geqrf_template<false, true, T>(
             handle, m, n, A, shiftA, lda, strideA, ipiv, stridep, batch_count, (T*)scalars,
             work_workArr_work1, work2, work3, work4, (T*)Abyx_norms_trfact, (T*)diag_tmptr,
-            (T**)workArr, optim_mem);
-        if(istat != rocblas_status_success)
-        {
-            return (istat);
-        }
+            (T**)workArr, optim_mem));
     }
     return (rocblas_status_success);
 }
