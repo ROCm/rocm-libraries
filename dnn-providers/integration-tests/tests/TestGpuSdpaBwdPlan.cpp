@@ -533,13 +533,13 @@ RawBwdSpec alibiTopLeftSpec()
 
 } // namespace
 
-class TestGpuSdpaBwdPlanExecutor : public ::testing::TestWithParam<BwdExecutorCase>
+class TestGpuSdpaBwdPlanExecutorDevice : public ::testing::TestWithParam<BwdExecutorCase>
 {
 };
 
 // The GPU plan must bind the node's bias and dBias, and apply its band and ALiBi terms, exactly
 // as the CPU plan does.
-TEST_P(TestGpuSdpaBwdPlanExecutor, MatchesCpuExecutor)
+TEST_P(TestGpuSdpaBwdPlanExecutorDevice, MatchesCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
     const RawBwdSpec& spec = GetParam().spec;
@@ -659,7 +659,7 @@ TEST_P(TestGpuSdpaBwdPlanExecutor, MatchesCpuExecutor)
 }
 
 INSTANTIATE_TEST_SUITE_P(,
-                         TestGpuSdpaBwdPlanExecutor,
+                         TestGpuSdpaBwdPlanExecutorDevice,
                          ::testing::Values(
                              // Bias and dBias with a bottom-right causal band.
                              BwdExecutorCase{"BiasBottomRightCausal", RawBwdSpec{}, 301},
@@ -852,7 +852,7 @@ void expectSinkBwdMatchesCpu(DataType sinkType, float dSinkTol)
 
 // dSink on the GPU reference equals the CPU reference's (D11 bar 2: atol = rtol = 1e-4 for a
 // FLOAT dSink).
-TEST(TestGpuSdpaBwdSinkFp32, MatchesCpuReference)
+TEST(TestGpuSdpaBwdSinkDeviceFp32, MatchesCpuReference)
 {
     SKIP_IF_NO_DEVICES();
     expectSinkBwdMatchesCpu<bfloat16>(DataType::FLOAT, 1e-4F);
@@ -860,7 +860,7 @@ TEST(TestGpuSdpaBwdSinkFp32, MatchesCpuReference)
 }
 
 // A sink and dSink in the graph's io dtype: the kernels read and write them in that dtype.
-TEST(TestGpuSdpaBwdSinkQDtype, MatchesCpuReference)
+TEST(TestGpuSdpaBwdSinkQDtypeDevice, MatchesCpuReference)
 {
     SKIP_IF_NO_DEVICES();
     expectSinkBwdMatchesCpu<bfloat16>(DataType::BFLOAT16, 1e-2F);
@@ -869,7 +869,7 @@ TEST(TestGpuSdpaBwdSinkQDtype, MatchesCpuReference)
 
 // The same sink values in either dtype give the same gradients, and the io-dtype dSink is the
 // FLOAT dSink rounded once.
-TEST(TestGpuSdpaBwdSinkQDtype, RoundsFloatResultOnce)
+TEST(TestGpuSdpaBwdSinkQDtypeDevice, RoundsFloatResultOnce)
 {
     SKIP_IF_NO_DEVICES();
     const auto check = [](const SinkBwdResult& asFloat, const SinkBwdResult& asIo, auto round) {
@@ -893,7 +893,7 @@ TEST(TestGpuSdpaBwdSinkQDtype, RoundsFloatResultOnce)
 // Philox dropout checked through the backward rng_dump: the plan uses the dumped keep mask M as
 // the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p), so it equals the explicit-mask
 // graph given those operands (bit for bit: the same kernels run) and differs from no dropout.
-TEST(TestGpuSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
 {
     SKIP_IF_NO_DEVICES();
     constexpr float P = 0.25F;
@@ -1005,7 +1005,7 @@ TEST(TestGpuSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
 
 // Probability 0 drops no element: dQ, dK and dV equal the graph without dropout fields bit for
 // bit, whether the node names a seed and offset or not, and equal the CPU executor's.
-TEST(TestGpuSdpaBwdPlanZeroDropout, EqualsNoDropoutBitForBitAndTheCpuExecutor)
+TEST(TestGpuSdpaBwdPlanZeroDropoutDevice, EqualsNoDropoutBitForBitAndTheCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
     constexpr int64_t HEAD_DIM = 8;
