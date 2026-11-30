@@ -90,7 +90,14 @@ namespace
         return out;
     }
 
-    TEST(rocblas_init, quick_matrix_fill_is_independent_of_thread_count)
+    // TEST_P, not TEST: googletest registers plain TEST suites before any TEST_P suite, so they
+    // would run ahead of the multiheaded test, which must be the first to initialize rocBLAS.
+    // TEST_P suites run in link order, after multiheaded_gtest.cpp.
+    struct rocblas_init_fills : testing::TestWithParam<int>
+    {
+    };
+
+    TEST_P(rocblas_init_fills, quick_matrix_fill_is_independent_of_thread_count)
     {
         expect_independent_of_thread_count<float>(
             [] { return fill_matrix<float>(rocblas_client_general_matrix, 'L', 97, 131, 100); });
@@ -129,7 +136,7 @@ namespace
         });
     }
 
-    TEST(rocblas_init, quick_column_fill_is_independent_of_thread_count)
+    TEST_P(rocblas_init_fills, quick_column_fill_is_independent_of_thread_count)
     {
         // rocblas_init fills whole columns at once (and short columns element by element)
         for(size_t m : {3, 61})
@@ -141,7 +148,7 @@ namespace
             });
     }
 
-    TEST(rocblas_init, quick_vector_fill_is_independent_of_thread_count)
+    TEST_P(rocblas_init_fills, quick_vector_fill_is_independent_of_thread_count)
     {
         // more than one fill block, and a partial last block
         static constexpr int64_t N = 3 * rocblas_fill_block_size + 123;
@@ -160,7 +167,7 @@ namespace
         }
     }
 
-    TEST(rocblas_init, quick_fill_sequence_semantics)
+    TEST_P(rocblas_init_fills, quick_fill_sequence_semantics)
     {
         static constexpr int64_t N = 2 * rocblas_fill_block_size;
         host_vector<float>       h1(N), h2(N), h3(N);
@@ -195,7 +202,7 @@ namespace
 
     // The thread-count tests only show that a fill is deterministic: they would also pass if every
     // row, column, block or batch were seeded alike and so held the same values
-    TEST(rocblas_init, quick_fill_blocks_differ)
+    TEST_P(rocblas_init_fills, quick_fill_blocks_differ)
     {
         rocblas_seedrand();
 
@@ -246,7 +253,7 @@ namespace
 
     // The batched regular_to_banded and make_unit_diagonal reseed each batch: they fill unused
     // band storage and the unit diagonal with random values from the threads of a parallel loop
-    TEST(rocblas_init, quick_banded_and_unit_diagonal_are_independent_of_thread_count)
+    TEST_P(rocblas_init_fills, quick_banded_and_unit_diagonal_are_independent_of_thread_count)
     {
         constexpr rocblas_int n = 41, k = 5, batches = 5;
         for(bool upper : {false, true})
@@ -270,4 +277,6 @@ namespace
                 return batches_then_caller_draws(hA);
             });
     }
+
+    INSTANTIATE_TEST_SUITE_P(quick, rocblas_init_fills, testing::Values(0));
 }
