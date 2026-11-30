@@ -1392,6 +1392,7 @@
     'CompactLoopStore',
     'ConvertAfterDS',
     'CustomKernel',
+    'DebugDisableInstrMask',
     'DebugPersistentKernelLoopForever',
     'DebugStreamK',
     'DepthU',
@@ -1521,6 +1522,7 @@
     'TDMLoadWaveSync',
     'TDMPlusLdsBuf',
     'TDMSplit',
+    'TDMStoreInst',
     'TailloopInNll',
     'TemporalHint',
     'TemporalHintA',
@@ -1789,6 +1791,15 @@
     'CustomKernel': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'DebugDisableInstrMask': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 32,
+      'type': 'list',
     }),
     'DebugPersistentKernelLoopForever': dict({
       'head': list([
@@ -2893,6 +2904,14 @@
       'type': 'list',
     }),
     'TDMSplit': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'TDMStoreInst': dict({
       'head': list([
         False,
         True,

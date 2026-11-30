@@ -519,6 +519,13 @@ class CDNA5ReadyQueue : public ReadyQueue {
         if (cover >= 0) return cover;
         return (effectiveWmmaQueueDepth() - 1) * std::max(1, wmmaLatency);
     }
+    // The longest back-to-back ds_load run a full WMMA queue hides: its cover (depth x the WMMA's
+    // latency, the refill target) over the LDS return rate the pacer plans with. No rate: no limit.
+    int dsRunCoveredByQueue(int wmmaLatency) const {
+        const int cpl = effectiveDsCyclesPerLoad(dsTotalThisRegion_);
+        if (!wmmaQueueOn() || cpl <= 0) return INT_MAX;
+        return (effectiveWmmaQueueDepth() * std::max(1, wmmaLatency) + cpl - 1) / cpl;
+    }
     // WMMA refill (see PassFeatureConfig::DagFeatures::wmmaRefillMode). A refill starts when the
     // queued cover drops below the refill line (wmmaQueueCover) with room in the queue, and
     // keeps issuing WMMAs ahead of other work until it is done: Fixed after wmmaBatchSize
@@ -942,6 +949,24 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // (dagFeatures.waitAluHoldStrictCount). A filler it would put an s_wait_alu before is held, so
     // the DAG and the pass agree.
     std::unique_ptr<WaitAluTracker> waitAlu_;
+    // GIR inserts synchronization after scheduling, so its DS candidates have no physical
+    // barrier window to hold against. Defer only a strict wait-producing DS candidate to the
+    // ordinary fallback; weak waits must remain schedulable so in-place refills can overlap
+    // later WMMAs. No edge or fixed placement is introduced.
+    bool girDsWouldWaitAlu(const DAGNode* node) const {
+        if (node == nullptr || !waitAlu_ ||
+            !getPassContext().getPassFeatureConfig().dagFeatures.girFramePipeline)
+            return false;
+        const WaitAluNeed need = waitAlu_->query(*node->inst);
+        const int strict =
+            getPassContext().getPassFeatureConfig().dagFeatures.waitAluHoldStrictCount;
+        const bool wouldWait = (need.vaVdst >= 0 && need.vaVdst <= strict) ||
+                               (need.vmVsrc >= 0 && need.vmVsrc <= strict);
+        PASS_DEBUG(if (wouldWait) std::cerr << "[CDNA5 GIR DS wait-alu] hold dagId=" << node->id
+                                            << " va_vdst=" << need.vaVdst
+                                            << " vm_vsrc=" << need.vmVsrc << "\n");
+        return wouldWait;
+    }
     // A filler InsertWaitAlu would put a strict s_wait_alu before (count <=
     // waitAluHoldStrictCount; in multi-stage loops any vm_vsrc count) is held until the two
     // windows before the next s_barrier_wait, where the wave stalls anyway. Not held when it
@@ -1030,9 +1055,10 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool promotePrefetchAddressValu();
     bool promotePrefetchAtWindow();
     bool promoteWmmaQueueFill();
+    void decideWmmaQueueFill();
     bool loopHeadQueueFillPolicyAllowsBurst();
     bool issuableNow(DAGNode* node) const;
-    DAGNode* bestDsRead() const;
+    DAGNode* bestDsRead(DAGNode** fallbackOut = nullptr) const;
     bool loopHeadBalanceHoldsWmma() const;
     bool coexecSpacingHoldsWmma(const DAGNode* wmma, bool hasPickableNonWmma) const;
     bool isPromote(PromotePhase phase) const {
@@ -1676,7 +1702,7 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
         }
     };
 
-    const bool dsBaseOk = pickedDS && dsWarClear(pickedDS);
+    const bool dsBaseOk = pickedDS && dsWarClear(pickedDS) && !girDsWouldWaitAlu(pickedDS);
     int dsCreditWait = 0;
     if (dsBaseOk) {
         dsCreditWait = dsReadInflight_.full() ? std::max(1, dsReadInflight_.minResidual()) : 0;
@@ -2055,19 +2081,56 @@ bool CDNA5ReadyQueue::promoteWmmaQueueFill() {
     return true;
 }
 
+// At a queue reset (a region that starts with an empty queue, or a barrier wait), with
+// wmmaQueueFillPending_ set by the loop-head policy: the fill runs until the queue is full, unless
+// that leaves a held ds stage a back-to-back run longer than a full queue hides
+// (dsRunCoveredByQueue). Then there is no fill and the held stages start at the reset, unless
+// that does not shorten the run (the stage is late anyway): then the full fill runs.
+void CDNA5ReadyQueue::decideWmmaQueueFill() {
+    const int r = wmmaIssuedCountThisRegion_;
+    const auto windows = std::span<const WmmaQueueWindow>(regionWmmaWindows_);
+    const auto rest =
+        windows.subspan(static_cast<size_t>(std::clamp(r, 0, static_cast<int>(windows.size()))));
+    const int burst = predictWmmaQueueFillBurst(rest, effectiveWmmaQueueDepth());
+    const int limit = rest.empty() ? INT_MAX : dsRunCoveredByQueue(rest.front().latency);
+    const DsSpreadPacer::Held now = dsSpread_.heldByFill(r, 0);
+    const bool armed = wmmaQueueFillPending_;
+    const int run = dsSpread_.heldByFill(r, armed ? burst : 0).run;
+    int fill = armed ? burst : 0;
+    if (armed && run > limit && now.run < run) {
+        fill = 0;
+        wmmaQueueFillPending_ = false;
+        dsSpread_.noteHeldUntil(r);
+    }
+    PASS_DEBUG(std::cerr << "[CDNA5 queueResetFill] totalWmma=" << wmmaTotalThisRegion_
+                         << " r=" << r << " stageEnd=" << (now.end == INT_MAX ? -1 : now.end)
+                         << " wmmaLeft=" << (now.end == INT_MAX ? 0 : now.end - r) << " dsPending="
+                         << now.loads << " burst=" << burst << " armed=" << armed << " run=" << run
+                         << " limit=" << (limit == INT_MAX ? -1 : limit) << " fill=" << fill
+                         << " newRun=" << dsSpread_.heldByFill(r, fill).run << "\n");
+}
+
 // The ds_load the phases consider: the best by dsReadPriority among those the spread releases,
 // else among all. A load the spread holds does not stand in for the ones it releases: its stage
 // may open later than another's.
-DAGNode* CDNA5ReadyQueue::bestDsRead() const {
+// GIR may defer a candidate when issuing it would require wait_alu, but that must not block
+// every later, independent DS read: GIR waitcnt ranks are derived from the final issue order
+// after scheduling, so a ready candidate may safely leapfrog a held one. \p fallbackOut takes
+// that same best ignoring the hold, so the fallback phase still makes progress.
+DAGNode* CDNA5ReadyQueue::bestDsRead(DAGNode** fallbackOut) const {
+    DAGNode* fallback = nullptr;
     DAGNode* picked = nullptr;
     const bool spreadOn = dsSpreadOn();
-    for (int pass = 0; pass < 2 && !picked; ++pass) {
+    for (int pass = 0; pass < 2 && !fallback; ++pass) {
         for (DAGNode* n : localReadQueue) {
             if (pass == 0 && spreadOn && !dsSpread_.released(n->id, wmmaIssuedCountThisRegion_))
                 continue;
+            if (!fallback || n->dsReadPriority < fallback->dsReadPriority) fallback = n;
+            if (girDsWouldWaitAlu(n)) continue;
             if (!picked || n->dsReadPriority < picked->dsReadPriority) picked = n;
         }
     }
+    if (fallbackOut != nullptr) *fallbackOut = fallback;
     return picked;
 }
 
@@ -2705,7 +2768,8 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
     decidePromote();
 
     // Pre-compute the best DS read by dsReadPriority once for all phases.
-    DAGNode* pickedDS = bestDsRead();
+    DAGNode* fallbackDS = nullptr;
+    DAGNode* pickedDS = bestDsRead(&fallbackDS);
 
     // Phase B — the promoted WMMA (a queue fill), else try WMMA if all gates pass.
     if (promotedPhase_ == PromotePhase::Wmma) {
@@ -2813,7 +2877,7 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
         DAGNode* fallback = nullptr;
         int fallbackKind = -1;
         int fallbackWait = 0;
-        if (!findOldestFallbackNonWmma(pickedDS, &fallback, &fallbackKind, &fallbackWait))
+        if (!findOldestFallbackNonWmma(fallbackDS, &fallback, &fallbackKind, &fallbackWait))
             return nullptr;
         // RAW/hazard and global credit-drain waits are real elapsed time.
         int realWait = fallbackWait;
@@ -2869,8 +2933,10 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
             // window. It can issue later than that (a predecessor was held, an SCC chain, an open
             // barrier pair). Count the batches from here; the stage's planned end stays.
             dsSpread_.noteOpen(barrier->id, wmmaIssuedCountThisRegion_);
-            if (queueReset)
+            if (queueReset) {
                 wmmaQueueFillPending_ = wmmaQueueOn() && loopQueueFillPolicy_.value_or(false);
+                decideWmmaQueueFill();
+            }
             PASS_DEBUG(std::cerr << "[DAG CDNA5 pickOne] barrier dagId=" << barrier->id
                                  << " promoted=" << (promotedPhase_ == PromotePhase::Barrier)
                                  << "\n";
@@ -3231,6 +3297,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
 
     // The queue starts empty at the loop header's first WMMA region and in a region cut by a
     // barrier wait: fill it first. The loop-head deferral wins over the fill.
+    bool queueResetAtStart = false;
     if (wmmaQueueOn() && hasWMMAInRegion_) {
         const bool headerStart =
             headerFillPending_ && loop && loop->headerBB == blockBegin->getParent();
@@ -3240,6 +3307,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             afterWait = prev != nullptr && isBarrierWait(*prev);
         }
         if (headerStart) headerFillPending_ = false;
+        queueResetAtStart = headerStart || afterWait;
         const bool resetCandidate = (headerStart || afterWait) && !deferHeadBalanceThisRegion_;
         wmmaQueueFillPending_ =
             resetCandidate && (headerStart || loopQueueFillPolicy_.value_or(false));
@@ -3520,8 +3588,29 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         // before moves later by whatever separation is left.
         // The two groups keep one window apart for the tensor load.
         const int separationSlack = 1;
+        // `WAR -> tensor_load -> RAW` is one ring's refill cycle. Two barriers that name no
+        // common ring are not that pair, and ordering them only invents a cross-operand
+        // dependency. Without GIR storage rings nothing is known, so every pair stays eligible.
+        const auto ringsOf = [&](const BarrierGroupThresholdSummary& group) {
+            std::unordered_set<int> rings;
+            if (deps.storageRing == nullptr) return rings;
+            for (StinkyInstruction* barrier : group.barriers)
+                for (uint32_t token : pseudoTokens(*barrier)) {
+                    auto ring = deps.storageRing->find(static_cast<int>(token));
+                    if (ring != deps.storageRing->end()) rings.insert(ring->second);
+                }
+            return rings;
+        };
+        const auto shareARing = [&](const std::unordered_set<int>& after,
+                                    const std::unordered_set<int>& before) {
+            if (after.empty() || before.empty()) return true;
+            return std::any_of(after.begin(), after.end(),
+                               [&](int ring) { return before.count(ring) != 0; });
+        };
         for (auto& afterGroup : exclusiveAfterGroups) {
+            const std::unordered_set<int> afterRings = ringsOf(afterGroup);
             for (auto& beforeGroup : exclusiveBeforeGroups) {
+                if (!shareARing(afterRings, ringsOf(beforeGroup))) continue;
                 // separationSlack is a gap between the two thresholds, so the
                 // claim windows themselves stay unchanged.
                 // Extra gap so a tensor load is not issued next to the
@@ -4261,6 +4350,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     if (wmmaQueueFillPending_ && !loopQueueFillPolicy_.has_value())
         loopQueueFillPolicy_ = loopHeadQueueFillPolicyAllowsBurst();
     if (wmmaQueueFillPending_) wmmaQueueFillPending_ = *loopQueueFillPolicy_;
+    if (queueResetAtStart) decideWmmaQueueFill();
     lockDsReadOrder();
     lockWmmaOrder();
 
