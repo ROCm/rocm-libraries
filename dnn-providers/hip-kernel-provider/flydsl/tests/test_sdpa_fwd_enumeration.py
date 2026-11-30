@@ -7,10 +7,12 @@ The runtime enumerates an unslotted engine's candidates for a graph and refuses 
 in which two kernels have the same tuple of UED knob values (``GenericPlanBuilder``, "Ambiguous
 enrolled knob tuple"). ``gen_descriptors.FORWARD_ALTERNATIVE_KNOBS`` lists, per forward engine, the
 graph-determined fields that tell apart the kernels serving one graph; the generator turns them
-into knobs. ``TestFlydslSdpaCdnaKnobTuples`` and ``TestFlydslSdpaCdnaDualwaveKnobTuples`` (a census
-over the shipped kernels and a graph set) check that the tuples are distinct; these tests hold the
-dict to the shipped UEDs and KMDs,
-which need no ``dvc pull``.
+into knobs. The ``Test<Engine>KnobTuples`` census suites (``TestFlydslSdpaCdnaKnobTuples``,
+``TestFlydslSdpaCdnaDualwaveKnobTuples``, ``TestFlydslSdpaAiwKnobTuples``,
+``TestFlydslSdpaRdnaKnobTuples`` and ``TestFlydslSdpaRdnaDecodeKnobTuples``: a census over the
+shipped kernels and a graph set) check that the tuples are distinct; these tests hold the dict to
+the shipped UEDs and KMDs, which need no ``dvc pull``. ``sdpa_cdna_decode`` has no entry: no graph
+has two candidates.
 """
 
 from __future__ import annotations
@@ -36,7 +38,13 @@ def _load(op: str, suffix: str) -> dict:
 
 
 def test_there_are_forward_engines_to_check() -> None:
-    assert FORWARD_OPS == ["sdpa_cdna", "sdpa_cdna_dualwave"]
+    assert FORWARD_OPS == [
+        "sdpa_aiw",
+        "sdpa_cdna",
+        "sdpa_cdna_dualwave",
+        "sdpa_rdna",
+        "sdpa_rdna_decode",
+    ]
 
 
 @pytest.mark.parametrize("op", FORWARD_OPS)

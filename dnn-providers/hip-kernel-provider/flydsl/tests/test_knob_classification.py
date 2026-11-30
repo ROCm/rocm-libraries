@@ -164,10 +164,21 @@ def test_the_alternative_knobs_are_graph_determined_alternatives_never_feature_f
 def test_the_forward_alternative_knobs_are_graph_determined_alternatives_of_the_forward_engines() -> (
     None
 ):
-    features = {"dtype", "causal", "has_dropout", "has_bias", "reduce_symbol", "sink"}
+    features = {
+        "dtype",
+        "causal",
+        "has_dropout",
+        "has_bias",
+        "has_sink",
+        "reduce_symbol",
+        "sink",
+    }
     assert set(gen_descriptors.FORWARD_ALTERNATIVE_KNOBS) == {
+        "sdpa_aiw",
         "sdpa_cdna",
         "sdpa_cdna_dualwave",
+        "sdpa_rdna",
+        "sdpa_rdna_decode",
     }
     for op, fields in gen_descriptors.FORWARD_ALTERNATIVE_KNOBS.items():
         assert fields <= gen_descriptors.GRAPH_DETERMINED_FIELDS, op

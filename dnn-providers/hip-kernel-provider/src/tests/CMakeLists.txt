@@ -467,6 +467,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortySevenSlotSignature
         )
+        # Standard tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna}
+            SUITES TestFlydslSdpaRdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw)
         hkp_register_census_tests(
@@ -478,6 +487,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
                 EveryKernelDeclaresTheFiftySlotSignature
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw}
+            SUITES TestFlydslSdpaAiwKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
@@ -623,6 +640,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortyFourSlotSignature
                 DeclaresItsNumericalNotes
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna_decode}
+            SUITES TestFlydslSdpaRdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     # The trained models of every FlyDSL engine, over every architecture a FlyDSL op ships

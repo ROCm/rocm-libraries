@@ -286,7 +286,7 @@ SHAPE_KNOBS = {"N", "head_dim", "head_dim_v"}
 # graphs a row serves) say which graphs an object serves. The matchers keep
 # reading all of them; the ones several kernels of an SDPA op share a graph on
 # are also knobs of that op (ALTERNATIVE_KNOBS for the backward ops,
-# FORWARD_ALTERNATIVE_KNOBS for the forward CDNA engines).
+# FORWARD_ALTERNATIVE_KNOBS for the forward engines).
 GRAPH_DETERMINED_FIELDS = {
     "N",
     "dtype",
@@ -385,23 +385,29 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 # engine that serve one graph differ in them. Same rule as ALTERNATIVE_KNOBS, kept apart because the
 # backward enumeration tests parametrize over ALTERNATIVE_KNOBS and require backward-only keys.
 # The forward engines' candidates are every kernel the graph and kernel matchers accept, and
-# `tests/test_sdpa_fwd_enumeration.py` and the census suites `TestFlydslSdpaCdnaKnobTuples` and
-# `TestFlydslSdpaCdnaDualwaveKnobTuples` check the sets. Per engine, the values the kernels serving
-# one graph differ in are:
+# `tests/test_sdpa_fwd_enumeration.py` and the `Test<Engine>KnobTuples` census suites (one per engine
+# below) check the sets. Per engine, the values the kernels serving one graph differ in are:
 #   head_dim       the Q/K head dim an object is built for: a graph is served by its own tile and
-#                  by a wider one (gfx90a and gfx942 separate the Dv != D classes by it)
-#   head_dim_v     the V head dim an object is built for (gfx950 separates the Dv != D classes by it)
+#                  by a wider or generic one (on `sdpa_cdna`, gfx90a and gfx942 separate the
+#                  Dv != D classes by it)
+#   head_dim_v     (`sdpa_cdna`) the V head dim an object is built for (gfx950 separates the
+#                  Dv != D classes by it)
+#   head_dim_max   (`sdpa_aiw`, `sdpa_rdna`) the widest head dim a generic object serves: several
+#                  generic tiers serve one graph
 #   qk_mask        an object that masks Q/K columns beyond the head dim and an exact-width one
 #   kv_align       a key-aligned and an any-key-length object
 #   bias_kstrided  a vectorized and a key-strided bias object
 #   any_diagonal   (dual-wave) an object for a zero diagonal offset and one for any offset
 # Each set is the smallest that separates every pair of kernels serving one graph on every shipped
-# arch.
+# arch. `sdpa_cdna_decode` has no entry: no graph has two candidates.
 FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_cdna": frozenset(
         {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}
     ),
     "sdpa_cdna_dualwave": frozenset({"any_diagonal"}),
+    "sdpa_aiw": frozenset({"head_dim", "head_dim_max", "bias_kstrided"}),
+    "sdpa_rdna": frozenset({"head_dim", "head_dim_max"}),
+    "sdpa_rdna_decode": frozenset({"head_dim"}),
 }
 
 

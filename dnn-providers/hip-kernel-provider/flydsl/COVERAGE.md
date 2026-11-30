@@ -1606,16 +1606,29 @@ the two measured the same, and only `any_diagonal` 1 ships.
 
 Several kernels of one engine can serve the same graph (a wider tile beside the exact one, a
 key-aligned object beside the any-length one, a vectorized bias beside a key-strided one), so
-the runtime needs each candidate to have a distinct knob tuple. `sdpa_cdna` and
-`sdpa_cdna_dualwave` enrol the graph-determined fields that tell those kernels apart as knobs,
-in the generator's `FORWARD_ALTERNATIVE_KNOBS`: `head_dim`, `head_dim_v`, `qk_mask`,
-`kv_align` and `bias_kstrided` for `sdpa_cdna`, and `any_diagonal` for `sdpa_cdna_dualwave`. Each set is the smallest that
-separates every pair on every shipped arch; no feature field (`has_dropout`, `v_mask`) is
-needed. The fields stay in the kernel matchers, and the unique ids, bindings and objects do not
-change. The other forward engines' knob tuples are not yet censused. Tested: `TestFlydslSdpaCdnaKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` and
-`TestFlydslSdpaCdnaDualwaveKnobTuples.EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph
-class of the census, per arch; their census entries run in the standard tier, the other census
-entries in quick), and `flydsl/tests/test_sdpa_fwd_enumeration.py`.
+the runtime needs each candidate to have a distinct knob tuple. The forward engines whose
+kernels collide enrol the graph-determined fields that tell those kernels apart as knobs, in the
+generator's `FORWARD_ALTERNATIVE_KNOBS`:
+
+| Engine | Added knobs |
+|---|---|
+| `sdpa_cdna` | `head_dim`, `head_dim_v`, `qk_mask`, `kv_align`, `bias_kstrided` |
+| `sdpa_cdna_dualwave` | `any_diagonal` |
+| `sdpa_aiw` | `head_dim`, `head_dim_max`, `bias_kstrided` |
+| `sdpa_rdna` | `head_dim`, `head_dim_max` |
+| `sdpa_rdna_decode` | `head_dim` |
+
+Each set is the smallest that separates every pair on every shipped arch; no feature field
+(`has_dropout`, `v_mask`) is needed. On `sdpa_aiw`, `sdpa_rdna` and `sdpa_rdna_decode`
+`head_dim_v` separates the same pairs as `head_dim` (the exact objects carry both, the
+generic ones neither), and `head_dim` is the one enrolled. `sdpa_cdna_decode` has no entry: no
+graph of the census has two candidates. The fields stay in the kernel matchers, and the unique
+ids, bindings and objects do not change. Tested: the `Test<Engine>KnobTuples` suites
+(`TestFlydslSdpaCdnaKnobTuples`, `TestFlydslSdpaCdnaDualwaveKnobTuples`,
+`TestFlydslSdpaAiwKnobTuples`, `TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`),
+each with `EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per
+arch; their census entries run in the standard tier, the other census entries in quick), and
+`flydsl/tests/test_sdpa_fwd_enumeration.py`.
 
 Each tensor is passed as FlyDSL's
 `fx.Tensor`: an 8-byte pointer followed by a 40-byte by-value layout (four i32
