@@ -157,8 +157,8 @@ namespace
                   HIPBLAS_STATUS_INVALID_VALUE);
     }
 
-    // A new settable attribute fails here until it is added to settableAttributes(), so
-    // its getter is tested by the round trip above.
+    // A new attribute whose setter accepts zero bytes fails here until it is added to
+    // settableAttributes(), so its getter is tested by the round trip above.
     TEST_F(HostUnitMatmulDescAttribute, smoke_EverySettableAttributeIsInTheRoundTripTable)
     {
         const auto cases = settableAttributes();
