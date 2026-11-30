@@ -903,7 +903,7 @@ if(ROCKE_INSTALL_TESTS)
              "add_test(rocke_author_expr_parity python \"${_rocke_author_tests}/reference.py\" \"${_rocke_author_exe}\")\n"
              "set_tests_properties(rocke_author_expr_parity PROPERTIES LABELS \"ckc;python;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
              "add_test(rocke_author_expr_numeric python \"${_rocke_author_tests}/check_numeric.py\" \"${_rocke_author_exe}\")\n"
-             "set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS \"ckc;python;gpu;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})\n")
+             "set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS \"ckc;python;gpu;scheduled\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})\n")
     endif()
 
     # The engine modules and the shared engine the build made load from the

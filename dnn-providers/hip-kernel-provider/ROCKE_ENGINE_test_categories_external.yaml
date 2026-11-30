@@ -184,14 +184,23 @@ test_categories:
       - "generated-artifact"
 
   author-standard:
-    description: "rocKE public C++ authoring, parity and device checks"
+    description: "rocKE public C++ authoring and parity checks"
     test_patterns:
       - "rocke_author_expr"
       - "rocke_author_expr_parity"
-      - "rocke_author_expr_numeric"
       - "rocke_author_expr_native"
     labels:
       - "standard"
+      - "comprehensive"
+      - "full"
+      - "ckc"
+      - "hip-kernel-provider"
+
+  author-scheduled:
+    description: "rocKE C++ numerical gates requiring gfx950, comprehensive and full"
+    test_patterns:
+      - "rocke_author_expr_numeric"
+    labels:
       - "comprehensive"
       - "full"
       - "ckc"

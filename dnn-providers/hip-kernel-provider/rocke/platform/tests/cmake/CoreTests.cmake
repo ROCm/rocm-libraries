@@ -198,8 +198,8 @@ if(BUILD_TESTING)
     set_tests_properties(rocke_author_expr_parity rocke_author_expr_numeric PROPERTIES
                          ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python")
     set_tests_properties(rocke_author_expr_parity PROPERTIES LABELS "ckc;python;host;standard" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
-    set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS "ckc;python;gpu;standard"
-                         SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+    set_tests_properties(rocke_author_expr_numeric PROPERTIES LABELS "ckc;python;gpu;scheduled"
+                         SKIP_RETURN_CODE 77 RESOURCE_LOCK ${_ROCKE_INSTALLED_GPU_RESOURCE_LOCK} TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
   else()
     message(WARNING
             "rocKE: Python3 interpreter not found; the Python-driven build-tree "
