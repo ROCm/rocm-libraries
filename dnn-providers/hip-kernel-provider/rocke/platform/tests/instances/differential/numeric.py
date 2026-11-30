@@ -1430,12 +1430,18 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
     batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(dim=(0, 2, 3))
     if cfg.training:
         mean_use, var_use = batch_mean, batch_var
+        # RunningVar tracks the UNBIASED (Bessel-corrected) batch variance,
+        # same as PyTorch/MIOpen -- normalization itself still uses the
+        # biased `batch_var` above (`var_use`), only the EMA fed into
+        # RunningVar is rescaled by n/(n-1) (n = N*H*W).
+        n = cfg.n * cfg.h * cfg.w
+        batch_var_unbiased = batch_var * (n / (n - 1)) if n > 1 else batch_var
         ref_running_mean = (
             1.0 - cfg.momentum
         ) * running_mean_in + cfg.momentum * batch_mean
         ref_running_var = (
             1.0 - cfg.momentum
-        ) * running_var_in + cfg.momentum * batch_var
+        ) * running_var_in + cfg.momentum * batch_var_unbiased
     else:
         mean_use, var_use = running_mean_in, running_var_in
 

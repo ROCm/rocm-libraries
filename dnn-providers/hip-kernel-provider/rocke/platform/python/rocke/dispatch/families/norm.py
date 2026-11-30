@@ -28,18 +28,15 @@ target arch.
 Priority order (see :data:`_VEC_PRIORITY` / :data:`_BLOCK_SIZE_PRIORITY`):
 widest ``vec`` first, then ``block_size`` in sweet-spot order
 ``256, 128, 512, 64, 1024``. This replaced a "largest block_size first, then
-widest vec" rule that measured worse on every one of 8 representative
-shapes checked (both kinds, both dtypes, rows/cols from 256x256 to
-4096x8192): a full-occupancy CTA (``block_size=1024``) consistently loses to
-a narrower one, because the extra LDS a bigger block's Welford buffers need
-lowers the number of CTAs resident per CU. ``block_size=256``/``128`` won or
-tied-within-noise everywhere tested; the previous rule's own pick
-(``block_size=1024`` or the largest legal size) was never the fastest
-candidate measured and was up to ~1.48x slower (rows=2048, cols=1024, f16:
-``b512_v2`` vs ``b64_v8``). ``block_size=64`` alone is not a safe
-replacement either -- it was ~7.7% slower than ``b256_v8`` at
-rows=4096, cols=8192 -- hence the explicit sweet-spot order rather than
-"smallest first".
+widest vec" rule that measured worse across a range of representative shapes
+(both kinds, both dtypes, small to large rows/cols): a full-occupancy CTA
+(``block_size=1024``) consistently loses to a narrower one, because the extra
+LDS a bigger block's Welford buffers need lowers the number of CTAs resident
+per CU. ``block_size=256``/``128`` won or tied-within-noise everywhere tested;
+the previous rule's own pick (``block_size=1024`` or the largest legal size)
+was never the fastest candidate measured and was not consistently competitive
+across the measured shapes. ``block_size=64`` alone is not a safe replacement
+either, hence the explicit sweet-spot order rather than "smallest first".
 """
 
 from __future__ import annotations

@@ -272,6 +272,9 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     # body's og-loop (N // NG, computed at runtime) needs no masking for
     # it, it just must never be dispatched against an N it doesn't divide.
 
+    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
+        return False, f"wave_size {spec.wave_size} must be a positive power of two"
+
     if spec.fast_reduce and not spec.training:
         return False, "fast_reduce requires training=True (inference has no reduction to speed up)"
     if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
@@ -529,7 +532,19 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     count_val = b.fadd(
                         b.const_f32(float(N * ept_row_main)), tail_count_p
                     )
-                    mean_p = b.fdiv(sum_p, count_val)
+                    # A thread whose tail lanes are all masked out (possible
+                    # when HW < BS) gets a real count_val of 0 -- sum_p is
+                    # correctly 0 for it too, but sum_p/count_val would be a
+                    # literal 0/0 = NaN that poisons the block merge below
+                    # even at weight 0 (its delta term is NaN * 0 = NaN, not
+                    # 0). Dividing by max(count_val, 1) instead keeps every
+                    # real (count>=1) thread's mean_p untouched and gives a
+                    # 0-count thread a harmless, finite mean_p=0/1=0 -- the
+                    # merge still uses the REAL (possibly-zero) count_val as
+                    # that thread's weight, so it contributes nothing either
+                    # way.
+                    count_safe = b.fmax(count_val, b.const_f32(1.0))
+                    mean_p = b.fdiv(sum_p, count_safe)
                 else:
                     # Byte-identical to the pre-tail-support emission: two
                     # independent ``b.const_f32(count_p)`` calls (one folded
@@ -543,11 +558,12 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
+                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
                     mean, var = welford_block_reduce_stable_wave_prologue(
                         b,
                         mean_p,
                         m2_p,
-                        count_val if tail_chunks else b.const_f32(count_p),
+                        welford_count,
                         lds_mean,
                         lds_m2,
                         lds_count,
@@ -556,11 +572,12 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         wave_size=spec.wave_size,
                     )
                 else:
+                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
                     mean, var = welford_block_reduce_stable(
                         b,
                         mean_p,
                         m2_p,
-                        count_val if tail_chunks else b.const_f32(count_p),
+                        welford_count,
                         lds_mean,
                         lds_m2,
                         lds_count,
@@ -575,8 +592,16 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     new_running_mean = b.fadd(
                         b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
                     )
+                    # RunningVar tracks the unbiased (Bessel-corrected)
+                    # variance, matching PyTorch/MIOpen training semantics;
+                    # `var` itself stays the biased Welford variance used
+                    # for normalization (inv_std below).
+                    count_minus_1 = b.fmax(
+                        b.fsub(welford_count, b.const_f32(1.0)), b.const_f32(1.0)
+                    )
+                    var_unbiased = b.fmul(var, b.fdiv(welford_count, count_minus_1))
                     new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var)
+                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
                     )
                     b.global_store(RunningMean, channel, new_running_mean)
                     b.global_store(RunningVar, channel, new_running_var)
@@ -819,8 +844,16 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     new_running_mean = b.fadd(
                         b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
                     )
+                    # RunningVar tracks the unbiased (Bessel-corrected)
+                    # variance, matching PyTorch/MIOpen training semantics;
+                    # `var` itself stays the biased Welford variance used
+                    # for normalization (inv_std below).
+                    count_minus_1 = b.fmax(
+                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
+                    )
+                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
                     new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var)
+                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
                     )
                     b.global_store(RunningMean, channel, new_running_mean)
                     b.global_store(RunningVar, channel, new_running_var)
@@ -1110,7 +1143,18 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 main_per_thread_total = b.mul(p_n, b.mul(trip_count, b.const_i32(VEC)))
                 count_val = b.fadd(b.sitofp_f32(main_per_thread_total), tail_count_p)
 
-                mean_p = b.fdiv(sum_p, count_val)
+                # A thread whose lanes are all masked out of the runtime HW
+                # span (possible when runtime HW < BS) gets a real count_val
+                # of 0 -- sum_p is correctly 0 for it too, but sum_p/count_val
+                # would be a literal 0/0 = NaN that poisons the block merge
+                # below even at weight 0 (its delta term is NaN * 0 = NaN,
+                # not 0). Dividing by max(count_val, 1) instead keeps every
+                # real (count>=1) thread's mean_p untouched and gives a
+                # 0-count thread a harmless, finite mean_p=0/1=0 -- the merge
+                # still uses the REAL (possibly-zero) count_val as that
+                # thread's weight, so it contributes nothing either way.
+                count_safe = b.fmax(count_val, b.const_f32(1.0))
+                mean_p = b.fdiv(sum_p, count_safe)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
@@ -1138,8 +1182,16 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     new_running_mean = b.fadd(
                         b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
                     )
+                    # RunningVar tracks the unbiased (Bessel-corrected)
+                    # variance, matching PyTorch/MIOpen training semantics;
+                    # `var` itself stays the biased Welford variance used
+                    # for normalization (inv_std below).
+                    count_minus_1 = b.fmax(
+                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
+                    )
+                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
                     new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var)
+                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
                     )
                     b.global_store(RunningMean, channel, new_running_mean)
                     b.global_store(RunningVar, channel, new_running_var)
@@ -1314,8 +1366,16 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     new_running_mean = b.fadd(
                         b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
                     )
+                    # RunningVar tracks the unbiased (Bessel-corrected)
+                    # variance, matching PyTorch/MIOpen training semantics;
+                    # `var` itself stays the biased Welford variance used
+                    # for normalization (inv_std below).
+                    count_minus_1 = b.fmax(
+                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
+                    )
+                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
                     new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var)
+                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
                     )
                     b.global_store(RunningMean, channel, new_running_mean)
                     b.global_store(RunningVar, channel, new_running_var)
@@ -1864,8 +1924,19 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
             new_running_mean = b.fadd(
                 b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
             )
+            # RunningVar tracks the unbiased (Bessel-corrected) variance,
+            # matching PyTorch/MIOpen training semantics; `var` itself stays
+            # the biased Welford variance used for normalization (inv_std
+            # below). The merged element count for this channel is the full
+            # compile-time-known N*HW (the split-kernel merge only returns
+            # (mean, var), not the merged count).
+            full_count = b.const_f32(float(N * HW))
+            count_minus_1 = b.fmax(
+                b.fsub(full_count, b.const_f32(1.0)), b.const_f32(1.0)
+            )
+            var_unbiased = b.fmul(var, b.fdiv(full_count, count_minus_1))
             new_running_var = b.fadd(
-                b.fmul(one_minus_mom, old_var), b.fmul(momentum, var)
+                b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
             )
             b.global_store(RunningMean, channel, new_running_mean)
             b.global_store(RunningVar, channel, new_running_var)

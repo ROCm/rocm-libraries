@@ -549,7 +549,16 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
 
     main_per_thread = rocke_b_div(b, main_elems, rocke_b_const_i32(b, BS));
     count_p = rocke_b_fadd(b, rocke_b_sitofp_f32(b, main_per_thread), tail_count_p);
-    mean_p = rocke_b_fmul(b, sum_p, rocke_b_fdiv(b, rocke_b_const_f32(b, 1.0), count_p));
+    /* A thread whose tail lanes are all masked out of the runtime cols span
+     * (possible when runtime cols < BS) gets a real count_p of 0 -- dividing
+     * by max(count_p, 1) instead of count_p avoids a literal 1/0 = inf (and
+     * sum_p/count_p a 0/0 = NaN) that would otherwise poison the block merge
+     * below even at weight 0 (its delta term is NaN * 0 = NaN, not 0). The
+     * merge still uses the REAL count_p as that thread's weight. */
+    {
+        rocke_value_t* count_safe = rocke_b_fmax(b, count_p, rocke_b_const_f32(b, 1.0));
+        mean_p = rocke_b_fmul(b, sum_p, rocke_b_fdiv(b, rocke_b_const_f32(b, 1.0), count_safe));
+    }
     m2_p = rocke_b_fsub(b, sumsq_p, rocke_b_fmul(b, mean_p, sum_p));
 
     mean = NULL;

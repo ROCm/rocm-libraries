@@ -316,15 +316,14 @@ parity runs on the matching device and is not implied by the ✅ here.
     candidate vs. every registered `n_groups>1` candidate for the same
     shape: **no measurable win on the originally-targeted weak shape**
     (`n16c256h16w16`, inference, both dtypes — every candidate landed at the
-    ~0.0058ms measurement floor, indistinguishable from the default), nor on
+    measurement floor, indistinguishable from the default), nor on
     its small-grid variant (`n16c16h16w16`) or the larger-`H*W` neighbors
-    (`n16c256h32w32`, `n32c64h32w32`, `n16c128h32w32` — at most ~1.01-1.08x,
-    within noise, with several `n_groups>1` candidates measurably *worse*).
+    (`n16c256h32w32`, `n32c64h32w32`, `n16c128h32w32` — within noise,
+    with several `n_groups>1` candidates measurably *worse*).
     The lever **does** produce a real win when `N` is large enough to give
     each thread sub-group multiple `og` outer-loop iterations to amortize
     the decomposition over: `n64c256h16w16` (same `C`/`H`/`W`, `N` bumped
-    from 16 to 64) measured ~1.27x faster (`0.00836ms` default →
-    `0.00656ms` at `n_groups=4`). Like `channels_per_block`, this is correct,
+    from 16 to 64) measured faster at `n_groups=4`. Like `channels_per_block`, this is correct,
     GPU-numeric-verified infrastructure that does not pan out for the
     narrow shape it was built to target — the original weak case's
     bottleneck remains open — but it is a real, measured win for
