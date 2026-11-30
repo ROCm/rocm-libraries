@@ -39,16 +39,29 @@ if(Python3_FOUND)
     )
 
     # Configuring a project whose category YAML the parser rejects has to fail, with the
-    # parser's message. A warning would register the tests without their tier labels.
-    add_test(
-        NAME shared_ctest_invalid_config_is_fatal
-        COMMAND
-            ${CMAKE_COMMAND} -S "${CMAKE_CURRENT_LIST_DIR}/invalid_config_is_fatal" -B
-            "${CMAKE_CURRENT_BINARY_DIR}/invalid_config_is_fatal"
-            -DROCM_LIBRARIES_ROOT=${_rocm_libraries_root}
+    # parser's message, for every function that runs a parser. A warning would register
+    # the tests without their tier labels. expect_configure_failure.cmake checks the exit
+    # status as well as the message, which PASS_REGULAR_EXPRESSION would not.
+    set(
+        _invalid_config_cases
+        "gtest|Invalid test categories YAML"
+        "catch2|Invalid Catch2 test categories YAML"
+        "ctest|Invalid test categories YAML"
+        "ctest_names|Invalid test category names"
     )
-    set_tests_properties(
-        shared_ctest_invalid_config_is_fatal
-        PROPERTIES PASS_REGULAR_EXPRESSION "Invalid test categories YAML"
-    )
+    foreach(_case IN LISTS _invalid_config_cases)
+        string(REPLACE "|" ";" _case "${_case}")
+        list(GET _case 0 _api)
+        list(GET _case 1 _expected_error)
+        add_test(
+            NAME shared_ctest_invalid_config_is_fatal_${_api}
+            COMMAND
+                ${CMAKE_COMMAND}
+                -DFIXTURE_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}/invalid_config_is_fatal
+                -DFIXTURE_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/invalid_config_is_fatal_${_api}
+                -DROCM_LIBRARIES_ROOT=${_rocm_libraries_root} -DCATEGORY_API=${_api}
+                "-DEXPECTED_ERROR=${_expected_error}" -P
+                "${CMAKE_CURRENT_LIST_DIR}/expect_configure_failure.cmake"
+        )
+    endforeach()
 endif()

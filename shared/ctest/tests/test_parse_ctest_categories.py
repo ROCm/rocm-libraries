@@ -15,6 +15,10 @@ _CTEST_DIR = _TESTS_DIR.parent
 sys.path.insert(0, str(_CTEST_DIR))
 import parse_ctest_categories as pcc  # noqa: E402
 
+# The status TestCategories.cmake turns into a configure error. Written as a literal on
+# purpose: comparing with the parser's own constant would pass if both drifted from CMake.
+_INVALID_CONFIG_STATUS = 2
+
 # `.*` is the shape that needs exclude_tests: every test is a candidate and one
 # entry must be left out. The other categories show that skipping is per category.
 CATEGORIES = {
@@ -162,19 +166,25 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
 
     def test_yaml_syntax_error(self):
         result = self._run("quick: [unterminated\n")
-        self.assertEqual(result.returncode, pcc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("Invalid YAML syntax", result.stderr)
 
     def test_top_level_that_is_not_a_mapping(self):
-        result = self._run("- quick\n- standard\n")
-        self.assertEqual(result.returncode, pcc.EXIT_INVALID_CONFIG)
-        self.assertIn("must contain a mapping", result.stderr)
+        for name, text in (
+            ("empty", ""),
+            ("only comments", "# nothing here\n"),
+            ("list", "- quick\n- standard\n"),
+        ):
+            with self.subTest(name=name):
+                result = self._run(text)
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn("must contain a mapping", result.stderr)
 
     def test_invalid_regular_expression_when_expanded_against_known_tests(self):
         result = self._run(
             "quick:\n  test_patterns: ['(unclosed.*']\n", "--explicit-tests", "a;b"
         )
-        self.assertEqual(result.returncode, pcc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("invalid regular expression", result.stderr)
 
     def test_valid_yaml_exits_zero(self):

@@ -19,6 +19,10 @@ _PARSER = _CTEST_DIR / "parse_test_categories.py"
 sys.path.insert(0, str(_CTEST_DIR))
 import parse_test_categories as ptc  # noqa: E402
 
+# The status TestCategories.cmake turns into a configure error. Written as a literal on
+# purpose: comparing with the parser's own constant would pass if both drifted from CMake.
+_INVALID_CONFIG_STATUS = 2
+
 MINIMAL_YAML = """
 test_categories:
   quick:
@@ -308,19 +312,24 @@ class TestValidation(unittest.TestCase):
         self.assertIsNone(ptc.validate_gtest_pattern("*pre_checkin*"))
 
     def test_validate_config_requires_patterns_or_yaml(self):
-        errors = ptc.validate_config(
-            {"quick": {"labels": ["quick"]}}, None, False, True
-        )
+        errors = ptc.validate_config({"quick": {"labels": ["quick"]}}, None)
         self.assertTrue(any("test_patterns and/or test_yaml" in e for e in errors))
 
     def test_validate_config_accepts_test_yaml_only(self):
         errors = ptc.validate_config(
-            {"quick": {"test_yaml": "smoke.yaml", "labels": ["quick"]}},
-            None,
-            False,
-            True,
+            {"quick": {"test_yaml": "smoke.yaml", "labels": ["quick"]}}, None
         )
         self.assertEqual(errors, [])
+
+    def test_validate_config_checks_os_specific_excludes_for_every_host(self):
+        for key in ("exclude", "exclude_windows", "exclude_linux"):
+            with self.subTest(key=key):
+                errors = ptc.validate_config(
+                    {"quick": {"test_patterns": ["*quick*"], key: ["Bad?Pattern"]}},
+                    None,
+                )
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{key}: Invalid gtest pattern", errors[0])
 
     def test_parse_exclude_gpu_key(self):
         self.assertEqual(
@@ -458,20 +467,44 @@ class TestCliIntegration(unittest.TestCase):
 
     def test_cli_invalid_yaml_exits_with_invalid_config_status(self):
         result, _ = self._run_parser("test_categories:\n  bad:\n    labels: [quick]\n")
-        self.assertEqual(result.returncode, ptc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("validation error", result.stderr)
 
     def test_cli_invalid_gtest_pattern_exits_with_invalid_config_status(self):
         result, _ = self._run_parser(
             "test_categories:\n  quick:\n    test_patterns: ['Suite?.Test']\n"
         )
-        self.assertEqual(result.returncode, ptc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("Invalid gtest pattern", result.stderr)
+
+    def test_cli_invalid_os_specific_exclude_exits_with_invalid_config_status(self):
+        # One of the two lists names the other OS; both have to be rejected on any host.
+        for key in ("exclude_windows", "exclude_linux"):
+            with self.subTest(key=key):
+                result, _ = self._run_parser(
+                    "test_categories:\n  quick:\n    test_patterns: ['*quick*']\n"
+                    f"    {key}: ['Bad?Pattern']\n"
+                )
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(f"{key}: Invalid gtest pattern", result.stderr)
 
     def test_cli_yaml_syntax_error_exits_with_invalid_config_status(self):
         result, _ = self._run_parser("test_categories: [unterminated\n")
-        self.assertEqual(result.returncode, ptc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("Invalid YAML syntax", result.stderr)
+
+    def test_cli_top_level_that_is_not_a_mapping_exits_with_invalid_config_status(
+        self,
+    ):
+        for name, text in (
+            ("empty", ""),
+            ("only comments", "# nothing here\n"),
+            ("list", "- quick\n"),
+        ):
+            with self.subTest(name=name):
+                result, _ = self._run_parser(text)
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn("must contain a mapping", result.stderr)
 
     def test_cli_missing_yaml_file_is_not_an_invalid_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -494,14 +527,14 @@ class TestCliIntegration(unittest.TestCase):
         result, _ = self._run_parser(
             PATTERNS_ONLY_YAML, "--environment", "not-a-kv-pair"
         )
-        self.assertEqual(result.returncode, ptc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("invalid --environment value", result.stderr)
 
     def test_cli_invalid_additional_label_exits_with_invalid_config_status(self):
         result, _ = self._run_parser(
             PATTERNS_ONLY_YAML, "--additional-label", "bad;label"
         )
-        self.assertEqual(result.returncode, ptc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("invalid --additional-label value", result.stderr)
 
     @staticmethod

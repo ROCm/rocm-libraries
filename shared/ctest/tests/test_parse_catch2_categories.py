@@ -13,6 +13,21 @@ _PARSER = _CTEST_DIR / "parse_catch2_categories.py"
 sys.path.insert(0, str(_CTEST_DIR))
 import parse_catch2_categories as pcc  # noqa: E402
 
+# The status TestCategories.cmake turns into a configure error. Written as a literal on
+# purpose: comparing with the parser's own constant would pass if both drifted from CMake.
+_INVALID_CONFIG_STATUS = 2
+
+
+class TestValidateCategories(unittest.TestCase):
+    def test_os_specific_exclude_tags_are_checked_for_every_host(self):
+        for key in ("exclude_tags", "exclude_tags_windows", "exclude_tags_linux"):
+            with self.subTest(key=key):
+                errors = pcc.validate_categories(
+                    {"quick": {"test_tags": ["[smoke]"], key: ["not a tag"]}}
+                )
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{key}: Invalid tag syntax", errors[0])
+
 
 class TestInvalidConfigExitStatus(unittest.TestCase):
     def _run(self, yaml_text):
@@ -28,13 +43,35 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
 
     def test_invalid_tag(self):
         result = self._run("test_categories:\n  quick:\n    test_tags: ['not a tag']\n")
-        self.assertEqual(result.returncode, pcc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("validation error", result.stderr)
+
+    def test_invalid_os_specific_exclude_tag(self):
+        # One of the two lists names the other OS; both have to be rejected on any host.
+        for key in ("exclude_tags_windows", "exclude_tags_linux"):
+            with self.subTest(key=key):
+                result = self._run(
+                    "test_categories:\n  quick:\n    test_tags: ['[smoke]']\n"
+                    f"    {key}: ['not a tag']\n"
+                )
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(f"{key}: Invalid tag syntax", result.stderr)
 
     def test_yaml_syntax_error(self):
         result = self._run("test_categories: [unterminated\n")
-        self.assertEqual(result.returncode, pcc.EXIT_INVALID_CONFIG)
+        self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
         self.assertIn("Invalid YAML syntax", result.stderr)
+
+    def test_top_level_that_is_not_a_mapping(self):
+        for name, text in (
+            ("empty", ""),
+            ("only comments", "# nothing here\n"),
+            ("list", "- quick\n"),
+        ):
+            with self.subTest(name=name):
+                result = self._run(text)
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn("must contain a mapping", result.stderr)
 
     def test_missing_yaml_file_is_not_an_invalid_config(self):
         with tempfile.TemporaryDirectory() as directory:

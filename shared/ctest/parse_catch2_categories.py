@@ -47,12 +47,14 @@ def validate_identifier(value):
     return None
 
 
-def validate_categories(categories, is_windows, is_linux):
+def validate_categories(categories):
     """Validate all category names, tags, and labels.
 
     Returns a list of error message strings; empty if everything is valid.
     All validation issues are collected so the caller can report them at once
-    rather than failing on the first one.
+    rather than failing on the first one. The OS-specific exclude tag lists are
+    validated on every host, so a typo in ``exclude_tags_windows`` fails the
+    configure on Linux too.
     """
     errors = []
 
@@ -75,24 +77,20 @@ def validate_categories(categories, is_windows, is_linux):
             continue
 
         test_tags = category_info.get("test_tags", []) or []
-        exclude_tags = category_info.get("exclude_tags", []) or []
-        if is_windows:
-            exclude_tags = exclude_tags + (
-                category_info.get("exclude_tags_windows", []) or []
-            )
-        if is_linux:
-            exclude_tags = exclude_tags + (
-                category_info.get("exclude_tags_linux", []) or []
-            )
 
         for tag in test_tags:
             err = validate_tag(tag)
             if err is not None:
                 errors.append(f"category {category_name!r} test_tags: {err}")
-        for tag in exclude_tags:
-            err = validate_tag(tag)
-            if err is not None:
-                errors.append(f"category {category_name!r} exclude_tags: {err}")
+        for exclude_key in (
+            "exclude_tags",
+            "exclude_tags_windows",
+            "exclude_tags_linux",
+        ):
+            for tag in category_info.get(exclude_key, []) or []:
+                err = validate_tag(tag)
+                if err is not None:
+                    errors.append(f"category {category_name!r} {exclude_key}: {err}")
 
         for label in category_info.get("labels", []) or []:
             err = validate_identifier(label)
@@ -105,12 +103,21 @@ def validate_categories(categories, is_windows, is_linux):
 def load_yaml(yaml_file):
     """Load and parse a YAML file, exiting with a descriptive error on failure.
 
-    Invalid YAML syntax exits with EXIT_INVALID_CONFIG; a missing or unreadable file
+    Invalid YAML syntax, and a top level that is not a mapping (an empty file, only
+    comments, a list), exit with EXIT_INVALID_CONFIG; a missing or unreadable file
     exits with 1.
     """
     try:
         with open(yaml_file, "r") as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            print(
+                f"Error: {yaml_file} must contain a mapping, got "
+                f"{type(config).__name__}",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_INVALID_CONFIG)
+        return config
     except FileNotFoundError:
         print(f"Error: YAML file not found: {yaml_file}", file=sys.stderr)
     except PermissionError:
@@ -219,7 +226,7 @@ def main():
 
         # Validate the categories before generating CMake code.
         # If validation fails, no partial or intermediate CMake file will be written.
-        validation_errors = validate_categories(categories, is_windows, is_linux)
+        validation_errors = validate_categories(categories)
         if validation_errors:
             print(
                 f"Error: {len(validation_errors)} validation error(s) in {yaml_file}:",
