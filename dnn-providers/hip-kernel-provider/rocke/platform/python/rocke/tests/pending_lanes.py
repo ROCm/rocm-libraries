@@ -1681,10 +1681,6 @@ _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-_LLVM_24_CI = Compilers(llvm_major=24, llvm_commits=(_LLVM_24_CI_COMMIT,))
-_LLVM_24_ROCM_INSTALL = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)
-)
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
 _SPILL_RETUNE_ISSUE = "AICK-3472"
@@ -1914,33 +1910,6 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "2026-12-18",
         "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
         "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
-    ),
-    *_quarantined(
-        _SGPR_SPLIT_SPILL_ISSUE,
-        "built by the LLVM 24 compiler a ROCm install ships, the gfx950 dgrad kouter "
-        "and ukd kernels (16x16x32 and 32x32x16 atoms) fault with an illegal "
-        "memory access or miscompare (rel_err 1.17, depthwise 11x3): "
-        f"{_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
-        _LIBRARY,
-        _SGPR_SPLIT_SPILL_EXPIRES,
-        f"{_DGRAD_CORRECTNESS}::test_bf16_depthwise_large_filter",
-        f"{_DGRAD_CORRECTNESS}::test_bf16_stride1",
-        f"{_DGRAD_CORRECTNESS}::test_fp16_resnet_shape",
-        f"{_DGRAD_CORRECTNESS}::test_fp16_stride1",
-        arches=("gfx950",),
-        compilers=_LLVM_24_ROCM_INSTALL,
-    ),
-    *_quarantined(
-        _SGPR_SPLIT_SPILL_ISSUE,
-        "built by the LLVM 24 compiler CI pins, the gfx950 dgrad kernel at tile "
-        "256x64x32, warp tile 32x32x16, compv4 miscompares on the fp16 depthwise "
-        f"stride-2 shape (rel_err 0.89): {_SGPR_SPLIT_SPILL}; "
-        f"{_SGPR_SPLIT_SPILL_STATUS}",
-        _LIBRARY,
-        _SGPR_SPLIT_SPILL_EXPIRES,
-        f"{_DGRAD_CORRECTNESS}::test_fp16_depthwise_stride2",
-        arches=("gfx950",),
-        compilers=_LLVM_24_CI,
     ),
     # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
     # update, and each of its builds measured here miscompiles one kernel.
