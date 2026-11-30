@@ -73,10 +73,13 @@ else()
 endif()
 
 # Builds the UHD `onnx` adapter (RFC 0019 §7) against an installed ONNX Runtime that hipDNN
-# never fetches. Off by default: the runtime is a large dependency. When ON, hipdnn_plugin_sdk
-# exports HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link, so every target that links the SDK
-# builds the adapter, in this tree and in the installed package. When OFF, no binary
-# compiles it and every one refuses an `onnx` descriptor by name.
+# never fetches. Off by default: the runtime is a large dependency. When ON, the interface
+# target hipdnn_plugin_sdk_uhd_onnx exports HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link.
+# A target that scores `onnx` models links it, in this tree or through the installed package
+# (find_package(hipdnn_plugin_sdk), then link hipdnn_plugin_sdk_uhd_onnx). hipdnn_plugin_sdk
+# itself carries neither, so libhipdnn_backend does not need the runtime to load. A binary that
+# does not link that target, and every binary when the option is OFF, refuses an `onnx`
+# descriptor by name.
 option(HIPDNN_ENABLE_UHD_ONNX
     "Build the UHD onnx adapter against an installed ONNX Runtime (RFC 0019 §7)" OFF
 )

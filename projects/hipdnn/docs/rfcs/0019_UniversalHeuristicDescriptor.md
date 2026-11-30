@@ -2056,12 +2056,17 @@ layer shapes, widths of at most 512, finiteness), its metric and `features_hash`
 
 The UHD names this adapter as `"adapter": "onnx"` and points `onnx.artifact` at a model in ONNX
 format, with the artifact's `hash` as for `tree_data`. With `HIPDNN_ENABLE_UHD_ONNX=ON` (default
-`OFF`) the `hipdnn_plugin_sdk` target exports the `HIPDNN_UHD_ENABLE_ONNX` definition and a link to
-ONNX Runtime found on `CMAKE_PREFIX_PATH`, so every binary that links the SDK, in this tree or
-through the installed package, compiles the adapter and links the runtime. The installed package
-configuration finds the runtime again on the consumer's side. The build never fetches it. A binary
-built without the option refuses an `onnx` UHD at discovery, naming the option, so its engine ranks
-by `priority`, then `id`.
+`OFF`) the interface target `hipdnn_plugin_sdk_uhd_onnx` exports the `HIPDNN_UHD_ENABLE_ONNX`
+definition and a link to ONNX Runtime found on `CMAKE_PREFIX_PATH`. A binary that links that
+target, in this tree or through the installed package (`find_package(hipdnn_plugin_sdk)`, then
+`target_link_libraries(<target> PRIVATE hipdnn_plugin_sdk_uhd_onnx)`), compiles the adapter and
+links the runtime. `hipdnn_plugin_sdk` itself carries neither, so `libhipdnn_backend` does not need
+the runtime to load. The target is present in every package and does nothing when the option was
+`OFF`. Link it from the library or executable that owns the translation units that include the
+ingestor or UHD headers, so every such unit of one binary sees the same definition. The installed
+package configuration finds the runtime again on the consumer's side. The build never fetches it.
+A binary built without the option, or one that does not link the target, refuses an `onnx` UHD at
+discovery, naming the option, so its engine ranks by `priority`, then `id`.
 
 The graph takes one tensor of shape `[N, F]` (float or double, `N` symbolic, `F` the length of the
 feature vector, at most 4096) and returns one tensor of shape `[N, 1]`: one raw score per row, in the

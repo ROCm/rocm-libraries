@@ -218,7 +218,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             FILES ${_onnx_fixture_files}
             INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_onnx_fixture_subdir}")
         add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_onnx_fixtures)
-        # HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link come from hipdnn_plugin_sdk.
+        # HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link come from hipdnn_plugin_sdk_uhd_onnx.
         target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE
             HIPDNN_UHD_ONNX_FIXTURE_SUBDIR="${_onnx_fixture_subdir}")
     endif()
@@ -236,6 +236,7 @@ target_link_libraries(
     GTest::gmock
     Threads::Threads
     hipdnn_plugin_sdk
+    hipdnn_plugin_sdk_uhd_onnx
     hipdnn_test_sdk
     hip::host
 )
