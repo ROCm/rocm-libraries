@@ -92,6 +92,7 @@ from kernels.common.conv_implicit_gemm_wgrad import (
     _wg_K,
     _wg_M,
     _wg_N,
+    wgrad_accuracy_min_split_k,
     wgrad_atomic_epilogue_available,
     wgrad_two_stage_available,
     wgrad_wmma_split_k_available,
@@ -632,6 +633,7 @@ def _resolve_wgrad(
     override: int | None,
     num_cus: int | None,
     num_xcds: int | None,
+    compute_dtype: str | None = None,
 ) -> ConvSplitK:
     gm = max(1, group_merge)
     ws_replicas = ws_replicas if ws_replicas > 0 else _DEFAULT_WS_REPLICAS
@@ -715,8 +717,30 @@ def _resolve_wgrad(
 
     if split_k != -1:
         return _rule(split_k, f"explicit split_k={split_k}", atomic_cap=False)
+
+    # The accuracy floor: the shortest K slice the fp32 accumulators of this
+    # compute dtype stay within its verify bound on (1 = no floor).
+    min_sk = (
+        1
+        if compute_dtype is None
+        else wgrad_accuracy_min_split_k(_wg_K(p), arch, compute_dtype)
+    )
+
+    def _floored(resolved: ConvSplitK) -> ConvSplitK:
+        """``resolved``, refused when it lands below the accuracy floor."""
+        if resolved.split_k < min_sk:
+            raise ValueError(
+                f"wgrad split-K cannot keep {compute_dtype} accurate: wg_K="
+                f"{_wg_K(p)} needs split_k >= {min_sk} "
+                f"({resolved.reason}: split_k={resolved.split_k})"
+            )
+        return resolved
+
     if override is not None:
-        return _rule(override, f"override split_k={override}", atomic_cap=True)
+        source = f"override split_k={override}"
+        if override < min_sk:
+            source += f", held to the {compute_dtype} accuracy floor {min_sk}"
+        return _floored(_rule(max(override, min_sk), source, atomic_cap=True))
 
     # The launched GEMM: a merged tile covers gm groups' channels at once.
     m, n, k = _wg_M(p) * gm, _wg_N(p) * gm, _wg_K(p)
@@ -742,13 +766,21 @@ def _resolve_wgrad(
             # on the planner path (e.g. a WMMA 16-bit dW with an odd row and
             # the reduction fixed to the atomic: no packed pair). A forced
             # degree still raises.
-            return ConvSplitK(
-                1,
-                False,
-                legacy.split_k,
-                f"CK formula ({legacy.reason}); no split: {atomic_why}",
+            return _floored(
+                ConvSplitK(
+                    1,
+                    False,
+                    legacy.split_k,
+                    f"CK formula ({legacy.reason}); no split: {atomic_why}",
+                )
             )
-        return _rule(legacy.split_k, f"CK formula ({legacy.reason})", atomic_cap=True)
+        return _floored(
+            _rule(
+                max(legacy.split_k, min_sk),
+                f"CK formula ({legacy.reason})",
+                atomic_cap=True,
+            )
+        )
 
     reductions = []
     if reduction in ("auto", "atomic") and atomic_ok:
@@ -761,7 +793,7 @@ def _resolve_wgrad(
         )
     can_split = bool(reductions) and -(-k // tile_k) >= 2 and z_cap >= 2
     if not can_split:
-        if not allow_unsplit:
+        if not allow_unsplit or min_sk > 1:
             raise ValueError(
                 f"wgrad split-K cannot be built for this problem: "
                 f"{'no room to split' if reductions else 'no reduction available'} "
@@ -786,7 +818,8 @@ def _resolve_wgrad(
         SplitKKernel(tile_m, tile_n, tile_k, waves),
         reductions,
         cost,
-        allow_unsplit=allow_unsplit and gm == 1,
+        allow_unsplit=allow_unsplit and gm == 1 and min_sk == 1,
+        min_split_k=min_sk,
     )
     two_stage = plan.reduction is not None and plan.reduction.workspace
     return ConvSplitK(plan.split_k, two_stage, plan.split_k, plan.reason)
@@ -981,6 +1014,7 @@ def resolve_conv_split_k(
     override: int | None = None,
     num_cus: int | None = None,
     num_xcds: int | None = None,
+    compute_dtype: str | None = None,
 ) -> ConvSplitK:
     """Resolve the split-K degree and, for wgrad, the reduction path.
 
@@ -1018,6 +1052,13 @@ def resolve_conv_split_k(
         num_cus, num_xcds: CU and XCD counts of the device the kernel runs
             on, for a part built differently from its arch's default;
             ``None`` keeps the arch default.
+        compute_dtype: wgrad only. The kernel's MMA input dtype (``dtype_a``),
+            when known. Where it has an accumulation-length limit
+            (:func:`wgrad_accuracy_min_split_k`, TF32 on gfx950) an auto or
+            override degree is held at or above the smallest degree that
+            keeps every K slice within it, and degree 1 is not offered; no
+            split able to reach it raises ``ValueError``. An explicit
+            ``split_k`` is the caller's own. ``None``: not checked.
 
     Forward convolution splits only on :data:`FWD_SPLIT_K_ARCHS` (the
     two-stage kernel); elsewhere, and for the problems that kernel cannot
@@ -1055,6 +1096,7 @@ def resolve_conv_split_k(
         override=override,
         num_cus=num_cus,
         num_xcds=num_xcds,
+        compute_dtype=compute_dtype if direction == "wgrad" else None,
     )
 
 
@@ -1081,6 +1123,7 @@ def _resolve_cached(
     override: int | None,
     num_cus: int | None,
     num_xcds: int | None,
+    compute_dtype: str | None = None,
 ) -> ConvSplitK:
     common = {
         "arch": arch,
@@ -1115,5 +1158,6 @@ def _resolve_cached(
         ws_replicas=ws_replicas,
         reduction=reduction,
         epilogue=epilogue,
+        compute_dtype=compute_dtype,
         **common,
     )

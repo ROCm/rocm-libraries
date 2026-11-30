@@ -2422,9 +2422,12 @@ def _build_wgrad_one(args_tuple):
             group_merge=group_merge,
             split_k=split_k,
             reduction="atomic",
+            compute_dtype=dtype_triple(dtype)[0],
         ).split_k
     except ValueError:
         return None
+    if resolved_split_k < _wgrad_accuracy_floor(problem, arch, dtype_triple(dtype)[0]):
+        return None  # an explicit degree too shallow for this reduction
 
     spec = WgradConvSpec(
         problem=problem,
@@ -2553,9 +2556,12 @@ def _build_wgrad_two_stage_one(args_tuple):
             split_k=split_k,
             reduction="workspace",
             allow_unsplit=False,
+            compute_dtype=dtype_triple(dtype)[0],
         ).split_k
     except ValueError:
         return None  # nothing to split: the two-stage leg does not apply
+    if resolved_split_k < _wgrad_accuracy_floor(problem, arch, dtype_triple(dtype)[0]):
+        return None  # an explicit degree too shallow for this reduction
 
     # Two-stage only makes sense for split_k > 1.
     if resolved_split_k <= 1:
@@ -3925,6 +3931,7 @@ def _run_wgrad_sweep(
                 group_merge=spec.group_merge,
                 two_stage=False,
                 degrees=args.split_k_degrees,
+                compute_dtype=dtype_triple(dtype)[0],
             )
             if _sweep
             else (resolved_split_k,)
@@ -4182,6 +4189,7 @@ def _run_wgrad_sweep(
                     two_stage=True,
                     degrees=args.split_k_degrees,
                     ws_replicas=spec.ws_replicas,
+                    compute_dtype=dtype_triple(dtype)[0],
                 )
                 if args.split_k == 0
                 else (resolved_split_k,)
@@ -6175,6 +6183,7 @@ def _split_k_degrees(
     ws_replicas: int = 0,
     include_resolved: bool = True,
     direction: str = "wgrad",
+    compute_dtype: "str | None" = None,
 ) -> tuple:
     """Split-K degrees to launch a wgrad split-K kernel with, largest first.
 
@@ -6230,6 +6239,7 @@ def _split_k_degrees(
                     ws_replicas=ws_replicas,
                     reduction="workspace" if two_stage else "atomic",
                     allow_unsplit=False,
+                    compute_dtype=compute_dtype,
                 ).split_k
             )
         except ValueError:
@@ -6266,10 +6276,34 @@ def _split_k_degrees(
 
         return fwd_split_k_workspace_nbytes(args_.gemm_m, problem.K, sk) <= _INT32_MAX
 
+    # A wgrad slice longer than the compute dtype's accumulation limit misses
+    # the verify bound (wgrad_accuracy_min_split_k), so shallower degrees are
+    # not launched.
+    floor = (
+        _wgrad_accuracy_floor(problem, arch, compute_dtype)
+        if direction == "wgrad" and compute_dtype
+        else 1
+    )
     return tuple(
         sk
         for sk in sorted(candidates, reverse=True)
-        if 1 < sk <= k_tiles and grid_groups * sk <= _MAX_GRID_DIM_Z and _fits(sk)
+        if max(2, floor) <= sk <= k_tiles
+        and grid_groups * sk <= _MAX_GRID_DIM_Z
+        and _fits(sk)
+    )
+
+
+def _wgrad_accuracy_floor(problem, arch: str, compute_dtype: str) -> int:
+    """Smallest wgrad split-K degree accurate for ``problem`` (1: any)."""
+    from rocke.core.arch.target import base_arch_from_target_id
+
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        _wg_K,
+        wgrad_accuracy_min_split_k,
+    )
+
+    return wgrad_accuracy_min_split_k(
+        _wg_K(problem), base_arch_from_target_id(arch), compute_dtype
     )
 
 
@@ -6392,6 +6426,7 @@ def _runtime_split_ks(
         degrees=swept,
         ws_replicas=ident.ws_replicas,
         include_resolved=include_resolved,
+        compute_dtype=ident.dtype_a,
     )
 
 

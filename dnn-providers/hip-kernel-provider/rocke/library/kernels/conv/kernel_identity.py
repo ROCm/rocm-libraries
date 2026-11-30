@@ -736,6 +736,31 @@ def identity_supports_problem(
                 f"tile_k={identity.tile_k}"
             )
 
+    # An unsplit wgrad CTA accumulates the whole reduction (N*[Do*]Ho*Wo) per
+    # dW element in fp32; past the compute dtype's accumulation limit (TF32 on
+    # gfx950) that chain misses the verify bound, so only a split-K binary,
+    # launched at or above wgrad_accuracy_min_split_k, may serve the problem.
+    # A stream-K binary partitions K over its CTA pool and is not refused.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and identity.split_k <= 1
+        and identity.streamk == "off"
+        and hasattr(problem, "Ho")
+    ):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            _wg_K,
+            wgrad_accuracy_min_split_k,
+        )
+
+        wg_k = _wg_K(problem)
+        need = wgrad_accuracy_min_split_k(wg_k, identity.arch, identity.dtype_a)
+        if need > 1:
+            return False, (
+                f"unsplit {identity.dtype_a} wgrad accumulates wg_K={wg_k} per "
+                f"output on {identity.arch}; accuracy needs split_k >= {need}"
+            )
+
     if not identity.is_direct:
         ok, why = _grid_fits(identity, problem)
         if not ok:
@@ -772,6 +797,7 @@ def identity_supports_problem(
 #: and stands in for it.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
+    "arch",
     "direction",
     "is_direct",
     "is_3d",
@@ -786,8 +812,10 @@ IDENTITY_CAPABILITY_FIELDS = (
     "vector_size_b",
     "vector_size_c",
     "wave_size",
+    "dtype_a",
     "dtype_d",
     "split_k",
+    "streamk",
     "two_stage",
     "filter_h",
     "filter_w",

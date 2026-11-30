@@ -415,6 +415,7 @@ def select_split_k_plan(
     *,
     allow_unsplit: bool = True,
     max_split_k: int | None = None,
+    min_split_k: int = 1,
 ) -> SplitKPlan:
     """Cheapest (degree, reduction) under the cost model.
 
@@ -422,7 +423,8 @@ def select_split_k_plan(
     :func:`_degrees` from 2 up to the tightest of: ``max_split_k``, the model's
     validated range (:attr:`SplitKCostModel.max_split_k`), the K-iteration count
     (a larger degree only adds empty slices), the gridDim.z budget
-    (``MAX_GRID_DIM_Z // z_batch``) and each reduction's own cap. Ties go to the
+    (``MAX_GRID_DIM_Z // z_batch``) and each reduction's own cap; degrees below
+    ``min_split_k`` (a caller's accuracy floor) are not scored. Ties go to the
     smaller degree: it is the cheaper reduction for the same predicted cost. A
     degree off the ladder (1 and the powers of two) is chosen only when it beats
     the best ladder degree by more than :attr:`SplitKCostModel.ladder_margin`.
@@ -453,6 +455,8 @@ def select_split_k_plan(
     for red in reductions:
         red_cap = cap if red.max_split_k is None else min(cap, red.max_split_k)
         for s in _degrees(problem, kernel, cost, red_cap):
+            if s < min_split_k:
+                continue
             cands.append((predict_split_k_cost(problem, kernel, s, red, cost), s, red))
     if not cands:
         raise ValueError(

@@ -129,6 +129,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TEST_RELPATHS
     "tests/library/tests/test_conv_split_k.py"
     "tests/library/tests/test_conv_split_k_planner.py"
     "tests/library/tests/test_conv_split_k_wgrad.py"
+    "tests/library/tests/test_conv_wgrad_accuracy_floor.py"
     "tests/library/tests/test_ceil_div_callers.py"
     "tests/library/tests/test_verify_dsl_docs_conv.py")
 set(_ROCKE_LIBRARY_CONV_IR_TESTS "")

@@ -42,6 +42,7 @@ Requires a ROCm GPU and torch. Run:
 from __future__ import annotations
 
 import ctypes
+import functools
 import importlib.util
 import os
 import re
@@ -3281,6 +3282,17 @@ def _tf32_tensors(p, seed: int = 0):
     return X, dY, dW
 
 
+@functools.lru_cache(maxsize=1)
+def _tf32_tensors_and_reference(p, arch: str):
+    """``_tf32_tensors(p)`` and their TF32 reference, kept for the next spec of
+    the same problem (the long-reduction reference is seconds of CPU work)."""
+    X, dY, dW = _tf32_tensors(p)
+    ref = _wgrad_reference_nd(
+        tf32_reference_inputs(X, arch), tf32_reference_inputs(dY, arch), p
+    )
+    return X, dY, dW, ref
+
+
 def _run_tf32(spec, arch: str):
     """Build, launch and return ``(dW, reference)`` for one TF32 wgrad spec.
 
@@ -3315,10 +3327,7 @@ def _run_tf32(spec, arch: str):
     )
 
     p = spec.problem
-    X, dY, dW = _tf32_tensors(p)
-    ref = _wgrad_reference_nd(
-        tf32_reference_inputs(X, arch), tf32_reference_inputs(dY, arch), p
-    )
+    X, dY, dW, ref = _tf32_tensors_and_reference(p, arch)
 
     art = compile_kernel(build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch)
     streamk = spec.streamk != "off"
@@ -3809,6 +3818,89 @@ class TestConvWgradUniformKDecode(unittest.TestCase):
                 split_k=2,
                 atom=atom,
             )
+
+
+# The accumulation floor's GPU check: a corpus problem whose reduction
+# (wg_K = N*Do*Ho*Wo = 4194304) failed the TF32 bound on the unsplit K-outer
+# binaries the gfx950 cache builds (relative error 1.3e-4).
+# (family, its split-K twins): the two-stage twin has the default epilogue only.
+_FLOOR_FAMILIES = (
+    ("t32x32x32-w2x2-a16x16x32-v4x1x1-compv3-default", ("-sk2", "-sk2-2stage-wsr8")),
+    ("t32x32x32-w2x2-a16x16x32-v4x1x1-mem-cshuffle", ("-sk2",)),
+)
+
+
+def _floor_label(family: str, split: str) -> str:
+    return (
+        f"wgrad-implicit_gemm-tf32.tf32.fp32-3d-{family}-grp-kouter{split}-pfa-"
+        "wave64-gfx950-llvm23"
+    )
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"the TF32 accumulation floor is gfx950 only (got {GPU_ARCH})",
+)
+class TestConvWgradTf32AccuracyFloor(unittest.TestCase):
+    """Every binary the accumulation floor admits for a long TF32 reduction
+    verifies: the unsplit K-outer binaries are refused by the offer predicate,
+    and their split-K twins (atomic and two-stage) pass the 1e-4 TF32 bound at
+    the floor degree, twice it, and the degree the resolver picks."""
+
+    def test_admitted_kernels_verify(self):
+        from dataclasses import replace
+
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            _wg_K,
+            wgrad_accuracy_min_split_k,
+        )
+        from kernels.common.conv_split_k import resolve_conv_split_k
+        from kernels.conv.aot_jobs import job_for_identity, spec_for_job
+        from kernels.conv.kernel_identity import (
+            KernelIdentity,
+            identity_supports_problem,
+        )
+
+        p = _tf32_problem_3d_long()
+        floor = wgrad_accuracy_min_split_k(_wg_K(p), "gfx950", "tf32")
+        self.assertEqual(floor, 4)
+        ran = 0
+        for family, splits in _FLOOR_FAMILIES:
+            unsplit = KernelIdentity.from_label(_floor_label(family, ""))
+            ok, why = identity_supports_problem(unsplit, p, llvm_flavor="llvm23")
+            self.assertFalse(ok, family)
+            self.assertIn("split_k >= 4", why)
+            for split in splits:
+                ident = KernelIdentity.from_label(_floor_label(family, split))
+                ok, why = identity_supports_problem(ident, p, llvm_flavor="llvm23")
+                self.assertTrue(ok, f"{family}{split}: {why}")
+                spec = replace(
+                    spec_for_job(job_for_identity(ident), "tf32"), problem=p
+                )
+                picked = resolve_conv_split_k(
+                    "wgrad", p, arch="gfx950", dtype="fp32",
+                    tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k,
+                    block_size=spec.block_size,
+                    reduction="workspace" if spec.two_stage else "atomic",
+                    allow_unsplit=False, compute_dtype="tf32",
+                ).split_k  # fmt: skip
+                self.assertGreaterEqual(picked, floor)
+                for degree in sorted({floor, 2 * floor, picked}):
+                    with self.subTest(kernel=f"{family}{split}", split_k=degree):
+                        out, ref = _run_tf32(replace(spec, split_k=degree), "gfx950")
+                        rel = _tf32_rel_err(out, ref)
+                        self.assertLess(rel, tf32_reference_tol("gfx950"), rel)
+                        ran += 1
+        self.assertGreaterEqual(ran, 3 * 2)
+
+
+def _tf32_problem_3d_long():
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+    return ConvProblem(
+        N=2, Di=128, Hi=128, Wi=128, C=1, K=32, Z=3, Y=3, X=3,
+        sD=1, pD=1, dD=1, pH=1, pW=1,
+    )  # fmt: skip
 
 
 if __name__ == "__main__":

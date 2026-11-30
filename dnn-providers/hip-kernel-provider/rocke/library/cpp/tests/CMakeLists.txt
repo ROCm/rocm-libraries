@@ -24,6 +24,24 @@ install(TARGETS rocke_wgrad_streamk_host
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_wgrad_streamk_host)
 
+# Wgrad accumulation floor (the smallest split-K degree a TF32 reduction stays
+# accurate at): a launch-degree rule the byte-identity gate cannot see, pinned to
+# Python reference vectors.
+add_executable(rocke_wgrad_accuracy_host wgrad_accuracy_host.cpp)
+target_link_libraries(rocke_wgrad_accuracy_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_wgrad_accuracy_host PRIVATE m)
+endif()
+add_test(NAME rocke_wgrad_accuracy_host COMMAND rocke_wgrad_accuracy_host)
+set_tests_properties(rocke_wgrad_accuracy_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_wgrad_accuracy_host)
+set_target_properties(rocke_wgrad_accuracy_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_wgrad_accuracy_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_wgrad_accuracy_host)
+
 # Forward implicit-GEMM gates around the gfx950 MFMA split-K (parity configs
 # 66..85 of conv_implicit_gemm_emit, whose spec table it compiles in): the C++
 # verdicts and reasons against Python's. CI checks those configs with the

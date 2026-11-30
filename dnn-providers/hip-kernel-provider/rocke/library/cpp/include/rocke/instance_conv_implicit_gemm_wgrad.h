@@ -374,6 +374,16 @@ size_t rocke_wgrad_conv_streamk_workspace_bytes(const rocke_implicit_gemm_conv_w
 /* spec.wg_K: output spatial positions (N * Ho * Wo [* Do]). */
 int rocke_wgrad_conv_spec_wg_K(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 
+/* Python wgrad_accuracy_min_split_k(wg_K, arch, compute_dtype): the smallest
+ * split-K degree whose K slices (wg_K / degree) stay within the accumulation
+ * limit of the (arch, MMA compute dtype) -- 2**20 for TF32 on gfx950 -- and 1
+ * where there is none. A NULL arch is gfx950. */
+int rocke_wgrad_accuracy_min_split_k(long long wg_K, const char* arch, const char* compute_dtype);
+
+/* The same for a spec: its wg_K and MMA A dtype (mma_dtype, else dtype_a). */
+int rocke_wgrad_conv_spec_accuracy_min_split_k(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                               const char* arch);
+
 /* spec.wg_K_padded(): wg_K rounded up to tile_k * split_k. */
 int rocke_wgrad_conv_spec_wg_K_padded(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 

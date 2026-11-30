@@ -183,6 +183,35 @@ int rocke_wgrad_conv_spec_wg_K(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
     return base;
 }
 
+/* Python WGRAD_MAX_SLICE_K: longest K slice one CTA may accumulate per dW
+ * element, by (arch, MMA compute dtype); 0 = no limit. */
+static long long wgrad_max_slice_k(const char* arch, const char* compute_dtype)
+{
+    if(arch == NULL)
+        arch = "gfx950";
+    if(compute_dtype != NULL && strcmp(arch, "gfx950") == 0 && strcmp(compute_dtype, "tf32") == 0)
+        return 1LL << 20;
+    return 0;
+}
+
+int rocke_wgrad_accuracy_min_split_k(long long wg_K, const char* arch, const char* compute_dtype)
+{
+    const long long limit = wgrad_max_slice_k(arch, compute_dtype);
+    if(limit == 0 || wg_K <= limit)
+        return 1;
+    return (int)((wg_K + limit - 1) / limit);
+}
+
+int rocke_wgrad_conv_spec_accuracy_min_split_k(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                               const char* arch)
+{
+    if(s == NULL)
+        return 1;
+    const char* mma_a
+        = (s->mma_dtype != NULL && s->mma_dtype[0] != '\0') ? s->mma_dtype : s->dtype_a;
+    return rocke_wgrad_accuracy_min_split_k(rocke_wgrad_conv_spec_wg_K(s), arch, mma_a);
+}
+
 bool rocke_wgrad_conv_spec_is_deterministic(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
 {
     /* split_k == 1 (and the -1 auto sentinel, which only ever resolves to >= 1):

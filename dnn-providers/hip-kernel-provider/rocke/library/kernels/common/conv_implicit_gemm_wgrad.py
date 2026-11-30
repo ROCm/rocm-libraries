@@ -164,6 +164,35 @@ def _wg_K(p: ConvProblem) -> int:
     return base * p.Do if p.is_3d else base
 
 
+# Longest reduction one CTA may accumulate into a dW element, by (arch, MMA
+# compute dtype). An implicit-GEMM wgrad CTA sums its whole K slice -- all of
+# wg_K = N*[Do*]Ho*Wo unsplit, wg_K / split_k per slice -- into one fp32
+# accumulator per output element, and the rounding error of that chain grows
+# about linearly with its length. Measured on gfx950 TF32 (bf16x3) K-outer
+# wgrad with U(-1, 1) data (three 3-D problems with wg_K = 8192000, four seeds
+# each, every split-K degree 1..32), the worst peak-normalised error
+# max|dW - ref| / max|ref| per slice length was 3.0e-4 at 8.2M, 1.7e-4 at
+# 4.1M, 8.6e-5 at 2M and 5.4e-5 at 1M: about 1e-5 + 4.3e-11 per element, so
+# a slice of 2.5M or more can fail the 1e-4 TF32 verify bound. The limit
+# keeps the worst measured error near half the bound. fp32 math (16x16x4 fp32
+# MFMA) measured 7.2e-5 unsplit at 8.2M against its 1e-3 bound, and native
+# TF32 (gfx942) verifies against 2**-8, so neither has a limit.
+WGRAD_MAX_SLICE_K: Dict[Tuple[str, str], int] = {("gfx950", "tf32"): 1 << 20}
+
+
+def wgrad_accuracy_min_split_k(wg_K: int, arch: str, compute_dtype: str) -> int:
+    """Smallest split-K degree that keeps an implicit-GEMM wgrad accurate.
+
+    ``ceil(wg_K / limit)`` for an (arch, compute dtype) with a
+    :data:`WGRAD_MAX_SLICE_K` entry, else 1. A slice is ``wg_K / split_k``
+    rounded up to whole K tiles, so it may pass the limit by under one tile.
+    """
+    limit = WGRAD_MAX_SLICE_K.get((arch, compute_dtype))
+    if limit is None or wg_K <= limit:
+        return 1
+    return -(-wg_K // limit)
+
+
 def wgrad_atomic_store_vec(
     p: ConvProblem, dtype_d: str, vector_size_c: Optional[int] = None
 ) -> int:
@@ -2717,6 +2746,7 @@ def build_implicit_gemm_conv_wgrad(
             epilogue=None if spec.two_stage else spec.epilogue,
             # A two-stage spec is a split-K kernel: degree 1 would not validate.
             allow_unsplit=not spec.two_stage,
+            compute_dtype=spec.data.mma_a,
         )
         spec = dc_replace(spec, split_k=resolved.split_k)
 
