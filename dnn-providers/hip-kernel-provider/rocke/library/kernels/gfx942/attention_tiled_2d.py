@@ -805,11 +805,16 @@ class UnifiedAttention2DTiledSpec:
                 f"kv_cache_policy must be one of {', '.join(CACHE_POLICY_NAMES)} "
                 f"(got {self.kv_cache_policy!r})"
             )
-        for flag in ("use_k_hbm_direct", "use_v_hbm_direct"):
+        # A direct K or V read is an i32 offset into the one cache buffer
+        # resource, so it cannot reach the pages past 2 GiB that i64 addressing
+        # exists for: they would read as zero.
+        for flag, operand in (("use_k_hbm_direct", "K"), ("use_v_hbm_direct", "V")):
             if getattr(self, flag) and self.use_i64_kv_addr:
                 raise ValueError(
-                    f"{flag} reads K/V with i32 offsets; it cannot be combined "
-                    "with use_i64_kv_addr"
+                    f"gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+                    f"{flag}=True, expected {flag}=False: the direct {operand} read "
+                    f"is an i32 offset into one {operand} cache buffer resource, "
+                    "which cannot reach pages past 2 GiB"
                 )
         if self.use_k_hbm_direct:
             if not (self.use_mfma_32x32x8 and self.use_transposed_qk_32x32):

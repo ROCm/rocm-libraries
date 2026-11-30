@@ -297,6 +297,12 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
         "not carry them");
 }
 
+/* The additive-bias refusals of the spec, one per knob (Python:
+ * _BIAS_REFUSAL / _BIAS_SCORE_PATHS in kernels/gfx950/attention_tiled_2d.py). */
+#define ROCKE_G950_BIAS_REFUSAL "gfx950 tiled 2D additive bias failed"
+#define ROCKE_G950_BIAS_SCORE_PATHS \
+    "the bias is added on the 16x16 and plain transposed 32x32 score paths only"
+
 bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
 {
@@ -333,25 +339,38 @@ bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
         return false;
     /* The additive bias is emitted only on the 16x16 and plain transposed 32x32
      * score paths. */
-    if(spec->use_transposed_mask_limit && spec->use_additive_bias)
-        ROCKE_SPEC_FAIL(reason,
-                        reason_cap,
-                        "transposed softmax VALU opts do not support additive bias - "
-                        "use_additive_bias=True, expected False");
-    if(spec->use_additive_bias
-       && (spec->use_transposed_invariant_hoist || spec->use_transposed_mask_once
-           || (spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32)))
-        ROCKE_SPEC_FAIL(reason,
-                        reason_cap,
-                        "use_additive_bias does not support use_transposed_invariant_hoist, "
-                        "use_transposed_mask_once, or the non-transposed 32x32 path");
+    if(spec->use_additive_bias)
+    {
+        const char* const knobs[] = {"use_transposed_mask_limit",
+                                     "use_transposed_invariant_hoist",
+                                     "use_transposed_mask_once"};
+        const bool on[] = {spec->use_transposed_mask_limit,
+                           spec->use_transposed_invariant_hoist,
+                           spec->use_transposed_mask_once};
+        for(size_t i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i)
+            if(on[i])
+                ROCKE_SPEC_FAIL(reason,
+                                reason_cap,
+                                "%s - %s=True, expected False (%s)",
+                                ROCKE_G950_BIAS_REFUSAL,
+                                knobs[i],
+                                ROCKE_G950_BIAS_SCORE_PATHS);
+        if(spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "%s - use_transposed_qk_32x32=False with use_mfma_32x32=True, "
+                            "expected True (%s)",
+                            ROCKE_G950_BIAS_REFUSAL,
+                            ROCKE_G950_BIAS_SCORE_PATHS);
+    }
     if(!rocke_attention_tiled_2d_validate_grouped_kv2_and_early_v(spec, reason, reason_cap))
         return false;
     if(spec->use_grouped_kv2_softmax && spec->use_additive_bias)
         ROCKE_SPEC_FAIL(reason,
                         reason_cap,
-                        "use_grouped_kv2_softmax v1 does not support additive bias - "
-                        "use_additive_bias=True, expected False");
+                        "%s - use_grouped_kv2_softmax=True, expected False (the grouped-KV2 "
+                        "softmax does not add the bias)",
+                        ROCKE_G950_BIAS_REFUSAL);
     return true;
 }
 
