@@ -464,6 +464,20 @@ def test_lse_buffer_check_refuses_an_lse_that_is_not_an_array():
         _check_lse_buffer(object(), q, expected, inputs)
 
 
+@pytest.mark.parametrize("who", ["q", "k", "out", "additive_bias"])
+def test_lse_buffer_check_refuses_an_input_that_is_not_an_array(who):
+    """An input the check cannot describe is refused by name of its type, never
+    read as an array on no device."""
+    lse, q, expected, inputs = _lse_buffer_call()
+    inputs[who] = object()
+    if who == "q":
+        q = inputs["q"]
+    with pytest.raises(
+        TypeError, match=r"array_info failed - array=object, expected a"
+    ):
+        _check_lse_buffer(lse, q, expected, inputs)
+
+
 def test_lse_buffer_check_still_refuses_an_input_that_overlaps_the_lse():
     lse, q, expected, inputs = _lse_buffer_call()
     _check_lse_buffer(lse, q, expected, inputs)  # disjoint ranges pass
