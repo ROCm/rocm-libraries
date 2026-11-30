@@ -160,8 +160,7 @@ namespace TensileLite
         struct Dynamic
         {
             /**
-             * Kernel arguments of a dynamic StreamK launch (DynamicWorkQueue, and
-             * Hybrid's dynamic sub-mode): totalItems work items, the whole tiles
+             * Kernel arguments of a dynamic StreamK launch: totalItems work items, the whole tiles
              * plus `tiles` tiles cut into `split` parts; grid is the workgroups the
              * dynamic grid policy launches. A part is itersPerWI iterations, and on
              * kernels with uneven parts the first parts take one K unit more (see

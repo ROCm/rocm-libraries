@@ -1171,7 +1171,7 @@ class InternalArgsSupport:
         # Emitted only when set so libraries built without the probe are unchanged.
         if getattr(self, 'occupancyProbe', False):
             rv['occupancyProbe'] = True
-        # Likewise, so libraries without the arrival fixup are unchanged.
+        # Likewise for the arrival fixup and uneven parts.
         if getattr(self, 'arrivalFixup', False):
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):

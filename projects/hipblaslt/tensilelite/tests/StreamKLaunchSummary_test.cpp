@@ -11,7 +11,7 @@
 //
 // The partials-workspace behaviour asserted below: the dynamic work-queue path
 // reserves one partial tile per part (skTiles*skSplit) when it splits tiles,
-// and otherwise by tiles%grid divisibility.
+// and none when every tile stays whole.
 
 #include <array>
 #include <cstdlib>

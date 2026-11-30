@@ -1623,7 +1623,7 @@ namespace
         checkDefaultPicksUniform({1536, 1536, 2048, HIP_R_32F, 160});
     }
 
-    // Few tiles and a long K with Hybrid's dynamic sub-mode requested: the host
+    // Few tiles and a long K with Hybrid's dynamic mode requested: the host
     // cuts every tile into the same parts and the last part to arrive folds
     // them in part order. gfx950: MT128x128 kernels give 81 tiles in 3 parts.
     TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_1152x1152x16384)

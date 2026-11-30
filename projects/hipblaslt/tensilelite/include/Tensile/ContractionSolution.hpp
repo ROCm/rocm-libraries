@@ -1382,19 +1382,15 @@ namespace TensileLite
                                                bool const* effectiveDynamicHint = nullptr) const;
 
         // streamKDynamicDecomposition() on the dynamic-queue path, else all tiles
-        // whole. Where streamKDynamicSizesPartials() holds, it alone sizes the
-        // partials: partialTileSize(partialSlots()), none when no tile is split,
-        // in requiredWorkspaceSize(), resolveStreamKSettings() and
-        // computeStreamKDecisions() alike.
+        // whole. Where streamKDynamicSizesPartials() holds, its partial slots
+        // alone size the partials everywhere.
         StreamK::Dynamic::KernelArguments resolveStreamKDynamicSplit(Problem const&  problem,
                                                                      Hardware const& hardware,
                                                                      size_t          tiles,
                                                                      bool effectiveDynamic) const;
 
-        // On the dynamic-queue path a work item is a whole tile, which writes no
-        // partial, or one part of a split tile, which writes one, so the
-        // decomposition, not the grid, sizes the partials. Handwritten kernels
-        // keep the grid rule.
+        // Whether the decomposition, not the grid, sizes the partials: true on
+        // the dynamic-queue path, except for handwritten kernels.
         bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.

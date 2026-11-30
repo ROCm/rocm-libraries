@@ -7001,8 +7001,7 @@ namespace TensileLite
     {
         // "SKTiles=<n> of <tiles> tiles" when the dynamic decomposition splits
         // only some tiles, which breaks uniform summation order; else empty.
-        // computeSplit() already keeps USO splits row-uniform; this guards
-        // against a future change that would not.
+        // computeSplit() already keeps USO splits row-uniform.
         std::string streamKDynamicSplitUniformityObstacle(ContractionSolution const&    self,
                                                           ContractionProblemGemm const& problem,
                                                           Hardware const&               hardware,
@@ -7236,11 +7235,8 @@ namespace TensileLite
             return;
 
         // The dynamic work queue goes through the same clauses as the static
-        // grid, its split uniformity included (DynamicQueueSKTiles), so an algo
-        // cached or selected with the mode off is refused here as at selection.
-        // SynchronizerNull guards the static kernels' switch to the parallel
-        // reduction on a null Flags pointer; the dynamic queue never takes its
-        // reduction from that pointer, so the clause is skipped for it.
+        // grid, except SynchronizerNull: its reduction never depends on the
+        // Flags pointer.
         const bool requireSynchronizer
             = launch.effectiveWorkAssignment != WorkAssignment::DynamicWorkQueue;
 

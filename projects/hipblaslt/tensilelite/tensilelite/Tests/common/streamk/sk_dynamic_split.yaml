@@ -75,7 +75,7 @@ BenchmarkProblems:
         - ProblemSizes:
           # 1 tile, long K: split 16.
           - Exact: [64, 64, 1, 65536]
-          # 12 edge tiles: split 16.
+          # 12 edge tiles.
           - Exact: [200, 130, 1, 16384]
           # 3 batches x 4 tiles: partial indices span batches.
           - Exact: [96, 96, 3, 32768]

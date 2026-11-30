@@ -373,11 +373,9 @@ namespace TensileLite
                                                            in.threadsPerWorkGroup));
         };
 
-        // Debug overrides replace the policy below. Uniform summation order
-        // ignores those that split only some tiles, or split where the policy
-        // would not, as if unset. An applied override whose partials do not fit
-        // keeps every tile whole rather than taking the policy's split, so a
-        // debug run never launches a split nobody asked for.
+        // Debug overrides replace the policy below; uniform summation order
+        // ignores those that are not row-uniform. An applied override whose
+        // partials do not fit keeps every tile whole.
         if(in.overrideTiles > -1 || in.overrideSplit > -1)
         {
             const size_t skTiles
@@ -416,7 +414,7 @@ namespace TensileLite
                                                                size_t                 part)
     {
         // Mirrors StreamK.py's dynamicPartRange: the leftover is clamped at zero,
-        // so an equal-parts split decodes as before.
+        // so an equal-parts split decodes as part * itersPerWI.
         const size_t      g          = std::max(size_t{1}, kGranularity);
         const size_t      ipt        = std::max(size_t{1}, itersPerTile);
         const size_t      padded     = StreamK::paddedItersPerTile(ipt, g);

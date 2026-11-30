@@ -498,8 +498,7 @@ def _supportStreamKPerTileExtraIters(state):
 
 def _supportStreamKArrivalFixup(state, hasSAtomic):
   """SupportStreamKArrivalFixup: generated StreamK kernels whose dynamic path
-  (DynamicWorkQueue, or Hybrid's dynamic sub-mode) uses the arrival fixup
-  (usesStreamKArrivalFixup)."""
+  uses the arrival fixup (usesStreamKArrivalFixup)."""
   return bool(isStreamK(state) and hasDynamicPath(state)
               and not isCustomKernelConfig(state)
               and usesStreamKArrivalFixup(state.get("DebugStreamK", 0), hasSAtomic,
@@ -508,8 +507,7 @@ def _supportStreamKArrivalFixup(state, hasSAtomic):
 
 def _supportStreamKDynamicUnevenParts(state):
   """SupportStreamKDynamicUnevenParts: generated StreamK kernels with a dynamic
-  path (DynamicWorkQueue, or Hybrid's dynamic sub-mode), all of which decode
-  uneven parts (StreamK.dynamicPartRange)."""
+  path, all of which decode uneven parts (StreamK.dynamicPartRange)."""
   return bool(isStreamK(state) and hasDynamicPath(state) and not isCustomKernelConfig(state))
 
 
@@ -8422,7 +8420,7 @@ class Solution(collections.abc.Mapping):
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     # Capability, fully derived like SupportStreamKPerTileExtraIters: only the
-    # generator knows which fixup protocol it emits (StreamK.arrivalFixupSupported).
+    # generator knows which fixup protocol it emits (StreamK.usesArrivalFixup).
     state["InternalSupportParams"]["SupportStreamKArrivalFixup"] = \
         _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
     state["InternalSupportParams"]["SupportStreamKDynamicUnevenParts"] = \

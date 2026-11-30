@@ -1,8 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Codegen tests for the StreamK fixup by last arrival on the dynamic path
-(DynamicWorkQueue, and Hybrid's dynamic sub-mode; protocol: see
-StreamK.emitArrival), on a fake writer.
+(protocol: see StreamK.emitArrival), on a fake writer.
 """
 
 import itertools

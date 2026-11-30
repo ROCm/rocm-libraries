@@ -530,15 +530,12 @@ defaultInternalSupportParams = {
     # and ignores bit 29 -- do not claim it; newly generated StreamK 3 / SK5
     # set it True in Solution.py.
     "SupportStreamKPerTileExtraIters": False,
-    # Pure CAPABILITY: the dynamic StreamK path (DynamicWorkQueue, or Hybrid's
-    # dynamic sub-mode) fixes split tiles up by last arrival, so the host may
-    # split few-tile problems; per-part ready flags could wait on parts no
-    # resident workgroup runs. Derived in Solution.py; False keeps tiles whole.
+    # Pure CAPABILITY: the dynamic StreamK path fixes split tiles up by last
+    # arrival, so the host may split few-tile problems. Derived in Solution.py;
+    # False keeps tiles whole.
     "SupportStreamKArrivalFixup": False,
-    # Pure CAPABILITY: the dynamic StreamK path decodes split parts of unequal
-    # length (StreamK.dynamicPartRange), so the host may split a tile into
-    # exactly the parts it asks for. Derived in Solution.py; False keeps the
-    # equal parts older/custom kernels decode.
+    # Pure CAPABILITY: the dynamic StreamK path decodes parts of unequal length
+    # (StreamK.dynamicPartRange). Derived in Solution.py; False keeps equal parts.
     "SupportStreamKDynamicUnevenParts": False,
     # Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args and, when
     # ProbeAddr is non-null, stores ProbeEpoch into the slot of the CU each WG
