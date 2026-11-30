@@ -46,7 +46,7 @@
 #include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
-#include <Tensile/CustomArgSemantic.hpp>
+#include <Tensile/KernelArguments/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>

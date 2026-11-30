@@ -22,7 +22,7 @@ target_sources(tensilelite-host
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ContractionSolution_fwd.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ContractionTaskPredicates.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/Contractions.hpp"
-                "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/CustomArgSemantic.hpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/KernelArguments/CustomArgSemantic.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_BFloat16.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_BFloat6.hpp"
