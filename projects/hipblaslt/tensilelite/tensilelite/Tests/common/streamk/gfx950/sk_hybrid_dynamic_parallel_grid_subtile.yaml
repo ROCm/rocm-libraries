@@ -14,8 +14,8 @@ TestParameters:
   # The launch summaries (TENSILE_DB=0x200000) must show every tile split into
   # more items than the 8 workgroups.
   streamk_launches:
-    - {tiles: 4, skTiles: 4, skSplit: 8, totalItems: 32, final: 8}
-    - {tiles: 9, skTiles: 9, skSplit: 8, totalItems: 72, final: 8}
+    - {tiles: 4, skTiles: 4, skSplit: 8, totalItems: 32, final: 8, reduction: "parallel(DP)"}
+    - {tiles: 9, skTiles: 9, skSplit: 8, totalItems: 72, final: 8, reduction: "parallel(DP)"}
 
 GlobalParameters:
   Architecture: gfx950

@@ -3461,6 +3461,7 @@ TEST_F(StreamKDynamicParallelSolveTest, QueryAndLaunchAgreeOnTheReductionAndWork
         const auto invocations = solveWithFakeBuffers(*solution, problem, device);
         const bool parallel    = c.reduction == origami::reduction_t::parallel;
         ASSERT_EQ(invocations.size(), parallel ? 2u : 1u) << "PostGSU only for parallel";
+        EXPECT_EQ(invocations[0].numWorkGroups.x, decided.grid());
         if(parallel)
         {
             EXPECT_NE(invocations[1].kernelName.find("_PostGSU"), std::string::npos);
@@ -3568,6 +3569,14 @@ TEST_F(StreamKDynamicParallelSolveTest, ParallelKernelArguments)
     EXPECT_EQ(namedPointer(gemm, "ws_c"), asU64(ws)) << "GEMM ws_c is the workspace";
     EXPECT_TRUE(KernelArguments::const_iterator(gemm, "d") == gemm.end()) << "GEMM never sees D";
     EXPECT_TRUE(KernelArguments::const_iterator(gemm, "c") == gemm.end()) << "GEMM never sees C";
+    for(auto it = gemm.begin(); it != gemm.end(); ++it)
+    {
+        uint64_t value = 0;
+        if(it->second == sizeof(value))
+            std::memcpy(&value, it->first, sizeof(value));
+        EXPECT_NE(value, asU64(dPtr)) << "no GEMM argument is the user's D";
+        EXPECT_NE(value, asU64(cPtr)) << "no GEMM argument is the user's C";
+    }
 
     // The PostGSU kernel reads the slots from that workspace and writes the
     // user's D.
