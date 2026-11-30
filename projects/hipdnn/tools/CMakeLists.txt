@@ -307,6 +307,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     add_executable(hipdnn_validate_descriptors IngestorGenerator/ValidateDescriptors.cpp)
     target_compile_definitions(hipdnn_validate_descriptors PRIVATE __HIP_PLATFORM_AMD__)
     target_link_libraries(hipdnn_validate_descriptors PRIVATE hipdnn_plugin_sdk hipdnn_tools_common hip::host)
+    if(HIPDNN_ENABLE_UHD_ONNX)
+        # So the validator accepts `onnx` descriptors and builds their adapter like a
+        # provider in this build would.
+        target_compile_definitions(hipdnn_validate_descriptors PRIVATE HIPDNN_UHD_ENABLE_ONNX)
+        target_link_libraries(hipdnn_validate_descriptors PRIVATE onnxruntime::onnxruntime)
+    endif()
     install(TARGETS hipdnn_validate_descriptors RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
     # Smoke test: run the validator over a real descriptor bundle and assert it reports

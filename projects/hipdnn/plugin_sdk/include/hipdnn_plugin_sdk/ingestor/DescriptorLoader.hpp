@@ -559,10 +559,23 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     {
         return UhdAdapter::LINEAR_DATA;
     }
-    // `onnx` (RFC 0019 §7) is rejected by name: makeUhdAdapter cannot build it, so a
-    // descriptor naming it would silently rank by declared order.
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+    if(text == "onnx")
+    {
+        return UhdAdapter::ONNX;
+    }
+#else
+    // `onnx` (RFC 0019 §7) is rejected by name in a binary that cannot build its adapter:
+    // makeUhdAdapter would yield nullptr, and the descriptor would silently rank by declared
+    // order.
+    if(text == "onnx")
+    {
+        fail("UHD adapter 'onnx' in " + where
+             + " needs a build with HIPDNN_ENABLE_UHD_ONNX=ON (ONNX Runtime)");
+    }
+#endif
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
-         + " (expected static_order, native, tree_data, table, linear_data, mlp_data or "
+         + " (expected static_order, native, tree_data, table, linear_data, mlp_data, onnx or "
            "custom_library)");
 }
 
