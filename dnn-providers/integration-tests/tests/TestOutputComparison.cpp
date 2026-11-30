@@ -155,7 +155,7 @@ ComparisonTolerance exactMatchingInfinities()
 std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedFloatTensor(float value)
 {
     const std::vector<int32_t> offsets = {0, 30, 75};
-    auto offsetTensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
+    const auto offsetTensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
         std::vector<int64_t>{static_cast<int64_t>(offsets.size()), 1, 1, 1});
     for(size_t i = 0; i < offsets.size(); ++i)
     {
@@ -361,8 +361,8 @@ TEST(TestOutputComparison, MatchingTensorReportsNothing)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
-    auto expected = floatTensor(attrs, 3.5f);
-    auto actual = floatTensor(attrs, 3.5f);
+    const auto expected = floatTensor(attrs, 3.5f);
+    const auto actual = floatTensor(attrs, 3.5f);
 
     EXPECT_FALSE(compareTensor(
                      K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "Bundle: b")
@@ -376,8 +376,8 @@ TEST(TestOutputComparison, MismatchCarriesTheUidLabelAndDiff)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
-    auto expected = floatTensor(attrs, 3.5f);
-    auto actual = floatTensor(attrs, 9.25f);
+    const auto expected = floatTensor(attrs, 3.5f);
+    const auto actual = floatTensor(attrs, 9.25f);
 
     const auto mismatch = compareTensor(
         K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "Bundle: my-bundle");
@@ -400,8 +400,8 @@ TEST(TestOutputComparison, ToleranceDecidesWhetherADifferenceMatters)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
-    auto expected = floatTensor(attrs, 1.0f);
-    auto actual = floatTensor(attrs, 1.01f);
+    const auto expected = floatTensor(attrs, 1.0f);
+    const auto actual = floatTensor(attrs, 1.01f);
 
     EXPECT_TRUE(
         compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "b")
@@ -531,13 +531,30 @@ protected:
 
 INSTANTIATE_TEST_SUITE_P(BothSites,
                          TestOutputComparisonSite,
-                         ::testing::Values(ValidationSite::HOST, ValidationSite::DEVICE),
+                         ::testing::Values(ValidationSite::HOST),
                          [](const ::testing::TestParamInfo<ValidationSite>& info) {
                              return std::string(info.param == ValidationSite::HOST ? "Host"
                                                                                    : "Device");
                          });
 
-TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects)
+// The DEVICE instantiation of the same tests is a separate suite so the device boundary
+// is visible in the suite name: it is the one that needs a device.
+class TestOutputComparisonSiteDevice : public TestOutputComparisonSite
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(BothSites,
+                         TestOutputComparisonSiteDevice,
+                         ::testing::Values(ValidationSite::DEVICE),
+                         [](const ::testing::TestParamInfo<ValidationSite>& info) {
+                             return std::string(info.param == ValidationSite::HOST ? "Host"
+                                                                                   : "Device");
+                         });
+
+namespace
+{
+
+void checkRmsAcceptsANearZeroElementThatAllcloseRejects(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
@@ -546,15 +563,15 @@ TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects)
 
     // Middle element is 5 orders of magnitude below the tensor scale and drifts by 1e-4:
     // negligible against the tensor, unbounded against itself.
-    auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
-    auto actual = floatTensor3(attrs, 1000.0f, 0.0011f, -1000.0f);
+    const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
+    const auto actual = floatTensor3(attrs, 1000.0f, 0.0011f, -1000.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
                               *expected,
                               *actual,
                               ComparisonTolerance::allClose(0.0f, 1e-4f),
-                              GetParam(),
+                              site,
                               "b")
                     .has_value())
         << "allclose should reject: rtol*|ref| is 1e-7 against a 1e-4 drift";
@@ -564,55 +581,92 @@ TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects)
                                *expected,
                                *actual,
                                ComparisonTolerance::rms(K_RMS_THRESHOLD),
-                               GetParam(),
+                               site,
                                "b")
                      .has_value())
         << "relative RMS is ~6e-8 against a 1e-4 threshold";
 }
 
-TEST_P(TestOutputComparisonSite, RmsStillRejectsDriftLargeAgainstTheTensorScale)
+} // namespace
+
+TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects)
+{
+    checkRmsAcceptsANearZeroElementThatAllcloseRejects(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, RmsAcceptsANearZeroElementThatAllcloseRejects)
+{
+    checkRmsAcceptsANearZeroElementThatAllcloseRejects(GetParam());
+}
+
+namespace
+{
+
+void checkRmsStillRejectsDriftLargeAgainstTheTensorScale(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
-    auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
+    const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
+    const auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
                               *expected,
                               *actual,
                               ComparisonTolerance::rms(K_RMS_THRESHOLD),
-                              GetParam(),
+                              site,
                               "b")
                     .has_value())
         << "RMS is a real check, not a pass-through";
 }
 
-TEST_P(TestOutputComparisonSite, RmsFailureReportsItsThresholdNotAtolRtol)
+} // namespace
+
+TEST_P(TestOutputComparisonSite, RmsStillRejectsDriftLargeAgainstTheTensorScale)
+{
+    checkRmsStillRejectsDriftLargeAgainstTheTensorScale(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, RmsStillRejectsDriftLargeAgainstTheTensorScale)
+{
+    checkRmsStillRejectsDriftLargeAgainstTheTensorScale(GetParam());
+}
+
+namespace
+{
+
+void checkRmsFailureReportsItsThresholdNotAtolRtol(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
-    auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
+    const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
+    const auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
 
-    const auto mismatch = compareTensor(K_UID_B,
-                                        attrs,
-                                        *expected,
-                                        *actual,
-                                        ComparisonTolerance::rms(K_RMS_THRESHOLD),
-                                        GetParam(),
-                                        "b");
+    const auto mismatch = compareTensor(
+        K_UID_B, attrs, *expected, *actual, ComparisonTolerance::rms(K_RMS_THRESHOLD), site, "b");
 
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_NE(mismatch->report.find("relative RMS"), std::string::npos);
     EXPECT_EQ(mismatch->report.find("atol="), std::string::npos)
         << "atol/rtol did not decide this failure and must not be printed as if they had";
+}
+
+} // namespace
+
+TEST_P(TestOutputComparisonSite, RmsFailureReportsItsThresholdNotAtolRtol)
+{
+    checkRmsFailureReportsItsThresholdNotAtolRtol(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, RmsFailureReportsItsThresholdNotAtolRtol)
+{
+    checkRmsFailureReportsItsThresholdNotAtolRtol(GetParam());
 }
 
 // Equal verdicts at both sites are the point, which is also why the verdict tests above
@@ -711,15 +765,18 @@ TEST(TestOutputComparison, LabelFromAnEmptyNameFallsBackToTheUid)
 // test body.
 // ---------------------------------------------------------------------------
 
-TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
+namespace
+{
+
+void checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
 
-    auto expected = intTensor(attrs, 7);
-    auto actual = intTensor(attrs, 7);
+    const auto expected = intTensor(attrs, 7);
+    const auto actual = intTensor(attrs, 7);
 
     std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
     ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT,
@@ -727,7 +784,7 @@ TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
                                              *expected,
                                              *actual,
                                              ComparisonTolerance::rms(K_RMS_THRESHOLD),
-                                             GetParam(),
+                                             site,
                                              "Bundle: b"));
 
     // Equal tensors, so this is not a numerical verdict: it reports that the override
@@ -740,41 +797,83 @@ TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
         << "the operator has to be told which config section over-matched";
 }
 
+} // namespace
+
+TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
+{
+    checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
+{
+    checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(GetParam());
+}
+
 // The guard is scoped to RMS: integer outputs still compare normally under the default.
-TEST_P(TestOutputComparisonSite, AllcloseStillGradesIntegerOutputs)
+namespace
+{
+
+void checkAllcloseStillGradesIntegerOutputs(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
 
-    auto expected = intTensor(attrs, 7);
-    auto matching = intTensor(attrs, 7);
-    auto drifted = intTensor(attrs, 9);
+    const auto expected = intTensor(attrs, 7);
+    const auto matching = intTensor(attrs, 7);
+    const auto drifted = intTensor(attrs, 9);
 
-    EXPECT_FALSE(compareTensor(K_UID_INT, attrs, *expected, *matching, exact(), GetParam(), "b")
-                     .has_value());
+    EXPECT_FALSE(
+        compareTensor(K_UID_INT, attrs, *expected, *matching, exact(), site, "b").has_value());
     EXPECT_TRUE(
-        compareTensor(K_UID_INT, attrs, *expected, *drifted, exact(), GetParam(), "b").has_value());
+        compareTensor(K_UID_INT, attrs, *expected, *drifted, exact(), site, "b").has_value());
+}
+
+} // namespace
+
+TEST_P(TestOutputComparisonSite, AllcloseStillGradesIntegerOutputs)
+{
+    checkAllcloseStillGradesIntegerOutputs(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, AllcloseStillGradesIntegerOutputs)
+{
+    checkAllcloseStillGradesIntegerOutputs(GetParam());
 }
 
 // An integer output nobody wrote still holds its sentinel fill (the type's maximum). If
 // neither the engine nor the reference wrote it, both sides hold the same value, and the
 // comparison must fail anyway, at either site.
-TEST_P(TestOutputComparisonSite, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch)
+namespace
+{
+
+void checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(ValidationSite site)
 {
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
 
-    auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
-    auto actual = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    const auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    const auto actual = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
     expected->fillWithSentinelValue();
     actual->fillWithSentinelValue();
 
     EXPECT_TRUE(
-        compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), GetParam(), "b").has_value());
+        compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), site, "b").has_value());
+}
+
+} // namespace
+
+TEST_P(TestOutputComparisonSite, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch)
+{
+    checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(GetParam());
+}
+
+TEST_P(TestOutputComparisonSiteDevice, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch)
+{
+    checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(GetParam());
 }
 
 // A ValidatorKind with no case in makeValidator must not be graded by whichever branch
@@ -800,7 +899,7 @@ TEST(TestOutputComparison, UnhandledValidatorKindIsRefused)
 // the host — has to read those same values back rather than the stale fill.
 // ---------------------------------------------------------------------------
 
-TEST(TestGpuOutputComparison, DeviceSiteComparesTheValuesLeftOnTheDevice)
+TEST(TestGpuOutputComparisonDevice, DeviceSiteComparesTheValuesLeftOnTheDevice)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -810,8 +909,8 @@ TEST(TestGpuOutputComparison, DeviceSiteComparesTheValuesLeftOnTheDevice)
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
     // Host copies agree; device copies disagree.
-    auto expected = floatTensor(attrs, 3.5f);
-    auto actual = floatTensor(attrs, 3.5f);
+    const auto expected = floatTensor(attrs, 3.5f);
+    const auto actual = floatTensor(attrs, 3.5f);
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, 3.5f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, 9.25f));
 
@@ -824,7 +923,7 @@ TEST(TestGpuOutputComparison, DeviceSiteComparesTheValuesLeftOnTheDevice)
         << "the report must show the device values, not the stale host fill";
 }
 
-TEST(TestGpuOutputComparison, DeviceSiteAcceptsMatchingDeviceValues)
+TEST(TestGpuOutputComparisonDevice, DeviceSiteAcceptsMatchingDeviceValues)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -834,8 +933,8 @@ TEST(TestGpuOutputComparison, DeviceSiteAcceptsMatchingDeviceValues)
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
     // Host copies disagree; device copies agree.
-    auto expected = floatTensor(attrs, 3.5f);
-    auto actual = floatTensor(attrs, 9.25f);
+    const auto expected = floatTensor(attrs, 3.5f);
+    const auto actual = floatTensor(attrs, 9.25f);
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, 1.0f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, 1.0f));
 
@@ -847,7 +946,7 @@ TEST(TestGpuOutputComparison, DeviceSiteAcceptsMatchingDeviceValues)
 
 // The device site grades a floating-point allclose tensor by the host rule: two infinities
 // of the same sign match. Both kinds are checked, because an engine TOML can select either.
-TEST(TestGpuOutputComparison, DeviceSiteMatchesSameSignedInfinities)
+TEST(TestGpuOutputComparisonDevice, DeviceSiteMatchesSameSignedInfinities)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -860,8 +959,8 @@ TEST(TestGpuOutputComparison, DeviceSiteMatchesSameSignedInfinities)
     {
         for(const float inf : {-K_INF, K_INF})
         {
-            auto expected = floatTensor3(attrs, inf, 1.0f, inf);
-            auto actual = floatTensor3(attrs, inf, 1.0f, inf);
+            const auto expected = floatTensor3(attrs, inf, 1.0f, inf);
+            const auto actual = floatTensor3(attrs, inf, 1.0f, inf);
             EXPECT_FALSE(
                 compareTensor(
                     K_UID_B, attrs, *expected, *actual, tolerance, ValidationSite::DEVICE, "b")
@@ -874,8 +973,8 @@ TEST(TestGpuOutputComparison, DeviceSiteMatchesSameSignedInfinities)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper halfWrapper{halfBuffer.data(),
                                                                                  halfBuffer.size()};
     const auto& halfAttrs = *halfWrapper.getTensorMap().at(K_UID_STATS);
-    auto expected = floatTensor(halfAttrs, -K_INF);
-    auto actual = floatTensor(halfAttrs, -K_INF);
+    const auto expected = floatTensor(halfAttrs, -K_INF);
+    const auto actual = floatTensor(halfAttrs, -K_INF);
     EXPECT_FALSE(
         compareTensor(
             K_UID_STATS, halfAttrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b")
@@ -883,7 +982,7 @@ TEST(TestGpuOutputComparison, DeviceSiteMatchesSameSignedInfinities)
         << "a HALF output follows the same rule";
 }
 
-TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
+TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -910,8 +1009,8 @@ TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
     {
         for(const auto& tolerance : {exact(), exactMatchingInfinities()})
         {
-            auto expected = floatTensor3(attrs, c.expected0, 1.0f, 2.0f);
-            auto actual = floatTensor3(attrs, c.actual0, c.actual1, 2.0f);
+            const auto expected = floatTensor3(attrs, c.expected0, 1.0f, 2.0f);
+            const auto actual = floatTensor3(attrs, c.actual0, c.actual1, 2.0f);
             EXPECT_TRUE(
                 compareTensor(
                     K_UID_B, attrs, *expected, *actual, tolerance, ValidationSite::DEVICE, "b")
@@ -920,8 +1019,8 @@ TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
         }
     }
 
-    auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
-    auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
+    const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
+    const auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
     EXPECT_FALSE(compareTensor(K_UID_B,
                                attrs,
                                *expected,
@@ -935,7 +1034,7 @@ TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
 
 // The host grading at the device site reads the values the engine and the reference left
 // on the device, not the stale host fill.
-TEST(TestGpuOutputComparison, DeviceSiteInfinityMatchReadsTheDeviceValues)
+TEST(TestGpuOutputComparisonDevice, DeviceSiteInfinityMatchReadsTheDeviceValues)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -944,8 +1043,8 @@ TEST(TestGpuOutputComparison, DeviceSiteInfinityMatchReadsTheDeviceValues)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
-    auto differingOnDevice = floatTensor(attrs, -K_INF);
-    auto differingOnDeviceToo = floatTensor(attrs, -K_INF);
+    const auto differingOnDevice = floatTensor(attrs, -K_INF);
+    const auto differingOnDeviceToo = floatTensor(attrs, -K_INF);
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*differingOnDevice, 1.0f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*differingOnDeviceToo, 9.25f));
     EXPECT_TRUE(compareTensor(K_UID_A,
@@ -958,8 +1057,8 @@ TEST(TestGpuOutputComparison, DeviceSiteInfinityMatchReadsTheDeviceValues)
                     .has_value())
         << "the device values differ; only the stale host fill holds matching infinities";
 
-    auto expected = floatTensor(attrs, 3.5f);
-    auto actual = floatTensor(attrs, 9.25f);
+    const auto expected = floatTensor(attrs, 3.5f);
+    const auto actual = floatTensor(attrs, 9.25f);
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, -K_INF));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, -K_INF));
     EXPECT_FALSE(
@@ -982,8 +1081,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesAcceptsSameSignedInfinities
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
-    auto actual = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
+    const auto expected = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
+    const auto actual = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
 
     EXPECT_FALSE(compareTensor(K_UID_B,
                                attrs,
@@ -1008,8 +1107,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsOppositeSignedI
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
-    auto actual = floatTensor3(attrs, K_INF, 1.0f, 1.0f);
+    const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
+    const auto actual = floatTensor3(attrs, K_INF, 1.0f, 1.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
@@ -1029,8 +1128,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsNaN)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
-    auto actual = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
+    const auto expected = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
+    const auto actual = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
@@ -1050,8 +1149,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsFiniteVersusInf
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
-    auto actual = floatTensor3(attrs, -1e30f, 1.0f, 1.0f);
+    const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
+    const auto actual = floatTensor3(attrs, -1e30f, 1.0f, 1.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
@@ -1071,8 +1170,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillGradesFiniteElementsBy
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
-    auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
+    const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
+    const auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
 
     EXPECT_TRUE(compareTensor(K_UID_B,
                               attrs,
@@ -1142,8 +1241,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsRe
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
 
-    auto expected = intTensor(attrs, 7);
-    auto actual = intTensor(attrs, 7);
+    const auto expected = intTensor(attrs, 7);
+    const auto actual = intTensor(attrs, 7);
 
     std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
     ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT,
@@ -1199,8 +1298,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    auto expected = floatTensor3(attrs, 1.0f, 2.0f, 3.0f);
-    auto actual = floatTensor3(attrs, 1.0f, 2.5f, 3.0f);
+    const auto expected = floatTensor3(attrs, 1.0f, 2.0f, 3.0f);
+    const auto actual = floatTensor3(attrs, 1.0f, 2.5f, 3.0f);
 
     const auto mismatch
         = compareTensor(K_UID_B,
@@ -1575,9 +1674,9 @@ TEST(TestOutputComparison, RaggedStatsCompareWithinEachStorageLayout)
     for(const auto& layout : {fixtures::raggedSdpaHeadTokenStatsCase().stats,
                               fixtures::raggedSdpaTokenHeadStatsCase().stats})
     {
-        auto expected = raggedLogicalTensor(layout);
-        auto same = raggedLogicalTensor(layout);
-        auto different = raggedLogicalTensor(layout, /*perturb=*/true);
+        const auto expected = raggedLogicalTensor(layout);
+        const auto same = raggedLogicalTensor(layout);
+        const auto different = raggedLogicalTensor(layout, /*perturb=*/true);
 
         EXPECT_FALSE(
             compareTensor(K_UID_A, attrs, *expected, *same, exact(), ValidationSite::HOST, "b")
@@ -1587,8 +1686,8 @@ TEST(TestOutputComparison, RaggedStatsCompareWithinEachStorageLayout)
                 .has_value());
     }
 
-    auto headToken = raggedLogicalTensor(fixtures::raggedSdpaHeadTokenStatsCase().stats);
-    auto tokenHead = raggedLogicalTensor(fixtures::raggedSdpaTokenHeadStatsCase().stats);
+    const auto headToken = raggedLogicalTensor(fixtures::raggedSdpaHeadTokenStatsCase().stats);
+    const auto tokenHead = raggedLogicalTensor(fixtures::raggedSdpaTokenHeadStatsCase().stats);
     const auto mismatch
         = compareTensor(K_UID_A, attrs, *headToken, *tokenHead, exact(), ValidationSite::HOST, "b");
     ASSERT_TRUE(mismatch.has_value());
@@ -1607,9 +1706,9 @@ TEST(TestOutputComparison, RaggedHeadMajorOutputCompares)
 
     const auto layout = fixtures::raggedSdpaHeadMajorCase().qkvo;
 
-    auto expected = raggedLogicalTensor(layout);
-    auto same = raggedLogicalTensor(layout);
-    auto different = raggedLogicalTensor(layout, /*perturb=*/true);
+    const auto expected = raggedLogicalTensor(layout);
+    const auto same = raggedLogicalTensor(layout);
+    const auto different = raggedLogicalTensor(layout, /*perturb=*/true);
 
     EXPECT_FALSE(compareTensor(K_UID_A, attrs, *expected, *same, exact(), ValidationSite::HOST, "b")
                      .has_value());
@@ -1627,8 +1726,8 @@ TEST(TestOutputComparison, RaggedOutputOnDeviceIsReportedNotThrown)
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
 
-    auto expected = raggedFloatTensor(3.5f);
-    auto actual = raggedFloatTensor(3.5f);
+    const auto expected = raggedFloatTensor(3.5f);
+    const auto actual = raggedFloatTensor(3.5f);
 
     EXPECT_FALSE(
         compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "b")
@@ -1654,8 +1753,8 @@ TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLength)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
 
     EXPECT_TRUE(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).empty());
     EXPECT_EQ(compareStats(wrapper, expected, actual, {}).size(), 1u)
@@ -1673,8 +1772,8 @@ TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLengthHalf)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    auto expected = liveRowStatsT<half>(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStatsT<half>(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStatsT<half>(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStatsT<half>(K_STATS_STRIDES, lengths);
 
     EXPECT_TRUE(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).empty());
     EXPECT_EQ(compareStats(wrapper, expected, actual, {}).size(), 1u)
@@ -1688,8 +1787,8 @@ TEST(TestOutputComparison, LiveRowMismatchStillFails)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 0, 0}) = 99.0f;
 
     const auto mismatches = compareStats(wrapper, expected, actual, statsLiveRows(lengths));
@@ -1706,8 +1805,8 @@ TEST(TestOutputComparison, LiveRowPositionPastTheLengthIsNotCompared)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 2, 0}) = 99.0f;
     hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({1, 0, 0, 0}) = -K_INF;
 
@@ -1723,8 +1822,8 @@ TEST(TestOutputComparison, LiveRowAllZeroLengthsFailsBecauseNoElementIsCompared)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {0, 0};
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
 
     EXPECT_EQ(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).size(), 1u);
 }
@@ -1736,9 +1835,9 @@ TEST(TestOutputComparison, LiveRowTokenMajorStridesCompare)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {3, 2};
 
-    auto expected = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
-    auto same = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
-    auto different = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
+    const auto same = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
+    const auto different = liveRowStats(K_STATS_TOKEN_MAJOR_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float>(*different).getHostValue({1, 2, 1, 0}) = 99.0f;
 
     EXPECT_TRUE(compareStats(wrapper, expected, same, statsLiveRows(lengths)).empty());
@@ -1753,8 +1852,8 @@ TEST(TestOutputComparison, LiveRowOutputOnDeviceIsReportedNotThrown)
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
 
     std::vector<hipdnn_integration_tests::bundle::TensorMismatch> mismatches;
     ASSERT_NO_THROW(mismatches = compareStats(
@@ -1771,8 +1870,8 @@ TEST(TestOutputComparison, LiveRowEntryThatDoesNotFitTheOutputThrows)
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
-    auto expected = liveRowStats(K_STATS_STRIDES, {1, 0});
-    auto actual = liveRowStats(K_STATS_STRIDES, {1, 0});
+    const auto expected = liveRowStats(K_STATS_STRIDES, {1, 0});
+    const auto actual = liveRowStats(K_STATS_STRIDES, {1, 0});
 
     EXPECT_THROW(compareStats(wrapper, expected, actual, statsLiveRows({1})),
                  std::invalid_argument);
@@ -1869,7 +1968,7 @@ TEST(TestOutputComparison, LiveRowSiteOverridesTheDeviceSite)
 
 // An output whose values are on the device is read back to the host before the live-row
 // view reads it. The host copy holds zeros, so a stale read fails the live rows.
-TEST(TestGpuOutputComparison, LiveRowDeviceResidentOutputComparesOnTheHost)
+TEST(TestGpuOutputComparisonDevice, LiveRowDeviceResidentOutputComparesOnTheHost)
 {
     SKIP_IF_NO_DEVICES();
     const auto buffer = makeGraphBuffer();
@@ -2151,7 +2250,7 @@ TEST(TestOutputComparison, RaggedOutputIsComparedAtTheHostOnlySite)
 
 // The engine output is on the device only, and its host copy holds stale values. The
 // comparison copies it to the host before the host validator reads it.
-TEST(TestGpuOutputComparison, RaggedDeviceResidentOutputComparesOnTheHost)
+TEST(TestGpuOutputComparisonDevice, RaggedDeviceResidentOutputComparesOnTheHost)
 {
     SKIP_IF_NO_DEVICES();
     const auto buffer = makeGraphBufferWithRaggedOutput();
@@ -2185,16 +2284,16 @@ TEST(TestOutputComparison, HostAllcloseMatchesOnlySameSignedInfinities)
     for(const auto& pair : K_INFINITY_PAIRS)
     {
         SCOPED_TRACE(pair.name);
-        auto expected = floatTensor3(attrs, pair.expected, 1.0f, 2.0f);
-        auto actual = floatTensor3(attrs, pair.actual, 1.0f, 2.0f);
+        const auto expected = floatTensor3(attrs, pair.expected, 1.0f, 2.0f);
+        const auto actual = floatTensor3(attrs, pair.actual, 1.0f, 2.0f);
         EXPECT_EQ(
             compareTensor(K_UID_B, attrs, *expected, *actual, exact(), ValidationSite::HOST, "b")
                 .has_value(),
             !pair.matches);
     }
 
-    auto nanExpected = floatTensor3(attrs, K_NAN, 1.0f, 2.0f);
-    auto nanActual = floatTensor3(attrs, K_NAN, 1.0f, 2.0f);
+    const auto nanExpected = floatTensor3(attrs, K_NAN, 1.0f, 2.0f);
+    const auto nanActual = floatTensor3(attrs, K_NAN, 1.0f, 2.0f);
     EXPECT_TRUE(
         compareTensor(K_UID_B, attrs, *nanExpected, *nanActual, exact(), ValidationSite::HOST, "b")
             .has_value())
@@ -2213,8 +2312,8 @@ TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities)
     for(const auto& pair : K_INFINITY_PAIRS)
     {
         SCOPED_TRACE(pair.name);
-        auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-        auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+        const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+        const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
         hipdnn_data_sdk::utilities::TensorView<float>(*expected).getHostValue({0, 1, 1, 0})
             = pair.expected;
         hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 1, 0})
@@ -2223,8 +2322,8 @@ TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities)
                   pair.matches);
     }
 
-    auto expected = liveRowStats(K_STATS_STRIDES, lengths);
-    auto actual = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
+    const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 1, 0}) = K_NAN;
     EXPECT_EQ(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).size(), 1u)
         << "a NaN in a live position of the actual output fails";

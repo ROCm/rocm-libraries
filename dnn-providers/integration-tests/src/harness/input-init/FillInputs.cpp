@@ -1601,7 +1601,7 @@ FillResult fillInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
         const auto gapPoison = (!isOwner && dataType != dataTypes.end())
                                    ? gapPoisonByteFor(dataType->second)
                                    : std::optional<std::uint8_t>{};
-        auto fillResult
+        const auto fillResult
             = fill(tensor,
                    recipes.fill(uid),
                    seed,

@@ -572,7 +572,7 @@ std::vector<ObservedGraphSupport> IntegrationBundleVerificationHarness::observeS
     const std::string arch = baseArchToken(_deps.policy.arch);
     const auto& rankedIds = session.engines.rankedIds;
 
-    auto observe = [&](const LoadedEngine& engine) {
+    const auto observe = [&](const LoadedEngine& engine) {
         const bool engineIsSupported
             = std::find(rankedIds.begin(), rankedIds.end(), engine.id) != rankedIds.end();
         return ObservedGraphSupport{
@@ -1448,8 +1448,8 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::checkRa
 
 // ---- engine + reference runs -----------------------------------------------
 
-void IntegrationBundleVerificationHarness::measureReference(
-    double ReferenceBenchmarkResult::* phase, const std::function<void()>& work)
+void IntegrationBundleVerificationHarness::measureReference(double ReferenceBenchmarkResult::*phase,
+                                                            const std::function<void()>& work)
 {
     if(_deps.policy.benchmarkReference)
     {

@@ -32,9 +32,9 @@ namespace hipdnn_test_sdk::utilities
 struct TensorDiffEntry
 {
     std::vector<int64_t> indices;
-    float refValue;
-    float implValue;
-    float absDiff;
+    double refValue;
+    double implValue;
+    double absDiff;
     ElementVerdict verdict = ElementVerdict::GRADED;
 };
 
@@ -48,9 +48,9 @@ struct TensorDiffSummary
     size_t nonFiniteMismatchCount;
     /// Largest finite |impl - ref| among the mismatches; elements whose difference is not
     /// finite are left out, as they are from meanAbsDiff.
-    float maxAbsDiff;
+    double maxAbsDiff;
     /// Mean of the finite |impl - ref| among the mismatches.
-    float meanAbsDiff;
+    double meanAbsDiff;
     std::vector<int64_t> maxDiffIndices;
     /// At most maxMismatches entries, listing every non-finite or unwritten reject before
     /// any graded mismatch; graded mismatches follow by descending absDiff. Ties break by
@@ -97,14 +97,12 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                                     MatchingInfinities matchingInfinities
                                     = MatchingInfinities::REJECTED)
 {
-    using hipdnn_data_sdk::types::fabs;
-
     TensorDiffSummary summary{};
     summary.totalElements = 0;
     summary.mismatchCount = 0;
     summary.nonFiniteMismatchCount = 0;
-    summary.maxAbsDiff = 0.0f;
-    summary.meanAbsDiff = 0.0f;
+    summary.maxAbsDiff = 0.0;
+    summary.meanAbsDiff = 0.0;
 
     const auto raggedLayout = reference.raggedIterationInfo();
     if(reference.elementCount() != implementation.elementCount()
@@ -123,7 +121,8 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
     std::mutex mtx;
     std::atomic<size_t> comparedCount(0);
 
-    auto diffFunc = [&](const std::vector<int64_t>& indices) {
+    const auto diffFunc = [&](const std::vector<int64_t>& indices) {
+        using hipdnn_data_sdk::types::isnan;
         if(isRagged && raggedLayout->isOutOfBlock(indices))
         {
             return;
@@ -135,7 +134,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
         // A ragged reference marks the positions it leaves undefined with NaN (RFC 0014).
         if(isRagged)
         {
-            if(std::isnan(static_cast<float>(refValue)))
+            if(isnan(refValue))
             {
                 return;
             }
@@ -149,12 +148,15 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
             return;
         }
 
-        float absDiff = 0.0f;
+        const auto refDouble = static_cast<double>(refValue);
+        const auto implDouble = static_cast<double>(implValue);
+        double absDiff = 0.0;
         if(verdict == ElementVerdict::GRADED)
         {
-            absDiff = static_cast<float>(fabs(implValue - refValue));
-            const auto threshold
-                = absoluteTolerance + relativeTolerance * fabs(static_cast<float>(refValue));
+            absDiff = std::fabs(implDouble - refDouble);
+            const double threshold
+                = static_cast<double>(absoluteTolerance)
+                  + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
             if(!(absDiff > threshold))
             {
                 return;
@@ -164,15 +166,13 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
         // an unwritten-output sentinel that is a finite pattern; otherwise it is recorded as 0.
         const bool hasFiniteDiff = verdict == ElementVerdict::GRADED
                                        ? std::isfinite(absDiff)
-                                       : std::isfinite(static_cast<float>(implValue))
-                                             && std::isfinite(static_cast<float>(refValue));
+                                       : std::isfinite(implDouble) && std::isfinite(refDouble);
         if(verdict != ElementVerdict::GRADED && hasFiniteDiff)
         {
-            absDiff = std::fabs(static_cast<float>(implValue) - static_cast<float>(refValue));
+            absDiff = std::fabs(implDouble - refDouble);
         }
 
-        const TensorDiffEntry entry{
-            indices, static_cast<float>(refValue), static_cast<float>(implValue), absDiff, verdict};
+        const TensorDiffEntry entry{indices, refDouble, implDouble, absDiff, verdict};
 
         const std::lock_guard<std::mutex> lock(mtx);
         ++summary.mismatchCount;
@@ -182,7 +182,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
         }
         if(hasFiniteDiff)
         {
-            sumFiniteAbsDiff += static_cast<double>(absDiff);
+            sumFiniteAbsDiff += absDiff;
             ++finiteDiffCount;
             if(absDiff > summary.maxAbsDiff)
             {
@@ -211,7 +211,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
         }
     };
 
-    auto parallelFunc
+    const auto parallelFunc
         = hipdnn_test_sdk::detail::makeParallelTensorFunctor(diffFunc, reference.dims());
     parallelFunc(std::thread::hardware_concurrency());
 
@@ -219,8 +219,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
 
     if(finiteDiffCount > 0)
     {
-        summary.meanAbsDiff
-            = static_cast<float>(sumFiniteAbsDiff / static_cast<double>(finiteDiffCount));
+        summary.meanAbsDiff = sumFiniteAbsDiff / static_cast<double>(finiteDiffCount);
     }
 
     std::sort(summary.worstMismatches.begin(),
@@ -233,9 +232,9 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
 namespace tensor_diff_detail
 {
 
-/// A float as the diff prints it: nan, inf and -inf spelled out, anything else as the stream
+/// A value as the diff prints it: nan, inf and -inf spelled out, anything else as the stream
 /// would print it.
-inline void printDiffValue(std::ostream& os, float value)
+inline void printDiffValue(std::ostream& os, double value)
 {
     if(std::isnan(value))
     {
@@ -243,7 +242,7 @@ inline void printDiffValue(std::ostream& os, float value)
     }
     else if(std::isinf(value))
     {
-        os << (value < 0.0f ? "-inf" : "inf");
+        os << (value < 0.0 ? "-inf" : "inf");
     }
     else
     {
@@ -309,7 +308,7 @@ inline void printRaggedLayoutMismatch(std::ostream& os,
                                       const hipdnn_data_sdk::utilities::ITensor& reference,
                                       const hipdnn_data_sdk::utilities::ITensor& implementation)
 {
-    auto describeLayout = [](const hipdnn_data_sdk::utilities::ITensor& tensor) {
+    const auto describeLayout = [](const hipdnn_data_sdk::utilities::ITensor& tensor) {
         const auto layout = tensor.raggedIterationInfo();
         if(!layout.has_value())
         {

@@ -101,6 +101,12 @@ protected:
     }
 };
 
+// The cases that reach a real device live in their own suite so the device boundary
+// shows in the suite name; SetUp()/TearDown() are the host fixture's.
+class TestGoldenHarnessFixtureDevice : public TestGoldenHarnessFixture
+{
+};
+
 // uids: x=1, y=2, scale=3, bias=4, epsilon=5, prev_mean=8, prev_variance=9, momentum=10
 std::shared_ptr<IntegrationTestBundle> makeRuntimePbvFillBundle()
 {
@@ -244,7 +250,7 @@ void expectPackedInputsTwinBundleTensors(hipdnn_flatbuffers_sdk::data_objects::D
     testing_support::HarnessMocks mocks;
     IntegrationBundleVerificationHarness harness(
         mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)));
-    auto bundle = makeMxMatmulBundle(xType);
+    const auto bundle = makeMxMatmulBundle(xType);
     fillOnHost(harness, bundle);
 
     ASSERT_FALSE(harness.inputs().empty());
@@ -285,10 +291,10 @@ void expectPackedInputsTwinBundleTensors(hipdnn_flatbuffers_sdk::data_objects::D
     }
 }
 
-TEST(TestBundleVerificationHarness, DeviceVariantPackUsesHostPointerForRuntimePassByValue)
+TEST(TestBundleVerificationHarnessDevice, DeviceVariantPackUsesHostPointerForRuntimePassByValue)
 {
     SKIP_IF_NO_DEVICES();
-    auto bundle = makeRuntimePassByValueBundle();
+    const auto bundle = makeRuntimePassByValueBundle();
     const auto wrapper = bundle->graphWrapper();
     const auto& tensorAttributes = wrapper.getTensorMap();
 
@@ -363,10 +369,10 @@ std::shared_ptr<IntegrationTestBundle> makeMixedTypeOutputBundle()
 // Writing the sentinel on the device instead of filling the host buffer and uploading
 // it must leave every output holding the same bytes, or a tensor an engine never wrote
 // would stop looking untouched.
-TEST(TestBundleVerificationHarness, DeviceSentinelFillMatchesTheHostFill)
+TEST(TestBundleVerificationHarnessDevice, DeviceSentinelFillMatchesTheHostFill)
 {
     SKIP_IF_NO_DEVICES();
-    auto bundle = makeMixedTypeOutputBundle();
+    const auto bundle = makeMixedTypeOutputBundle();
     const auto wrapper = bundle->graphWrapper();
     const auto& attributes = wrapper.getTensorMap();
 
@@ -413,7 +419,7 @@ TEST_P(TestPackedStridedHostSentinelFill, PackedStridedHostSentinelFillMatchesTe
     const auto outputs
         = detail::allocateSentinelOutputs(attributes, {1}, TensorMap{}, {}, /*onDevice=*/false);
 
-    auto expected = hipdnn_test_sdk::detail::createTensor(dataType, dims, strides);
+    const auto expected = hipdnn_test_sdk::detail::createTensor(dataType, dims, strides);
     expected->fillWithSentinelValue();
     ASSERT_TRUE(outputs.at(1)->isPacked());
     ASSERT_EQ(outputs.at(1)->elementSpace(), expected->elementSpace());
@@ -1062,7 +1068,8 @@ TEST_F(TestGoldenHarnessFixture, NonSubByteBundleHasNoPackedInputs)
     testing_support::HarnessMocks mocks;
     IntegrationBundleVerificationHarness harness(
         mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)));
-    auto bundle = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3);
+    const auto bundle
+        = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3);
     fillOnHost(harness, bundle);
 
     EXPECT_FALSE(harness.inputs().empty());
@@ -1074,7 +1081,8 @@ TEST_F(TestGoldenHarnessFixture, NonSubByteBundleHasNoPackedInputs)
 // same values from the same seed.
 TEST_F(TestGoldenHarnessFixture, GeneratedInputsBelongToTheRunAndRepeatIdentically)
 {
-    auto bundle = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3);
+    const auto bundle
+        = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3);
 
     testing_support::HarnessMocks firstMocks;
     IntegrationBundleVerificationHarness first(
@@ -1105,7 +1113,7 @@ TEST_F(TestGoldenHarnessFixture, GeneratedInputsBelongToTheRunAndRepeatIdentical
 // second run reads its own copy instead of finding the first one's.
 TEST_F(TestGoldenHarnessFixture, GoldenBundleCanBeRunAgainBecauseEachRunReadsItsTensors)
 {
-    auto bundle = loadRunnableBundle("golden_run_twice");
+    const auto bundle = loadRunnableBundle("golden_run_twice");
 
     for(int run = 0; run < 2; ++run)
     {
@@ -1129,7 +1137,7 @@ TEST_F(TestGoldenHarnessFixture, UnreadableGoldenBlobFailsTheRunWithTheReason)
     testing_support::engineWrites(
         mocks.engineRunner, &fixtures::writeOutput, fixtures::K_OUTPUT_VALUE);
 
-    auto bundle = loadRunnableBundle("golden_bad_blob");
+    const auto bundle = loadRunnableBundle("golden_bad_blob");
     ASSERT_TRUE(bundle->blobs.has_value());
     const auto blob = bundle->blobs->pathForUid(bundle->blobs->inputUids.front());
     std::ofstream(blob, std::ios::binary | std::ios::trunc) << "too short";
@@ -1171,7 +1179,7 @@ TEST_F(TestGoldenHarnessFixture, DeclinedGraphSkipsWithoutFillingInputs)
             return testing_support::declinedSession();
         });
 
-    auto bundle = makeRuntimePbvFillBundle();
+    const auto bundle = makeRuntimePbvFillBundle();
     ASSERT_FALSE(bundle->blobs.has_value());
 
     IntegrationBundleVerificationHarness harness(
@@ -1193,7 +1201,7 @@ TEST_F(TestGoldenHarnessFixture, RaggedBundleWithoutBlobsIsUnverifiable)
     testing_support::HarnessMocks mocks;
     EXPECT_CALL(mocks.engineRunner, execute(::testing::_, ::testing::_, ::testing::_)).Times(0);
 
-    auto bundle = makeRuntimePbvFillBundle();
+    const auto bundle = makeRuntimePbvFillBundle();
     bundle->graphBuffer = test_utils::markFirstTensorRagged(bundle->graphBuffer.data());
     ASSERT_FALSE(bundle->blobs.has_value());
 
@@ -1213,7 +1221,7 @@ TEST_F(TestGoldenHarnessFixture, RaggedBundleWithoutBlobsIsUnverifiable)
     EXPECT_TRUE(harness.inputs().empty());
 }
 
-TEST_F(TestGoldenHarnessFixture, RaggedDeviceSentinelFillMatchesTheHostFill)
+TEST_F(TestGoldenHarnessFixtureDevice, RaggedDeviceSentinelFillMatchesTheHostFill)
 {
     SKIP_IF_NO_DEVICES();
     const auto bundle = loadRunnableRaggedBundle(
@@ -1842,7 +1850,7 @@ TEST(TestBundleVerificationHarness, AliasVariantPackPointsTheViewIntoTheOwnerOnT
                                       *inputs.at(K_ALIAS_OWNER_UID));
 }
 
-TEST(TestBundleVerificationHarness, AliasVariantPackPointsTheViewIntoTheOwnerOnTheDevice)
+TEST(TestBundleVerificationHarnessDevice, AliasVariantPackPointsTheViewIntoTheOwnerOnTheDevice)
 {
     SKIP_IF_NO_DEVICES();
     const auto bundle = makeAliasedConvBundle(viewOfOwnersSecondRow());
@@ -1971,7 +1979,8 @@ TEST_F(TestGoldenHarnessFixture, AliasInASubByteGraphHasNoTensorInEitherInputSet
     testing_support::HarnessMocks mocks;
     IntegrationBundleVerificationHarness harness(
         mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)));
-    auto bundle = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1);
+    const auto bundle
+        = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1);
     bundle->metadata.formatVersion = 2;
     bundle->metadata.aliases = K_SCALE_B_VIEW_OF_SCALE_A;
     fillOnHost(harness, bundle);
@@ -1982,13 +1991,14 @@ TEST_F(TestGoldenHarnessFixture, AliasInASubByteGraphHasNoTensorInEitherInputSet
     EXPECT_EQ(harness.packedInputs().count(2), 1u);
 }
 
-TEST_F(TestGoldenHarnessFixture, AliasInASubByteGraphPointsTheDeviceViewIntoThePackedOwner)
+TEST_F(TestGoldenHarnessFixtureDevice, AliasInASubByteGraphPointsTheDeviceViewIntoThePackedOwner)
 {
     SKIP_IF_NO_DEVICES();
     testing_support::HarnessMocks mocks;
     IntegrationBundleVerificationHarness harness(
         mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)));
-    auto bundle = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1);
+    const auto bundle
+        = makeMxMatmulBundle(hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1);
     bundle->metadata.formatVersion = 2;
     bundle->metadata.aliases = K_SCALE_B_VIEW_OF_SCALE_A;
     fillOnHost(harness, bundle);
@@ -2082,7 +2092,7 @@ TEST_F(TestGoldenHarnessFixture, AliasWithGoldenBlobsFailsTheHarness)
     testing_support::HarnessMocks mocks;
     EXPECT_CALL(mocks.engineRunner, execute(::testing::_, ::testing::_, ::testing::_)).Times(0);
 
-    auto bundle = loadRunnableBundle("aliased_golden");
+    const auto bundle = loadRunnableBundle("aliased_golden");
     ASSERT_TRUE(bundle->blobs.has_value());
     bundle->metadata.aliases = {{2, 1, 0}};
 
@@ -2274,7 +2284,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetOutputThatMatchesTheGoldenDataPasses
     testing_support::HarnessMocks mocks;
     std::vector<int64_t> engineOffsets;
     engineWritesThroughAnyPointer(mocks, fixtures::K_OUTPUT_VALUE, engineOffsets);
-    auto bundle = loadRunnableBundle("shifted_match");
+    const auto bundle = loadRunnableBundle("shifted_match");
     shiftGoldenBundle(*bundle);
 
     ::testing::TestPartResultArray results;
@@ -2291,7 +2301,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetOutputThatDiffersFromTheGoldenDataFa
     testing_support::HarnessMocks mocks;
     std::vector<int64_t> engineOffsets;
     engineWritesThroughAnyPointer(mocks, fixtures::K_OUTPUT_VALUE + 100.0f, engineOffsets);
-    auto bundle = loadRunnableBundle("shifted_mismatch");
+    const auto bundle = loadRunnableBundle("shifted_mismatch");
     shiftGoldenBundle(*bundle);
 
     ::testing::TestPartResultArray results;
@@ -2321,7 +2331,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetBenchmarkGetsTheEnginePointers)
     auto policy = testing_support::hostPolicy(VerificationMode::AUTO);
     policy.benchmark = BenchmarkSettings{};
     IntegrationBundleVerificationHarness harness(mocks.dependencies(policy));
-    auto bundle = loadRunnableBundle("shifted_benchmark");
+    const auto bundle = loadRunnableBundle("shifted_benchmark");
     shiftGoldenBundle(*bundle);
     harness.setBundle(bundle, "unit-test-bundle");
 
@@ -2354,7 +2364,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetBenchmarkGetsTheEnginePointers)
 // post-benchmark value to a test. What this test still verifies directly: the exact
 // code path runs on real device memory with a forced failure and leaves the device
 // clean -- no crash, no leaked HIP error state.
-TEST_F(TestGoldenHarnessFixture, BenchmarkFailureDoesNotCrashOrLeaveTheDeviceErrored)
+TEST_F(TestGoldenHarnessFixtureDevice, BenchmarkFailureDoesNotCrashOrLeaveTheDeviceErrored)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2390,7 +2400,7 @@ TEST_F(TestGoldenHarnessFixture, BenchmarkFailureDoesNotCrashOrLeaveTheDeviceErr
     policy.placement = TensorPlacement::DEVICE;
     policy.benchmark = BenchmarkSettings{};
     IntegrationBundleVerificationHarness harness(mocks.dependencies(policy));
-    auto bundle = loadRunnableBundle("shifted_benchmark_forced_fail");
+    const auto bundle = loadRunnableBundle("shifted_benchmark_forced_fail");
     shiftGoldenBundle(*bundle);
     harness.setBundle(bundle, "unit-test-bundle");
 
@@ -2442,7 +2452,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetStagingErrorFailsTheHarnessNotTheEng
     locator.sidecarPath = sidecar;
     locator.diagnosticPath = "shifted-bundle";
 
-    auto bundle = makeAliasedConvBundle(viewOfOwnersSecondRow());
+    const auto bundle = makeAliasedConvBundle(viewOfOwnersSecondRow());
     bundle->metadata.startOffsets = {{K_ALIAS_VIEW_UID, K_SHIFTED_INPUT_OFFSET}};
     IntegrationBundleVerificationHarness harness(
         mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)),
@@ -2558,7 +2568,7 @@ TEST(TestBundleVerificationHarness, StartOffsetStagingThrowsForATensorWithoutABu
 
 // The device copies start the offset past a 256-byte aligned address and hold the
 // tensor's bytes; the output's copy goes back into the output, around the sentinel.
-TEST(TestBundleVerificationHarness, StartOffsetStagingPlacesTheDeviceCopyPastAnAlignedAddress)
+TEST(TestBundleVerificationHarnessDevice, StartOffsetStagingPlacesTheDeviceCopyPastAnAlignedAddress)
 {
     SKIP_IF_NO_DEVICES();
     const auto bundle = makeAliasedConvBundle(viewOfOwnersSecondRow());
@@ -2612,7 +2622,7 @@ TEST(TestBundleVerificationHarness, StartOffsetStagingPlacesTheDeviceCopyPastAnA
 
 // The whole engine run under a device placement: the engine gets the moved device
 // copies, and its output reaches the golden comparison.
-TEST_F(TestGoldenHarnessFixture, StartOffsetEngineRunOnTheDeviceReachesTheComparison)
+TEST_F(TestGoldenHarnessFixtureDevice, StartOffsetEngineRunOnTheDeviceReachesTheComparison)
 {
     SKIP_IF_NO_DEVICES();
     testing_support::HarnessMocks mocks;
@@ -2634,7 +2644,7 @@ TEST_F(TestGoldenHarnessFixture, StartOffsetEngineRunOnTheDeviceReachesTheCompar
     auto policy = testing_support::hostPolicy(VerificationMode::AUTO);
     policy.placement = TensorPlacement::DEVICE;
     IntegrationBundleVerificationHarness harness(mocks.dependencies(policy));
-    auto bundle = loadRunnableBundle("shifted_device");
+    const auto bundle = loadRunnableBundle("shifted_device");
     shiftGoldenBundle(*bundle);
     harness.setBundle(bundle, "unit-test-bundle");
 
@@ -2820,7 +2830,7 @@ TEST_F(TestGoldenHarnessFixture, LiveRowReferenceOutputIsComparedOnlyInTheLiveRo
 // A GPU reference leaves its output on the device. Under the default validator a
 // live-row output is copied to the host and compared there; under --validator gpu it is
 // reported as not comparable.
-TEST_F(TestGoldenHarnessFixture, LiveRowDeviceReferenceOutputIsComparedOnTheHost)
+TEST_F(TestGoldenHarnessFixtureDevice, LiveRowDeviceReferenceOutputIsComparedOnTheHost)
 {
     SKIP_IF_NO_DEVICES();
     for(const auto validator : {ValidatorDevice::AUTO, ValidatorDevice::GPU})
@@ -3187,7 +3197,7 @@ TEST_F(TestGoldenHarnessFixture, RaggedRecipeLiveRowsLikeResolvesOnTheFilledQ)
 // A GPU reference leaves the ragged outputs of a recipe bundle on the device. Under the
 // default validator they are copied to the host and compared there; under
 // --validator gpu they are reported as not comparable.
-TEST_F(TestGoldenHarnessFixture, RaggedRecipeDeviceReferenceOutputIsComparedOnTheHost)
+TEST_F(TestGoldenHarnessFixtureDevice, RaggedRecipeDeviceReferenceOutputIsComparedOnTheHost)
 {
     SKIP_IF_NO_DEVICES();
     const auto c = fixtures::raggedSdpaGappedStatsCase();

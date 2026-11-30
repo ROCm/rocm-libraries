@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cmath>
+
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
@@ -64,8 +66,7 @@ public:
         std::atomic<size_t> comparedCount(0);
         std::atomic<size_t> finiteCount(0);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
-            using hipdnn_data_sdk::types::fabs;
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             using hipdnn_data_sdk::types::isnan;
             if(isRagged && raggedLayout->isOutOfBlock(indices))
             {
@@ -116,9 +117,12 @@ public:
                 finiteCount.fetch_add(1, std::memory_order_relaxed);
             }
 
-            auto absDiff = fabs(static_cast<float>(implValue) - static_cast<float>(refValue));
-            auto threshold
-                = _absoluteTolerance + _relativeTolerance * fabs(static_cast<float>(refValue));
+            const auto refDouble = static_cast<double>(refValue);
+            const auto implDouble = static_cast<double>(implValue);
+            const double absDiff = std::fabs(implDouble - refDouble);
+            const double threshold
+                = static_cast<double>(_absoluteTolerance)
+                  + static_cast<double>(_relativeTolerance) * std::fabs(refDouble);
 
             if(absDiff > threshold)
             {
@@ -136,7 +140,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
@@ -188,7 +192,7 @@ public:
 
         std::atomic<bool> result(true);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             if(raggedLayout.has_value() && raggedLayout->isOutOfBlock(indices))
             {
                 return result.load(std::memory_order_relaxed);
@@ -228,7 +232,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 

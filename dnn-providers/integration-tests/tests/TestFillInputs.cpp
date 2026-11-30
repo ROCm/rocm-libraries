@@ -181,13 +181,13 @@ GraphResult buildConvFwdGraph()
     tensors.push_back(CreateTensorAttributesDirect(b, 2, "w", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 3, "y", DataType::FLOAT, &kStrides, &kDims));
 
-    auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 3);
+    const auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 3);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "conv", DataType::FLOAT, NodeAttributes::ConvolutionFwdAttributes, conv.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -213,17 +213,17 @@ GraphResult buildConvBiasGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 5, "out", DataType::FLOAT, &kStrides, &kDims));
 
-    auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
-    auto add = CreatePointwiseAttributes(b,
-                                         PointwiseMode::ADD,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         10,
-                                         4,
-                                         flatbuffers::nullopt,
-                                         5);
+    const auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
+    const auto add = CreatePointwiseAttributes(b,
+                                               PointwiseMode::ADD,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               10,
+                                               4,
+                                               flatbuffers::nullopt,
+                                               5);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
@@ -231,7 +231,7 @@ GraphResult buildConvBiasGraph()
     nodes.push_back(CreateNodeDirect(
         b, "bias_add", DataType::FLOAT, NodeAttributes::PointwiseAttributes, add.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -259,27 +259,27 @@ GraphResult buildConvBiasReluGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 6, "out", DataType::FLOAT, &kStrides, &kDims));
 
-    auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
-    auto add = CreatePointwiseAttributes(b,
-                                         PointwiseMode::ADD,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         10,
-                                         4,
-                                         flatbuffers::nullopt,
-                                         11);
-    auto relu = CreatePointwiseAttributes(b,
-                                          PointwiseMode::RELU_FWD,
-                                          flatbuffers::nullopt,
-                                          flatbuffers::nullopt,
-                                          flatbuffers::nullopt,
-                                          flatbuffers::nullopt,
-                                          11,
-                                          flatbuffers::nullopt,
-                                          flatbuffers::nullopt,
-                                          6);
+    const auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
+    const auto add = CreatePointwiseAttributes(b,
+                                               PointwiseMode::ADD,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               10,
+                                               4,
+                                               flatbuffers::nullopt,
+                                               11);
+    const auto relu = CreatePointwiseAttributes(b,
+                                                PointwiseMode::RELU_FWD,
+                                                flatbuffers::nullopt,
+                                                flatbuffers::nullopt,
+                                                flatbuffers::nullopt,
+                                                flatbuffers::nullopt,
+                                                11,
+                                                flatbuffers::nullopt,
+                                                flatbuffers::nullopt,
+                                                6);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
@@ -289,7 +289,7 @@ GraphResult buildConvBiasReluGraph()
     nodes.push_back(CreateNodeDirect(
         b, "relu", DataType::FLOAT, NodeAttributes::PointwiseAttributes, relu.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -349,13 +349,13 @@ GraphResult buildSdpaFwdGraph()
     tensors.push_back(CreateTensorAttributesDirect(b, 3, "v", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 4, "o", DataType::FLOAT, &kStrides, &kDims));
 
-    auto sdpa = CreateSdpaAttributes(b, 1, 2, 3, 4);
+    const auto sdpa = CreateSdpaAttributes(b, 1, 2, 3, 4);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "sdpa_fwd", DataType::FLOAT, NodeAttributes::SdpaAttributes, sdpa.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -378,20 +378,20 @@ GraphResult buildSdpaFwdWithSeqLenQGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 5, "seq_len_q", DataType::FLOAT, &kStrides, &kDims));
 
-    auto sdpa = CreateSdpaAttributes(b,
-                                     1,
-                                     2,
-                                     3,
-                                     4,
-                                     flatbuffers::nullopt, // attn_mask
-                                     flatbuffers::nullopt, // scale
-                                     5); // seq_len_q
+    const auto sdpa = CreateSdpaAttributes(b,
+                                           1,
+                                           2,
+                                           3,
+                                           4,
+                                           flatbuffers::nullopt, // attn_mask
+                                           flatbuffers::nullopt, // scale
+                                           5); // seq_len_q
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "sdpa_fwd", DataType::FLOAT, NodeAttributes::SdpaAttributes, sdpa.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -420,13 +420,13 @@ GraphResult buildSdpaBwdStandaloneGraph()
     tensors.push_back(CreateTensorAttributesDirect(b, 8, "dk", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 9, "dv", DataType::FLOAT, &kStrides, &kDims));
 
-    auto bwd = CreateSdpaBackwardAttributes(b, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    const auto bwd = CreateSdpaBackwardAttributes(b, 1, 2, 3, 4, 5, 6, 7, 8, 9);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "sdpa_bwd", DataType::FLOAT, NodeAttributes::SdpaBackwardAttributes, bwd.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -457,32 +457,32 @@ GraphResult buildSdpaFwdBwdFusedGraph()
     tensors.push_back(CreateTensorAttributesDirect(b, 8, "dk", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 9, "dv", DataType::FLOAT, &kStrides, &kDims));
 
-    auto fwd = CreateSdpaAttributes(b,
-                                    1,
-                                    2,
-                                    3,
-                                    10,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    flatbuffers::nullopt,
-                                    11); // stats_tensor_uid
+    const auto fwd = CreateSdpaAttributes(b,
+                                          1,
+                                          2,
+                                          3,
+                                          10,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          flatbuffers::nullopt,
+                                          11); // stats_tensor_uid
 
-    auto bwd = CreateSdpaBackwardAttributes(b, 1, 2, 3, 10, 5, 11, 7, 8, 9);
+    const auto bwd = CreateSdpaBackwardAttributes(b, 1, 2, 3, 10, 5, 11, 7, 8, 9);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
@@ -490,7 +490,7 @@ GraphResult buildSdpaFwdBwdFusedGraph()
     nodes.push_back(CreateNodeDirect(
         b, "sdpa_bwd", DataType::FLOAT, NodeAttributes::SdpaBackwardAttributes, bwd.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -518,7 +518,7 @@ GraphResult buildMoeGroupedMatmulGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 4, "output", DataType::FLOAT, &kStrides, &kDims));
 
-    auto moe = CreateMoeGroupedMatmulAttributes(
+    const auto moe = CreateMoeGroupedMatmulAttributes(
         b, 1, 2, 3, flatbuffers::nullopt, flatbuffers::nullopt, 4);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
@@ -528,7 +528,7 @@ GraphResult buildMoeGroupedMatmulGraph()
                                      NodeAttributes::MoeGroupedMatmulAttributes,
                                      moe.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -556,7 +556,7 @@ GraphResult buildMoeGroupedMatmulBwdGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 4, "dweight", DataType::FLOAT, &kStrides, &kDims));
 
-    auto moeBwd = CreateMoeGroupedMatmulBwdAttributes(b, 1, 2, 3, 4);
+    const auto moeBwd = CreateMoeGroupedMatmulBwdAttributes(b, 1, 2, 3, 4);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(b,
@@ -565,7 +565,7 @@ GraphResult buildMoeGroupedMatmulBwdGraph()
                                      NodeAttributes::MoeGroupedMatmulBwdAttributes,
                                      moeBwd.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -589,13 +589,13 @@ GraphResult buildMatmulGraph(DataType aType,
     tensors.push_back(CreateTensorAttributesDirect(b, 2, "b", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 3, "c", DataType::FLOAT, &kStrides, &kDims));
 
-    auto matmul = CreateMatmulAttributes(b, 1, 2, 3);
+    const auto matmul = CreateMatmulAttributes(b, 1, 2, 3);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, matmul.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -620,8 +620,8 @@ GraphResult buildBlockScaleDequantizeMatmulGraph(DataType xType)
     tensors.push_back(CreateTensorAttributesDirect(b, 3, "b", DataType::FLOAT, &kStrides, &kDims));
     tensors.push_back(CreateTensorAttributesDirect(b, 4, "c", DataType::FLOAT, &kStrides, &kDims));
 
-    auto dequant = CreateBlockScaleDequantizeAttributesDirect(b, 1, 2, 10);
-    auto matmul = CreateMatmulAttributes(b, 10, 3, 4);
+    const auto dequant = CreateBlockScaleDequantizeAttributesDirect(b, 1, 2, 10);
+    const auto matmul = CreateMatmulAttributes(b, 10, 3, 4);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(b,
@@ -632,7 +632,7 @@ GraphResult buildBlockScaleDequantizeMatmulGraph(DataType xType)
     nodes.push_back(CreateNodeDirect(
         b, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, matmul.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -714,17 +714,17 @@ GraphResult buildMixedSizeConvBiasGraph()
     tensors.push_back(
         CreateTensorAttributesDirect(b, 5, "out", DataType::FLOAT, &largeStrides, &largeDims));
 
-    auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
-    auto add = CreatePointwiseAttributes(b,
-                                         PointwiseMode::ADD,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         flatbuffers::nullopt,
-                                         10,
-                                         4,
-                                         flatbuffers::nullopt,
-                                         5);
+    const auto conv = CreateConvolutionFwdAttributesDirect(b, 1, 2, 10);
+    const auto add = CreatePointwiseAttributes(b,
+                                               PointwiseMode::ADD,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               10,
+                                               4,
+                                               flatbuffers::nullopt,
+                                               5);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
@@ -732,7 +732,7 @@ GraphResult buildMixedSizeConvBiasGraph()
     nodes.push_back(CreateNodeDirect(
         b, "bias_add", DataType::FLOAT, NodeAttributes::PointwiseAttributes, add.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -1170,13 +1170,13 @@ GraphResult buildSdpaBwdGraph(const SdpaBwdOptions& opts)
         attrs.add_dropout_mask_tensor_uid(14);
         attrs.add_dropout_scale_tensor_uid(15);
     }
-    auto bwd = attrs.Finish();
+    const auto bwd = attrs.Finish();
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(
         CreateNodeDirect(b, "sdpa_bwd", io, NodeAttributes::SdpaBackwardAttributes, bwd.Union()));
 
-    auto graph
+    const auto graph
         = CreateGraphDirect(b, "test", io, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -1850,7 +1850,7 @@ TEST(TestFillInputs, SdpaBwdWithComputedRaggedOffsetsIsRefused)
 // With a device filler the forward runs on the device: O and stats come back current
 // on both sides (the CPU forward leaves them on the host only) and are still the forward
 // of Q, K and V.
-TEST(TestGpuFillInputs, SdpaBwdOAndStatsAreTheForwardOfQkvOnTheDevice)
+TEST(TestGpuFillInputsDevice, SdpaBwdOAndStatsAreTheForwardOfQkvOnTheDevice)
 {
     SKIP_IF_NO_DEVICES();
     SdpaBwdOptions opts;
@@ -1868,7 +1868,7 @@ TEST(TestGpuFillInputs, SdpaBwdOAndStatsAreTheForwardOfQkvOnTheDevice)
     expectOAndStatsAreForwardOfQkv<bfloat16>(inputs, 0.35f, /*causal=*/true, 1e-2f);
 }
 
-TEST(TestGpuFillInputs, SdpaBwdDerivationOnTheDeviceAddsTheAttnMaskAndRuntimeScale)
+TEST(TestGpuFillInputsDevice, SdpaBwdDerivationOnTheDeviceAddsTheAttnMaskAndRuntimeScale)
 {
     SKIP_IF_NO_DEVICES();
     SdpaBwdOptions opts;
@@ -1889,7 +1889,7 @@ TEST(TestGpuFillInputs, SdpaBwdDerivationOnTheDeviceAddsTheAttnMaskAndRuntimeSca
                                           static_cast<const float*>(inputs.at(11)->rawHostData()));
 }
 
-TEST(TestGpuFillInputs, SdpaBwdWithRank3StatsIsDerivedOnTheDevice)
+TEST(TestGpuFillInputsDevice, SdpaBwdWithRank3StatsIsDerivedOnTheDevice)
 {
     SKIP_IF_NO_DEVICES();
     SdpaBwdOptions opts;
@@ -1903,7 +1903,7 @@ TEST(TestGpuFillInputs, SdpaBwdWithRank3StatsIsDerivedOnTheDevice)
     expectOAndStatsAreForwardOfQkv<float>(inputs, 1.0f, /*causal=*/false, /*oTolerance=*/1e-5f);
 }
 
-TEST(TestGpuFillInputs, SdpaBwdDerivationOnTheDeviceAddsAlibi)
+TEST(TestGpuFillInputsDevice, SdpaBwdDerivationOnTheDeviceAddsAlibi)
 {
     SKIP_IF_NO_DEVICES();
     SdpaBwdOptions opts;
@@ -1920,7 +1920,7 @@ TEST(TestGpuFillInputs, SdpaBwdDerivationOnTheDeviceAddsAlibi)
 }
 
 // A forward graph the GPU executor declines goes to the CPU executor.
-TEST(TestGpuFillInputs, SdpaBwdForwardDeclinedOnTheDeviceRunsOnTheCpu)
+TEST(TestGpuFillInputsDevice, SdpaBwdForwardDeclinedOnTheDeviceRunsOnTheCpu)
 {
     SKIP_IF_NO_DEVICES();
     using ::testing::_;
@@ -1939,7 +1939,7 @@ TEST(TestGpuFillInputs, SdpaBwdForwardDeclinedOnTheDeviceRunsOnTheCpu)
 
 // A forward graph the GPU executor rejects before it launches (std::invalid_argument)
 // goes to the CPU executor, after the GPU attempt uploaded O and stats.
-TEST(TestGpuFillInputs, SdpaBwdForwardRejectedOnTheDeviceRunsOnTheCpu)
+TEST(TestGpuFillInputsDevice, SdpaBwdForwardRejectedOnTheDeviceRunsOnTheCpu)
 {
     SKIP_IF_NO_DEVICES();
     using ::testing::_;
@@ -1960,7 +1960,7 @@ TEST(TestGpuFillInputs, SdpaBwdForwardRejectedOnTheDeviceRunsOnTheCpu)
 
 // A device failure after the GPU executor accepted the graph is no fault in the graph:
 // it fails the fill rather than falling back.
-TEST(TestGpuFillInputs, SdpaBwdForwardFailingOnTheDeviceIsADeviceInputError)
+TEST(TestGpuFillInputsDevice, SdpaBwdForwardFailingOnTheDeviceIsADeviceInputError)
 {
     SKIP_IF_NO_DEVICES();
     using ::testing::_;
@@ -2050,7 +2050,7 @@ TEST(TestFillInputs, DeviceFillerLeavesSmallTensorsOnTheHostPath)
 // Large tensors are generated on the device and are done by the time fillInputs()
 // returns. Dropping `fillPending`, the final wait or the type dispatch each leaves a
 // tensor unfilled or still being written, which only a run on a device can see.
-TEST(TestFillInputs, DeviceFillerFillsLargeTensorsOnTheDeviceWithinRange)
+TEST(TestFillInputsDevice, DeviceFillerFillsLargeTensorsOnTheDeviceWithinRange)
 {
     SKIP_IF_NO_DEVICES();
     if(!DeviceInputFiller::isSupported())
@@ -2108,7 +2108,7 @@ TEST(TestFillInputs, DeviceFillerFillsLargeTensorsOnTheDeviceWithinRange)
 
 // The threshold is inclusive: a tensor of exactly minElements() goes to the device and one
 // element fewer stays on the host, so neither side drifts off the measured crossover.
-TEST(TestFillInputs, DeviceFillerThresholdIsInclusiveOfMinElements)
+TEST(TestFillInputsDevice, DeviceFillerThresholdIsInclusiveOfMinElements)
 {
     SKIP_IF_NO_DEVICES();
     if(!DeviceInputFiller::isSupported())
@@ -3326,7 +3326,7 @@ GraphResult buildValuesGraph(DataType xType,
         CreateTensorAttributesDirect(b, 2, "y", DataType::FLOAT, &outStrides, &outDims));
 
     const std::vector<flatbuffers::Offset<Node>> nodes;
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "values", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -3398,7 +3398,7 @@ GraphResult buildUnsupportedOpGraph()
     nodes.push_back(CreateNodeDirect(
         b, "gdn", DataType::FLOAT, NodeAttributes::GdnAttributes, flatbuffers::Offset<void>()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -3506,7 +3506,7 @@ TEST(TestFillInputs, ValuesFillRejectsAListLongerThanTheTensor)
     expectInvalid(fillX(buildValuesGraph(DataType::INT32), ints({1, 2, 3, 4, 5})),
                   "5 values for 4 elements");
 
-    auto exact = fillX(buildValuesGraph(DataType::INT32), ints({1, 2, 3, 4}));
+    const auto exact = fillX(buildValuesGraph(DataType::INT32), ints({1, 2, 3, 4}));
     ASSERT_TRUE(exact.result.filled) << exact.result.reason;
 }
 
@@ -3543,7 +3543,7 @@ TEST(TestFillInputs, ValuesFillFollowsLogicalOrderOnPermutedStrides)
                       ints({0, 1, 2, 3, 4, 5}, false));
     ASSERT_TRUE(fill.result.filled) << fill.result.reason;
 
-    auto& x = typedTensor<int32_t>(fill.inputs, 1);
+    const auto& x = typedTensor<int32_t>(fill.inputs, 1);
     for(int64_t row = 0; row < kDims[0]; ++row)
     {
         for(int64_t col = 0; col < kDims[1]; ++col)
@@ -3820,7 +3820,7 @@ TEST(TestFillInputs, AliasOwnerGapsHoldZeros)
 
 // x is large enough for the device fill, and is an owner, so it is filled on the host;
 // w is not an owner and still goes to the device.
-TEST(TestFillInputs, AliasOwnerIsFilledOnTheHostWithADeviceFiller)
+TEST(TestFillInputsDevice, AliasOwnerIsFilledOnTheHostWithADeviceFiller)
 {
     SKIP_IF_NO_DEVICES();
     if(!DeviceInputFiller::isSupported())
@@ -4088,22 +4088,22 @@ GraphResult buildResampleBwdGraph(const ResampleBwdOptions& opts)
     tensors.push_back(
         CreateTensorAttributesDirect(b, 3, "dx", DataType::FLOAT, &dxStrides, &opts.dxDims));
 
-    auto bwd = CreateResampleBwdAttributesDirect(b,
-                                                 1,
-                                                 3,
-                                                 2,
-                                                 &opts.prePadding,
-                                                 &opts.postPadding,
-                                                 &opts.stride,
-                                                 &opts.window,
-                                                 opts.mode,
-                                                 opts.paddingMode);
+    const auto bwd = CreateResampleBwdAttributesDirect(b,
+                                                       1,
+                                                       3,
+                                                       2,
+                                                       &opts.prePadding,
+                                                       &opts.postPadding,
+                                                       &opts.stride,
+                                                       &opts.window,
+                                                       opts.mode,
+                                                       opts.paddingMode);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(
         b, "resample_bwd", DataType::FLOAT, NodeAttributes::ResampleBwdAttributes, bwd.Union()));
 
-    auto graph = CreateGraphDirect(
+    const auto graph = CreateGraphDirect(
         b, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
     b.Finish(graph);
 
@@ -4262,7 +4262,7 @@ TEST(TestFillInputs, ResampleBwdZeroPadIndexIsMinusOneWhenPaddingOutranksSoleVal
     auto inputs = fillResampleBwdInputs(gr);
     expectIndexIsForwardArgmax(inputs, opts);
 
-    auto& index = typedTensor<int32_t>(inputs, 2);
+    const auto& index = typedTensor<int32_t>(inputs, 2);
     EXPECT_EQ(index.getHostValue(std::vector<int64_t>{0, 0, 0, 0}), -1);
 }
 
@@ -4283,7 +4283,7 @@ TEST(TestFillInputs, ResampleBwdNegInfPadPicksSoleValidElementOverPadding)
     auto inputs = fillResampleBwdInputs(gr);
     expectIndexIsForwardArgmax(inputs, opts);
 
-    auto& index = typedTensor<int32_t>(inputs, 2);
+    const auto& index = typedTensor<int32_t>(inputs, 2);
     EXPECT_EQ(index.getHostValue(std::vector<int64_t>{0, 0, 0, 0}), 0);
 }
 
@@ -4323,7 +4323,7 @@ TEST(TestFillInputs, ResampleBwdIndexIsDeterministicAcrossFills)
     const auto gr = buildResampleBwdGraph(opts);
     const auto leafUids = gr.leafInputUids({3});
 
-    auto fillOnce = [&]() {
+    const auto fillOnce = [&]() {
         auto inputs = makeTensorsFromGraph(gr, leafUids);
         InputFillRecipes recipes;
         recipes.setGlobalSeed(42);
