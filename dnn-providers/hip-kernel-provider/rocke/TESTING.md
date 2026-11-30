@@ -571,7 +571,10 @@ check every key once. A formerly `ok` cell must still be `ok`; becoming unavaila
 crashing, or losing a measurement fails. A probe of an `ok` cell that does not
 finish within the probe time limit says the host was slow, not that support was
 lost: with no failure besides it, the check is unvalidated, which the entry
-reports as a skip (exit 77) naming the cells. Previously accepted processor
+reports as a skip (exit 77) naming the cells. More timeouts than
+`MAX_TIMED_OUT_WORKING_SHARE` (1 %) of the working cells compared, rounded
+down, fail the check instead: the compiler hangs on supported intrinsics, or the
+host cannot check the column. Previously accepted processor
 names must remain accepted too. Both `ok` and `arch_absent` records require an
 accepted processor; flavor-axis negatives and no-data can precede rejection.
 
