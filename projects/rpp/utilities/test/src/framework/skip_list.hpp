@@ -51,7 +51,11 @@ inline constexpr const char* kSkipList[] = {
 
     // ---- known kernel defects ---------------------------------------------------
     "Audio_Arithmetic/ToDecibelsTest.Correctness/HIP_*_ref2",
-    "Audio_Statistical/NonSilentRegionDetectionTest.Correctness/HIP_*",
+    // Intermittent: these two fail on some runs, the other HIP cases never did.
+    "Audio_Statistical/NonSilentRegionDetectionTest.Correctness/"
+    "HIP_*_Ragged_*_cutn30_w100_ref0p5_resetn1",
+    "Audio_Statistical/NonSilentRegionDetectionTest.Correctness/"
+    "HIP_*_Uniform_*_cutn20_w256_ref0_reset1000",
     "Audio_Spectrogram/SpectrogramTest.Correctness/HIP_*_NFT_*",
     "Image_Color/ColorCastTest.Correctness/*",
     "Image_Color/ColorJitterTest.Correctness/HOST_*_PLN1_*",
