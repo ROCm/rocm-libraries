@@ -144,6 +144,10 @@
         "rocke_pytest_other",
         "rocke_pytest_runtime_tools",
         "rocke_tf32"
+      ],
+      "Linux gfx94X CI test jobs (Test hipkernelprovider, shards 1/4 and 2/4, two shards, two runs of each) of rocm-libraries PR 16874 at a2235b38076 (TheRock Multi-Arch CI run 46400571529), standard tier, 2026-11-30": [
+        "rocke_conv_direct_fwd_rr_mfma_host",
+        "rocke_conv_direct_fwd_tap1d_mfma_host"
       ]
     },
     "seconds": {
@@ -161,6 +165,8 @@
       "rocke_conv_direct_dw_dgrad_host": 0.01,
       "rocke_conv_direct_fwd_flex_mfma_host": 0.0,
       "rocke_conv_direct_fwd_pp_mfma_host": 0.0,
+      "rocke_conv_direct_fwd_rr_mfma_host": 0.0,
+      "rocke_conv_direct_fwd_tap1d_mfma_host": 0.0,
       "rocke_conv_direct_wgrad_refusals_host": 0.0,
       "rocke_conv_gpu_gfx942_pytest": 12.32,
       "rocke_conv_gpu_gfx950_pytest": 0.53,
@@ -856,6 +862,10 @@
         "rocke_workgroup_size",
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
+      ],
+      "Windows gfx110X CI test jobs (Test hipkernelprovider, shards 1/4 and 2/4 and the failed attempt's shard 3/4) of rocm-libraries PR 16874 at a2235b38076 (TheRock Multi-Arch CI run 46400571529), standard tier, 2026-11-30": [
+        "rocke_conv_direct_fwd_rr_mfma_host",
+        "rocke_conv_direct_fwd_tap1d_mfma_host"
       ]
     },
     "seconds": {
@@ -873,6 +883,8 @@
       "rocke_conv_direct_dw_dgrad_host": 0.23,
       "rocke_conv_direct_fwd_flex_mfma_host": 0.18,
       "rocke_conv_direct_fwd_pp_mfma_host": 0.18,
+      "rocke_conv_direct_fwd_rr_mfma_host": 0.21,
+      "rocke_conv_direct_fwd_tap1d_mfma_host": 0.18,
       "rocke_conv_direct_wgrad_refusals_host": 0.25,
       "rocke_conv_gpu_gfx942_pytest": 0.66,
       "rocke_conv_gpu_gfx950_pytest": 0.65,
