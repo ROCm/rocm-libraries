@@ -28,7 +28,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -1703,15 +1702,6 @@ namespace
         return o;
     }
 
-    // Whether this machine's amdgpu has the library's driver rule: 6.19 or newer.
-    bool page24DriverRuleHolds()
-    {
-        std::ifstream in("/sys/module/amdgpu/version");
-        std::string   version;
-        std::getline(in, version);
-        return TensileLite::hip::page24RuleHolds(version);
-    }
-
     // Restores the library's near-die driver hook when a test ends, however it ends.
     struct Page24HooksReset
     {
@@ -2017,7 +2007,7 @@ TEST(MatrixTransformTest, Mxfp6NearDie)
     // The public path: this machine's driver has the rule, or every placement fails without
     // writing C.
     hipblaslt_page24_driver_for_test(nullptr);
-    if(page24DriverRuleHolds())
+    if(TensileLite::hip::page24RuleHolds(TensileLite::hip::amdgpuModuleVersion()))
     {
         h.checkAll("this driver");
     }

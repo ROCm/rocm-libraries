@@ -65,6 +65,10 @@ namespace TensileLite
         // version: amdgpu 6.19 and newer.
         TENSILELITEHOST_EXPORT bool page24RuleHolds(std::string const& amdgpuVersion);
 
+        // The first token of /sys/module/amdgpu/version, read once per process. Empty when
+        // unreadable.
+        TENSILELITEHOST_EXPORT std::string const& amdgpuModuleVersion();
+
         TENSILELITEHOST_EXPORT std::shared_ptr<Hardware> GetCurrentDevice();
         TENSILELITEHOST_EXPORT std::shared_ptr<Hardware> GetDevice(int deviceId);
         TENSILELITEHOST_EXPORT std::shared_ptr<Hardware> GetDevice(hipDeviceProp_t const& prop, int deviceId);

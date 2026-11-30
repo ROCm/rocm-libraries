@@ -38,7 +38,6 @@
 #include <hipblaslt/hipblaslt-types.h>
 
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -174,6 +173,19 @@ namespace
                || isFp6TiledOrder(layoutC->order);
     }
 
+    // Whether layoutC is layoutA's shape, both one packed matrix of mxfp6PackerRows columns read
+    // without a transpose: the shape the packers and the near-die kernels are built for.
+    bool isMxfp6KernelShape(const rocblaslt_matrix_transform_desc* desc,
+                            rocblaslt_matrix_layout                layoutA,
+                            rocblaslt_matrix_layout                layoutC)
+    {
+        const bool sameShape = layoutA->type == layoutC->type && layoutA->m == layoutC->m
+                               && layoutA->n == layoutC->n && layoutA->ld == layoutC->ld
+                               && layoutA->batch_count == 1 && layoutC->batch_count == 1;
+        const bool packed = static_cast<uint64_t>(layoutA->ld) == layoutA->m;
+        return sameShape && packed && layoutA->n == mxfp6PackerRows && desc->opA == HIPBLAS_OP_N;
+    }
+
     // The packer that writes layoutC from layoutA, or nullptr if there is none.
     const Mxfp6Packer* findMxfp6Packer(const rocblaslt_matrix_transform_desc* desc,
                                        rocblaslt_matrix_layout                layoutA,
@@ -184,12 +196,7 @@ namespace
         static constexpr Mxfp6Packer scales{
             "rocke_mxfp6_pack_scales_4096_0x65536_16x16x128_xcd_nts", 512};
 
-        const bool sameShape = layoutA->type == layoutC->type && layoutA->m == layoutC->m
-                               && layoutA->n == layoutC->n && layoutA->ld == layoutC->ld
-                               && layoutA->batch_count == 1 && layoutC->batch_count == 1;
-        const bool packed = static_cast<uint64_t>(layoutA->ld) == layoutA->m;
-        if(!sameShape || !packed || layoutA->order != HIPBLASLT_ORDER_COL
-           || layoutA->n != mxfp6PackerRows || desc->opA != HIPBLAS_OP_N)
+        if(!isMxfp6KernelShape(desc, layoutA, layoutC) || layoutA->order != HIPBLASLT_ORDER_COL)
         {
             return nullptr;
         }
@@ -233,11 +240,7 @@ namespace
                                 rocblaslt_matrix_layout                layoutA,
                                 rocblaslt_matrix_layout                layoutC)
     {
-        const bool sameShape = layoutA->type == layoutC->type && layoutA->m == layoutC->m
-                               && layoutA->n == layoutC->n && layoutA->ld == layoutC->ld
-                               && layoutA->batch_count == 1 && layoutC->batch_count == 1;
-        const bool packed = static_cast<uint64_t>(layoutA->ld) == layoutA->m;
-        if(!sameShape || !packed || layoutA->n != mxfp6PackerRows || desc->opA != HIPBLAS_OP_N)
+        if(!isMxfp6KernelShape(desc, layoutA, layoutC))
         {
             return Page24Write::None;
         }
@@ -277,18 +280,11 @@ namespace
             if(page24DriverOverride)
                 return *page24DriverOverride;
         }
-        std::ifstream file("/sys/module/amdgpu/version");
-        std::string   version;
-        file >> version;
-        return version;
+        return TensileLite::hip::amdgpuModuleVersion();
     }
 
     rocblaslt_status page24Place(Page24Write write, const void* A, void* C, hipStream_t stream)
     {
-        if(deviceArchName() != "gfx950")
-        {
-            return rocblaslt_status_arch_mismatch;
-        }
         const std::string version = amdgpuVersion();
         if(!TensileLite::hip::page24RuleHolds(version))
         {
@@ -340,14 +336,14 @@ namespace
             return rocblaslt_status_invalid_value;
         }
 
-        if(page24 != Page24Write::None)
-        {
-            return page24Place(page24, A, C, stream);
-        }
-
         if(deviceArchName() != "gfx950")
         {
             return rocblaslt_status_arch_mismatch;
+        }
+
+        if(page24 != Page24Write::None)
+        {
+            return page24Place(page24, A, C, stream);
         }
 
         // Each packer takes a second operand's source and destination, which it never reads.
