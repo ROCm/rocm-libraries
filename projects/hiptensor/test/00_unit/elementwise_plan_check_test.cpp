@@ -28,7 +28,7 @@
 // reduction that keeps the rank, which runs on the elementwise binary kernels) has a kernel that
 // can run it. The elementwise kernels serve outputs of rank 2 to 6, so a plan for an output of
 // another rank is rejected with HIPTENSOR_STATUS_NOT_SUPPORTED when it is created instead of
-// failing when it is executed, and the plan handle is left unchanged. No kernel is launched.
+// failing when it is executed, and no plan is returned. No kernel is launched.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
@@ -40,8 +40,8 @@ namespace
 {
     constexpr uint32_t alignment = 256;
 
-    // Stored in the plan handle before hiptensorCreatePlan, to check that a failed call leaves
-    // the handle unchanged. It is never destroyed.
+    // Stored in the plan handle before hiptensorCreatePlan, to check that the call writes it: a
+    // plan on success, nullptr on failure. It is never destroyed.
     hiptensorPlan_t const kUnsetPlan = reinterpret_cast<hiptensorPlan_t>(0x1);
 
     class ElementwisePlanCheckTest : public ::testing::Test
@@ -208,14 +208,14 @@ TEST_F(ElementwisePlanCheckTest, PermutationRank1ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createPermutation(1));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
+    EXPECT_EQ(mPlan, nullptr);
 }
 
 TEST_F(ElementwisePlanCheckTest, PermutationRank7ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createPermutation(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
+    EXPECT_EQ(mPlan, nullptr);
 }
 
 TEST_F(ElementwisePlanCheckTest, BinaryRank6IsSupported)
@@ -230,7 +230,7 @@ TEST_F(ElementwisePlanCheckTest, BinaryRank7ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createBinary(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
+    EXPECT_EQ(mPlan, nullptr);
 }
 
 TEST_F(ElementwisePlanCheckTest, TrinaryRank2IsSupported)
@@ -245,7 +245,7 @@ TEST_F(ElementwisePlanCheckTest, TrinaryRank7ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createTrinary(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
+    EXPECT_EQ(mPlan, nullptr);
 }
 
 TEST_F(ElementwisePlanCheckTest, SameRankReductionRank2IsSupported)
@@ -260,5 +260,5 @@ TEST_F(ElementwisePlanCheckTest, SameRankReductionRank7ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createSameRankReduction(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
+    EXPECT_EQ(mPlan, nullptr);
 }

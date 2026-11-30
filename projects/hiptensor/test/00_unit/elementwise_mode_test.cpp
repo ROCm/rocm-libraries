@@ -206,8 +206,8 @@ TEST_F(ElementwiseModeTest, PermutationWithMismatchedOutputTypeReturnsNotSupport
               HIPTENSOR_STATUS_SUCCESS);
     ScopeExit destroyPref{[&] { hiptensorDestroyPlanPreference(pref); }};
 
-    // A failed call leaves the plan handle unchanged, so the sentinel is only destroyed if a plan
-    // was created after all.
+    // A failed call returns no plan, so the sentinel is only destroyed if a plan was created
+    // after all.
     auto const      unsetPlan = reinterpret_cast<hiptensorPlan_t>(0x1);
     hiptensorPlan_t plan      = unsetPlan;
     ScopeExit       destroyPlan{[&] {
@@ -217,7 +217,7 @@ TEST_F(ElementwiseModeTest, PermutationWithMismatchedOutputTypeReturnsNotSupport
         }
     }};
     EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, opDesc, pref, 0), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(plan, unsetPlan);
+    EXPECT_EQ(plan, nullptr);
 }
 
 TEST_F(ElementwiseModeTest, BinaryWithSubsetModesIsSupported)
@@ -384,8 +384,8 @@ TEST_F(ElementwiseModeTest, TrinaryWithMismatchedOutputTypeReturnsNotSupported)
               HIPTENSOR_STATUS_SUCCESS);
     ScopeExit destroyPref{[&] { hiptensorDestroyPlanPreference(pref); }};
 
-    // A failed call leaves the plan handle unchanged, so the sentinel is only destroyed if a plan
-    // was created after all.
+    // A failed call returns no plan, so the sentinel is only destroyed if a plan was created
+    // after all.
     auto const      unsetPlan = reinterpret_cast<hiptensorPlan_t>(0x1);
     hiptensorPlan_t plan      = unsetPlan;
     ScopeExit       destroyPlan{[&] {
@@ -395,5 +395,5 @@ TEST_F(ElementwiseModeTest, TrinaryWithMismatchedOutputTypeReturnsNotSupported)
         }
     }};
     EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, opDesc, pref, 0), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(plan, unsetPlan);
+    EXPECT_EQ(plan, nullptr);
 }
