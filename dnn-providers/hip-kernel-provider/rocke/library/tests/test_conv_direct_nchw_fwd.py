@@ -691,5 +691,189 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
                     self.assertTrue(ok, f"rel_err {rel:.3e}")
 
 
+# ---- Knob coverage on silicon (numpy reference, no torch) ------------------
+
+
+def _knob_gpu_skip_reason() -> str:
+    if not GPU_ARCH:
+        return "no ROCm GPU detected (gfx950 GPU runner)"
+    if GPU_ARCH != "gfx950":
+        return (
+            f"AOT knob rows target gfx950, device is {GPU_ARCH!r} (gfx950 GPU runner)"
+        )
+    return ""
+
+
+_KNOB_GPU_SKIP = _knob_gpu_skip_reason()
+
+
+def _np_data(p: DirectConvProblem, seed: int = 0):
+    """X (NCHW), W (KCYX) device bit patterns and the fp32 reference Y."""
+    import numpy as np
+    from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(-1.0, 1.0, (p.N, p.total_c, p.H, p.W)).astype(np.float32)
+    w = rng.uniform(-1.0, 1.0, (p.total_k, p.total_c, p.KH, p.KW)).astype(np.float32)
+    if p.dtype == "bf16":
+        xd, wd = f32_to_bf16(x), f32_to_bf16(w)
+        x, w = bf16_to_f32(xd), bf16_to_f32(wd)
+    else:
+        xd, wd = x.astype(np.float16), w.astype(np.float16)
+        x, w = xd.astype(np.float32), wd.astype(np.float32)
+    S, P = p.stride, p.PAD
+    xp = np.pad(x, ((0, 0), (0, 0), (P, P), (P, P)))
+    ref = np.zeros((p.N, p.total_k, p.Ho, p.Wo), np.float32)
+    for r in range(p.KH):
+        for c in range(p.KW):
+            win = xp[:, :, r : r + S * p.Ho : S, c : c + S * p.Wo : S]
+            ref += np.einsum("nchw,kc->nkhw", win, w[:, :, r, c], optimize=True)
+    # The kernel reads weights as [K][KH][KW][C].
+    wk = np.ascontiguousarray(wd.transpose(0, 2, 3, 1))
+    return np.ascontiguousarray(xd), wk, ref
+
+
+def _np_to_f32(a, dtype):
+    import numpy as np
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    return bf16_to_f32(a) if dtype == "bf16" else a.astype(np.float32)
+
+
+def run_fwd_nchw_np(arch: str, spec: DirectNchwFwdSpec):
+    """Compile, launch (plus the split-C fold) and check one spec against a
+    numpy reference; returns ``(ok, rel_err)``."""
+    import numpy as np
+    from kernels.common.conv_abi import conv_direct_args_signature
+    from kernels.common.conv_args import ConvArgs
+    from kernels.conv.direct_variants import (
+        DIRECT_SPLIT_REDUCE,
+        make_direct_spec,
+        select_direct_kernel_builder,
+    )
+    from rocke import compile_kernel
+    from rocke.runtime import synchronize_and_release
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    p = spec.problem
+    ok, why = is_valid_direct_nchw_fwd_spec(spec, arch=arch)
+    if not ok:
+        raise AssertionError(f"invalid spec {spec.kernel_name()}: {why}")
+    xd, wk, ref = _np_data(p)
+    y = np.full((p.N, p.total_k, p.Ho, p.Wo), 0x7E00, np.uint16)  # NaN fill
+    if p.dtype == "fp16":
+        y = y.view(np.float16)
+    sig = conv_direct_args_signature(p.dtype)
+
+    def u8(a):
+        return (ctypes.c_uint8 * a.nbytes).from_address(a.ctypes.data)
+
+    steps = [(build_direct_conv_nchw_fwd(spec, arch=arch), spec.grid(), None)]
+    ws_bytes = spec.workspace_bytes if spec.split_c > 1 else 0
+    if ws_bytes:
+        flat = DirectConvProblem(
+            N=1,
+            H=1,
+            W=1,
+            groups=1,
+            cpg=8,
+            KH=1,
+            KW=1,
+            PAD=0,
+            dtype=p.dtype,
+            kpg=p.N * p.total_k * p.Ho * p.Wo,
+        )
+        red = make_direct_spec(DIRECT_SPLIT_REDUCE, flat, {"split_c": spec.split_c})
+        steps.append(
+            (
+                select_direct_kernel_builder(DIRECT_SPLIT_REDUCE, red, arch),
+                red.grid(flat),
+                (flat, red.threads),
+            )
+        )
+    rt = Runtime()
+    bx, bw, by = (rt.alloc(a.nbytes) for a in (xd, wk, y))
+    bws = rt.alloc(ws_bytes) if ws_bytes else 0
+    try:
+        rt.memcpy_h2d(bx, u8(xd), xd.nbytes)
+        rt.memcpy_h2d(bw, u8(wk), wk.nbytes)
+        rt.memcpy_h2d(by, u8(y), y.nbytes)
+        for i, (kdef, grid, fold) in enumerate(steps):
+            art = compile_kernel(kdef, arch=arch)
+            kl = KernelLauncher(
+                hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
+            )
+            if fold is None:
+                d, d_bytes = (bws, ws_bytes) if ws_bytes else (by, y.nbytes)
+                vals = ConvArgs.from_problem(p).to_launch_values(
+                    int(bx), int(bw), int(d), xd.nbytes, wk.nbytes, d_bytes
+                )
+                block = spec.threads_per_block
+            else:
+                vals = ConvArgs.from_problem(fold[0]).to_launch_values(
+                    int(bws), int(bw), int(by), ws_bytes, wk.nbytes, y.nbytes
+                )
+                block = fold[1]
+            kl(vals, config=LaunchConfig(grid=grid, block=(block, 1, 1), fence=True))
+        rt.memcpy_d2h(u8(y), by, y.nbytes)
+    finally:
+        for buf in (bx, bw, by) + ((bws,) if bws else ()):
+            rt.free(buf)
+        synchronize_and_release(0)
+    out = _np_to_f32(y, p.dtype)
+    if not np.isfinite(out).all():
+        return False, float("inf")
+    rel = float(np.abs(out - ref).max() / max(float(np.abs(ref).max()), 1.0))
+    return rel < TOL[p.dtype], rel
+
+
+def _knob_cases():
+    """One AOT knob row per feature, with ``num_cus`` shrunk for the
+    persistent rows so every workgroup walks several tiles."""
+    picks = {}
+    rows = [(1, k, 0) for k in nchw_fwd_knobs(1)]
+    rows += [(2, k, 0) for k in nchw_fwd_knobs(2)]
+    rows += [(1, k, kk) for kk in (3, 4) for k in nchw_fwd_knobs(1, kk)]
+    for stride, knobs, kk in rows:
+        feats = []
+        if knobs.get("persist"):
+            feats.append("persist_ep" if knobs.get("persist_ep") else "persist")
+        if knobs.get("split_c", 1) > 1:
+            feats.append(f"split_c{knobs['split_c']}")
+        if knobs.get("smallk"):
+            feats.append(f"smallk_k{kk}")
+        if knobs.get("col_split"):
+            feats.append("col_split")
+        if knobs.get("load_spread") and knobs.get("commit_skew"):
+            feats.append("spread_skew")
+        for feat in feats:
+            picks.setdefault(feat, (stride, knobs, kk))
+    return sorted(picks.items())
+
+
+@unittest.skipUnless(not _KNOB_GPU_SKIP, _KNOB_GPU_SKIP or "no GPU")
+class TestFwdNchwKnobsGpu(unittest.TestCase):
+    """AOT knob rows (persist, split-C + fold, small-K, col_split, load_spread
+    with commit_skew) on silicon against a numpy reference."""
+
+    def test_aot_knob_rows(self):
+        cases = _knob_cases()
+        self.assertGreaterEqual(len(cases), 6, [c[0] for c in cases])
+        for feat, (stride, knobs, kk) in cases:
+            knobs = dict(knobs)
+            ck, sc = knobs.get("ck", 32), knobs.get("split_c", 1)
+            C = max(2 * ck * sc, 64)  # >= 2 chunks per split
+            K = kk or 96  # a partial k tile
+            if knobs.get("persist"):
+                knobs["num_cus"] = 8
+            for dtype in ("fp16", "bf16"):
+                p = _problem(2, 40, 72, C, K, stride=stride, dtype=dtype)
+                spec = DirectNchwFwdSpec(problem=p, **knobs)
+                with self.subTest(feat=feat, dtype=dtype):
+                    ok, rel = run_fwd_nchw_np(GPU_ARCH, spec)
+                    self.assertTrue(ok, f"{spec.kernel_name()}: rel_err {rel:.3e}")
+
+
 if __name__ == "__main__":
     unittest.main()
