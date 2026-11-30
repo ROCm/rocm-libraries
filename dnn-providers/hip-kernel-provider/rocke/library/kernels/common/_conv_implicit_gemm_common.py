@@ -1706,6 +1706,89 @@ def make_d_descriptor_dynamic(
     ).transform(*transforms)
 
 
+# Element byte width for the addr64 tile-origin byte-offset math -- fwd and
+# wgrad addr64 share this (one table rather than per-caller inline dicts that
+# can drift, and a hard failure on an unlisted dtype rather than a silent
+# 2-byte default that would be wrong for e.g. fp32).
+_ADDR64_ELEM_BYTES = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}
+
+
+def addr64_elem_bytes(dtype: str) -> int:
+    """Element byte width for an addr64 operand's i64 origin-byte math.
+
+    Raises on an unlisted dtype rather than silently guessing a width.
+    """
+    try:
+        return _ADDR64_ELEM_BYTES[dtype]
+    except KeyError:
+        raise ValueError(
+            f"addr64 has no known element byte width for dtype {dtype!r}; "
+            f"add it to _ADDR64_ELEM_BYTES"
+        ) from None
+
+
+def _make_m_axis_descriptor_addr64(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    upper: str,
+    stride_prefix: str,
+    channel_upper: str,
+    channel_prefix: str,
+    grouped: bool,
+    origin_coords: Sequence[Value],
+    default_name: str,
+    name: Optional[str],
+):
+    """Shared body of :func:`make_a_descriptor_addr64` /
+    :func:`make_x_wgrad_descriptor_addr64`: ``(d, <channel_upper>) ->
+    N[D]HWC``, 2D / non-3D only. ``upper``/``origin_coords`` select which
+    GEMM axis (fwd's ``m`` or wgrad's ``k_wg``) the per-lane delta is
+    relative to; ``stride_prefix`` selects the ``p_<prefix>_stride_*``
+    kernarg family; ``channel_upper``/``channel_prefix`` select the
+    channel-magic family (fwd's ``k``/``k_`` or wgrad's ``n_wg``/``n_``).
+    """
+    neg_pH = b.sub(b.const_i32(0), params["p_pH"])
+    neg_pW = b.sub(b.const_i32(0), params["p_pW"])
+    transforms = [
+        spatial_unmerge_addr64(params, upper=upper, origin_coords=origin_coords),
+        embed_dynamic(
+            upper=["ho", "y"],
+            lower="hi",
+            strides=[params["p_sH"], params["p_dH"]],
+            offset=neg_pH,
+            lo=0,
+            hi=params["p_Hi"],
+        ),
+        embed_dynamic(
+            upper=["wo", "x"],
+            lower="wi",
+            strides=[params["p_sW"], params["p_dW"]],
+            offset=neg_pW,
+            lo=0,
+            hi=params["p_Wi"],
+        ),
+        *_a_channel_decode_dynamic(
+            b,
+            params,
+            is_3d=False,
+            grouped=grouped,
+            upper=channel_upper,
+            prefix=channel_prefix,
+        ),
+        *filter_pads_dynamic(params, is_3d=False),
+    ]
+    coord_names = ["hi", "wi", "c"]
+    strides = [
+        params[f"p_{stride_prefix}_stride_hi"],
+        params[f"p_{stride_prefix}_stride_wi"],
+        b.const_i32(1),
+    ]
+    return DynamicTensorDescriptor.create(
+        name or default_name, coord_names=coord_names, strides=strides
+    ).transform(*transforms)
+
+
 def make_a_descriptor_addr64(
     b: IRBuilder,
     params: Dict[str, Value],
@@ -1730,140 +1813,24 @@ def make_a_descriptor_addr64(
     *absolutely* here (safe in i32, since ``Ho``/``Wi`` never depend on
     ``N``) and added to an origin that only contains ``n0``'s contribution
     -- so a tile whose M-range crosses an image boundary would read through
-    the wrong image's base for every lane past the crossing. Plan section
-    2.2's ``p_image_aligned`` (not implemented in this slice) is precisely
-    the host-side guarantee that prevents this; until it lands, a caller
-    must only reach this descriptor when it already knows the tile cannot
-    cross an image boundary (e.g. ``Ho*Wo`` is a multiple of ``block_m``).
+    the wrong image's base for every lane past the crossing. A host-side
+    ``p_image_aligned`` guarantee would let this descriptor drop the
+    precondition; until one lands, a caller must only reach this descriptor
+    when it already knows the tile cannot cross an image boundary (e.g.
+    ``Ho*Wo`` is a multiple of ``block_m``).
     """
-    neg_pH = b.sub(b.const_i32(0), params["p_pH"])
-    neg_pW = b.sub(b.const_i32(0), params["p_pW"])
-    transforms = [
-        spatial_unmerge_addr64(params, upper="m", origin_coords=origin_coords),
-        embed_dynamic(
-            upper=["ho", "y"],
-            lower="hi",
-            strides=[params["p_sH"], params["p_dH"]],
-            offset=neg_pH,
-            lo=0,
-            hi=params["p_Hi"],
-        ),
-        embed_dynamic(
-            upper=["wo", "x"],
-            lower="wi",
-            strides=[params["p_sW"], params["p_dW"]],
-            offset=neg_pW,
-            lo=0,
-            hi=params["p_Wi"],
-        ),
-        *_a_channel_decode_dynamic(
-            b, params, is_3d=False, grouped=False, upper="k", prefix="k_"
-        ),
-        *filter_pads_dynamic(params, is_3d=False),
-    ]
-    coord_names = ["hi", "wi", "c"]
-    strides = [params["p_A_stride_hi"], params["p_A_stride_wi"], b.const_i32(1)]
-    return DynamicTensorDescriptor.create(
-        name or "A_nhwc_addr64", coord_names=coord_names, strides=strides
-    ).transform(*transforms)
-
-
-def make_d_descriptor_addr64(
-    b: IRBuilder,
-    params: Dict[str, Value],
-    *,
-    origin_coords: Sequence[Value],
-    name: Optional[str] = None,
-):
-    """addr64 counterpart of :func:`make_d_descriptor_dynamic`: ``(d, k_out)
-    -> N[D]HWK``, 2D only. Excludes ``"n"``/``p_D_stride_n`` for the same
-    reason as :func:`make_a_descriptor_addr64` -- same image-boundary
-    precondition applies."""
-    transforms = [spatial_unmerge_addr64(params, upper="m", origin_coords=origin_coords)]
-    coord_names = ["ho", "wo", "k_out"]
-    strides = [params["p_D_stride_ho"], params["p_D_stride_wo"], b.const_i32(1)]
-    return DynamicTensorDescriptor.create(
-        name or "D_nhwk_addr64", coord_names=coord_names, strides=strides
-    ).transform(*transforms)
-
-
-def addr64_a_origin_bytes(
-    b: IRBuilder,
-    params: Dict[str, Value],
-    *,
-    n0_i64: Value,
-    elem_bytes: int,
-) -> Value:
-    """The A operand's i64 tile-origin byte offset: ``n0 * stride_n``,
-    elements, times ``elem_bytes``.
-
-    Only the ``n`` term: :func:`make_a_descriptor_addr64`'s per-lane
-    offset still computes ``hi``/``wi`` *absolutely* (bounded by
-    ``Hi``/``Wi``, never by ``N``, so i32 is safe there regardless of
-    addr64), so folding ``hi_first * stride_hi`` into the origin *as well*
-    would double-count that contribution -- it would be added once here
-    and again through the per-lane ``hi * stride_hi``. (Plan section 2.1's
-    tighter ``hi_first``-based origin is a footprint-shrinking refinement
-    for the host-side admission check in section 6.2, not implemented in
-    this slice; it would need the per-lane offset to compute the *delta*
-    ``hi - hi_first`` instead of the absolute ``hi``.)
-
-    Feed the result to
-    :func:`rocke.helpers.tensor_view.make_tile_buffer_resource`'s
-    ``origin_i64``. ``n0_i64`` is only used here, multiplied by the (i64,
-    under addr64) ``p_A_stride_n`` -- never decoded into a per-lane
-    absolute coordinate, so it is fine even when the true ``N`` exceeds
-    i32 (see :func:`spatial_unmerge_addr64`'s docstring).
-    """
-    origin_elems = b.mul(n0_i64, params["p_A_stride_n"])
-    return b.mul(origin_elems, b.const_i64(elem_bytes))
-
-
-def addr64_d_origin_bytes(
-    b: IRBuilder,
-    params: Dict[str, Value],
-    *,
-    n0_i64: Value,
-    elem_bytes: int,
-) -> Value:
-    """The D operand's i64 tile-origin byte offset: ``n0 * stride_n``,
-    elements, times ``elem_bytes``. Only the ``n`` term, for the same
-    reason as :func:`addr64_a_origin_bytes`: :func:`make_d_descriptor_addr64`
-    still computes ``ho``/``wo`` *absolutely* (bounded by ``Ho``/``Wo``,
-    never by ``N``), so folding them into the origin too would double-count
-    that contribution.
-    """
-    origin_elems = b.mul(n0_i64, params["p_D_stride_n"])
-    return b.mul(origin_elems, b.const_i64(elem_bytes))
-
-
-def make_dy_descriptor_addr64(
-    b: IRBuilder,
-    params: Dict[str, Value],
-    *,
-    origin_coords: Sequence[Value],
-    name: Optional[str] = None,
-):
-    """addr64 counterpart of :func:`make_dy_descriptor_dynamic` (wgrad's A
-    operand): ``(d, k_out) -> N HWK``, 2D only. ``d`` is the per-lane delta
-    from the *current K-tile's* i64 origin (``k_wg`` is wgrad's reduction
-    axis, decoded once per K-loop iteration, not once per workgroup like
-    fwd's ``m``) -- see :func:`spatial_unmerge_addr64`. Structurally
-    identical to :func:`make_d_descriptor_addr64`, just named for wgrad's dY
-    operand and its ``p_dY_stride_*`` kernargs (dY and fwd's D are the same
-    N[D]HWK tensor shape).
-
-    Same image-boundary precondition as :func:`make_a_descriptor_addr64`:
-    every lane's delta in one call (the whole K-tile, ``[0, block_k)``) must
-    decode to the same ``n`` as ``origin_coords``' ``n0`` -- callers must
-    only reach this when ``Ho*Wo`` is a multiple of ``tile_k``.
-    """
-    transforms = [spatial_unmerge_addr64(params, upper="k_wg", origin_coords=origin_coords)]
-    coord_names = ["ho", "wo", "k_out"]
-    strides = [params["p_dY_stride_ho"], params["p_dY_stride_wo"], b.const_i32(1)]
-    return DynamicTensorDescriptor.create(
-        name or "dY_nhwk_addr64", coord_names=coord_names, strides=strides
-    ).transform(*transforms)
+    return _make_m_axis_descriptor_addr64(
+        b,
+        params,
+        upper="m",
+        stride_prefix="A",
+        channel_upper="k",
+        channel_prefix="k_",
+        grouped=False,
+        origin_coords=origin_coords,
+        default_name="A_nhwc_addr64",
+        name=name,
+    )
 
 
 def make_x_wgrad_descriptor_addr64(
@@ -1887,36 +1854,153 @@ def make_x_wgrad_descriptor_addr64(
     Same image-boundary precondition as :func:`make_a_descriptor_addr64`
     (``Ho*Wo`` a multiple of ``tile_k``).
     """
-    neg_pH = b.sub(b.const_i32(0), params["p_pH"])
-    neg_pW = b.sub(b.const_i32(0), params["p_pW"])
-    transforms = [
-        spatial_unmerge_addr64(params, upper="k_wg", origin_coords=origin_coords),
-        embed_dynamic(
-            upper=["ho", "y"],
-            lower="hi",
-            strides=[params["p_sH"], params["p_dH"]],
-            offset=neg_pH,
-            lo=0,
-            hi=params["p_Hi"],
-        ),
-        embed_dynamic(
-            upper=["wo", "x"],
-            lower="wi",
-            strides=[params["p_sW"], params["p_dW"]],
-            offset=neg_pW,
-            lo=0,
-            hi=params["p_Wi"],
-        ),
-        *_a_channel_decode_dynamic(
-            b, params, is_3d=False, grouped=grouped, upper="n_wg", prefix="n_"
-        ),
-        *filter_pads_dynamic(params, is_3d=False),
+    return _make_m_axis_descriptor_addr64(
+        b,
+        params,
+        upper="k_wg",
+        stride_prefix="X",
+        channel_upper="n_wg",
+        channel_prefix="n_",
+        grouped=grouped,
+        origin_coords=origin_coords,
+        default_name="X_nhwc_addr64",
+        name=name,
+    )
+
+
+def _make_k_axis_descriptor_addr64(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    upper: str,
+    stride_prefix: str,
+    origin_coords: Sequence[Value],
+    default_name: str,
+    name: Optional[str],
+):
+    """Shared body of :func:`make_d_descriptor_addr64` /
+    :func:`make_dy_descriptor_addr64`: ``(d, k_out) -> N[D]HWK``, 2D only.
+    """
+    transforms = [spatial_unmerge_addr64(params, upper=upper, origin_coords=origin_coords)]
+    coord_names = ["ho", "wo", "k_out"]
+    strides = [
+        params[f"p_{stride_prefix}_stride_ho"],
+        params[f"p_{stride_prefix}_stride_wo"],
+        b.const_i32(1),
     ]
-    coord_names = ["hi", "wi", "c"]
-    strides = [params["p_X_stride_hi"], params["p_X_stride_wi"], b.const_i32(1)]
     return DynamicTensorDescriptor.create(
-        name or "X_nhwc_addr64", coord_names=coord_names, strides=strides
+        name or default_name, coord_names=coord_names, strides=strides
     ).transform(*transforms)
+
+
+def make_d_descriptor_addr64(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    origin_coords: Sequence[Value],
+    name: Optional[str] = None,
+):
+    """addr64 counterpart of :func:`make_d_descriptor_dynamic`: ``(d, k_out)
+    -> N[D]HWK``, 2D only. Excludes ``"n"``/``p_D_stride_n`` for the same
+    reason as :func:`make_a_descriptor_addr64` -- same image-boundary
+    precondition applies."""
+    return _make_k_axis_descriptor_addr64(
+        b,
+        params,
+        upper="m",
+        stride_prefix="D",
+        origin_coords=origin_coords,
+        default_name="D_nhwk_addr64",
+        name=name,
+    )
+
+
+def make_dy_descriptor_addr64(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    origin_coords: Sequence[Value],
+    name: Optional[str] = None,
+):
+    """addr64 counterpart of :func:`make_dy_descriptor_dynamic` (wgrad's A
+    operand): ``(d, k_out) -> N HWK``, 2D only. ``d`` is the per-lane delta
+    from the *current K-tile's* i64 origin (``k_wg`` is wgrad's reduction
+    axis, decoded once per K-loop iteration, not once per workgroup like
+    fwd's ``m``) -- see :func:`spatial_unmerge_addr64`. Structurally
+    identical to :func:`make_d_descriptor_addr64`, just named for wgrad's dY
+    operand and its ``p_dY_stride_*`` kernargs (dY and fwd's D are the same
+    N[D]HWK tensor shape).
+
+    Same image-boundary precondition as :func:`make_a_descriptor_addr64`:
+    every lane's delta in one call (the whole K-tile, ``[0, block_k)``) must
+    decode to the same ``n`` as ``origin_coords``' ``n0`` -- callers must
+    only reach this when ``Ho*Wo`` is a multiple of ``tile_k``.
+    """
+    return _make_k_axis_descriptor_addr64(
+        b,
+        params,
+        upper="k_wg",
+        stride_prefix="dY",
+        origin_coords=origin_coords,
+        default_name="dY_nhwk_addr64",
+        name=name,
+    )
+
+
+def _addr64_n0_origin_bytes(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    stride_name: str,
+    n0_i64: Value,
+    elem_bytes: int,
+) -> Value:
+    """``n0 * params[stride_name]`` (elements), times ``elem_bytes``.
+
+    Shared body of :func:`addr64_a_origin_bytes` / :func:`addr64_d_origin_bytes`
+    / :func:`addr64_dy_origin_bytes` / :func:`addr64_x_origin_bytes`: only the
+    ``n`` term, since each caller's descriptor still computes its other
+    coordinates *absolutely* (bounded by extents that never depend on ``N``),
+    so folding them into the origin too would double-count that contribution.
+    """
+    origin_elems = b.mul(n0_i64, params[stride_name])
+    return b.mul(origin_elems, b.const_i64(elem_bytes))
+
+
+def addr64_a_origin_bytes(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    n0_i64: Value,
+    elem_bytes: int,
+) -> Value:
+    """The A operand's i64 tile-origin byte offset -- see
+    :func:`_addr64_n0_origin_bytes`.
+
+    Feed the result to
+    :func:`rocke.helpers.tensor_view.make_tile_buffer_resource`'s
+    ``origin_i64``. ``n0_i64`` is only used here, multiplied by the (i64,
+    under addr64) ``p_A_stride_n`` -- never decoded into a per-lane
+    absolute coordinate, so it is fine even when the true ``N`` exceeds
+    i32 (see :func:`spatial_unmerge_addr64`'s docstring).
+    """
+    return _addr64_n0_origin_bytes(
+        b, params, stride_name="p_A_stride_n", n0_i64=n0_i64, elem_bytes=elem_bytes
+    )
+
+
+def addr64_d_origin_bytes(
+    b: IRBuilder,
+    params: Dict[str, Value],
+    *,
+    n0_i64: Value,
+    elem_bytes: int,
+) -> Value:
+    """The D operand's i64 tile-origin byte offset -- see
+    :func:`_addr64_n0_origin_bytes`."""
+    return _addr64_n0_origin_bytes(
+        b, params, stride_name="p_D_stride_n", n0_i64=n0_i64, elem_bytes=elem_bytes
+    )
 
 
 def addr64_dy_origin_bytes(
@@ -1926,13 +2010,14 @@ def addr64_dy_origin_bytes(
     n0_i64: Value,
     elem_bytes: int,
 ) -> Value:
-    """The dY operand's i64 K-tile-origin byte offset: ``n0 * stride_n``,
-    elements, times ``elem_bytes``. Analogue of :func:`addr64_d_origin_bytes`
-    for wgrad's dY kernargs; recomputed once per K-loop iteration (not once
-    per kernel) since ``n0`` tracks the current K-tile, not a fixed M-tile.
+    """The dY operand's i64 K-tile-origin byte offset -- see
+    :func:`_addr64_n0_origin_bytes`. Recomputed once per K-loop iteration
+    (not once per kernel) since ``n0`` tracks the current K-tile, not a
+    fixed M-tile.
     """
-    origin_elems = b.mul(n0_i64, params["p_dY_stride_n"])
-    return b.mul(origin_elems, b.const_i64(elem_bytes))
+    return _addr64_n0_origin_bytes(
+        b, params, stride_name="p_dY_stride_n", n0_i64=n0_i64, elem_bytes=elem_bytes
+    )
 
 
 def addr64_x_origin_bytes(
@@ -1942,12 +2027,12 @@ def addr64_x_origin_bytes(
     n0_i64: Value,
     elem_bytes: int,
 ) -> Value:
-    """The X operand's i64 K-tile-origin byte offset: ``n0 * stride_n``,
-    elements, times ``elem_bytes``. Analogue of :func:`addr64_a_origin_bytes`
-    for wgrad's X kernargs; recomputed once per K-loop iteration.
+    """The X operand's i64 K-tile-origin byte offset -- see
+    :func:`_addr64_n0_origin_bytes`. Recomputed once per K-loop iteration.
     """
-    origin_elems = b.mul(n0_i64, params["p_X_stride_n"])
-    return b.mul(origin_elems, b.const_i64(elem_bytes))
+    return _addr64_n0_origin_bytes(
+        b, params, stride_name="p_X_stride_n", n0_i64=n0_i64, elem_bytes=elem_bytes
+    )
 
 
 def emit_direct_epilogue_wmma(

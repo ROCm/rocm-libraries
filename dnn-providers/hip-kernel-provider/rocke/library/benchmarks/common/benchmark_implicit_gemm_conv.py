@@ -1381,12 +1381,14 @@ def main() -> int:
         dest="verify_ramp",
         help=(
             "wgrad only: verify against a closed-form reference instead of "
-            "torch.nn.grad.conv2d_weight (dY=1, X[n]=n%%2048 broadcast over "
-            "C/Hi/Wi, so every (y,x) kernel-window tap's expected dW is a "
-            "tiny sum, independent of k/c). No torch backward call, no "
-            "full-tensor reference computation -- use at problem sizes where "
-            "the torch reference itself is too slow or unreliable (observed "
-            "wrong at large channel counts). Implies --verify."
+            "torch.nn.grad.conv2d_weight (X[n] and dY[ho,wo] are zero-mean "
+            "sawtooths of n and of (ho, wo), broadcast over C/Hi/Wi and "
+            "N/K respectively, so every (y,x) kernel-window tap's expected "
+            "dW is a tiny closed-form sum, independent of k/c). No torch "
+            "backward call, no full-tensor reference computation -- use at "
+            "problem sizes where the torch reference itself is too slow or "
+            "unreliable (observed wrong at large channel counts). Implies "
+            "--verify."
         ),
     )
     parser.add_argument(
@@ -6406,13 +6408,17 @@ def _activation_bytes_exceed_i32(direction, problem, dtype) -> bool:
     Shared by :func:`_batch_chunks` (to decide whether a split is needed at
     all) and by the candidate filter in :func:`_run_from_cache` (to decide
     whether only addr64 kernels -- not plain i32 ones, which would silently
-    wrap -- may serve a single, unsplit slice).
+    wrap -- may serve a single, unsplit slice). ``direction`` is unused: the
+    two activation extents (``Hi*Wi*C`` and ``Ho*Wo*K``) are the same shapes
+    regardless of which direction calls them A/D, dY/X, or dY/W. Delegates to
+    :func:`kernels.common.conv_split_k.activation_bytes_exceed_i32` -- the
+    kernels layer's own split-K resolver needs the identical check and
+    kernels may not import benchmarks, so that is the one place both sides
+    import from.
     """
-    elem = 4 if storage_dtype(dtype) == "fp32" else 2
-    spatial_in = (problem.Di or 1) * problem.Hi * problem.Wi
-    spatial_out = (problem.Do if problem.is_3d else 1) * problem.Ho * problem.Wo
-    per_image = max(spatial_in * problem.C, spatial_out * problem.K) * elem
-    return per_image * problem.N > _INT32_MAX
+    from kernels.common.conv_split_k import activation_bytes_exceed_i32
+
+    return activation_bytes_exceed_i32(problem, dtype, dtype)
 
 
 def _batch_chunks(direction, problem, dtype, addr64: bool = False) -> list:
