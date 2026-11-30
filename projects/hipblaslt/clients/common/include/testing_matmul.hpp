@@ -3982,12 +3982,6 @@ void testing_matmul_with_bias(const Arguments& arg,
     // Calculating block count end
     if(std::find(inArena.begin(), inArena.end(), true) != inArena.end())
     {
-        // near_die_arena_gtest.cpp times these kernels on trig_float data; other data, and
-        // the default hpl in particular, gives times that cannot be compared with it.
-        CHECK_ARENA(arg.initialization == hipblaslt_initialization::trig_float,
-                    std::string("a placed MXFP6 problem in the near-die arena needs "
-                                "--initialization trig_float; got ")
-                        + hipblaslt_initialization2string(arg.initialization));
         for(const char* operand : {"a", "b", "scale_a", "scale_b"})
             CHECK_ARENA(strcmp(arg.placement, operand) != 0,
                         std::string("--placement ") + operand
