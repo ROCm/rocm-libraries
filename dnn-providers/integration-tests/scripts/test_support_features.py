@@ -7805,6 +7805,7 @@ class TestRealBundleTree:
                 order = sdpa.stride_order(dims, strides, module.LAYOUTS)
                 plain = module.LAYOUTS.get(order)
                 assert plain, f"{unit.bundle}: q stride order {order}"
+                # An oracle written apart from sdpa.layout_spacing on purpose.
                 # Dims of extent one are not judged, nor are broadcast (stride-0)
                 # dims; a dim outside a broadcast one is dense with or without
                 # the broadcast extent in its dense product.
