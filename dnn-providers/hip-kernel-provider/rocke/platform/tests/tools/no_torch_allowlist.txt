@@ -44,10 +44,15 @@ library/dispatch/sdpa/bind_shared.py: torch_interop=1
 library/kernels/common/attention_unified.py: import=7 torch_api=13 torch_interop=2 torch_object=1
 library/tests/ctest_lists.cmake: config=4
 library/tests/dispatch/attention/test_gfx1151_attention_dispatch_numeric.py: torch_interop=5
+library/tests/sdpa/binding_harness.py: import=1 torch_api=2
+library/tests/sdpa/helpers.py: import=1 torch_object=6
+library/tests/sdpa/test_dense_sdpa_numeric.py: importorskip=1
+library/tests/sdpa/test_unified_sdpa_numeric.py: importorskip=1
 library/tests/test_attention_builds.py: importorskip=1
 library/tests/test_attention_bwd_bench.py: importorskip=6 torch_object=3
 library/tests/test_attention_unified_lse_numeric.py: importorskip=1 torch_api=2 torch_object=6
 library/tests/test_attention_workspace.py: import=1 torch_api=2 torch_object=1
+library/tests/test_strided_kv_decode.py: importorskip=2 torch_object=4
 library/tests/test_strided_kv_decode_numeric.py: importorskip=1 torch_api=20 torch_object=12
 platform/dsl_docs/development/verify_dsl_docs.py: import=1 torch_api=1 torch_object=18
 platform/dsl_docs/optimization/utilities/tools/dsl_probes/probe_rocprof_single.py: import=1 torch_api=4 torch_object=1
@@ -109,6 +114,6 @@ platform/requirements.txt: config=2
 platform/tests/instances/differential/numeric.py: import=6 torch_api=6 torch_object=98
 platform/tests/instances/test_gfx1250_qwen_integration.py: import=2 torch_api=2 torch_object=16
 platform/tests/instances/test_rocke_numeric.py: import=1
-platform/tests/runtime/test_device_array.py: torch_interop=1
+platform/tests/runtime/test_device_array.py: importorskip=2 torch_api=1 torch_interop=1 torch_object=8
 platform/tests/runtime/test_parameter_contract.py: torch_interop=1
-platform/tests/test_rocke.py: importorskip=2 torch_interop=5 torch_object=5
+platform/tests/test_rocke.py: importorskip=2 torch_interop=7 torch_object=5
