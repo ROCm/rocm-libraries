@@ -460,12 +460,20 @@ _NUM_ACC = 16          # 16 f32 accumulators per lane
 _WAVE_BYTES = _NUM_ACC * 4 * _WAVE_SIZE
 
 
-def _reduction_asm(lsu, miwg, num_acc=_NUM_ACC):
+# MIWaveTile[1] == 1 never divides, so this is the whole-tile reduction: the
+# groups all reduce and store everything.  Tests that want the sliced one, the
+# path kernels with a divisible tile actually take, pass _SLICED_MIWT.
+_WHOLE_MIWT = (1, 1)
+_SLICED_MIWT = (1, 4)
+
+
+def _reduction_asm(lsu, miwg, num_acc=_NUM_ACC, miwt=_WHOLE_MIWT):
     from tensilelite.Components.Subtile.SubtileLsu import emitLsuTileReduction
 
     kernel = {
         "LocalSplitU": lsu,
         "MIWaveGroup": list(miwg),
+        "MIWaveTile": list(miwt),
         "WavefrontSize": _WAVE_SIZE,
         "ProblemType": {"ComputeDataType": type("T", (), {"isSingle": lambda s: True})()},
     }
@@ -504,9 +512,10 @@ def test_reduction_slab_is_per_wave_not_per_group(
     assert _group_stride(asm) == _WAVE_BYTES * waves_per_group
 
 
+@pytest.mark.parametrize("miwt", [_WHOLE_MIWT, _SLICED_MIWT])
 @pytest.mark.parametrize("miwg", [(1, 1), (1, 2), (2, 1), (2, 2)])
 def test_reduction_write_address_is_keyed_by_the_whole_wave_id(
-        _gp_gfx950, _rocisa_gfx950, miwg):
+        _gp_gfx950, _rocisa_gfx950, miwg, miwt):
     """Every wave in the workgroup gets a distinct slab, numbered by wave id.
 
     Group g owns the contiguous wave run [g*wavesPerGroup, (g+1)*wavesPerGroup),
@@ -516,7 +525,7 @@ def test_reduction_write_address_is_keyed_by_the_whole_wave_id(
     does -- is exactly the bug this guards, so the wave-id shifts are checked
     apart from the one the read side legitimately uses for the group id.
     """
-    asm = _reduction_asm(2, miwg)
+    asm = _reduction_asm(2, miwg, miwt=miwt)
     shifts = [(int(line.split(",")[1].strip(), 16), line) for line in asm.splitlines()
               if "v_lshrrev_b32" in line and "vgprSerial" in line]
     assert shifts, "the write address must be derived from Serial"
@@ -607,3 +616,64 @@ def test_reduction_retires_its_loads_without_a_full_drain(_gp_gfx950, _rocisa_gf
              for line in asm.splitlines() if "lgkmcnt(" in line]
     assert waits.count(0) <= 2, "only the barriers' drains should be full"
     assert any(w > 0 for w in waits), "the adds must retire against a staged count"
+
+
+@pytest.mark.parametrize("groups", [2, 4])
+def test_sliced_reduction_reads_one_slice_from_every_group(
+        _gp_gfx950, _rocisa_gfx950, groups):
+    """Slicing turns the read inside out: all L groups, but only 1/L of each.
+
+    The wave cannot keep its own term in registers here the way the whole-tile
+    reduction does -- which slice it owns is a runtime value and an accvgpr
+    read cannot be indexed at runtime -- so its own group comes back through
+    LDS too. That makes the slab an immediate and the slice the address, the
+    opposite of the whole-tile path, and it is still fewer reads: L * (C/L)
+    against (L-1) * C.
+    """
+    asm = _reduction_asm(groups, (1, 1), miwt=_SLICED_MIWT)
+    writes = _ds_offsets(asm, "ds_write")
+    reads = _ds_offsets(asm, "ds_read")
+    chunk_bytes = writes[1] - writes[0]
+    assert len(reads) == len(writes)
+
+    # Each group's slab appears once per chunk of the slice, and the slabs are
+    # a whole wave's worth apart.
+    assert sorted(reads) == sorted(g * _WAVE_BYTES + c * chunk_bytes
+                                   for g in range(groups)
+                                   for c in range(len(writes) // groups))
+    assert "bytes per slice" in asm
+    assert "away from this one" not in asm, "slicing must not also XOR the groups"
+
+
+@pytest.mark.parametrize("groups", [2, 4])
+def test_sliced_reduction_lands_in_the_leading_accumulators(
+        _gp_gfx950, _rocisa_gfx950, groups):
+    """The slice has to end up where the store's leading elements read.
+
+    notLocalSplitUGlobalWrite keeps the head of the element list for every
+    group, and those elements take the head of the accumulators. Writing the
+    sums back to the accumulators the slice came from would leave each group
+    storing group 0's rows.
+    """
+    asm = _reduction_asm(groups, (1, 1), miwt=_SLICED_MIWT)
+    written = [int(line.split("acc")[2].split(",")[0])
+               for line in asm.splitlines() if "v_accvgpr_write_b32" in line]
+    assert written == list(range(_NUM_ACC // groups))
+
+
+@pytest.mark.parametrize("groups,miwt1,expected", [
+    (2, 4, 2), (4, 4, 4), (2, 2, 2),
+    # An indivisible tile has no slice to give each group, so those kernels
+    # keep the whole-tile reduction and the redundant store rather than losing
+    # LocalSplitU.
+    (4, 2, 1), (4, 6, 1), (2, 1, 1),
+])
+def test_store_slices_only_a_tile_that_divides(groups, miwt1, expected):
+    from tensilelite.Components.Subtile.SubtileLsu import lsuStoreSliceCols, lsuStoreSlices
+
+    kernel = {"LocalSplitU": groups, "MIWaveTile": [2, miwt1],
+              "MatrixInstN": 16, "MatrixInstBN": 1}
+    assert lsuStoreSlices(kernel) == expected
+    # The displacement is a whole number of N wave tiles, which is the step
+    # AsmStoreState gives an element per wave tile (wtStep1).
+    assert lsuStoreSliceCols(kernel) == (0 if expected == 1 else (miwt1 // expected) * 16)

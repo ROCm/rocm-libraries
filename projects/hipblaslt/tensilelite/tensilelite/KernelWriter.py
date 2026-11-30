@@ -5881,13 +5881,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           channels=["C"] if self.states.postLoopSrdDHoisted else None))
 
       # Under LocalSplitU each group holds a partial sum over its own K slice,
-      # so the groups are added together first.  That reduction puts the whole
-      # sum back in the same accumulators an unsplit kernel would have, which
-      # is what lets everything below be the unsplit epilogue: the subtile
-      # store derives its D coordinates from the tile geometry and so has to
-      # be given whole tiles.  Every group then stores the same values to the
-      # same addresses, which is redundant but not wrong, and is what keeps
-      # the store itself free of any LocalSplitU special case.
+      # so the groups are added together first.  The reduction leaves the
+      # result in the same accumulators an unsplit kernel would have, which is
+      # what lets everything below be the unsplit epilogue.  Where the tile
+      # divides, each group reduces and stores only its own slice of the
+      # output, as Components/LSU.py does: the slice lands in the leading
+      # accumulators, notLocalSplitUGlobalWrite keeps the matching leading
+      # elements, and ComputeStoreVgprs has already displaced coord 1 so those
+      # elements address this group's slice.  Where it does not divide, every
+      # group reduces and stores the whole tile, which is redundant but not
+      # wrong.
       module.add(emitLsuTileReduction(self, kernel))
 
       module.addComment1("not-LocalSplitU: global write indices")

@@ -4775,7 +4775,18 @@ class GlobalWriteBatchWriter:
     #         + wg0*MT0*bpe                         [M-WG base]
     #         + waveId0*waveM_stride*bpe            [M-wave offset, if miwg0>1]
     #         + waveId1*waveN_stride*StrideD1J*bpe  [N-wave offset, if miwg1>1]
+    #         + lsuGroup*sliceCols*StrideD1J*bpe     [LocalSplitU slice, if split]
     # The SRD already encodes wg1*MT1*StrideD1J*bpe (N-WG offset).
+    #
+    # This address is built from the lane rather than from the coord1
+    # ComputeStoreVgprs produces, so the LocalSplitU terms it carries have to
+    # be repeated here: the group index sits above waveId1 and must not leak
+    # into it, and under a split store the group also owns only its own slice
+    # of its wave's columns.
+    from ..Components.Subtile.SubtileLsu import (lsuGroupCount, lsuStoreSliceCols,
+                                                 wavesPerLsuGroup)
+    lsuGroups = lsuGroupCount(self.kernel) if self.kernel["UseSubtileImpl"] else 1
+    lsuSliceCols = lsuStoreSliceCols(self.kernel) if self.kernel["UseSubtileImpl"] else 0
     tmpS = tmpInrSgpr
     mt0bpe = self.kernel["MacroTile0"] * bpe
 
@@ -4833,6 +4844,9 @@ class GlobalWriteBatchWriter:
                                    comment=f"waveId1 = waveId / {miwg0}"))
       else:
         raise NotImplementedError(f"Non-power-of-2 MIWaveGroup[0]={miwg0} not supported in orphan store")
+      if lsuGroups > 1:
+        module.add(VAndB32(dst=vgpr(vPack+3), src0=miwg1 - 1, src1=vgpr(vPack+3),
+                           comment=f"waveId1 &= {miwg1-1}, dropping the LocalSplitU group bits"))
       module.add(SMovB32(dst=sgpr(tmpS), src=waveN_stride_bpe,
                          comment=f"waveN_stride_bpe={waveN_stride_bpe}"))
       module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
@@ -4841,6 +4855,20 @@ class GlobalWriteBatchWriter:
                            comment=f"wave_N_off = waveId1 * {waveN_stride_bpe} * StrideD1J"))
       module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
                          comment="vaddr += wave_N_off"))
+
+    # Add the LocalSplitU slice offset: lsuGroup * sliceCols * StrideD1J * bpe.
+    if lsuSliceCols:
+      groupShift = int(log2(ws * wavesPerLsuGroup(self.kernel)))
+      module.add(VLShiftRightB32(dst=vgpr(vPack+3), shiftHex=groupShift, src=vgpr("Serial"),
+                                 comment=f"LSU group id = Serial >> {groupShift}"))
+      module.add(SMovB32(dst=sgpr(tmpS), src=lsuSliceCols * bpe,
+                         comment=f"sliceCols*bpe={lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
+                           comment=f"lsuGroup * {lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(strideD1J),
+                           comment=f"lsu_slice_off = lsuGroup * {lsuSliceCols * bpe} * StrideD1J"))
+      module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
+                         comment="vaddr += lsu_slice_off"))
 
     # Pack all 4 16bit values (consecutive M-rows at fixed N-col) into 2 dwords.
     # vc=0 → M-row+0 (lo16 of dword0), vc=1 → M-row+1 (hi16 of dword0)

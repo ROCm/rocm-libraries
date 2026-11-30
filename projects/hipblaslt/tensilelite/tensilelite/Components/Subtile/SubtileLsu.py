@@ -51,6 +51,42 @@ def wavesPerLsuGroup(kernel) -> int:
   return int(kernel["MIWaveGroup"][0]) * int(kernel["MIWaveGroup"][1])
 
 
+def lsuStoreSlices(kernel) -> int:
+  """How many disjoint slices of the output the groups store, 1 if they share.
+
+  Giving each group its own slice is what ``Components/LSU.py`` does, and it
+  is what keeps L groups from writing the same bytes L times.  The slice has
+  to be a whole number of N wave tiles: that is the one cut that is contiguous
+  in the store's element order *and* in accumulator index at the same time,
+  because MIWaveTile[1] is the outermost term of both (the element order of
+  Components/NotLocalFullTileElements.py and the acc->arch map of
+  KernelWriterModules.mapAcctoArchRegs).  Cutting any finer re-pairs
+  accumulators with the wrong addresses.
+
+  Returns 1 when the tile will not divide, so those kernels keep the whole
+  tile store rather than losing LocalSplitU altogether.
+  """
+  groups = lsuGroupCount(kernel)
+  if groups <= 1:
+    return 1
+  if int(kernel["MIWaveTile"][1]) % groups:
+    return 1
+  return groups
+
+
+def lsuStoreSliceCols(kernel) -> int:
+  """Columns of D one group's slice spans, before the VectorWidthB scaling.
+
+  Matches the ``wtIdex * wtStep1`` term AsmStoreState gives an element, so a
+  group displaced by this lands exactly on the wave tiles its slice owns.
+  """
+  slices = lsuStoreSlices(kernel)
+  if slices <= 1:
+    return 0
+  miBShape1 = int(kernel["MatrixInstN"]) * int(kernel["MatrixInstBN"])
+  return (int(kernel["MIWaveTile"][1]) // slices) * miBShape1
+
+
 def emitLsuGroupId(writer, kernel, module, dstVgpr) -> bool:
   """Write this wave's LocalSplitU group index into dstVgpr.
 
@@ -242,23 +278,27 @@ def emitLsuTailSrdClamp(writer, kernel, tcs):
 
 
 def emitLsuTileReduction(writer, kernel):
-  """Sum the LocalSplitU groups' partial D tiles into one whole tile.
+  """Sum the LocalSplitU groups' partial D tiles.
 
   Each group leaves the main loop holding a partial sum over its own K slice,
   in the accumulators an LocalSplitU=1 kernel would hold the whole sum in.
-  This stages those through LDS and adds them back into the same registers, so
-  everything downstream -- the store, its D coordinates, its edge guards --
-  is the LocalSplitU=1 code, unchanged and unaware that K was split.
+  Every group stages its partials through LDS, and then, depending on whether
+  the tile divides:
 
-  That is deliberately not what ``Components/LSU.py`` does.  The classic
-  epilogue hands each group a different slice of the *output* to reduce and
-  store, which pays for the reduction with a wider store.  It can only do that
-  because the classic store takes its coordinates from the element list it is
-  given.  The subtile store derives its own from the tile geometry and has no
-  way to be told a group owns part of a tile, so splitting the output there
-  leaves every group storing the whole tile from a quarter of the registers.
-  Reducing to one whole tile instead costs a store that only one group makes,
-  and keeps the subtile store out of this entirely.
+  ``lsuStoreSlices() > 1`` -- each group reads back one slice of every group's
+  tile and sums those, as ``Components/LSU.py`` does, so a group ends up owning
+  a disjoint ``1/L`` of the output.  The sums land in the leading accumulators;
+  ``notLocalSplitUGlobalWrite`` keeps the matching leading elements and
+  ``ComputeStoreVgprs`` displaces coordinate 1, so the store writes this
+  group's slice.  A group reads its own partial back out of LDS along with the
+  others' because accvgprs cannot be indexed at runtime, which keeps the total
+  reads at ``numChunks`` either way.
+
+  ``lsuStoreSlices() == 1`` -- the tile will not divide, so instead each group
+  reads the *other* groups' partials and adds them into its own accumulators,
+  reconstructing the whole tile.  Everything downstream is then the
+  LocalSplitU=1 code, unaware that K was split, at the cost of every group
+  redundantly storing the same tile.
 
   The staging area is the front of LDS: the main loop is over by the time this
   runs, and ``LdsNumBytes`` is already at least the A tile, which is larger.
@@ -295,9 +335,23 @@ def emitLsuTileReduction(writer, kernel):
   }[regsPerStep]
   chunkBytes = regsPerStep * 4 * waveSize
   numChunks = numAcc // regsPerStep
-  # The group a load reads from is carried in its address register, not in the
-  # immediate, so the immediate only ever has to span one slab's chunks.
-  maxOffset = (numChunks - 1) * chunkBytes
+
+  # When the groups store disjoint slices, a group only reduces the slice it
+  # will store, and leaves the result in the accumulators that slice's
+  # elements read -- the first ones, since the store is handed the matching
+  # head of the element list.  Which slice that is is a runtime value, so it
+  # rides in the read address while the group being read from stays an
+  # immediate.  A slice has to land on a chunk boundary to be addressable.
+  slices = lsuStoreSlices(kernel)
+  if slices > 1 and numAcc % (slices * regsPerStep):
+    slices = 1
+  sliceChunks = numChunks // slices
+  sliceBytes = sliceChunks * chunkBytes
+
+  maxOffset = ((groups - 1) * groupBytes + (sliceChunks - 1) * chunkBytes if slices > 1
+               # Otherwise the group rides in the address register instead, so
+               # the immediate only has to span one slab's chunks.
+               else (numChunks - 1) * chunkBytes)
   assert maxOffset <= int(writer.states.regCaps["maxLDSConstOffset"]), \
       "LocalSplitU reduction offset %d exceeds the DS immediate (%d)" \
       % (maxOffset, writer.states.regCaps["maxLDSConstOffset"])
@@ -363,25 +417,37 @@ def emitLsuTileReduction(writer, kernel):
     writer.vgprPool.checkIn(localWave)
   writer.sgprPool.checkIn(tmpS)
 
-  # A wave already holds its own group's partial in its accumulators, so it
-  # only ever reads the other L-1 groups.  Which slabs those are is a runtime
-  # value, so the group term rides in the address register rather than in the
-  # DS immediate: XOR enumerates the other groups exactly once each, because
-  # the group count is a power of two and g ^ k != g for k != 0.
-  others = groups - 1
-  rdAddr = [writer.vgprPool.checkOut(1, tag="lsuReduceRdAddr%d" % k) for k in range(others)]
   gid = writer.vgprPool.checkOut(1, tag="lsuReduceGroupId")
   emitLsuGroupId(writer, kernel, module, gid)
   tmpG = writer.sgprPool.checkOut(1, tag="lsuReduceGroupStride", preventOverflow=False)
-  module.add(SMovB32(dst=sgpr(tmpG), src=hex(groupBytes),
-             comment="LSU reduction: bytes per group"))
-  for k in range(others):
-    module.add(VXorB32(dst=vgpr(rdAddr[k]), src0=hex(k + 1), src1=vgpr(gid),
-               comment="LSU reduction: the group %d away from this one" % (k + 1)))
-    module.add(VMulLOU32(dst=vgpr(rdAddr[k]), src0=sgpr(tmpG), src1=vgpr(rdAddr[k]),
-               comment="LSU reduction: * %d bytes per group" % groupBytes))
-    module.add(VAddU32(dst=vgpr(rdAddr[k]), src0=vgpr(rdAddr[k]), src1=vgpr(lane),
+  if slices > 1:
+    # Reading one slice from every group: the group is an immediate, and the
+    # address picks out which slice this group owns.
+    rdAddr = [writer.vgprPool.checkOut(1, tag="lsuReduceRdAddr")]
+    module.add(SMovB32(dst=sgpr(tmpG), src=hex(sliceBytes),
+               comment="LSU reduction: bytes per slice"))
+    module.add(VMulLOU32(dst=vgpr(rdAddr[0]), src0=sgpr(tmpG), src1=vgpr(gid),
+               comment="LSU reduction: this group's slice is %d bytes in" % sliceBytes))
+    module.add(VAddU32(dst=vgpr(rdAddr[0]), src0=vgpr(rdAddr[0]), src1=vgpr(lane),
                comment="LSU reduction: + this wave's slot + lane"))
+  else:
+    # Reducing the whole tile, so a wave already holds its own group's partial
+    # in its accumulators and only reads the other L-1 groups.  Which slabs
+    # those are is a runtime value, so the group term rides in the address
+    # register rather than in the DS immediate: XOR enumerates the other
+    # groups exactly once each, because the group count is a power of two and
+    # g ^ k != g for k != 0.
+    rdAddr = [writer.vgprPool.checkOut(1, tag="lsuReduceRdAddr%d" % k)
+              for k in range(groups - 1)]
+    module.add(SMovB32(dst=sgpr(tmpG), src=hex(groupBytes),
+               comment="LSU reduction: bytes per group"))
+    for k in range(groups - 1):
+      module.add(VXorB32(dst=vgpr(rdAddr[k]), src0=hex(k + 1), src1=vgpr(gid),
+                 comment="LSU reduction: the group %d away from this one" % (k + 1)))
+      module.add(VMulLOU32(dst=vgpr(rdAddr[k]), src0=sgpr(tmpG), src1=vgpr(rdAddr[k]),
+                 comment="LSU reduction: * %d bytes per group" % groupBytes))
+      module.add(VAddU32(dst=vgpr(rdAddr[k]), src0=vgpr(rdAddr[k]), src1=vgpr(lane),
+                 comment="LSU reduction: + this wave's slot + lane"))
   writer.sgprPool.checkIn(tmpG)
   writer.vgprPool.checkIn(gid)
   writer.vgprPool.checkIn(lane)
@@ -398,7 +464,11 @@ def emitLsuTileReduction(writer, kernel):
   # re-reads.  Either way the next chunk's accvgpr_reads issue while the
   # current chunk's ds_write still reads the other buffer, which both overlaps
   # the writes and covers accvgpr_read's wait states.
-  keepStaged = numAcc <= MAX_LSU_REDUCE_INFLIGHT_VGPRS
+  # A sliced reduction takes every term of its sum from LDS, including its own
+  # group's, because the slice it owns is a runtime choice and an accvgpr read
+  # cannot be indexed at runtime.  Nothing reuses the staged copy there, so it
+  # is always the cheap double buffer.
+  keepStaged = slices == 1 and numAcc <= MAX_LSU_REDUCE_INFLIGHT_VGPRS
   stage = writer.vgprPool.checkOutAligned(numAcc if keepStaged else 2 * regsPerStep, 4,
                                           tag="lsuReduceStage")
 
@@ -428,54 +498,72 @@ def emitLsuTileReduction(writer, kernel):
   module.add(SWaitCnt(dscnt=0, comment="LSU reduction: writes landed"))
   module.add(writer._syncThreads(kernel, "post-LSU-reduction-write"))
 
-  module.addComment1("LocalSplitU: add the other groups' partial tiles")
+  if slices > 1:
+    module.addComment1("LocalSplitU: add up this group's slice of the tile")
+    # Every group contributes to the slice, and the slab being read is a
+    # compile-time immediate off the one address that selects the slice.
+    srcs = [(rdAddr[0], g * groupBytes, "group %d" % g) for g in range(groups)]
+    chunks = sliceChunks
+  else:
+    module.addComment1("LocalSplitU: add the other groups' partial tiles")
+    srcs = [(rdAddr[k], 0, "the group %d away" % (k + 1)) for k in range(groups - 1)]
+    chunks = numChunks
   # Loads run ahead of the adds that consume them and retire against a staged
   # dscnt, the way Components/LSU.py pipelines its reduction.  Draining to
   # dscnt(0) once per chunk instead would pay the LDS latency numChunks times.
-  perChunk = others * regsPerStep
-  window = max(1, min(numChunks, MAX_LSU_REDUCE_INFLIGHT_VGPRS // perChunk))
+  perChunk = len(srcs) * regsPerStep
+  window = max(1, min(chunks, MAX_LSU_REDUCE_INFLIGHT_VGPRS // perChunk))
   part = writer.vgprPool.checkOutAligned(window * perChunk, 4, tag="lsuReducePartials")
-  own = (None if keepStaged
+  own = (None if keepStaged or slices > 1
          else writer.vgprPool.checkOutAligned(regsPerStep, 4, tag="lsuReduceOwn"))
 
-  for base in range(0, numChunks, window):
-    n = min(window, numChunks - base)
+  def partReg(j, k):
+    return part + (j * len(srcs) + k) * regsPerStep
+
+  for base in range(0, chunks, window):
+    n = min(window, chunks - base)
     for j in range(n):
       c = base + j
-      for k in range(others):
-        module.add(DSLoadBX(dst=vgpr(part + (j * others + k) * regsPerStep, regsPerStep),
-                   src=vgpr(rdAddr[k]), ds=DSModifiers(offset=c * chunkBytes),
-                   comment="the group %d away: acc[%u:%u]"
-                           % (k + 1, c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
+      for k, (addr, imm, label) in enumerate(srcs):
+        module.add(DSLoadBX(dst=vgpr(partReg(j, k), regsPerStep), src=vgpr(addr),
+                   ds=DSModifiers(offset=imm + c * chunkBytes),
+                   comment="%s: acc[%u:%u]"
+                           % (label, c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
     for j in range(n):
       c = base + j
-      module.add(SWaitCnt(dscnt=(n - 1 - j) * others,
+      module.add(SWaitCnt(dscnt=(n - 1 - j) * len(srcs),
                  comment="LSU reduction: acc[%u:%u] partials are in"
                          % (c * regsPerStep, c * regsPerStep + regsPerStep - 1)))
-      if keepStaged:
-        sum_ = stageSlot(c)
+      if slices > 1:
+        # The first load already holds a term of the sum, so it doubles as the
+        # accumulator and no accvgpr read is needed at all.
+        sum_, first = partReg(j, 0), 1
       else:
-        sum_ = own
-        for r in range(regsPerStep):
-          i = c * regsPerStep + r
-          readInst = writer.accVgprReadWriteFunction(kernel, i, True)
-          module.add(readInst(dst=vgpr(sum_ + r), src=writer.accVgprReadWriteIndex(kernel, i),
-                     comment="LSU reduction: this group's acc[%u]" % i))
-        if needNop:
-          module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
+        first = 0
+        if keepStaged:
+          sum_ = stageSlot(c)
+        else:
+          sum_ = own
+          for r in range(regsPerStep):
+            i = c * regsPerStep + r
+            readInst = writer.accVgprReadWriteFunction(kernel, i, True)
+            module.add(readInst(dst=vgpr(sum_ + r), src=writer.accVgprReadWriteIndex(kernel, i),
+                       comment="LSU reduction: this group's acc[%u]" % i))
+          if needNop:
+            module.add(SNop(waitState=1, comment="2 wait states before reading the vgpr"))
       for r in range(regsPerStep):
         i = c * regsPerStep + r
-        for k in range(others):
+        for k in range(first, len(srcs)):
           module.add(VAddF32(dst=vgpr(sum_ + r), src0=vgpr(sum_ + r),
-                     src1=vgpr(part + (j * others + k) * regsPerStep + r),
-                     comment="acc[%u] += the group %d away" % (i, k + 1)))
+                     src1=vgpr(partReg(j, k) + r),
+                     comment="acc[%u] += %s" % (i, srcs[k][2])))
         writeInst = writer.accVgprReadWriteFunction(kernel, i, False)
         module.add(writeInst(dst=writer.accVgprReadWriteIndex(kernel, i), src=vgpr(sum_ + r),
                    comment="LSU reduction: acc[%u] is now the whole K" % i))
 
   if keepStaged:
     writer.vgprPool.checkIn(stage)
-  else:
+  elif own is not None:
     writer.vgprPool.checkIn(own)
   writer.vgprPool.checkIn(part)
   writer.vgprPool.checkIn(wrAddr)

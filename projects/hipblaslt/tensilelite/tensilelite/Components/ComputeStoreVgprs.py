@@ -28,6 +28,7 @@ from rocisa.instruction import SMulI32, VAddLShiftLeftU32, VAddU32, VMovB32, VMu
 from rocisa.functions import vectorStaticRemainder, vectorStaticDivideAndRemainder, vectorStaticDivide, vectorStaticMultiply
 
 from ..Component import ComputeStoreVgprs
+from .Subtile.SubtileLsu import emitLsuGroupId, lsuStoreSliceCols
 from ..Common import DataDirection, log2
 from ..ExecutionPolicy import isPersistent
 
@@ -206,6 +207,18 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
             # Subtile kernels: each wave owns a contiguous block of MIWaveTile[1]*MIBShape1 cols.
             waveBlockCols = MIBShape1 * kernel["MIWaveTile"][1] if kernel.get("UseSubtileImpl") else MIBShape1
             module.add(vectorStaticMultiply(vgpr(tid1), vgpr(tmpVgpr0), waveBlockCols, tmpSgprInfo, "wave coordination offset 1"))
+
+            # Subtile LocalSplitU with a split store: the groups divide their
+            # wave's columns between them, so a group starts that far into the
+            # block.  This has to land before the row pointers below are
+            # derived from coord 1, or they would address another group's rows.
+            sliceCols = lsuStoreSliceCols(kernel) if kernel.get("UseSubtileImpl") else 0
+            if sliceCols:
+                groupId = writer.vgprPool.checkOut(1, "lsuStoreGroupId")
+                emitLsuGroupId(writer, kernel, module, groupId)
+                module.add(vectorStaticMultiply(vgpr(groupId), vgpr(groupId), sliceCols, tmpSgprInfo, "LSU: %u cols per group's slice" % sliceCols))
+                module.add(VAddU32(dst=vgpr(tid1), src0=vgpr(tid1), src1=vgpr(groupId), comment="LSU: this group's slice of the wave's columns"))
+                writer.vgprPool.checkIn(groupId)
 
             # coord 1 : thread part
             module.add(vectorStaticRemainder(dummy, tmpVgpr0, "Serial", matrixInstN, tmpVgpr1Res, tmpSgprInfo))
