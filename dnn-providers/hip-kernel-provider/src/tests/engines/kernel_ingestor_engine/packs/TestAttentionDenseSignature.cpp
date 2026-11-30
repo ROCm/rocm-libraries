@@ -335,13 +335,15 @@ TEST_P(TestAttentionDenseSignature, RefusesAWidenedScalarSlot)
 {
     // num_kv_heads as an i64. The shape parameters are i32 and the pack marshals int32_t,
     // so a 64-bit slot would take four bytes the host never wrote as its high half.
-    expectRefused(
-        arch(),
-        withArgument(NUM_KV_HEADS_INDEX, KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
-        "the shape parameters are 32-bit");
+    expectRefused(arch(),
+                  withArgument(arch(),
+                               NUM_KV_HEADS_INDEX,
+                               KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
+                  "the shape parameters are 32-bit");
     // The same for a stride: the pack marshals each as int32_t too.
     expectRefused(arch(),
-                  withArgument(pythonAbi(arch()).size() - 1,
+                  withArgument(arch(),
+                               pythonAbi(arch()).size() - 1,
                                KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
                   "the strides are 32-bit");
 }
