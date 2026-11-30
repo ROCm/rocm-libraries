@@ -134,6 +134,28 @@ Tests:
   gpu_arch: ['942','950']
   os_flags: LINUX
 
+# ROCM-34873: M = N = 65537 gives m * n = 2^32 + 131073, so the contiguous vector
+# paths (lda == ldb == ldc == m, transA == transB == N) need a grid of 2^32 or more
+# work-items. HIP rejects that, so the launch grid is capped and the kernels cover the
+# rest with a grid-stride loop. Before the fix the alpha == 0 path also wrapped
+# `int size = m * n` to 131073 and left the rest of C stale.
+# Needs about 52 GB of device memory.
+- name: geam_int_overflow_grid_stride
+  category: pre_checkin # stress
+  function: geam
+  precision: *single_precision
+  arguments:
+    - { transA: N, transB: N, M: 65537, N: 65537, lda: 65537, ldb: 65537, ldc: 65537 }
+  alpha_beta:
+    - { alpha:  0.0, beta:  2.0 } # B, C contiguous vector path (rocblas_geam_1D_2matrix_device)
+    - { alpha:  2.0, beta:  0.0 } # A, C contiguous vector path (rocblas_geam_1D_2matrix_device)
+    - { alpha:  2.0, beta:  3.0 } # A, B, C contiguous vector path (rocblas_geam_1D_device)
+  stride_scale: [ 1 ]
+  batch_count: [ 1 ]
+  pointer_mode_device: false # alpha == 0 and beta == 0 special cases are host pointer mode only
+  gpu_arch: ['942','950']
+  os_flags: LINUX
+
 - name: geam_NaN
   category: quick
   function: geam
