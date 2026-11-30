@@ -1200,7 +1200,7 @@ def _leaves_the_loop_after_one_tile(ir: str) -> str:
             # Every tile after the first reads the first tile's keys and values:
             # a compare that chooses an index, not a buffer extent.
             _substitute_once(
-                r"(%mul\d+) = mul nsw i32 %kt, 64\n",
+                r"(%mul_\d+) = mul nsw i32 %kt, 64\n",
                 r"%later = icmp sgt i32 %kt, 0\n"
                 r"  %tile = select i1 %later, i32 0, i32 %kt\n"
                 r"  \1 = mul nsw i32 %tile, 64\n",

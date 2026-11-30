@@ -26,6 +26,7 @@ from kernels.gfx950.attention_dense import (
     build_attention_dense,
     run_attention_dense_torch,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.host_arrays import HostArray
 
 _BIAS_PARAMS = [
@@ -876,7 +877,8 @@ def test_a_non_bool_use_attn_bias_is_refused(value):
     from dispatch.attention import attention_tuning_spec
 
     attention_tuning_spec(_request(use_attn_bias=bool(value)), "gfx950_dense_grid")
-    with pytest.raises(ValueError, match=r"use_attn_bias must be a bool"):
+    message = bool_flag_refusal("use_attn_bias", value, what="AttentionRequest")
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         _request(use_attn_bias=value)
 
 
