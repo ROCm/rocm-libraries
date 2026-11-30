@@ -197,6 +197,11 @@ if(ORIGAMI_ENABLE_NN)
                 # option() honors an existing normal variable only under CMP0077 NEW.
                 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
                 set(YAML_BUILD_SHARED_LIBS OFF)
+                # yaml-cpp calls include(CTest), which would create BUILD_TESTING=ON in the
+                # cache and turn Origami's tests back on after ORIGAMI_BUILD_TESTING=OFF.
+                # With a normal variable set, option() creates no cache entry, so a
+                # BUILD_TESTING the user chose still applies after this block.
+                set(BUILD_TESTING OFF)
                 FetchContent_MakeAvailable(yaml_cpp)
             endblock()
         else()
