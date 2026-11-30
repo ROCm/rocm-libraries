@@ -228,6 +228,7 @@ one D_I vector per token).
 | File | Spec | Doc |
 |-----------------------------------|-------------------------------------------------------------------|------------------------------|
 | `common/lightning_indexer.py` | `IndexerSpec`, `IndexerTileSpec` | `instances/dsa.md` |
+| `common/dsa_topk.py` | `TopkSpec`, `TopkTileSpec` | `instances/dsa_topk.md` |
 
 Arch-neutral kernel on gfx942 and gfx950 (bf16), runtime seqlen_q/seqlen_k, with
 two bodies: a scalar reduction (sub-tile seqlen_q and single-query decode
@@ -235,6 +236,15 @@ fallback, correctness oracle) and an MFMA matrix-core body (tail-masked for any
 seqlen_q/seqlen_k; index_head_dim 16-aligned). fp8 is a later phase. Dispatch is
 `library/dispatch/dsa/` (`dispatch_lightning_indexer`) in its own registry, so a
 DSA request never selects a standard-attention kernel and vice versa.
+
+DSA stage two is `common/dsa_topk.py`, the selection that turns those scores
+into the per-query list of key positions the subset attention gathers against.
+It is a counting-only radix select with an order-preserving compaction, so the
+output is sorted ascending without a sort step and ties at the threshold resolve
+to the lower position. `seqlen_q`, `seqlen_k` and `k` are runtime arguments, so
+one binary per tile serves every shape and every k. It takes its own registry
+again (`dispatch_dsa_topk`), and `seqlen_k <= k` is refused as the dense-fallback
+shape.
 
 ## Cross-Family Capability Matrix
 
@@ -275,6 +285,7 @@ From `helpers/README.md`:
 | attention_tiled_3d | - | Q + workspace + paged-KV| - | - | - | yes | - | `TransposeLdsReader`, `OnlineSoftmaxState`, MFMA helpers |
 | kda_chunkwise | - | - | - | - | yes (grouped cumsum) | yes | - | `MfmaAtom` (bf16 16x16x16 / 32x32x8), `SignatureBuilder` |
 | lightning_indexer | - | - | - | - | yes (dot + head sum) | yes | - | scalar FMA reduction (bf16), `SignatureBuilder` |
+| dsa_topk | - | - | - | - | yes (histogram + prefix scan) | yes | - | `block_histogram_i32` / `block_exclusive_scan_i32`, `SignatureBuilder` |
 
 ## Building Any Instance
 
