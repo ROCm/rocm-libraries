@@ -181,4 +181,17 @@ namespace
         run_coloring<rocsparse_double_complex>(handle, grid, 0.5, false);
     }
 
+    // Issue #15899: with fraction 0 every node gets its own color, numbered from 0.
+    TEST_F(L2DeviceCsrcolor, zero_fraction)
+    {
+        host_csr<float> diagonal;
+        diagonal.m    = 3;
+        diagonal.n    = 3;
+        diagonal.base = 0;
+        diagonal.ptr  = {0, 1, 2, 3};
+        diagonal.ind  = {0, 1, 2};
+        diagonal.val  = {1.0f, 1.0f, 1.0f};
+        run_coloring<float>(handle, diagonal, 0.0, false);
+        run_coloring<double>(handle, make_grid_graph(10, 10, false, 1), 0.0, true);
+    }
 }
