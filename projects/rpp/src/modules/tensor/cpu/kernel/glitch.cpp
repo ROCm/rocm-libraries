@@ -34,20 +34,21 @@ inline void compute_src_loc(int row, int col, Rpp32s* locArray, RpptDescPtr srcD
     xB = col + rgbOffset->b.x;
     yB = row + rgbOffset->b.y;
 
-    int maxX = roi.xywhROI.xy.x + roi.xywhROI.roiWidth;
-    int maxY = roi.xywhROI.xy.y + roi.xywhROI.roiHeight;
+    // Bounds are ROI-relative since srcPtrChannel already points to ROI origin
+    int maxX = roi.xywhROI.roiWidth;
+    int maxY = roi.xywhROI.roiHeight;
 
-    if (xR >= maxX || xR < roi.xywhROI.xy.x || yR >= maxY || yR < roi.xywhROI.xy.y) {
+    if (xR >= maxX || xR < 0 || yR >= maxY || yR < 0) {
         xR = col;
         yR = row;
     }
 
-    if (xG >= maxX || xG < roi.xywhROI.xy.x || yG >= maxY || yG < roi.xywhROI.xy.y) {
+    if (xG >= maxX || xG < 0 || yG >= maxY || yG < 0) {
         xG = col;
         yG = row;
     }
 
-    if (xB >= maxX || xB < roi.xywhROI.xy.x || yB >= maxY || yB < roi.xywhROI.xy.y) {
+    if (xB >= maxX || xB < 0 || yB >= maxY || yB < 0) {
         xB = col;
         yB = row;
     }
