@@ -111,7 +111,9 @@ struct BlockFmhaSplitKVClusterCombine
         CombineRows<kShares, kShares, false, false>(
             parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
 
-        // every wave's stores are acknowledged before the workgroup counts
+        // The rows go out and come back with device-scope coherence, and every wave's stores are
+        // acknowledged before the workgroup counts: the count needs no release / acquire, whose
+        // device-wide cache write-back and invalidation would cost more than the combine.
         buffer_store_fence(0);
         int32_t* const is_last = static_cast<int32_t*>(smem);
         block_sync_lds();
