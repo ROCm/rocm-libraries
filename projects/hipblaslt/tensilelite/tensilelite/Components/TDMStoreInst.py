@@ -45,6 +45,14 @@ globalWriteElements hands a final-D store to generateBetaModules as one block wh
 holds, and generateBetaModules picks the TDM blocks of a cascade with tdmStoreBlocks; Solution checks a configuration
 with tdmStoreRejectReason and its store vectors with tdmStoreVectorRejectReason, and reserves the staged tile with
 tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the main-loop buffers.
+
+TDMStoreWorkspace, independent of TDMStoreInst, sends the workspace store of a GlobalSplitU MultipleBuffer kernel
+through the same block: in the GSU>1 pass each workgroup stores its tile of its GSU slice, which has the shape of D
+and the compute type, and the PostGSU kernel reduces the slices. tensor_dim bounds the slice like D, so the store
+reaches generateBetaModules as one block too (tdmStoreSinglePath). The block then stages compute-type elements
+(tdmStagedBpe), Solution checks the configuration with tdmStoreWorkspaceRejectReason and its vectors with
+tdmStoreWorkspaceVectorRejectReason, and tdmStoreLdsBytes reserves the wider of the two staged tiles. Every other
+workspace write keeps buffer_store.
 """
 
 from math import log2
@@ -177,8 +185,81 @@ def tdmStoreRejectReason(state):
            "still read past K"
   if len(state["PackedC0IndicesX"]) != 1 or len(state["PackedC1IndicesX"]) != 1:
     return "TDMStoreInst requires one free index per operand, not packed free indices"
-  if _tileDim0(state) > TDM_TILE_DIM_MAX or _waveColumns(state) > TDM_TILE_DIM_MAX:
+  if _tileDim0(state, int(pt["DestDataType"].numBytes())) > TDM_TILE_DIM_MAX or _waveColumns(state) > TDM_TILE_DIM_MAX:
     return "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
+  return None
+
+
+def tdmStoreWorkspaceRejectReason(state):
+  """Return why a TDMStoreWorkspace solution is outside the configurations its TDM block is built for, or None.
+
+  Solution rejects TDMStoreWorkspace without the HasTDM assembler capability before it asks this. TDMStoreWorkspace
+  stores the GSU>1 pass of a non-persistent MultipleBuffer kernel, GlobalSplitU=-1 or a static GlobalSplitU > 1,
+  through the TDM block: each workgroup stages its tile of its GSU slice in the fp32 compute type and stores it at
+  SrdD, which computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the
+  workspace's. The pass stores no beta*C, which the PostGSU kernel adds, so the block loads no C. The PostGSU kernel
+  reads the slices after this kernel ends. A GSU MultipleBuffer kernel is not persistent, so its flush emits no wait
+  for the store: the kernel ends after it, and s_endpgm waits for outstanding tensor stores (_storeWaitNeeded).
+
+  Every other workspace write keeps buffer_store, and a solution without the writes above is rejected rather than
+  left without a TDM store. The TDM has no atomic store (its instructions are TENSOR_LOAD_TO_LDS,
+  TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP), so neither SingleBuffer and AtomicDest, which add
+  their GSU slices atomically, nor StreamKAtomic, which adds its tiles, can use it. The MultipleBufferSingleKernel
+  slots, the StreamK partial tiles and the StreamK parallel-reduction copy, which a persistent kernel runs as its
+  GSU>1 pass, keep buffer_store for now, as does the GSU>1 pass of AdaptiveGemmGSUA, which also holds the
+  MultipleBufferSingleKernel store. With PrefetchAcrossPersistent the next tile's tensor_load_to_lds can be in flight
+  at the store, and the tensor operations of a wave complete in order, so the wait for the store would
+  also wait for the prefetch. Per-element outputs beyond C and D (hasEpilogueSideEffects) would need the masked edge
+  blocks that TDMStoreInst keeps for them; without them the store is one TDM block (tdmStoreSinglePath), the same for
+  either AdaptiveGemm, which only shapes the store-width cascade and its edge checks. AdaptiveGemm=1 is therefore
+  accepted: it still shapes the final-D store of the GSU == 1 pass, which keeps buffer_store. SuppressNoLoadLoop with
+  TDM loads, the descriptor limits and the packed free indices are rejected as for TDMStoreInst, the limits for the
+  compute-type tile.
+  """
+  if not state.get("TDMStoreWorkspace", False):
+    return None
+
+  pt = state["ProblemType"]
+  if not pt["ComputeDataType"].isSingle():
+    return "TDMStoreWorkspace requires an fp32 compute type, whose partials the MultipleBuffer workspace holds"
+  if state["PrefetchAcrossPersistent"]:
+    return "TDMStoreWorkspace does not support PrefetchAcrossPersistent: the tensor operations of a wave complete in " \
+           "order, so the wait for the workspace store would also wait for the next tile's prefetch"
+  if state["StreamKAtomic"]:
+    return "TDMStoreWorkspace does not support StreamKAtomic: the kernel adds its tiles to D atomically, and the TDM " \
+           "has no atomic store"
+  if isPersistent(state):
+    return "TDMStoreWorkspace does not support persistent kernels yet: their StreamK partial tiles and " \
+           "parallel-reduction copy keep buffer_store"
+  if state["GlobalSplitU"] != -1 and state["GlobalSplitU"] <= 1:
+    return "TDMStoreWorkspace requires GlobalSplitU=-1 or > 1, whose GSU>1 pass writes the workspace"
+  if state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
+    return "TDMStoreWorkspace does not support GlobalSplitUAlgorithm %s: it adds the GSU slices atomically, and the " \
+           "TDM has no atomic store" % state["GlobalSplitUAlgorithm"]
+  if state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
+    return "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer: the MultipleBufferSingleKernel slots " \
+           "keep buffer_store"
+  if state["AdaptiveGemmGSUA"]:
+    return "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass also holds the " \
+           "MultipleBufferSingleKernel store"
+  if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["HalfPLR"] or state["ReuseAcrossPersistent"]):
+    return "TDMStoreWorkspace does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and " \
+           "ReuseAcrossPersistent: the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so " \
+           "their tensor_load_to_lds still read past K"
+  if state["UseSubtileImpl"]:
+    return "TDMStoreWorkspace does not support UseSubtileImpl"
+  if isFusedA2A(pt):
+    return "TDMStoreWorkspace does not support FusedA2A"
+  if pt.get("OutputPeerD", False):
+    return "TDMStoreWorkspace does not support OutputPeerD"
+  if hasEpilogueSideEffects(pt):
+    return "TDMStoreWorkspace does not support outputs beyond C and D: UseE, Gradient, UseGateResidual or OutputAmaxD"
+  if len(state["PackedC0IndicesX"]) != 1 or len(state["PackedC1IndicesX"]) != 1:
+    return "TDMStoreWorkspace requires one free index per operand, not packed free indices"
+  if _tileDim0(state, int(pt["ComputeDataType"].numBytes())) > TDM_TILE_DIM_MAX \
+     or _waveColumns(state) > TDM_TILE_DIM_MAX:
+    return "TDMStoreWorkspace requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) " \
+           "to fit 16 bits"
   return None
 
 
@@ -195,13 +276,38 @@ def tdmStoreVectorRejectReason(state):
   """
   if not state["TDMStoreInst"]:
     return None
-  bpe = int(state["ProblemType"]["DestDataType"].numBytes())
+  unstaged = _unstagedVector(state, int(state["ProblemType"]["DestDataType"].numBytes()))
+  if unstaged:
+    return "TDMStoreInst requires D vectors of 1, 2, 4, 8, 16 or a multiple of 32 bytes, not %u (vector width %u)" \
+      % unstaged
+  return None
+
+
+def tdmStoreWorkspaceVectorRejectReason(state):
+  """Return why the TDM block cannot stage the workspace vectors of a TDMStoreWorkspace solution, or None.
+
+  tdmStoreVectorRejectReason for the compute-type elements the block stages in the GSU>1 pass, which Solution asks
+  at the same point. That pass builds its store-width cascade without the cap of maxGwvw, which caps atomic stores
+  only, so the block stages at the first width of _stagedVectorWidths; tdmStoreWorkspaceRejectReason rejects the
+  per-element outputs that would stage at every width.
+  """
+  if not state.get("TDMStoreWorkspace", False):
+    return None
+  unstaged = _unstagedVector(state, int(state["ProblemType"]["ComputeDataType"].numBytes()))
+  if unstaged:
+    return "TDMStoreWorkspace requires workspace vectors of 1, 2, 4, 8, 16 or a multiple of 32 bytes, not %u " \
+      "(vector width %u)" % unstaged
+  return None
+
+
+def _unstagedVector(state, bpe):
+  """The (bytes, vector width) of the first vector of elements of bpe bytes that the TDM blocks stage and
+  emitTDMStoreStaging cannot write whole, or None."""
   for width in _stagedVectorWidths(state):
     bps = width * bpe
     piece = min(bps, 32)
     if bps % piece or piece not in DS_STORE_WIDTHS:
-      return "TDMStoreInst requires D vectors of 1, 2, 4, 8, 16 or a multiple of 32 bytes, not %u (vector width %u)" \
-        % (bps, width)
+      return bps, width
   return None
 
 
@@ -239,25 +345,30 @@ def _dataUnits(bpe):
   return bpe // min(bpe, 8)
 
 
-def _tileDim0(kernel):
-  """tile_dim0 of the staged tile's descriptors: MacroTile0 in data_size units."""
-  return kernel["MacroTile0"] * _dataUnits(int(kernel["ProblemType"]["DestDataType"].numBytes()))
+def _tileDim0(kernel, bpe):
+  """tile_dim0 of the staged tile's descriptors: MacroTile0 in the data_size units of its elements of bpe bytes."""
+  return kernel["MacroTile0"] * _dataUnits(bpe)
 
 
 def tdmStoreLdsBytes(state):
-  """Return the LDS bytes of the D tile the TDM block stages in LDS (0 without TDMStoreInst).
+  """Return the LDS bytes of the tile the TDM block stages in LDS (0 without TDMStoreInst and TDMStoreWorkspace).
 
-  The reservation follows the parameter, not the store blocks tdmStoreBlocks picks for the kernel, and
+  The reservation follows the parameters, not the store blocks tdmStoreBlocks picks for the kernel, and
   covers the columns of the waves that transfer: MacroTile1 rounded up to a multiple of a wave's columns, since a
   wave that straddles the end of the tile loads and stores all of its columns, and its tensor_load_to_lds writes
-  zeros past the column bound. A wave whose first column lies past the tile skips its transfer.
+  zeros past the column bound. A wave whose first column lies past the tile skips its transfer. TDMStoreInst
+  stages D's elements and TDMStoreWorkspace the compute type's, in passes of the kernel that never run together,
+  so with both it holds the wider ones.
   Reserving too much costs LDS only; reserving too little would stage over live LDS.
   """
-  if not state["TDMStoreInst"]:
+  bpe = int(state["ProblemType"]["DestDataType"].numBytes()) if state["TDMStoreInst"] else 0
+  if state.get("TDMStoreWorkspace", False):
+    bpe = max(bpe, int(state["ProblemType"]["ComputeDataType"].numBytes()))
+  if not bpe:
     return 0
   columns = _waveColumns(state)
   transferred = -(-state["MacroTile1"] // columns) * columns
-  return state["MacroTile0"] * transferred * int(state["ProblemType"]["DestDataType"].numBytes())
+  return state["MacroTile0"] * transferred * bpe
 
 
 def storesFinalD(kernel, atomic):
@@ -267,6 +378,13 @@ def storesFinalD(kernel, atomic):
   if kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel":
     return not atomic and kernel.get("MbskPrefetchMethod") == 0
   return not atomic and kernel["_GlobalAccumulation"] in (None, "PartialsBuffer")
+
+
+def storesWorkspace(kernel, atomic):
+  """Whether a store block writes the workspace of a GSU MultipleBuffer kernel, the store TDMStoreWorkspace covers:
+  not atomically, in its GSU>1 pass. A persistent kernel runs that pass as its StreamK parallel-reduction copy, also
+  as a MultipleBuffer, which tdmStoreWorkspaceRejectReason keeps out of TDMStoreWorkspace kernels."""
+  return not atomic and kernel["_GlobalAccumulation"] == "MultipleBuffer"
 
 
 def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
@@ -282,11 +400,19 @@ def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
   per-element outputs beyond C and D (hasEpilogueSideEffects), whose TDM blocks of the edge paths keep the
   masks and vector width of their block; any other one reaches generateBetaModules without edge, as the one
   block of the store vector width (tdmStoreSinglePath). Only a block that storesFinalD uses it, not a GSU or
-  StreamK partial-tile store.
+  StreamK partial-tile store, except that TDMStoreWorkspace picks the blocks of the workspace store of a GSU
+  MultipleBuffer kernel (storesWorkspace) the same way.
   """
-  if not (kernel["TDMStoreInst"] and storesFinalD(kernel, atomic)):
+  if not _storesThroughTDM(kernel, atomic):
     return set()
   return set(vectorWidths) if edge else {max(vectorWidths)}
+
+
+def _storesThroughTDM(kernel, atomic):
+  """Whether the blocks of a store go through the TDM block: a final-D store with TDMStoreInst, or the workspace
+  store with TDMStoreWorkspace."""
+  return (kernel["TDMStoreInst"] and storesFinalD(kernel, atomic)) \
+    or (kernel.get("TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic))
 
 
 def tdmStoreSinglePath(kernel, edge, atomic):
@@ -299,16 +425,32 @@ def tdmStoreSinglePath(kernel, edge, atomic):
   globalWriteElements passes such a store without edge and with the widest vector width only, and each beta
   gets that block alone: no edge check, no EdgeN or EdgeM block and none of their labels. A store without edge
   blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade, whose
-  edge blocks need their masks.
+  edge blocks need their masks. The workspace store of TDMStoreWorkspace goes the same way: tensor_dim bounds
+  its GSU slice, which has the shape of D.
   """
-  return edge and kernel["TDMStoreInst"] and storesFinalD(kernel, atomic) \
-    and not hasEpilogueSideEffects(kernel["ProblemType"])
+  return edge and _storesThroughTDM(kernel, atomic) and not hasEpilogueSideEffects(kernel["ProblemType"])
 
 
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):
   """The StoreRemapVectorWidth of a store block: a TDM block, which has the base of the staged tile in
   tdmStoreLdsBase, stages D itself, so only a buffer_store block remaps D through LDS."""
   return kernel["StoreRemapVectorWidth"] if tdmStoreLdsBase is None else 0
+
+
+def _storesWorkspaceBlock(gwb):
+  """Whether gwb's TDM block stores the workspace of TDMStoreWorkspace rather than D."""
+  return gwb.kernel.get("TDMStoreWorkspace", False) and storesWorkspace(gwb.kernel, False)
+
+
+def tdmStagedBpe(gwb):
+  """The bytes of an element of the tile gwb's TDM block stages: D's, bpeCexternalGSU1, in a final-D block, and in a
+  workspace block the bpeCexternal its buffer_store would write, which is the compute type's in the GSU>1 pass and
+  what tdmStoreLdsBytes reserves."""
+  states = gwb.parentWriter.states
+  if not _storesWorkspaceBlock(gwb):
+    return states.bpeCexternalGSU1
+  assert states.bpeCexternal == states.bpeCinternal, "a TDMStoreWorkspace block stages compute-type elements"
+  return states.bpeCexternal
 
 
 def tdmStoreModifiers(asmCaps, kernel, tc="D"):
@@ -340,8 +482,9 @@ def emitTDMStoreSetup(gwb) -> Module:
   module.add(VAddU32(dst=vgpr(base), src0=vgpr(base), src1=vgpr(kw.vgprs.coord0), comment="+ coord0"))
   module.add(SMulI32(dst=sgpr(gwb.tmpS01), src0=sgpr("WorkGroup0"), src1=mt0, comment="wg0*MT0"))
   module.add(VSubU32(dst=vgpr(base), src0=vgpr(base), src1=sgpr(gwb.tmpS01), comment="- wg0*MT0"))
-  if kw.states.bpeCexternalGSU1 > 1:
-    module.add(VLShiftLeftB32(dst=vgpr(base), shiftHex=int(log2(kw.states.bpeCexternalGSU1)), src=vgpr(base), comment="* bpe"))
+  bpe = tdmStagedBpe(gwb)
+  if bpe > 1:
+    module.add(VLShiftLeftB32(dst=vgpr(base), shiftHex=int(log2(bpe)), src=vgpr(base), comment="* bpe"))
   if gwb.kernel["_TDMStoreLdsOffset"]:
     module.add(VAddU32(dst=vgpr(base), src0=gwb.kernel["_TDMStoreLdsOffset"], src1=vgpr(base), comment="+ LDS offset of the staged tile"))
   return module
@@ -370,7 +513,7 @@ def _tdmStoreLdsAddress(gwb, module: Module, coordOffset0, coordOffset1, span=0,
   then holds. folded is the fold tmpVgpr already holds, base + folded, when the caller knows that nothing has written
   tmpVgpr since; an element with that fold reuses it. foldRead says that a DS access issued since the last wait for
   VM_VSRC may still be reading tmpVgpr as its address."""
-  offset = (coordOffset1 * gwb.kernel["MacroTile0"] + coordOffset0) * gwb.parentWriter.states.bpeCexternalGSU1
+  offset = (coordOffset1 * gwb.kernel["MacroTile0"] + coordOffset0) * tdmStagedBpe(gwb)
   high, low = tdmStoreLdsSplit(offset, span)
   if not high:
     return gwb.tdmStoreLdsBase, low, folded
@@ -481,10 +624,11 @@ def emitTDMStoreStaging(gwb, stagedElements) -> Module:
   from .PackData import formatting
   module = Module("TDMStoreStaging")
   kw = gwb.parentWriter
-  bps = kw.states.bpeCexternalGSU1 * gwb.gwvw
+  bpe = tdmStagedBpe(gwb)
+  bps = bpe * gwb.gwvw
   width = min(bps, 32)
   numRegs = max(1, width // kw.states.bpr)
-  regsPerElement = max(1, kw.states.bpeCexternalGSU1 // kw.states.bpr)
+  regsPerElement = max(1, bpe // kw.states.bpr)
   # Only the DS stores below run between the elements of the batch, and they write no VGPR, so a fold added to
   # tmpVgpr for one element still holds for the next.
   folded, foldRead = None, False
@@ -519,12 +663,13 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   type has, so PackedC0IndicesX and PackedC1IndicesX hold one index each; tdmStoreRejectReason rejects any
   other kernel before its descriptor is built. TDM data_size is at most 8 bytes, so a
   complex double element is two 8-byte units, in which tensor_dim0, tile0 and the stride count, the doubled stride in
-  the 48 bits of its field; the byte offsets and the staged tile do not change.
+  the 48 bits of its field; the byte offsets and the staged tile do not change. In a workspace block
+  (TDMStoreWorkspace) tensor D is the GSU slice of the workspace at SrdD, and bpe is the compute type's.
   """
   assert len(gwb.kernel["PackedC0IndicesX"]) == 1 and len(gwb.kernel["PackedC1IndicesX"]) == 1, \
     "the TDM block assumes one free index per operand"
   kw = gwb.parentWriter
-  bpe = kw.states.bpeCexternalGSU1
+  bpe = tdmStagedBpe(gwb)
   units = _dataUnits(bpe)
   mt0 = gwb.kernel["MacroTile0"]
   ws = gwb.kernel["WavefrontSize"]
@@ -568,7 +713,7 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   else:
     module.add(SSubU32(dst=sgpr(dim), src0=sizeJ, src1=sgpr(col), comment="tensor_dim1 = SizeJ - first column"))
     module.add(tdm.setTensorDim1(g1, dim, scratch))
-  module.add(tdm.setTensorTile0(g1, _tileDim0(gwb.kernel)))
+  module.add(tdm.setTensorTile0(g1, _tileDim0(gwb.kernel, bpe)))
   module.add(tdm.setTensorTile1(g1, colsPerWave))
   module.add(tdm.setTensorStride0(g1, stride1, units))
 
@@ -590,6 +735,7 @@ def emitTDMStoreLoadC(gwb) -> Module:
   load carries C's cache hints, as the buffer loads of C would.
   """
   from .TensorDataMover import TensorDataMoverStore
+  assert not _storesWorkspaceBlock(gwb), "a TDMStoreWorkspace block loads no C: the PostGSU kernel adds beta*C"
   module = Module("TDMStoreLoadC")
   kw = gwb.parentWriter
   sizeJ = kw.sizeRef(gwb.kernel["ProblemType"]["Index1"])

@@ -717,6 +717,7 @@ defaultBenchmarkCommonParameters = [
     {"TDMSplit": [False]},
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
+    {"TDMStoreWorkspace": [False]},
     {"MXScaleFormat": ["Auto"]},
     {"MXLoadInst": ["Auto"]},
     # SwInstructionPrefetch — StinkyTofu software instruction-prefetch mode (single integer):

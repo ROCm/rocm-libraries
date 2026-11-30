@@ -92,7 +92,8 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
-from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreVectorRejectReason, \
+  tdmStoreWorkspaceRejectReason, tdmStoreWorkspaceVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -3953,6 +3954,13 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+    if state["TDMStoreWorkspace"] and not isaInfoMap[isa].asmCaps["HasTDM"]:
+      reject(state, printRejectionReason, "TDMStoreWorkspace requires asmCaps HasTDM")
+      return
+    tdmStoreReject = tdmStoreWorkspaceRejectReason(state)
+    if tdmStoreReject:
+      reject(state, printRejectionReason, tdmStoreReject)
+      return
 
     tdmInst: int = state["TDMInst"]
     state["enableTDMA"] = bool(tdmInst & 0x01)
@@ -4615,9 +4623,9 @@ class Solution(collections.abc.Mapping):
     # audited configs -- exactly 40 both times. Anything in 29..52 reproduces both
     # bounds, so there is roughly a fifth of a k-tile of margin either side.
     storeOverhead = 40
-    # With TDMStoreInst on the NonEdge store goes through the TDM block, which holds one more VGPR:
+    # With TDMStoreInst or TDMStoreWorkspace on a store goes through the TDM block, which holds one more VGPR:
     # the staged tile's base.
-    if state.get("TDMStoreInst", False):
+    if state.get("TDMStoreInst", False) or state.get("TDMStoreWorkspace", False):
       storeOverhead += 1
     slack = (isaInfoMap[isa].regCaps["MaxVgpr"] - valuC
              - elementsPerThread * vgprsPerElement - storeOverhead)
@@ -8024,7 +8032,9 @@ class Solution(collections.abc.Mapping):
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
       if tdmStoreBytes:
-        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
+        stagedTile = "TDMStoreWorkspace stages a %u-byte workspace tile" if state["TDMStoreWorkspace"] \
+          else "TDMStoreInst stages a %u-byte D tile"
+        ldsWhy = ("; " + stagedTile + " from LDS offset %u") % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
       reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
@@ -8420,7 +8430,7 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "packedC0 Assembly requires AF0EM>=VectorWidth or not VectorStore (for stores)")
 
-    tdmStoreReject = tdmStoreVectorRejectReason(state)
+    tdmStoreReject = tdmStoreVectorRejectReason(state) or tdmStoreWorkspaceVectorRejectReason(state)
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return

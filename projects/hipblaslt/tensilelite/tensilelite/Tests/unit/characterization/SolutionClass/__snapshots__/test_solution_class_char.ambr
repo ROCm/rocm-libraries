@@ -324,6 +324,7 @@
       'TDMPlusLdsBuf',
       'TDMSplit',
       'TDMStoreInst',
+      'TDMStoreWorkspace',
       'TailloopInNll',
       'TemporalHint',
       'TemporalHintA',
