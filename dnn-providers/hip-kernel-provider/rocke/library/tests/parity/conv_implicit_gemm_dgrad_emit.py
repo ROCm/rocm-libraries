@@ -1254,6 +1254,8 @@ def _spec(idx: int):
         return _f32_storage_kouter_spec(idx)
     if 91 <= idx <= 92:
         return _whalo_spec(idx)
+    if 93 <= idx <= 100:
+        return _gps_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1646,6 +1648,34 @@ def _f32_storage_kouter_spec(idx: int):
     if base["epilogue"] == "cshuffle":
         base["vector_size_c"] = 2 if base.get("split_k", 1) > 1 else 4
     return DgradConvSpec(**base), "gfx950"
+
+
+# TF32 global pre-split operands (tf32_global_presplit_a / _b: A = dY, B = W
+# read as conv_tf32_presplit images) on every loop that stages pre-split
+# tiles. Keep in lockstep with make_cfg_gps() in conv_implicit_gemm_dgrad_emit.c.
+#   93: config 88 (tap-outer loop), both operands
+#   94: config 88, B only
+#   95: config 90 (uniform-decode loop), A only
+#   96: config 89 (plain loop, stride 2, split_k=2), both operands
+#   97: config 91 (3-D W-axis halo loop), B only
+#   98: config 91, both operands
+#   99: config 93 with 2-wide A and 1-wide B loads
+#  100: config 87 (M-outer B tile, no pre-split tiles) with B: rejected
+def _gps_spec(idx: int):
+    base, flags = {
+        93: (88, dict(tf32_global_presplit_a=True, tf32_global_presplit_b=True)),
+        94: (88, dict(tf32_global_presplit_b=True)),
+        95: (90, dict(tf32_global_presplit_a=True)),
+        96: (89, dict(tf32_global_presplit_a=True, tf32_global_presplit_b=True)),
+        97: (91, dict(tf32_global_presplit_b=True)),
+        98: (91, dict(tf32_global_presplit_a=True, tf32_global_presplit_b=True)),
+        99: (88, dict(tf32_global_presplit_a=True, tf32_global_presplit_b=True)),
+        100: (87, dict(tf32_global_presplit_b=True)),
+    }[idx]
+    spec, arch = _whalo_spec(base) if base == 91 else _f32_storage_kouter_spec(base)
+    if idx == 99:
+        flags = dict(flags, vector_size_a=2, vector_size_b=1)
+    return dc_replace(spec, **flags), arch
 
 
 def main() -> int:

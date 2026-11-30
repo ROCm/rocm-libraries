@@ -406,6 +406,36 @@ static int make_cfg_3d_whalo(int idx, rocke_dgrad_conv_spec_t* spec, const char*
     return 0;
 }
 
+/* TF32 global pre-split operands on every loop that stages pre-split tiles.
+ * Mirrors _gps_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *   93: config 88 (tap-outer loop), both operands
+ *   94: config 88, B only
+ *   95: config 90 (uniform-decode loop), A only
+ *   96: config 89 (plain loop, stride 2, split_k=2), both operands
+ *   97: config 91 (3-D W-axis halo loop), B only
+ *   98: config 91, both operands
+ *   99: config 93 with 2-wide A and 1-wide B loads
+ *  100: config 87 (M-outer B tile, no pre-split tiles) with B: rejected */
+static int make_cfg_gps(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {88, 88, 90, 89, 91, 91, 88, 87};
+    const int from = base[idx - 93];
+    const int rc = from == 91 ? make_cfg_3d_whalo(from, spec, arch)
+                              : make_cfg_f32_storage_kouter(from, spec, arch);
+    if(rc != 0)
+        return rc;
+    spec->tf32_global_presplit_a = idx == 93 || idx == 95 || idx == 96 || idx >= 98;
+    spec->tf32_global_presplit_b = idx != 95;
+    if(idx == 100)
+        spec->tf32_global_presplit_a = false;
+    if(idx == 99)
+    {
+        spec->vector_size_a = 2;
+        spec->vector_size_b = 1;
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -432,6 +462,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_f32_storage_kouter(idx, spec, arch);
     if(idx >= 91 && idx <= 92)
         return make_cfg_3d_whalo(idx, spec, arch);
+    if(idx >= 93 && idx <= 100)
+        return make_cfg_gps(idx, spec, arch);
 
     switch(idx)
     {

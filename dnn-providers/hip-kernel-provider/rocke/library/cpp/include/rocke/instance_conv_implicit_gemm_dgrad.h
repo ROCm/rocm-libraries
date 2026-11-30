@@ -194,6 +194,15 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* TF32 global pre-split per GEMM operand (Python
+     * DgradConvSpec.tf32_global_presplit_a / _b; A = dY, B = W): the operand
+     * buffer holds the conv_tf32_presplit image (per loader-width chunk, the
+     * bf16 big halves then the small halves), which the pre-split LDS store
+     * takes apart instead of splitting. Needs the pre-split LDS tiles. Both
+     * default false. Name tags "_gpsa", "_gpsb". Appended last. */
+    bool tf32_global_presplit_a;
+    bool tf32_global_presplit_b;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

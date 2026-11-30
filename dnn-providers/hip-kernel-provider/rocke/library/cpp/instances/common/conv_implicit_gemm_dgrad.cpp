@@ -294,13 +294,15 @@ static bool _dgrad_tf32_presplit(const rocke_dgrad_conv_spec_t* s)
 }
 
 /* Python _presplit_store / _store_a / _store_b: split and store the values a
- * load_global staged (pre-split tiles), else the loader's own LDS store. */
+ * load_global staged (pre-split tiles), else the loader's own LDS store.
+ * pre_split: the values were read from a TF32 global pre-split image. */
 static void _dgrad_store_staged(rocke_ir_builder_t* b,
                                 const rocke_coalesced_tile_loader_t* loader,
                                 rocke_value_t* smem,
                                 rocke_ctl_staged_t* staged,
                                 bool presplit,
-                                int small_col)
+                                int small_col,
+                                bool pre_split)
 {
     if(!presplit)
     {
@@ -308,13 +310,40 @@ static void _dgrad_store_staged(rocke_ir_builder_t* b,
         return;
     }
     for(int i = 0; i < staged->count; ++i)
-        rocke_conv_tf32_presplit_store(b,
-                                       smem,
-                                       staged->vecs[i].row,
-                                       staged->vecs[i].col,
-                                       staged->vecs[i].v,
-                                       loader->load_vec,
-                                       small_col);
+        rocke_conv_tf32_presplit_store_ex(b,
+                                          smem,
+                                          staged->vecs[i].row,
+                                          staged->vecs[i].col,
+                                          staged->vecs[i].v,
+                                          loader->load_vec,
+                                          small_col,
+                                          pre_split);
+}
+
+/* Python _dgrad_tf32_global_presplit_reason: false + reason when
+ * tf32_global_presplit_{a,b} cannot be honoured (reasons verbatim). */
+static bool _dgrad_tf32_global_presplit_ok(const rocke_dgrad_conv_spec_t* s,
+                                           char* reason,
+                                           size_t reason_cap)
+{
+    if(!s->tf32_global_presplit_a && !s->tf32_global_presplit_b)
+        return true;
+    if(!rocke_conv_data_is_tf32(s->mma_dtype))
+    {
+        snprintf(reason, reason_cap, "tf32_global_presplit needs TF32 compute");
+        return false;
+    }
+    if(!_dgrad_tf32_presplit(s))
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "tf32_global_presplit needs the pre-split LDS tiles (TF32 with "
+                 "lds_k_outer on wave64, register-staged loads: no async_dma, "
+                 "wavelet or dy_halo; an unswizzled layout whose row stride is a "
+                 "multiple of 8)");
+        return false;
+    }
+    return true;
 }
 
 /* Python DgradConvSpec.kouter_b_pad: the K-outer B row pad. */
@@ -514,6 +543,11 @@ rocke_status_t
         ROCKE_DGRAD_NAME_APPEND("_hkp%d", s->dy_halo_kouter_pad);
     if(s->halo_max_wo > 0)
         ROCKE_DGRAD_NAME_APPEND("_hwo%d", s->halo_max_wo);
+    /* TF32 global pre-split operands (Python flags gpsa / gpsb). */
+    if(s->tf32_global_presplit_a)
+        ROCKE_DGRAD_NAME_APPEND("_gpsa");
+    if(s->tf32_global_presplit_b)
+        ROCKE_DGRAD_NAME_APPEND("_gpsb");
     /* The name carries no dtype, and on gfx950 a TF32 atom shares its shape
      * with the bf16 one, so the cache would otherwise collide an fp32-storage
      * TF32 kernel with a 16-bit one (Python flag "tf32"). */
@@ -1051,6 +1085,8 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
 
     /* Python _dy_halo_conflict (reasons verbatim). */
     if(!_dgrad_dy_halo_ok(s, reason, reason_cap))
+        return false;
+    if(!_dgrad_tf32_global_presplit_ok(s, reason, reason_cap))
         return false;
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */
@@ -3809,6 +3845,18 @@ static rocke_kernel_def_t*
     }
     const int presplit_col_a = lds_layout.row_stride;
     const int presplit_col_b = block_n + _dgrad_kouter_b_pad(spec);
+    /* Python gps_a / gps_b: the operand buffers hold TF32 global pre-split
+     * images, which only the pre-split LDS store consumes. */
+    const bool gps_a = spec->tf32_global_presplit_a;
+    const bool gps_b = spec->tf32_global_presplit_b;
+    if((gps_a || gps_b) && !presplit)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "tf32_global_presplit needs the pre-split LDS tiles of the "
+                        "register-staged loads");
+        return NULL;
+    }
     if(presplit)
         a_shape[1] = 2 * presplit_col_a;
     /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
@@ -4694,8 +4742,8 @@ static rocke_kernel_def_t*
                 b, &a_sync_loader, tid, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL, &a_st);
             rocke_coalesced_tile_loader_load_global(
                 b, &b_sync_loader, tid, _tilde_w_descriptor_kouter, &w_tctx, w_rsrc, NULL, &b_st);
-            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_st, true, presplit_col_a);
-            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, true, presplit_col_b);
+            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_st, true, presplit_col_a, gps_a);
+            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, true, presplit_col_b, gps_b);
         }
         else
         {
@@ -4854,7 +4902,7 @@ static rocke_kernel_def_t*
                 rocke_ctl_staged_t a_st;
                 rocke_coalesced_tile_loader_load_global(
                     b, &halo_loader, tid, _whalo_dy_descriptor, &wdy, dy_rsrc, NULL, &a_st);
-                _dgrad_store_staged(b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a);
+                _dgrad_store_staged(b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a, gps_a);
                 for(int i = 0; i < num_accs; ++i)
                 {
                     x_args[i].name = whalo_names[1][i];
@@ -4869,7 +4917,7 @@ static rocke_kernel_def_t*
                     rocke_ctl_staged_t b_st;
                     rocke_coalesced_tile_loader_load_global(
                         b, &b_sync_loader, tid, w_desc, &ww, w_rsrc, NULL, &b_st);
-                    _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b);
+                    _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b, gps_b);
                     rocke_b_sync(b);
                     rocke_value_t* shift_x = rocke_b_sub(b, x_m1, xt);
                     rocke_value_t* dw = rocke_b_sub(b, ctx.p_pW, xt);
@@ -5201,8 +5249,8 @@ static rocke_kernel_def_t*
                                                         w_rsrc,
                                                         NULL,
                                                         &b_staged);
-                _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a);
-                _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b);
+                _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+                _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
                 rocke_b_sync(b);
                 rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
                 emit_mfma_phase(chunk_for.iter_vars, new_accs);
@@ -5359,8 +5407,8 @@ static rocke_kernel_def_t*
                                                     w_rsrc,
                                                     NULL,
                                                     &b_staged);
-            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a);
-            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b);
+            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
             rocke_b_sync(b);
 
             rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 4];

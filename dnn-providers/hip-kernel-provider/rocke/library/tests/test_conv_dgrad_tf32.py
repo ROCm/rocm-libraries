@@ -436,5 +436,81 @@ class TestTf32Isa(unittest.TestCase):
                     self.assertNotIn("v_cvt_pk_bf16_f32", seen)
 
 
+class TestTf32GlobalPresplit(unittest.TestCase):
+    """``tf32_global_presplit_a`` (dY) / ``_b`` (W): operands read as
+    pre-split images (``conv_tf32_presplit``) on gfx950; GPU bit-exactness is
+    in ``test_conv_dgrad_correctness.TestConvDgradTf32GlobalPresplitBitExact``."""
+
+    @staticmethod
+    def _splits(kernel):
+        # One packed round per lane pair of every split; the unpack has none.
+        n = 0
+
+        def walk(region):
+            nonlocal n
+            for op in region.ops:
+                n += op.name.startswith("vector.trunc_f32_to")
+                for r in op.regions or ():
+                    walk(r)
+
+        walk(kernel.body)
+        return n
+
+    @staticmethod
+    def _pre(**kw):
+        # The pre-split tiles: K-outer B, the default A pad, tap-outer loop.
+        return _spec(lds_k_outer=True, tap_outer_k=True, **kw)
+
+    def test_name_tags_each_operand_before_tf32(self):
+        name = self._pre(tf32_global_presplit_b=True).kernel_name()
+        self.assertTrue(name.endswith("_gpsb_tf32"), name)
+        self.assertNotIn("gpsa", name)
+        name = self._pre(
+            tf32_global_presplit_a=True, tf32_global_presplit_b=True
+        ).kernel_name()
+        self.assertTrue(name.endswith("_gpsa_gpsb_tf32"), name)
+        self.assertNotIn("gps", self._pre().kernel_name())
+
+    def test_operands_drop_their_split(self):
+        base = self._splits(_build(self._pre(), "gfx950"))
+        self.assertGreater(base, 0)
+        both = self._pre(tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(self._splits(_build(both, "gfx950")), 0)
+        for flag in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            one = self._splits(_build(self._pre(**{flag: True}), "gfx950"))
+            self.assertLess(0, one)
+            self.assertLess(one, base)
+
+    def test_groups_are_the_loader_widths(self):
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            tf32_global_presplit_groups,
+        )
+
+        kw = dict(vector_size_a=2, vector_size_b=4)
+        self.assertEqual(tf32_global_presplit_groups(self._pre(**kw)), (None, None))
+        both = self._pre(tf32_global_presplit_a=True, tf32_global_presplit_b=True, **kw)
+        self.assertEqual(tf32_global_presplit_groups(both), (2, 4))
+
+    def test_rejections(self):
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+        for kw, needle in (
+            (
+                {"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4},
+                "TF32 compute",
+            ),
+            ({"lds_k_outer": False}, "pre-split LDS tiles"),
+            ({"lds_k_pad": 4}, "pre-split LDS tiles"),
+        ):
+            with self.subTest(knob=sorted(kw)):
+                spec = replace(self._pre(), tf32_global_presplit_b=True, **kw)
+                ok, why = is_valid_dgrad_spec(spec, "gfx950")
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+                with self.assertRaisesRegex(ValueError, needle):
+                    _build(spec, "gfx950")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

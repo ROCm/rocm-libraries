@@ -890,6 +890,32 @@ class TestConvDgradGfx1250Emit(unittest.TestCase):
 # M-outer default for the identical problem and tiling.
 
 
+def _gps_images(spec, dY, W):
+    """``(dY, W)`` as ``spec`` reads them: the conv_tf32_presplit image (device
+    pre-pass, chunk width from tf32_global_presplit_groups) of each TF32
+    global pre-split operand, the tensor itself otherwise."""
+    if not (
+        getattr(spec, "tf32_global_presplit_a", False)
+        or getattr(spec, "tf32_global_presplit_b", False)
+    ):
+        return dY, W
+    import numpy as np
+    import torch
+
+    from kernels.common.conv_implicit_gemm_dgrad import tf32_global_presplit_groups
+    from kernels.common.conv_tf32_presplit import tf32_presplit_spec_for
+    from tests.test_conv_tf32_presplit import run_presplit
+
+    out = []
+    for t, group in zip((dY, W), tf32_global_presplit_groups(spec)):
+        if group is None:
+            out.append(t)
+            continue
+        img = run_presplit(t.numpy(), tf32_presplit_spec_for(t.numel(), group))
+        out.append(torch.from_numpy(img.view(np.float32).copy()).reshape(t.shape))
+    return out[0], out[1]
+
+
 def _dgrad_run_inprocess(
     spec, dtype, seed=0, poison=False, problem=None, return_inputs=False
 ):
@@ -932,10 +958,14 @@ def _dgrad_run_inprocess(
     W = torch.empty(p.K, *z, p.Y, p.X, p.cpg).uniform_(-1.0, 1.0).to(td)
     dX = torch.zeros(p.N, *di, p.Hi, p.Wi, p.C, dtype=td)
 
+    # A TF32 global pre-split operand is read as its image, which the device
+    # pre-pass writes (same bytes as the fp32 tensor).
+    dY_up, W_up = _gps_images(spec, dY, W)
+
     rt = Runtime()
     dY_d, W_d, dX_d = rt.alloc(dY.nbytes), rt.alloc(W.nbytes), rt.alloc(dX.nbytes)
-    rt.memcpy_h2d(dY_d, _u8(dY), dY.nbytes)
-    rt.memcpy_h2d(W_d, _u8(W), W.nbytes)
+    rt.memcpy_h2d(dY_d, _u8(dY_up), dY.nbytes)
+    rt.memcpy_h2d(W_d, _u8(W_up), W.nbytes)
     # split-K atomic-add needs a zeroed dX.
     rt.memset(dX_d, 0xFF if (poison and not spec.needs_atomic) else 0, dX.nbytes)
 
@@ -2773,6 +2803,104 @@ class TestConvDgrad2dWHalo(unittest.TestCase):
     def test_tf32_presplit_tap_outer(self):
         self._check(dtype="tf32", kouter=True, tap_outer=True)
 
+
+
+@unittest.skipUnless(_HAS_TORCH and ARCH == "gfx950", "needs a gfx950 GPU + torch")
+class TestConvDgradTf32GlobalPresplitBitExact(unittest.TestCase):
+    """TF32 global pre-split operands (``tf32_global_presplit_a`` = dY,
+    ``_b`` = W): the conv_tf32_presplit pre-pass writes each operand's image
+    on the device, the kernel reads the images, and dX equals the in-kernel
+    pre-split kernel's bit for bit -- on every loop that stages pre-split
+    tiles (plain / tilde, split-K, uniform decode, tap-outer, the 2-D and 3-D
+    W-axis halo loop), each operand alone and both, 1-, 2- and 4-wide loads,
+    grouped."""
+
+    def test_bit_exact(self):
+        from dataclasses import replace
+
+        import torch
+
+        from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            DgradConvSpec,
+            dgrad_whalo_applies,
+            is_valid_dgrad_spec,
+        )
+
+        p2 = dict(N=2, Hi=13, Wi=11, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        p3 = dict(N=1, Di=5, Hi=6, Wi=7, C=32, K=64, Z=3, Y=3, X=3)
+        p3.update(pD=1, pH=1, pW=1, sD=1, dD=1)
+        cases = (
+            # (problem, knobs, operands, expect the W-halo loop)
+            (dict(p2), dict(wt=32, tile_k=32, tap_outer_k=True), "ab", False),
+            (dict(p2), dict(wt=32, tile_k=32, tap_outer_k=True), "b", False),
+            (dict(p2, sH=2, sW=2), dict(wt=16, tile_k=64), "b", False),
+            (dict(p2, K=40), dict(wt=16, tile_k=64), "ab", False),
+            (dict(p2), dict(wt=32, tile_k=32, tap_outer_k=True), "ab", True),
+            (dict(p2), dict(wt=32, tile_k=32, split_k=2), "a", False),
+            (dict(p2), dict(wt=32, tile_k=32, uniform_k_decode=True), "ab", False),
+            (
+                dict(p2),
+                dict(wt=16, tile_k=32, tap_outer_k=True, vector_size_a=2),
+                "ab",
+                False,
+            ),
+            (
+                dict(p2, C=63, K=64),
+                dict(wt=16, tile_k=32, uniform_k_decode=True, vector_size_b=1),
+                "ab",
+                False,
+            ),
+            (
+                dict(p2, C=64, K=128, groups=2),
+                dict(wt=16, tile_k=32, tap_outer_k=True, tile_n=32),
+                "ab",
+                True,
+            ),
+            (dict(p3), dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32), "b", True),
+            (dict(p3), dict(wt=16, tile_k=32, uniform_k_decode=True, tile_n=32), "ab", True),
+        )
+        for dims, knobs, ops, whalo in cases:
+            knobs = dict(knobs)
+            wt = knobs.pop("wt")
+            split_k = knobs.get("split_k", 1)
+            spec = DgradConvSpec(
+                problem=ConvProblem(**dims),
+                name="rocke_test_dgrad_gps",
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                tile_m=64,
+                tile_n=knobs.pop("tile_n", 64 if whalo else 128),
+                tile_k=knobs.pop("tile_k"),
+                warp_m=2,
+                warp_n=2,
+                warp_tile_m=wt,
+                warp_tile_n=wt,
+                warp_tile_k={16: 32, 32: 16}[wt],
+                pipeline="compv4",
+                epilogue="cshuffle",
+                lds_k_outer=True,
+                vector_size_a=knobs.pop("vector_size_a", 4),
+                vector_size_b=knobs.pop("vector_size_b", 4),
+                vector_size_c=2 if split_k > 1 else 4,
+                **knobs,
+            )
+            gps = replace(
+                spec,
+                tf32_global_presplit_a="a" in ops,
+                tf32_global_presplit_b="b" in ops,
+            )
+            with self.subTest(problem=spec.problem.short(), knobs=knobs, ops=ops):
+                ok, why = is_valid_dgrad_spec(gps, ARCH)
+                self.assertTrue(ok, why)
+                # tile_n > 64 keeps the halo loop out of the binary.
+                self.assertEqual(dgrad_whalo_applies(spec, ARCH), whalo)
+                got = _dgrad_run_inprocess(gps, "fp32", seed=3)
+                want = _dgrad_run_inprocess(spec, "fp32", seed=3)
+                self.assertFalse(torch.isnan(want).any())
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "global pre-split dX differs from the in-kernel split",
+                )
 
 
 if __name__ == "__main__":

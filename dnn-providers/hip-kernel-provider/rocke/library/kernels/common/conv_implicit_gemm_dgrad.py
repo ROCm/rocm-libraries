@@ -861,6 +861,43 @@ def _dgrad_tf32_presplit(spec: "DgradConvSpec") -> bool:
     return layout.swizzle is None and layout.row_stride % 8 == 0
 
 
+def _dgrad_tf32_global_presplit_reason(spec: "DgradConvSpec") -> str:
+    """Why ``spec.tf32_global_presplit_{a,b}`` cannot be honoured, or ``""``.
+
+    A pre-split operand is consumed by the pre-split LDS store, so the kernel
+    must stage pre-split tiles (_dgrad_tf32_presplit: TF32 with the K-outer B
+    tile on wave64, register-staged loads, not the wavelet / async / dY halo
+    loops, an unswizzled A layout with a row stride that is a multiple of 8).
+    Mirrors ``_dgrad_tf32_global_presplit_reason`` in the C++ engine.
+    """
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return ""
+    if not spec.data.is_tf32:
+        return "tf32_global_presplit needs TF32 compute"
+    if not _dgrad_tf32_presplit(spec):
+        return (
+            "tf32_global_presplit needs the pre-split LDS tiles (TF32 with "
+            "lds_k_outer on wave64, register-staged loads: no async_dma, "
+            "wavelet or dy_halo; an unswizzled layout whose row stride is a "
+            "multiple of 8)"
+        )
+    return ""
+
+
+def tf32_global_presplit_groups(
+    spec: "DgradConvSpec",
+) -> Tuple[Optional[int], Optional[int]]:
+    """``(group_a, group_b)``: the chunk width of the pre-split image each
+    operand of ``spec`` reads (its loader's width: A = dY, B = W), ``None``
+    for an operand that is not pre-split. The pre-pass must write the image
+    with this group (``tf32_presplit_spec_for(elems, group)``)."""
+    load_vec_a, load_vec_b, _ = _dgrad_sync_load_vecs(spec)
+    return (
+        load_vec_a if spec.tf32_global_presplit_a else None,
+        load_vec_b if spec.tf32_global_presplit_b else None,
+    )
+
+
 def _kouter_f32_b_pad(spec: "DgradConvSpec") -> int:
     """Row pad, in elements, of an fp32-storage K-outer B tile.
 
@@ -1108,6 +1145,18 @@ class DgradConvSpec:
     # problem with Wo <= halo_max_wo runs on the same binary. Required (> 0)
     # with dy_halo, 0 otherwise. Tags ``hwo<n>``.
     halo_max_wo: int = 0
+    # TF32 global pre-split, per GEMM operand (A = dY, B = W), as
+    # ImplicitGemmConvSpec.tf32_global_presplit_a / _b: the operand's buffer
+    # holds its conv_tf32_presplit image (per chunk of the loader's width, the
+    # bf16 ``big`` halves then the ``small`` halves, in the fp32 chunk's own
+    # bytes), written by the pre-pass ahead of this kernel, and the pre-split
+    # LDS store takes the halves apart instead of splitting: bit-for-bit the
+    # in-kernel split's result. Needs the pre-split tiles
+    # (_dgrad_tf32_presplit). The caller owns the workspace and the pre-pass
+    # (tf32_global_presplit_groups gives each image's chunk width). False
+    # (the default) emits none of this; tags the name ``gpsa`` / ``gpsb``.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
 
     @property
     def block_size(self) -> int:
@@ -1432,6 +1481,9 @@ class DgradConvSpec:
                 f"hprio{self.dy_halo_setprio}": self.dy_halo_setprio > 0,
                 f"hkp{self.dy_halo_kouter_pad}": self.dy_halo_kouter_pad > 0,
                 f"hwo{self.halo_max_wo}": self.halo_max_wo > 0,
+                # TF32 global pre-split operands (see tf32_global_presplit_a).
+                "gpsa": self.tf32_global_presplit_a,
+                "gpsb": self.tf32_global_presplit_b,
                 # The name carries no dtype, and on gfx950 a TF32 atom shares
                 # its shape with the bf16 one, so the cache would otherwise
                 # collide an fp32-storage TF32 kernel with a 16-bit one.
@@ -1556,6 +1608,9 @@ class DgradConvSpec:
         _halo_why = _dy_halo_conflict(self)
         if _halo_why:
             raise ValueError(_halo_why)
+        _gps_why = _dgrad_tf32_global_presplit_reason(self)
+        if _gps_why:
+            raise ValueError(_gps_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -2229,6 +2284,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _halo_why = _dy_halo_conflict(spec)
     if _halo_why:
         return False, _halo_why
+    _gps_why = _dgrad_tf32_global_presplit_reason(spec)
+    if _gps_why:
+        return False, _gps_why
     if spec.pipeline == "wavelet":
         if spec.num_load_waves < 1:
             return False, "pipeline='wavelet' requires num_load_waves >= 1"
@@ -2342,6 +2400,102 @@ def _resolve_dgrad_op(spec: DgradConvSpec, arch: str):
 # ---------------------------------------------------------------------
 # Kernel body
 # ---------------------------------------------------------------------
+
+
+def _dgrad_sync_load_vecs(spec: "DgradConvSpec") -> Tuple[int, int, str]:
+    """``(load_vec_a, load_vec_b, axis_b)``: the global load widths of the
+    register-staged A (dY) and B (W) tiles and the B vector axis. The
+    builder's choice, also the chunk width of a TF32 global pre-split image
+    (:func:`tf32_global_presplit_groups`)."""
+    p = spec.problem
+    block_m, block_n, block_k = spec.tile_m, spec.tile_n, spec.tile_k
+    threads = spec.block_size
+    # Per-group vector sizes: dY (NHWK) vectorises along the per-group output-channel
+    # run kpg (== K when ungrouped); B (W, KYXC) vectorises along the per-group input
+    # channel run cpg (== C when ungrouped).  Using (cpg, kpg) keeps groups==1
+    # byte-identical while making grouped loads respect the per-group extents.
+    _def_vec_a, _def_vec_b, _ = DgradConvSpec.default_vector_sizes(
+        p.cpg, p.kpg, spec.data.dtype_a
+    )
+    # load_vec_a: k_out is innermost in k_dg → consecutive k_sub → consecutive k_out
+    # → contiguous in dY (NHWK, last dim K).  Condition: kpg % load_vec_a == 0.
+    # split_k > 1: every K slice starts on a tile_k multiple (gemm_k_padded is
+    # rounded to tile_k * split_k), so a vector never straddles a filter tap or
+    # the end of K either; the fp32-storage (fp32 / TF32) split kernels take
+    # the vector load, the 16-bit ones keep the scalar one.
+    if spec.split_k <= 1 or _dgrad_split_k_vector_a(spec):
+        _safe_vec_a = _choose_load_vec_for(
+            block_m, block_n, block_k, threads, spec.data.dtype_a
+        )
+        _safe_vec_a = min(_def_vec_a, _safe_vec_a)
+        load_vec_a = (
+            spec.vector_size_a if spec.vector_size_a is not None else _safe_vec_a
+        )
+    else:
+        load_vec_a = 1
+    # load_vec_b: B (W, KYXC) — the GEMM row axis is N_dg = c (input channels), which
+    # is the stride-1 axis of KYXC.  Vectorise along the free (row) axis and transpose
+    # into the row-major (N, K) LDS tile on store (CoalescedTileLoader vector_axis="row"),
+    # exactly as wgrad does for its B (X, NHWC) operand.  Condition: cpg % load_vec_b
+    # == 0 (cpg == C when ungrouped); the group base g*cpg is a multiple of cpg.
+    _vb = CoalescedTileLoader.choose_vec(
+        tile_rows=block_n,
+        tile_cols=block_k,
+        block_size=threads,
+        max_vec=_def_vec_b,
+        vector_axis="row",
+    )
+    if spec.lds_k_outer:
+        # Recompute in col mode over the swapped tile. This is provably
+        # value-preserving: choose_vec tests tile_rows in "row" mode and
+        # tile_cols in "col" mode, so both calls test the same extent (block_n)
+        # against the same product (block_n * block_k). load_vec_b is therefore
+        # invariant under the swap -- the emitted global buffer_loads are
+        # unchanged and ONLY the LDS store instruction changes, from
+        # load_vec_b scalar ds_write_b16 to one wide smem_store_vN.
+        _max_vb = (
+            _def_vec_b
+            if spec.vector_size_b is None
+            else min(_def_vec_b, spec.vector_size_b)
+        )
+        load_vec_b = CoalescedTileLoader.choose_vec(
+            tile_rows=block_k,
+            tile_cols=block_n,
+            block_size=threads,
+            max_vec=_max_vb,
+            vector_axis="col",
+        )
+        axis_b = "col"
+    elif spec.vector_size_b is not None:
+        # Clamp, exactly as the K-outer branch above does. vector_size_* is a
+        # CAP, not a demand -- wgrad documents it that way and passes
+        # vector_size_c through as ``max_store_vec`` -- so an explicit width
+        # wider than the tile geometry supports must be narrowed, not obeyed.
+        # Taking it verbatim let a spec pass is_valid_dgrad_spec and then raise
+        # from CoalescedTileLoader.vecs_per_thread deep in the builder.
+        #
+        # Emission-neutral for every spec that already built: choose_vec's
+        # accepted set is a strict subset of vecs_per_thread's, and the
+        # tile_n % (warp_n * warp_tile_n) rule the validator already enforces
+        # makes the axis-divisibility condition free, so this returns exactly
+        # spec.vector_size_b wherever the verbatim path worked, and a narrower
+        # width only where it used to raise.
+        load_vec_b = CoalescedTileLoader.choose_vec(
+            tile_rows=block_n,
+            tile_cols=block_k,
+            block_size=threads,
+            max_vec=min(_def_vec_b, spec.vector_size_b),
+            vector_axis="row",
+        )
+        axis_b = "row" if load_vec_b > 1 else "col"
+    elif _vb > 1:
+        load_vec_b = _vb
+        axis_b = "row"
+    else:
+        load_vec_b = 1
+        axis_b = "col"
+
+    return load_vec_a, load_vec_b, axis_b
 
 
 def build_implicit_gemm_conv_dgrad(
@@ -2882,6 +3036,14 @@ def _build_tilde_dgrad(
         )
     presplit_col_a = lds_layout.row_stride
     presplit_col_b = block_n + spec.kouter_b_pad
+    # TF32 global pre-split: the operand buffers hold pre-split images, which
+    # only the pre-split LDS store consumes.
+    gps_a, gps_b = spec.tf32_global_presplit_a, spec.tf32_global_presplit_b
+    if (gps_a or gps_b) and not presplit:
+        raise ValueError(
+            "tf32_global_presplit needs the pre-split LDS tiles of the "
+            "register-staged loads"
+        )
     # The W-axis halo K loop (dgrad_whalo_applies) stages a taller A tile: its
     # loaded rows plus one zero row.
     whalo = dgrad_whalo_applies(spec, arch)
@@ -2921,90 +3083,7 @@ def _build_tilde_dgrad(
     ]
 
     threads = spec.block_size
-    # Per-group vector sizes: dY (NHWK) vectorises along the per-group output-channel
-    # run kpg (== K when ungrouped); B (W, KYXC) vectorises along the per-group input
-    # channel run cpg (== C when ungrouped).  Using (cpg, kpg) keeps groups==1
-    # byte-identical while making grouped loads respect the per-group extents.
-    _def_vec_a, _def_vec_b, _ = DgradConvSpec.default_vector_sizes(
-        p.cpg, p.kpg, spec.data.dtype_a
-    )
-    # load_vec_a: k_out is innermost in k_dg → consecutive k_sub → consecutive k_out
-    # → contiguous in dY (NHWK, last dim K).  Condition: kpg % load_vec_a == 0.
-    # split_k > 1: every K slice starts on a tile_k multiple (gemm_k_padded is
-    # rounded to tile_k * split_k), so a vector never straddles a filter tap or
-    # the end of K either; the fp32-storage (fp32 / TF32) split kernels take
-    # the vector load, the 16-bit ones keep the scalar one.
-    if spec.split_k <= 1 or _dgrad_split_k_vector_a(spec):
-        _safe_vec_a = _choose_load_vec_for(
-            block_m, block_n, block_k, threads, spec.data.dtype_a
-        )
-        _safe_vec_a = min(_def_vec_a, _safe_vec_a)
-        load_vec_a = (
-            spec.vector_size_a if spec.vector_size_a is not None else _safe_vec_a
-        )
-    else:
-        load_vec_a = 1
-    # load_vec_b: B (W, KYXC) — the GEMM row axis is N_dg = c (input channels), which
-    # is the stride-1 axis of KYXC.  Vectorise along the free (row) axis and transpose
-    # into the row-major (N, K) LDS tile on store (CoalescedTileLoader vector_axis="row"),
-    # exactly as wgrad does for its B (X, NHWC) operand.  Condition: cpg % load_vec_b
-    # == 0 (cpg == C when ungrouped); the group base g*cpg is a multiple of cpg.
-    _vb = CoalescedTileLoader.choose_vec(
-        tile_rows=block_n,
-        tile_cols=block_k,
-        block_size=threads,
-        max_vec=_def_vec_b,
-        vector_axis="row",
-    )
-    if spec.lds_k_outer:
-        # Recompute in col mode over the swapped tile. This is provably
-        # value-preserving: choose_vec tests tile_rows in "row" mode and
-        # tile_cols in "col" mode, so both calls test the same extent (block_n)
-        # against the same product (block_n * block_k). load_vec_b is therefore
-        # invariant under the swap -- the emitted global buffer_loads are
-        # unchanged and ONLY the LDS store instruction changes, from
-        # load_vec_b scalar ds_write_b16 to one wide smem_store_vN.
-        _max_vb = (
-            _def_vec_b
-            if spec.vector_size_b is None
-            else min(_def_vec_b, spec.vector_size_b)
-        )
-        load_vec_b = CoalescedTileLoader.choose_vec(
-            tile_rows=block_k,
-            tile_cols=block_n,
-            block_size=threads,
-            max_vec=_max_vb,
-            vector_axis="col",
-        )
-        axis_b = "col"
-    elif spec.vector_size_b is not None:
-        # Clamp, exactly as the K-outer branch above does. vector_size_* is a
-        # CAP, not a demand -- wgrad documents it that way and passes
-        # vector_size_c through as ``max_store_vec`` -- so an explicit width
-        # wider than the tile geometry supports must be narrowed, not obeyed.
-        # Taking it verbatim let a spec pass is_valid_dgrad_spec and then raise
-        # from CoalescedTileLoader.vecs_per_thread deep in the builder.
-        #
-        # Emission-neutral for every spec that already built: choose_vec's
-        # accepted set is a strict subset of vecs_per_thread's, and the
-        # tile_n % (warp_n * warp_tile_n) rule the validator already enforces
-        # makes the axis-divisibility condition free, so this returns exactly
-        # spec.vector_size_b wherever the verbatim path worked, and a narrower
-        # width only where it used to raise.
-        load_vec_b = CoalescedTileLoader.choose_vec(
-            tile_rows=block_n,
-            tile_cols=block_k,
-            block_size=threads,
-            max_vec=min(_def_vec_b, spec.vector_size_b),
-            vector_axis="row",
-        )
-        axis_b = "row" if load_vec_b > 1 else "col"
-    elif _vb > 1:
-        load_vec_b = _vb
-        axis_b = "row"
-    else:
-        load_vec_b = 1
-        axis_b = "col"
+    load_vec_a, load_vec_b, axis_b = _dgrad_sync_load_vecs(spec)
 
     # Buffer resources for A (dY), B (W), D (dX).
     dy_buf_rsrc = make_buffer_resource(b, dY, num_bytes=dY_bytes)
@@ -3253,20 +3332,25 @@ def _build_tilde_dgrad(
             dtype=dtype or (_smem_dtype if _smem_dtype is not None else F16),
         )
 
-    def _presplit_store(loader, smem: Value, staged, small_col: int) -> None:
-        """Split and store values a ``load_global`` staged (pre-split tiles)."""
+    def _presplit_store(
+        loader, smem: Value, staged, small_col: int, pre_split: bool
+    ) -> None:
+        """Split and store values a ``load_global`` staged (pre-split tiles);
+        ``pre_split``: they were read from a TF32 global pre-split image."""
         for row, col, v in staged:
-            _tf32_presplit_store(b, smem, row, col, v, loader.load_vec, small_col)
+            _tf32_presplit_store(
+                b, smem, row, col, v, loader.load_vec, small_col, pre_split=pre_split
+            )
 
     def _store_a(smem: Value, staged) -> None:
         if presplit:
-            _presplit_store(a_sync_loader, smem, staged, presplit_col_a)
+            _presplit_store(a_sync_loader, smem, staged, presplit_col_a, gps_a)
         else:
             a_sync_loader.store_lds(b, smem_dst=smem, staged=staged)
 
     def _store_b(smem: Value, staged) -> None:
         if presplit:
-            _presplit_store(b_sync_loader, smem, staged, presplit_col_b)
+            _presplit_store(b_sync_loader, smem, staged, presplit_col_b, gps_b)
         else:
             b_sync_loader.store_lds(b, smem_dst=smem, staged=staged)
 
@@ -4218,7 +4302,7 @@ def _build_tilde_dgrad(
 
         def store_a(staged) -> None:
             if presplit:
-                _presplit_store(halo_loader, A_smem, staged, presplit_col_a)
+                _presplit_store(halo_loader, A_smem, staged, presplit_col_a, gps_a)
             else:
                 halo_loader.store_lds(b, smem_dst=A_smem, staged=staged)
 
