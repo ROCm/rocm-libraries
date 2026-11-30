@@ -4,7 +4,6 @@
 """Host-only contract for the optional unified (split-KV and tiled 2D) LSE output."""
 
 import importlib
-import math
 from dataclasses import fields as dataclass_fields, replace
 from types import SimpleNamespace
 
@@ -396,45 +395,48 @@ def test_head_major_validator_refuses_a_non_contiguous_buffer_without_gpu():
         au.validate_unified_lse(problem, lse, lse_layout="head_major", **_NO_TENSORS)
 
 
-def _gpu_view(address, shape, *, dtype="float32", item_bytes=4):
-    """A device-buffer view as a caller without torch hands it over: everything
-    ``_check_lse_buffer`` reads, ``is_cuda`` included."""
-    count = math.prod(shape)
-    strides = tuple(math.prod(shape[i + 1 :]) for i in range(len(shape)))
-    return SimpleNamespace(
-        shape=shape,
-        dtype=dtype,
-        is_contiguous=lambda: True,
-        data_ptr=lambda: address,
-        numel=lambda: count,
-        element_size=lambda: item_bytes,
-        device="gpu:0",
-        stride=lambda: strides,
-        is_cuda=True,
-    )
-
-
-def _lse_buffer_call():
+def _lse_buffer_call(**devices):
     """Arguments of a valid ``_check_lse_buffer`` call: an FP32 [4, 2, 1] LSE, three
-    inputs and one optional tensor (the additive bias), plus one optional input that
-    is None, each in an address range of its own."""
-    lse = _gpu_view(0x1000, (4, 2, 1))
-    q = _gpu_view(0x2000, (4, 2, 8), dtype="float16", item_bytes=2)
-    k = _gpu_view(0x3000, (4, 1, 8), dtype="float16", item_bytes=2)
-    out = _gpu_view(0x4000, (4, 2, 8), dtype="float16", item_bytes=2)
-    bias = _gpu_view(0x5000, (4, 2, 1), dtype="float16", item_bytes=2)
-    inputs = {"q": q, "k": k, "out": out, "additive_bias": bias, "sinks": None}
+    inputs and one optional array (the additive bias), plus one optional input that
+    is None, each a host-only array in an address range of its own on device 0, or
+    on the device ``devices`` names for it (``None``: host memory)."""
+
+    def array(name, shape, dtype):
+        return HostArray(shape, dtype, device=devices.get(name, 0))
+
+    lse = array("lse", (4, 2, 1), "fp32")
+    q = array("q", (4, 2, 8), "fp16")
+    inputs = {
+        "q": q,
+        "k": array("k", (4, 1, 8), "fp16"),
+        "out": array("out", (4, 2, 8), "fp16"),
+        "additive_bias": array("additive_bias", (4, 2, 1), "fp16"),
+        "sinks": None,
+    }
     return lse, q, (4, 2, 1), inputs
 
 
-def test_lse_buffer_check_accepts_views_that_declare_a_gpu_device():
+class _At:
+    """``array`` described at another base address."""
+
+    def __init__(self, array, data_ptr):
+        self._info = replace(array.info(), data_ptr=data_ptr)
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("a host-only array holds no values")
+
+
+def test_lse_buffer_check_accepts_arrays_on_q_device():
     _check_lse_buffer(*_lse_buffer_call())
 
 
 _LSE_OR_Q = "lse and q must be GPU tensors on the same device"
 
 
-@pytest.mark.parametrize("declared", ["missing", "false"])
+@pytest.mark.parametrize("device", [None, 1], ids=["host", "another-gpu"])
 @pytest.mark.parametrize(
     "who, message",
     [
@@ -447,63 +449,26 @@ _LSE_OR_Q = "lse and q must be GPU tensors on the same device"
         ),
     ],
 )
-def test_lse_buffer_check_refuses_a_tensor_that_is_not_declared_a_gpu_tensor(
-    who, message, declared
-):
-    """``is_cuda`` is required and true on q, lse and every input that is not None:
-    a view without it, or with it False, never passes on a matching ``device``."""
-    lse, q, expected, inputs = _lse_buffer_call()
-    _check_lse_buffer(lse, q, expected, inputs)  # the same call passes when declared
-    target = {"lse": lse, **inputs}[who]
-    if declared == "missing":
-        del target.is_cuda
-    else:
-        target.is_cuda = False
+def test_lse_buffer_check_refuses_an_array_off_q_device(who, message, device):
+    """q, lse and every input that is not None live on one GPU: host memory, or
+    another device, never passes. For q itself, the other arrays then sit off its
+    device, so the LSE check refuses it."""
+    _check_lse_buffer(*_lse_buffer_call())  # the same call passes on one device
     with pytest.raises(ValueError, match=message):
-        _check_lse_buffer(lse, q, expected, inputs)
+        _check_lse_buffer(*_lse_buffer_call(**{who: device}))
 
 
-@pytest.mark.parametrize(
-    "who, message",
-    [
-        pytest.param("lse", _LSE_OR_Q, id="lse"),
-        pytest.param("k", "k must be on q's GPU device", id="k"),
-        pytest.param("out", "out must be on q's GPU device", id="out"),
-    ],
-)
-def test_lse_buffer_check_refuses_a_gpu_tensor_on_another_device(who, message):
-    """``is_cuda`` alone is not enough: ``device`` is still compared with q's."""
-    lse, q, expected, inputs = _lse_buffer_call()
-    _check_lse_buffer(lse, q, expected, inputs)  # the same call passes on one device
-    target = {"lse": lse, **inputs}[who]
-    target.device = "gpu:1"
-    with pytest.raises(ValueError, match=message):
-        _check_lse_buffer(lse, q, expected, inputs)
-
-
-@pytest.mark.parametrize(
-    "gone, named",
-    [
-        pytest.param(("data_ptr",), "data_ptr", id="one"),
-        pytest.param(
-            ("element_size", "shape"), "shape, element_size", id="several-in-order"
-        ),
-    ],
-)
-def test_lse_buffer_check_names_the_attributes_the_lse_lacks(gone, named):
-    """A caller without torch learns which attribute its view is missing, not
-    that it should have passed a torch tensor."""
-    lse, q, expected, inputs = _lse_buffer_call()
-    for attr in gone:
-        delattr(lse, attr)
-    with pytest.raises(ValueError, match=f"lacks {named}$"):
-        _check_lse_buffer(lse, q, expected, inputs)
+def test_lse_buffer_check_refuses_an_lse_that_is_not_an_array():
+    _, q, expected, inputs = _lse_buffer_call()
+    with pytest.raises(ValueError, match="lse must be a torch tensor or a rocke"):
+        _check_lse_buffer(object(), q, expected, inputs)
 
 
 def test_lse_buffer_check_still_refuses_an_input_that_overlaps_the_lse():
     lse, q, expected, inputs = _lse_buffer_call()
     _check_lse_buffer(lse, q, expected, inputs)  # disjoint ranges pass
-    inputs["k"].data_ptr = lambda: lse.data_ptr() + 8  # starts inside the LSE bytes
+    # k starts inside the LSE bytes.
+    inputs["k"] = _At(inputs["k"], lse.info().data_ptr + 8)
     with pytest.raises(ValueError, match="lse overlaps k"):
         _check_lse_buffer(lse, q, expected, inputs)
 
