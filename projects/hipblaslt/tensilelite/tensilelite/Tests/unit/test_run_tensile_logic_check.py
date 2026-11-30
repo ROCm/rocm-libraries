@@ -12,6 +12,7 @@ validator cases need no files, because a validator path decides the answer
 before any logic is read.
 """
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -100,14 +101,22 @@ def test_paths_outside_logic_and_validators_select_nothing(script, project, tmp_
         "projects/hipblaslt/tensilelite/tensilelite/logic/known_bugs.yaml",
         "projects/hipblaslt/tensilelite/tensilelite/CustomYamlLoader.py",
         "projects/hipblaslt/scripts/run_tensile_logic_check.py",
-        # Code outside logic/ that --check-all validates with (ROCM-33914).
+        # Code outside logic/ that --check-all decides with (ROCM-33914).
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/MatrixInstruction.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/WorkGroup.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Utilities.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/DataType.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/MatrixInstructionNaming.py",
         "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
+        "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/"
+        "RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151.s",
+        "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
+        "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
     ],
 )
@@ -115,6 +124,46 @@ def test_a_changed_validator_checks_everything(script, tmp_path, validator):
     # The real project root: the script compares against its own location.
     root = _SCRIPT.parents[1]
     assert script._changed_architectures(root, _changed(tmp_path, validator)) is None
+
+
+# Modules logic/ or its validators import that do not decide whether a logic
+# entry passes: print and line-number helpers, the re-exports in Common, and the
+# compiler lookup.
+_NOT_DECIDING = {"Common/__init__.py", "Common/Utilities.py", "Toolchain/Validators.py"}
+
+
+def _relative_imports(path):
+    pkg = path.parent
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom) and node.level and node.module:
+            base = pkg.parents[node.level - 2] if node.level > 1 else pkg
+            target = base.joinpath(*node.module.split("."))
+            for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+                if candidate.is_file():
+                    yield candidate
+
+
+def test_every_module_logic_decides_with_checks_everything(script, tmp_path):
+    # A new import in logic/ or its validators must either check the whole
+    # corpus or be named in _NOT_DECIDING. component_ci.py's
+    # hipblaslt_logic_corpus paths must list it too, so the lane runs at all.
+    root = _SCRIPT.parents[1]
+    package = root / "tensilelite" / "tensilelite"
+    sources = sorted((package / "logic").glob("*.py")) + [
+        package / "SolutionStructs" / "Validators" / "MatrixInstruction.py",
+        package / "SolutionStructs" / "Validators" / "WorkGroup.py",
+    ]
+    imported = {p.relative_to(package).as_posix() for s in sources for p in _relative_imports(s)}
+    assert "SolutionStructs/Problem.py" in imported, "the import scan found nothing"
+    unchecked = sorted(
+        rel
+        for rel in imported - _NOT_DECIDING
+        if script._changed_architectures(
+            root, _changed(tmp_path, f"projects/hipblaslt/tensilelite/tensilelite/{rel}")
+        )
+        is not None
+    )
+    assert unchecked == [], f"Imported by logic/ but not checked as validators: {unchecked}"
 
 
 @pytest.mark.parametrize(
