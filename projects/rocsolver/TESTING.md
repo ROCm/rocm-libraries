@@ -3,7 +3,7 @@
 Status: Draft\
 Owning team: `@ROCm/solvers-reviewers` (see [Owners and Review Cadence](#owners-and-review-cadence))\
 Technical POC: *TBD*\
-Last Updated: November 10, 2026
+Last Updated: November 30, 2026
 
 This document describes how rocSOLVER is tested today, which signals gate a
 merge, and how to run each part of the suite yourself. It follows the ROCm-wide
@@ -12,276 +12,410 @@ than an aspirational one.
 
 ## Component Overview
 
-rocSOLVER is a GPU implementation of LAPACK, built on top of rocBLAS. It
-optionally uses rocSPARSE for the sparse re-factorization routines.
+rocSOLVER is AMD's ROCm implementation of LAPACK. It sits in the math-libraries
+layer above HIP and rocBLAS, and is consumed directly and through hipSOLVER.
 
-The public interface is C99 and is kept source- and binary-compatible with
-previous releases; all public symbols are prefixed `rocsolver`/`ROCSOLVER` or
-`rocblas`/`ROCBLAS` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+Three architectural facts shape how it is tested:
 
-What makes the test suite large is that it is combinatorial. The benchmark
-dispatch table in `clients/common/misc/rocsolver_dispatcher.hpp` lists 359
-callable entry points covering 182 base routines, and each routine is
-instantiated across:
+**Correctness means agreement with a host LAPACK, on a GPU.** Each routine is
+run on the device and compared against the same operation computed on the CPU,
+or validated through the residual of the problem it solves. Almost nothing can
+be verified without dispatching device work, so the suite is integration-heavy
+by design and nearly every test needs a GPU.
 
-- matrix data layout -- single matrix, `batched`, `strided_batched`
-- precision -- `float`, `double`, `rocblas_float_complex`, `rocblas_double_complex`
-- index type -- `rocblas_int`, `int64_t`
-- where applicable, blocked and unblocked variants (for example `getf2` vs `getrf`)
-- where a routine offers a choice of algorithm, each option -- `syevd`/`heevd`
-  and `sygvd`/`hegvd` instantiate both the 1-stage and 2-stage tridiagonalization
-  (`hetrd_alg_mode`); `gesvd`, `bdsqr`, `syev`/`heev` and `steqr` each
-  instantiate a GPU-only class alongside a parallel `*_HYBRID` class built from
-  the same `alg_mode`-templated base (for example `GESVD` vs `GESVD_HYBRID` in
-  `clients/gtest/lapack/gesvd_gtest.cpp`)
+**The test surface is combinatorial, and it is generated at compile time.**
+Every routine exists across data layouts (single matrix, batched, strided
+batched), precisions (real and complex, single and double) and, where
+available, 32- and 64-bit index types. The cases are produced by C++ template
+instantiation over size ranges declared in each test file. The complete suite
+is far too large to run per change, so selecting tests by tier is not an
+optimization but the normal way anything is run.
 
-That expansion is driven by the `INSTANTIATE` / `FOREACH_*` / `APPLY_STAMP`
-macro pipeline in `clients/common/misc/client_util.hpp`.
+**Several routines have more than one implementation.** Some offer a GPU-only
+and a hybrid CPU/GPU algorithm, the symmetric eigensolvers offer one- and
+two-stage tridiagonalization, and a few features are compiled in only when a
+`ROCSOLVER_ENABLE_*` flag is set (returning `rocblas_status_not_implemented`
+otherwise). A single change can therefore touch several code paths, and the
+tests instantiate each path explicitly rather than relying on a default.
 
-Some functionality is behind build-time feature flags, which are mirrored into
-the test and benchmark clients so that tests assert
-`rocblas_status_not_implemented` when a feature is off:
-`ROCSOLVER_ENABLE_CHOLQR`, `ROCSOLVER_ENABLE_EIGENSOLVERS_64`,
-`ROCSOLVER_ENABLE_HESSENBERG`, `ROCSOLVER_ENABLE_EIG_2STAGE`.
+Dependencies: HIP, rocBLAS and rocPRIM are required; rocSPARSE is optional
+(`BUILD_WITH_SPARSE`) and enables the sparse re-factorization routines. The
+clients additionally need a host LAPACK (reference LAPACK or OpenBLAS) and
+googletest. CI infrastructure: `shared/ctest` and TheRock in the monorepo, and
+Math CI, which consumes the Jenkins pipelines under `.jenkins/`.
 
 ## Development Workflow
 
-Build the library and clients:
+What a developer typically does between a change and merge:
 
-```bash
-./install.sh -c                     # release build + tests, benchmarks, samples
-./install.sh -d -c                  # ... also build/install dependencies first
-```
+**1. Build** with clients enabled: `./install.sh -c` (add `-d` to build the
+dependencies first). Binaries land under `build/release/clients/staging/`.
 
-`-c` implies `-DBUILD_CLIENTS_TESTS=ON -DBUILD_CLIENTS_BENCHMARKS=ON
--DBUILD_CLIENTS_SAMPLES=ON` and `-DBUILD_TESTING=ON
--DBUILD_CLIENTS_EXTRA_TESTS=ON` (`install.sh:593-594`). `-d` builds and installs
-reference LAPACK 3.9.1, fmt 7.1.3 and googletest 1.11.0.
+**2. Run the tests matched to the change.**
 
-Binaries land in `build/release/clients/staging/` (or `build/debug/...` with
-`-g`). Other flags that matter while testing:
-
-| Flag | Effect |
-| --- | --- |
-| `-g` / `-k` | Debug / RelWithDebInfo build. Debug defaults `ARMOR_LEVEL` to 1. |
-| `-n` | Skip small-size optimized kernels -- much faster to compile. |
-| `--no-sparse` | Build without rocSPARSE; the `refact` tests then call `GTEST_SKIP()` rather than asserting `not_implemented`, so a clean run means skipped coverage, not validated behavior. |
-| `--address-sanitizer` | `-DBUILD_ADDRESS_SANITIZER=ON`, see [Sanitizer Coverage](#sanitizer-coverage). |
-| `--codecoverage` | `-DBUILD_CODE_COVERAGE=ON`; refused in Release mode. |
-| `--clients-only` | Build only the clients, against an already-installed library. |
-| `--cmake-arg` | Pass an extra argument through to CMake, e.g. `-DWERROR=ON`. |
-
-On Windows, `rmake.py` takes the equivalent `-c` / `--clients-only` options.
-
-### Finding a LAPACK the clients can link against
-
-The clients require LAPACK, and by default rocSOLVER looks for it in CMake
-*config* mode only -- `ROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG` defaults to `ON`
-(`CMakeLists.txt:62`), which selects `find_package(LAPACK 3.7 REQUIRED CONFIG)`
-at `clients/CMakeLists.txt:44-47`.
-
-Most distribution LAPACK packages -- including Ubuntu's `liblapack-dev` -- ship
-the library and headers but no `LAPACKConfig.cmake`. On such a system a plain
-`./install.sh -c` fails at configure time even though a perfectly usable LAPACK
-is installed:
-
-```
-CMake Error at clients/CMakeLists.txt:45 (find_package):
-  Could not find a package configuration file provided by "LAPACK" (requested
-  version 3.7) with any of the following names:
-    LAPACKConfig.cmake
-    lapack-config.cmake
-```
-
-There are two ways out. Prefer the first if you already have a distro LAPACK:
-
-```bash
-# Use CMake's bundled FindLAPACK module instead of config mode
-./install.sh -c --cmake-arg="-DROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=OFF"
-
-# Or build reference LAPACK 3.9.1 from source into /usr/local
-./install.sh -d -c
-```
-
-Module mode picks up an OpenBLAS-provided `liblapack.so` without complaint.
-
-Then run the tests that correspond to what you changed:
-
-| If you change... | Run... | GPU required |
+| You changed | Run this | Needs a GPU |
 | --- | --- | --- |
-| A single routine in `library/src/lapack/` or `library/src/auxiliary/` | `./rocsolver-test --gtest_filter='checkin*<ROUTINE>*'` | Yes |
-| Shared infrastructure under `library/src/include/` | `./rocsolver-test --gtest_filter='checkin*'` (~45 min) | Yes |
-| Sparse re-factorization | `./rocsolver-test --gtest_filter='checkin*REFACT*:checkin*SPLITLU*'` | Yes |
-| Algorithm internals you expect to be exercised only at large sizes | `./rocsolver-test --gtest_filter='daily*<ROUTINE>*'` | Yes |
-| A whole tier, the way CI selects it | `ctest -L '^quick$'` (or `standard`, `comprehensive`) -- needs `shared/`, see below | Yes |
-| `rocsolver-bench` arguments or output | `CTEST_OUTPUT_ON_FAILURE=1 ctest -R '^test-rocsolver-bench'` | Yes |
-| Public headers | `./test-header`, `./test-rocsolver-dlopen` | No / Yes |
-| Anything, before pushing | `clang-format -i -style=file <files>` or `scripts/reformat-files` | No |
+| One routine | `rocsolver-test --gtest_filter='checkin*<ROUTINE>*'` | Yes |
+| Shared internals under `library/src/include/` | `rocsolver-test --gtest_filter='checkin*'` | Yes |
+| Sparse re-factorization | `rocsolver-test --gtest_filter='checkin*CSRRF*'` | Yes |
+| A whole tier, as CI runs it | `ctest -L '^standard$'` from the build root | Yes |
+| `rocsolver-bench` options or output | `ctest -R '^test-rocsolver-bench'` | Yes |
+| Public headers | `test-header`, `test-rocsolver-dlopen` | No / Yes |
+| Formatting only | `clang-format -i -style=file <files>` or `scripts/reformat-files` | No |
 
-The `ctest` rows above must be run **from the build root** (e.g. `build/release`),
-not from `clients/staging` where the `./rocsolver-test` rows run -- CTest's
-registrations live at the build root, and running from `staging` finds zero
-tests with no error. Use `ctest --test-dir build/release ...` if you are
-elsewhere. They also assume the super-repo's `shared/` is in your checkout; if
-it is not, `ctest -L` silently matches nothing and the numbering of the
-remaining tests shifts -- run `ctest -N` first to see what is actually
-registered, and read
-[A sparse checkout needs the super-repo's `shared/`](#a-sparse-checkout-needs-the-super-repos-shared).
+**3. Add the right validation** -- see [Adding tests](#adding-tests) and
+[Choosing the Right Test Type](#choosing-the-right-test-type).
 
-`-L` matches labels as a regular expression, so an unanchored `ctest -L quick`
-also selects `rocsolver-test_ffm-quick_suite` (and `full` selects `ffm-full`).
-Anchor the pattern -- `ctest -L '^quick$'` -- to run only the requested tier.
+**4. Open a PR** targeting `develop`, following [CONTRIBUTING.md](CONTRIBUTING.md).
+Format with `clang-format` before pushing; the repository's `pre-commit` hooks
+do not cover rocSOLVER paths.
 
-### Startup cost: the test binary is not hung
+**5. Watch CI** -- see [Pre-submit / CI Gates](#pre-submit--ci-gates).
 
-`rocsolver-test` pays a fixed startup cost before it prints anything beyond its
-version banner, and that cost is paid by *every* invocation -- including
-`--gtest_list_tests`. `main()` in `clients/gtest/rocsolver_gtest_main.cpp` runs
-`query_device_property()` and `set_device(0)` before `InitGoogleTest`, then
-`rocblas_initialize()` before `RUN_ALL_TESTS()`, which is where test listing
-actually happens.
+---
 
-On an idle, exclusively allocated node this is a few seconds. On a loaded or
-oversubscribed machine -- for example while a parallel build is running -- it can
-take minutes with no output after the banner, which looks exactly like a hang.
-It isn't. If you need a fast answer about which tests exist, read the
-`INSTANTIATE_TEST_SUITE_P` lines in the relevant `clients/gtest/**/*_gtest.cpp`
-rather than waiting on `--gtest_list_tests`.
+The rest of this document has two layers: **testing mechanics** -- how the
+clients, test patterns, categories and runners are wired -- and **testing
+strategy** -- what is validated, what gates a merge, and what a contributor is
+expected to add. Known pitfalls (LAPACK discovery, sparse checkouts, startup
+cost) are collected at the end under [Troubleshooting](#troubleshooting).
 
-### A sparse checkout needs the super-repo's `shared/`
+## Testing mechanics
 
-**The CTest categories do not work from a checkout of `projects/rocsolver/`
-alone.** They are generated by `shared/ctest/TestCategories.cmake`
-(`clients/gtest/CMakeLists.txt:273`), which also needs Python3. When `shared/`
-is missing the step is skipped *silently*: the build looks fine but registers 3
-tests instead of 9, and `ctest -L` matches nothing. Configure prints
-`-- rocSOLVER: YAML-based test categorization` when the categories are active.
+How the rocSOLVER test clients are built and executed.
 
-```bash
-git sparse-checkout set projects/rocsolver shared
-# then reconfigure from a clean CMakeCache.txt
-ctest -N                 # confirm 9 tests, not 3
-```
+### Client executables
 
-Note the categories are not just labels on `rocsolver-test` -- each becomes its
-own entry, `rocsolver-test_<category>_suite`, with the tier's gtest filter and
-timeout baked in. Their absence also renumbers the remaining tests, so a stale
-`ctest -R` or test number may not mean what you expect.
+Building with clients enabled stages these under `build/release/clients/staging/`:
 
-One unrelated trap worth knowing, since it also surfaces as a `ctest` failure:
-`clients/extras/CMakeLists.txt:62` bakes the *absolute* interpreter path into
-the `test-rocsolver-bench` registration (`COMMAND "${Python3_EXECUTABLE}" ...`).
-A build tree carried across container images or node rebuilds can therefore fail
-with `Could not find executable /usr/bin/pythonX.Y` even though nothing is wrong
-with the code. Reconfiguring from a clean `CMakeCache.txt` fixes it.
-
-Formatting is not checked by the GitHub `pre-commit` job for rocSOLVER paths
-(see [Static Analysis](#static-analysis)), so install the hooks locally:
-
-```bash
-scripts/install-hooks --get-clang-format      # scripts/uninstall-hooks to remove
-```
-
-## Testing Strategy and Layers
-
-### Unit Testing Strategy
-
-rocSOLVER's unit-scoped tests cover library mechanics and test infrastructure
-rather than numerics. They are a small fraction of the suite.
-
-| Test | Location | What it covers |
-| --- | --- | --- |
-| Infrastructure micro-tests | `clients/gtest/unit/` | The clients' own helpers: `gemm`, `gerand`, `herand`, `syrand`, `hbrand` (5 files). |
-| Device memory model | `clients/gtest/memory_model_gtest.cpp` | The rocBLAS device-memory model: size queries, user-owned workspaces. |
-| Logging | `clients/gtest/logging_gtest.cpp` | Trace/bench/profile logging output, driven through `ROCSOLVER_LOG_*` env vars. |
-| ASAN helpers | `clients/gtest/asan_helpers_gtest.cpp` | The `ROCSOLVER_ASAN_VALUE` block-size substitution used under ASAN. |
-| Managed memory (HMM) | `clients/gtest/managed_malloc_gtest.cpp` | Unified/managed allocations. Requires an XNACK-capable device and `HSA_XNACK=1`. |
-
-In addition, every routine carries argument-validation coverage. By convention a
-case with `m = n = 0` also runs that routine's `testing_<routine>_bad_arg<>()`
-path, which checks the handling of a null handle, null pointers, invalid enum
-values and invalid sizes. Negative sizes test the invalid-size return.
-
-### Integration Testing Strategy
-
-The bulk of the suite: each routine is run end to end on the GPU and compared
-against a CPU reference. This is where nearly all rocSOLVER test weight sits --
-94 gtest drivers over 103 routine test bodies.
-
-**File layout.** Each routine follows a three-file pattern:
-
-| File | Role |
+| Client | Role |
 | --- | --- |
-| `clients/common/<group>/testing_<routine>.hpp` | The templated test body: `<r>_checkBadArgs()`, `testing_<r>_bad_arg<>()`, `<r>_initData<>()`, `<r>_getError()`, `<r>_getPerfData()`, `testing_<r>(Arguments&)`. Shared by the test and benchmark clients. |
-| `clients/common/<group>/testing_<routine>.cpp` | Explicit template instantiation only, via `INSTANTIATE(...)` with the `FOREACH_*` lists. |
-| `clients/gtest/<group>/<routine>_gtest.cpp` | The googletest wrapper: size ranges, an `Arguments` setup function, `TEST_P` cases per precision/layout, and `INSTANTIATE_TEST_SUITE_P`. |
+| `rocsolver-test` | Correctness and argument validation via Google Test; the primary regression suite |
+| `rocsolver-bench` | Performance measurement, with optional correctness checking, driven from the command line |
+| `test-header` | Compiles the public headers standalone (C99 and self-containment) |
+| `test-rocsolver-dlopen` | Loads the shared library through `dlopen` and resolves its symbols |
+| `test-rocsolver-bench` | A Python `unittest` suite, registered with CTest, that checks `rocsolver-bench`'s own argument handling and output |
+| `example-*` | Sample programs from `clients/samples/`; built, not run as tests |
 
-Groups are `auxiliary/` (36 gtest files), `lapack/` (42), `refact/` (7) and
-`unit/` (5).
+`rocsolver-test` and `rocsolver-bench` share one body of test code and both
+compare GPU results against a host LAPACK.
 
-**Parameterization.** Tests are googletest value-parameterized. Each
-`*_gtest.cpp` declares its own size ranges -- `matrix_size_range` for
-`checkin_lapack`, `large_matrix_size_range` for `daily_lapack`, and
-`large_batch_size_range` for `weekly_lapack` -- converts a tuple to an
-`Arguments` object, and defines `TEST_P` cases named `__float`, `__double`,
-`__float_complex`, `__double_complex` plus `batched__*` and
-`strided_batched__*` variants. Every fixture's `TearDown()` asserts
-`hipGetLastError() == hipSuccess`, so a test cannot pass while leaving an
-error pending on the device.
+### Architecture overview
 
-**Correctness checking.** The reference is Netlib LAPACK running on the CPU,
-located by CMake (`find_package(LAPACK 3.7)`) and wrapped by
-`clients/common/misc/lapack_host_reference.hpp` (`cpu_getrf`, `cpu_lange`,
-`cpu_gemm`, `cpu_axpy`, `cpu_gecon`, ...). Helpers that have no LAPACK equivalent
-live in `clients/common/misc/cpu_blas.hpp`. Not every routine is compared
-entry-by-entry against the reference; some are validated implicitly, by the
-residual of the problem they solve.
+```
+clients/gtest/<group>/<routine>_gtest.cpp     Google Test registration: size ranges,
+        |                                     TEST_P cases, INSTANTIATE_TEST_SUITE_P tiers
+        v
+clients/common/<group>/testing_<routine>.hpp  per-routine harness: arguments, data,
+        |                                     API call, host reference, verification
+        |-- rocSOLVER API under test (GPU)
+        `-- host LAPACK via lapack_host_reference.hpp (CPU)
 
-The error metric is relative and norm-based --
-`norm_error()` in `clients/common/misc/norm.hpp` promotes both matrices to
-double precision, computes `||gold||` with `cpu_lange`, forms the difference
-with `cpu_axpy`, and returns `||gold - computed|| / ||gold||`. Norm types `'O'`,
-`'I'` and `'F'` are available; `'F'` (Frobenius) is the usual choice. The
-variants `norm_error_upperTr` and `norm_error_lowerTr` zero the opposite
-triangle first.
+clients/common/<group>/testing_<routine>.cpp  explicit template instantiation over
+                                              layouts x precisions x index types
 
-Tolerances are expressed as a multiple of machine epsilon
-(`clients/common/misc/rocsolver_test.hpp:50`):
+clients/gtest/test_categories.yaml  -->  shared/ctest  -->  one CTest entry per tier
+```
+
+**Compile-time expansion.** Coverage breadth is declared in C++: each
+`*_gtest.cpp` lists its own size ranges per tier, and each `testing_<routine>.cpp`
+instantiates the harness over the layouts, precisions and index types that
+routine supports, through the `INSTANTIATE` / `FOREACH_*` macros in
+`clients/common/misc/client_util.hpp`. There is no generated data file.
+
+**Shared infrastructure.** `clients/common/misc/` holds the `Arguments` class,
+the host-reference wrappers, the norm and verification helpers and the benchmark
+dispatch table; `containers/` and `matrix_utils/` hold host/device vector and
+matrix helpers. All of it is shared by both clients.
+
+### Directory layout
+
+| Path | Purpose |
+| --- | --- |
+| `clients/gtest/{auxiliary,lapack,refact}/` | Google Test entry points, one `<routine>_gtest.cpp` per routine |
+| `clients/gtest/unit/` | Micro-tests of the clients' own helpers |
+| `clients/gtest/*_gtest.cpp` | Standalone tests: logging, memory model, ASAN helpers, managed memory |
+| `clients/gtest/test_categories.yaml` | CTest tier definitions (filters, labels, timeouts) |
+| `clients/common/<group>/` | Harness bodies `testing_<routine>.hpp` and their instantiation `.cpp` files |
+| `clients/common/misc/` | `Arguments`, `lapack_host_reference`, `norm.hpp`, `rocsolver_test.hpp`, `rocsolver_dispatcher.hpp`, `client_util.hpp` |
+| `clients/common/containers/`, `matrix_utils/` | Host/device data containers and matrix utilities |
+| `clients/benchmarks/` | `rocsolver-bench` source |
+| `clients/extras/` | `test-header`, `test-rocsolver-dlopen`, `test_rocsolver_bench.py` |
+| `clients/sparsedata/` | CSR matrices for the sparse re-factorization tests (`mat_*`, `posmat_*`) |
+| `clients/samples/` | Example programs |
+| `rtest.py` / `rtest.xml` | Legacy test-set driver |
+| `scripts/perf/` | `perfoptim-suite` benchmark sweeps |
+| `scripts/spdata/` | MATLAB/Octave generators for the sparse test data |
+| `../../shared/ctest/` | Shared monorepo CTest framework (`TestCategories.cmake`) |
+| `.jenkins/` | Math CI pipeline definitions (rocJenkins shared library) |
+
+**Test data.** The sparse re-factorization tests locate their matrices through
+`get_sparse_data_dir()`, which searches `$ROCSOLVER_TEST_DATA`, then
+`<exe>/../share/rocsolver/test`, then `<exe>/sparsedata`, then the current
+directory. The data is copied to the staging directory at build time and
+installed under `<datadir>/rocsolver/test`.
+
+### Test patterns
+
+#### Harness function
+
+Each routine has a templated `testing_<routine>(Arguments&)` in
+`testing_<routine>.hpp`, plus helpers (`<routine>_checkBadArgs`, `_initData`,
+`_getError`, `_getPerfData`). Typical flow:
+
+1. If `m = n = 0`, run the bad-argument path instead: null handle, null
+   pointers, invalid enum values and invalid sizes, each expected to return the
+   matching `rocblas_status_*`.
+2. Reject invalid sizes with `rocblas_status_invalid_size`; negative sizes
+   exercise this.
+3. Allocate host and device data and initialize it (singular inputs when
+   `arg.singular` is set).
+4. Call rocSOLVER on the GPU.
+5. Compute the host reference with the same inputs, or form the residual of
+   the solved problem.
+6. When `arg.unit_check` is set, compare with a norm-based relative error and
+   assert it against the tolerance (see [Verification](#verification)); when
+   timing, report GPU and CPU times instead.
+
+The same body is compiled into `rocsolver-bench`, where the assertion macros
+expand to nothing, so one harness serves both clients.
+
+#### Google Test glue
+
+Each `<routine>_gtest.cpp` follows the same pattern:
+
+- Size ranges are declared per tier: `matrix_size_range` for `checkin`,
+  `large_matrix_size_range` for `daily`, `large_batch_size_range` for `weekly`.
+- A setup function turns a parameter tuple into an `Arguments` object.
+- `TEST_P` cases are named by precision and layout: `__float`, `__double`,
+  `__float_complex`, `__double_complex`, with `batched__*` and
+  `strided_batched__*` variants.
+- Every fixture's `TearDown()` asserts `hipGetLastError() == hipSuccess`, so a
+  test cannot pass with an error pending on the device.
+- `INSTANTIATE_TEST_SUITE_P` names the tier: its first argument is
+  `checkin_lapack`, `daily_lapack`, `weekly_lapack` or `known_bug`, giving full
+  names like `checkin_lapack/SYGVDX.batched__float/30`.
+
+Standalone tests not tied to a routine (logging, memory model, handle-level
+argument validation) are plain `TEST_F`/`TEST` fixtures. They carry the tier
+prefix in the class name instead -- `checkin_misc_LOGGING`, for example. A
+fixture with no `checkin_`/`daily_`/`weekly_` prefix compiles and runs, but no
+CI tier selects it.
+
+#### Algorithm variants and feature flags
+
+Where a routine has more than one implementation, each is instantiated as its
+own suite rather than left to a default:
+
+- Routines with a hybrid CPU/GPU path (`gesvd`, `bdsqr`, `syev`/`heev`,
+  `steqr`) define a GPU-only fixture and a parallel `*_HYBRID` fixture from the
+  same `alg_mode`-templated base.
+- The symmetric eigensolvers `syevd`/`heevd` and `sygvd`/`hegvd` add the one-
+  versus two-stage tridiagonalization choice (`hetrd_alg_mode`) as a parameter
+  axis.
+- Features behind `ROCSOLVER_ENABLE_*` flags (`CHOLQR`, `EIGENSOLVERS_64`,
+  `HESSENBERG`, `EIG_2STAGE`) are mirrored into the clients; when a flag is off,
+  the harness asserts that the routine returns `rocblas_status_not_implemented`.
+
+#### Verification
+
+The reference is whatever host LAPACK CMake found (reference LAPACK or
+OpenBLAS), wrapped by `clients/common/misc/lapack_host_reference.hpp`
+(`cpu_getrf`, `cpu_lange`, `cpu_gemm`, ...); helpers with no LAPACK equivalent
+live in `cpu_blas.hpp`. Not every routine is compared entry by entry; some are
+validated by the residual of the problem they solve.
+
+The error metric is relative and norm-based: `norm_error()` in `norm.hpp`
+promotes both matrices to double precision and returns
+`||gold - computed|| / ||gold||` in the one, infinity or Frobenius norm
+(`'O'`, `'I'`, `'F'`; Frobenius is usual). `norm_error_upperTr` / `_lowerTr`
+zero the opposite triangle first.
+
+Tolerances are multiples of machine epsilon (`rocsolver_test.hpp`):
 
 ```cpp
 #define ROCSOLVER_TEST_CHECK(T, max_error, tol) EXPECT_LE((max_error), (tol)*get_epsilon<T>())
 #define ROCSOLVER_TEST_CHECK2(err2, err1)       EXPECT_LE((err2), (err1))
 ```
 
-By convention `tol` is a problem dimension, so the assertion reads "error at most
-n epsilons" -- for example
-`ROCSOLVER_TEST_CHECK(T, max_error, min(m, n))`. Both macros expand to nothing
-when compiled into `rocsolver-bench` (`ROCSOLVER_CLIENTS_BENCH`), which is why
-the same test body serves both clients.
+By convention `tol` is a problem dimension, so the check reads "error at most
+n epsilons", e.g. `ROCSOLVER_TEST_CHECK(T, max_error, min(m, n))`. Both macros
+are empty under `ROCSOLVER_CLIENTS_BENCH`.
 
-Behaviour is controlled by flags on the `Arguments` object
-(`clients/common/misc/rocsolver_arguments.hpp`):
+Behaviour is controlled by flags on `Arguments` (`rocsolver_arguments.hpp`):
 
 | Flag | Default in tests | Effect |
 | --- | --- | --- |
-| `unit_check` | 1 | Performs the `EXPECT_LE` tolerance assertion. |
+| `unit_check` | 1 | Performs the tolerance assertion. |
 | `norm_check` | 0 | Computes and prints the error without asserting. Set by `rocsolver-bench -v`. |
-| `hash_check` | 0 | Prints deterministic hashes of inputs/outputs, for reproducibility comparisons. |
+| `hash_check` | 0 | Prints deterministic hashes of inputs/outputs for reproducibility comparisons. |
 | `singular` | 0 | Feeds degenerate/singular matrices. |
-| `perf` | 0 | GPU timing only; skips the CPU reference entirely. |
+| `perf` | 0 | GPU timing only; skips the host reference. |
 
-`Arguments` validates that every argument supplied on the command line was
-actually consumed (`validate_consumed()`), so a misspelled benchmark option is
-an error rather than a silent no-op.
+`Arguments` also checks that every command-line argument was consumed, so a
+misspelled benchmark option is an error rather than a silent no-op.
 
-**Test data.** The sparse re-factorization tests read CSR matrices from
-`clients/sparsedata/` -- 24 directories of the form `mat_<n>_<nnz>/` and
-`posmat_<n>_<nnz>/`. They are copied into the staging directory at build time and
-installed to `<datadir>/rocsolver/test`. At run time `get_sparse_data_dir()`
-(`clients/common/misc/rocsolver_test.cpp:38`) searches, in order:
-`$ROCSOLVER_TEST_DATA`, `<exe>/../share/rocsolver/test`, `<exe>/sparsedata`, then
-the current directory. The MATLAB/Octave helpers used to generate and convert
-this data are in `scripts/spdata/`.
+#### Test categories
+
+`clients/gtest/test_categories.yaml` groups gtest name patterns into tiers
+(`quick`, `standard`, `comprehensive`, `full`, and the `ffm-*` variants), each
+with labels and a timeout. At configure time the monorepo's
+`shared/ctest/TestCategories.cmake` turns each tier into its own CTest entry,
+`rocsolver-test_<tier>_suite`, with that tier's `--gtest_filter` baked in. This
+is what CI selects by label, and what `ctest -L` selects locally.
+
+The YAML is the contract and changes to meet CI needs; the tier table in
+[PR Test Classification](#pr-test-classification) is a snapshot. `standard`,
+`comprehensive` and `full` are prefix matches (`checkin_*`, `daily_*`,
+`weekly_*`), so a correctly named test joins them automatically; `quick` and
+`ffm-*` are hand-curated allowlists and need an explicit entry.
+
+### Running tests
+
+#### Direct `rocsolver-test`
+
+```bash
+cd build/release/clients/staging
+./rocsolver-test --gtest_filter='checkin*GETRF*'      # one routine
+./rocsolver-test --gtest_filter='checkin*'            # the checkin tier
+./rocsolver-test --gtest_filter='daily*GEQRF*'        # large sizes, one routine
+./rocsolver-test --help
+```
+
+Filters are case-sensitive and routine names are upper case. Every invocation,
+including `--gtest_list_tests`, first queries the device and initializes
+rocBLAS; see [Troubleshooting](#troubleshooting) if that looks like a hang.
+
+#### CTest (`shared/ctest`)
+
+```bash
+cd build/release                       # the build root, not clients/staging
+ctest -N                               # list what is registered
+ctest -L '^standard$'                  # one tier, by label
+ctest -R rocsolver-test_quick_suite    # one tier, by name
+ctest -R '^test-rocsolver-bench'       # the bench self-test
+```
+
+Run from the build root (or pass `--test-dir build/release`); from `staging`
+CTest finds no tests and reports no error. Anchor label patterns: `-L` is a
+regular expression, so a bare `quick` also selects `ffm-quick` and `full`
+selects `ffm-full`. The tier entries exist only when the monorepo's `shared/`
+is present -- see [Troubleshooting](#troubleshooting). After install the same
+selection works from `bin/rocsolver/`.
+
+#### `rtest.py`
+
+A driver that predates the CTest tiers and remains in use:
+
+```bash
+./rtest.py -t psdb                    # checkin*-*known_bug*
+./rtest.py -t osdb                    # daily*-*known_bug*
+./rtest.py -t hmm                     # *MANAGED_MALLOC*-*known_bug*
+./rtest.py --emulation smoke          # also: regression, extended
+```
+
+#### Benchmarking
+
+`rocsolver-bench` runs any routine in the dispatch table and reports timing:
+
+| Option | Meaning |
+| --- | --- |
+| `-f`, `--function` | Routine to run |
+| `-r`, `--precision` | `s`, `d`, `c`, `z` |
+| `--batch_count`, `-i`/`--iters` | Batch size; timed iterations |
+| `--perf 1` | GPU timing only, no host reference (much faster) |
+| `-v`, `--verify 1` | Compare against the host reference and print the error |
+| `--mem_query 1` | Report the required device workspace instead of running |
+| `--profile N`, `--profile_kernels` | Per-kernel profile logging to depth N |
+| `--alg_mode`, `--hetrd_alg_mode` | Select the GPU-only/hybrid or one-/two-stage algorithm |
+| `--hash 1` | Print deterministic hashes instead of errors |
+
+```bash
+./rocsolver-bench -f geqrf_strided_batched -r d -m 30 -n 30 --lda 30 \
+                  --strideA 900 --strideP 30 --batch_count 100 --perf 1
+```
+
+Output is a two-row `Arguments:` / `Results:` table; `gpu_time_us` is a time in
+microseconds, lower is better. For sweeps, `scripts/perf/perfoptim-suite` runs
+sets of routines across precisions and size classes and writes one CSV per
+routine and precision (`./perfoptim-suite -h`).
+
+#### Build variants
+
+`./install.sh -c` enables the test, benchmark, sample and extra-test targets.
+Flags that change what the tests exercise:
+
+| Flag | Effect |
+| --- | --- |
+| `-g` / `-k` | Debug / RelWithDebInfo. Debug defaults `ARMOR_LEVEL` to 1. |
+| `-n` | Skip the small-size optimized kernels; much faster to compile, not representative for performance. |
+| `--no-sparse` | Build without rocSPARSE. The `refact` tests then `GTEST_SKIP()`; a clean run means skipped coverage, not validated behaviour. |
+| `--address-sanitizer` | ASAN build; see [Sanitizer Coverage](#sanitizer-coverage). |
+| `--codecoverage` | llvm-cov instrumentation; refused in Release. |
+| `--clients-only` | Build the clients against an installed library. |
+| `--cmake-arg` | Pass an argument to CMake, e.g. `-DWERROR=ON`. |
+
+On Windows, `rmake.py` takes the equivalent `-c` / `--clients-only` options.
+
+### Useful environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `ROCSOLVER_TEST_DATA` | Directory holding the sparse CSR test matrices. |
+| `ROCSOLVER_TEST_DEBUG` | Keep temporary log files when a logging test fails. |
+| `HSA_XNACK=1` | Required for the managed-memory (HMM) tests. |
+| `ROCSOLVER_LOG_PATH`, `ROCSOLVER_LOG_TRACE_PATH`, `ROCSOLVER_LOG_BENCH_PATH`, `ROCSOLVER_LOG_PROFILE_PATH` | Logging destinations; see `docs/howto/logging.rst`. |
+| `LLVM_PROFILE_FILE`, `GTEST_LISTENER` | Used by the coverage targets. |
+
+### Adding tests
+
+**A new routine** needs four things: `clients/common/<group>/testing_<r>.hpp`
+(harness) and `testing_<r>.cpp` (instantiation); `clients/gtest/<group>/<r>_gtest.cpp`
+(size ranges and `INSTANTIATE_TEST_SUITE_P` for `checkin_lapack` and
+`daily_lapack`); and an entry in `clients/common/misc/rocsolver_dispatcher.hpp`
+so `rocsolver-bench` can run it. Two CMake lists must be updated by hand: the
+`testing_<r>.cpp` source in `clients/CMakeLists.txt`, and the `<r>_gtest.cpp`
+source in `clients/gtest/CMakeLists.txt`. Missing the second compiles cleanly
+and silently leaves the tests out of `rocsolver-test`.
+
+**A standalone test** (not tied to a routine) is a plain `TEST_F`/`TEST`
+fixture added to the `others_test_source` list in `clients/gtest/CMakeLists.txt`.
+Name the fixture `checkin_misc_<Name>` so a tier selects it, and check
+`test_categories.yaml` if it must also appear in a hand-curated tier such as
+`quick`.
+
+**Formatting.** The repository's `pre-commit` hooks do not cover rocSOLVER
+paths, so run `clang-format -i -style=file <files>` or `scripts/reformat-files`,
+or install the git hooks once with `scripts/install-hooks --get-clang-format`
+(`scripts/uninstall-hooks` removes them).
+
+## Testing Strategy and Layers
+
+### Unit Testing Strategy
+
+rocSOLVER's unit-scoped tests cover library mechanics and the clients' own
+infrastructure rather than numerics, and are a small fraction of the suite:
+
+| Test | Location | What it covers |
+| --- | --- | --- |
+| Infrastructure micro-tests | `clients/gtest/unit/` | The clients' own helpers: `gemm`, `gerand`, `herand`, `syrand`, `hbrand`. |
+| Device memory model | `clients/gtest/memory_model_gtest.cpp` | The rocBLAS device-memory model: size queries, user-owned workspaces. |
+| Logging | `clients/gtest/logging_gtest.cpp` | Trace/bench/profile logging output, driven through `ROCSOLVER_LOG_*` env vars. |
+| ASAN helpers | `clients/gtest/asan_helpers_gtest.cpp` | The `ROCSOLVER_ASAN_VALUE` block-size substitution used under ASAN. |
+| Managed memory (HMM) | `clients/gtest/managed_malloc_gtest.cpp` | Unified/managed allocations. Requires an XNACK-capable device and `HSA_XNACK=1`. |
+
+Argument validation is covered per routine by the bad-argument path of each
+harness (see [Harness function](#harness-function)).
+
+### Integration Testing Strategy
+
+The bulk of the suite. Each routine is run end to end on the GPU, across every
+layout, precision, index type and algorithm it supports, and compared against
+the host reference or validated through a residual, as described under
+[Test patterns](#test-patterns). The tiers exist because this is far too much
+to run per change: `checkin` sizes are chosen to finish within the pre-submit
+budget, `daily` sizes exercise the blocked and multi-kernel paths that only
+appear at scale, and `weekly` covers very large matrices and batch counts.
 
 ### Build-Time Validation
 
@@ -304,61 +438,23 @@ The last two are built only with `-DBUILD_CLIENTS_EXTRA_TESTS=ON`, which
 
 ### Performance and Benchmarking Testing
 
-`rocsolver-bench` runs any routine in the dispatch table standalone and reports
-timing. Key options:
-
-| Option | Meaning |
-| --- | --- |
-| `-f`, `--function` | Routine to run (default `potf2`). |
-| `-r`, `--precision` | `s`, `d`, `c`, `z` (default `s`). |
-| `--batch_count`, `-i`/`--iters` | Batch size; timed iterations (default 10). |
-| `--perf 1` | GPU timing only -- skips the CPU reference, so the run is much faster. |
-| `-v`, `--verify 1` | Compare against the CPU reference and print the error. |
-| `--mem_query 1` | Report the required device workspace instead of running. |
-| `--profile N`, `--profile_kernels` | Per-kernel profile logging to depth N. |
-| `--alg_mode` | 0 = GPU-only, 1 = hybrid (CPU/GPU) where supported. |
-| `--hetrd_alg_mode` | 0 auto / 1 one-stage / 2 two-stage. |
-| `--hash 1` | Print deterministic hashes instead of errors. |
-
-```bash
-./rocsolver-bench -f geqrf_strided_batched -r d -m 30 -n 30 --lda 30 \
-                  --strideA 900 --strideP 30 --batch_count 100 --perf 1
-```
-
-Output is a two-row `Arguments:` / `Results:` table. **`gpu_time_us` is in
-microseconds and lower is better** -- it is a time, not a rate.
-
-For sweeps, `scripts/perf/perfoptim-suite` drives a set of routines across
-precisions and small/medium/large size classes and writes one CSV per
-routine-precision under `rocsolver_customer01_benchmarks/`:
-
-```bash
-cd scripts/perf
-./perfoptim-suite                 # all routines, s and d, all size classes
-./perfoptim-suite geqrf s c small large
-```
-
-Performance is measured on demand by a developer. There is no automated
-performance comparison on pull requests or on a nightly cadence, and no
-performance baseline is stored in the repository; a change's performance impact
-is established by running the benchmark before and after and reporting the
-numbers in the pull request.
-
-The benchmark client's own argument handling and output format are themselves
-tested, by `clients/extras/test_rocsolver_bench.py` (a Python `unittest` suite
-registered with CTest as `test-rocsolver-bench`).
+Performance is measured with `rocsolver-bench` and the `perfoptim-suite` sweeps
+(see [Benchmarking](#benchmarking)). Measurement is on demand: there is no
+automated performance comparison on pull requests or on a nightly cadence, and
+no baseline is stored in the repository. The benchmark client's own argument
+handling and output are tested by `test-rocsolver-bench`.
 
 ## Pre-submit / CI Gates
 
-rocSOLVER is validated by two independent systems. This is the most common
-source of confusion, so it is worth stating plainly: the GitHub checks and the
-internal Jenkins jobs run different filters on different hardware.
+rocSOLVER is validated by two systems: the GitHub checks driven by TheRock, and
+the Math CI jobs defined under `.jenkins/`. They run different filters on
+different hardware.
 
 ### Validation Gates and Ownership
 
 | Validation | Blocking on GitHub? | Where it runs | Owner |
 | --- | --- | --- | --- |
-| Build (Linux, Windows) | Yes | TheRock Multi-Arch CI | TheRock / Math CI |
+| Build (Linux, Windows) | Yes | TheRock Multi-Arch CI | TheRock |
 | `checkin` test subset | Yes | TheRock Multi-Arch CI | rocSOLVER |
 | ASAN build and test | Yes | TheRock Multi-Arch CI ASAN | TheRock / rocSOLVER |
 | PR description policy | Yes | Libraries PR Bot | ROCm repo policy |
@@ -387,14 +483,13 @@ ctest -L '^standard$'    # the checkin tier; also quick, comprehensive, full
 ```
 
 A pull request touching `projects/rocsolver/**` runs **`standard`** -- that is,
-`checkin_*`. Broader sweeps trade depth for breadth: scheduled runs, manual
-dispatch, and changes that do not map to a single project run `quick` instead,
-which is also the default when no tier is requested.
+`checkin_*`. Nightly and other scheduled runs select their tier in the workflow
+definition.
 
 rocSOLVER's side of the contract is `clients/gtest/CMakeLists.txt`, which
 generates one labelled `rocsolver-test_<category>_suite` entry per category in
 `clients/gtest/test_categories.yaml`. It needs the super-repo's `shared/` -- see
-[A sparse checkout needs the super-repo's `shared/`](#a-sparse-checkout-needs-the-super-repos-shared).
+[Troubleshooting](#ctest-categories-are-missing-sparse-checkout).
 
 The installed file holds those six suites only, so `test-rocsolver-dlopen` and
 `test-rocsolver-bench` are not run this way.
@@ -412,7 +507,7 @@ request as well; see [Sanitizer Coverage](#sanitizer-coverage).
 | `debug.groovy` | `./install.sh -c -g` | build only | -- |
 | `staticanalysis.groovy` | -- | format check + static analysis, weekly (`0 1 * * 0`) | -- |
 
-The shared test step (`.jenkins/common.groovy:75`) is:
+The shared test step (`.jenkins/common.groovy`) is:
 
 ```bash
 ./rocsolver-test --gtest_output=xml --gtest_color=yes --gtest_filter=${gfilter}
@@ -454,63 +549,37 @@ directly in the class name instead, e.g. `checkin_misc_LOGGING` in
 resulting gtest name -- a fixture with no `checkin_`/`daily_`/`weekly_` prefix
 compiles and runs, but never in CI.
 
-| Prefix | Instantiations | Meaning |
-| --- | --- | --- |
-| `checkin_lapack` | 197 | Small sizes. Fast enough to gate a pull request. |
-| `daily_lapack` | 197 | Larger sizes, from `large_matrix_size_range`. Nightly. |
-| `weekly_lapack` | 15 | Very large matrices and batch counts. |
-| `known_bug` | 3 | Reproducers for accepted, open defects. Excluded from most runs. |
+| Prefix | Meaning |
+| --- | --- |
+| `checkin_lapack` | Small sizes. Fast enough to gate a pull request. |
+| `daily_lapack` | Larger sizes, from `large_matrix_size_range`. Nightly. |
+| `weekly_lapack` | Very large matrices and batch counts. |
+| `known_bug` | Reproducers for accepted, open defects. Excluded from most runs. |
 
 `clients/gtest/test_categories.yaml` maps those prefixes onto the CTest
 categories that CI selects:
 
 | Category | Patterns | Labels | Timeout |
 | --- | --- | --- | --- |
-| `quick` | 17 named `checkin*` patterns, excluding `*LARFB*` and `*known_bug*` | `quick`, `pre-commit`, `smoke` | 300 s |
+| `quick` | A hand-curated list of `checkin*` patterns, excluding `*LARFB*` and `*known_bug*` | `quick`, `pre-commit`, `smoke` | 300 s |
 | `standard` | `checkin_*` | `standard`, `pr`, `precheckin` | 2700 s |
 | `comprehensive` | `daily_*` | `comprehensive`, `nightly`, `extended` | 25200 s |
 | `full` | `checkin_*`, `daily_*`, `weekly_*` | `full`, `weekly`, `all` | 28800 s |
 | `ffm-quick` / `ffm-full` | 4 patterns -- `STEDC` float, `GETF2` float-complex, `POTF2` double-complex, `GEQR2` double | `ffm-quick` / `ffm-full` | 7200 s |
 
-All categories exclude `*DISABLED*`. The `quick` list is a hand-maintained
-mirror of `quick_tests` in TheRock's `test_rocsolver.py`; the file carries an
-explicit instruction to keep the two in sync until the legacy path is removed.
-
-This table is a snapshot -- `test_categories.yaml` is the contract, and its
-patterns change to satisfy CI needs. `quick` and the `ffm-*` tiers are
-hand-curated allowlists, so a new test is not picked up automatically; if you
-want it selected by a particular tier, check that file directly and update it
-if needed.
-
-Each row above becomes its own CTest entry named
-`rocsolver-test_<category>_suite`, so you can run a tier without retyping its
-filter -- provided the super-repo's `shared/` is in your checkout
-(see [that section](#a-sparse-checkout-needs-the-super-repos-shared); without it
-these entries do not exist):
-
-```bash
-ctest -L '^quick$'                    # by label -- anchored, see note above
-ctest -R rocsolver-test_standard_suite
-```
-
-A third selection mechanism, `rtest.py` driven by `rtest.xml`, predates the CTest
-categories and is still present:
-
-```bash
-./rtest.py -t psdb                    # checkin*-*known_bug*
-./rtest.py -t osdb                    # daily*-*known_bug*
-./rtest.py -t hmm                     # *MANAGED_MALLOC*-*known_bug*
-./rtest.py --emulation smoke          # also: regression, extended
-```
+All categories exclude `*DISABLED*`. `standard`, `comprehensive` and `full`
+are prefix matches, so a correctly named test joins them automatically;
+`quick` and the `ffm-*` tiers are hand-curated allowlists. This table is a
+snapshot -- `test_categories.yaml` is the contract and changes to meet CI
+needs. How the tiers become CTest entries, and how to run one, is under
+[Test categories](#test-categories) and [Running tests](#running-tests).
 
 ### Flaky Tests and Known Bugs
 
 The `known_bug` suite prefix is the quarantine mechanism. A test that reproduces
 an accepted, open defect is instantiated under that prefix instead of
 `checkin_lapack`, which keeps the reproducer in the tree and runnable while
-excluding it from gating runs. There are three today, in
-`clients/gtest/lapack/cholqr_gtest.cpp` and
-`clients/gtest/managed_malloc_gtest.cpp`.
+excluding it from gating runs.
 
 `*known_bug*` is excluded by `rtest.xml` and by the `quick` and `ffm-*`
 categories. The `standard` and `comprehensive` categories exclude only
@@ -518,8 +587,7 @@ categories. The `standard` and `comprehensive` categories exclude only
 patterns, so those suites are not selected there either.
 
 There is no retry-on-failure mechanism, no automatic quarantine, and no
-flakiness dashboard. A test that fails intermittently is handled by hand:
-investigate, and either fix it or move it to `known_bug` with a tracking issue.
+flakiness dashboard.
 
 ### Coverage
 
@@ -533,7 +601,7 @@ make coverage GTEST_FILTER='checkin*'     # also: coverage_cleanup, coverage_ana
 
 This produces `coverage-report/coverage.info` in lcov format, via
 `LLVM_PROFILE_FILE` -> `llvm-profdata merge -sparse` -> `llvm-cov export`
-(`CMakeLists.txt:327-367`). It requires `llvm-profdata` and `llvm-cov`.
+It requires `llvm-profdata` and `llvm-cov`.
 
 A coverage build runs in CI, and Codecov posts a `project/rocSOLVER` check on
 every pull request against the 80% target declared in the super-repo's
@@ -575,9 +643,8 @@ The managed-memory tests additionally require a device supporting HMM and
 
 **AddressSanitizer** is supported and gated. `-DBUILD_ADDRESS_SANITIZER=ON`
 (`install.sh --address-sanitizer`) switches the GPU target list to xnack-enabled
-targets -- `gfx90a:xnack+`, `gfx908:xnack+`, `gfx942:xnack+`, `gfx950:xnack+`
-(`CMakeLists.txt:181-213`) -- and suppresses `_FORTIFY_SOURCE`
-(`cmake/armor-config.cmake:22`).
+targets -- `gfx90a:xnack+`, `gfx908:xnack+`, `gfx942:xnack+`, `gfx950:xnack+` -- and suppresses `_FORTIFY_SOURCE`
+(`cmake/armor-config.cmake`).
 
 ASAN materially changes the library's resource budget, so rocSOLVER adapts to it
 rather than just tolerating it. `library/src/include/asan_helpers.hpp` defines
@@ -592,7 +659,7 @@ ASAN runs on GitHub via `therock-multi-arch-ci-asan.yml`, which triggers on ever
 pull request; TheRock selects a faster host-only ASAN configuration for pull
 request events and the full device-side instrumentation for manual dispatch.
 `therock-multi-arch-ci-asan-nightly.yml` covers the scheduled run. The Jenkins
-ASAN job remains a commented-out TODO (`.jenkins/common.groovy:36`).
+ASAN job remains a commented-out TODO (`.jenkins/common.groovy`).
 
 **ThreadSanitizer, UBSan and MemorySanitizer are not configured** for rocSOLVER
 in either CI system or in the build.
@@ -603,7 +670,7 @@ in either CI system or in the build.
 | --- | --- |
 | `clang-format` | Configured (`.clang-format`). Enforced by the Jenkins `static` and `staticanalysis` jobs (`formatCheck = true`), and by the optional local git hooks. **Not** enforced by GitHub CI. |
 | Jenkins static analysis | Weekly (`staticanalysis.groovy`, Sundays 01:00). The analyzer itself lives in the external rocJenkins shared library. |
-| `pre-commit` | The GitHub `pre-commit` check runs on every pull request, but rocSOLVER paths are listed in the top-level `exclude:` block of the super-repo `.pre-commit-config.yaml`. No hook -- including `clang-format` and the `bandit` security hook -- inspects rocSOLVER files, and the check reports success. The opt-in procedure is in the super-repo `CONTRIBUTING.md`. |
+| `pre-commit` | The GitHub `pre-commit` check runs on every pull request, but rocSOLVER paths are listed in the top-level `exclude:` block of the super-repo `.pre-commit-config.yaml`. No hook -- including `clang-format` -- inspects rocSOLVER files, and the check reports success. The opt-in procedure is in the super-repo `CONTRIBUTING.md`. |
 | `clang-tidy` | No `.clang-tidy` in this project, and rocSOLVER is not in the opted-in library list of `.github/workflows/clang-tidy.yml`. |
 | CodeQL | Scheduled weekly, and configured for Python and GitHub Actions only -- it does not analyze rocSOLVER C++. |
 
@@ -614,31 +681,59 @@ Build with `./install.sh -c`, then run
 before opening a pull request. The full suite is large; filter aggressively
 while developing.
 
-Useful environment variables:
-
-| Variable | Purpose |
-| --- | --- |
-| `ROCSOLVER_TEST_DATA` | Directory holding the sparse CSR test matrices. |
-| `ROCSOLVER_TEST_DEBUG` | Keep temporary log files when a logging test fails. |
-| `HSA_XNACK=1` | Required for the managed-memory (HMM) tests. |
-| `ROCSOLVER_LOG_PATH`, `ROCSOLVER_LOG_TRACE_PATH`, `ROCSOLVER_LOG_BENCH_PATH`, `ROCSOLVER_LOG_PROFILE_PATH` | Logging destinations; see `docs/howto/logging.rst`. |
-| `LLVM_PROFILE_FILE`, `GTEST_LISTENER` | Used by the coverage targets. |
-
 ### Choosing the Right Test Type
 
 | You are... | Do this |
 | --- | --- |
-| Adding a routine | Add `clients/common/<group>/testing_<r>.hpp` and `.cpp`, add `clients/gtest/<group>/<r>_gtest.cpp`, and add the entry to `clients/common/misc/rocsolver_dispatcher.hpp` so it is benchmarkable. Instantiate `checkin_lapack` and `daily_lapack` suites. Two separate, hand-maintained CMake registrations are required: the `testing_<r>.cpp` source goes in `clients/CMakeLists.txt`'s instantiation lists, and the `<r>_gtest.cpp` source goes in `clients/gtest/CMakeLists.txt` -- missing the second leaves the new tests out of `rocsolver-test` and CI even though the code compiles. |
-| Adding a standalone test not tied to one routine | Write a plain `TEST_F`/`TEST` fixture, e.g. `logging_gtest.cpp`, and register it in `clients/gtest/CMakeLists.txt`'s `others_test_source` list. Name the fixture `checkin_misc_<Name>` (per `checkin_misc_LOGGING`) to be selected by any CI gate. Then check `test_categories.yaml` for whether your target tier is an automatic prefix match or a hand-curated allowlist needing an explicit addition. |
+| Adding a routine | See [Adding tests](#adding-tests): harness, instantiation, gtest file, dispatcher entry, and both CMake lists. |
+| Adding a standalone test | See [Adding tests](#adding-tests): a `checkin_misc_<Name>` fixture in `others_test_source`. |
 | Fixing a numerical bug | Add the failing dimensions to that routine's `matrix_size_range` so the reproducer runs in the `checkin` tier. |
 | Fixing an argument-handling bug | Extend the routine's `<r>_checkBadArgs()`. |
-| Changing algorithm selection | Exercise the relevant `--alg_mode` / `--hetrd_alg_mode` path and confirm both paths are covered by a test case. |
-| Making a performance change | Run `rocsolver-bench --perf 1` before and after, and put the numbers in the pull request. |
-| Adding a routine behind a feature flag | Confirm the test asserts `rocblas_status_not_implemented` when the flag is off. |
+| Changing algorithm selection | Confirm both the GPU-only and hybrid (or one- and two-stage) suites cover the change. |
+| Making a performance change | Run `rocsolver-bench --perf 1` before and after. |
+| Adding a routine behind a feature flag | Confirm the harness asserts `rocblas_status_not_implemented` when the flag is off. |
 | Hitting an accepted open defect | Move the reproducer to a `known_bug` suite and link the tracking issue. |
 
 New test cases should be small enough for the `checkin` tier unless they
 genuinely need size -- the `checkin` budget is 45 minutes for the whole suite.
+
+## Troubleshooting
+
+### CMake cannot find LAPACK
+
+By default the clients look for LAPACK in CMake config mode
+(`ROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=ON`), which needs a `LAPACKConfig.cmake`.
+Most distribution packages, Ubuntu's `liblapack-dev` included, do not ship one,
+so configure fails even though a usable LAPACK is installed. Either switch to
+module mode, which also finds an OpenBLAS-provided `liblapack.so`:
+
+```bash
+./install.sh -c --cmake-arg="-DROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=OFF"
+```
+
+or build reference LAPACK from source with `./install.sh -d -c`.
+
+### CTest categories are missing (sparse checkout)
+
+The tier entries are generated by `shared/ctest/TestCategories.cmake` in the
+monorepo, which also needs Python3. From a checkout of `projects/rocsolver/`
+alone the step is skipped silently: configure does not print
+`-- rocSOLVER: YAML-based test categorization`, `ctest -N` lists 3 tests
+instead of 9, and `ctest -L` matches nothing.
+
+```bash
+git sparse-checkout set projects/rocsolver shared
+# reconfigure from a clean CMakeCache.txt, then:
+ctest -N                 # expect 9 tests
+```
+
+### `rocsolver-test` appears to hang at startup
+
+Every invocation, including `--gtest_list_tests`, queries the device and
+initializes rocBLAS before Google Test prints anything after the version
+banner. On an idle node this takes seconds; on a heavily loaded one (for
+example beside a parallel build) it can take minutes with no output. It is not
+hung.
 
 ## Owners and Review Cadence
 
