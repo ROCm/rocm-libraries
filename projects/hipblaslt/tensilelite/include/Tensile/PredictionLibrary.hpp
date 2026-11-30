@@ -318,6 +318,9 @@ namespace TensileLite
                 auto prediction_result = origami::rank_configs(
                     origami_problem, *(pAMDGPU->analyticalHardware), origami_config_list, rank_options);
 
+#if ORIGAMI_ENABLE_NN
+                bool skippedUnscored = false;
+#endif
                 for(const auto& r : prediction_result)
                 {
                     if(r.config.index >= solution_list.size())
@@ -328,7 +331,10 @@ namespace TensileLite
                     // An analytical result has a latency and an NN result has a score. An entry
                     // with neither was not scored by the model, so it only counts as a fallback.
                     if(std::isnan(r.latency) && std::isnan(r.score))
+                    {
+                        skippedUnscored = true;
                         continue;
+                    }
 #endif
                     considerSolution(solution_list[r.config.index].second);
                     if(rv.size() == static_cast<std::size_t>(numSolutions))
@@ -342,8 +348,9 @@ namespace TensileLite
                 // the order rank_configs returned them, which is input order. This is deliberate.
                 // It matches the analytical path, where rank_configs ranks the configs it rejected
                 // when it rejected every candidate, so the caller gets a usable kernel rather
-                // than an empty list.
-                if(rv.empty())
+                // than an empty list. Only needed when the loop above skipped such an entry;
+                // otherwise (analytical mode, for one) it already considered every entry.
+                if(rv.empty() && skippedUnscored)
                 {
                     for(const auto& r : prediction_result)
                     {
