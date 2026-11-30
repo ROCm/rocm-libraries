@@ -3,6 +3,7 @@
 #ifndef ROCKE_INSTANCE_ATTENTION_PAGED_BOUNDS_INTERNAL_H
 #define ROCKE_INSTANCE_ATTENTION_PAGED_BOUNDS_INTERNAL_H
 #include "rocke/arch_target.h"
+#include "rocke/dtypes.h"
 #include "rocke/instance_attention_paged_kv_internal.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
@@ -29,9 +30,17 @@ static inline bool rocke_bounds_geometry(int hd,
     return ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
 }
 
+enum
+{
+    ROCKE_PAGED_METADATA_FAILURE_LANES = 64,
+    ROCKE_PAGED_SEGMENT_LDS_ALIGNMENT = 16
+};
+
 /* Mirror of _validate_paged_segment_lds for admitted fp16/bf16 T32 geometry. */
 static inline bool rocke_bounds_validate_segment_lds(rocke_ir_builder_t* b,
                                                      const char* arch,
+                                                     const char* dtype,
+                                                     int block_m,
                                                      int head_size,
                                                      int tile_size)
 {
@@ -41,7 +50,18 @@ static inline bool rocke_bounds_validate_segment_lds(rocke_ir_builder_t* b,
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "unknown bounded LDS target '%s'", arch);
         return false;
     }
-    const long bytes = ((16L + 3L * tile_size) * head_size * 2L + 64L * 4L + 15L) & ~15L;
+    const rocke_dtype_info_t* element = rocke_dtype_info(dtype);
+    if(element == NULL || element->encoded_bits <= 0 || element->encoded_bits % 8 != 0)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "tiled 3D LDS requires byte-addressable scalar elements");
+        return false;
+    }
+    /* Q, two K tiles, one V tile, and one i32 failure slot per lane. */
+    const long tile_bytes = (block_m + 3L * tile_size) * head_size * (element->encoded_bits / 8);
+    const long failure_bytes = ROCKE_PAGED_METADATA_FAILURE_LANES * sizeof(int32_t);
+    const long align_mask = ROCKE_PAGED_SEGMENT_LDS_ALIGNMENT - 1;
+    const long bytes = (tile_bytes + failure_bytes + align_mask) & ~align_mask;
     if(!rocke_arch_fits_lds(target, bytes))
     {
         rocke_i_set_err(b,
@@ -176,7 +196,8 @@ static inline void rocke_bounds_start(rocke_ir_builder_t* B,
     rocke_value_t* t5 = rocke_b_mul(B, t3, t4);
     rocke_value_t* t6 = rocke_b_add(B, t5, seg);
     state->slot = t6;
-    rocke_value_t* t7 = rocke_bounds_smem_alloc(B, 64, "metadata_failures");
+    rocke_value_t* t7
+        = rocke_bounds_smem_alloc(B, ROCKE_PAGED_METADATA_FAILURE_LANES, "metadata_failures");
     state->failures = t7;
     rocke_value_t* t8 = rocke_b_const_i32(B, 0);
     rocke_bounds_smem_store(B, state->failures, tid, t8);
@@ -336,7 +357,7 @@ static inline rocke_value_t* rocke_bounds_offset(rocke_ir_builder_t* B,
         = rocke_paged_kv_byte_offset(B, physical, row, head, dim, hd, page, heads);
     if(offset == NULL)
         return NULL;
-    rocke_value_t* t30 = rocke_b_const_i32(B, 2147483647);
+    rocke_value_t* t30 = rocke_b_const_i32(B, INT32_MAX);
     rocke_value_t* t31 = rocke_b_select(B, live, offset, t30);
     return t31;
 }

@@ -1112,7 +1112,13 @@ static rocke_kernel_def_t* build_segment_gfx950(rocke_ir_builder_t* b,
             return NULL;
         }
         if(metadata_containment
-           && !rocke_bounds_validate_segment_lds(b, arch, spec->head_size, tile))
+           && !rocke_bounds_validate_segment_lds(
+               b,
+               arch,
+               spec->dtype,
+               rocke_gfx950_unified_attention_3d_tiled_spec_block_m(spec),
+               spec->head_size,
+               tile))
             return NULL;
         if((spec->block_size != 1 && spec->block_size != 16 && spec->block_size != 32
             && spec->block_size != 64)

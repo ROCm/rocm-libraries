@@ -3,6 +3,7 @@
 #ifndef ROCKE_INSTANCE_ATTENTION_PAGED_KV_INTERNAL_H
 #define ROCKE_INSTANCE_ATTENTION_PAGED_KV_INTERNAL_H
 #include "rocke/helper_rocke.helpers.transforms.h"
+#include <stdint.h>
 
 /* Descriptor-only decomposition; the caller owns coordinate validity. */
 static inline bool rocke_paged_kv_split(rocke_ir_builder_t* b,
@@ -130,6 +131,6 @@ static inline rocke_value_t* rocke_paged_kv_offset(rocke_ir_builder_t* b,
         = rocke_paged_kv_byte_offset(b, physical, row, head, dim, hd, page, heads);
     if(offset == NULL)
         return NULL;
-    return rocke_b_select(b, valid, offset, rocke_b_const_i32(b, 0x7fffffff));
+    return rocke_b_select(b, valid, offset, rocke_b_const_i32(b, INT32_MAX));
 }
 #endif

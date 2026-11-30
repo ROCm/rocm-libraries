@@ -54,6 +54,10 @@ def paged_kv_byte_offset(b, physical, row, head, dim, hd, page, heads):
     return offset
 
 
+# Greater than the bounded runtime's maximum buffer resource extent.
+PAGED_KV_OUT_OF_RANGE_OFFSET = 0x7FFFFFFF
+
+
 def paged_kv_offset(
     b, table, seq_base, head, tile, linear, length, hd, page, tile_size, heads
 ):
@@ -72,4 +76,4 @@ def paged_kv_offset(
     page_index, row = paged_kv_page(b, safe_token, page)
     physical = b.global_load(table, b.add(seq_base, page_index), I32, align=4)
     offset = paged_kv_byte_offset(b, physical, row, head, dim, hd, page, heads)
-    return b.select(valid, offset, b.const_i32(0x7FFFFFFF))
+    return b.select(valid, offset, b.const_i32(PAGED_KV_OUT_OF_RANGE_OFFSET))

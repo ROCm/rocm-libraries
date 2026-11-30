@@ -2,9 +2,17 @@
 # SPDX-License-Identifier: MIT
 """Device containment for the versioned one-query paged decode pipeline."""
 
-from rocke.core.ir import I32, PtrType
+from rocke.core.ir import I32, PtrType, type_bytes
 
-from ._attention_paged_kv import paged_kv_byte_offset, paged_kv_page, paged_kv_token
+from ._attention_paged_kv import (
+    PAGED_KV_OUT_OF_RANGE_OFFSET,
+    paged_kv_byte_offset,
+    paged_kv_page,
+    paged_kv_token,
+)
+
+_METADATA_FAILURE_LANES = 64
+_SEGMENT_LDS_ALIGNMENT = 16
 
 
 class PagedBounds:
@@ -27,7 +35,9 @@ class PagedBounds:
             b.mul(b.add(b.mul(seq, b.const_i32(heads)), head), b.const_i32(segments)),
             seg,
         )
-        self.failures = b.smem_alloc(I32, [64], name_hint="metadata_failures")
+        self.failures = b.smem_alloc(
+            I32, [_METADATA_FAILURE_LANES], name_hint="metadata_failures"
+        )
         b.smem_store_vN(self.failures, [tid], b.const_i32(0), 1)
 
     def checked_start(self, seq, head, seg, tid, num_seqs, heads, segments):
@@ -165,7 +175,7 @@ class PagedBounds:
         page_index, row = paged_kv_page(b, safe_token, page)
         physical = self.physical(table, base, page_index, live)
         offset = paged_kv_byte_offset(b, physical, row, head, dim, hd, page, heads)
-        return b.select(live, offset, b.const_i32(0x7FFFFFFF))
+        return b.select(live, offset, b.const_i32(PAGED_KV_OUT_OF_RANGE_OFFSET))
 
 
 def _paged_segment_lds_bytes(spec) -> int:
@@ -176,8 +186,9 @@ def _paged_segment_lds_bytes(spec) -> int:
     if bits % 8:
         raise ValueError("tiled 3D LDS requires byte-addressable scalar elements")
     size = (spec.block_m + 3 * spec.tile_size) * spec.head_size * (bits // 8)
-    size += 64 * 4
-    return (size + 15) & ~15
+    size += _METADATA_FAILURE_LANES * type_bytes(I32)
+    align_mask = _SEGMENT_LDS_ALIGNMENT - 1
+    return (size + align_mask) & ~align_mask
 
 
 def _validate_paged_segment_lds(spec, arch: str) -> None:
