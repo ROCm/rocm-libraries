@@ -622,6 +622,18 @@ def _launch(doc, case):
     return rec, ln, base64.b64decode(ln["kernarg"])
 
 
+def test_a_dry_run_export_builds_no_code_object(exported):
+    """Every launch of a dry-run export carries the stand-in code object, so the
+    export never reached the compiler (the runners must take compile_kernel from
+    rocke.helpers.compile at call time for the stand-in to replace it)."""
+    for layout in ab.LAYOUTS:
+        rec, ln, _ = _launch(exported, f"g01/{layout}")
+        assert (
+            base64.b64decode(ln["hsaco"])
+            == b"dry-run code object " + ln["kernel"].encode()
+        ), layout
+
+
 def test_export_records_the_runners_strides_and_pointer_slots(exported):
     """The kernarg bytes are the tree's own: the twelve trailing i32 strides of a
     served body equal the layout's, and every view's address is a recorded slot."""

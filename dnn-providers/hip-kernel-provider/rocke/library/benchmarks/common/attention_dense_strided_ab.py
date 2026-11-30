@@ -134,7 +134,6 @@ __all__ = [
     "export_arm",
     "export_case",
     "identities_equal",
-    "kernarg_layout",
     "kv_segments_rule",
     "layout_plan",
     "load_export",
@@ -653,7 +652,6 @@ class SentinelView:
     ``data_ptr()``, ``device``), at a sentinel address: nothing is behind it, and no
     device either (``device`` is None)."""
 
-    is_cuda = True
     device = None
 
     def __init__(
@@ -678,21 +676,6 @@ class SentinelView:
         return self._stride == (s * h * d, h * d, d, 1)
 
 
-def kernarg_layout(signature: Sequence[dict[str, str]]) -> list[tuple[str, str, int]]:
-    """``(name, type, offset)`` of every kernel argument, at its natural alignment
-    (the layout ``rocke.runtime.packing`` packs)."""
-    from rocke.runtime.packing import SCALAR_ARG_FORMATS
-
-    out, off = [], 0
-    for arg in signature:
-        ty = str(arg["type"])
-        size, align = (8, 8) if ty.startswith("ptr<") else SCALAR_ARG_FORMATS[ty][1:]
-        off += (-off) % align
-        out.append((str(arg["name"]), ty, off))
-        off += size
-    return out
-
-
 def locate_pointer_slots(
     signature: Sequence[dict[str, str]],
     values: dict[str, Any],
@@ -706,12 +689,13 @@ def locate_pointer_slots(
     allocated itself; equal addresses share a group, numbered through ``workspace``,
     which is shared by all launches of a case). Asserts that each slot holds the
     address the runner was given and that no sentinel sits anywhere else."""
-    from rocke.runtime.packing import device_pointer
+    from rocke.runtime.packing import device_pointer, kernarg_slots
 
     slots, taken = [], set()
-    for name, ty, off in kernarg_layout(signature):
-        if not ty.startswith("ptr<"):
+    for slot in kernarg_slots(signature):
+        if not slot.type.startswith("ptr<"):
             continue
+        name, off = slot.name, slot.offset
         ptr = device_pointer(values[name])
         if struct.unpack_from("<Q", kernarg, off)[0] != ptr:
             raise AssertionError(f"kernarg {name} at {off} is not the address given")
@@ -844,7 +828,9 @@ class _Capture:
 def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     """Route every kernel launch of the runner into a :class:`_Capture` (and with
     ``dry_run`` replace the compiler by a stand-in that returns a placeholder code
-    object), restoring everything on exit."""
+    object), restoring everything on exit. Use it in a process of its own (the
+    export command): launchers the runners cache inside the scope keep the
+    recorder's handles."""
     import rocke.helpers.compile as rcompile
     import rocke.runtime.launcher as rlauncher
 
@@ -858,7 +844,7 @@ def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     real_compile = rcompile.compile_kernel
 
     def call(self: Any, values: Mapping[str, Any], *, config: Any) -> Any:
-        cap._call = {"signature": self._signature, "values": dict(values)}
+        cap._call = {"signature": self.signature, "values": dict(values)}
         return real_call(self, values, config=config)
 
     def stand_in(kernel: Any, **_: Any) -> types.SimpleNamespace:
