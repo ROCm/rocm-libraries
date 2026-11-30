@@ -373,6 +373,7 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 set(_ROCKE_LIBRARY_DSA_TEST_RELPATHS
     "tests/library/tests/test_dsa_indexer_gfx942_spec.py"
     "tests/library/tests/test_dsa_indexer_golden.py"
+    "tests/library/tests/test_dsa_topk_spec.py"
     "tests/library/tests/dispatch/dsa/test_gfx942_wiring.py"
     "tests/library/tests/dispatch/dsa/test_gfx950_wiring.py")
 set(_ROCKE_LIBRARY_DSA_TESTS "")
