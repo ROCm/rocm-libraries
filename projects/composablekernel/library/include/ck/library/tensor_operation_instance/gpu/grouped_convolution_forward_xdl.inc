@@ -1048,20 +1048,6 @@ void add_device_grouped_conv2d_fwd_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk_f16_in
                                                                 PassThrough,
                                                                 PassThrough>>>& instances);
 
-void add_device_grouped_conv2d_fwd_wavelet_xdl_tuned_v1_nhwgc_gkyxc_nhwgk_f16_instances_part2(
-    std::vector<std::unique_ptr<DeviceGroupedConvFwdMultipleABD<2,
-                                                                NHWGC,
-                                                                GKYXC,
-                                                                Empty_Tuple,
-                                                                NHWGK,
-                                                                F16,
-                                                                F16,
-                                                                Empty_Tuple,
-                                                                F16,
-                                                                PassThrough,
-                                                                PassThrough,
-                                                                PassThrough>>>& instances);
-
 #endif
 
 } // namespace instance

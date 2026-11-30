@@ -37,30 +37,7 @@ template <index_t NDimSpatial,
           ConvolutionBackwardWeightSpecialization ConvSpec>
 using device_grouped_conv_bwd_weight_wavelet_xdl_tuned_v1_f16_instances_part1 = std::tuple<
     // clang-format off
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 64, 32, 64, 256, 8, 16, 16, 2, 4, S<16, 4, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 16, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 256, 64, 64, 256, 8, 16, 16, 2, 2, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 2, 1, S<1, 64, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 64, 64, 512, 8, 16, 16, 2, 4, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 32, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 64, 64, 128, 8, 16, 16, 2, 4, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 32, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 512, 128, 64, 256, 8, 16, 16, 2, 2, S<4, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 2, 1, S<1, 128, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 128, 64, 256, 8, 16, 16, 4, 4, S<4, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 32, 1, 4>, 8, F16, F16, 1, true, true, true>,
     DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 32, 64, 256, 8, 16, 16, 2, 2, S<16, 4, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 2, 1, S<1, 32, 1, 4>, 8, F16, F16, 1, true, true, true>
-    // clang-format on
-    >;
-
-template <index_t NDimSpatial,
-          typename ALayout,
-          typename BLayout,
-          typename ELayout,
-          ConvolutionBackwardWeightSpecialization ConvSpec>
-using device_grouped_conv_bwd_weight_wavelet_xdl_tuned_v1_f16_instances_part2 = std::tuple<
-    // clang-format off
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 256, 128, 64, 256, 8, 16, 16, 2, 4, S<4, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 64, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 512, 256, 128, 128, 8, 16, 16, 2, 8, S<2, 32, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<4, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 128, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 256, 64, 64, 128, 8, 16, 16, 2, 2, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 2, 1, S<1, 64, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 64, 64, 256, 8, 16, 16, 2, 4, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<8, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 32, 1, 4>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 512, 128, 32, 128, 128, 8, 16, 16, 2, 4, S<16, 4, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<4, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 16, 1, 8>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 256, 256, 32, 128, 128, 8, 16, 16, 2, 2, S<8, 4, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<2, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 2, 1, S<1, 32, 1, 8>, 8, F16, F16, 1, true, true, true>,
-    DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3<NDimSpatial, ALayout, BLayout, ELayout, F16, F16, F16, float, PassThrough, PassThrough, PassThrough, ConvSpec, 1, 256, 256, 64, 128, 128, 8, 16, 16, 2, 4, S<4, 8, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, S<2, 16, 8>, S<0, 2, 1>, S<0, 2, 1>, 1, 8, 8, 1, 1, 2, S<1, 32, 1, 8>, 8, F16, F16, 1, true, true, true>
     // clang-format on
     >;
 
