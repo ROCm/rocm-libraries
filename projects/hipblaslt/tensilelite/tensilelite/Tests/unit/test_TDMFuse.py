@@ -510,7 +510,7 @@ class Stub:
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
                      "removeStaggerIncs", "graIncrementMask", "releaseGlobalReadIncsSgprsAfterTdmWaveSep",
                      "hplrMasksLoopIncrement", "hplrLastIterCompare",
-                     "_emitTdmWaveSetSkipSCC"):
+                     "_emitTdmWaveSetSkipSCC", "tileReg"):
             fn = getattr(KernelWriterAssembly, name, None)
             if fn is not None:
                 setattr(self, name, fn.__get__(self, Stub))
