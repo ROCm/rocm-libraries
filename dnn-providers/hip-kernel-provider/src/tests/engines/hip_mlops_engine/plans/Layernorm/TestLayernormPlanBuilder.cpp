@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <gtest/gtest.h>
 #include <hipdnn_frontend/Types.hpp>
+#include <memory>
 
 #include "hip_kernel_provider_common/HipDeviceUtils.hpp"
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -96,7 +97,7 @@ protected:
 
 TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsTrueForValidInferenceGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -105,7 +106,7 @@ TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsTrueForValidInferenceGraph)
 
 TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
         {588, 196, 14, 1},
         {1, 3, 14, 14},
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -119,11 +120,57 @@ TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabled
 
 TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsTrueForValidBpropGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+// ============================================================================
+// isApplicable - launch thread limit
+// ============================================================================
+
+// Layernorm launches outerSize * stride blocks of 1024 threads, which must stay below 2^32
+// threads, so the largest accepted outer size is 2^22 - 1.
+TEST_F(TestLayernormPlanBuilder, IsApplicableFpropAcceptsOuterSizeBelowThreadLimit)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
+        {4, 1, 1, 1}, {4194303, 4, 1, 1});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestLayernormPlanBuilder, IsApplicableFpropDeclinesOuterSizeAtThreadLimit)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
+        {4, 1, 1, 1}, {4194304, 4, 1, 1});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestLayernormPlanBuilder, IsApplicableBpropAcceptsOuterSizeBelowThreadLimit)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
+        {4, 1, 1, 1}, {4194303, 4, 1, 1});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+TEST_F(TestLayernormPlanBuilder, IsApplicableBpropDeclinesOuterSizeAtThreadLimit)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
+        {4, 1, 1, 1}, {4194304, 4, 1, 1});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
 }
 
 // ============================================================================
@@ -134,6 +181,7 @@ TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsFalseForTwoNodeGraph)
 {
     const MockGraph mockGraph;
     EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(2));
+    EXPECT_CALL(mockGraph, getGraph()).Times(::testing::AnyNumber());
     // nodeWrappers is only used in an all_of check which will pass when it's empty
     std::vector<std::unique_ptr<INodeWrapper>> nodeWrappers;
     EXPECT_CALL(mockGraph, nodeWrappers()).WillRepeatedly(::testing::ReturnRef(nodeWrappers));
@@ -143,9 +191,92 @@ TEST_F(TestLayernormPlanBuilder, IsApplicableReturnsFalseForTwoNodeGraph)
     EXPECT_FALSE(applicable);
 }
 
+using PointwiseMode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+
+struct ActivationCase
+{
+    bool isBwd;
+    PointwiseMode mode;
+    flatbuffers::Optional<float> slope;
+};
+
+class TestLayernormFusionPlanBuilder : public TestLayernormPlanBuilder,
+                                       public ::testing::WithParamInterface<ActivationCase>
+{
+};
+
+TEST_P(TestLayernormFusionPlanBuilder, DeclinesIdentityReluAndLeakyReluFusion)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    const auto& testCase = GetParam();
+    const auto original
+        = testCase.isBwd ? createValidLayernormBwdGraph() : createValidLayernormFpropGraph();
+    const auto nativeGraph = UnPackGraph(original.GetBufferPointer());
+    auto& normNode = *nativeGraph->nodes[0];
+    const auto intermediateUid
+        = testCase.isBwd ? normNode.attributes.AsLayernormBackwardAttributes()->dy_tensor_uid
+                         : normNode.attributes.AsLayernormAttributes()->y_tensor_uid;
+    const auto intermediate
+        = std::find_if(nativeGraph->tensors.begin(),
+                       nativeGraph->tensors.end(),
+                       [&](const auto& tensor) { return tensor->uid == intermediateUid; });
+    ASSERT_NE(intermediate, nativeGraph->tensors.end());
+    auto ioTensor = std::make_unique<TensorAttributesT>(**intermediate);
+    for(const auto& tensor : nativeGraph->tensors)
+    {
+        ioTensor->uid = std::max(ioTensor->uid, tensor->uid + 1);
+    }
+    ioTensor->name = "activation_io";
+    ioTensor->virtual_ = false;
+    (*intermediate)->virtual_ = true;
+
+    PointwiseAttributesT activation;
+    activation.operation = testCase.mode;
+    activation.relu_lower_clip_slope = testCase.slope;
+    activation.in_0_tensor_uid = testCase.isBwd ? ioTensor->uid : intermediateUid;
+    activation.out_0_tensor_uid = testCase.isBwd ? intermediateUid : ioTensor->uid;
+    if(testCase.isBwd)
+    {
+        activation.in_1_tensor_uid
+            = normNode.attributes.AsLayernormBackwardAttributes()->x_tensor_uid;
+    }
+    nativeGraph->tensors.push_back(std::move(ioTensor));
+    auto activationNode = std::make_unique<NodeT>();
+    activationNode->name = "activation";
+    activationNode->compute_data_type = DataType::FLOAT;
+    activationNode->attributes.Set(activation);
+    if(testCase.isBwd)
+    {
+        nativeGraph->nodes.insert(nativeGraph->nodes.begin(), std::move(activationNode));
+    }
+    else
+    {
+        nativeGraph->nodes.push_back(std::move(activationNode));
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, nativeGraph.get()));
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    UnsupportedFusion,
+    TestLayernormFusionPlanBuilder,
+    ::testing::Values(ActivationCase{false, PointwiseMode::IDENTITY, flatbuffers::nullopt},
+                      ActivationCase{true, PointwiseMode::IDENTITY, flatbuffers::nullopt},
+                      ActivationCase{false, PointwiseMode::RELU_FWD, flatbuffers::nullopt},
+                      ActivationCase{true, PointwiseMode::RELU_BWD, flatbuffers::nullopt},
+                      ActivationCase{false, PointwiseMode::RELU_BWD, flatbuffers::nullopt},
+                      ActivationCase{true, PointwiseMode::RELU_FWD, flatbuffers::nullopt},
+                      ActivationCase{false, PointwiseMode::RELU_FWD, 0.1f},
+                      ActivationCase{true, PointwiseMode::RELU_BWD, 0.1f},
+                      ActivationCase{false, PointwiseMode::RELU_FWD, 0.0f},
+                      ActivationCase{true, PointwiseMode::RELU_BWD, 0.0f}));
+
 TEST_F(TestLayernormPlanBuilder, IsNotApplicableForBatchnormGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -154,7 +285,7 @@ TEST_F(TestLayernormPlanBuilder, IsNotApplicableForBatchnormGraph)
 
 TEST_F(TestLayernormPlanBuilder, IsNotApplicableForNonF32ComputeType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph(
         {150528, 50176, 224, 1},
         {1, 3, 224, 224},
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -173,7 +304,7 @@ TEST_F(TestLayernormPlanBuilder, BuildPlanSetsPlanForSingleFpropNode)
 {
     setupFpropMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -186,7 +317,7 @@ TEST_F(TestLayernormPlanBuilder, BuildPlanSetsPlanForSingleBpropNode)
 {
     setupBpropMockCompileChain();
 
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     Context ctx;
@@ -201,7 +332,7 @@ TEST_F(TestLayernormPlanBuilder, BuildPlanSetsPlanForSingleBpropNode)
 
 TEST_F(TestLayernormPlanBuilder, GetMaxWorkspaceSizeFpropReturnsZero)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const Settings settings;
@@ -213,7 +344,7 @@ TEST_F(TestLayernormPlanBuilder, GetMaxWorkspaceSizeBpropReturnsZero)
 {
     SKIP_IF_NO_DEVICES(); // Backward branch of getMaxWorkspaceSize requires a device
 
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const Settings settings;
@@ -226,10 +357,10 @@ TEST_F(TestLayernormPlanBuilder, GetMaxWorkspaceSizeBpropParallelReturnsNonzero)
     SKIP_IF_NO_DEVICES(); // Backward branch of getMaxWorkspaceSize requires a device
 
     // The answer is dependent on the number of multiprocessors
-    auto multiProcessorCount = static_cast<int64_t>(
+    const auto multiProcessorCount = static_cast<int64_t>(
         hip_kernel_provider_common::getDeviceProperties(_dummyHandle.getStream())
             .multiProcessorCount);
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
         {3072 * multiProcessorCount, 1024 * multiProcessorCount, 32, 1},
         {4, 3, 32 * multiProcessorCount, 32});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
@@ -247,9 +378,9 @@ TEST_F(TestLayernormPlanBuilder, GetMaxWorkspaceSizeBpropWithoutOptionalTensorsR
 
     const std::vector<int64_t> strides{150528, 50176, 224, 1};
     const std::vector<int64_t> dims{2, 3, 224, 224};
-    auto builderWithStats = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
+    const auto builderWithStats = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
         strides, dims, true, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT);
-    auto builderWithoutStats = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
+    const auto builderWithoutStats = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph(
         strides, dims, false, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWithStats(
         builderWithStats.GetBufferPointer(), builderWithStats.GetSize());
@@ -271,22 +402,160 @@ TEST_F(TestLayernormPlanBuilder, GetMaxWorkspaceSizeBpropWithoutOptionalTensorsR
 
 TEST_F(TestLayernormPlanBuilder, GetCustomKnobsReturnsEmptyFprop)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
+    const auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
     EXPECT_TRUE(knobs.empty());
 }
 
 TEST_F(TestLayernormPlanBuilder, GetCustomKnobsReturnsEmptyBprop)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
+    const auto knobs = _planBuilder.getCustomKnobs(_dummyHandle, graph);
     EXPECT_TRUE(knobs.empty());
+}
+
+// ============================================================================
+// isApplicable - graphs the kernels cannot serve
+// ============================================================================
+
+TEST_F(TestLayernormPlanBuilder, ElementCountAtTheKernelIndexLimit)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        // Forward is bounded by the element index. Backward's LayernormBwdScaleBias launches
+        // ceil(columns / 1024) blocks of 1024 threads, so its last column count whose launch stays
+        // below 2^32 threads is 2^32 - 1024.
+        const int64_t lastFitting = backward ? (int64_t{1} << 32) - 1024 : int64_t{UINT32_MAX} - 1;
+        for(const auto [columns, expected] : {std::pair{lastFitting, true},
+                                              std::pair{lastFitting + 1, false},
+                                              std::pair{int64_t{UINT32_MAX}, false},
+                                              std::pair{(int64_t{1} << 32) + 1, false}})
+        {
+            SCOPED_TRACE(columns);
+            const std::vector<int64_t> dims{1, 1, 1, columns};
+            const std::vector<int64_t> strides{columns, columns, columns, 1};
+            const auto builder = backward ? createValidLayernormBwdGraph(strides, dims)
+                                          : createValidLayernormFpropGraph(strides, dims);
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_EQ(_planBuilder.isApplicable(_dummyHandle, graph), expected);
+        }
+    }
+}
+
+TEST_F(TestLayernormPlanBuilder, DeclinesAVirtualKernelBuffer)
+{
+    const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
+        {"forward", {"x", "y", "scale", "bias"}},
+        {"backward", {"dy", "x", "dx", "scale", "dscale", "dbias", "mean", "inv_variance"}},
+    };
+    for(const auto& [direction, names] : cases)
+    {
+        for(const auto& name : names)
+        {
+            SCOPED_TRACE(direction);
+            SCOPED_TRACE(name);
+            const auto builder
+                = mutateGraph(direction == "forward" ? createValidLayernormFpropGraph()
+                                                     : createValidLayernormBwdGraph(),
+                              [&name](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+                                  for(const auto& tensor : graph.tensors)
+                                  {
+                                      if(tensor->name == name)
+                                      {
+                                          tensor->virtual_ = true;
+                                      }
+                                  }
+                              });
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph));
+        }
+    }
+}
+
+TEST_F(TestLayernormPlanBuilder, DeclinesAnEpsilonTheGraphDoesNotResolve)
+{
+    // The plan resolves epsilon as a scalar operand when it is built: a uid the graph lacks and
+    // a non-runtime tensor with no baked value have nothing to resolve.
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        const auto base = [backward] {
+            return backward ? createValidLayernormBwdGraph() : createValidLayernormFpropGraph();
+        };
+        const auto epsilonUid = [backward](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+            auto* node = graph.nodes.at(0).get();
+            return backward ? node->attributes.AsLayernormBackwardAttributes()
+                                  ->epsilon_tensor_uid.value()
+                            : node->attributes.AsLayernormAttributes()->epsilon_tensor_uid;
+        };
+
+        {
+            const auto builder = base();
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            ASSERT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+        }
+        {
+            const auto builder
+                = mutateGraph(base(), [&](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+                      const auto uid = epsilonUid(graph);
+                      for(const auto& tensor : graph.tensors)
+                      {
+                          if(tensor->uid == uid)
+                          {
+                              tensor->value.Reset();
+                          }
+                      }
+                  });
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph)) << "valueless epsilon";
+        }
+        {
+            const auto builder
+                = mutateGraph(base(), [&](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+                      auto* node = graph.nodes.at(0).get();
+                      if(backward)
+                      {
+                          node->attributes.AsLayernormBackwardAttributes()->epsilon_tensor_uid
+                              = 9999;
+                      }
+                      else
+                      {
+                          node->attributes.AsLayernormAttributes()->epsilon_tensor_uid = 9999;
+                      }
+                  });
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_FALSE(_planBuilder.isApplicable(_dummyHandle, graph)) << "unknown uid";
+        }
+    }
+}
+
+TEST_F(TestLayernormPlanBuilder, AcceptsABakedOrRuntimeEpsilon)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        const auto builder = mutateGraph(backward ? createValidLayernormBwdGraph()
+                                                  : createValidLayernormFpropGraph(),
+                                         [](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+                                             for(const auto& tensor : graph.tensors)
+                                             {
+                                                 if(tensor->name == "epsilon")
+                                                 {
+                                                     tensor->value.Reset();
+                                                     tensor->is_runtime_pass_by_value = true;
+                                                 }
+                                             }
+                                         });
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(_planBuilder.isApplicable(_dummyHandle, graph));
+    }
 }
 
 } // namespace hip_kernel_provider::layernorm::test

@@ -93,6 +93,14 @@ compilation::KpackModuleCache& flydslSdpaCdnaDualwaveKpackModuleCache();
 compilation::KpackModuleCache& flydslSdpaCdnaDecodeKpackModuleCache();
 
 compilation::KpackModuleCache& gfx950AttentionDenseKpackModuleCache();
+compilation::KpackModuleCache& gfx950ConvDgradAotKpackModuleCache();
+compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache();
+compilation::KpackModuleCache& gfx942AttentionUnified3dKpackModuleCache();
+compilation::KpackModuleCache& gfx950AttentionUnified2DKpackModuleCache();
+compilation::KpackModuleCache& gfx950AttentionUnified3DKpackModuleCache();
+compilation::KpackModuleCache& gfx942AttentionUnified2DKpackModuleCache();
+compilation::KpackModuleCache& gfx950ConvFwdAotKpackModuleCache();
+compilation::KpackModuleCache& gfx942AttentionDenseKpackModuleCache();
 
 /// What a kpack kernel needs to be loaded again for another device, or read again for a
 /// save: the archive it was resolved to, the entry inside it, and the declared digest the
@@ -496,7 +504,7 @@ private:
     void applyGeometryToResolved() const
     {
         const std::lock_guard<std::mutex> lock(_memo->mutex);
-        for(auto& entry : _memo->byOrdinal)
+        for(const auto& entry : _memo->byOrdinal)
         {
             applyGeometry(*entry.second.kernel);
         }
@@ -526,7 +534,8 @@ private:
     compilation::IRunnableKernel& storeResolved(int deviceOrdinal, Resolved resolved) const
     {
         requireLoaded(deviceOrdinal, resolved);
-        auto& entry = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
+        const auto& entry
+            = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
         return *entry.kernel;
     }
 

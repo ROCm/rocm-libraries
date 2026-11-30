@@ -14,6 +14,7 @@
 
 #include <hipdnn_test_sdk/utilities/GbdtModelTestBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
+#include <hipdnn_test_sdk/utilities/UhdFeatureRows.hpp>
 
 #include <gtest/gtest.h>
 
@@ -359,7 +360,8 @@ TEST(TestTreeDataAdapterSplitLeaf, GroupedModelsRankTheSameEitherWay)
     {
         rows[i][5] = static_cast<double>(i % 2);
     }
-    EXPECT_EQ(splitLeaf->scoreBatch(rows), nodeArrays->scoreBatch(rows));
+    EXPECT_EQ(hipdnn_test_sdk::utilities::scoreRows(*splitLeaf, rows).raw,
+              hipdnn_test_sdk::utilities::scoreRows(*nodeArrays, rows).raw);
 }
 
 namespace
@@ -382,7 +384,7 @@ std::string refusal(const Builder::SplitLeafSpec& tree,
                     const std::vector<double>& table = {0.5, 1.5},
                     std::optional<fb::RealArray> tableTag = std::nullopt)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     Builder builder;
     builder.setNumFeatures(2).setFeaturesHash(HASH).setThresholdTable(table).addSplitLeafTree(tree);
