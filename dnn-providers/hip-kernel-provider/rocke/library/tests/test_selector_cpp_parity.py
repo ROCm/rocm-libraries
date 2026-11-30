@@ -10,7 +10,8 @@ name.
 
 The binding takes a ``UnifiedAttentionProblem`` as a dict, and its C struct has
 no member for some of the dataclass's fields. A problem that sets one of those
-is refused rather than selected as if the field were at its default.
+is refused rather than selected as if the field were at its default, and a
+non-bool flag the dataclass refuses is refused with its ValueError text.
 
 Needs the ``rocke_engine`` binding (a source build with ``-DROCKE_BUILD_PYBIND=ON``
 on ``PYTHONPATH``); skipped without it.
@@ -24,8 +25,10 @@ from typing import NamedTuple
 from unittest import mock
 
 import kernels.common.attention_unified as _au
+import numpy as np
 import pytest
 from kernels import UnifiedAttentionProblem
+from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 rocke_engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
@@ -158,9 +161,18 @@ def _unported_d256_fast_route(problem: UnifiedAttentionProblem) -> bool:
     C++ tiled-2D twin cannot build the route's Q-direct-register path
     (``platform/dsl_docs/development/known_gaps.md``). Until both are ported,
     these problems must differ, so the check fails as soon as the C++ selector
-    starts matching and this exception can be deleted.
+    starts matching and this exception can be deleted. They may differ only in
+    :data:`_D256_FAST_ROUTE_FIELDS`.
     """
     return _au._d256_gfx950_fast(problem, ARCH)
+
+
+#: The fields the D256 fast route may set differently in the two selectors:
+#: the launch geometry the Python selector narrows beyond the tile size, and
+#: every knob of its override. Any other field must still match.
+_D256_FAST_ROUTE_FIELDS = frozenset(
+    {"num_warps", "block_m_per_warp", *_au._d256_gfx950_spec_overrides()}
+)
 
 
 def _check_parity(problems) -> dict:
@@ -174,6 +186,13 @@ def _check_parity(problems) -> dict:
         if _unported_d256_fast_route(problem):
             if not differences:
                 expected_divergence_now_matches.append(problem)
+            outside = {
+                name: values
+                for name, values in differences.items()
+                if name not in _D256_FAST_ROUTE_FIELDS
+            }
+            if outside:
+                unexpected.append((problem, outside))
         elif differences:
             unexpected.append((problem, differences))
     assert not unexpected, (
@@ -241,3 +260,20 @@ def test_binding_refuses_fields_the_c_problem_cannot_carry(field, value):
     assert _python_spec(problem) != _python_spec(COMBO)
     with pytest.raises(ValueError, match=rf"{field}={value}: .*cannot carry this"):
         _cpp_spec(problem)
+
+
+@pytest.mark.parametrize("flag", ["emit_lse", "use_additive_bias"])
+@pytest.mark.parametrize("bad", ["false", 1, None, np.bool_(True)])
+def test_binding_refuses_a_non_bool_problem_flag_like_python(flag, bad):
+    """The problem refuses a non-bool flag; the binding, reading the same dict,
+    refuses it with the same text rather than read ``1`` as true."""
+    with pytest.raises(ValueError) as python_refusal:
+        replace(COMBO, **{flag: bad})
+    assert str(python_refusal.value) == bool_flag_refusal(
+        flag, bad, what="UnifiedAttentionProblem"
+    )
+    with pytest.raises(ValueError) as cpp_refusal:
+        rocke_engine.gfx950_attn_tiled_spec_from_problem(
+            {**asdict(COMBO), flag: bad}, ARCH
+        )
+    assert str(cpp_refusal.value) == str(python_refusal.value)
