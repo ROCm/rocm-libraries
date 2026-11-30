@@ -377,7 +377,7 @@ INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          Combine(ValuesIn(large_batch_matrix_size_range),
                                  ValuesIn(large_batch_n_size_range)));
 
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          GEQLF_LARGE_BATCH,
                          Combine(ValuesIn(large_batch_matrix_size_range),
                                  ValuesIn(large_batch_n_size_range)));
