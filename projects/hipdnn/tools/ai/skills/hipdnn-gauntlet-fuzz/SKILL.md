@@ -36,7 +36,7 @@ Sources this skill drives (read the parts a stage names, not all of them):
 | `dnn-providers/integration-tests/gauntlet/` | `run_gauntlet_fuzz.py`, `analyze_runs.py`, `collect_report.py`, `tools/sdpa_bwd_aotriton_check.py`, `generators/`, `spaces/` |
 | `projects/hipdnn/docs/ai-rules.md` | project rules |
 | `projects/hipdnn/tools/ai/skills/hipdnn-superbuild/SKILL.md` | building hipDNN and its providers |
-| `scripts/` (this skill) | `ledger.py` (IDs, ledger, gates), `calibration_rows.py`, `calibration_report.py`, `class_check.py`, `triage_wrong.py`, `make_variant_space.py` |
+| `scripts/` (this skill) | `ledger.py` (IDs, ledger, gates), `baseline_check.py`, `calibration_rows.py`, `calibration_report.py`, `class_check.py`, `triage_wrong.py`, `make_variant_space.py` |
 
 ## Entry contract
 
@@ -46,7 +46,7 @@ Ask for what is missing; record it in `PIN.md` ([RUNBOOK.md](RUNBOOK.md) *Pin*):
 |---|---|
 | Target | A PR number (base vs PR), or an engine id alone (one build, no baseline: every WRONG or CRASH is a finding to explain) |
 | Arch | Every arch the change touches. Name the SKU for gfx942 (MI300X, MI325X and MI308X have different kernel objects). Know which machine runs each arch before you start |
-| Ops | Forward, backward, norm, ... when the engine serves several |
+| Ops | Which of the engine's operations to fuzz (forward, backward, norm, ...), by name as in `integration-test-bundles/quick/`. Default: every op the engine serves. A selection scopes every stage: Baseline, Partition, Spaces, Fuzz and the report cover only those ops |
 | Budget | Fuzz minutes per run (`--time-budget`), and the GPU time the user approves |
 | GPU access | How to run a command on a GPU of each arch. This skill has no machine-reservation tooling: the user supplies the way in, and approves the plan once as a whole |
 | Subagents | The most subagents to run at once (default 8), if the agent host has any. Without subagents, run each lane yourself in turn |

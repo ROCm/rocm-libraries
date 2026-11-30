@@ -7,7 +7,7 @@ Each stage ends in a **Gate:**; do not start the next stage until it holds. Move
 
 ```mermaid
 flowchart LR
-  Pin --> Orient --> Partition --> Search[Search lanes] --> Decide --> Spaces --> Build[Build + smoke] --> Calibrate
+  Pin --> Orient --> Baseline --> Partition --> Search[Search lanes] --> Decide --> Spaces --> Build[Build + smoke] --> Calibrate
   Calibrate --> Fuzz --> Group[Analyze + group] --> Triage[Triage lanes] --> Verify --> Report --> Iterate
   Iterate -.next round.-> Orient
 ```
@@ -15,8 +15,9 @@ flowchart LR
 Round directory `R = <run-dir>/pr<N>/r<k>/`:
 
 ```
-R/PIN.md  dispatch-context.md  dispatch.tsv  ID-MAP.md  DECISIONS.md  CALIBRATION.md  groups.tsv  FINDINGS.md  NOTES.md  ISSUES.md
+R/PIN.md  BASELINES.md  dispatch-context.md  dispatch.tsv  ID-MAP.md  DECISIONS.md  CALIBRATION.md  groups.tsv  FINDINGS.md  NOTES.md  ISSUES.md
 R/lanes/<LANE>.md   R/triage/<LANE>.md   R/verify/<ID>.md   R/report/ (collect_report.py output)   R/stage/ (scripts and TOMLs used)
+R/stage/baselines/ (baseline spaces this round built or extended, for the user to keep)
 <run-dir>/engines/<engine-slug>/BRIEF.md  LEDGER.md      (the engine record, across PRs)
 ```
 
@@ -25,6 +26,9 @@ R/lanes/<LANE>.md   R/triage/<LANE>.md   R/verify/<ID>.md   R/report/ (collect_r
 1. For a PR: read its description, changed files and base (`gh pr view <N> -R ROCm/rocm-libraries --json
    files,body,baseRefName,headRefOid`). `files` truncates at 100 (binary kernels): also read `git diff --stat` after the merge. Find
    the engine id (the `--test-engine` form), every arch, and the ops.
+   **Op selection.** The user may name the ops to fuzz (SKILL.md *Entry contract*); else take every op the engine serves. Write the
+   list in `PIN.md` as `Ops:`, spelled as the directories under `integration-test-bundles/quick/`. From here on, every stage and
+   every filter covers only those ops: `--filter '^(<Op1>|<Op2>)/'`; lanes are told the list in `dispatch-context.md`.
 2. **Does the engine exist on base for that arch?** A port to a new arch has no baseline there: base declines every graph, so every
    WRONG or CRASH on the PR build is a finding, and a regression check needs the shipped engine on another arch (same graphs, joined
    on primary rows) or a shipped-arch base vs PR run of the shared code. Write this in `PIN.md`. The user may decline a baseline
@@ -59,6 +63,33 @@ both; `PIN.md` has every field.
 
 **Gate:** `BRIEF.md` exists, its `Describes:` line is the PR build's commit, it has the nine sections and the code cards of
 `lanes/orient.md`, and every path it cites exists in the PR worktree.
+
+## Baseline
+
+A **baseline space** is the whole legal input domain of one operation, named exactly `<Op>.space.json` (probe spaces are
+`<Op>.<Name>.space.json`). It is the broad pass of the fuzz and what the oracle is calibrated on. Without one, "nothing found"
+could mean "nothing was run". This stage makes sure each selected op has a current baseline, building it when it does not.
+It never stops to ask.
+
+1. `python $SKILL/scripts/baseline_check.py --ops <selected ops>` (from the fuzz checkout's `dnn-providers/integration-tests`).
+   It lists each op's baseline, its axes, its probe spaces and whether a quick bundle directory exists.
+2. **Missing baseline: build it.** **Stale baseline: extend it.** Stale means the op has an attribute, dtype combination, layout,
+   rank, activation or fusion form, optional input or output that no axis or derived value can draw. Take the op's legal domain
+   from the frontend and the API (the attribute list in the engine brief, `projects/hipdnn/frontend` and `data_sdk`) and from the
+   quick bundle templates under `integration-test-bundles/quick/<Op>/`; start from the closest existing space (a sibling op's
+   baseline, or the stale one) and add the axes it lacks. Keep it legal and judgeable: draw only graphs the API allows, and keep
+   sizes and reductions below what the oracle can grade and the host can fill ([policy.md](policy.md) *Judgeability*); anything
+   beyond that is a probe space, not part of the baseline. Time box: 10 minutes per op, the *Spaces* rules apply.
+3. Write the new or extended file as `<Op>.space.json` into a scratch directory next to `gauntlet/spaces/`
+   (`gauntlet/scratch_baselines/`; `make_variant_space.py` can copy and adjust one) and run the *Spaces* render check with
+   `--spaces-dir gauntlet/scratch_baselines`. Every later run of that op's baseline uses the same `--spaces-dir`. Do not commit.
+   An existing, unextended baseline runs from `gauntlet/spaces/` as before.
+4. Copy each built or extended file to `R/stage/baselines/` and write `R/BASELINES.md`: one row per selected op:
+   `| Op | Baseline | Built / Extended / Existing | Axes added or what it covers | File |`.
+
+**Gate:** every selected op has a baseline file that renders; `R/BASELINES.md` has a row per op. The report and the chat summary
+close with the ops whose baseline was built or extended and tell the user the files are in `R/stage/baselines/` and not yet in the
+repository, so they can choose to save them.
 
 ## Partition
 
@@ -202,6 +233,8 @@ kernel then crashes, hangs or corrupts memory beyond what a bad table explains. 
 
 The oracle is checked before the engine.
 
+0. Calibrate each selected op's baseline too (`--filter '^<Op>/Default$'`, with `--spaces-dir` for a baseline built this round):
+   failures there are oracle noise until proven otherwise, and they decide what the baseline may draw.
 1. `python $SKILL/scripts/calibration_rows.py --filter '^<Op>/<Engine>' --out R/cal_rows` (from the fuzz checkout's
    `dnn-providers/integration-tests`): the fewest executing pairwise rows that show every axis value once.
 2. Run each row on a GPU with tensor dumps: the driver's `--row <row.json> --dump-dir <dir>` (see "Reports and offline grading" in
@@ -226,7 +259,7 @@ time the run needs: several short jobs often start sooner than one long job. Run
 
 **Runs.** One driver per space: `--filter '^<Op>/<Space>$'`, its own `--work-dir`, its own GPU, a fresh directory per run
 (`<tag>_base`, `<tag>_pr`). With several GPUs on one machine, select one per driver with `HIP_VISIBLE_DEVICES=<n>` only (do not
-also set `ROCR_VISIBLE_DEVICES`). Probe, stride and invalid spaces run together
+also set `ROCR_VISIBLE_DEVICES`). Run each selected op's **baseline** first (space id `<Op>/Default`: `--filter '^<Op>/Default$'`), then the probe spaces. Probe, stride and invalid spaces run together
 (`'^<Op>/<Engine>(Probe|Stride|Invalid)$'`) and never with `--dump-dir` (overflow probes dump gigabytes). The standard set, identical
 on base and PR:
 

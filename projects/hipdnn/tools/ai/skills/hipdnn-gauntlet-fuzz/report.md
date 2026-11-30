@@ -31,6 +31,11 @@ what passes (controls), what fails (signature), how many rows and where.
 Harness-gap, conditioning and INFO findings get a short paragraph instead of the full template. An untriaged candidate is listed
 last with its example folder and what would settle it. Keep each section under about 20 lines.
 
+## Baselines
+| Op | Baseline | Built / Extended / Existing | What was added | Saved to |      (from `R/BASELINES.md`; one row per selected op)
+Say which ops the broad pass covered and which spaces were built or extended this round. They live in `R/stage/baselines/` and are not
+in the repository: tell the user so, in the report and in the chat summary, so they can save them.
+
 ## What was tested
 | Space | What it tests | <arch>: pass / wrong (declined) | ... | Findings |      (one row per space, all runs summed)
 One line on the invalid-graph space. Kernel coverage as a table: kernel (short name) x arch, pass / wrong.
@@ -63,7 +68,8 @@ Short, for the user:
 1. One line: what ran (engine, arch, PR, rounds) and the headline (defects found or not).
 2. The findings table (ID, kind, severity, verdict, one-line what), worst first.
 3. Transitions base vs PR, when there is a baseline.
-4. What could not be reached, and what was not run (arches, spaces).
+4. What could not be reached, and what was not run (arches, spaces, ops).
+   Baselines built or extended this round, with the folder holding them (`R/stage/baselines/`) and a note that they are not in the repository.
 5. Decisions the user owns, and the proposed next round.
 
 ## Anything that leaves the workspace
