@@ -199,8 +199,9 @@ def skPaddedItersPerTileTmp(writer, kernel, module, sIpt,
 #     in storeBranches) are of this form; SK5's skTileIndex additionally
 #     pre-masks with 0x8000001F for the SKTiles-overlay reason below.
 #   * SK5 aliases sgprSKTiles onto sgprMagicShiftItersPerTile. Every SKTiles
-#     read is on the dynamic arm, where bit 29 is cleared first
-#     (_HYBRID_DYNAMIC_PARALLEL_BIT) and the host asserts skTiles clears
+#     read is on the dynamic arm, where the host sets bit 29 only for kernels
+#     with SupportStreamKDynamicParallel, which clear it first
+#     (_HYBRID_DYNAMIC_PARALLEL_BIT). The host also asserts skTiles clears
 #     StreamK::Slot2Bits::TileReservedMask when it packs it. So the alias only
 #     ever sees a clean tile count.
 #   * _emitModeExtraction touches bit 30 only.

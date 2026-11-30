@@ -1137,13 +1137,10 @@ namespace TensileLite
                     const auto dynamicStreamkItems
                         = streamKDynamicDecomposition(problem, *hardware, sk3_tiles);
 
-                    // Slot 2 aliases MagicShiftItersPerTile on the static
-                    // sub-path, whose top three bits are abit(31), the SK5 mode
-                    // bit(30) and the uniform-summation-order bit(29). In the
-                    // dynamic sub-mode bit 29 selects the parallel reduction
-                    // instead. skTiles must not collide with the three bits.
-                    // Free in practice: dynamicStreamkItems.tiles <= tiles and a
-                    // 2^29 tile count is unreachable.
+                    // Slot 2 aliases MagicShiftItersPerTile (see Slot2Bits).
+                    // skTiles must not collide with its top three bits. Free in
+                    // practice: dynamicStreamkItems.tiles <= tiles and a 2^29
+                    // tile count is unreachable.
                     TENSILE_ASSERT_EXC((dynamicStreamkItems.tiles
                                         & StreamK::Slot2Bits::TileReservedMask)
                                            == 0u
@@ -8029,16 +8026,6 @@ namespace TensileLite
 
         size_t grid = gridInitial;
 
-        // Same reconciliation, same helper, same triple as
-        // resolveStreamKSettings() -- which is what solve() actually launches --
-        // and as requiredWorkspaceSize(). It has to run here, before the
-        // workspace-fit fallback below, for the same reason it does there: the
-        // fallback's `reduction == parallel` disjunct must see the reduction the
-        // launch will use. Omitting it would let this snapshot report a
-        // workspaceDP fallback (and a grid) that the launch never took, whenever
-        // the grid lands on a splitting factor below 2 with parallel selected.
-        reduction = StreamK::reconcileReduction(reduction, grid, tiles);
-
         const bool streamKDP   = Debug::Instance().useStreamKDataParrallel();
         const bool forceDPOnly = sizeMapping.isPersistentDataParallel();
         d.streamKDP            = streamKDP;
@@ -8074,21 +8061,27 @@ namespace TensileLite
             idealWorkspace = partialTileSize(dyn.partialSlots());
             reduction      = dyn.reduction();
         }
-        else if(grid > 0
-                && (reduction == origami::reduction_t::parallel
-                    || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
-                        && !forceDPOnly && !uniformOrderDP)))
+        else
         {
-            needPartials = true;
-            // The workspace holds the partial tiles only. The per-XCD work-queue
-            // counters live at the base of the flag buffer (AddressFlags), not
-            // here, so they need no room in it.
-            idealWorkspace = partialTileSize(grid);
-            if(idealWorkspace > problem.workspaceSize())
+            // As resolveStreamKSettings() and requiredWorkspaceSize() do: the
+            // fallback below must see the reduction the launch will use.
+            reduction = StreamK::reconcileReduction(reduction, grid, tiles);
+            if(grid > 0
+               && (reduction == origami::reduction_t::parallel
+                   || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
+                       && !forceDPOnly && !uniformOrderDP)))
             {
-                reduction                  = origami::reduction_t::tree;
-                grid                       = tiles;
-                d.workspaceDPFallbackFired = true;
+                needPartials = true;
+                // The workspace holds the partial tiles only. The per-XCD work-queue
+                // counters live at the base of the flag buffer (AddressFlags), not
+                // here, so they need no room in it.
+                idealWorkspace = partialTileSize(grid);
+                if(idealWorkspace > problem.workspaceSize())
+                {
+                    reduction                  = origami::reduction_t::tree;
+                    grid                       = tiles;
+                    d.workspaceDPFallbackFired = true;
+                }
             }
         }
 

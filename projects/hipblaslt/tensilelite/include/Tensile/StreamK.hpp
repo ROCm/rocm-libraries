@@ -213,15 +213,16 @@ namespace TensileLite
                 // selection does; 0 leaves them unchecked.
                 size_t threadsPerWorkGroup = 0;
 
-                // Policy. allowSplit: the kernel can fix split tiles up by last arrival;
-                // allowParallel: it can reduce them in parallel (PostGSU kernel). With
-                // neither, every tile stays whole unless the debug overrides ask
-                // otherwise; uniform summation order ignores overrides that split only
-                // some tiles (see isRowUniform). parallelSelected: the reduction the
-                // static path selects for this problem
-                // (ContractionSolution::getSKReduction()) is parallel; the policy
-                // reduces in parallel only then, the debug overrides whenever
-                // allowParallel holds.
+                // Policy. With neither allowSplit nor allowParallel, every tile
+                // stays whole unless the debug overrides ask otherwise.
+                // allowSplit: the kernel can fix split tiles up by last arrival.
+                // allowParallel: the kernel can reduce them in parallel (PostGSU).
+                // parallelSelected: the static path's reduction for this problem
+                //   (ContractionSolution::getSKReduction()) is parallel; the
+                //   policy reduces in parallel only then, the debug overrides
+                //   whenever allowParallel holds.
+                // uniformSummationOrder: ignores overrides that split only some
+                //   tiles (see isRowUniform).
                 bool allowSplit            = true;
                 bool allowParallel         = false;
                 bool parallelSelected      = false;
@@ -362,9 +363,8 @@ namespace TensileLite
             static constexpr uint32_t MagicAddBit              = 1u << 31; // magicNumberAlg2's "add" indicator
             static constexpr uint32_t HybridModeBit            = 1u << 30; // set: dynamic work queue; clear: static
             static constexpr uint32_t UniformSummationOrderBit = 1u << 29;
-            // Hybrid's dynamic sub-mode: bit 29 selects the parallel reduction. It
-            // shares UniformSummationOrderBit's position because only the static
-            // sub-mode reads that one.
+            // Hybrid's dynamic sub-mode: bit 29 selects the parallel reduction
+            // (see _HYBRID_DYNAMIC_PARALLEL_BIT in StreamK.py).
             static constexpr uint32_t DynamicParallelReductionBit = UniformSummationOrderBit;
 
             static constexpr uint32_t TileReservedMask
