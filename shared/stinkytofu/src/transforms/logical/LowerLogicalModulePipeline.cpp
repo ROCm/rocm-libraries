@@ -150,18 +150,19 @@ void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
     PassManager pm;
     pm.setGemmTileConfig(config);
     pm.setAsmCapsConfig(caps);
-    // gfx1250 logical-IR migration (Phase 4, stage 1): run the high-level peephole
+    // gfx1250 logical-IR migration (Phase 4, stage 2): run the high-level peephole
     // on the still-logical IR, restricted to ONLY the faithful activation fusion
     // families (createLogicalPeepholePass filters createAllPatterns() by name), so
-    // the more aggressive patterns stay dormant. This proves the pass path without
-    // changing output: while Activation.CombineInstructions still runs and the
-    // activation flip stays at module end, the activation stream is already fused
-    // when it reaches here, so these in-place self-op patterns find nothing to fold
-    // and the run is a byte-identical no-op. Stage 2 moves the flip earlier and
-    // retires the Python pass, at which point these families do the folding.
-    pm.addPass(createLogicalPeepholePass(
-        {"ActivationFaithfulAddFMA_F32", "ActivationFaithfulAddFMA_F16",
-         "ActivationFaithfulMulMul_F32", "ActivationFaithfulMulMul_F16"}));
+    // the more aggressive patterns stay dormant. On the trial path the Python side
+    // (Activation.postProcess) now SKIPS CombineInstructions and ConvertCoeffToHex
+    // for composite activations, handing both to this pipeline: the faithful
+    // patterns reproduce FuseInstruction (sequence-aware, on the in-place self-ops)
+    // and convertExpCoeffToHex reproduces ConvertCoeffToHex (fold-then-hex order).
+    // The result is byte-identical to the pure-rocisa baseline.
+    pm.addPass(
+        createLogicalPeepholePass({"ActivationFaithfulAddFMA_F32", "ActivationFaithfulAddFMA_F16",
+                                   "ActivationFaithfulMulMul_F32", "ActivationFaithfulMulMul_F16"},
+                                  /*convertExpCoeffToHex=*/true));
     pm.addPass(createCompositeInstructionLoweringPass());
     pm.addPass(createToStinkyAsmPass());
     pm.run(func);
