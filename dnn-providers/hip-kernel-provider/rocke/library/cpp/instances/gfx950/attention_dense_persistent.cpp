@@ -15,9 +15,8 @@ namespace rocke_dense_gfx950
 {
 namespace
 {
-// The largest admitted geometry has D=128, BN=256 (not necessarily together).
-constexpr int max_d_tiles = 128 / 32, max_kk_steps = 256 / 16;
-using Scores = std::array<V, 256 / 32 * 16>; // [nsub][MFMA accumulator element]
+constexpr int max_d_tiles = max_head_size / 32, max_kk_steps = max_block_n / 16;
+using Scores = std::array<V, max_block_n / 32 * 16>; // [nsub][MFMA accumulator element]
 using Carry = std::array<V, 2 + max_d_tiles + max_kk_steps>;
 
 // Braced tuple operands preserve the original, observable left-to-right node order.
@@ -64,12 +63,12 @@ struct Persistent
 
     // Re-established per work item, inside the grid-stride loop.
     V q_tok0{}, k_base{}, vline{}, velem_lane{};
-    std::array<V, 128 / 16> q_packs{};
+    std::array<V, max_head_size / 16> q_packs{};
     int rescale_id = 0;
 
     Persistent(Builder* builder, const Spec& spec)
         : b(builder)
-        , s(spec)
+        , s(checked_native_tile(builder, spec))
     {
     }
 

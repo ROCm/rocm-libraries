@@ -1,5 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
+#include "../instances/gfx950/attention_dense_internal.hpp"
+#include "rocke/error_boundary.hpp"
 #include "rocke/instance_gfx950_attention_dense_builder.h"
 #include "rocke/ir_serialize.h"
 
@@ -16,13 +18,11 @@ namespace
 using Spec = rocke_gfx950_attention_dense_spec_t;
 using Text = std::unique_ptr<char, decltype(&std::free)>;
 
-bool refused(rocke_ir_builder_t& b,
-             const Spec* spec,
-             const char* arch,
-             rocke_status_t status,
-             const char* prefix)
+bool check_refusal(rocke_ir_builder_t& b,
+                   rocke_kernel_def_t* kernel,
+                   rocke_status_t status,
+                   const char* prefix)
 {
-    auto* kernel = rocke_gfx950_build_attention_dense_new(&b, spec, arch);
     const auto actual = rocke_ir_builder_status(&b);
     const char* error = rocke_ir_builder_error(&b);
     const bool ok
@@ -37,6 +37,32 @@ bool refused(rocke_ir_builder_t& b,
                      error ? error : "");
     rocke_ir_builder_free(&b);
     return ok;
+}
+
+bool refused(rocke_ir_builder_t& b,
+             const Spec* spec,
+             const char* arch,
+             rocke_status_t status,
+             const char* prefix)
+{
+    return check_refusal(b, rocke_gfx950_build_attention_dense_new(&b, spec, arch), status, prefix);
+}
+
+// Public spec admission already rejects these tiles. Enter each native body
+// directly, under the same error boundary, to test its own storage limit.
+bool capacity_refused(rocke_ir_builder_t& b, const Spec& spec)
+{
+    auto* kernel = ckc::guard_builder(&b, [&]() -> rocke_kernel_def_t* {
+        if(rocke_ir_builder_init(&b, "tile_capacity") != ROCKE_OK)
+            return nullptr;
+        if(spec.base.persistent)
+            rocke_dense_gfx950::build_persistent(&b, spec);
+        else
+            rocke_dense_gfx950::build_grid(&b, spec);
+        return rocke_ir_builder_kernel(&b);
+    });
+    return check_refusal(
+        b, kernel, ROCKE_ERR_VALUE, "gfx950 dense: tile exceeds native builder capacity");
 }
 
 // Preserve the serializer's own bytes independently of the arena.
@@ -69,11 +95,13 @@ int main()
     grid.base.num_kv_heads = 2;
     grid.base.seqlen_q = grid.base.seqlen_kv = 256;
     grid.base.head_size = 64;
-    grid.base.block_m = 128;
-    grid.base.block_n = 32;
+    grid.base.block_m = 256;
+    grid.base.block_n = 256; // Fills the scores and P packs.
     grid.base.dtype = "bf16";
     grid.base.causal = false;
     Spec persistent = grid;
+    persistent.base.head_size = 128; // Fills the output accumulators and Q packs.
+    persistent.base.block_n = 64;
     persistent.base.persistent = true;
     persistent.base.num_persistent = 2;
 
@@ -104,6 +132,18 @@ int main()
                 ROCKE_ERR_VALUE,
                 "unsupported gfx950 attention_dense spec: kv_segments"))
         return 1;
+
+    for(const Spec* seed : {&grid, &persistent})
+    {
+        Spec tile = *seed;
+        tile.base.block_n = 288;
+        if(!capacity_refused(b, tile))
+            return 1;
+        tile.base.block_n = seed->base.block_n;
+        tile.base.head_size = 160;
+        if(!capacity_refused(b, tile))
+            return 1;
+    }
 
     auto* kernel = rocke_gfx950_build_attention_dense_new(&b, &grid, nullptr);
     const auto grid_ir = snapshot(b, kernel, "ordinary");

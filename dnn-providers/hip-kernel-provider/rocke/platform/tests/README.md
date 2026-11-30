@@ -420,8 +420,11 @@ The Python-only differential golden entries do not duplicate this matrix when
 its native emitter is built. Regenerate intended output changes with
 `python tools/golden.py rerecord differential --only attention_dense_gfx950`
 from the rocKE root. `rocke_gfx950_attention_dense_builder_host` separately
-checks native refusal precedence and arena reuse/concurrent builds. These are
-host tests of emitted code, not GPU numerical tests.
+checks refusal precedence and arena reuse/concurrent builds. After host-spec
+admission, both native bodies guard their fixed storage before emission:
+`block_n > 256` or `head_size > 128` is a `ROCKE_ERR_VALUE`. The host test
+exercises that limit directly, independently of the current spec rules. These
+are host tests of emitted code, not GPU numerical tests.
 
 ## Multi-arch coverage (don't be blindsided by gfx950)
 

@@ -91,8 +91,9 @@ static rocke_value_t* rocke__attn2d_mfma_16x16x32(rocke_ir_builder_t* b,
  *
  *  ``p_regs`` is the flat [p_tile * RPL + reg] array (RPL = REGS_PER_LANE for
  *  the 32x32 path == 16); ``p_count`` is its length. The TRANSPOSED_HALF_LOCAL_PV
- *  branch (Python 3361-3391) uses pv32_v_load_paired (ported above) for the
- *  half-local K orientation; both branches are byte-faithful to Python.
+ *  branch (Python 3361-3391) uses rocke_pv32_v_load_paired in
+ *  platform/cpp/helpers/attention.cpp for the half-local K orientation;
+ *  both branches are byte-faithful to Python.
  * ============================================================ */
 rocke_value_t* rocke_gfx950_attn2d_apply_transposed_pv_regs(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                                             rocke_value_t* acc32,

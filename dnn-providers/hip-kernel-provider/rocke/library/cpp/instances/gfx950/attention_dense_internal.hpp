@@ -17,6 +17,11 @@ using Spec = rocke_gfx950_attention_dense_spec_t;
 using Type = const rocke_type_t*;
 inline constexpr double log2e = 1.4426950408889634;
 
+// Both builders size their score/P arrays from block_n and their O/Q arrays
+// from head_size. Check the raw dimensions before deriving any loop bounds.
+inline constexpr int max_block_n = 256, max_head_size = 128;
+const Spec& checked_native_tile(Builder* b, const Spec& spec);
+
 inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)
 {
     rocke_param_opts_t opts{};

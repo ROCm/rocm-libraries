@@ -7,11 +7,10 @@
 
 namespace rocke_dense_gfx950::grid
 {
-// Only N_SUB, D_TILES and KK_STEPS entries respectively are live. Admission
-// bounds block_n by block_m <= 256 and head_size by 128.
-using Scores = std::array<std::array<V, 16>, 8>;
-using Acc = std::array<V, 4>;
-using Packs = std::array<V, 16>;
+// Only N_SUB, D_TILES and KK_STEPS entries respectively are live.
+using Scores = std::array<std::array<V, 16>, max_block_n / 32>;
+using Acc = std::array<V, max_head_size / 32>;
+using Packs = std::array<V, max_block_n / 16>;
 
 struct Grid
 {
@@ -47,7 +46,7 @@ struct Grid
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc;
     V zero_soff, K_lds_addr, V_lds_addr, pg_seq_base, pg_n_pages;
-    std::array<V, 8> q_packs;
+    std::array<V, max_head_size / 16> q_packs;
     int K_BYTES_PER_BUF, K_GROUP_BYTES, V_BYTES_PER_BUF, V_GROUP_BYTES, ROWS_PER_WAVE;
     V start_tile, n_upper, seg_lo1, seg_hi;
 

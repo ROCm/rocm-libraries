@@ -8,6 +8,23 @@
 
 #include <cstring>
 
+namespace rocke_dense_gfx950
+{
+const Spec& checked_native_tile(Builder* b, const Spec& spec)
+{
+    if(spec.base.block_n > max_block_n || spec.base.head_size > max_head_size)
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "gfx950 dense: tile exceeds native builder capacity "
+                        "(block_n=%d, max %d; head_size=%d, max %d)",
+                        spec.base.block_n,
+                        max_block_n,
+                        spec.base.head_size,
+                        max_head_size);
+    return spec;
+}
+} // namespace rocke_dense_gfx950
+
 rocke_kernel_def_t* rocke_gfx950_build_attention_dense_new(
     rocke_ir_builder_t* b, const rocke_gfx950_attention_dense_spec_t* spec, const char* arch)
 {

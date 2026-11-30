@@ -10,7 +10,7 @@ namespace rocke_dense_gfx950::grid
 
 void Grid::configure()
 {
-    const auto& base = spec.base;
+    const auto& base = checked_native_tile(b, spec).base;
     B = base.batch;
     Sq = base.seqlen_q;
     Skv = base.seqlen_kv;
