@@ -7,8 +7,9 @@ import pytest
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.SolutionStructs import Naming
 from tensilelite.SolutionStructs.Solution import Solution
-from test_halfplr_streamk_rejects import _gp_gfx1250, _make_params  # noqa: F401
+import test_halfplr_streamk_rejects as halfplr
 
+_gp_gfx1250 = halfplr._gp_gfx1250
 pytestmark = pytest.mark.unit
 
 
@@ -20,7 +21,7 @@ def derive(_gp_gfx1250, gfx1250_iim, assembler, capsys):
                       VectorWidthA=1, VectorWidthB=4, TDMIterateMode=-1,
                       LDSSegmentInterleave=mode, ForceDisableShadowInit=True)
         params.update(overrides)
-        sol = Solution(_make_params(gfx1250_iim, **params), False, True,
+        sol = Solution(halfplr._make_params(gfx1250_iim, **params), False, True,
                        False, assembler, gfx1250_iim)
         return sol, capsys.readouterr().out
     return run

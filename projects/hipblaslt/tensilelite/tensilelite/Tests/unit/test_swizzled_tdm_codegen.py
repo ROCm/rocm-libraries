@@ -27,8 +27,9 @@ import re
 import pytest
 
 import swizzled_tdm_helpers as H
-from test_halfplr_streamk_rejects import _gp_gfx1250  # noqa: F401
+import test_halfplr_streamk_rejects as halfplr
 
+_gp_gfx1250 = halfplr._gp_gfx1250
 pytestmark = pytest.mark.unit
 
 
