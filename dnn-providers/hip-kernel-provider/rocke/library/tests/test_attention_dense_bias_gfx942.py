@@ -49,6 +49,7 @@ from kernels.gfx942.attention_dense import (
     supports_attention_dense,
 )
 from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.host_arrays import HostArray
 
 _BIAS_PARAMS = [
@@ -307,13 +308,17 @@ def test_bias_head_counts_share_one_kernel(persistent, x4):
 
 @pytest.mark.parametrize("value", [1, 0, "true", None])
 def test_use_additive_bias_must_be_a_bool(value):
-    with pytest.raises(ValueError, match="use_additive_bias must be a bool"):
+    message = bool_flag_refusal("use_additive_bias", value, what=type(_BASE).__name__)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_BASE, use_additive_bias=value)
 
 
 @pytest.mark.parametrize("value", [1, 0, "true"])
 def test_use_bias_x4_must_be_none_or_a_bool(value):
-    with pytest.raises(ValueError, match="use_bias_x4 must be None or a bool"):
+    message = bool_flag_refusal(
+        "use_bias_x4", value, what=type(_BASE).__name__, allow_none=True
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_bias(), use_bias_x4=value)
 
 

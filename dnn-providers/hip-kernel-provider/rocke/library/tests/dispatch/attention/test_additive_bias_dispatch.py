@@ -8,10 +8,13 @@ runner). The numeric check is ``test_attention_additive_bias_gfx950_numeric.py``
 
 from __future__ import annotations
 
+import re
 import unittest
 from collections import Counter
 from dataclasses import replace
 from unittest import mock
+
+from rocke.tests.bool_flags import bool_flag_refusal
 
 from dispatch.attention import (
     AttentionRequest,
@@ -102,13 +105,15 @@ class TestRouting(unittest.TestCase):
         # A truthy non-bool must not select a bias kernel, and a falsy one must
         # not silently select a bias-free kernel.
         for bad in ("False", "false", 0, 1, None):
+            message = bool_flag_refusal("use_attn_bias", bad, what="AttentionRequest")
             with self.subTest(value=bad), self.assertRaisesRegex(
-                ValueError, "use_attn_bias must be a bool"
+                ValueError, f"^{re.escape(message)}$"
             ):
                 dispatch_attention(_req(use_attn_bias=bad))
 
     def test_spec_flag_must_be_a_bool(self):
-        with self.assertRaisesRegex(ValueError, "use_additive_bias must be a bool"):
+        message = bool_flag_refusal("use_additive_bias", 1, what="AttentionSpec")
+        with self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$"):
             AttentionSpec(
                 path="2d",
                 head_size=128,
