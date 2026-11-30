@@ -41,7 +41,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Tuple
 
+from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.spec import SignatureBuilder, kernel_name_join
+
+from ._dsa_topk_body import (
+    emit_compaction,
+    emit_radix_select,
+    emit_tail_fill,
+)
 
 # Fill value for ``topk_idx`` slots past ``topk_count``. Deliberately not a
 # plausible token position: a gather that forgets to honour ``topk_count`` reads
@@ -196,6 +203,118 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     return True, "ok"
 
 
+def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
+    """Build the IR for one DSA top-k selection instance.
+
+    Kernel signature::
+
+        (scores:     ptr<f32, global>,   # [seqlen_q, seqlen_k] indexer scores
+         topk_idx:   ptr<i32, global>,   # [seqlen_q, k] selected positions
+         topk_count: ptr<i32, global>,   # [seqlen_q] valid entries per row
+         q_pos_base: i32,                # causal base: pos(q) = q_pos_base + q
+         seqlen_q:   i32,                # runtime query count (grid)
+         seqlen_k:   i32,                # runtime key length (row stride)
+         k:          i32)                # runtime selection size
+
+    One workgroup owns one query row and runs three phases: a radix select to
+    find the exact threshold, an ascending compaction to write the selected
+    positions in order, and a tail fill for rows the causal bound leaves short.
+
+    seqlen_q, seqlen_k and k are runtime arguments, so one binary per
+    (block_size, bits_per_pass) serves every shape and every k.
+    """
+    ok, why = is_valid_spec(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid dsa_topk spec for {arch}: {why}")
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = spec.tile.block_size
+
+    scores = b.param(
+        "scores", PtrType(F32, "global"), noalias=True, readonly=True, align=16
+    )
+    topk_idx = b.param(
+        "topk_idx", PtrType(I32, "global"), noalias=True, writeonly=True, align=16
+    )
+    topk_count = b.param(
+        "topk_count", PtrType(I32, "global"), noalias=True, writeonly=True, align=16
+    )
+    q_pos_base = b.param("q_pos_base", I32)
+    b.param("seqlen_q", I32)
+    seqlen_k = b.param("seqlen_k", I32)
+    k = b.param("k", I32)
+
+    bs = spec.tile.block_size
+    num_bins = spec.tile.num_bins
+    c_zero = b.const_i32(0)
+    c_one = b.const_i32(1)
+
+    q = b.block_id_x()
+    tid = b.thread_id_x()
+
+    # Causal bound: row q sits at absolute position q_pos_base + q, so it may
+    # select among the keys at or before it, capped by the row length. k_eff is
+    # the count this row can actually fill -- a row early in the sequence has
+    # fewer than k candidates and selects all of them.
+    n_valid = b.smin(seqlen_k, b.add(b.add(q_pos_base, q), c_one))
+    k_eff = b.smin(k, n_valid)
+
+    row_base = b.mul(q, seqlen_k)
+    out_base = b.mul(q, k)
+
+    # The whole on-chip cost of the algorithm: one histogram, one scan buffer,
+    # and a scalar broadcast slot. A streaming best-of-k set would hold k score
+    # and index pairs here instead.
+    lds_hist = b.smem_alloc(I32, [num_bins], "topk_hist")
+    lds_scan = b.smem_alloc(I32, [bs], "topk_scan")
+    lds_misc = b.smem_alloc(I32, [2], "topk_misc")
+
+    threshold, tie_budget = emit_radix_select(
+        b,
+        scores=scores,
+        row_base=row_base,
+        n_valid=n_valid,
+        k_eff=k_eff,
+        tid=tid,
+        lds_hist=lds_hist,
+        lds_misc=lds_misc,
+        block_size=bs,
+        num_bins=num_bins,
+        bits_per_pass=spec.tile.bits_per_pass,
+        key_bits=TOPK_KEY_BITS,
+    )
+    emit_compaction(
+        b,
+        scores=scores,
+        topk_idx=topk_idx,
+        row_base=row_base,
+        out_base=out_base,
+        n_valid=n_valid,
+        threshold=threshold,
+        tie_budget=tie_budget,
+        tid=tid,
+        lds_scan=lds_scan,
+        lds_misc=lds_misc,
+        block_size=bs,
+    )
+    emit_tail_fill(
+        b,
+        topk_idx=topk_idx,
+        out_base=out_base,
+        k=k,
+        k_eff=k_eff,
+        tid=tid,
+        block_size=bs,
+        sentinel=TOPK_SENTINEL,
+    )
+
+    with b.scf_if(b.cmp_eq(tid, c_zero)):
+        b.global_store(topk_count, q, k_eff)
+
+    b.ret()
+    return b.kernel
+
+
 def dsa_topk_grid(spec: TopkSpec) -> Tuple[int, int, int]:
     """Launch grid: one workgroup per query row.
 
@@ -236,6 +355,7 @@ __all__ = [
     "TOPK_SENTINEL",
     "TopkSpec",
     "TopkTileSpec",
+    "build_dsa_topk",
     "dsa_topk_grid",
     "dsa_topk_signature",
     "is_valid_spec",
