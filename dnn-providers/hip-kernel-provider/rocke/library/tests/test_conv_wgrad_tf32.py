@@ -456,7 +456,7 @@ class TestTf32GlobalPresplit(unittest.TestCase):
 
         target = ArchTarget.from_gfx("gfx950")
         seen = 0
-        for job in aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1,)):
+        for job in aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1,), gps=True):
             ident = job.identity
             if not ident.tf32_global_presplit_a or not ident.tf32_global_presplit_b:
                 continue
@@ -472,14 +472,16 @@ class TestTf32GlobalPresplit(unittest.TestCase):
         self.assertGreater(seen, 0)
 
     def test_aot_twins(self):
-        """Every gfx950 TF32 (4 / 4) pre-split K-outer wgrad kernel gets a dY,
-        an X and a both-operand twin; nothing else does."""
+        """Every gfx950 TF32 (4 / 4) pre-split K-outer wgrad kernel of the 3-D
+        grid gets an X and a both-operand twin; nothing else does."""
         from kernels.common.conv_implicit_gemm_wgrad import _wgrad_tf32_presplit
         from kernels.conv import aot_jobs as aj
         from rocke.core.arch import ArchTarget
 
         target = ArchTarget.from_gfx("gfx950")
-        jobs = list(aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1, 4)))
+        jobs = list(
+            aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1, 4), gps=True)
+        )
         gps = [
             j
             for j in jobs
@@ -500,7 +502,7 @@ class TestTf32GlobalPresplit(unittest.TestCase):
             base = replace(i, tf32_global_presplit_a=False, tf32_global_presplit_b=False)
             self.assertIn(base.stable_hash(), plain)
         self.assertEqual(len(gps) % len(aj._WGRAD_GPS_TWINS), 0)
-        fp32 = aj._wgrad_jobs("gfx950", "fp32", 64, "mma", target, (1,))
+        fp32 = aj._wgrad_jobs("gfx950", "fp32", 64, "mma", target, (1,), gps=True)
         self.assertFalse(
             any(
                 j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
@@ -521,3 +523,31 @@ class TestTf32GlobalPresplit(unittest.TestCase):
                 self.assertIn(needle, why)
                 with self.assertRaisesRegex(ValueError, needle):
                     build_implicit_gemm_conv_wgrad(spec, arch="gfx950")
+
+    def test_aot_twins_on_the_3d_grid_only(self):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        geo = [g for g in aj._geometry_list(target, "tf32", "wgrad") if g[:3] == (32, 256, 32)]
+        self.assertTrue(geo)
+
+        def gps(dim):
+            return [
+                j.identity
+                for j in aj._spatial_jobs(
+                    "wgrad", "gfx950", "tf32", target, (1,), 64,
+                    spatial_dim=dim, geometries=geo[:1],
+                )
+                if j.identity.tf32_global_presplit_b
+            ]  # fmt: skip
+
+        self.assertEqual(gps(2), [])
+        three = gps(3)
+        self.assertTrue(three)
+        self.assertTrue(all(i.is_3d for i in three))
+        # Each gps binary also has its uniform-decode twin, and both are
+        # rebuilt from their labels.
+        self.assertTrue(any(i.uniform_k_decode for i in three))
+        for i in three[:4]:
+            self.assertEqual(aj.job_for_identity(i).identity, i)

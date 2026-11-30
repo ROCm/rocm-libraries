@@ -1705,7 +1705,11 @@ def _wgrad_jobs(
     llvm_flavor: Optional[str] = None,
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    gps: bool = False,
 ) -> Iterator[BuildJob]:
+    """The wgrad jobs of the (2-D) grid. ``gps`` adds the TF32 global
+    pre-split twins (:func:`_wgrad_gps_twins`); :func:`_spatial_jobs` asks for
+    them on the 3-D grid only."""
     from kernels.common.conv_implicit_gemm_wgrad import (
         _DEFAULT_WS_REPLICAS,
         WgradConvSpec,
@@ -1844,7 +1848,8 @@ def _wgrad_jobs(
                         )
                     # TF32 global pre-split twins: dY / X read as pre-split
                     # images written by the pre-pass.
-                    kcfgs += _wgrad_gps_twins(arch, kcfgs, dtype)
+                    if gps:
+                        kcfgs += _wgrad_gps_twins(arch, kcfgs, dtype)
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(
@@ -2139,11 +2144,13 @@ def _wgrad_tf32_overlap(arch: str, cfg: dict, dtype: str) -> bool:
 # K-outer tiles.
 _WGRAD_GPS_ARCHS = frozenset({"gfx950"})
 # The pre-split operand sets built (A = dY, B = X). Both wgrad operands are
-# activations, so each pre-pass costs about one copy of its tensor; which set
-# pays depends on how often the kernel re-splits each operand (X once per
-# filter tap and M tile, dY once per N tile), so all three are ranked.
+# activations, so each pre-pass costs about one copy of its tensor (8 bytes of
+# DRAM traffic per element), against one split per element per re-load in the
+# kernel: X is re-split once per filter tap and M tile, dY once per N tile.
+# That pays on the 3-D grid only (27 taps; the X image the most), where the
+# kernels ranked X alone and both operands first; dY alone never led by more
+# than noise. On 2-D layers (9 taps) the pre-pass costs about what it saves.
 _WGRAD_GPS_TWINS = (
-    {"tf32_global_presplit_a": True},
     {"tf32_global_presplit_b": True},
     {"tf32_global_presplit_a": True, "tf32_global_presplit_b": True},
 )
@@ -2793,6 +2800,7 @@ def count_jobs(
         if direction not in _AOT_ALIAS_PIPELINES:
             continue
         before = total
+        gps_total = 0
         for geo in _geometries(target, mma_family, da, db, direction):
             pipeline = geo[6]
             if not _aot_pipeline(direction, pipeline):
@@ -2869,8 +2877,8 @@ def count_jobs(
                     total += layouts * stages
                     if target.gfx in _WGRAD_GPS_ARCHS:
                         # The TF32 global pre-split twins of the plain and
-                        # the overlapped (4, 4) kernels.
-                        total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
+                        # the overlapped (4, 4) kernels (3-D grid only).
+                        gps_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
                 if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.
@@ -2940,6 +2948,9 @@ def count_jobs(
             3 in spatial_dims and direction in _3D_DIRECTIONS
         ) * (2 if direction == "wgrad" else 1)
         total = before + (total - before) * ranks
+        # The 3-D wgrad grid's TF32 global pre-split twins, each with its
+        # uniform_k_decode twin.
+        total += gps_total * 2 * (3 in spatial_dims)
     return total
 
 
@@ -3053,6 +3064,8 @@ def _spatial_jobs(
         return
     if direction not in _3D_DIRECTIONS:
         return
+    if direction == "wgrad":
+        kw = dict(kw, gps=True)
     for job in _direction_jobs(
         direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
     ):
