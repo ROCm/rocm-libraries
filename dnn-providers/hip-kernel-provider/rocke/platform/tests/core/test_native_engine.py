@@ -60,6 +60,31 @@ def test_llvm_is_the_python_lowerers_text(flavor):
     ) == _lower_kernel_to_llvm_python(kernel, arch=_ARCH, llvm_flavor=flavor)
 
 
+@pytest.mark.parametrize("target", ["llvm", "hip"])
+def test_concurrent_lowerings_all_succeed_with_the_same_text(target):
+    """Lowerings run in parallel threads (ctypes releases the GIL), and each
+    sees the whole op dispatch table: one built per process, not rebuilt (and
+    briefly emptied) by every call."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    native = native_engine_or_skip()
+    ir_text = serialize(_copy_kernel())
+    if target == "llvm":
+
+        def lower(_):
+            return native.lower_serialized_ir(ir_text, _ARCH, "llvm20")
+
+    else:
+
+        def lower(_):
+            return native.lower_serialized_ir_to_hip(ir_text, _ARCH)
+
+    expected = lower(None)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        texts = list(pool.map(lower, range(2000)))
+    assert texts == [expected] * 2000
+
+
 def test_hip_is_the_python_lowerers_text():
     native = native_engine_or_skip()
     kernel = _copy_kernel()
