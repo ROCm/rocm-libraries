@@ -53,7 +53,7 @@ from pathlib import Path
 import pytest
 from rocke.assets import platform_root
 from rocke.tests import in_tree_suites, pending_lanes
-from rocke.tests.comgr import CompilerBuild
+from rocke.tests.comgr import CompilerBuild, loaded_compiler_build
 from rocke.tests.ctest_listing import (
     PROVIDER_CTEST_SUBDIR,
     list_ctest_entries,
@@ -73,6 +73,7 @@ from rocke.tests.entry_selection import (
     arguments_after_interpreter as _arguments_after_interpreter,
 )
 from rocke.tests.entry_selection import normalized_path as _normalized
+from rocke.tests.gpu import probe_device_arch
 from rocke.tests.lane_mentions import LaneMention, LaneMentionKind, lane_mentions
 from rocke.tests.lanes import (
     BUILD_VARIANT,
@@ -415,15 +416,43 @@ def test_the_registry_accounts_for_a_case_by_its_lane_quarantine_or_runner():
     assert waiting_entry(path, "test_any", declared) is file_entry
     assert waiting_entry(path, "test_any", "needs a gfx950 GPU") is None
     assert waiting_entry(path, "test_any", None) is None
-    everywhere = next(entry for entry in QUARANTINED if not entry.arches)
-    assert waiting_entry(everywhere.path, everywhere.test_nodes[0], "any") is everywhere
-    on_gfx950 = next(entry for entry in QUARANTINED if entry.arches)
+    # A quarantine that holds its test out everywhere records its cases
+    # whatever their reason; one that names arches only those skipped as
+    # quarantined; a quarantined test that runs another file in a child
+    # process records that file's cases too.
+    everywhere = _quarantined("library/tests/test_x.py::test_y")
+    on_gfx950 = _quarantined("library/tests/test_x.py::test_z", arches=("gfx950",))
+    runner = _quarantined(
+        "library/tests/test_w.py::test_runs_a_child",
+        runs_files=("library/tests/test_child.py",),
+    )
+    registry = (everywhere, on_gfx950, runner)
+    assert (
+        waiting_entry(everywhere.path, "test_y", "any", quarantined=registry)
+        is everywhere
+    )
     reason = f"quarantined: {on_gfx950.issue} on gfx950"
-    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], reason) is on_gfx950
-    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], "why") is None
-    runner = next(entry for entry in QUARANTINED if entry.runs_files)
-    child = runner.runs_files[0]
-    assert waiting_entry(child, "TestAny::test_any", None) is runner
+    assert (
+        waiting_entry(on_gfx950.path, "test_z", reason, quarantined=registry)
+        is on_gfx950
+    )
+    assert waiting_entry(on_gfx950.path, "test_z", "why", quarantined=registry) is None
+    assert (
+        waiting_entry(
+            "library/tests/test_child.py",
+            "TestAny::test_any",
+            None,
+            quarantined=registry,
+        )
+        is runner
+    )
+    # The registered quarantines are found the same way.
+    for entry in QUARANTINED:
+        node = entry.test_nodes[0]
+        if entry.params:
+            node += "[" + "-".join(entry.params) + "]"
+        reason = f"quarantined: {entry.issue} on {(entry.arches or ('gfx942',))[0]}"
+        assert waiting_entry(entry.path, node, reason) is entry
 
 
 def test_the_record_of_a_test_comes_before_its_files():
@@ -1302,8 +1331,19 @@ def test_every_quarantine_tree_configures_itself_as_a_pytest_root():
 
 
 @pytest.mark.skipif(not QUARANTINED, reason="no test is quarantined")
-def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
+def test_a_quarantined_test_is_skipped_with_its_issue_where_it_is_held_out(tmp_path):
+    """A registered quarantine, through pytest from the rocke directory: where
+    it holds its test out on this host (its arch and compiler, probed as the
+    quarantine probes them), the test is skipped with its issue; elsewhere it
+    is not skipped as quarantined. ``--setup-only`` applies skip marks without
+    running a test body, so a test that is not held out here costs nothing."""
     entry = QUARANTINED[0]
+    held_out = quarantine_skip_reason(
+        entry,
+        device_arch=lambda: probe_device_arch()[0],
+        compiler_build=loaded_compiler_build,
+        today=utc_today(),
+    )
     environment = {k: v for k, v in os.environ.items() if k != "ROCKE_QUARANTINE"}
     result = subprocess.run(
         [
@@ -1313,8 +1353,9 @@ def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
             "-p",
             "no:cacheprovider",
             f"--basetemp={tmp_path}",
+            "--setup-only",
             "-rs",
-            entry.test_id,
+            entry.path + "::" + entry.test_nodes[0],
         ],
         cwd=ROCKE,
         env=environment,
@@ -1324,8 +1365,11 @@ def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    assert f"quarantined: {entry.issue}" in result.stdout, result.stdout[-4000:]
-    assert " passed" not in result.stdout and " failed" not in result.stdout
+    if held_out is not None:
+        assert f"quarantined: {entry.issue}" in result.stdout, result.stdout[-4000:]
+        assert " passed" not in result.stdout and " failed" not in result.stdout
+    else:
+        assert "quarantined:" not in result.stdout, result.stdout[-4000:]
 
 
 def _never_probed() -> None:

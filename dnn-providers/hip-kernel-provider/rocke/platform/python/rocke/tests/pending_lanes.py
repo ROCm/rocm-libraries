@@ -115,6 +115,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -730,12 +731,19 @@ def _names_case(test: str, node_name: str) -> bool:
     )
 
 
-def quarantined_test(path: str, node_name: str) -> QuarantinedTest | None:
-    """The ``QUARANTINED`` entry for the pytest item ``node_name`` of the test
-    file ``path`` (relative to the rocke directory), or None. No two entries
-    overlap (:meth:`QuarantinedTest.overlaps`; the registry check refuses
-    them), so at most one covers the item."""
-    return next((entry for entry in QUARANTINED if entry.covers(path, node_name)), None)
+def quarantined_test(
+    path: str,
+    node_name: str,
+    *,
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> QuarantinedTest | None:
+    """The entry of ``quarantined`` (None: ``QUARANTINED``) for the pytest
+    item ``node_name`` of the test file ``path`` (relative to the rocke
+    directory), or None. No two entries overlap
+    (:meth:`QuarantinedTest.overlaps`; the registry check refuses them), so at
+    most one covers the item."""
+    entries = QUARANTINED if quarantined is None else quarantined
+    return next((entry for entry in entries if entry.covers(path, node_name)), None)
 
 
 def _waiting(
@@ -1830,40 +1838,6 @@ def measured_scratch_allowance(
     )
 
 
-def _quarantined(
-    issue: str,
-    reason: str,
-    team: str,
-    expires: str,
-    *test_ids: str,
-    arches: tuple[str, ...] = (),
-    compilers: Compilers | None = None,
-) -> tuple[QuarantinedTest, ...]:
-    """One entry per test id, all quarantined for the same issue and reason (on
-    ``arches`` and with ``compilers`` only, when given)."""
-    return tuple(
-        QuarantinedTest(
-            test_id,
-            issue,
-            reason,
-            team,
-            expires,
-            arches=arches,
-            compilers=compilers,
-        )
-        for test_id in test_ids
-    )
-
-
-_RECORDER_REFUSES_IF_ELSE = (
-    "the portable-IR recorder refuses scf.if_else with results, which the "
-    "three conv_direct_*_mfma kernels use, so recording and replaying every "
-    "production kernel fails"
-)
-# The recorder gap's records expire together, QUARANTINE_MAX_DAYS after they
-# were last decided.
-_RECORDER_REFUSES_IF_ELSE_EXPIRES = "2026-12-30"
-
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
 )
@@ -1889,24 +1863,6 @@ _SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
 
 
 QUARANTINED: tuple[QuarantinedTest, ...] = (
-    QuarantinedTest(
-        "platform/tests/portable_ir/test_portable_ir.py::test_unit[test_recording_builder]",
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        runs_files=(
-            "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
-        ),
-    ),
-    *_quarantined(
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
-        "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
-    ),
     # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
     # update, and each of its builds measured here miscompiles this kernel.
     QuarantinedTest(
@@ -1966,20 +1922,27 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
 
 
 def waiting_entry(
-    path: str, node_name: str, reason: str | None, *, deselected: bool = False
+    path: str,
+    node_name: str,
+    reason: str | None,
+    *,
+    deselected: bool = False,
+    quarantined: Sequence[QuarantinedTest] | None = None,
 ) -> PendingTest | QuarantinedTest | None:
     """The record of why no CI lane ran the case ``node_name`` of the test file
     ``path`` (relative to the rocke directory), or None when nothing records it.
 
     ``reason`` is why a CI lane that collected the case did not run it: its
     skip or deselection reason (``deselected`` says which), or None when no CI
-    lane collected it. The case is recorded by its quarantine, or that of the
-    test that runs its file (one that names arches or compilers, only where it
-    was skipped as quarantined), or by an entry that covers it
-    (:meth:`PendingTest.covers`), the one that names its test first.
+    lane collected it. The case is recorded by its quarantine (an entry of
+    ``quarantined``; None: ``QUARANTINED``), or that of the test that runs its
+    file (one that names arches or compilers, only where it was skipped as
+    quarantined), or by an entry that covers it (:meth:`PendingTest.covers`),
+    the one that names its test first.
     """
-    quarantine = quarantined_test(path, node_name) or next(
-        (entry for entry in QUARANTINED if path in entry.runs_files), None
+    entries = QUARANTINED if quarantined is None else quarantined
+    quarantine = quarantined_test(path, node_name, quarantined=entries) or next(
+        (entry for entry in entries if path in entry.runs_files), None
     )
     if quarantine is not None and (
         not (quarantine.arches or quarantine.compilers)
