@@ -357,10 +357,11 @@ NB_MODULE(_pyorigami, m) {
         "Select best workgroup mapping");
   m.def("select_staggerU", &origami::select_staggerU, "Select best staggerU parameters");
   m.def("rank_configs",
-        static_cast<std::vector<origami::prediction_result_t> (*)(const origami::problem_t&,
-                                                                 const origami::hardware_t&,
-                                                                 const std::vector<origami::config_t>&,
-                                                                 origami::model_t)>(&origami::rank_configs),
+        static_cast<std::vector<origami::prediction_result_t> (*)(
+            const origami::problem_t&,
+            const origami::hardware_t&,
+            const std::vector<origami::config_t>&,
+            origami::model_t)>(&origami::rank_configs),
         nanobind::arg("problem"),
         nanobind::arg("hardware"),
         nanobind::arg("configs"),

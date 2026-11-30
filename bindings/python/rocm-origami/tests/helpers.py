@@ -49,7 +49,12 @@ HARDWARE = {
         2276000,
     ),
     "gfx1170": origami.get_hardware_for_arch(
-        origami.architecture_t.gfx1170, 8, 64 * 1024, 512 * 1024, 1 * 1024 * 1024, 3193000
+        origami.architecture_t.gfx1170,
+        8,
+        64 * 1024,
+        512 * 1024,
+        1 * 1024 * 1024,
+        3193000,
     ),
     "gfx1200": origami.get_hardware_for_arch(
         origami.architecture_t.gfx1200,
@@ -78,7 +83,9 @@ HARDWARE = {
 }
 
 
-def _w4a16_device(arch, cus: int, rf_capacity: int, memory_clock_ghz: float) -> origami.hardware_t:
+def _w4a16_device(
+    arch, cus: int, rf_capacity: int, memory_clock_ghz: float
+) -> origami.hardware_t:
     """A gfx115x device as hipBLASLt reads it from the board.
 
     get_hardware_for_arch derives the MALL and DRAM rates from the compute clock (2.9 GHz) and

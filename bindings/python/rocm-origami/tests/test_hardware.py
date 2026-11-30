@@ -229,7 +229,7 @@ def test_hardware_for_arch_gfx1170():
         lds_capacity=64 * 1024,
         rf_capacity=512 * 1024,
         L2_capacity=1 * 1024 * 1024,
-        compute_clock_khz=clock_khz
+        compute_clock_khz=clock_khz,
     )
 
     # Verify basic properties
@@ -248,8 +248,12 @@ def test_hardware_for_arch_gfx1170():
     mem_clock_ghz = clock_ghz / 1.5
     no_mall = 1.21875121875121875122 * 1000
     assert hardware.mem1_perf_ratio * clock_ghz / 1e3 == pytest.approx(1.5696, rel=1e-9)
-    assert hardware.mem2_perf_ratio * mem_clock_ghz * 1.5 / 1e3 == pytest.approx(no_mall, rel=1e-9)
-    assert hardware.mem3_perf_ratio * mem_clock_ghz / 1e3 == pytest.approx(0.140156, rel=1e-9)
+    assert hardware.mem2_perf_ratio * mem_clock_ghz * 1.5 / 1e3 == pytest.approx(
+        no_mall, rel=1e-9
+    )
+    assert hardware.mem3_perf_ratio * mem_clock_ghz / 1e3 == pytest.approx(
+        0.140156, rel=1e-9
+    )
     assert hardware.mem_bw_per_wg_coefficients == pytest.approx((0, 0.26025, 0))
 
 
