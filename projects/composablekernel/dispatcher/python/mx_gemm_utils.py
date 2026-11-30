@@ -7,7 +7,8 @@
 MX-GEMM dispatcher utilities (TileEngine -> Dispatcher bridge).
 
 Three-layer Python bridge for the dispatcher's microscaling-GEMM path
-(fp4/fp8 A.B with per-32-K e8m0 block scales, gfx950 and gfx1250):
+(fp4/fp8 A.B with per-32-K e8m0 block scales, gfx950 and gfx1250; fp6 on
+comp_tdm_scheduled):
 
   MxGemmKernelConfig       -- describes one kernel; .name is byte-exact with the
                               codegen KERNEL_NAME (obtained by shelling the codegen
@@ -24,6 +25,9 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
   fp8 : ck_tile::fp8_t  == float8_e4m3_t (OCP e4m3, bias 7, on gfx950/gfx1250)
   fp4 : ck_tile::pk_fp4_t == pk_float4_e2m1_t (two e2m1 values packed per byte;
         low nibble = even-K element, high nibble = odd-K element)
+  fp6 : ck_tile::pk_fp6x16_t (sixteen e2m3 values in 12 bytes; value k of a row at
+        bits 6k..6k+5 of its bytes, least significant first); K a multiple of 16,
+        the last e8m0 scale covering the K % 32 values left
   C   : ck_tile::fp16_t by default; c_datatype bf16 (ck_tile::bf16_t) or fp8 (OCP e4m3,
         saturating at 448) for the pipelines that write them (every C type for
         comp_tdm_scheduled)
@@ -105,6 +109,14 @@ def _get_arch() -> str:
 
 # MX GEMM scales every 32 K-elements with one e8m0 byte.
 SCALE_BLOCK = 32
+# K values in an fp6 pack (12 bytes): fp6 K is a multiple of this.
+FP6_PACK_K = 16
+
+
+def k_multiple(dtype: str) -> int:
+    """The multiple K must be for an A/B type: whole fp6 packs, else whole scale groups."""
+    return FP6_PACK_K if dtype == "fp6" else SCALE_BLOCK
+
 
 # e8m0 byte for scale == 1.0 (2^(127-127)).
 E8M0_ONE = 127
@@ -159,6 +171,27 @@ _FP4_VALUE_TO_CODE = {
     -3.0: 13,
     -4.0: 14,
     -6.0: 15,
+}
+
+# =============================================================================
+# fp6 (e2m3) values by 6-bit code (pk_fp6x16_t::fp6_e2m3_to_float): bit 5 the sign,
+# bits 4-3 the exponent (bias 1), bits 2-0 the mantissa; exponent 0 is m / 8.
+# =============================================================================
+_FP6_E2M3_VALUES = np.array(
+    [
+        (-1.0 if code & 0x20 else 1.0)
+        * (
+            ((code & 0x7) / 8.0)
+            if not (code >> 3) & 0x3
+            else (1.0 + (code & 0x7) / 8.0) * 2.0 ** (((code >> 3) & 0x3) - 1)
+        )
+        for code in range(64)
+    ],
+    dtype=np.float32,
+)
+# value -> 6-bit code (skip -0.0, code 32; +0.0 code 0 covers zero).
+_FP6_VALUE_TO_CODE = {
+    float(v): code for code, v in enumerate(_FP6_E2M3_VALUES) if code != 0x20
 }
 
 # =============================================================================
@@ -267,7 +300,7 @@ def float_to_e8m0(scale) -> np.ndarray:
 
 @dataclass
 class MxGemmKernelConfig:
-    datatype: str = "fp8"  # fp8 | fp4
+    datatype: str = "fp8"  # fp8 | fp4 | fp6 (fp6: comp_tdm_scheduled only)
     c_datatype: Optional[str] = None  # None (fp16) | fp16 | bf16 | fp8
     layout: str = "rcr"  # a/b/c ; only rcr supported by mx_gemm
     gpu_target: Optional[str] = None
@@ -484,13 +517,19 @@ class MxGemmProblem:
     K: int
     k_batch: int = 1
 
+    # The A/B type's K multiple (k_multiple(dtype)): 16 for fp6, else 32.
+    k_multiple: int = SCALE_BLOCK
+
     def __post_init__(self):
-        if self.K % SCALE_BLOCK != 0:
-            raise ValueError(f"MX GEMM requires K % {SCALE_BLOCK} == 0, got K={self.K}")
+        if self.K % self.k_multiple != 0:
+            raise ValueError(
+                f"MX GEMM requires K % {self.k_multiple} == 0, got K={self.K}"
+            )
 
     @property
     def scale_k(self) -> int:
-        return self.K // SCALE_BLOCK
+        """E8M0 scales per row: ceil(K / 32)."""
+        return -(-self.K // SCALE_BLOCK)
 
     @property
     def flops(self) -> int:
@@ -713,6 +752,31 @@ def quantize_fp4_packed(vals: np.ndarray) -> np.ndarray:
     return ((hi << 4) | (lo & 0x0F)).astype(np.uint8)
 
 
+def quantize_fp6_packed(vals: np.ndarray) -> np.ndarray:
+    """[M,K] grid floats -> packed pk_fp6x16_t bytes [M,3K//4].
+
+    Value k of a row sits at bits 6k..6k+5 of the row's bytes, least significant first,
+    so every 4 values fill 3 bytes and every 16 values one 12-byte pk_fp6x16_t.
+    """
+    M, K = vals.shape
+    assert K % FP6_PACK_K == 0, "fp6 packs 16 K elements in 12 bytes"
+    codes = _map_grid_to_bytes(vals, _FP6_VALUE_TO_CODE, "fp6 e2m3")
+    c = codes.reshape(M, K // 4, 4).astype(np.uint32)
+    word = c[..., 0] | (c[..., 1] << 6) | (c[..., 2] << 12) | (c[..., 3] << 18)
+    out = np.stack([word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF], axis=-1)
+    return out.astype(np.uint8).reshape(M, 3 * K // 4)
+
+
+def dequantize_fp6_packed(packed: np.ndarray, K: int) -> np.ndarray:
+    """Packed pk_fp6x16_t bytes [M,3K//4] -> [M,K] float values."""
+    p = np.asarray(packed, dtype=np.uint8)
+    M = p.shape[0]
+    b = p.reshape(M, K // 4, 3).astype(np.uint32)
+    word = b[..., 0] | (b[..., 1] << 8) | (b[..., 2] << 16)
+    codes = np.stack([(word >> (6 * j)) & 0x3F for j in range(4)], axis=-1)
+    return _FP6_E2M3_VALUES[codes.reshape(M, K)]
+
+
 def dequantize_fp4_packed(packed: np.ndarray, K: int) -> np.ndarray:
     """Packed pk_fp4 bytes [M,K//2] -> [M,K] float grid values."""
     p = np.asarray(packed, dtype=np.uint8)
@@ -804,19 +868,20 @@ def mx_gemm_reference(
 
     A_deq: [M,K] dequantized floats (logical, unscaled A values).
     B_deq: [K,N] dequantized floats (logical, unscaled B values).
-    scale_a_byte: e8m0 bytes [M, K/32] ; scale_b_byte: e8m0 bytes [N, K/32].
+    scale_a_byte: e8m0 bytes [M, ceil(K/32)] ; scale_b_byte: e8m0 bytes [N, ceil(K/32)];
+    a last, partial group's scale covers the K % 32 values left.
     Accumulated in fp32, rounded to the C type (round_to_c: fp16 as float16).
     """
     M, N, K = prob.M, prob.N, prob.K
     nkb = prob.scale_k
     A = np.asarray(A_deq, dtype=np.float32).reshape(M, K)
     B = np.asarray(B_deq, dtype=np.float32).reshape(K, N)
-    sa = e8m0_to_float(scale_a_byte).reshape(M, nkb)  # [M, K/32]
-    sb = e8m0_to_float(scale_b_byte).reshape(N, nkb)  # [N, K/32]
+    sa = e8m0_to_float(scale_a_byte).reshape(M, nkb)  # [M, ceil(K/32)]
+    sb = e8m0_to_float(scale_b_byte).reshape(N, nkb)  # [N, ceil(K/32)]
 
     # Scale A per (m, K-block) and B per (n, K-block). Expand block scales to K.
-    sa_k = np.repeat(sa, SCALE_BLOCK, axis=1)  # [M, K]
-    sb_k = np.repeat(sb, SCALE_BLOCK, axis=1)  # [N, K]
+    sa_k = np.repeat(sa, SCALE_BLOCK, axis=1)[:, :K]  # [M, K]
+    sb_k = np.repeat(sb, SCALE_BLOCK, axis=1)[:, :K]  # [N, K]
     A_scaled = A * sa_k  # [M, K]
     B_scaled = (B.T * sb_k).T  # [K, N]
     C = A_scaled.astype(np.float32) @ B_scaled.astype(np.float32)  # [M, N]
@@ -869,13 +934,13 @@ class GpuMxGemmRunner:
     def make_inputs(self, prob: MxGemmProblem, scale: float = 1.0, seed: int = 0):
         """Generate grid-exact A/B and e8m0 scales.
 
-        Returns (A_deq[M,K], B_deq[K,N], A_bytes, B_bytes, sa_bytes[M,K/32],
-        sb_bytes[N,K/32]). A_bytes/B_bytes are the raw device buffers.
+        Returns (A_deq[M,K], B_deq[K,N], A_bytes, B_bytes, sa_bytes[M,ceil(K/32)],
+        sb_bytes[N,ceil(K/32)]). A_bytes/B_bytes are the raw device buffers.
         scale is a single power-of-two applied uniformly (1.0 == e8m0 byte 127).
         """
         M, N, K = prob.M, prob.N, prob.K
         rng = np.random.default_rng(seed)
-        # Draw from a small grid that is exact in both fp8 e4m3 and fp4 e2m1.
+        # Draw from a small grid that is exact in fp8 e4m3, fp6 e2m3 and fp4 e2m1.
         grid = np.array(
             [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32
         )
@@ -889,6 +954,9 @@ class GpuMxGemmRunner:
         elif self.dtype == "fp4":
             A_bytes = quantize_fp4_packed(A_deq)  # [M,K//2] uint8
             B_bytes = quantize_fp4_packed(B_deq.T)  # [N,K//2] uint8
+        elif self.dtype == "fp6":
+            A_bytes = quantize_fp6_packed(A_deq)  # [M,3K//4] uint8
+            B_bytes = quantize_fp6_packed(B_deq.T)  # [N,3K//4] uint8
         else:
             raise ValueError(f"unsupported dtype {self.dtype}")
 

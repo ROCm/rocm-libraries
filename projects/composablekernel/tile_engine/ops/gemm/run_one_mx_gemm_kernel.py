@@ -5,12 +5,13 @@
 
 Speaks the run_one_gemm_kernel.py protocol (stdin JSON in, one JSON line per
 kernel out) so mx_gemm_full_benchmark.py reuses the gemm_full_benchmark.py
-Phase 3 runner. The payload also carries top-level ``dtype`` (fp4 | fp8), ``c_dtype``
+Phase 3 runner. The payload also carries top-level ``dtype`` (fp4 | fp6 | fp8), ``c_dtype``
 (fp16, the default, bf16 or fp8: the C type the kernels were built with) and ``arch``.
 
-The payload's ``init`` picks the inputs. ``grid`` (default): grid-exact fp4/fp8
+The payload's ``init`` picks the inputs. ``grid`` (default): grid-exact fp4/fp6/fp8
 values with random e8m0 block scales. ``trig`` (fp4 only): example 56's default
-bench data, see _trig_fp4. Either way --verify checks the per-32-K scale
+bench data, see _trig_fp4. ``random`` (fp6 only): example 56's fp6 bench data, see
+_random_fp6. Either way --verify checks the per-32-K scale
 handling against the numpy microscaled reference
 (global max|out - ref| / max|ref|). A kernel that rejects the problem shape
 (rc -2, e.g. K not a multiple of tile_k without K padding) is reported as
@@ -30,6 +31,8 @@ from mx_gemm_utils import (  # noqa: E402
     GpuMxGemmRunner,
     MxGemmProblem,
     dequantize_fp4_packed,
+    dequantize_fp6_packed,
+    k_multiple,
 )
 import numpy as np  # noqa: E402
 
@@ -43,7 +46,7 @@ FP8_C_SCALE_BYTES = (122, 128)
 _E2M1_MIDPOINTS = np.array([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0], dtype=np.float32)
 
 # (M, N, K, dtype, c_dtype, init) -> [A_deq | None, B_deq | None, A, B, scale_a, scale_b,
-# (ref, denom) | None]; trig inputs dequantize only for --verify.
+# (ref, denom) | None]; trig and random inputs dequantize only for --verify.
 _inputs = {}
 
 
@@ -68,6 +71,27 @@ def _trig_fp4(rng, rows, K, use_cos):
     return data, scales
 
 
+# Per 3 bytes (4 codes), the masks that clear bit 4 of each 6-bit code: the exponent's top bit.
+_FP6_EXP_TOP_CLEAR = np.array([0xEF, 0xFB, 0xBE], dtype=np.uint8)
+
+
+def _random_fp6(rng, rows, K):
+    """Packed E2M3 rows [rows, 3K//4] and E8M0 scales [rows, ceil(K/32)] as example 56's
+    bench draws its FP6 data: random codes with the exponent's top bit clear (magnitudes
+    0 to 1.875), written straight into the packed bytes in row blocks, and scales
+    2^-3..2^3 (bytes 124..130)."""
+    row_bytes = 3 * K // 4
+    data = np.empty((rows, row_bytes), dtype=np.uint8)
+    mask = np.tile(_FP6_EXP_TOP_CLEAR, K // 4)
+    step = max(1, (1 << 24) // row_bytes)
+    for r0 in range(0, rows, step):
+        r1 = min(rows, r0 + step)
+        data[r0:r1] = rng.integers(0, 256, size=(r1 - r0, row_bytes), dtype=np.uint8)
+        data[r0:r1] &= mask
+    scales = rng.integers(124, 131, size=(rows, -(-K // 32)), dtype=np.uint8)
+    return data, scales
+
+
 def _inputs_for(runner, prob, init):
     key = (prob.M, prob.N, prob.K, runner.dtype, runner.c_dtype, init)
     if key not in _inputs:
@@ -77,6 +101,13 @@ def _inputs_for(runner, prob, init):
             rng = np.random.default_rng(43)
             a, sa = _trig_fp4(rng, prob.M, prob.K, use_cos=False)
             b, sb = _trig_fp4(rng, prob.N, prob.K, use_cos=True)
+            a_deq = b_deq = None
+        elif init == "random":
+            if runner.dtype != "fp6":
+                raise ValueError("init random supports fp6 only")
+            rng = np.random.default_rng(43)
+            a, sa = _random_fp6(rng, prob.M, prob.K)
+            b, sb = _random_fp6(rng, prob.N, prob.K)
             a_deq = b_deq = None
         else:
             a_deq, b_deq, a, b, sa, sb = runner.make_inputs(prob, seed=42)
@@ -93,7 +124,9 @@ def _run_one(idx, item, dtype, arch, verify, verify_tol, init="grid", c_dtype="f
     out = {"idx": idx, "kernel": kernel_name}
     try:
         p = item["problem"]
-        prob = MxGemmProblem(int(p["M"]), int(p["N"]), int(p["K"]))
+        prob = MxGemmProblem(
+            int(p["M"]), int(p["N"]), int(p["K"]), k_multiple=k_multiple(dtype)
+        )
         # CRITICAL: load the library ONLY inside this subprocess.
         runner = GpuMxGemmRunner(
             item["so_path"], dtype=dtype, arch=arch, c_dtype=c_dtype
@@ -120,8 +153,13 @@ def _run_one(idx, item, dtype, arch, verify, verify_tol, init="grid", c_dtype="f
         if verify:
             if ref is None:
                 if a_deq is None:
-                    a_deq = cached[0] = dequantize_fp4_packed(a, prob.K)
-                    b_deq = cached[1] = dequantize_fp4_packed(b, prob.K).T
+                    deq = (
+                        dequantize_fp6_packed
+                        if runner.dtype == "fp6"
+                        else dequantize_fp4_packed
+                    )
+                    a_deq = cached[0] = deq(a, prob.K)
+                    b_deq = cached[1] = deq(b, prob.K).T
                 r = runner.reference(a_deq, b_deq, sa, sb, prob).astype(np.float32)
                 ref = cached[6] = (r, float(np.max(np.abs(r))) or 1.0)
             max_rel = float(np.max(np.abs(got - ref[0])) / ref[1])

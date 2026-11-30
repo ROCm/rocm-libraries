@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Full MX GEMM (fp4/fp8 microscaling) benchmark sweep driven through the
-Dispatcher bridge.
+"""Full MX GEMM (fp4/fp6/fp8 microscaling) benchmark sweep driven through the
+Dispatcher bridge. fp6 builds comp_tdm_scheduled kernels only.
 
 Same three phases as gemm_full_benchmark.py, whose multi-GPU Phase 3 runner it
 reuses:
@@ -23,6 +23,11 @@ Examples:
     # Full fp8 sweep with verification on 4 GPUs:
     python mx_gemm_full_benchmark.py mx_gemm/configs/default_config.json \\
         --dtype fp8 --verify --devices 4 --csv mx_out.csv
+
+    # FP6 with a bf16 C on the comp_tdm_scheduled FP6 tuning config:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_tuning_gfx1250.json \\
+        --dtype fp6 --c-dtype bf16 --problems \\
+        mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --verify
 
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
@@ -48,7 +53,7 @@ from mx_gemm_utils import (  # noqa: E402
     setup_multiple_mx_gemm_dispatchers,
 )
 
-SUPPORTED_DTYPES = ("fp4", "fp8")
+SUPPORTED_DTYPES = ("fp4", "fp6", "fp8")
 EXAMPLE_PROBLEMS = _CONFIG_DIR / "example_problems.json"
 
 
@@ -139,11 +144,12 @@ def main():
     )
     parser.add_argument(
         "--init",
-        choices=("grid", "trig"),
+        choices=("grid", "trig", "random"),
         default="grid",
-        help="A, B and scale data: grid (exact fp4/fp8 grid values, scales 2^-3..2^2) "
-        "or trig (fp4 only: example 56's -data=trig, E2M1 codes of sin/cos of the "
-        "element index, scales 2^-3..2^3)",
+        help="A, B and scale data: grid (exact fp4/fp6/fp8 grid values, scales 2^-3..2^2), "
+        "trig (fp4 only: example 56's -data=trig, E2M1 codes of sin/cos of the "
+        "element index, scales 2^-3..2^3) or random (fp6 only: example 56's fp6 bench data, "
+        "random E2M3 codes with the exponent's top bit clear, scales 2^-3..2^3)",
     )
     parser.add_argument(
         "--compile-only",
@@ -151,6 +157,9 @@ def main():
         help="Run Phase 1 only (compile all kernels, skip benchmarking)",
     )
     args = parser.parse_args()
+    for init, dtype in (("trig", "fp4"), ("random", "fp6")):
+        if args.init == init and args.dtype != dtype:
+            parser.error(f"--init {init} supports --dtype {dtype} only")
     if args.verify_tol is None:
         args.verify_tol = C_DTYPE_VERIFY_TOL.get(args.c_dtype, gfb.DEFAULT_VERIFY_TOL)
 

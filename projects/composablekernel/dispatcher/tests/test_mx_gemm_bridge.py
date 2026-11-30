@@ -1145,6 +1145,30 @@ class TestSweepWorker(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertFalse(res["verified"])
 
+    def test_random_fp6_inputs(self):
+        # Example 56's FP6 bench data: every code's exponent top bit clear, scales 2^-3..2^3,
+        # ceil(K / 32) of them; --verify dequantizes the packed rows.
+        rng = np.random.default_rng(7)
+        data, scales = self.worker._random_fp6(rng, 5, 80)
+        self.assertEqual((data.shape, scales.shape), ((5, 60), (5, 3)))
+        values = mx.dequantize_fp6_packed(data, 80)
+        self.assertLessEqual(float(np.abs(values).max()), 1.875)
+        self.assertGreater(len(np.unique(values)), 16)
+        self.assertTrue(np.all((scales >= 124) & (scales <= 130)))
+        cache = self.worker._inputs
+
+        def run(self, prob, a, b, sa, sb):
+            a_deq = mx.dequantize_fp6_packed(a, prob.K)
+            b_deq = mx.dequantize_fp6_packed(b, prob.K).T
+            c = mx_gemm_reference(a_deq, b_deq, sa, sb, prob)
+            return mx.MxGemmResult(C=c, time_ms=0.5, kernel_name="fake")
+
+        res = self._run(run, dtype="fp6", init="random")
+        self.assertTrue(res["ok"] and res["verified"], res)
+        self.assertEqual(next(iter(cache.values()))[2].shape, (64, 96))
+        res = self._run(lambda *a: None, dtype="fp4", init="random")
+        self.assertIn("fp6 only", res["error"])
+
     def test_fp8_c_checks_every_element(self):
         # An fp8 C passes within one e4m3 step per element, with scales that keep it under 448;
         # three steps off on one element near 2 fails, though the global max_rel stays small.

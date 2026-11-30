@@ -35,6 +35,8 @@ mx_tdm_scheduled = _validation_utils.load_mx_tdm_scheduled()
 MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
 #: The C type of an MX kernel when none is given.
 MX_DEFAULT_C_DATATYPE = "fp16"
+#: Input types that only comp_tdm_scheduled takes.
+MX_TDM_SCHEDULED_ONLY_DATATYPES = ("fp6",)
 
 
 def mx_c_datatype_reason(pipeline, datatype, c_datatype):
@@ -96,7 +98,14 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             for combo in super()._generate_trait_combinations()
             if combo[0] in expected
             and not (arch == "gfx1250" and (combo[5] or combo[6]))  # pad_k, persistent
+            and (
+                combo[0] == TDM_SCHEDULED_PIPELINE
+                or self.datatype not in MX_TDM_SCHEDULED_ONLY_DATATYPES
+            )
         ]
+
+    def _default_c_datatype(self):
+        return MX_DEFAULT_C_DATATYPE
 
     # comp_tdm_scheduled carries a tuning besides its tile and traits: the cluster, the policy's
     # knobs and the shape traits of the instance, from the optional "tuning_config" section (the

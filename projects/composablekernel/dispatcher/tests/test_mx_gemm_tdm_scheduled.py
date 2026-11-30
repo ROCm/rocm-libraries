@@ -1096,6 +1096,147 @@ class TestDispatcher(unittest.TestCase):
                 self.assertTrue(cfgs[0].name.endswith(suffix), cfgs[0].name)
 
 
+class TestFp6(unittest.TestCase):
+    def test_codegen(self):
+        # 256x256x512 does not fit FP6 in LDS; 128x128x512 does.
+        fp6_tile = {**TILE, "tile_m": 128, "tile_n": 128, "warp_tile_m": 16}
+        fp6 = {"datatype": "fp6", "tile_config": fp6_tile}
+        name = codegen.kernel_name(_cfg(c_datatype="bf16", **fp6))
+        self.assertTrue(name.startswith("mx_gemm_fp6_rcr_comp_tdm_scheduled_"), name)
+        self.assertTrue(name.endswith("_cbf16_c4x4"), name)
+        with tempfile.TemporaryDirectory() as out:
+            header = codegen.generate_kernel(Path(out), _cfg(**fp6)).read_text()
+        self.assertIn("using ADataType = ck_tile::pk_fp6x16_t;", header)
+        self.assertIn("using BDataType = ck_tile::pk_fp6x16_t;", header)
+        self.assertIn("using CDataType = ck_tile::fp16_t;", header)
+        # FP6 has no 32x16 atom, and the other MX pipelines do not take it.
+        with self.assertRaisesRegex(ValueError, "mma"):
+            codegen.kernel_name(
+                _cfg(datatype="fp6", tile_config={**fp6_tile, "warp_tile_m": 32})
+            )
+        with self.assertRaisesRegex(ValueError, "fp6 runs on comp_tdm_scheduled only"):
+            codegen.kernel_name(_cfg(pipeline="comp_tdm", **fp6))
+        path = _MX / "configs" / "bridge_ci_config_gfx1250.json"
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
+        self.assertTrue(cfgs)
+        self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
+
+    def test_instance_configs(self):
+        # Example 56's FP6 instances: their policy and traits, with a bf16 C.
+        expect = {
+            "sm_fp6": (
+                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_noedge",
+                "<2, true, false, false, 3>",
+                "<false, false, false, false, false, 0>",
+            ),
+            "mab_fp6": (
+                "256x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_noedge",
+                "<0, false, false, true>",
+                "<false, false, false, false, false, 0>",
+            ),
+            "mab_fp6_t128_lb3": (
+                "128x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_lsi0_lb3_noedge",
+                "<0, false, false, false, 3>",
+                "<false, false, false, false, false, 0>",
+            ),
+            "mab_fp6_wide": (
+                "256x16x512_4x1x1_16x16x128_cbf16_c1x2_pf0_lp0_hplrnone_noedge_widea",
+                "<0, false, false, true>",
+                "<false, false, true, false, false, 0>",
+            ),
+            "med_fp6": (
+                "128x128x512_2x2x1_16x16x128_cbf16_c2x4_hplrnone_lsi0_lb3_noedge",
+                "<4, true, false, false, 3>",
+                "<false, false, false, false, false, 0>",
+            ),
+            "maf_fp6": (
+                "256x128x512_2x2x1_16x16x128_cbf16_c4x4_noedge",
+                "<4, true, true, true>",
+                "<false, false, false, false, false, 0>",
+            ),
+        }
+        for case, (suffix, policy, traits) in expect.items():
+            with self.subTest(case=case):
+                path = _MX / "configs" / f"comp_tdm_scheduled_{case}_gfx1250.json"
+                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
+                self.assertEqual(len(cfgs), 1)
+                self.assertTrue(cfgs[0].name.endswith(suffix), cfgs[0].name)
+                with tempfile.TemporaryDirectory() as out:
+                    header = codegen.generate_kernel(
+                        Path(out), cfgs[0].to_codegen_config()
+                    ).read_text()
+                self.assertIn(f"CompTDMScheduledPolicy{policy};", header)
+                self.assertIn(f"MxTdmScheduledGemmTraits{traits};", header)
+                self.assertIn("using CDataType = ck_tile::bf16_t;", header)
+
+    def test_tuning_config(self):
+        path = _MX / "configs" / "comp_tdm_scheduled_fp6_tuning_gfx1250.json"
+        tuning_config = json.loads(path.read_text())["tuning_config"]
+        self.assertEqual(
+            set(tuning_config), {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS}
+        )
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
+        self.assertTrue(cfgs)
+        self.assertEqual(
+            {(c.datatype, c.pipeline) for c in cfgs}, {("fp6", "comp_tdm_scheduled")}
+        )
+        # Every value listed survives the rules on some tile.
+        for key, entry in tuning_config.items():
+            with self.subTest(key=key):
+                want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
+                self.assertEqual({c.tuning[key] for c in cfgs}, want)
+        problems = json.loads(
+            (_MX / "configs" / "comp_tdm_scheduled_fp6_problems.json").read_text()
+        )["problems"]
+        self.assertEqual(len(problems), 6)
+        for p in problems:
+            self.assertEqual(set(p), {"M", "N", "K"})
+            self.assertEqual(p["K"] % mx.FP6_PACK_K, 0)
+
+    def test_codec(self):
+        # Every E2M3 value round-trips; value k of a row sits at bits 6k..6k+5 of its bytes.
+        values = mx._FP6_E2M3_VALUES
+        self.assertEqual(values[0x07].item(), 0.875)
+        self.assertEqual(values[0x08].item(), 1.0)
+        self.assertEqual(values[0x1F].item(), 7.5)
+        self.assertEqual(values[0x3F].item(), -7.5)
+        row = np.array([v for c, v in enumerate(values) if c != 0x20], np.float32)
+        row = np.concatenate([row, row[:1]])  # 64 values: four whole packs
+        packed = mx.quantize_fp6_packed(row[None, :])
+        self.assertEqual(packed.shape, (1, 48))
+        self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(packed, 64)[0], row))
+        codes = list(range(1, 17))
+        bits = sum(c << (6 * k) for k, c in enumerate(codes))
+        packed = mx.quantize_fp6_packed(values[codes][None, :])
+        self.assertEqual(packed[0].tobytes(), bits.to_bytes(12, "little"))
+
+    def test_k_rules_and_reference(self):
+        self.assertEqual(mx.k_multiple("fp6"), 16)
+        self.assertEqual(mx.k_multiple("fp4"), 32)
+        prob = mx.MxGemmProblem(2, 3, 48, k_multiple=16)
+        self.assertEqual(prob.scale_k, 2)
+        for K, multiple in ((40, 16), (48, 32)):
+            with self.subTest(K=K), self.assertRaises(ValueError):
+                mx.MxGemmProblem(2, 3, K, k_multiple=multiple)
+        # The last scale group covers the 16 values left: 32 x 1 + 16 x (2 x 2) = 96.
+        a = np.ones((2, 48), np.float32)
+        b = np.ones((48, 3), np.float32)
+        sa = np.array([[127, 128]] * 2, np.uint8)
+        sb = np.array([[127, 128]] * 3, np.uint8)
+        c = mx.mx_gemm_reference(a, b, sa, sb, prob, c_dtype="bf16")
+        self.assertTrue(np.all(c == 96.0), c)
+
+    def test_runner_inputs(self):
+        runner = mx.GpuMxGemmRunner.__new__(mx.GpuMxGemmRunner)
+        runner.dtype, runner.c_dtype = "fp6", "bf16"
+        prob = mx.MxGemmProblem(32, 16, 80, k_multiple=16)
+        a_deq, b_deq, a, b, sa, sb = runner.make_inputs(prob, seed=3)
+        self.assertEqual((a.shape, b.shape), ((32, 60), (16, 60)))
+        self.assertEqual((sa.shape, sb.shape), ((32, 3), (16, 3)))
+        self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(a, 80), a_deq))
+        self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(b, 80), b_deq.T))
+
+
 class TestCompileFlags(unittest.TestCase):
     def test_sched_flags_only_for_comp_tdm_scheduled(self):
         flags = mx._MX_TDM_SCHEDULED_FLAGS
