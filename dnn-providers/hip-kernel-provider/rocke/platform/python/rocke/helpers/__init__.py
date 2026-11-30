@@ -111,6 +111,7 @@ from .attention import (
     apply_softcap_scalar,
     binary_search_seq_idx,
     binary_search_seq_idx_iters,
+    binary_search_seq_idx_trip_count,
     apply_attention_mask,
     causal_mask,
     mfma_16x16x16_for_dtype,
@@ -229,12 +230,18 @@ from .grid import (
     chiplet_aware_super_tile_dynamic,
     chiplet_transform_chunked,
     chiplet_transform_chunked_dynamic,
+    chiplet_transform_chunked_runtime,
     python_chiplet_transform_chunked,
+    python_chiplet_transform_chunked_runtime,
     python_super_tile_swizzle,
+    python_xcd_remap,
     super_tile_swizzle,
     super_tile_swizzle_dynamic,
+    xcd_remap,
+    xcd_remap_plane,
 )
 from .io import (
+    concat_tree,
     io_ir_type,
     load_scalar,
     load_scalar_as_f32,
@@ -242,13 +249,14 @@ from .io import (
     load_vec_as_f32,
     pack_f32_to,
     pack_quant_chunk_f32,
+    smem_load_fragment,
     store_packed_chunk,
     store_scalar,
     store_scalar_from_f32,
     store_vec,
     vector_row_copy,
 )
-from .layouts import ConvKOuterFragmentReader, LdsLayout, TransposeLdsReader
+from .layouts import LdsLayout, TransposeLdsReader
 from .loads import (
     AsyncPingPongLoader,
     AsyncTileLoader,
@@ -317,8 +325,15 @@ from .i4_dequant import (
     unpack_i4_byte_to_pair_i8,
 )
 from .mx_scale import (
+    BF8_E5M2_FNUZ,
+    BF8_E5M2_OCP,
+    FP8_E4M3_FNUZ,
+    FP8_E4M3_OCP,
+    MxElementFormat,
+    add_mx_scaled_dot,
     apply_mx_scale,
     decode_mx_scale_e8m0,
+    largest_safe_mx_scale_code,
     load_and_decode_mx_scale_byte,
 )
 from .preshuffle import (
@@ -432,6 +447,7 @@ __all__ = [
     "BINARY_SEARCH_FALLBACK_ITERS",
     "binary_search_seq_idx",
     "binary_search_seq_idx_iters",
+    "binary_search_seq_idx_trip_count",
     "apply_attention_mask",
     "causal_mask",
     # MFMA GEMM inner helper
@@ -479,13 +495,17 @@ __all__ = [
     "chiplet_aware_super_tile_dynamic",
     "chiplet_transform_chunked",
     "chiplet_transform_chunked_dynamic",
+    "chiplet_transform_chunked_runtime",
     "python_chiplet_transform_chunked",
+    "python_chiplet_transform_chunked_runtime",
     "python_super_tile_swizzle",
+    "python_xcd_remap",
     "super_tile_swizzle",
     "super_tile_swizzle_dynamic",
+    "xcd_remap",
+    "xcd_remap_plane",
     # Loads
     "LdsLayout",
-    "ConvKOuterFragmentReader",
     "TransposeLdsReader",
     "AsyncPingPongLoader",
     "AsyncTileLoader",
@@ -597,6 +617,7 @@ __all__ = [
     "pass2_row_chunks",
     "sweep_row_chunks",
     # I/O dispatch
+    "concat_tree",
     "io_ir_type",
     "load_scalar",
     "load_scalar_as_f32",
@@ -604,6 +625,7 @@ __all__ = [
     "load_vec_as_f32",
     "pack_f32_to",
     "pack_quant_chunk_f32",
+    "smem_load_fragment",
     "store_packed_chunk",
     "store_scalar",
     "store_scalar_from_f32",
@@ -662,8 +684,15 @@ __all__ = [
     "unpack_i4_byte_to_pair_i32",
     "unpack_i4_byte_to_pair_i8",
     # MX (microscaling) shared-exponent helpers
+    "BF8_E5M2_FNUZ",
+    "BF8_E5M2_OCP",
+    "FP8_E4M3_FNUZ",
+    "FP8_E4M3_OCP",
+    "MxElementFormat",
+    "add_mx_scaled_dot",
     "apply_mx_scale",
     "decode_mx_scale_e8m0",
+    "largest_safe_mx_scale_code",
     "load_and_decode_mx_scale_byte",
     # preshuffled-B layout
     "PreshuffleBSpec",

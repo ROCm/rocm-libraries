@@ -50,18 +50,8 @@ std::mutex gEngineMutex;
 PluginLoadingConfig gEngineConfig;
 std::weak_ptr<EnginePluginManager> gEngineWeakPtr;
 std::shared_ptr<EnginePluginManager> gEnginePersistentPtr;
+// Set at process exit by the handlers PluginResourceManagerBase registers after each plugin load
 std::atomic<bool> gEngineShutdownFlag{false};
-
-// Register atexit handler to set shutdown flag
-struct EnginePluginShutdownRegistrar
-{
-    EnginePluginShutdownRegistrar()
-    {
-        std::atexit([]() { gEngineShutdownFlag.store(true, std::memory_order_release); });
-    }
-};
-
-EnginePluginShutdownRegistrar gEngineShutdownRegistrar;
 
 /// Missing override flag means false; other descriptor errors propagate.
 bool readIsOverrideShapeEnabled(const GraphDescriptor& graphDesc)
@@ -235,10 +225,12 @@ const std::vector<EngineInfo>& EnginePluginResourceManager::buildEngineIndex() c
                < std::tie(b.engineName, b.engineId, b.pluginName);
     });
 
-    // Built from the sorted vector, so it agrees with the enumeration. Admission
-    // ties each declared name to its own hash, so declared names cannot collide
-    // here; an unnamed engine is keyed by a rendering of its ID, which is unique
-    // for the same reason.
+    // Built from the sorted vector, so it agrees with the enumeration. Every
+    // resolved name reads back as its own engine's ID through
+    // engineNameOrIdToId(): admission ties each declared name to its own hash,
+    // resolveEngineName() replaces a declared name that reads as another ID, and
+    // a registry name or hexadecimal rendering stands for the ID it came from.
+    // IDs are unique, so names cannot collide here.
     auto& idsByName = _cachedEngineIdsByName.emplace();
     idsByName.reserve(infos.size());
     for(const auto& info : infos)
@@ -266,6 +258,27 @@ std::string EnginePluginResourceManager::resolveEngineName(
 
     if(entryPointName.has_value())
     {
+        // Admission ties every declared name to its own hash, so a name reads
+        // back through engineNameOrIdToId() as engineId unless it parses as an
+        // engine ID. Such a name addresses the ID it spells, not this engine.
+        const int64_t nameReadsAs
+            = hipdnn_data_sdk::utilities::detail::parseEngineNumericId(*entryPointName).has_value()
+                  ? hipdnn_data_sdk::utilities::engineNameOrIdToId(*entryPointName)
+                  : engineId;
+        if(nameReadsAs != engineId)
+        {
+            const std::string fallbackName = hipdnn_data_sdk::utilities::engineNameOrHex(engineId);
+            HIPDNN_BACKEND_LOG_WARN(
+                "Plugin '{}' names engine {} '{}' through hipdnnEnginePluginGetEngineName, but "
+                "that name reads as engine ID {}, so it cannot address this engine; using '{}'",
+                pluginName,
+                hipdnn_data_sdk::utilities::formatEngineIdHex(engineId),
+                *entryPointName,
+                hipdnn_data_sdk::utilities::formatEngineIdHex(nameReadsAs),
+                fallbackName);
+            return fallbackName;
+        }
+
         // The entry point is authoritative; a disagreement is a plugin defect
         // worth reporting, not worth failing over.
         if(detailsName.has_value() && !detailsName->empty() && *detailsName != *entryPointName)
@@ -280,7 +293,8 @@ std::string EnginePluginResourceManager::resolveEngineName(
                 *entryPointName);
         }
 
-        // Admission already established that this name hashes to engineId.
+        // Admission established that this name hashes to engineId, and the check
+        // above that it reads back as engineId.
         return *entryPointName;
     }
 
@@ -317,6 +331,13 @@ EnginePluginResourceManager::EnginePluginResourceManager()
 EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EnginePluginManager> pm)
     : PluginResourceManagerBase(std::move(pm))
 {
+    // During process exit getOrCreatePluginManager() returns null; the resource manager then
+    // holds no plugins.
+    if(!_pm)
+    {
+        return;
+    }
+
     // Helper to safely destroy a handle during error cleanup, logging any failures
     auto safeDestroyHandle = [](const EnginePlugin* plugin, hipdnnEnginePluginHandle_t handle) {
         try
@@ -449,7 +470,33 @@ std::vector<int64_t>
     EnginePluginResourceManager::getApplicableEngineIds(const GraphDescriptor* graphDesc,
                                                         bool findFirst) const
 {
+    return queryApplicableEngineIds(graphDesc, findFirst, std::nullopt);
+}
+
+bool EnginePluginResourceManager::isEngineApplicable(int64_t engineId,
+                                                     const GraphDescriptor* graphDesc) const
+{
+    const auto engineIds = queryApplicableEngineIds(graphDesc, false, engineId);
+    return std::find(engineIds.begin(), engineIds.end(), engineId) != engineIds.end();
+}
+
+std::vector<int64_t> EnginePluginResourceManager::queryApplicableEngineIds(
+    const GraphDescriptor* graphDesc, bool findFirst, std::optional<int64_t> pinnedEngineId) const
+{
     THROW_IF_NULL(graphDesc, HIPDNN_STATUS_INTERNAL_ERROR, "Graph descriptor cannot be null");
+
+    // A pinned engine is answered by its owning plugin alone; an engine no loaded
+    // plugin owns is not applicable.
+    std::optional<hipdnnEnginePluginHandle_t> ownerHandle;
+    if(pinnedEngineId.has_value())
+    {
+        const auto ownerIt = _engineIdToHandle.find(*pinnedEngineId);
+        if(ownerIt == _engineIdToHandle.end())
+        {
+            return {};
+        }
+        ownerHandle = ownerIt->second;
+    }
 
     auto serializedGraphData = graphDesc->getSerializedGraph();
 
@@ -457,22 +504,18 @@ std::vector<int64_t>
     // and graphs that opt in to overridable tensor shapes require the extended
     // override-execute SDK surface. Older explicit API versions are skipped.
     const bool isOverrideShapeEnabled = readIsOverrideShapeEnabled(*graphDesc);
-    const bool isRuntimePBV = graphDesc->isRuntimePassByValueEnabled();
-    const bool isRaggedTensorEnabled = graphDesc->hasRaggedTensors();
-    const bool hasNonDefaultTensorAlignment = graphDesc->hasNonDefaultTensorAlignment();
-    const bool isRaggedOffsetMultiplier = graphDesc->hasRaggedOffsetMultiplier();
-
-    const auto& requiredVersion
-        = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(isOverrideShapeEnabled,
-                                                                  isRuntimePBV,
-                                                                  isRaggedTensorEnabled,
-                                                                  hasNonDefaultTensorAlignment,
-                                                                  isRaggedOffsetMultiplier);
+    const auto& requiredVersion = graphDesc->requiredEngineApiVersion(
+        isOverrideShapeEnabled, graphDesc->isRuntimePassByValueEnabled());
 
     std::vector<int64_t> engineIds;
 
     for(const auto& [handle, plugin] : _handleToPlugin)
     {
+        if(ownerHandle.has_value() && handle != *ownerHandle)
+        {
+            continue;
+        }
+
         // Safe to deref: validateBeforeAdding rejected plugins with
         // unparseable versions at load time.
         const auto pluginVersion = *plugin->parsedApiVersion();
@@ -495,27 +538,53 @@ std::vector<int64_t>
             continue;
         }
 
-        const auto ids = plugin->getApplicableEngineIds(handle, &serializedGraphData);
+        // A plugin that cannot answer for this graph (it threw, or returned a malformed
+        // list) offers no engines; the remaining plugins must still be consulted. When
+        // the owner of a pinned engine cannot answer, its error is the real reason the
+        // pin fails and propagates unchanged.
+        std::vector<int64_t> ids;
+        if(ownerHandle.has_value())
+        {
+            ids = plugin->getApplicableEngineIds(handle, &serializedGraphData);
+        }
+        else
+        {
+            try
+            {
+                ids = plugin->getApplicableEngineIds(handle, &serializedGraphData);
+            }
+            catch(const std::exception& e)
+            {
+                HIPDNN_BACKEND_LOG_WARN(
+                    "Skipping plugin '{}': querying its applicable engines failed: {}",
+                    plugin->cachedName(),
+                    e.what());
+                continue;
+            }
+            catch(...)
+            {
+                HIPDNN_BACKEND_LOG_WARN("Skipping plugin '{}': querying its applicable engines "
+                                        "threw an unknown exception",
+                                        plugin->cachedName());
+                continue;
+            }
+        }
 
         for(const auto& id : ids)
         {
+            // A plugin is never told which of its engines admission dropped, or
+            // kept for the plugin that declared them first, so it keeps offering
+            // them; skipping beats failing the whole graph.
             const auto handleIt = _engineIdToHandle.find(id);
-            if(handleIt == _engineIdToHandle.end())
+            const bool isOwned = handleIt != _engineIdToHandle.end();
+            if(!isOwned || handleIt->second != handle)
             {
-                // A plugin is never told which of its engines were dropped, so it
-                // keeps offering them; skipping beats failing the whole graph.
-                HIPDNN_BACKEND_LOG_INFO(
-                    "Skipping engine {} offered by plugin '{}': it was dropped at load time",
-                    hipdnn_data_sdk::utilities::formatEngineIdHex(id),
-                    plugin->cachedName());
+                HIPDNN_BACKEND_LOG_INFO("Skipping engine {} offered by plugin '{}': {}",
+                                        hipdnn_data_sdk::utilities::formatEngineIdHex(id),
+                                        plugin->cachedName(),
+                                        isOwned ? "another plugin owns it"
+                                                : "no loaded plugin owns it");
                 continue;
-            }
-
-            if(handleIt->second != handle)
-            {
-                throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
-                                      "Engine ID " + std::to_string(id)
-                                          + " is already associated with a different plugin");
             }
 
             engineIds.push_back(id);
@@ -1128,7 +1197,8 @@ void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t execu
                                       /*isRuntimePassByValue=*/false,
                                       /*isRaggedTensorEnabled=*/false,
                                       /*hasNonDefaultTensorAlignment=*/false,
-                                      /*isRaggedOffsetMultiplier=*/false),
+                                      /*isRaggedOffsetMultiplier=*/false,
+                                      /*hasCuSeqLen=*/false),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        "Selected plugin API version does not support "
                        "hipdnnEnginePluginExecuteOpGraphWithOverrides.");
