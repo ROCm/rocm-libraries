@@ -246,7 +246,7 @@ TEST(HostUnitMXTile128x4, smoke_TileOrderDataLandsAtItsOffsets)
 
 // Every 3072-byte piece of every tile at every K tile lands at the page24 offset, at a
 // distinct place inside the buffer; split tiles t and t + 8 share a block in two halves.
-TEST(HostUnitMXTile128x4, smoke_PlacedPiecesFollowThePage24Layout)
+TEST(HostUnitMXTile128x4, smoke_PlacedPiecesFollowTheNearDieLayout)
 {
     for(bool const split : {false, true})
     {
@@ -295,7 +295,7 @@ TEST(HostUnitMXTile128x4, smoke_PlacedDataHoldsP48TilesInBothHalves)
                     << "s=" << s << " x=" << x << " h=" << h;
 }
 
-TEST(HostUnitMXTile128x4, smoke_PlacedScalesFollowThePage24Layout)
+TEST(HostUnitMXTile128x4, smoke_PlacedScalesFollowTheNearDieLayout)
 {
     size_t const         R = 4096, kBlocks = 4 * 26;
     std::vector<uint8_t> src(R * kBlocks);
