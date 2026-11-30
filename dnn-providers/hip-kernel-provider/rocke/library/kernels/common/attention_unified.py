@@ -34,22 +34,6 @@ from rocke.core.ir import (
     Type,
     Value,
 )
-from rocke.helpers.compile import compile_kernel
-from rocke.runtime.launcher import (
-    KernelLauncher,
-    LaunchConfig,
-    LaunchSummary,
-    PipelineLauncher,
-    WorkspaceSpec,
-    WorkspacePool,
-    _resolved_fence,
-    no_fence,
-    release_retained_for_stream,
-    retain_for_stream,
-    wait_stream_and_release,
-)
-from rocke.runtime.torch_interop import is_torch_tensor
-
 from rocke.helpers.attention import (
     BINARY_SEARCH_FALLBACK_ITERS,
     Attention2DConfig,
@@ -61,12 +45,26 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
-
+from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
+from rocke.runtime.launcher import (
+    KernelLauncher,
+    LaunchConfig,
+    LaunchSummary,
+    PipelineLauncher,
+    WorkspacePool,
+    WorkspaceSpec,
+    _resolved_fence,
+    no_fence,
+    release_retained_for_stream,
+    retain_for_stream,
+    wait_stream_and_release,
+)
+from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
@@ -541,6 +539,7 @@ def _reject_fp8_format_arch_mismatch(
     if not problem.use_fp8:
         return None
     from rocke.core.arch import ArchTarget
+
     from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
 
     try:
