@@ -69,9 +69,7 @@ def test_each_row_names_its_bundle_engine_toml_and_folders(row):
     assert name == f"hipkernel:{local}", f"{ued}: engine {name!r}, row says {local}"
     config = PROVIDER / "config" / f"hipkernel_{local}.toml"
     assert config.is_file(), f"{SRC_CMAKE}: {TABLE} {local}: no {config}"
-    missing = [
-        f for f in folders if not any((BUNDLES / t / f).is_dir() for t in TIERS)
-    ]
+    missing = [f for f in folders if not any((BUNDLES / t / f).is_dir() for t in TIERS)]
     assert not missing, f"{SRC_CMAKE}: {TABLE} {local}: no bundle folder {missing}"
 
 
