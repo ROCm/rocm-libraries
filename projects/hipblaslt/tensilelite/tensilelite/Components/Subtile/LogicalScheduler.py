@@ -5706,9 +5706,14 @@ class LogicalScheduler:
             self._ngllC1Spill = (leftovers, c1Mfmas)
             self._c1ScaleOperands = _mfmaScaleOperands(module)
             if leftovers:
-                assert spillC0ScaleRefreshes(
-                    self._mainloopC0Schedule, leftovers, c1Mfmas), \
-                    "scale shadowing could not spill C1 tail refreshes"
+                # spillC0ScaleRefreshes MUTATES _mainloopC0Schedule (it inserts
+                # the C1-tail-overflow refresh writes), so it must run even under
+                # `python -O`; an `assert` would strip the spill and silently drop
+                # those refreshes. Call it, then raise on failure.
+                if not spillC0ScaleRefreshes(
+                        self._mainloopC0Schedule, leftovers, c1Mfmas):
+                    raise RuntimeError(
+                        "scale shadowing could not spill C1 tail refreshes")
         if self._scaleShadowPlan and label == "NGLL_C0":
             # C0 leaves the current scale epoch in the entry VGPRs. NGLL
             # still consumes that epoch. NLL is the next epoch, and its
@@ -5781,6 +5786,8 @@ class LogicalScheduler:
             self._mainloopC0Schedule = module
             self._mainloopC0DataReads = lr_reads(is_data_lr)
             if self._scaleShadowPlan and self.halfDisjoint:
+                # Pure check (no side effect): stripped under `python -O`, unlike
+                # the spill above which must always run.
                 assert lateScaleReadsPrecedeSecondHalf(
                     module,
                     {entry["canonicalVgpr"]
@@ -5797,6 +5804,7 @@ class LogicalScheduler:
             # The deferral skips the barrier gap and the gap after it, then keeps
             # each read minGapDsReadToWait MFMAs ahead of its consumer. Dual-period
             # is gfx950-only, where the gap is 4.
+            # Pure check (no side effect): stripped under `python -O`.
             assert not balanced_reads or BALANCE_MIN_LEAD_MFMAS >= minGapDsReadToWait + 2, \
                 "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read"
             # planHalfDisjointBalance only pays off once the reads leave the
