@@ -52,16 +52,17 @@ stores its tile of its GSU slice, which has the shape of D and the compute type,
 slices. tensor_dim bounds the slice like D, so the store reaches generateBetaModules as one block too
 (tdmStoreSinglePath). The block then stages compute-type elements
 (tdmStagedBpe), Solution checks the configuration with tdmStoreWorkspaceRejectReason and its vectors with
-tdmStoreWorkspaceVectorRejectReason, and tdmStoreLdsBytes reserves the wider of the two staged tiles. The partial
-tiles of a StreamK kernel, thread-linear slots, have their own emitters (emitTDMStorePartialsSetup,
-emitTDMStorePartialElement, emitTDMStorePartialsFlush). Every other workspace write keeps buffer_store.
+tdmStoreWorkspaceVectorRejectReason, and tdmStoreLdsBytes reserves the wider of the two staged tiles. The
+thread-linear slots, the partial tiles of a StreamK kernel and the slots of a MultipleBufferSingleKernel kernel, have
+their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement, emitTDMStorePartialsFlush). Every other
+workspace write keeps buffer_store.
 """
 
 from math import log2
 
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, TENSORModifiers, sgpr, vgpr
-from rocisa.enum import NonVolatile, TemporalHint
+from rocisa.enum import CacheScope, NonVolatile, TemporalHint
 from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SAndB32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, \
   SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMovB32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, SWaitCnt, \
   SWaitTensorcnt, VAddU32, VAndB32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
@@ -214,12 +215,13 @@ def tdmStoreWorkspaceRejectReason(state):
   no workspace. The partial tiles of a StreamK kernel go through emitTDMStorePartialsFlush, which waits for its store
   before the release fence that publishes the tile; whether that release also publishes a TDM write to a workgroup
   on another CU is still to be confirmed by a cross-CU stress test. A StreamK kernel with
-  CompactLoopStore, which stores its partial tiles in a runtime loop, is rejected. The MultipleBufferSingleKernel slots
-  keep buffer_store for now, as do the GSU>1 pass of AdaptiveGemmGSUA, which also holds the
-  MultipleBufferSingleKernel store, and the copy of a StreamK kernel with AdaptiveGemmGSUA or another
-  GlobalSplitUAlgorithm. With PrefetchAcrossPersistent the next
-  tile's tensor_load_to_lds can be in flight at the store, and the tensor operations of a wave complete in order,
-  so the wait for the store would
+  CompactLoopStore, which stores its partial tiles in a runtime loop, is rejected. The MultipleBufferSingleKernel slots,
+  thread-linear like the partial tiles, go through the same emitters at SrdD, whose wait for the store comes before the
+  synchronizer's waitAll, which does not wait for TENSORcnt, and its decrement, with the same open question; they need
+  BufferStore and neither StoreRemapVectorWidth nor CompactLoopStore. The GSU>1 pass of AdaptiveGemmGSUA, which picks
+  its store at run time, and the copy of a StreamK kernel with AdaptiveGemmGSUA or another GlobalSplitUAlgorithm keep
+  buffer_store. With PrefetchAcrossPersistent the next tile's tensor_load_to_lds can be in flight at the store, and the
+  tensor operations of a wave complete in order, so the wait for the store would
   also wait for the prefetch. Per-element outputs beyond C and D (hasEpilogueSideEffects) would need the masked edge
   blocks that TDMStoreInst keeps for them; without them the store is one TDM block (tdmStoreSinglePath), the same for
   either AdaptiveGemm, which only shapes the store-width cascade and its edge checks. AdaptiveGemm=1 is therefore
@@ -253,12 +255,19 @@ def tdmStoreWorkspaceRejectReason(state):
   elif state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
     return "TDMStoreWorkspace does not support GlobalSplitUAlgorithm %s: it adds the GSU slices atomically, and the " \
            "TDM has no atomic store" % state["GlobalSplitUAlgorithm"]
-  elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
-    return "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer: the MultipleBufferSingleKernel slots " \
-           "keep buffer_store"
   elif state["AdaptiveGemmGSUA"]:
-    return "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass also holds the " \
-           "MultipleBufferSingleKernel store"
+    return "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass picks the MultipleBuffer or the " \
+           "MultipleBufferSingleKernel store at run time"
+  elif state["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
+    if not state["BufferStore"]:
+      return "TDMStoreWorkspace requires BufferStore for the MultipleBufferSingleKernel slots, whose TDM address " \
+             "comes from SrdD"
+    if state["StoreRemapVectorWidth"]:
+      return "TDMStoreWorkspace does not support StoreRemapVectorWidth with MultipleBufferSingleKernel, which remaps " \
+             "its slot stores through LDS"
+    if state["CompactLoopStore"]:
+      return "TDMStoreWorkspace does not support CompactLoopStore with MultipleBufferSingleKernel, which stores its " \
+             "slots in a runtime loop"
   if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["HalfPLR"] or state["ReuseAcrossPersistent"]):
     return "TDMStoreWorkspace does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and " \
            "ReuseAcrossPersistent: the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so " \
@@ -926,16 +935,19 @@ def emitTDMStorePartialElement(writer, kernel, lds, sumIdx, gwvw, elementIdx) ->
   return module
 
 
-def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
+def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements, srd="SrdWS", tensor=None) -> Module:
   """Store this wave's part of the staged partial tile with one tensor_store_from_lds, and wait for it.
 
   The part is the WavefrontSize*gwvw elements of each of numElements rows that this wave's lanes staged, so the wave
-  waits for its own DS stores only. In the slot at SrdWS it is the same columns of every row, a row of every wave
-  apart: exactly the bytes partialsWriteBatch would store. On gfx125x shiftSrd keeps the low bits of num_records in
-  SrdWS+1 above bit 24, so the address takes its bits 0-24 only. The store takes the device scope of the partial's
-  buffer_store (tdmStoreCoherentModifiers), and s_wait_tensorcnt 0 holds the release fence that follows until the
-  store completes: TENSORcnt counts a tensor transfer until it completes. Whether that release also publishes the TDM
-  write to a workgroup on another CU is still to be confirmed by a cross-CU stress test.
+  waits for its own DS stores only. srd names the SRD of the slot, SrdWS for a StreamK partial tile and SrdD for a
+  MultipleBufferSingleKernel slot. In the slot the part is the same columns of every row, a row of every wave apart:
+  exactly the bytes the buffer_store of partialsWriteBatch or GSU.partialWriteBatch would write. On gfx125x shiftSrd
+  keeps the low bits of num_records in word 1 of the SRD above bit 24, so the address takes its bits 0-24 only.
+  tensor holds the store's modifiers, by default the device scope of the partial's buffer_store
+  (tdmStoreCoherentModifiers). s_wait_tensorcnt 0 holds what publishes the slot, the release fence of a partial tile
+  or the synchronizer of a MultipleBufferSingleKernel slot, until the store completes: TENSORcnt counts a tensor
+  transfer until it completes. Whether that publishes the TDM write to a workgroup on another CU is still to be
+  confirmed by a cross-CU stress test.
   """
   from .TensorDataMover import TensorDataMoverStore
   module = Module("TDMStorePartialsFlush")
@@ -956,9 +968,9 @@ def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
       if kernel["_TDMStoreLdsOffset"]:
         module.add(SAddU32(dst=sgpr(g0 + 1), src0=sgpr(g0 + 1), src1=kernel["_TDMStoreLdsOffset"],
                            comment="+ LDS offset of the staged tile"))
-      module.add(SAndB32(dst=sgpr(g0 + 3), src0=sgpr("SrdWS+1"), src1=hex(0x1FFFFFF), comment="SrdWS address bits 32-56"))
+      module.add(SAndB32(dst=sgpr(g0 + 3), src0=sgpr("%s+1" % srd), src1=hex(0x1FFFFFF), comment="%s address bits 32-56" % srd))
       module.add(SMulI32(dst=sgpr(g0 + 2), src0=sgpr(value), src1=rowElements * bpe, comment="byte offset of the wave's columns"))
-      module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr("SrdWS+0"), comment="global address lo"))
+      module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr("%s+0" % srd), comment="global address lo"))
       module.add(SAddCU32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=0, comment="global address hi"))
       module.add(SOrB32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=hex(2 << 30), comment="set type field to 2(image)"))
       module.add(SMovB32(dst=sgpr(value), src=rowElements, comment="tensor_dim0 = the elements of the wave's columns"))
@@ -970,7 +982,18 @@ def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
       module.add(SMovB32(dst=sgpr(value), src=_partialsWaves(kernel) * rowElements, comment="row stride: a row of every wave"))
       module.add(tdm.setTensorStride0(g1, value))
       module.add(SWaitCnt(dscnt=0, comment="this wave's staging stores done"))
-      module.add(tdm.issueStore(g0, g1, tensor=tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")))
-      # The release fence after this flush publishes the partial tile, so the store must complete before it.
+      if tensor is None:
+        tensor = tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")
+      module.add(tdm.issueStore(g0, g1, tensor=tensor))
+      # What follows publishes the slot, the release fence of a partial tile or the synchronizer decrement of a
+      # MultipleBufferSingleKernel slot, and neither waits for TENSORcnt, so the store must complete before it.
       module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store of the partial tile"))
   return module
+
+
+def tdmStoreSlotModifiers(archCaps):
+  """Return the TENSORModifiers of the TDM store of a MultipleBufferSingleKernel slot, which the reducing workgroup
+  reads from another CU: the scope GSU.partialWriteBatch gives the slot's buffer_store, device scope where the default
+  scope is CU-local."""
+  scope = CacheScope.SCOPE_DEV if archCaps["DefaultScopeIsCULocal"] else CacheScope.SCOPE_NONE
+  return TENSORModifiers(scope=scope, th=TemporalHint.TH_NONE, nv=NonVolatile.NV_NONE, isStore=True)

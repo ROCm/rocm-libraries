@@ -27,7 +27,8 @@ pytestmark = pytest.mark.unit
 def _workspaceState(**overrides):
   """A TDMStoreWorkspace solution of a GlobalSplitU=-1 MultipleBuffer kernel without TDMStoreInst, with `overrides`
   applied."""
-  return _state(**dict({"TDMStoreInst": False, "TDMStoreWorkspace": True, "GlobalSplitU": -1}, **overrides))
+  return _state(**dict({"TDMStoreInst": False, "TDMStoreWorkspace": True, "GlobalSplitU": -1, "BufferStore": True},
+                       **overrides))
 
 
 def test_the_switch_is_a_default_off_bool():
@@ -102,16 +103,24 @@ _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
   ({"GlobalSplitU": 0}, _GSU),
   ({"GlobalSplitUAlgorithm": "SingleBuffer"}, _ATOMIC % "SingleBuffer"),
   ({"GlobalSplitUAlgorithm": "AtomicDest"}, _ATOMIC % "AtomicDest"),
-  ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"},
-   "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer: the MultipleBufferSingleKernel slots keep "
-   "buffer_store"),
   ({"AdaptiveGemmGSUA": 1},
-   "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass also holds the MultipleBufferSingleKernel "
-   "store"),
+   "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass picks the MultipleBuffer or the "
+   "MultipleBufferSingleKernel store at run time"),
   ({"SuppressNoLoadLoop": True, "TDMInst": 3},
    "TDMStoreWorkspace does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and ReuseAcrossPersistent: "
    "the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so their tensor_load_to_lds still "
    "read past K"),
+  ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "AdaptiveGemmGSUA": 1},
+   "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass picks the MultipleBuffer or the "
+   "MultipleBufferSingleKernel store at run time"),
+  ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "BufferStore": False},
+   "TDMStoreWorkspace requires BufferStore for the MultipleBufferSingleKernel slots, whose TDM address comes from SrdD"),
+  ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "StoreRemapVectorWidth": 4},
+   "TDMStoreWorkspace does not support StoreRemapVectorWidth with MultipleBufferSingleKernel, which remaps its slot "
+   "stores through LDS"),
+  ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "CompactLoopStore": True},
+   "TDMStoreWorkspace does not support CompactLoopStore with MultipleBufferSingleKernel, which stores its slots in a "
+   "runtime loop"),
   ({"UseSubtileImpl": True}, "TDMStoreWorkspace does not support UseSubtileImpl"),
   ({"FusedA2A": "GemmA2A"}, "TDMStoreWorkspace does not support FusedA2A"),
   ({"OutputPeerD": True}, "TDMStoreWorkspace does not support OutputPeerD"),
@@ -130,13 +139,13 @@ def test_rejects_what_it_does_not_cover(overrides, reason):
 
 
 @pytest.mark.parametrize("overrides", [
-  {"GlobalSplitU": -1}, {"GlobalSplitU": 2},
+  {"GlobalSplitU": -1}, {"GlobalSplitU": 2}, {"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"},
   _STREAMK,
-], ids=["mb_dynamic", "mb_static", "streamk"])
+], ids=["mb_dynamic", "mb_static", "mbsk", "streamk"])
 def test_accepts_adaptive_gemm(overrides):
   """The workspace stores do not depend on AdaptiveGemm, which only shapes the store-width cascade: the MultipleBuffer
-  store and the StreamK copy are one TDM block either way, and the StreamK partial tiles have emitters of their own.
-  So TDMStoreWorkspace takes AdaptiveGemm=1."""
+  store and the StreamK copy are one TDM block either way, and the MultipleBufferSingleKernel slots and the StreamK
+  partial tiles have emitters of their own. So TDMStoreWorkspace takes AdaptiveGemm=1."""
   assert tdmStoreWorkspaceRejectReason(_workspaceState(AdaptiveGemm=1, **overrides)) is None
 
 
@@ -314,6 +323,41 @@ def test_streamk_partial_tiles_store_through_the_tdm_block(gp_gfx1250, gfx1250_i
     wait = next(i for i in range(store, publish) if lines[i].startswith("s_wait_tensorcnt"))
     release = next((i for i in range(wait, publish) if lines[i].startswith("global_wb")), publish)
     assert store < wait < release <= publish, (raw[store], raw[wait], raw[publish])
+
+
+@pytest.mark.parametrize("gsu", [-1, 2])
+@pytest.mark.parametrize("mpm", [0, 1])
+def test_accepts_the_mbsk_slots(gsu, mpm):
+  """A MultipleBufferSingleKernel kernel with buffer stores writes thread-linear slots, which TDMStoreWorkspace stages
+  and stores per wave, with either MbskPrefetchMethod."""
+  state = _workspaceState(GlobalSplitU=gsu, GlobalSplitUAlgorithm="MultipleBufferSingleKernel", MbskPrefetchMethod=mpm)
+  assert tdmStoreWorkspaceRejectReason(state) is None
+
+
+_SLOT_STORE = r"^\s*buffer_store\S* [^\n]*store WS"
+
+
+@pytest.mark.parametrize("mpm", [0, 1])
+def test_mbsk_slots_store_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys, mpm):
+  """Static GlobalSplitU=2 MultipleBufferSingleKernel with TDMStoreWorkspace: each wave stages its part of the slot in
+  LDS and stores it with one tensor_store_from_lds, so no buffer_store of the slot is left, and the store's wait comes
+  before every later flat_atomic_dec of the synchronizer, whose waitAll does not wait for TENSORcnt."""
+  params = dict(GlobalSplitU=2, GlobalSplitUAlgorithm="MultipleBufferSingleKernel", MbskPrefetchMethod=mpm)
+  off, offAsm = _emit_asm(gfx1250_iim, assembler, **params)
+  assert off.get("Valid") and re.search(_SLOT_STORE, offAsm, re.M), capsys.readouterr().out
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreWorkspace=True, **params)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert not re.search(_SLOT_STORE, asm, re.M)
+  raw = asm.splitlines()
+  lines = list(map(_code, raw))
+  stores = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds")]
+  assert stores
+  decs = [i for i, line in enumerate(lines) if line.startswith("flat_atomic_dec") and i > stores[0]]
+  assert decs
+  for dec in decs:
+    store = max(i for i in stores if i < dec)
+    wait = next(i for i in range(store, dec) if lines[i].startswith("s_wait_tensorcnt"))
+    assert store < wait < dec, (raw[store], raw[dec])
 
 
 def test_adaptive_gemm_keeps_the_workspace_store_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):

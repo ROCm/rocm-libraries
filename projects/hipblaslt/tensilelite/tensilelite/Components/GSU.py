@@ -1076,6 +1076,14 @@ class GSUOn(GSU):
                         numElementsPerBatch, clsIter, clsM0Step, gwvw)
 
                 elementsEdge = elements[edgeI]
+                tdmStoreLds = None
+                if kernel["TDMStoreWorkspace"]:
+                    # Each wave stages its own part of the slot in LDS and stores it with one tensor_store_from_lds.
+                    from .TDMStoreInst import tdmStorePartialsVgprs
+                    assert kernel["BufferStore"] and not kernel["StoreRemapVectorWidth"] and not pwUseCLS and not edge, \
+                        "TDMStoreWorkspace stages a MultipleBufferSingleKernel slot from buffer stores outside a loop"
+                    tdmStoreLds = writer.vgprPool.checkOut(
+                        tdmStorePartialsVgprs(writer, kernel, kernel["StoreVectorWidth"], len(elementsEdge)), "tdmStoreSlot")
                 for batchIdx in range(clsBPB if pwUseCLS else numBatches):
                     elementStartIdx = batchIdx * numElementsPerBatch
                     elementStopIdx = min(elementStartIdx + numElementsPerBatch, len(elementsEdge))
@@ -1085,10 +1093,17 @@ class GSUOn(GSU):
                     # VGPRS.    We do not want to accidentally overflow and grow the pool here:
                     module.add(self.partialWriteBatch(writer, kernel, ss, batchIdx, beta, edge, gwvw, elementsThisBatch, tmpVgpr, elementSgprs, \
                                                       tmpSgpr, codeAccVgprRead, lastGsuWgBusyWaitingLabel, reductionBodyLabel, partialWriteLabel,
-                                                      clsLoop=pwUseCLS))
+                                                      clsLoop=pwUseCLS, tdmStoreLds=tdmStoreLds,
+                                                      tdmStoreRows=len(elementsEdge), elementStartIdx=elementStartIdx))
 
                 if pwUseCLS:
                     self._mbskCLSLoopClose(writer, module, clsCounter, clsM0Base, clsLabel)
+                if tdmStoreLds is not None:
+                    # TENSORcnt is 0 after the flush, before the synchronizer's waitAll, which does not wait for it.
+                    from .TDMStoreInst import emitTDMStorePartialsFlush, tdmStoreSlotModifiers
+                    module.add(emitTDMStorePartialsFlush(writer, kernel, kernel["StoreVectorWidth"], len(elementsEdge),
+                                                         srd="SrdD", tensor=tdmStoreSlotModifiers(writer.states.archCaps)))
+                    writer.vgprPool.checkIn(tdmStoreLds)
 
                 # synchronize GSUWG in reductionBatch. If is the last WG -> do reduction; else branch to GW_END
                 ss.firstBatch = True
@@ -1296,7 +1311,8 @@ class GSUOn(GSU):
         writer.sgprPool.checkIn(rdCounter)
 
     def partialWriteBatch(self, writer, kernel, ss, batchIdx, beta, edge, gwvw, batchElements, tmpVgpr, batchElementSgprs, tmpSgpr, codeAccVgprRead, \
-                          lastGsuWgBusyWaitingLabel, reductionBodyLabel, partialWriteLabel, clsLoop=False):
+                          lastGsuWgBusyWaitingLabel, reductionBodyLabel, partialWriteLabel, clsLoop=False,
+                          tdmStoreLds=None, tdmStoreRows=0, elementStartIdx=0):
         module = Module("GSU Common partialWriteBatch")
 
         # allow expanding vgpr pool for OptNLL
@@ -1419,6 +1435,14 @@ class GSUOn(GSU):
             for elementIdx in range(0, len(batchElements)):
                 addrCalc = ss.elementAddr[elementIdx]
                 data = ss.elementData[elementIdx]
+                if tdmStoreLds is not None:
+                    # TDMStoreWorkspace: the element goes to LDS, and the flush stores the wave's part of the slot.
+                    from .TDMStoreInst import emitTDMStorePartialElement, emitTDMStorePartialsSetup
+                    if batchIdx == 0 and elementIdx == 0:
+                        storeCodeGSUSK.add(emitTDMStorePartialsSetup(writer, kernel, tdmStoreLds, storeWidth, tdmStoreRows))
+                    storeCodeGSUSK.add(emitTDMStorePartialElement(writer, kernel, tdmStoreLds, ss.elementSumIdx[elementIdx],
+                                                                  storeWidth, elementStartIdx + elementIdx))
+                    continue
                 addrDVgpr = addrCalc.addrDVgpr
                 if useBuffer:
                     addr0 = vgpr(addrDVgpr)
