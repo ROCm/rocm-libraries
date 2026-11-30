@@ -490,11 +490,13 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   return start
 
 
-def assertSeparateEpilogueLdsDisjoint(state, epilogueSize):
-  """Check the PAP vector-epilogue scratch [LdsOffsetBias, +epilogueSize)
-  misses the data range of compute banks 0 and 1 (the prefetched next tile
-  may write either while the epilogue runs) and the AmaxD reduction region
-  [LdsBytesNoAmax, LdsNumBytes).
+def separateEpilogueLdsOverlap(state, epilogueSize):
+  """Why the PAP vector-epilogue scratch overlaps other LDS, or None.
+
+  The scratch [LdsOffsetBias, +epilogueSize) must miss the data range of
+  compute banks 0 and 1 (the prefetched next tile may write either while the
+  epilogue runs) and the AmaxD reduction region [LdsBytesNoAmax, LdsNumBytes).
+  An overlap rejects the solution rather than stopping kernel generation.
 
   A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
   padding included. The alignment round-up to LdsNumElementsAlignedB after
@@ -506,8 +508,9 @@ def assertSeparateEpilogueLdsDisjoint(state, epilogueSize):
   ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
   ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
   for name, lo, hi in ranges:
-    assert not (start < hi and lo < end), \
-      "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+    if start < hi and lo < end:
+      return "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+  return None
 
 
 def _disableRuntimeStaggerU(state):
@@ -8016,7 +8019,10 @@ class Solution(collections.abc.Mapping):
 
     state["LdsNumBytes"] = ldsNumBytes
     if state["_SeparateEpilogueLds"]:
-      assertSeparateEpilogueLdsDisjoint(state, epilogueSize)
+      overlap = separateEpilogueLdsOverlap(state, epilogueSize)
+      if overlap:
+        reject(state, printRejectionReason, overlap)
+        return
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""

@@ -33,7 +33,7 @@ from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
     Solution,
     _disableUnsupportedRuntimeStaggerU,
-    assertSeparateEpilogueLdsDisjoint,
+    separateEpilogueLdsOverlap,
     papBankGapEpilogueOffset,
     validateParameterTypes,
 )
@@ -1791,7 +1791,7 @@ def _guard_state(offset, **overrides):
 # round-up to LdsNumElementsAlignedB.
 @pytest.mark.parametrize("offset", [12304, 16384 + 12288])
 def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
-    assertSeparateEpilogueLdsDisjoint(_guard_state(offset), 1024)
+    assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
 
 
 @pytest.mark.parametrize("offset,overrides,region", [
@@ -1800,8 +1800,7 @@ def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
     (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
 ])
 def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
-    with pytest.raises(AssertionError, match=re.escape("overlaps " + region)):
-        assertSeparateEpilogueLdsDisjoint(_guard_state(offset, **overrides), 1024)
+    assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
 
 
 def _assert_lds_sync_at_barrier(asm, comment):
