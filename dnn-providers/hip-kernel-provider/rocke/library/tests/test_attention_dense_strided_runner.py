@@ -539,6 +539,12 @@ def test_objects_without_strides_are_taken_as_packed(arm, batch, monkeypatch):
     }
 
 
+# array_info's refusal of a raw address: what failed, the bad value, what it expects.
+_RAW_ADDRESS_REFUSAL = (
+    r"array_info failed - array=int, expected a rocke\.runtime\.DeviceArray"
+)
+
+
 @pytest.mark.parametrize("use_sinks", [False, True])
 @pytest.mark.parametrize("arm", _BIAS_ARMS)
 def test_a_bias_launch_refuses_raw_addresses_before_any_compile(
@@ -552,7 +558,7 @@ def test_a_bias_launch_refuses_raw_addresses_before_any_compile(
     module = _MODULES[_ARMS[arm][0]]
     _forbid_build(monkeypatch, module)
     addresses = {t: _ADDRESSES[t] for t in DENSE_STRIDE_TENSORS}
-    with pytest.raises(TypeError, match=r"array_info failed - array=int"):
+    with pytest.raises(TypeError, match=_RAW_ADDRESS_REFUSAL):
         _run(module, spec, addresses)
 
 
@@ -565,7 +571,7 @@ def test_a_sinks_launch_refuses_a_raw_q_before_any_compile(arm, monkeypatch):
     module = _MODULES[_ARMS[arm][0]]
     _forbid_build(monkeypatch, module)
     addresses = {t: _ADDRESSES[t] for t in DENSE_STRIDE_TENSORS}
-    with pytest.raises(TypeError, match=r"array_info failed - array=int"):
+    with pytest.raises(TypeError, match=_RAW_ADDRESS_REFUSAL):
         _run(module, spec, addresses)
 
 
