@@ -70,11 +70,15 @@ class CompileOutcome:
     hsaco: bytes | None
     error: BaseException | None
 
-    def scratch_bytes(self) -> int:
-        """:func:`compiled_scratch_bytes` of the kernel."""
+    def resources(self):
+        """The kernel's ``ResourceInfo`` (:func:`compiled_resources`)."""
         if self.error is not None:
             raise self.error
-        return _scratch_of(_code_object_resources(self.hsaco))
+        return _code_object_resources(self.hsaco)
+
+    def scratch_bytes(self) -> int:
+        """:func:`compiled_scratch_bytes` of the kernel."""
+        return _scratch_of(self.resources())
 
 
 def compile_each(kernels: Sequence, arch: str = ARCH) -> list[CompileOutcome]:

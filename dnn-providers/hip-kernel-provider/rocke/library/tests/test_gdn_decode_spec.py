@@ -28,11 +28,13 @@ import pytest
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
+    build_register_refused_gdn_decode,
     gdn_decode_grid,
     gdn_decode_signature,
     is_valid_spec,
     register_budget,
     register_demand,
+    register_error,
 )
 from rocke.core.arch import ArchTarget
 from rocke.tests.compiler_tools import require_hsaco_tools
@@ -259,6 +261,21 @@ class TestRegisterAdmission(unittest.TestCase):
 
     def test_the_reference_path_is_not_modelled(self):
         self.assertTrue(is_valid_spec(_one_wave(simple=True), arch=ARCH)[0])
+
+    def test_only_a_spec_refused_for_its_registers_builds_for_measuring(self):
+        # The register refusal is register_error's message, and a spec it
+        # refuses builds through build_register_refused_gdn_decode only.
+        refused = _one_wave(warp_threads_k=1)
+        self.assertEqual(is_valid_spec(refused, arch=ARCH)[1], register_error(refused))
+        self.assertIn(
+            refused.kernel_name(), build_register_refused_gdn_decode(refused).name
+        )
+        with self.assertRaisesRegex(
+            ValueError, "fits its registers on gfx950; build it with build_gdn_decode"
+        ):
+            build_register_refused_gdn_decode(GdnDecodeSpec())
+        with self.assertRaisesRegex(ValueError, "invalid gdn_decode spec for gfx950"):
+            build_register_refused_gdn_decode(dc.replace(refused, head_k_dim=100))
 
     def test_at_dk256_one_wave_admits_only_auto_streaming_its_rows(self):
         """Every single-wave fuse_conv row_loads spec at DK = DV = 256 (WTK 1,
@@ -556,6 +573,75 @@ class TestEmission(unittest.TestCase):
                         self.assertLessEqual(scratch, spill_budget_bytes[gate_kind])
                     else:
                         self.assertEqual(scratch, 0)
+
+    @pytest.mark.rocke_shard_cost(8)
+    def test_the_register_estimate_agrees_with_the_code_object(self):
+        """The register rule against what the compiler does. Each spec the
+        estimate refuses fills the wave's registers (``.vgpr_count``, VGPRs
+        and AGPRs together, at the budget) and still spills to scratch: the
+        dk256 row_loads pairs, the conv_once pairs under a waves_per_eu floor
+        of 4 at DK = DV = 128, and the head_k_dim 192 tile (1, 1, 1) that was
+        the auto fallback before the rule, fused with an f32 state (its bf16
+        unfused twin compiles for over half a minute with LLVM 24, the cost the
+        rule exists to avoid). Each admitted control compiles with
+        no scratch, within the budget and at no fewer registers than the
+        estimate counts: the default tile, a dk256 single wave streaming its
+        rows, a single wave over two V blocks at DK = DV = 128, and the
+        head_k_dim 192 f32 fallback tile (1, 2, 2)."""
+        require_hsaco_tools()
+        heads = dict(num_k_heads=16, num_v_heads=16)
+        hkd192 = dc.replace(GdnDecodeSpec(), head_k_dim=192)
+        refused = [
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "plain"),
+            row_loads_auto("kda", "bf16", 256, "bf16", 16, False, "conv_once"),
+            row_loads_auto("gdn", "bf16", 128, "bf16", 8, False, "conv_once_wpe4"),
+            row_loads_auto("kda", "f32", 128, "bf16", 4, False, "conv_once_wpe4"),
+            dc.replace(
+                hkd192,
+                **heads,
+                num_warps=1,
+                warp_threads_k=1,
+                blocks_per_v_dim=1,
+                state_dtype="f32",
+                fuse_conv=True,
+                fuse_out_norm=True,
+            ),
+        ]
+        refused += [row_loads_forced(spec) for spec in refused[:4]]
+        admitted = [
+            GdnDecodeSpec(),
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "heavy"),
+            dc.replace(
+                GdnDecodeSpec(), num_warps=1, warp_threads_k=1, blocks_per_v_dim=2
+            ),
+            dc.replace(
+                hkd192,
+                state_dtype="f32",
+                num_warps=1,
+                warp_threads_k=2,
+                blocks_per_v_dim=2,
+            ),
+        ]
+        for spec in refused:
+            self.assertIsNotNone(register_error(spec), spec.kernel_name())
+        for spec in admitted:
+            self.assertTrue(is_valid_spec(spec)[0], is_valid_spec(spec)[1])
+        outcomes = compile_each(
+            [build_register_refused_gdn_decode(spec) for spec in refused]
+            + [build_gdn_decode(spec) for spec in admitted],
+            ARCH,
+        )
+        for spec, outcome in zip(refused + admitted, outcomes):
+            with self.subTest(spec=spec.kernel_name()):
+                resources = outcome.resources()
+                budget = register_budget(spec)
+                if spec in refused:
+                    self.assertEqual(resources.vgpr_count, budget)
+                    self.assertGreater(resources.scratch_bytes, 0)
+                else:
+                    self.assertEqual(resources.scratch_bytes, 0)
+                    self.assertLessEqual(resources.vgpr_count, budget)
+                    self.assertGreaterEqual(resources.vgpr_count, register_demand(spec))
 
     def test_every_auto_configuration_compiles_without_spilling(self):
         from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
