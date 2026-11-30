@@ -183,9 +183,16 @@ class TestGemmSpecDictBindingParity(unittest.TestCase):
         # The top-level keys (name, wave_size, block_size, dtype, batch_size ...)
         # are written by hand, so a new top-level spec field would be missing
         # from the dict, and then from the comparison below, without a word.
+        # The Python-engine-only TraitSpec levers are the one exception: the
+        # converters refuse a spec that sets one, so at their off value they are
+        # left out of the dict rather than sent to a reader that has no field.
+        from rocke.core.backend import _PYTHON_ONLY_GEMM_LEVER_NAMES
+
         for reader, (_, spec, to_dict) in _specs().items():
             with self.subTest(reader=reader):
-                missing = sorted(_spec_fields(spec) - set(to_dict(spec)))
+                missing = sorted(
+                    _spec_fields(spec) - set(to_dict(spec)) - _PYTHON_ONLY_GEMM_LEVER_NAMES
+                )
                 self.assertEqual(missing, [], f"the {reader} dict omits {missing}")
 
     def test_each_reader_reads_every_key_its_dict_writes(self):

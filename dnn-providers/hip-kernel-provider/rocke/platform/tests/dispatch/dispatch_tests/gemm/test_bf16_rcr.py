@@ -9,11 +9,12 @@ import unittest
 from rocke.dispatch import GemmRequest, dispatch_gemm_bf16
 from rocke.dispatch.gemm import gemm_bf16_candidates
 from rocke.dispatch.gemm.bf16_rcr import build_kernel
+from rocke.dispatch.gemm.common import G5_VGPR_ARCHES
 from rocke.tests.arch_marks import COVERED_ARCHES
 
 
-def _bf16(M, N, K, arch):
-    return GemmRequest(M=M, N=N, K=K, arch=arch, dtype="bf16")
+def _bf16(M, N, K, arch, **kw):
+    return GemmRequest(M=M, N=N, K=K, arch=arch, dtype="bf16", **kw)
 
 
 _EXPECTED_BF16_PTRS = {
@@ -30,9 +31,19 @@ class TestBf16RcrDispatch(unittest.TestCase):
                 dispatch_gemm_bf16(GemmRequest(M=128, N=128, K=32, arch=arch))  # fp16
 
     def test_cdna_cshuffle_selected_when_tile_divides(self):
+        from unittest import mock
+
+        from rocke.dispatch.gemm import skinny as _SK
+
         for arch in COVERED_ARCHES:
-            with self.subTest(arch=arch):
-                r = dispatch_gemm_bf16(_bf16(256, 256, 256, arch))
+            with self.subTest(arch=arch), mock.patch.object(_SK, "RING_ANY", False):
+                r = dispatch_gemm_bf16(
+                    _bf16(256, 256, 256, arch, algorithm="universal_gemm")
+                )
+                if arch in G5_VGPR_ARCHES:
+                    # gfx942 takes the register-staged prefetch body here
+                    self.assertEqual(r.candidate.spec_id, "cdna_vgpr")
+                    continue
                 self.assertEqual(r.candidate.spec_id, "cdna_cshuffle_default")
                 self.assertEqual((r.spec.tile.tile_m, r.spec.tile.tile_n), (128, 128))
                 # bf16 CDNA has no 32x32 atom -> 16x16x16 warp tile, 4x4 warp grid.
@@ -43,9 +54,15 @@ class TestBf16RcrDispatch(unittest.TestCase):
 
     def test_cdna_mem_selected_when_cshuffle_does_not_divide(self):
         # Same divergence shape the arch-family gate fix covers, for bf16.
+        from unittest import mock
+
+        from rocke.dispatch.gemm import skinny as _SK
+
         for arch in COVERED_ARCHES:
-            with self.subTest(arch=arch):
-                r = dispatch_gemm_bf16(_bf16(64, 128, 32, arch))
+            with self.subTest(arch=arch), mock.patch.object(_SK, "RING_ANY", False):
+                r = dispatch_gemm_bf16(
+                    _bf16(64, 128, 32, arch, algorithm="universal_gemm")
+                )
                 self.assertEqual(r.candidate.spec_id, "cdna_mem_64x128")
                 self.assertNotIn("rdna", r.candidate.name)
 

@@ -529,6 +529,93 @@ def import_engine(module: str = "rocke_engine"):
 # ------------------------------------------------- spec dict serialization
 
 
+# TraitSpec levers that only the Python engine builds (no C++ instance mirror yet): (field, default). A converter
+# that dropped one would make the cpp / both paths build a different kernel
+# than Python, so every converter refuses them instead.
+_PYTHON_ONLY_GEMM_LEVERS = (
+    # SIA-style K-tile schedule
+    ("sia_sched", False),
+    ("sia_b_first", False),
+    ("sia_plr", False),
+    ("sia_single_lgkm", False),
+    ("sia_split_rel", False),
+    ("sia_split_acq", False),
+    ("sia_dtl_spread", False),
+    ("sia_read_every", 2),
+    ("sia_rel_gap", 4),
+    ("sia_acq_gap", 3),
+    ("sia_dtl_stride", 3),
+    ("sia_tensile", False),
+    ("sia_use_order", False),
+    ("sia_merge_sync", False),
+    # 16-byte swapped-accumulator epilogue (MN B only)
+    ("sab_vec16", False),
+    ("sab_store_nt", False),
+    # DTL issue economy
+    ("dtl_rsrc_word3", 0),
+    # StaggerU K start offset
+    ("stagger_u", 0),
+    ("stagger_u_stride", 1),
+    ("stagger_u_map", 0),
+    # XCD-local stream-K
+    ("sk_xcd_local", False),
+    # ragged / pad class
+    ("k_stagger_rc", 0),
+    # early stage free / split wait
+    ("ilv_early_free", 0),
+    ("ilv_ef_spread", False),
+    ("ilv_split_wait", 0),
+    # wave-specialized ping-pong
+    ("pingpong", 0),
+    ("pp_wait_late", False),
+    ("pp_mix_reads", 0),
+    ("pp_spread_lo", 0),
+    # hand-ordered main loop
+    ("asm_loop", ""),
+    ("asm_loop_table", ""),
+    ("asm_loop_prio", 0),
+    ("asm_loop_skew", 0),
+    ("fr0_loop_order", False),
+    ("asm_loop_rawrd", False),
+    # instruction economy
+    ("dtl_base_fold", False),
+    ("k_stagger", 0),
+    ("k_stagger_tiles", 0),
+    ("k_stagger_map", 0),
+    ("dtl_clamp_k", False),
+    # coverage / correctness knobs
+    ("pad_row_clamp", False),
+    ("pad_k_fast", False),
+    ("dtl_k_tail", 0),
+    # the MN operand loads of the VGPR-staged loader, the scheduler-strategy
+    # knob and the guarded padded rows of the VGPR loader
+    ("mn_vec", 8),
+    ("sched_strategy", ""),
+    ("kc_row_guard", False),
+    # MN-contiguous operands in the vgpr_prefetch body (the K-contiguous body,
+    # vgpr_prefetch and its vp_* main-loop levers, split_k_aligned and
+    # split_k_serial are mirrored: gemm_build_vp.cpp / gemm_build_sks.cpp)
+    ("vp_mn_kv", 0),
+    ("vp_mn_order", 0),
+    ("vp_mn_worder", 0),
+    ("vp_mn_pipe", 0),
+    ("vp_mn_wrap", 0),
+)
+
+
+_PYTHON_ONLY_GEMM_LEVER_NAMES = frozenset(k for k, _ in _PYTHON_ONLY_GEMM_LEVERS)
+
+
+def _refuse_python_only_levers(tr: Any) -> None:
+    """Raise NotImplementedError when ``tr`` sets a Python-engine-only lever."""
+    bad = [k for k, off in _PYTHON_ONLY_GEMM_LEVERS if getattr(tr, k, off) != off]
+    if bad:
+        raise NotImplementedError(
+            f"TraitSpec {', '.join(bad)}: implemented by the Python engine only "
+            "(no C++ mirror yet); lower it with backend='python'"
+        )
+
+
 def universal_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """Translate a :class:`UniversalGemmSpec` into the flat dict the
     ``rocke_engine`` GEMM binding consumes.
@@ -544,10 +631,64 @@ def universal_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
     this dict (or the batched, grouped or FlatMM dict) writes and the keys the
     binding reads differ.
     """
-    d = _gemm_subspec_to_dict(spec)
-    d.update(_dataclass_items(spec.data))
-    d.update(name=spec.name, batched=spec.batched)
-    return d
+    tr = spec.trait
+    d = spec.data
+    ring = tr.direct_to_lds and tr.dtl_prefetch and int(tr.dtl_stages) >= 2
+    if str(d.layout).upper() != "RCR" and not ring:
+        # the C++ engine mirrors the MN-contiguous operands of the DTL ring
+        # (gemm_mn_operand.cpp); the VGPR-staged MN loader is Python-only
+        raise NotImplementedError(
+            f"DataSpec layout {d.layout!r} on a body without the DTL ring (the "
+            "VGPR-staged MN operand loader): implemented by the Python engine only "
+            "(no C++ mirror yet); lower it with backend='python'"
+        )
+    out = _gemm_subspec_to_dict(spec)
+    out.update(_dataclass_items(spec.data))
+    out.update(name=spec.name, batched=spec.batched)
+    pro = getattr(spec, "_prologue", None)
+    if pro is not None:
+        out["prologue"] = _prologue_to_dict(pro)
+    return out
+
+
+# Prologue fields the C++ mirror (gemm_prologue.cpp) does not emit yet: a
+# prologue that sets one is refused rather than built without it.
+_PYTHON_ONLY_PROLOGUE = (
+    ("stage", "lds"),
+    ("epi", ""),
+)
+
+
+def _prologue_to_dict(pro: Any) -> Dict[str, Any]:
+    """The ``prologue`` sub-dict of a spec with a fused operand prologue
+    (``spec._prologue``, gemm_prologue.Prologue)."""
+    bad = [k for k, off in _PYTHON_ONLY_PROLOGUE if getattr(pro, k) != off]
+    if bad:
+        raise NotImplementedError(
+            f"Prologue {', '.join(bad)}: implemented by the Python engine only "
+            "(no C++ mirror yet); lower it with backend='python'"
+        )
+    return dict(
+        src=pro.src,
+        recipe=pro.recipe,
+        unary_a=pro.unary_a,
+        unary_b=pro.unary_b,
+        unary_impl=pro.unary_impl,
+        out_f32=pro.out_f32,
+        cap=pro.cap,
+        order=pro.order,
+        split_at=pro.split_at,
+        stage=pro.stage,
+        pin_v=pro.pin_v,
+        fast_exp=pro.fast_exp,
+        psub=pro.psub,
+        cplx_b=pro.cplx_b,
+        conj_a=pro.conj_a,
+        conj_b=pro.conj_b,
+        epi=pro.epi,
+        agpr_out=pro.agpr_out,
+        split_mode=pro.split_mode,
+    )
 
 
 # ---------------------------------------------------------------- diff util
@@ -700,6 +841,19 @@ def _dataclass_items(obj: Any) -> Dict[str, Any]:
     return {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
 
 
+def _gemm_trait_dict(tr: Any) -> Dict[str, Any]:
+    """Every TraitSpec field but the Python-engine-only levers, which are
+    refused when set (and otherwise mean their off value). The binding reads
+    each key (``fill_universal_spec`` in rocke_engine.cpp); the universal GEMM
+    and the wrapper converters all take the trait through here."""
+    _refuse_python_only_levers(tr)
+    return {
+        k: v
+        for k, v in _dataclass_items(tr).items()
+        if k not in _PYTHON_ONLY_GEMM_LEVER_NAMES
+    }
+
+
 def _gemm_subspec_to_dict(spec: Any) -> Dict[str, Any]:
     """Flatten the tile/trait pair shared by the GEMM families (universal,
     batched, grouped, flatmm) into the dict the binding consumes.
@@ -711,7 +865,7 @@ def _gemm_subspec_to_dict(spec: Any) -> Dict[str, Any]:
     on top.
     """
     d = _dataclass_items(spec.tile)
-    d.update(_dataclass_items(spec.trait))
+    d.update(_gemm_trait_dict(spec.trait))
     d.update(wave_size=spec.wave_size, block_size=spec.block_size)
     return d
 
