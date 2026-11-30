@@ -13,7 +13,7 @@
 #include <stdexcept>
 
 #include <gtest/gtest.h>
-#include <Tensile/CustomArgSemantic.hpp>
+#include <Tensile/KernelArguments/CustomArgSemantic.hpp>
 #include <Tensile/RocRollerStreamKKernargs.hpp>
 
 using namespace TensileLite;
