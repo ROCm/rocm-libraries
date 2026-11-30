@@ -572,6 +572,43 @@ def _plan_knobs(plan):
     return json.loads(plan.identity.knobs) if plan.identity.knobs else {}
 
 
+def _expected_plan_shape(problem, knobs, fold_weights=None):
+    """The steps' buffers and the workspace bytes a dgrad plan of ``problem``
+    must have for flex ``knobs``: the filter transpose into ``ws_t`` unless
+    the kernel reads its own filter (wt), the conv step into dx or, with
+    split-C, into fp32 slabs [split_c, N, H, W, C] that a fold sums into dx."""
+    own = bool(knobs.get("wt"))
+    split = knobs.get("split_c", 1)
+    weights = "w" if own else "ws_t"
+    steps = [] if own else [("w", None, "ws_t")]
+    ws = (
+        {} if own else {"ws_t": problem.cpg * problem.kpg * problem.KH * problem.KW * 2}
+    )
+    if split == 1:
+        steps.append(("dy", weights, "dx"))
+    else:
+        steps.append(("dy", weights, "ws_split"))
+        steps.append(("ws_split", fold_weights or weights, "dx"))
+        ws["ws_split"] = (
+            split * problem.N * problem.H * problem.W * problem.groups * problem.cpg * 4
+        )
+    return steps, ws
+
+
+def _assert_dgrad_plan_shape(plan, problem, fold_weights=None):
+    from kernels.common import conv_direct_grouped as dc
+
+    knobs = _plan_knobs(plan)
+    steps, ws = _expected_plan_shape(problem, knobs, fold_weights)
+    assert [st.buffers for st in plan.steps] == steps
+    assert plan.workspaces == ws
+    if not knobs.get("wt"):
+        # The tiled transpose is launched with the per-group channel counts.
+        assert plan.steps[0].scalars == tuple(
+            zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+        )
+
+
 def test_dgrad_plans_through_the_cache_have_the_right_steps(
     flex_grid, tmp_path_factory
 ):
@@ -586,26 +623,27 @@ def test_dgrad_plans_through_the_cache_have_the_right_steps(
     plans, _ = dks.direct_plans(cache, problem, "dgrad", "gfx950")
     via = [p for p in plans if p.identity.algorithm == _FWD]
     assert via, "no dgrad-through-forward plan"
-    saw_transposed = saw_own = False
+    saw_transposed = saw_own = saw_split = False
     for plan in via:
         knobs = _plan_knobs(plan)
-        names = [st.buffers for st in plan.steps]
-        if knobs.get("wt"):
-            saw_own = True
-            assert "ws_t" not in plan.workspaces
-            assert names[0] == ("dy", "w", "dx") or "dy" in names[0]
-            assert all(n != ("w", None, "ws_t") for n in names)
-        else:
-            saw_transposed = True
-            assert names[0] == ("w", None, "ws_t")
-            assert plan.workspaces["ws_t"] > 0
-            assert names[1][:1] == ("dy",) and names[1][1] == "ws_t"
-        if knobs.get("split_c", 1) > 1:
-            assert len(plan.steps) >= 2 + (not knobs.get("wt"))
-            assert any("ws_split" in n for n in names)
-    assert saw_transposed and saw_own
+        _assert_dgrad_plan_shape(plan, problem)
+        saw_own |= bool(knobs.get("wt"))
+        saw_transposed |= not knobs.get("wt")
+        saw_split |= knobs.get("split_c", 1) > 1
+    assert saw_transposed and saw_own and saw_split
     # Off by default elsewhere, and under the env switch.
     assert dks.direct_plans(cache, problem, "dgrad", "gfx942")[0] == []
+
+    def _refuse(*args, **kwargs):
+        raise AssertionError("dgrad_via_fwd_plans called off gfx950")
+
+    real = dks.dgrad_via_fwd_plans
+    dks.dgrad_via_fwd_plans = _refuse
+    try:
+        for arch in ("gfx942", "gfx90a", "gfx1201"):
+            dks.direct_plans(cache, problem, "dgrad", arch)
+    finally:
+        dks.dgrad_via_fwd_plans = real
     old = dks.DGRAD_VIA_FWD
     try:
         dks.DGRAD_VIA_FWD = False
@@ -615,33 +653,29 @@ def test_dgrad_plans_through_the_cache_have_the_right_steps(
         dks.DGRAD_VIA_FWD = old
 
 
-def test_strided_dgrad_flex_plans_through_the_cache(flex_grid, tmp_path_factory):
+@pytest.mark.parametrize("C,K,needs_split", [(256, 128, False), (128, 256, True)])
+def test_strided_dgrad_flex_plans_through_the_cache(
+    flex_grid, tmp_path_factory, C, K, needs_split
+):
     """CPU: a stride-2 dgrad runs the strided flex plan: the tiled transpose
     into ``ws_t`` unless the kernel reads its own filter, then the phase
-    kernel (dy, filter, dx), or with split-C into slabs and a fold to dx."""
+    kernel (dy, filter, dx), or with split-C into slabs and a fold to dx. The
+    C=128, K=256 problem is the one whose grid ships split-C plans."""
     from benchmarks.common import direct_kernel_sweep as dks
 
     cache = _flex_cache(tmp_path_factory, flex_grid[1])
-    problem = _problem(C=256, K=128, stride=2, dtype="fp16")
+    problem = _problem(C=C, K=K, stride=2, dtype="fp16")
     plans, _ = dks.direct_plans(cache, problem, "dgrad", "gfx950")
     flex = [p for p in plans if p.identity.algorithm == _DGRAD]
     assert flex, "no strided dgrad flex plan"
     kinds = set()
     for plan in flex:
         knobs = _plan_knobs(plan)
-        names = [st.buffers for st in plan.steps]
-        own = bool(knobs.get("wt"))
-        kinds.add((own, knobs.get("split_c", 1) > 1))
-        assert (names[0] == ("w", None, "ws_t")) != own
-        assert ("ws_t" in plan.workspaces) != own
-        phase = names[0 if own else 1]
-        assert phase[0] == "dy" and phase[1] == ("w" if own else "ws_t")
-        if knobs.get("split_c", 1) > 1:
-            assert phase[2] == "ws_split" and "ws_split" in plan.workspaces
-            assert names[-1] == ("ws_split", "w", "dx")
-        else:
-            assert phase[2] == "dx" and len(plan.steps) == (1 if own else 2)
-    assert len(kinds) >= 2
+        kinds.add((bool(knobs.get("wt")), knobs.get("split_c", 1) > 1))
+        # The strided fold never reads the transposed filter: it takes "w".
+        _assert_dgrad_plan_shape(plan, problem, fold_weights="w")
+    assert {own for own, _ in kinds} == {True, False}
+    assert any(split for _, split in kinds) == needs_split
 
 
 def test_aot_grid_counts(flex_grid):
