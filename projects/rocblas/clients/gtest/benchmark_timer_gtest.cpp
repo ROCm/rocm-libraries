@@ -9,11 +9,18 @@
 
 namespace
 {
+    // TEST_P, not TEST: googletest registers plain TEST suites before any TEST_P suite, so they
+    // would run ahead of the multiheaded test, which must be the first to initialize rocBLAS.
+    // TEST_P suites run in link order, after multiheaded_gtest.cpp.
+    struct quick_benchmark_timer : testing::TestWithParam<int>
+    {
+    };
+
     // Benchmark::run_timer used to chain three get_time_us_sync calls. With event timing (the
     // default), the first call of a pair records the start and returns 0 and the second returns
     // the time since then, so the third call opened a new pair: the hot time came out negative and
     // the next timing loop measured from that stray start.
-    TEST(quick_benchmark_timer, run_timer_pairs_its_timer_calls)
+    TEST_P(quick_benchmark_timer, run_timer_pairs_its_timer_calls)
     {
         constexpr size_t bytes  = size_t(64) << 20;
         void*            buffer = nullptr;
@@ -42,4 +49,6 @@ namespace
         EXPECT_EQ(hipSuccess, hipStreamDestroy(stream));
         EXPECT_EQ(hipSuccess, hipFree(buffer));
     }
+
+    INSTANTIATE_TEST_SUITE_P(quick, quick_benchmark_timer, testing::Values(0));
 }

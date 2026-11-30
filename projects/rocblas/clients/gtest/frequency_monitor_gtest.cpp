@@ -56,7 +56,14 @@ namespace
         return name_line.str();
     }
 
-    TEST(quick_frequency_monitor, columns_follow_the_environment)
+    // TEST_P, not TEST: googletest registers plain TEST suites before any TEST_P suite, so they
+    // would run ahead of the multiheaded test, which must be the first to initialize rocBLAS.
+    // TEST_P suites run in link order, after multiheaded_gtest.cpp.
+    struct quick_frequency_monitor : testing::TestWithParam<int>
+    {
+    };
+
+    TEST_P(quick_frequency_monitor, columns_follow_the_environment)
     {
         run_with_bench_env({}, [] {
             EXPECT_FALSE(getFrequencyMonitor().enabled());
@@ -77,7 +84,7 @@ namespace
     // A timing loop reports the clocks sampled during its own run, never those of an earlier
     // function: a run too short to be sampled reports 0. Where AMD SMI cannot read the clocks
     // the first run reports 0 as well.
-    TEST(quick_frequency_monitor, every_run_starts_fresh)
+    TEST_P(quick_frequency_monitor, every_run_starts_fresh)
     {
         run_with_bench_env({"ROCBLAS_BENCH_FREQ"}, [] {
             FrequencyMonitor& monitor = getFrequencyMonitor();
@@ -95,6 +102,8 @@ namespace
             EXPECT_EQ(0.0, monitor.getMedianMEMCLK());
         });
     }
+
+    INSTANTIATE_TEST_SUITE_P(quick, quick_frequency_monitor, testing::Values(0));
 }
 
 #endif // _WIN32
