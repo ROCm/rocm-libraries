@@ -193,6 +193,19 @@ def test_codegen_rejects_a_mismatched_capability(strategy):
         strategy().usesArrivalFixup(_writer(hasSAtomic=False), kernel)
 
 
+@pytest.mark.parametrize("advertised", [None, True])
+def test_dynamic_part_range_accepts_the_uneven_parts_capability(strategy, advertised):
+    isp = {} if advertised is None else {"SupportStreamKDynamicUnevenParts": advertised}
+    kernel = dict(_KERNEL, InternalSupportParams=isp)
+    assert strategy().dynamicPartRange(_writer(), kernel).flatitems()
+
+
+def test_dynamic_part_range_rejects_a_kernel_without_the_capability(strategy):
+    kernel = dict(_KERNEL, InternalSupportParams={"SupportStreamKDynamicUnevenParts": False})
+    with pytest.raises(AssertionError, match="SupportStreamKDynamicUnevenParts"):
+        strategy().dynamicPartRange(_writer(), kernel)
+
+
 @pytest.mark.parametrize("support", [False, True])
 def test_internal_args_support_state_emits_arrival_fixup_only_when_set(support):
     isp = dict(defaultInternalSupportParams, SupportStreamKArrivalFixup=support)

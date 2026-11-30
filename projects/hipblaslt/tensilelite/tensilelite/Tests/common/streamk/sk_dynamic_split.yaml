@@ -13,6 +13,7 @@ TestParameters:
     - {tiles: 1, skTiles: 1, skSplit: ">1"}
     - {tiles: 12, skTiles: 12, skSplit: ">1"}
     - {tiles: 4, skTiles: 4, skSplit: ">1"}
+    - {tiles: 20, skTiles: 20, skSplit: ">1"}
 
 GlobalParameters:
   NumElementsToValidate: -1
@@ -80,3 +81,7 @@ BenchmarkProblems:
           - Exact: [96, 96, 3, 32768]
           # 4 batches x 1 tile, very long K: 64 partial tiles span the batches.
           - Exact: [32, 32, 4, 262144]
+          # 1 tile whose 369 iterations do not divide into 16 parts: the first part gets one more.
+          - Exact: [64, 64, 1, 5904]
+          # 20 tiles of 130 iterations: parts are uneven for every split the device picks.
+          - Exact: [320, 256, 1, 2080]
