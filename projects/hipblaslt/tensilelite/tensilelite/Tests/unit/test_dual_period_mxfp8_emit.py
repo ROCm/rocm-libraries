@@ -379,7 +379,7 @@ def _lgkm_hazards(src):
 
 @pytest.fixture(scope="module", params=[
     "dual_src", "balanced_8x10", "unbalanced_8x10_src", "spill_6x4_src",
-    "persistent_src", "tight_tail_4x2_src"])
+    "drain_6x6_src", "persistent_src", "tight_tail_4x2_src"])
 def every_src(request):
     src = request.getfixturevalue(request.param)
     return src[0] if isinstance(src, tuple) else src
@@ -922,6 +922,14 @@ _ROLE = {"NGLL_C1": "MAINLOOP_C0", "NGLL_C0": "MAINLOOP_C1", "NLL_C0": "MAINLOOP
 def spill_6x4_src():
     """MIWT 6x4: C1's tail cannot refresh every entry scale, so some spill into C0."""
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2))
+
+
+@pytest.fixture(scope="module")
+def drain_6x6_src():
+    """MIWT 6x6: reaches the C0-shadow refresh drain (InstructionScheduler
+    C0 shadow refresh). Without that drain the 6x6 geometry leaves RAW
+    hazards that _lgkm_hazards catches; with it, there are none."""
+    return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2))
 
 
 @pytest.fixture(scope="module", params=["8x4", "8x10", "6x4"])
