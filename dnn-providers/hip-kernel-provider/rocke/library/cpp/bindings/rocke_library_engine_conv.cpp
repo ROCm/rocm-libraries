@@ -36,7 +36,6 @@ extern "C" {
 #include "rocke/instance_conv_dgrad_patch_wmma.h"
 #include "rocke/instance_conv_dgrad_smallc_mfma.h"
 #include "rocke/instance_conv_dgrad_smallc_wmma.h"
-#include "rocke/instance_conv_wgrad_smallc_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_wmma.h"
 #include "rocke/instance_conv_direct_dw_fwd_wmma.h"
@@ -52,6 +51,8 @@ extern "C" {
 #include "rocke/instance_conv_fwd_split_k_reduce.h"
 #include "rocke/instance_conv_implicit_gemm.h"
 #include "rocke/instance_conv_implicit_gemm_wgrad.h"
+#include "rocke/instance_conv_tf32_presplit.h"
+#include "rocke/instance_conv_wgrad_smallc_mfma.h"
 #include "rocke/instance_conv_wgrad_workspace_reduce.h"
 #include "rocke/instance_deep_fused_conv_pool.h"
 #include "rocke/ir.h"
@@ -2394,6 +2395,57 @@ std::vector<std::string> conv_fwd_split_k_reduce_verify(const py::dict& d, const
                              rocke_build_conv_fwd_split_k_reduce_new(&b, &s, arch.c_str()));
 }
 
+/* ================= conv_tf32_presplit (TF32 global pre-split pre-pass) ========= */
+
+rocke_tf32_presplit_spec_t conv_tf32_presplit_build_spec(const py::dict& d,
+                                                         std::deque<std::string>& store)
+{
+    rocke_tf32_presplit_spec_t s = rocke_tf32_presplit_spec_default();
+    s.group = dict_int(d, "group", s.group);
+    s.vec = dict_int(d, "vec", s.vec);
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+        {
+            store.push_back(v);
+            s.name = store.back().c_str();
+        }
+    }
+    return s;
+}
+
+std::string conv_tf32_presplit_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_tf32_presplit_spec_t s = conv_tf32_presplit_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_tf32_presplit_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_tf32_presplit_lower_llvm");
+}
+
+std::string conv_tf32_presplit_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_tf32_presplit_serialize_ir",
+                                rocke_tf32_presplit_spec_t,
+                                conv_tf32_presplit_build_spec,
+                                rocke_build_conv_tf32_presplit_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_tf32_presplit_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_tf32_presplit_verify",
+                             rocke_tf32_presplit_spec_t,
+                             conv_tf32_presplit_build_spec,
+                             rocke_build_conv_tf32_presplit_new(&b, &s, arch.c_str()));
+}
+
 } // namespace
 
 void register_conv(py::module_& m)
@@ -2571,6 +2623,11 @@ void register_conv(py::module_& m)
          conv_fwd_split_k_reduce_lower_llvm,
          conv_fwd_split_k_reduce_serialize_ir,
          conv_fwd_split_k_reduce_verify);
+    /* ---- TF32 global pre-split pre-pass (fp32 tensor -> BF16x3 image) ---- */
+    reg3("conv_tf32_presplit",
+         conv_tf32_presplit_lower_llvm,
+         conv_tf32_presplit_serialize_ir,
+         conv_tf32_presplit_verify);
     m.def(
         "conv_wgrad_workspace_bytes",
         [](const py::dict& d) -> size_t {

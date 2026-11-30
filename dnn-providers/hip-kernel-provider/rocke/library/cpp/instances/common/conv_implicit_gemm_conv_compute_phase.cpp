@@ -398,11 +398,11 @@ void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
 /* Python _tf32_presplit_vec: (big, small) bf16 vectors of the n-element fp32
  * vector v, in the packed form of the BF16x3 lowering (one convert per lane
  * pair, the two caps as packed 16-bit clamps on the bf16 lanes). */
-static void conv_tf32_presplit_vec(rocke_ir_builder_t* b,
-                                   rocke_value_t* v,
-                                   int n,
-                                   rocke_value_t** out_big,
-                                   rocke_value_t** out_small)
+void rocke_conv_tf32_presplit_vec(rocke_ir_builder_t* b,
+                                  rocke_value_t* v,
+                                  int n,
+                                  rocke_value_t** out_big,
+                                  rocke_value_t** out_small)
 {
     rocke_value_t* words[16];
     rocke_value_t* lanes[32];
@@ -458,7 +458,7 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
     if(n == 1)
         rocke_conv_tf32_presplit_elem(b, v, &big, &small);
     else
-        conv_tf32_presplit_vec(b, v, n, &big, &small);
+        rocke_conv_tf32_presplit_vec(b, v, n, &big, &small);
     rocke_value_t* big_idx[2] = {row, col};
     rocke_b_smem_store_vN(b, smem, big_idx, 2, big, n);
     rocke_value_t* c_small = rocke_b_const_i32(b, small_col);

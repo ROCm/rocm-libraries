@@ -171,6 +171,14 @@ void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
                                    rocke_value_t* x,
                                    rocke_value_t** out_big,
                                    rocke_value_t** out_small);
+/* Python _tf32_presplit_vec: the (big, small) bf16 vectors of the n-element
+ * fp32 vector v (n even, at most 32), in the packed form of the BF16x3
+ * lowering. */
+void rocke_conv_tf32_presplit_vec(rocke_ir_builder_t* b,
+                                  rocke_value_t* v,
+                                  int n,
+                                  rocke_value_t** out_big,
+                                  rocke_value_t** out_small);
 void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     rocke_value_t* smem,
                                     rocke_value_t* row,

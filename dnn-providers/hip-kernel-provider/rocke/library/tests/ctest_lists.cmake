@@ -182,7 +182,8 @@ set(_ROCKE_LIBRARY_CONV_TF32_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py"
     "tests/library/tests/test_benchmark_tf32_plumbing.py"
     "tests/library/tests/test_direct_tf32_plumbing.py"
-    "tests/library/tests/test_conv_tf32_validate_gate.py")
+    "tests/library/tests/test_conv_tf32_validate_gate.py"
+    "tests/library/tests/test_conv_tf32_presplit.py")
 # pytest -k matches case-insensitive substrings of the test, class and
 # module names: "F32Isa" and "test_isa" are the ISA classes and tests.
 set(_ROCKE_LIBRARY_CONV_TF32_LOWERING_K
@@ -599,6 +600,7 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_implicit_gemm_numeric.py"
     "tests/library/tests/test_conv_direct_tf32_mfma.py::TestDirectTf32Gpu"
     "tests/library/tests/test_conv_direct_tf32_scalar.py::TestGpuCorrectness"
+    "tests/library/tests/test_conv_tf32_presplit.py::GpuNumericsTest"
     # The sweep sampler (test_sweep_candidates) compiles exact-fp32 grid
     # specs for minutes; it stays a manual run.
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
