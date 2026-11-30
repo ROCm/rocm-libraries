@@ -40,13 +40,15 @@ slot has one candidate per graph and no ranker.
   and differs per arch. The label is `robustMeanMs` of `hipdnn_bench --sweep`, warm cache.
 - Trained on dense graphs only (BSHD and BHSD, causal and window masks), each main candidate
   timed on the device with `hipdnn_corpus_gen` (`sdpa_bwd`), `hipdnn_bench` and `uhd_gen` (the
-  `hipdnn-uhd` skill), plus dense graphs around the rocKE backward census. The graph sets and
-  the judging scripts are not in the repository. THD graphs are not timed (`hipdnn_bench` does
-  not fill the ragged offset tables of a graph, so a THD run reads an invalid table) and keep
-  the engine's pick. This is a temporary limit: lift the THD rule in `resolveCandidate`
-  (`AttentionGeneralBwdGeometry.hpp`) and its Python twin `_declined_reason`
-  (`general_bwd_alternates.py`) once the bench times THD and a model is trained on it, then
-  regenerate `alternates_<arch>.jsonl`.
+  `hipdnn-uhd` skill), plus dense graphs around the rocKE backward census. The graph sets, the
+  `uhd_gen` dataset stores, the held-out graph ids and the scripts that made and judged them are
+  under `descriptor-packaging/training/attention_general_bwd/` (its README has the tool
+  revisions and the full recipe; the data is in DVC, remote `ingestor`). THD graphs are not
+  timed (`hipdnn_bench` does not fill the ragged offset tables of a graph, so a THD run reads an
+  invalid table) and keep the engine's pick. This is a temporary limit: lift the THD rule in
+  `resolveCandidate` (`AttentionGeneralBwdGeometry.hpp`) and its Python twin
+  `_declined_reason` (`general_bwd_alternates.py`) once the bench times THD and a model is
+  trained on it, then regenerate `alternates_<arch>.jsonl`.
 - Validated on held-out graphs (never trained on) offline and at runtime on each arch, native
   tree against model tree on the same graphs. On gfx950 a few held-out graphs are not ranked at
   least as well as by the native pick; the measured results are in the PR description, not here.
@@ -70,26 +72,29 @@ pulled) when a shipped main-slot catalog no longer matches the fingerprint the m
 on: any main kernel added, removed or changed needs a retrain.
 
 1. Make the graph sets on each arch: `hipdnn_corpus_gen --operation sdpa_bwd --engine-name
-   hipkernel:AttentionGeneralBwd ...` and dense graphs around the rocKE backward census (BSHD
-   and BHSD, several sequence lengths and batches; build the graphs with rocKE's
-   `dispatch/attention_bwd/hipdnn.py` and keep those the engine accepts). Those scripts are not
-   in the repository.
-2. Time every admitted candidate: `hipdnn_bench --graph <g> --engine-name
-   hipkernel:AttentionGeneralBwd --plugin-dir <dir> --sweep` writes one CSV per graph.
+   hipkernel:AttentionGeneralBwd ...` and the dense census-neighbourhood graphs
+   (`descriptor-packaging/training/attention_general_bwd/scripts/census_graphs.py`, converted
+   with `graph_json_to_fb.cpp`). The shipped sets are tracked in DVC beside those scripts.
+2. Time every admitted candidate: `scripts/sweep.sh` runs `hipdnn_bench --graph <g>
+   --engine-name hipkernel:AttentionGeneralBwd --plugin-dir <dir> --sweep` per graph and writes
+   one CSV per graph.
 3. Merge the CSVs into one file before adding them: `python -m uhd_gen.dataset add --csv` reads
    each file's `numerically_valid` column on its own, and files that mix `True` and `Unknown`
-   verdicts then fail to store as one table. Then `python -m uhd_gen.dataset add --into <store>
-   --csv <merged.csv> --engine hipkernel:AttentionGeneralBwd --engine-id <id> --arch <arch>
-   --selector-revision <rev> --collected-at <timestamp>`.
-4. Train per arch: `python -m uhd_gen generate --dataset <store> --slot main --no-promote
-   --target robustMeanMs --objective min --features <shape and knob features>
-   --descriptor-tree <this directory's parent tree> --engine hipkernel:AttentionGeneralBwd
-   --arch <arch> --feature-evaluator <build>/bin/hipdnn_uhd_features --output-dir <out>`.
-5. Judge the model against the native pick on its held-out graphs (a manual step: the slot
-   has no validate script), then install it: `python -m uhd_gen promote --model-dir
-   <out>/model --descriptor-tree <this directory> --engine hipkernel:AttentionGeneralBwd
-   --role sort_kernel_catalog --arch <arch> --corpus <out>/corpus.json --feature-evaluator
-   <build>/bin/hipdnn_uhd_features`.
+   verdicts then fail to store as one table. `scripts/train.py` merges them, then runs
+   `python -m uhd_gen.dataset add --into <store> --csv <merged.csv> --engine
+   hipkernel:AttentionGeneralBwd --engine-id <id> --arch <arch> --selector-revision <rev>
+   --collected-at <timestamp>`.
+4. Train per arch (`scripts/train.py`, which runs this): `python -m uhd_gen generate --dataset
+   <store> --slot main --no-promote --target robustMeanMs --objective min --features <shape and
+   knob features> --descriptor-tree <this directory's parent tree> --engine
+   hipkernel:AttentionGeneralBwd --arch <arch> --feature-evaluator
+   <build>/bin/hipdnn_uhd_features --output-dir <out>`.
+5. Judge the model against the native pick on its held-out graphs (`scripts/native_eval.py`
+   offline; `scripts/stagev_prep.py`, `stagev.sh` and `stagev_analyze.py` at runtime, native
+   tree against model tree; `heldout/` lists the graphs the shipped models were judged on),
+   then install it: `python -m uhd_gen promote --model-dir <out>/model --descriptor-tree <this
+   directory> --engine hipkernel:AttentionGeneralBwd --role sort_kernel_catalog --arch <arch>
+   --corpus <out>/corpus.json --feature-evaluator <build>/bin/hipdnn_uhd_features`.
 6. Record the new ids and `projects/hipdnn/tools/IngestorGenerator/tools/catalog_fingerprint.py
    <every main-slot KDP of the arch under artifacts/>` in `general_bwd_trained_rankers.yaml`,
    regenerate with `general_bwd_catalog.py --generate --verify`, `dvc add` the new `model.bin`,
