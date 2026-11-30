@@ -109,6 +109,7 @@ class LogicalInstruction : public IRBase {
                       ///< analysis only, not CFG edges) -- mirrors rocisa SSwapPCB64::calleeFuncs
     std::optional<GirActionData>
         giraction;  ///< Complete finalized GIR action facts carried through logical lowering
+    bool noDsSpread = false;  ///< Inside kNoDsSpreadGroupName: lowered with NoDsSpreadData
 
     /// LLVM-style casting support
     static bool classof(const IRBase* ir) {

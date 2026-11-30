@@ -1105,3 +1105,51 @@ def test_fold_mx_scale_step_from_data_increment(tmp_path, dtype, lite):
         assert "TailFolding: k-tiles per step = GSUC ? 1 : GSU" not in asm.split("label_LoopBeginL:")[1]
     else:
         assert not lites and "TailFolding: k-tiles per step = GSUC ? 1 : GSU" in asm
+
+
+def _nll_ds_config(plr, tf):
+    # MT80x192 bf16 TN + bias + ScaleAlphaVec (15 WMMAs and 16 ds_loads per 32-deep k-step, PGR2). PLR1 takes
+    # DepthU 64: with one k-step per tile (DepthU 32) the local-read prefetch has nothing to prefetch and the
+    # kernel is PLR0. TF0 asserts K % DepthU == 0, so nothing is folded.
+    config = _mt32x128x32_bias_sav_config()
+    over = {"MatrixInstruction": [16, 16, 32, 1, 1, 5, 3, 1, 4], "VectorWidthA": 1, "VectorWidthB": 1, "StoreVectorWidth": 1,
+            "PrefetchLocalRead": plr, "DepthU": 64 if plr else 32}
+    if not tf:
+        over["AssertSummationElementMultiple"] = over["DepthU"]
+    fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
+    fork[:] = [p for p in fork if next(iter(p)) not in over] + [{k: [v]} for k, v in over.items()]
+    return config
+
+
+def _wmmas_between_ds_loads(lines):
+    """WMMAs issued between a section's first and last ds_load."""
+    ds = [i for i, line in enumerate(lines) if line.startswith("ds_load")]
+    return sum(line.startswith("v_wmma") for line in lines[ds[0]:ds[-1]])
+
+
+@pytest.mark.parametrize("tf", [0, 1], ids=["tf0", "tf1"])
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_nll_issues_ds_loads_before_first_wmma_wait(tmp_path, plr, tf):
+    # The no-load loop runs once and every ds_load feeds its own WMMAs. StinkyTofu's DsSpread paced them over the
+    # WMMAs in batches of DsBatchWmmas (4), which exposes an s_wait_dscnt 0 per batch (80x3616x16 b23009,
+    # MT80x192x32, runs only the NLL: +58k wait cycles). The NLL issues them as soon as a credit is free instead:
+    # all before its first WMMA with PLR0, within one batch with PLR1 (whose first WMMAs wait for the data the
+    # NGLL prefetched). The NGLL of a PLR0 kernel consumes its own loads too; with PLR1 it prefetches the NLL's
+    # data and keeps the spread.
+    asm = _emit_one(tmp_path, _nll_ds_config(plr, tf), "nll_ds_plr%u_tf%u.yaml" % (plr, tf))
+    assert (CEIL in asm) == bool(tf)
+    lines = [line.split("//")[0].strip() for line in asm.split("\n")]
+    def section(begin, end):
+        b = lines.index(begin)
+        return lines[b:lines.index(end, b)]
+    ngll = section("label_LoopEndL:", "label_toPGR1:")
+    for nll in (section("label_toPGR1:", "label_toPGR1end_OptNLL:"), section("label_OptNLL_End:", "label_toPGR1end_OrdNLL:")):
+        assert sum(line.startswith("ds_load") for line in nll) == 16
+        assert _wmmas_between_ds_loads(nll) < 4, nll
+        if not plr:
+            first_wait = next(i for i, line in enumerate(nll) if line.startswith("s_wait_dscnt"))
+            assert not any(line.startswith("ds_load") for line in nll[first_wait:]), nll
+    if plr:
+        assert _wmmas_between_ds_loads(ngll) >= 4, ngll
+    else:
+        assert _wmmas_between_ds_loads(ngll) == 0, ngll

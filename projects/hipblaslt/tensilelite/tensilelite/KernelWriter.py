@@ -4670,8 +4670,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                                skipBarrier=papPriorSync))
 
     # generate no Load Loop Body code
-    module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
-                                   NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr))
+    body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
+                               NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
+    if not isNGLL or not self.states.numItersPLR:
+      # The NLL runs once (so does the NGLL without local-read prefetch) and its ds_loads feed its
+      # own WMMAs: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread must
+      # not pace them. The module name is StinkyTofu's kNoDsSpreadGroupName.
+      noDsSpread = Module("noDsSpread")
+      noDsSpread.add(body)
+      body = noDsSpread
+    module.add(body)
 
     if self.do["executeToLoopEnd"] and isOptNLL:
       module.add(self.functionEnd(kernel, addLabel=False))
