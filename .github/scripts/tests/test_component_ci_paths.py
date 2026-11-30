@@ -4,6 +4,7 @@
 
 import fnmatch
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -189,6 +190,22 @@ class DiffBaseTest(unittest.TestCase):
 
     def test_manual_run_runs_everything(self):
         self.assert_runs_everything(self.run_event("workflow_dispatch"))
+
+    def test_lanes_do_not_diff_head_parent_themselves(self):
+        # A lane that diffs HEAD^ itself sees only a push's last commit. Lanes
+        # that scope their checks take Configure CI's diff_base instead.
+        workflows = sorted(
+            SCRIPTS_DIR.parent.joinpath("workflows").glob("component-ci*.yml")
+        )
+        self.assertIn(
+            "component-ci-logic-corpus.yml", [path.name for path in workflows]
+        )
+        offenders = [
+            path.name
+            for path in workflows
+            if re.search(r"git diff[^\n]*HEAD\^", path.read_text())
+        ]
+        self.assertEqual(offenders, [])
 
 
 def clean_env() -> dict[str, str]:

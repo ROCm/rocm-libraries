@@ -40,6 +40,7 @@ jobs:
             .github/scripts/ci_utils.py
             .github/scripts/component_ci.py
             .github/scripts/tests/test_component_ci_paths.py
+            .github/workflows
           # A pull request's base tip is HEAD^. A push's previous tip can be
           # older, so component_ci.py fetches it.
           fetch-depth: 2
