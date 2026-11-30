@@ -914,7 +914,7 @@ TEST(StreamKLaunchSummaryTest, DynamicNoSlotsButIndivisible_NoWorkspace)
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
 }
 
-// Case C: dynamicSlots > 0 (skTiles override) AND tiles % grid == 0.
+// Case B: dynamicSlots > 0 (skTiles override) AND tiles % grid == 0.
 // Workspace IS reserved, one partial tile per part, even though tiles%grid==0.
 TEST(StreamKLaunchSummaryTest, DynamicSlotsPositiveAndDivisible_ReservesPerPartWorkspace)
 {
@@ -2425,8 +2425,7 @@ TEST(StreamKDynamicSplitTest, ShrinksToFitWorkspaceAndFlags)
     EXPECT_LE(f.partialSlots(), fl.flagSlots);
 }
 
-// A split whose grid passes the tree-fixup bounds keeps every tile whole, as
-// grid selection would fall back to one workgroup per tile for it.
+// A split the grid selection would reject keeps every tile whole.
 TEST(StreamKDynamicSplitTest, SplitNotAllowedKeepsTilesWhole)
 {
     auto in       = dynamicSplitInputs(1, 262144);

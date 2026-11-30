@@ -10,12 +10,11 @@
 // D is purely an artifact of the reduction order the kernel used. Rows are
 // compared bit for bit, never with a tolerance, and a case only claims the
 // guarantee for an algorithm shown, in that same run, to produce differing rows
-// with the mode off; otherwise it skips with a
-// diagnostic rather than reporting a green result it did not earn. The split
-// dynamic StreamK cases are the exception: the mode
-// leaves their split and its part order unchanged, so there is no mode-off
-// control, and each instead confirms from the launch arguments that its run
-// split the tiles.
+// with the mode off; otherwise it skips with a diagnostic rather than reporting
+// a green result it did not earn. The split dynamic StreamK cases are the
+// exception: the mode leaves their split and its part order unchanged, so there
+// is no mode-off control, and each instead confirms from the launch arguments
+// that its run split the tiles.
 //
 // The suite name carries the "pre_checkin" token on purpose:
 // clients/tests/test_categories.yaml selects by loose substring on the category
@@ -1453,12 +1452,11 @@ namespace
         // Runs, with the mode on, the enumerated solutions whose dynamic StreamK
         // decomposition (StreamK::Dynamic::computeSplit, as the library resolves
         // it for this problem) splits tiles, and requires D row-uniform.
-        // Each runs with the whole workspace, so the launch
-        // resolves the split predicted here; a run counts as honored only once
-        // its kernel arguments carry a split and the workspace hipBLASLt asked
-        // for holds exactly its parts. A clean refusal is allowed, but on a
-        // 256-CU gfx950 at least one split solution must be honored; elsewhere
-        // none is a skip.
+        // Each runs with the whole workspace, so the launch resolves the split
+        // predicted here; a run counts as honored only once its kernel arguments
+        // carry a split and the workspace hipBLASLt asked for holds exactly its
+        // parts. A clean refusal is allowed, but on a 256-CU gfx950 at least one
+        // split solution must be honored; elsewhere none is a skip.
         void checkDynamicSplitUniform(const Problem& problem)
         {
             RowUniformityHarness harness(problem);

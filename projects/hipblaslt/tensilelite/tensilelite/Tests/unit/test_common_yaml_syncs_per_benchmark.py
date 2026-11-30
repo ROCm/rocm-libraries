@@ -144,6 +144,10 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
         "validates output and synchronizer after back-to-back launches",
     ),
     SyncsPerBenchmarkOptOut(
+        "common/streamk/sk_dynamic_split_mx_gran.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
         "common/streamk/sk_hybrid.yaml",
         "validates output and synchronizer after back-to-back launches",
     ),

@@ -83,5 +83,5 @@ BenchmarkProblems:
           - Exact: [32, 32, 4, 262144]
           # 1 tile whose 369 iterations do not divide into 16 parts: the first part gets one more.
           - Exact: [64, 64, 1, 5904]
-          # 20 tiles of 130 iterations: parts are uneven for every split the device picks.
+          # 20 tiles of 130 iterations: parts are uneven for the splits the device picks (65+65 on 40-59 CUs).
           - Exact: [320, 256, 1, 2080]
