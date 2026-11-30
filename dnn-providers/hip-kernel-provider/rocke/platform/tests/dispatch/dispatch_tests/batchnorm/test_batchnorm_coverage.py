@@ -685,6 +685,65 @@ class TestReadOnce(unittest.TestCase):
             self.assertTrue(all(c.backward == backward for c in f16 + f32))
 
 
+class TestI32IndexGuards(unittest.TestCase):
+    """Every admit function refuses a shape whose element count plus the margin its
+    loops may index past the end reaches 2**31 and admits one element less."""
+
+    LIMIT = 1 << 31
+
+    def test_helper_boundary(self):
+        self.assertFalse(bn.i32_index_fits(self.LIMIT))
+        self.assertTrue(bn.i32_index_fits(self.LIMIT - 1))
+        self.assertFalse(bn.i32_index_fits(self.LIMIT - 16, 16))
+        self.assertTrue(bn.i32_index_fits(self.LIMIT - 17, 16))
+
+    def test_flat_infer(self):
+        spec = bn.BatchNorm2DFlatInferSpec(vec=1, unroll=1)
+        margin = spec.tile_elems
+        refused = bn.flat_infer_admits(spec, 1, 1, 1, self.LIMIT - margin)
+        self.assertFalse(refused[0])
+        self.assertIn("i32", refused[1])
+        self.assertEqual(bn.flat_infer_admits(spec, 1, 1, 1, self.LIMIT - 1 - margin), (True, ""))
+
+    def test_nhwc(self):
+        spec = bn.BatchNorm2DNhwcSpec(vec=1, tx=1, unroll=1)
+        margin = spec.block_size * spec.vec * spec.unroll
+        refused = bn.nhwc_admits(spec, self.LIMIT - margin, 1, 1, 1)
+        self.assertFalse(refused[0])
+        self.assertIn("i32", refused[1])
+        self.assertEqual(bn.nhwc_admits(spec, self.LIMIT - 1 - margin, 1, 1, 1), (True, ""))
+
+    def test_mcw(self):
+        def admit(total):
+            spec = bn.BatchNorm2DMcwSpec(vec=1, waves=1, npw=1)
+            slots = bn._ceil_pow2(-(-total // spec.lpc))
+            spec = bn.BatchNorm2DMcwSpec(vec=1, waves=1, npw=1, slots=slots)
+            return bn.mcw_admits(spec, 1, 1, 1, total), spec.block_size
+
+        margin = admit(1)[1]
+        refused, _ = admit(self.LIMIT - margin)
+        admitted, _ = admit(self.LIMIT - 1 - margin)
+        self.assertFalse(refused[0])
+        self.assertIn("i32", refused[1])
+        self.assertEqual(admitted, (True, ""))
+
+    def test_read_once_plan(self):
+        spec = ro.BatchNorm2DRoSpec(vec=1)
+
+        def plan(c):
+            return ro.batchnorm2d_ro_plan(spec, 1, c, 1, 1, sn_req=1, sh_req=1, max_resident=256)
+
+        self.assertIsNone(plan(self.LIMIT))
+        self.assertIsNotNone(plan(self.LIMIT - 1))
+
+    def test_dispatch_request(self):
+        def errors(w):
+            return dsp._request_errors(_req(1, 1, 1, w))
+
+        self.assertTrue(any("2**31" in e for e in errors(self.LIMIT)))
+        self.assertEqual(errors(self.LIMIT - 1), [])
+
+
 class TestShippedKernelsBuild(unittest.TestCase):
     """Every kind x dtype builds IR the verifier accepts (no compiler involved)."""
 
