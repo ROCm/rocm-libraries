@@ -1644,8 +1644,8 @@ void expectRepeatsBitwise(const MlopsEngine& engine,
     ::Handle handle;
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(
         graph.GetBufferPointer(), graph.GetSize());
-    ASSERT_THAT(engineManager.getApplicableEngineIds(handle, wrapper),
-                ::testing::Contains(engineId));
+    ASSERT_TRUE(containsId(engineManager.getApplicableEngineIds(handle, wrapper), engineId))
+        << "engine not applicable to the graph";
 
     hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
     EXPECT_CALL(unpinned, isValid()).WillRepeatedly(::testing::Return(false));

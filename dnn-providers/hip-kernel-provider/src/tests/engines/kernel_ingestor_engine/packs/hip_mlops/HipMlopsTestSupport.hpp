@@ -118,6 +118,14 @@ inline std::vector<std::string_view> acceptingEngines(flatbuffers::FlatBufferBui
     return accepting;
 }
 
+/// Whether @p ids holds @p id. gmock's Contains() is avoided in these tests: clang on Windows
+/// instantiates it from this namespace, where its unqualified `testing::` is ambiguous.
+template <typename Ids, typename Id>
+bool containsId(const Ids& ids, const Id& id)
+{
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
 /// @p engine is loaded with its packs and offered under its own name and id, and the retired
 /// HIP_MLOPS_ENGINE's id (BUILTIN_NAME) is offered by nobody.
 inline void expectOfferedUnderItsOwnNameAndId(const MlopsEngine& engine)
@@ -130,10 +138,10 @@ inline void expectOfferedUnderItsOwnNameAndId(const MlopsEngine& engine)
     core::Container container;
     const auto ids = container.getEngineManager().getAllEngineIds();
     const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(std::string(engine.name));
-    EXPECT_THAT(ids, ::testing::Contains(engineId));
-    EXPECT_THAT(ids,
-                ::testing::Not(::testing::Contains(
-                    hipdnn_data_sdk::utilities::engineNameToId(std::string(BUILTIN_NAME)))));
+    EXPECT_TRUE(containsId(ids, engineId)) << "engine id not offered";
+    EXPECT_FALSE(
+        containsId(ids, hipdnn_data_sdk::utilities::engineNameToId(std::string(BUILTIN_NAME))))
+        << "the retired engine's id is offered";
 
     const char* advertised = nullptr;
     ASSERT_EQ(core::Container::getEngineName(engineId, &advertised), HIPDNN_PLUGIN_STATUS_SUCCESS);
@@ -544,7 +552,7 @@ inline void executeThroughTheEngine(const MlopsEngine& engine,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const auto applicable = engineManager.getApplicableEngineIds(handle, graph);
-    ASSERT_THAT(applicable, ::testing::Contains(engineId));
+    ASSERT_TRUE(containsId(applicable, engineId)) << "engine not applicable to the graph";
 
     hipdnn_test_sdk::utilities::MockEngineConfig unpinned;
     EXPECT_CALL(unpinned, isValid()).WillRepeatedly(::testing::Return(false));
