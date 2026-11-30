@@ -27,7 +27,7 @@ otherwise it is reported as a warning. The registry's measured budgets are held
 to the same rules: each names a present test file, is listed once, and is
 reported or failed when expired the same way. A quarantined test names a test
 that exists, is listed once, is reported or failed when expired the same way,
-and the registry holds at most ``QUARANTINE_CAP`` of them.
+and the registry holds at most ``QUARANTINE_CAP`` entries.
 
 The check configures the platform (nothing is built) and reads the provider
 categories, so it runs in a source checkout of the monorepo only.
@@ -1625,7 +1625,7 @@ def test_a_named_test_needs_its_class_and_function_in_the_file(tmp_path):
 
 def quarantine_breaches(entries: Iterable[QuarantinedTest]) -> list[str]:
     """What fails the quarantine record, whatever the change: two entries
-    that may hold out the same item, or more items than ``QUARANTINE_CAP``. An
+    that may hold out the same item, or more entries than ``QUARANTINE_CAP``. An
     expired entry fails as any expired record does
     (:func:`fail_or_report_expired`)."""
     entries = list(entries)
@@ -1637,7 +1637,7 @@ def quarantine_breaches(entries: Iterable[QuarantinedTest]) -> list[str]:
     ]
     if len(entries) > QUARANTINE_CAP:
         breaches.append(
-            f"{len(entries)} quarantined tests, over the cap of {QUARANTINE_CAP}; "
+            f"{len(entries)} quarantine entries, over the cap of {QUARANTINE_CAP}; "
             "fix one before quarantining another"
         )
     return breaches
@@ -1697,13 +1697,21 @@ def test_a_quarantine_fails_when_listed_twice_or_over_the_cap():
         )
         == []
     )
+    # The cap is 10 entries (TESTING.md); an entry that names several tests of
+    # a class counts once.
+    assert QUARANTINE_CAP == 10
+    at_the_cap = [
+        _quarantined(f"library/tests/test_x.py::test_{index}")
+        for index in range(QUARANTINE_CAP - 1)
+    ] + [_quarantined("library/tests/test_y.py::TestY", tests=("test_a", "test_b"))]
+    assert quarantine_breaches(at_the_cap) == []
     over_the_cap = [
         _quarantined(f"library/tests/test_x.py::test_{index}")
         for index in range(QUARANTINE_CAP + 1)
     ]
     assert quarantine_breaches(over_the_cap) == [
         (
-            f"{QUARANTINE_CAP + 1} quarantined tests, over the cap of "
+            f"{QUARANTINE_CAP + 1} quarantine entries, over the cap of "
             f"{QUARANTINE_CAP}; fix one before quarantining another"
         )
     ]

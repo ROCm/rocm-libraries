@@ -93,7 +93,7 @@ compiler is one of them. The pytest roots of ``QUARANTINE_TREES`` skip it with
 the reason ``quarantined: <issue>`` (``rocke.tests.quarantine``), so it stays
 visible in every report; ``ROCKE_QUARANTINE=ignore`` runs it anyway. Rules
 stricter than a pending entry's hold it: its expiry is at most
-``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` tests may be
+``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` entries may be
 quarantined at once.
 
     QuarantinedTest(
@@ -527,8 +527,9 @@ QUARANTINE_TREES: tuple[str, ...] = (
     "library/tests",
     "platform/python/rocke/tests/helpers/tiling",
 )
-# At most this many tests are quarantined at once, so quarantine cannot become
-# the backlog: at the cap, a new entry needs one cleared first.
+# At most this many entries are quarantined at once, so quarantine cannot
+# become the backlog: at the cap, a new entry needs one cleared first. An entry
+# that names several tests or cases of one defect counts once.
 QUARANTINE_CAP = 10
 # A quarantined test's skip reason: this, then its issue.
 QUARANTINE_SKIP_PREFIX = "quarantined: "
