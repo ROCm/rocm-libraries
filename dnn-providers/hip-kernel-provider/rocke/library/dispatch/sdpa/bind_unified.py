@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding
-from rocke.numeric.storage import decode
 from rocke.runtime.device_array import (
     ArrayInfo,
     array_info,
@@ -51,6 +50,7 @@ from dispatch.attention import (
 )
 from dispatch.attention.common import Alignment, AttentionBand
 from kernels.common._attention_additive_bias import ADDITIVE_BIAS_INDEX_LIMIT
+from kernels.common._attention_bias_convert import convert_bias_to_f32
 from kernels.common._sdpa_seqlen import validate_lengths
 
 from .bind_shared import (
@@ -346,11 +346,11 @@ class _BiasPlan:
     """The f32 additive bias the kernels read, from the request's ``bias``.
 
     A caller's bias that is already f32 and ``s_kv`` wide is read in place when
-    the kernels accept its layout; any other is converted each launch into a
-    contiguous f32 workspace, which also expands a key dim of 1. The conversion
-    goes through the host (``host_values``), so it costs a blocking copy per
-    launch. The kernel arguments come from the tuning binding's
-    ``_tuning_additive_bias``, which owns the stride, i32 and storage rules.
+    the kernels accept its layout; any other is converted on the device each
+    launch, on the launch stream, into a dense f32 workspace, which also expands
+    a key dim of 1 (``convert_bias_to_f32``). The kernel arguments come from the
+    tuning binding's ``_tuning_additive_bias``, which owns the stride, i32 and
+    storage rules.
     """
 
     def __init__(
@@ -396,12 +396,7 @@ class _BiasPlan:
         """Convert the caller's bias into the workspace, queued on ``stream``."""
         if self.ws is None:
             return
-        values = decode(host_values(self.src), array_info(self.src).dtype)
-        staged = device_values(
-            np.ascontiguousarray(np.broadcast_to(values, self.expand), np.float32),
-            like=self.ws,
-        )
-        copy_elements(array_info(self.ws), array_info(staged), stream=stream)
+        convert_bias_to_f32(self.src, self.ws, stream=stream)
 
     def kernel_args(self) -> dict[str, Any]:
         return self.kwargs
