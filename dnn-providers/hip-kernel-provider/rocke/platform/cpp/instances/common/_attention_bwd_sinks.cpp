@@ -469,8 +469,10 @@ bool rocke_attn_bwd_dq_sink_consume(rocke_attn_bwd_dq_sink_t* s,
         }
         return consume_packed(s, b, dq_frag, n_frag, packed, clamp);
     case ROCKE_ATTN_BWD_SINK_NULL:
-        rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "NullSink receives no dQ fragments (G4 is not emitted)");
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "dQ sink consume failed - sink=NullSink, expected a sink that takes "
+                        "dQ fragments (split-dQ mode emits no G4)");
         return false;
     case ROCKE_ATTN_BWD_SINK_REGISTER:
         return consume_register(s, b, dq_frag, n_frag, rows, h);
