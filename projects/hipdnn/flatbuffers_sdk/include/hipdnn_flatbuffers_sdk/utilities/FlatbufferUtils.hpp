@@ -304,7 +304,7 @@ TargetType
         throw std::runtime_error(std::string(paramName) + " host scalar pointer is null");
     }
 
-    auto readAs = [hostPtr](auto typeTag) -> TargetType {
+    const auto readAs = [hostPtr](auto typeTag) -> TargetType {
         using SourceType = decltype(typeTag);
         SourceType value;
         std::memcpy(&value, hostPtr, sizeof(SourceType));
@@ -347,7 +347,7 @@ TargetType resolveScalarFromVariantPack(const data_objects::TensorAttributesT& t
 {
     if(tensorAttr.is_runtime_pass_by_value && tensorAttr.value.value == nullptr)
     {
-        auto it = variantPack.find(tensorAttr.uid);
+        const auto it = variantPack.find(tensorAttr.uid);
         if(it == variantPack.end() || it->second == nullptr)
         {
             throw std::runtime_error(
