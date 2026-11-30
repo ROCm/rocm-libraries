@@ -215,9 +215,9 @@ def _lse_problem():
     return prob, (shape.b, shape.hq, shape.sq, 1), inputs
 
 
-def test_lse_buffer_check_takes_device_views():
-    """The LSE contract needs attributes, not torch: a device-buffer view passes, and
-    each way to break the contract is refused with its reason."""
+def test_lse_buffer_check_takes_described_device_views():
+    """The LSE contract reads each array's description, not torch: a device-buffer
+    view passes, and each way to break the contract is refused with its reason."""
     import numpy as np
 
     from kernels.common._lse_store import _check_lse_buffer
@@ -227,18 +227,14 @@ def test_lse_buffer_check_takes_device_views():
     _check_lse_buffer(prob.lse, q, expected, inputs)
     with pytest.raises(ValueError, match="shape"):
         _check_lse_buffer(prob.lse, q, (1, *expected[1:]), inputs)
-    half = h.LseView(prob.lse_buf, expected)
-    half.dtype = np.dtype(np.float16)
+    half = h.LseView(prob.lse_buf, expected, dtype="fp16")
     with pytest.raises(ValueError, match="float32"):
         _check_lse_buffer(half, q, expected, inputs)
     onto_o = h.LseView(prob.views["o"].buf, expected)
     with pytest.raises(ValueError, match="lse overlaps out"):
         _check_lse_buffer(onto_o, q, expected, inputs)
-    # A numpy array has shape and dtype but none of the four methods.
-    with pytest.raises(
-        ValueError,
-        match="lacks is_contiguous, data_ptr, numel, element_size$",
-    ):
+    # A host numpy array describes no device memory.
+    with pytest.raises(ValueError, match="lse must be a torch tensor or a rocke"):
         _check_lse_buffer(np.zeros(expected, np.float32), q, expected, inputs)
 
 
