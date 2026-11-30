@@ -6633,10 +6633,20 @@ class TestLauncherBind(unittest.TestCase):
 
         class FakeRuntime:
             def prepare_launch(
-                self, fn, grid, block, args, *, shared_bytes, stream, cluster=None
+                self,
+                fn,
+                grid,
+                block,
+                args,
+                *,
+                shared_bytes,
+                stream,
+                cluster=None,
+                events=None,
             ):
                 self.prepared = (fn, grid, block, args, shared_bytes, stream)
                 self.cluster = cluster
+                self.events = events
                 return lambda: enqueued.append(1)
 
         launcher = L.KernelLauncher.__new__(L.KernelLauncher)
@@ -6656,12 +6666,20 @@ class TestLauncherBind(unittest.TestCase):
         self.assertEqual(len(enqueued), 3)
         self.assertEqual(rt.prepared, ("fn", (2, 1, 1), (64, 1, 1), b"\x01\x02", 0, 7))
         self.assertIsNone(rt.cluster)
+        self.assertIsNone(rt.events)
 
         # A clustered kernel keeps its cluster shape on the prepared launch.
         launcher._cluster_dims = (1, 1, 2)
         with mock.patch.object(L, "_runtime", return_value=rt):
             launcher.bind({"a": 1}, config=cfg)
         self.assertEqual(rt.cluster, (1, 1, 2))
+
+        # An events pair is threaded through to the prepared launch.
+        launcher._cluster_dims = None
+        start, stop = object(), object()
+        with mock.patch.object(L, "_runtime", return_value=rt):
+            launcher.bind({"a": 1}, config=cfg, events=(start, stop))
+        self.assertEqual(rt.events, (start, stop))
 
 
 class TestLauncherFenceContract(unittest.TestCase):
