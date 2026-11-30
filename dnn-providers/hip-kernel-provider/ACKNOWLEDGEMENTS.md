@@ -5,7 +5,7 @@ SPDX-License-Identifier:  MIT
 
 # Acknowledgements
 
-hip-kernel-provider builds on the work of the AITER, AOTriton and FlyDSL teams. Thank you.
+hip-kernel-provider builds on the work of the AITER, AOTriton and FlyDSL teams, and on LekKit's SHA-256. Thank you.
 
 ## AITER
 
@@ -28,6 +28,12 @@ https://github.com/ROCm/aotriton
 https://github.com/ROCm/FlyDSL
 
 The DSL every FlyDSL kernel is written in, and the vendored FlyDSL kernels (common, normalization, CDNA attention).
+
+## LekKit SHA-256
+
+https://github.com/LekKit/sha256
+
+The SHA-256 implementation the provider uses to verify kernel code-object digests.
 
 ## Details
 
