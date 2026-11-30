@@ -1931,7 +1931,7 @@ namespace
     };
 }
 
-TEST(MatrixTransformTest, Mxfp6Page24)
+TEST(MatrixTransformTest, Mxfp6NearDie)
 {
     Page24HooksReset reset;
     Page24Harness    h;
@@ -2034,7 +2034,7 @@ TEST(MatrixTransformTest, Mxfp6Page24)
 
 // The driver rule on versions this machine does not run: amdgpu 6.19 and newer have it; an
 // older version launches nothing.
-TEST(MatrixTransformTest, Mxfp6Page24DriverRule)
+TEST(MatrixTransformTest, Mxfp6NearDieDriverRule)
 {
     Page24HooksReset reset;
     Page24Harness    h;

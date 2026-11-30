@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// The launch contract of the near-die kernels in mxfp6_page24.cpp, shared with the host that
+// The launch contract of the near-die kernels in mxfp6_near_die.cpp, shared with the host that
 // launches them.
 
 #pragma once

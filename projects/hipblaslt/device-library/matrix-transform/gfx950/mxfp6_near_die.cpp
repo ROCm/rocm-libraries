@@ -6,7 +6,7 @@
 // (B) and HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT (A scales). The host checks
 // every shape before a launch; these kernels bounds-check nothing.
 
-#include "mxfp6_page24.h"
+#include "mxfp6_near_die.h"
 
 #include <cstdint>
 #include <hip/hip_runtime.h>

@@ -24,7 +24,7 @@
  *
  * ************************************************************************ */
 #include "handle.h"
-#include "matrix-transform/gfx950/mxfp6_page24.h"
+#include "matrix-transform/gfx950/mxfp6_near_die.h"
 #include "matrix-transform/matrix_transform.h"
 #include "rocblaslt-auxiliary.h"
 #include "rocblaslt-types.h"
@@ -213,7 +213,7 @@ namespace
         return nullptr;
     }
 
-    // The near-die placement kernels of device-library/matrix-transform/gfx950/mxfp6_page24.cpp.
+    // The near-die placement kernels of device-library/matrix-transform/gfx950/mxfp6_near_die.cpp.
     // Like the packers, they bounds-check nothing.
     constexpr char     page24CodeObject[] = "hipblasltTransformPage24_gfx950.hsaco";
     constexpr uint32_t page24KTiles       = mxfp6PackerK / 128;
