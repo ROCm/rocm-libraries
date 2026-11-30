@@ -613,7 +613,13 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
         rocke_value_t* inv_cols = rocke_b_fdiv(b, one_f32, cols_f32);
         mean = rocke_b_fmul(b, total_sum, inv_cols);
         rocke_value_t* sq_mean = rocke_b_fmul(b, total_sumsq, inv_cols);
-        var = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+        /* E[X^2] - E[X]^2 can go slightly negative under f16 rounding
+         * (large mean, small true variance); clamp before rsqrt so that
+         * case reports var=0 instead of NaN. */
+        rocke_value_t* mean_sq = rocke_b_fmul(b, mean, mean);
+        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, mean_sq);
+        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
+        var = rocke_b_fmax(b, var_raw, var_zero);
     }
     else
     {

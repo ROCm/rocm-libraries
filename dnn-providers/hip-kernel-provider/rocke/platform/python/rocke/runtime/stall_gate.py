@@ -69,6 +69,7 @@ __all__ = [
     "default_gate",
     "time_launches_staged",
     "time_launches_direct",
+    "time_launches_ext",
 ]
 
 # hipDeviceAttributeCanUseStreamWaitValue (AMD-specific block of the
@@ -258,6 +259,54 @@ def _automatic_gc_paused() -> Iterator[None]:
             gc.enable()
 
 
+def _time_per_sample_loop(
+    rt: Runtime,
+    stream: int,
+    start: Event,
+    stop: Event,
+    make_action: Callable[[], Callable[[], None]],
+    *,
+    warmup: int,
+    iters: int,
+    post_check: Optional[Callable[[], None]] = None,
+) -> List[float]:
+    """Shared per-sample device-timing loop behind the three protocols below.
+
+    ``make_action`` is called once (inside the same try/except as the loop,
+    so a failure there gets the same cleanup) to produce the per-sample
+    callable; each sample then runs it, waits on ``stop``, runs the optional
+    ``post_check`` (:func:`time_launches_staged`'s :class:`StallTimeout`
+    check), and -- past ``warmup`` samples -- records the elapsed span. This
+    owns everything the three protocols share: the GC pause, ``no_fence``,
+    exception handling, event teardown and the final stream drain.
+    """
+    from .launcher import no_fence
+
+    out: List[float] = []
+    try:
+        action = make_action()
+        rt.sync()
+        with _automatic_gc_paused(), no_fence():
+            for i in range(int(warmup) + int(iters)):
+                action()
+                stop.synchronize()
+                if post_check is not None:
+                    post_check()
+                if i >= warmup:
+                    out.append(start.elapsed_to(stop))
+    except Exception:
+        try:
+            rt.sync()
+        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
+            pass
+        raise
+    finally:
+        start.destroy()
+        stop.destroy()
+    rt.wait_stream(stream)
+    return out
+
+
 def time_launches_staged(
     fn: Callable[[], None],
     *,
@@ -285,7 +334,6 @@ def time_launches_staged(
     the host on the stalled stream (the watchdog released it); the device is
     drained before any exception propagates.
     """
-    from .launcher import no_fence
     from .torch_interop import resolve_stream
 
     rt = runtime if runtime is not None else Runtime()
@@ -293,37 +341,29 @@ def time_launches_staged(
     g = default_gate() if gate is None else gate
     start = rt.event()
     stop = rt.event()
-    out: List[float] = []
-    try:
-        rt.sync()
-        with _automatic_gc_paused(), no_fence():
-            for i in range(int(warmup) + int(iters)):
-                g.arm(stream)
-                try:
-                    start.record(stream=stream)
-                    fn()
-                    stop.record(stream=stream)
-                finally:
-                    g.release()
-                stop.synchronize()
-                if g.timed_out():
-                    raise StallTimeout(
-                        "the measured call blocked the host on the stalled "
-                        "stream; the stall watchdog released it"
-                    )
-                if i >= warmup:
-                    out.append(start.elapsed_to(stop))
-    except Exception:
-        try:
-            rt.sync()
-        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
-            pass
-        raise
-    finally:
-        start.destroy()
-        stop.destroy()
-    rt.wait_stream(stream)
-    return out
+
+    def make_action() -> Callable[[], None]:
+        def action() -> None:
+            g.arm(stream)
+            try:
+                start.record(stream=stream)
+                fn()
+                stop.record(stream=stream)
+            finally:
+                g.release()
+
+        return action
+
+    def post_check() -> None:
+        if g.timed_out():
+            raise StallTimeout(
+                "the measured call blocked the host on the stalled "
+                "stream; the stall watchdog released it"
+            )
+
+    return _time_per_sample_loop(
+        rt, stream, start, stop, make_action, warmup=warmup, iters=iters, post_check=post_check
+    )
 
 
 def time_launches_direct(
@@ -353,35 +393,22 @@ def time_launches_direct(
     guarantee this function does not make. Use this one only to isolate the
     gate's own contribution to a measured floor.
     """
-    from .launcher import no_fence
     from .torch_interop import resolve_stream
 
     rt = runtime if runtime is not None else Runtime()
     stream = resolve_stream(stream)
     start = rt.event()
     stop = rt.event()
-    out: List[float] = []
-    try:
-        rt.sync()
-        with _automatic_gc_paused(), no_fence():
-            for i in range(int(warmup) + int(iters)):
-                start.record(stream=stream)
-                fn()
-                stop.record(stream=stream)
-                stop.synchronize()
-                if i >= warmup:
-                    out.append(start.elapsed_to(stop))
-    except Exception:
-        try:
-            rt.sync()
-        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
-            pass
-        raise
-    finally:
-        start.destroy()
-        stop.destroy()
-    rt.wait_stream(stream)
-    return out
+
+    def make_action() -> Callable[[], None]:
+        def action() -> None:
+            start.record(stream=stream)
+            fn()
+            stop.record(stream=stream)
+
+        return action
+
+    return _time_per_sample_loop(rt, stream, start, stop, make_action, warmup=warmup, iters=iters)
 
 
 def time_launches_ext(
@@ -406,31 +433,13 @@ def time_launches_ext(
     (``KernelLauncher.bind(..., events=(start, stop))``); it is called once.
     Each sample is one launch and a wait on the stop event.
     """
-    from .launcher import no_fence
     from .torch_interop import resolve_stream
 
     rt = runtime if runtime is not None else Runtime()
     stream = resolve_stream(stream)
     start = rt.event()
     stop = rt.event()
-    out: List[float] = []
-    try:
-        fn = bind(start, stop)
-        rt.sync()
-        with _automatic_gc_paused(), no_fence():
-            for i in range(int(warmup) + int(iters)):
-                fn()
-                stop.synchronize()
-                if i >= warmup:
-                    out.append(start.elapsed_to(stop))
-    except Exception:
-        try:
-            rt.sync()
-        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
-            pass
-        raise
-    finally:
-        start.destroy()
-        stop.destroy()
-    rt.wait_stream(stream)
-    return out
+
+    return _time_per_sample_loop(
+        rt, stream, start, stop, lambda: bind(start, stop), warmup=warmup, iters=iters
+    )

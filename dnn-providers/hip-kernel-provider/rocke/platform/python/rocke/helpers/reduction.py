@@ -451,8 +451,7 @@ def block_lds_reduce_pair_with_wave_prologue(
     syncs including the initial store) with 6 shuffle stages (no sync)
     + 1 cross-warp sync -- the missing wave-shuffle variant of the
     naive ``(sum, sum_sq)`` form that ``LayerNorm2DSpec``'s docstring
-    calls out (``cheap_reduce`` + ``fast_reduce`` were mutually
-    exclusive because this did not exist yet).
+    calls out, letting ``cheap_reduce`` combine with ``fast_reduce``.
 
     ``lds_a`` / ``lds_c`` need only ``num_warps`` slots (reuse the
     kernel's existing ``block_size``-element buffers; the tail is
@@ -543,7 +542,7 @@ def welford_block_reduce(
     inv_n = b.const_f32(1.0 / n_total)
     mean = b.fmul(total_sum, inv_n)
     sq_mean = b.fmul(total_sumsq, inv_n)
-    var = b.fsub(sq_mean, b.fmul(mean, mean))
+    var = b.fmax(b.fsub(sq_mean, b.fmul(mean, mean)), b.const_f32(0.0))
     return mean, var
 
 
@@ -586,7 +585,7 @@ def welford_block_reduce_wave_prologue(
     inv_n = b.const_f32(1.0 / n_total)
     mean = b.fmul(total_sum, inv_n)
     sq_mean = b.fmul(total_sumsq, inv_n)
-    var = b.fsub(sq_mean, b.fmul(mean, mean))
+    var = b.fmax(b.fsub(sq_mean, b.fmul(mean, mean)), b.const_f32(0.0))
     return mean, var
 
 
