@@ -821,12 +821,14 @@ def test_parity_family_covers_every_tuned_configuration():
     for j, key in enumerate(E._TUNED):
         spec, arch = specs[len(E._CONFIGS) + j]
         assert spec == arch_spec(E._tuned_problem(key), arch, **TUNED_CONFIGS[key])
-    # the generated C cases are current
+    # the C emitter takes its cases from the generated table, never a stale copy
     c_path = Path(__file__).resolve().parent / "parity" / "gett_f64_emit.c"
     if not c_path.is_file():
         pytest.skip("parity/gett_f64_emit.c is not here (installed test tree)")
     c_src = c_path.read_text()
-    assert E.c_cases() in c_src.replace("\r\n", "\n")
+    assert '#include "gett_f64_emit_cases.inc"' in c_src
+    assert "case 0:" not in c_src
+    assert E.c_cases().count("case ") == len(specs)
 
 
 # ------------------------------------------------------------- split_k

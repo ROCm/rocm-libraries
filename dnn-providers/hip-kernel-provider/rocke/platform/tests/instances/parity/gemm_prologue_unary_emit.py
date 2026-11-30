@@ -16,9 +16,10 @@
 # fragments, at the load and at the use; an operator with the complex-B
 # prologue and with the x9 recipe.
 #
-# The C cases are generated from this table: `python
-# gemm_prologue_unary_emit.py --c-cases` prints the body of make_spec() in
-# gemm_prologue_unary_emit.c.
+# The C cases are generated from this table at build time: `python
+# gemm_prologue_unary_emit.py --c-cases` prints
+# gemm_prologue_unary_emit_cases.inc, the body of make_spec() in
+# gemm_prologue_unary_emit.c; run_diff.py generates it.
 import sys
 
 ARCH = "gfx950"

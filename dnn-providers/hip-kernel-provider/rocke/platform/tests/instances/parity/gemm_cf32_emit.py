@@ -21,8 +21,9 @@
 # register-staged bodies of every route, batched, the 64-bit-address body) and
 # the recipes, conjugation and lever forms around them.
 #
-# The C cases are generated from this table: `python gemm_cf32_emit.py
-# --c-cases` prints the body of make_spec() in gemm_cf32_emit.c.
+# The C cases are generated from this table at build time: `python
+# gemm_cf32_emit.py --c-cases` prints gemm_cf32_emit_cases.inc, the body of
+# make_spec() in gemm_cf32_emit.c; run_diff.py generates it.
 import sys
 
 ARCH = "gfx950"

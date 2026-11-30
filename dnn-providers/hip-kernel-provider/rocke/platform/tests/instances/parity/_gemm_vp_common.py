@@ -13,9 +13,10 @@
 #    warp_tile_m, warp_tile_n, warp_tile_k), block_size, {TraitSpec field:
 #    value} (non-default fields only), {Prologue field: value} or None,
 #    batched)
-# The C table of a family is generated from it:
+# The C table of a family is generated from it at build time:
 #   python gemm_vp_<family>_emit.py --c-cases
-# prints the case rows of gemm_vp_<family>_emit.c.
+# prints gemm_vp_<family>_emit_cases.inc, which gemm_vp_<family>_emit.c
+# includes; run_diff.py generates it when it compiles the emitter.
 import sys
 
 from _gemm_vp_cases import CASES

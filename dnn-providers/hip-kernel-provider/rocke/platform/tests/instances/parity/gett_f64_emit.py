@@ -16,8 +16,9 @@
 # compared as dispatch builds it. _F32_CONFIGS follow: the kernel with f32 /
 # complex-f32 words.
 #
-# The C cases are generated from these specs: `python gett_f64_emit.py
-# --c-cases` prints the body of make_spec() in gett_f64_emit.c.
+# The C cases are generated from these specs at build time: `python
+# gett_f64_emit.py --c-cases` prints gett_f64_emit_cases.inc, the body of
+# make_spec() in gett_f64_emit.c; run_diff.py generates it.
 import sys
 
 from rocke.instances.common.gett_f64 import (

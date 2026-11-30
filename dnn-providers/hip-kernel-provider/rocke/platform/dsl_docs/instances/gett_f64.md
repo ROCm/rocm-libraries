@@ -458,4 +458,4 @@ contraction planner and the tuned selection stay in the Python dispatch layer.
   class, then the f32 form (every load width, knob, complex, runtime sizes).
   `gett_f64_pack_emit.{py,c}` compares hipTensor's pack descriptors (f64 and
   f32) resolved through the Python and the C spec policy. The C cases are generated from the Python specs
-  (`python gett_f64_emit.py --c-cases`).
+  at build time (`python gett_f64_emit.py --c-cases`, run by `run_diff.py`).

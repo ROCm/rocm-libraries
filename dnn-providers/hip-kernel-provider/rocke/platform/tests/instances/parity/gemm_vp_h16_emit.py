@@ -6,7 +6,8 @@
 # family: the same picks as the hipTensor h16 route builds them: tile-multiple operands (no pads, no split-K) with the out_f32 operand prologue attached.
 # The configurations are the frozen table _gemm_vp_cases.CASES["gemm_vp_h16"] (see
 # _gemm_vp_common.py); gemm_vp_h16_emit.c builds the same specs through the C API.
-# `python gemm_vp_h16_emit.py --c-cases` prints the case rows of gemm_vp_h16_emit.c.
+# `python gemm_vp_h16_emit.py --c-cases` prints gemm_vp_h16_emit_cases.inc, the case rows
+# that run_diff.py generates for gemm_vp_h16_emit.c at build time.
 import sys
 
 from _gemm_vp_common import main as _main
