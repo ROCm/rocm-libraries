@@ -48,6 +48,7 @@ std::atomic<bool> sLoggerInitialized{false};
 
 constexpr const char* S_BACKEND_ASYNC_LOGGER_NAME = "hipdnn_backend_async";
 constexpr const char* S_BACKEND_SYNC_LOGGER_NAME = "hipdnn_backend_sync";
+constexpr const char* S_BACKEND_FILE_LOGGER_NAME = "hipdnn_backend_file";
 
 // Pattern string for the backend logger.
 // Component name is already included in messages (e.g., "[hipdnn_backend] ..."),
@@ -66,17 +67,22 @@ struct BackendLogState
     std::shared_ptr<spdlog::details::thread_pool> sharedThreadPool;
 
     // Shared async logger with two sinks:
-    //   - asyncSharedDistSink: the console sink, or the file sink if HIPDNN_LOG_FILE is set,
-    //     created the first time logging is enabled (see lockedCreateOutputSink())
+    //   - asyncSharedDistSink: the console sink, created the first time logging is enabled
+    //     and no HIPDNN_LOG_FILE destination could be opened (see lockedCreateOutputSink())
     //   - asyncCallbackSinks: user callback sinks (async mode)
     std::shared_ptr<spdlog::async_logger> asyncLogger;
     std::shared_ptr<spdlog::sinks::dist_sink_mt> asyncSharedDistSink;
     std::shared_ptr<UserCallbackDispatchSink> asyncCallbackSinks;
 
     std::shared_ptr<spdlog::sinks::sink> consoleSink; // May be null
-    std::shared_ptr<spdlog::sinks::sink> fileSink; // May be null
 
-    // Set once the console or file sink has been created (or its creation has failed and
+    // Synchronous logger owning the HIPDNN_LOG_FILE sink. May be null. It flushes from
+    // info upwards, on the calling thread, so a record is in the file when the logging
+    // call returns; it is deliberately not attached to the async pool, whose worker and
+    // user callbacks must not stand between a record and its flush.
+    std::shared_ptr<spdlog::logger> fileLogger;
+
+    // Set once the console or file output has been created (or its creation has failed and
     // was reported); cleared by loggerShutdown().
     std::atomic<bool> outputSinkCreated{false};
 
@@ -147,11 +153,15 @@ BackendLogState& getBackendLogState()
     return *s_state;
 }
 
-// Creates the console sink, or the file sink if HIPDNN_LOG_FILE is set. Called under the unique
-// state lock once logging is enabled, so no log file is opened while the level is OFF. Never
-// throws: a file that cannot be opened is reported once on stderr and the console sink is used
-// instead. Failures are written with std::cerr because the backend log macros would re-enter
-// initialize().
+// Creates the log file output if HIPDNN_LOG_FILE is set, and the console sink otherwise.
+// Called under the unique state lock once logging is enabled, so no log file is opened while
+// the level is OFF. Never throws: a file that cannot be opened is reported once on stderr and
+// the console sink is used instead. Failures are written with std::cerr because the backend
+// log macros would re-enter initialize().
+//
+// File output runs on its own synchronous logger, which flushes every record it accepts, so
+// the record is readable once the logging call returns. Console output stays on the async
+// logger it shares with async user callbacks.
 void lockedCreateOutputSink(BackendLogState& state)
 {
     // Set first so that a failure below is reported once, not on every message.
@@ -162,14 +172,23 @@ void lockedCreateOutputSink(BackendLogState& state)
         const std::string logFilePath = hipdnn_data_sdk::utilities::trim(
             hipdnn_data_sdk::utilities::getEnv("HIPDNN_LOG_FILE", ""));
 
-        std::shared_ptr<spdlog::sinks::sink> sink;
         if(!logFilePath.empty())
         {
             try
             {
-                state.fileSink
+                auto fileSink
                     = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logFilePath, false);
-                sink = state.fileSink;
+                fileSink->set_level(spdlog::level::trace);
+                fileSink->set_pattern(BACKEND_LOGGER_PATTERN);
+
+                auto fileLogger = std::make_shared<spdlog::logger>(S_BACKEND_FILE_LOGGER_NAME,
+                                                                   std::move(fileSink));
+                fileLogger->set_level(spdlog::level::trace);
+                // Every severity the backend maps onto spdlog is info or higher, so this
+                // flushes each accepted record before log() returns.
+                fileLogger->flush_on(spdlog::level::info);
+                state.fileLogger = std::move(fileLogger);
+                return;
             }
             catch(const std::exception& e)
             {
@@ -178,15 +197,10 @@ void lockedCreateOutputSink(BackendLogState& state)
             }
         }
 
-        if(sink == nullptr)
-        {
-            state.consoleSink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
-            sink = state.consoleSink;
-        }
-
-        sink->set_level(spdlog::level::trace);
-        sink->set_pattern(BACKEND_LOGGER_PATTERN);
-        state.asyncSharedDistSink->add_sink(sink);
+        state.consoleSink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+        state.consoleSink->set_level(spdlog::level::trace);
+        state.consoleSink->set_pattern(BACKEND_LOGGER_PATTERN);
+        state.asyncSharedDistSink->add_sink(state.consoleSink);
         state.asyncSinkCount.fetch_add(1, std::memory_order_release);
     }
     catch(const std::exception& e)
@@ -375,9 +389,11 @@ void loggerShutdown()
         }
         state.userCallbacks.clear();
 
-        // Destroy loggers
+        // Destroy loggers. The file logger owns its sink, which closes the log file once
+        // the last in-flight logging call releases its own reference.
         state.syncLogger.reset();
         state.asyncLogger.reset();
+        state.fileLogger.reset();
 
         // Destroy dist_sink and callback sinks
         state.syncCallbackSinks.reset();
@@ -386,9 +402,8 @@ void loggerShutdown()
         state.syncSinkCount.store(0, std::memory_order_release);
         state.asyncSinkCount.store(0, std::memory_order_release);
 
-        // Clear console/file sink references
+        // Clear the console sink reference
         state.consoleSink.reset();
-        state.fileSink.reset();
         state.outputSinkCreated.store(false, std::memory_order_release);
 
         // Joined below, after the lock is released
@@ -695,12 +710,16 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
     // Copy logger shared_ptrs under read lock, then release lock before logging.
     // This prevents deadlock if the callback re-enters (sync mode) and allows
     // concurrent readers. The copied shared_ptr keeps the shared logger alive.
+    // The file logger has no sink counter: it is dispatched whenever it exists, so
+    // file output does not depend on any registered callback.
+    std::shared_ptr<spdlog::logger> fileLogger;
     std::shared_ptr<spdlog::logger> asyncLogger;
     std::shared_ptr<spdlog::logger> syncLogger;
 
     {
         const std::shared_lock<std::shared_mutex> lock(state.loggerStateMutex);
 
+        fileLogger = state.fileLogger;
         if(state.asyncSinkCount.load(std::memory_order_acquire) > 0)
         {
             asyncLogger = state.asyncLogger;
@@ -710,6 +729,14 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
             syncLogger = state.syncLogger;
         }
     } // Lock released here
+
+    // First, and on this thread: the record reaches the file and is flushed before any user
+    // callback runs, so neither a slow callback nor one that ends the process can hold it in
+    // a buffer.
+    if(fileLogger)
+    {
+        fileLogger->log(spdlogLevel, msg);
+    }
 
     if(asyncLogger)
     {

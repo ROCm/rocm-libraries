@@ -525,6 +525,8 @@ Specifies the file path where logs will be **appended**. If not set, logs are wr
 
 hipDNN reads this variable and opens the file the first time logging is enabled, by `HIPDNN_LOG_LEVEL` or by `setGlobalLogLevel()`; while the level is `off`, no file is created. The destination then stays fixed for the process. If the file cannot be opened (for example, the path is a directory or its parent cannot be created), hipDNN prints one warning naming `HIPDNN_LOG_FILE` on `stderr` and writes the logs to `stderr` instead.
 
+Each accepted file record is written and flushed on the calling thread. With successful I/O, it is readable when the logging call returns and survives subsequent process termination, including `SIGKILL`. File logging adds synchronous write and flush latency to the caller. This flushes process buffers; it does not guarantee durability against power loss or storage failure. Callback scheduling is unchanged: asynchronous callbacks run on hipDNN's logging worker, and synchronous callbacks run on the calling thread.
+
 **Example:**
 ```bash
 export HIPDNN_LOG_FILE=/path/to/hipdnn.log

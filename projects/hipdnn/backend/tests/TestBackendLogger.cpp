@@ -6,6 +6,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -16,15 +18,49 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ProcessUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <logging/Logging.hpp>
+
+namespace
+{
+
+/// Whole content of @p path, or an empty string when it does not exist. Reading is enough to
+/// tell "not written yet" from "written": these tests never wait for a file to appear.
+std::string readLogFile(const std::filesystem::path& path)
+{
+    std::ifstream stream(path);
+    if(!stream.is_open())
+    {
+        return {};
+    }
+    return {(std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>()};
+}
+
+/// Number of complete records in @p content carrying @p marker: a record counts only once its
+/// terminating newline is in the file, so a partially flushed line is not mistaken for one.
+size_t countCompleteRecords(const std::string& content, const std::string& marker)
+{
+    const std::string terminated = marker + "\n";
+    size_t count = 0;
+    for(size_t pos = content.find(terminated); pos != std::string::npos;
+        pos = content.find(terminated, pos + terminated.size()))
+    {
+        ++count;
+    }
+    return count;
+}
+
+} // namespace
 
 class TestBackendLogger : public ::testing::Test
 {
@@ -242,32 +278,30 @@ TEST_F(TestBackendLogger, MultipleMessagesAreLoggedToStderr)
 
 TEST_F(TestBackendLogger, LogFileCanBeSpecifiedByEnvVar)
 {
-    _logFile = "custom_backend_test.log";
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+    _logFile = (scratch.path() / "custom.log").string();
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_FILE", _logFile.c_str());
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "info");
 
-    HIPDNN_BACKEND_LOG_INFO("Logging to custom file");
+    const std::string marker = "Logging to custom file";
+    HIPDNN_BACKEND_LOG_INFO("{}", marker);
 
-    hipdnn_backend::logging::loggerShutdown();
-
-    auto stdErrContent = getStderrContent();
-
-    std::string logFileContent;
-    std::ifstream logFileStream(_logFile);
-    ASSERT_TRUE(logFileStream.is_open()) << std::string("Log file was not created: ") << _logFile;
-
-    logFileContent.assign((std::istreambuf_iterator<char>(logFileStream)),
-                          std::istreambuf_iterator<char>());
-    logFileStream.close();
-
-    EXPECT_NE(logFileContent.find("Logging to custom file"), std::string::npos)
-        << std::string("Expected to find message in log file ") << _logFile
-        << "\nActual log content:\n"
+    // Read before any shutdown: the record is in the file when the logging call returns.
+    const std::string logFileContent = readLogFile(_logFile);
+    EXPECT_EQ(countCompleteRecords(logFileContent, marker), 1U)
+        << "Expected exactly one complete record carrying \"" << marker << "\" in " << _logFile
+        << " before shutdown.\nActual log content:\n"
         << logFileContent;
 
-    EXPECT_EQ(stdErrContent.find("Logging to custom file"), std::string::npos)
-        << "Expected NOT to find: \"Logging to custom file\" in stderr."
-        << "\nActual stderr content:\n"
+    const auto stdErrContent = getStderrContent();
+
+    const std::string afterShutdown = readLogFile(_logFile);
+    EXPECT_EQ(countCompleteRecords(afterShutdown, marker), 1U)
+        << "Shutdown changed the record count in " << _logFile << ".\nActual log content:\n"
+        << afterShutdown;
+
+    EXPECT_EQ(stdErrContent.find(marker), std::string::npos)
+        << "Expected NOT to find: \"" << marker << "\" in stderr." << "\nActual stderr content:\n"
         << stdErrContent;
 }
 
@@ -386,7 +420,8 @@ TEST_F(TestBackendLogger, ShutdownThenReinitializeConcurrently)
 
 TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
 {
-    _logFile = "concurrent_logging_test.log";
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+    _logFile = (scratch.path() / "concurrent.log").string();
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_FILE", _logFile.c_str());
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "info");
 
@@ -422,28 +457,25 @@ TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
         t.join();
     }
 
-    // Flush and shutdown to ensure all messages are written to file
-    hipdnn_backend::logging::loggerShutdown();
+    // Read before any shutdown: every record of a returned logging call is already in the
+    // file. Producers are unordered with respect to each other; only completeness is checked.
+    const std::string logContent = readLogFile(_logFile);
+    EXPECT_FALSE(logContent.empty()) << "Log file was not created or is empty: " << _logFile;
 
-    // Read and verify the log file
-    std::string logContent;
-    std::ifstream logFileStream(_logFile);
-    ASSERT_TRUE(logFileStream.is_open()) << std::string("Log file was not created: ") << _logFile;
-
-    logContent.assign((std::istreambuf_iterator<char>(logFileStream)),
-                      std::istreambuf_iterator<char>());
-    logFileStream.close();
-
-    // Verify that messages from all threads appear in the log file
     for(int threadId = 0; threadId < NUM_THREADS; ++threadId)
     {
-        const std::string expectedMarker = "Thread " + std::to_string(threadId) + " message";
-        EXPECT_NE(logContent.find(expectedMarker), std::string::npos)
-            << "Expected to find messages from thread " << threadId << " in log file";
+        for(int j = 0; j < LOGS_PER_THREAD; ++j)
+        {
+            const std::string expectedMarker
+                = "Thread " + std::to_string(threadId) + " message " + std::to_string(j);
+            EXPECT_EQ(countCompleteRecords(logContent, expectedMarker), 1U)
+                << "Expected exactly one complete record \"" << expectedMarker << "\" in "
+                << _logFile << " before shutdown";
+        }
     }
 
-    // Consume captured stderr to clean up for the fixture
-    testing::internal::GetCapturedStderr();
+    // Close the log file before removing the scratch directory, then release stderr capture.
+    static_cast<void>(getStderrContent());
 }
 
 namespace
@@ -674,8 +706,8 @@ TEST_F(TestBackendLogger, StderrReceivesLogsAfterSdkLevelRaised)
 // level is OFF, and the file receives the logs once the level is raised.
 TEST_F(TestBackendLogger, LogFileReceivesLogsAfterLevelRaised)
 {
-    _logFile = "level_raised_after_first_call_test.log";
-    std::remove(_logFile.c_str());
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+    _logFile = (scratch.path() / "level-raised.log").string();
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_FILE", _logFile.c_str());
 
     HIPDNN_BACKEND_LOG_INFO("Logged while the level is off");
@@ -685,16 +717,17 @@ TEST_F(TestBackendLogger, LogFileReceivesLogsAfterLevelRaised)
     EXPECT_EQ(hipdnn_backend::logging::setGlobalLogLevel(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
     HIPDNN_BACKEND_LOG_INFO("Logged after the level was raised");
 
+    // Read before any shutdown: the first record accepted after the level is raised is in
+    // the file when its logging call returns.
+    const std::string logFileContent = readLogFile(_logFile);
+    EXPECT_EQ(countCompleteRecords(logFileContent, "Logged after the level was raised"), 1U)
+        << "Expected the raised-level record in " << _logFile
+        << " before shutdown.\nActual log content:\n"
+        << logFileContent;
+    EXPECT_EQ(countCompleteRecords(logFileContent, "Logged while the level is off"), 0U)
+        << "A record rejected by the OFF level reached " << _logFile;
+
     const std::string stdErrContent = getStderrContent();
-
-    std::ifstream logFileStream(_logFile);
-    ASSERT_TRUE(logFileStream.is_open()) << "Log file was not created: " << _logFile;
-    const std::string logFileContent((std::istreambuf_iterator<char>(logFileStream)),
-                                     std::istreambuf_iterator<char>());
-
-    EXPECT_THAT(logFileContent, ::testing::HasSubstr("Logged after the level was raised"));
-    EXPECT_THAT(logFileContent,
-                ::testing::Not(::testing::HasSubstr("Logged while the level is off")));
     EXPECT_THAT(stdErrContent,
                 ::testing::Not(::testing::HasSubstr("Logged after the level was raised")));
 }
@@ -763,4 +796,439 @@ TEST_F(TestBackendLogger, CallbackAddedFromCallbackReturns)
 
     // Shuts the logger down, which also unregisters both callbacks before state goes away
     static_cast<void>(getStderrContent());
+}
+
+namespace
+{
+
+// The cases below exercise the public C entry points, which live in the hipDNN shared
+// library and hold a logger state this binary's fixture cannot reset. Each one therefore
+// re-runs its own body in a child process, where that logger starts uninitialized. The
+// parent passes the log file path down in a test-specific variable, because the fixture
+// unsets HIPDNN_LOG_FILE in SetUp.
+constexpr const char* K_LOG_FILE_CHILD_ENV = "HIPDNN_TEST_LOG_FILE_CHILD";
+constexpr const char* K_LOG_FILE_PATH_ENV = "HIPDNN_TEST_LOG_FILE_PATH";
+
+constexpr int K_IMMEDIATE_RECORD_COUNT = 12;
+constexpr const char* K_SEED_PREFIX = "almiopen3538-seed-prefix\n";
+
+bool isLogFileChild()
+{
+    return !hipdnn_data_sdk::utilities::getEnv(K_LOG_FILE_CHILD_ENV).empty();
+}
+
+std::string immediateMarker(int index)
+{
+    return "almiopen3538-info-" + std::to_string(index);
+}
+
+struct SeverityMarker
+{
+    hipdnnSeverity_t severity;
+    std::string marker;
+};
+
+std::vector<SeverityMarker> higherSeverityMarkers()
+{
+    return {{HIPDNN_SEV_WARN, "almiopen3538-warn"},
+            {HIPDNN_SEV_ERROR, "almiopen3538-error"},
+            {HIPDNN_SEV_FATAL, "almiopen3538-fatal"}};
+}
+
+// Destination configured while the level is OFF, which must stay unopened.
+std::filesystem::path whileOffLogFile(const std::filesystem::path& logFile)
+{
+    return logFile.string() + ".while-off";
+}
+
+// Unregisters a user callback on every path, including a failed assertion, so no pool
+// worker and no user data outlive the test.
+class ScopedUserCallback
+{
+public:
+    ScopedUserCallback(hipdnnUserLogCallback_t callback,
+                       hipdnnUserLogCallbackHandle_t userHandle,
+                       hipdnnLogCallbackMode_t mode)
+        : _callback(callback)
+        , _userHandle(userHandle)
+        , _mode(mode)
+    {
+    }
+
+    ~ScopedUserCallback()
+    {
+        static_cast<void>(
+            hipdnnSetUserLogCallback_ext(_callback, HIPDNN_SEV_OFF, _mode, _userHandle));
+    }
+
+    ScopedUserCallback(const ScopedUserCallback&) = delete;
+    ScopedUserCallback& operator=(const ScopedUserCallback&) = delete;
+    ScopedUserCallback(ScopedUserCallback&&) = delete;
+    ScopedUserCallback& operator=(ScopedUserCallback&&) = delete;
+
+private:
+    hipdnnUserLogCallback_t _callback;
+    hipdnnUserLogCallbackHandle_t _userHandle;
+    hipdnnLogCallbackMode_t _mode;
+};
+
+// An async callback parked on an explicit gate, so a later record can be checked while a
+// user callback is still running.
+struct HeldCallbackState
+{
+    std::mutex mutex;
+    std::condition_variable entered;
+    std::condition_variable released;
+    std::string gateMarker;
+    bool inCallback = false;
+    bool release = false;
+};
+
+void holdingCallback(hipdnnUserLogCallbackHandle_t userHandle,
+                     hipdnnSeverity_t /*severity*/,
+                     const char* message)
+{
+    auto* state = static_cast<HeldCallbackState*>(userHandle);
+    if(message == nullptr || std::string(message).find(state->gateMarker) == std::string::npos)
+    {
+        return;
+    }
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->inCallback = true;
+    state->entered.notify_all();
+    // Bounded so a gate that is never released fails the test instead of hanging the suite.
+    static_cast<void>(
+        state->released.wait_for(lock, K_CALL_DEADLINE, [state] { return state->release; }));
+    state->inCallback = false;
+}
+
+// Opens the gate. Declared after the ScopedUserCallback that removes the callback, so the
+// callback is released before the unregistration waits for it.
+class GateReleaser
+{
+public:
+    explicit GateReleaser(HeldCallbackState& state)
+        : _state(state)
+    {
+    }
+
+    ~GateReleaser()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(_state.mutex);
+            _state.release = true;
+        }
+        _state.released.notify_all();
+    }
+
+    GateReleaser(const GateReleaser&) = delete;
+    GateReleaser& operator=(const GateReleaser&) = delete;
+    GateReleaser(GateReleaser&&) = delete;
+    GateReleaser& operator=(GateReleaser&&) = delete;
+
+private:
+    HeldCallbackState& _state;
+};
+
+// What a synchronous callback saw about its own invocation.
+struct SyncObservation
+{
+    std::string marker;
+    std::filesystem::path logFile;
+    std::thread::id emittingThread;
+    std::atomic<int> invocations{0};
+    std::atomic<bool> ranOnEmittingThread{false};
+    std::atomic<bool> recordWasInFile{false};
+};
+
+void observingSyncCallback(hipdnnUserLogCallbackHandle_t userHandle,
+                           hipdnnSeverity_t /*severity*/,
+                           const char* message)
+{
+    auto* observation = static_cast<SyncObservation*>(userHandle);
+    if(message == nullptr || std::string(message).find(observation->marker) == std::string::npos)
+    {
+        return;
+    }
+
+    observation->ranOnEmittingThread.store(std::this_thread::get_id()
+                                           == observation->emittingThread);
+    observation->recordWasInFile.store(
+        countCompleteRecords(readLogFile(observation->logFile), observation->marker) == 1U);
+    observation->invocations.fetch_add(1);
+}
+
+} // namespace
+
+// Public-API file visibility, checked in a fresh process. Separate from the device-gated
+// TestBackendLoggerFreshProcess suite: nothing here needs a device.
+class TestBackendLogFileFreshProcess : public TestBackendLogger
+{
+public:
+    void TearDown() override
+    {
+        // Released after the visibility assertions, so a failing case cleans up as
+        // completely as a passing one.
+        if(!_stderrContentRetrieved)
+        {
+            static_cast<void>(getStderrContent());
+        }
+        TestBackendLogger::TearDown();
+    }
+
+protected:
+    // Log file this process writes to, as passed down by the parent.
+    static std::filesystem::path childLogFile()
+    {
+        return hipdnn_data_sdk::utilities::getEnv(K_LOG_FILE_PATH_ENV);
+    }
+
+    // Parent side: re-runs this test body in a fresh process directed at logFile, and
+    // returns the child's exit status.
+    static int runChildWritingTo(const std::filesystem::path& logFile)
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter childSentinel(
+            K_LOG_FILE_CHILD_ENV, "1");
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter childPath(
+            K_LOG_FILE_PATH_ENV, logFile.string());
+        return hipdnn_test_sdk::utilities::runCurrentTestInChild();
+    }
+
+    // Child side: directs the shared library's logger at logFile and sets its level. The
+    // destination is applied here, after the fixture unset it and before the first public
+    // logging call opens it.
+    static void enableChildFileLogging(const std::filesystem::path& logFile, hipdnnSeverity_t level)
+    {
+        hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_FILE", logFile.string().c_str());
+        EXPECT_EQ(hipdnnBackendSetGlobalLogLevel_ext(level), HIPDNN_STATUS_SUCCESS);
+    }
+};
+
+// Every record accepted through hipdnnLoggingCallback_ext is readable in HIPDNN_LOG_FILE
+// when that call returns: no sleep, no caller flush, no shutdown.
+TEST_F(TestBackendLogFileFreshProcess, PublicApiRecordsAreReadableOnReturn)
+{
+    if(!isLogFileChild())
+    {
+        const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+        const auto logFile = scratch.path() / "immediate.log";
+
+        EXPECT_EQ(runChildWritingTo(logFile), 0)
+            << "the child reported a failure; its output names the record that was missing "
+               "when its logging call returned";
+
+        const std::string content = readLogFile(logFile);
+        for(int i = 0; i < K_IMMEDIATE_RECORD_COUNT; ++i)
+        {
+            EXPECT_EQ(countCompleteRecords(content, immediateMarker(i)), 1U)
+                << "record " << i << " is not in " << logFile;
+        }
+        for(const auto& higher : higherSeverityMarkers())
+        {
+            EXPECT_EQ(countCompleteRecords(content, higher.marker), 1U)
+                << higher.marker << " is not in " << logFile;
+        }
+        return;
+    }
+
+    const auto logFile = childLogFile();
+    ASSERT_FALSE(logFile.empty()) << K_LOG_FILE_PATH_ENV << " was not passed to the child";
+    enableChildFileLogging(logFile, HIPDNN_SEV_INFO);
+
+    for(int i = 0; i < K_IMMEDIATE_RECORD_COUNT; ++i)
+    {
+        const std::string marker = immediateMarker(i);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, marker.c_str());
+        ASSERT_EQ(countCompleteRecords(readLogFile(logFile), marker), 1U)
+            << "record " << i << " was not readable when hipdnnLoggingCallback_ext returned";
+    }
+
+    for(const auto& higher : higherSeverityMarkers())
+    {
+        hipdnnLoggingCallback_ext(higher.severity, higher.marker.c_str());
+        ASSERT_EQ(countCompleteRecords(readLogFile(logFile), higher.marker), 1U)
+            << higher.marker << " was not readable when hipdnnLoggingCallback_ext returned";
+    }
+}
+
+// The file destination is opened by the first accepted record, appends to what is already
+// there, and keeps rejecting records below the level.
+TEST_F(TestBackendLogFileFreshProcess, AppendsToSeededFileAndEnablesLazily)
+{
+    if(!isLogFileChild())
+    {
+        const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+        const auto logFile = scratch.path() / "append.log";
+        {
+            std::ofstream seed(logFile, std::ios::binary);
+            ASSERT_TRUE(seed.is_open()) << "could not seed " << logFile;
+            seed << K_SEED_PREFIX;
+        }
+
+        EXPECT_EQ(runChildWritingTo(logFile), 0) << "the child reported a failure";
+
+        EXPECT_FALSE(std::filesystem::exists(whileOffLogFile(logFile)))
+            << "a log file was created while the level was OFF";
+
+        const std::string content = readLogFile(logFile);
+        EXPECT_THAT(content, ::testing::StartsWith(K_SEED_PREFIX));
+        EXPECT_EQ(countCompleteRecords(content, "almiopen3538-while-off"), 0U);
+        EXPECT_EQ(countCompleteRecords(content, "almiopen3538-first-accepted"), 1U);
+        EXPECT_EQ(countCompleteRecords(content, "almiopen3538-below-threshold"), 0U);
+        EXPECT_EQ(countCompleteRecords(content, "almiopen3538-error-accepted"), 1U);
+        return;
+    }
+
+    const auto logFile = childLogFile();
+    ASSERT_FALSE(logFile.empty()) << K_LOG_FILE_PATH_ENV << " was not passed to the child";
+
+    const auto whileOff = whileOffLogFile(logFile);
+    enableChildFileLogging(whileOff, HIPDNN_SEV_OFF);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "almiopen3538-while-off");
+    ASSERT_FALSE(std::filesystem::exists(whileOff))
+        << "a log file was created while the level was OFF: " << whileOff;
+
+    enableChildFileLogging(logFile, HIPDNN_SEV_INFO);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "almiopen3538-first-accepted");
+    std::string content = readLogFile(logFile);
+    ASSERT_EQ(countCompleteRecords(content, "almiopen3538-first-accepted"), 1U)
+        << "the first accepted record was not readable when its logging call returned";
+    EXPECT_THAT(content, ::testing::StartsWith(K_SEED_PREFIX));
+
+    EXPECT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_ERROR), HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "almiopen3538-below-threshold");
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_ERROR, "almiopen3538-error-accepted");
+    content = readLogFile(logFile);
+    EXPECT_EQ(countCompleteRecords(content, "almiopen3538-below-threshold"), 0U)
+        << "a record below the level reached the log file";
+    EXPECT_EQ(countCompleteRecords(content, "almiopen3538-error-accepted"), 1U)
+        << "the error record was not readable when its logging call returned";
+}
+
+// Records that completed before the process is killed outright are in the file: nothing is
+// left to an exit handler. The kill is the ticket's reproduction, without its timing.
+TEST_F(TestBackendLogFileFreshProcess, RecordsSurviveSigkill)
+{
+#if defined(__linux__)
+    if(!isLogFileChild())
+    {
+        const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+        const auto logFile = scratch.path() / "sigkill.log";
+
+        // runCurrentTestInChild() reports a signalled child as minus the signal number; a
+        // shell between the two reports 128 plus the signal number as its own exit code.
+        const int status = runChildWritingTo(logFile);
+        EXPECT_TRUE(status == -SIGKILL || status == 128 + SIGKILL)
+            << "expected the child to be killed by SIGKILL (" << -SIGKILL << " or " << 128 + SIGKILL
+            << "), got " << status << "; a normal exit means it never reached the kill";
+
+        const std::string content = readLogFile(logFile);
+        for(int i = 0; i < K_IMMEDIATE_RECORD_COUNT; ++i)
+        {
+            EXPECT_EQ(countCompleteRecords(content, immediateMarker(i)), 1U)
+                << "record " << i << " was lost when the process was killed";
+        }
+        return;
+    }
+
+    const auto logFile = childLogFile();
+    ASSERT_FALSE(logFile.empty()) << K_LOG_FILE_PATH_ENV << " was not passed to the child";
+    enableChildFileLogging(logFile, HIPDNN_SEV_INFO);
+
+    for(int i = 0; i < K_IMMEDIATE_RECORD_COUNT; ++i)
+    {
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, immediateMarker(i).c_str());
+    }
+
+    std::raise(SIGKILL);
+    FAIL() << "the child survived SIGKILL";
+#else
+    GTEST_SKIP() << "Preservation across an uncatchable kill is checked on Linux";
+#endif
+}
+
+// A record reaches the file even while a registered async callback is still running: the
+// file does not wait behind user code.
+TEST_F(TestBackendLogFileFreshProcess, FileRecordIsReadableWhileAsyncCallbackIsHeld)
+{
+    if(!isLogFileChild())
+    {
+        const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+        const auto logFile = scratch.path() / "async-callback.log";
+
+        EXPECT_EQ(runChildWritingTo(logFile), 0) << "the child reported a failure";
+
+        const std::string content = readLogFile(logFile);
+        EXPECT_EQ(countCompleteRecords(content, "almiopen3538-isolated"), 1U);
+        return;
+    }
+
+    const auto logFile = childLogFile();
+    ASSERT_FALSE(logFile.empty()) << K_LOG_FILE_PATH_ENV << " was not passed to the child";
+    enableChildFileLogging(logFile, HIPDNN_SEV_INFO);
+
+    HeldCallbackState state;
+    state.gateMarker = "almiopen3538-gate";
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  holdingCallback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &state),
+              HIPDNN_STATUS_SUCCESS);
+    const ScopedUserCallback unregisterCallback(holdingCallback, &state, HIPDNN_LOG_CALLBACK_ASYNC);
+    const GateReleaser releaseGate(state);
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, state.gateMarker.c_str());
+    {
+        std::unique_lock<std::mutex> lock(state.mutex);
+        // A failure watchdog, not a delay: the check below needs a callback that is running.
+        ASSERT_TRUE(state.entered.wait_for(lock, K_CALL_DEADLINE, [&state] {
+            return state.inCallback;
+        })) << "the async callback never ran";
+    }
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "almiopen3538-isolated");
+    EXPECT_EQ(countCompleteRecords(readLogFile(logFile), "almiopen3538-isolated"), 1U)
+        << "the record was not in the log file while an async user callback was held";
+
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    EXPECT_TRUE(state.inCallback)
+        << "the callback finished before the check, so the read proves no isolation";
+}
+
+// A synchronous callback still runs on the thread that logged, and finds its own record
+// already in the file.
+TEST_F(TestBackendLogFileFreshProcess, SyncCallbackRunsOnEmittingThreadAfterFileRecord)
+{
+    if(!isLogFileChild())
+    {
+        const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("backend_log_file");
+        const auto logFile = scratch.path() / "sync-callback.log";
+
+        EXPECT_EQ(runChildWritingTo(logFile), 0) << "the child reported a failure";
+
+        EXPECT_EQ(countCompleteRecords(readLogFile(logFile), "almiopen3538-sync"), 1U);
+        return;
+    }
+
+    const auto logFile = childLogFile();
+    ASSERT_FALSE(logFile.empty()) << K_LOG_FILE_PATH_ENV << " was not passed to the child";
+    enableChildFileLogging(logFile, HIPDNN_SEV_INFO);
+
+    SyncObservation observation;
+    observation.marker = "almiopen3538-sync";
+    observation.logFile = logFile;
+    observation.emittingThread = std::this_thread::get_id();
+
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  observingSyncCallback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &observation),
+              HIPDNN_STATUS_SUCCESS);
+    const ScopedUserCallback unregisterCallback(
+        observingSyncCallback, &observation, HIPDNN_LOG_CALLBACK_SYNC);
+
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, observation.marker.c_str());
+
+    EXPECT_EQ(observation.invocations.load(), 1);
+    EXPECT_TRUE(observation.ranOnEmittingThread.load())
+        << "the synchronous callback did not run on the thread that logged";
+    EXPECT_TRUE(observation.recordWasInFile.load())
+        << "the record was not in the log file when the synchronous callback ran";
 }

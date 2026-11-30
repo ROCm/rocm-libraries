@@ -41,6 +41,8 @@ Here's an example:
 
 Specifies the file path where logs will be appended. If this variable isn't set, logs are written to ``stderr``.
 
+Each accepted file record is written and flushed on the calling thread. With successful I/O, it is readable when the logging call returns and survives subsequent process termination, including ``SIGKILL``. File logging adds synchronous write and flush latency to the caller. This flushes process buffers; it does not guarantee durability against power loss or storage failure. Callback scheduling is unchanged: asynchronous callbacks run on hipDNN's logging worker, and synchronous callbacks run on the calling thread.
+
 Here's an example:
 
 .. code:: bash
