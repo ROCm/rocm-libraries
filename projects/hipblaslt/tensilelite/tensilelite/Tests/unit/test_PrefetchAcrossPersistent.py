@@ -416,6 +416,9 @@ class _ClassicPapWrapperWriter:
     def papRestoreCurrentTileIdentity(self, kernel, prev_tile, subtile=False):
         return _module_with_comment("papRestoreCurrentTileIdentity", "unit: restore tile")
 
+    def papWriteRecord(self, kernel):
+        return _module_with_comment("papWriteRecord", "unit: write next-tile record")
+
 
 class _StubStreamK:
     def prefetchEligibility(self, writer, kernel, skipLabel):
