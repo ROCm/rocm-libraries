@@ -1749,10 +1749,10 @@ py::dict attn_tiled_spec_from_problem(const py::dict& d,
  * with Python on any arch, not only the arches C++ assembles a spec for. */
 static py::dict tiled_2d_selectors(const py::dict& d, const std::string& arch)
 {
+    const char* a = require_arch(arch);
     Store st;
     const rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
     const rocke_unified_attention_problem_t* pp = &p;
-    const char* a = arch.c_str();
     py::dict r;
     r["select_2d_tile_size"] = rocke_unified_attn_select_2d_tile_size(pp, a);
     r["select_2d_num_warps"] = rocke_unified_attn_select_2d_num_warps(pp, a);
@@ -2005,11 +2005,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_scalar",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok
-                = rocke_unified_attention_supports_scalar(&p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_scalar(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),
@@ -2018,11 +2018,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_tiled_2d",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok = rocke_unified_attention_supports_tiled_2d(
-                &p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_tiled_2d(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),
@@ -2031,11 +2031,11 @@ void register_attention(py::module_& m)
     m.def(
         "gfx942_attention_tiled_2d_supports_spec",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_attention_tiled_2d_spec_t s = t2d_build(d, st);
             char reason[1024] = {};
-            bool ok = rocke_gfx942_attention_tiled_2d_supports_spec(
-                &s, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_gfx942_attention_tiled_2d_supports_spec(&s, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("spec"),
@@ -2044,11 +2044,11 @@ void register_attention(py::module_& m)
     m.def(
         "gfx942_attention_4warp_gqa_supports_spec",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_attention_tiled_2d_spec_t s = t2d_build(d, st);
             char reason[1024] = {};
-            bool ok = rocke_gfx942_attention_4warp_gqa_supports_spec(
-                &s, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_gfx942_attention_4warp_gqa_supports_spec(&s, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("spec"),
@@ -2085,11 +2085,11 @@ void register_attention(py::module_& m)
     m.def(
         "unified_attention_supports_tiled_3d",
         [](const py::dict& d, const std::string& arch) {
+            const char* a = require_arch(arch);
             Store st;
             rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
             char reason[1024] = {};
-            bool ok = rocke_unified_attention_supports_tiled_3d(
-                &p, arch.c_str(), reason, sizeof(reason));
+            bool ok = rocke_unified_attention_supports_tiled_3d(&p, a, reason, sizeof(reason));
             return supports_result(ok, reason);
         },
         py::arg("problem"),
