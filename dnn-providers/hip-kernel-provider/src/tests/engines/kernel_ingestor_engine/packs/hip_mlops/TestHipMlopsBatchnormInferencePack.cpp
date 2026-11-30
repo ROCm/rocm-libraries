@@ -78,6 +78,8 @@ struct BatchnormGraph
     bool overrideShape = false;
     bool xVirtual = false;
     bool meanVirtual = false;
+    // The inverse variance, or the variance, virtual.
+    bool varianceVirtual = false;
     // A fused graph whose y is a graph output.
     bool intermediateNotVirtual = false;
     bool swapNodes = false;
@@ -120,7 +122,7 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
     addTensor(X_UID, spec.dims, ioStrides, spec.xVirtual);
     addTensor(Y_UID, spec.dims, ioStrides, isFused && !spec.intermediateNotVirtual, spec.yType);
     addTensor(MEAN_UID, perChannelDims, perChannelStrides, spec.meanVirtual);
-    addTensor(VARIANCE_UID, perChannelDims, perChannelStrides);
+    addTensor(VARIANCE_UID, perChannelDims, perChannelStrides, spec.varianceVirtual);
     addTensor(SCALE_UID, perChannelDims, perChannelStrides);
     addTensor(BIAS_UID, perChannelDims, perChannelStrides);
     if(isFused)
@@ -302,6 +304,13 @@ INSTANTIATE_TEST_SUITE_P(
         RefusalCase{"VarianceVirtualMean", edited([](auto& s) {
                         s.withVariance = true;
                         s.meanVirtual = true;
+                    })},
+        // checkOneNodeOperandsNotVirtual(): the inverse variance, and the variance of the
+        // variance form, must be non-virtual too.
+        RefusalCase{"VirtualInverseVariance", edited([](auto& s) { s.varianceVirtual = true; })},
+        RefusalCase{"VarianceVirtualVariance", edited([](auto& s) {
+                        s.withVariance = true;
+                        s.varianceVirtual = true;
                     })},
         // y may be wider than x but not narrower.
         RefusalCase{"HalfOutputOfFloatInput",

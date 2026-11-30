@@ -35,7 +35,7 @@
  *        accept what the batchnorm applicability checks accept, and compute training (with
  *        and without saved and running statistics, alone or followed by a ReLU) and the
  *        backward (with saved statistics or recomputing them) as a CPU reference does. The
- *        three-node backward fusion is covered by its integration bundles.
+ *        three-node backward fusion is matched here and computed by its integration bundles.
  *
  *        Each engine ships a kernel per performance configuration (ALMIOPEN-3066), addressed
  *        by the knobs `variant`, `block_size` and `vector_size`: the knobs offer what can run
@@ -66,6 +66,9 @@ constexpr int64_t DY_UID = 14;
 constexpr int64_t DX_UID = 15;
 constexpr int64_t DSCALE_UID = 16;
 constexpr int64_t DBIAS_UID = 17;
+constexpr int64_t GRADIENT_UID = 18; // three-node backward: the gradient the activation reads
+constexpr int64_t BACKWARD_MEAN_UID = 19;
+constexpr int64_t BACKWARD_INV_VARIANCE_UID = 20;
 
 constexpr float EPSILON = 1e-3f;
 constexpr float MOMENTUM = 0.1f;
@@ -89,11 +92,25 @@ struct BatchnormGraph
     bool channelLast = false;
     // Training: the saved mean and inverse variance outputs. Backward: those inputs.
     bool withSaved = true;
+    bool savedMeanVirtual = false;
+    bool savedInvVarianceVirtual = false;
     // Training only: previous and next running statistics and the momentum.
     bool withRunning = true;
     // Training only: only the previous running mean, which the checks refuse.
     bool partialRunning = false;
+    // Training only: the momentum, by default present exactly when the running statistics are.
+    std::optional<bool> withMomentum;
+    // Training only: the four running statistics' data type and channel count (by default C).
+    data_objects::DataType runningType = data_objects::DataType::FLOAT;
+    std::optional<int64_t> runningChannels;
+    bool nextRunningVarianceVirtual = false;
+    // Training: the activation that follows. Backward: RELU is the three-node fusion, the
+    // inference that produced the activation's input, the activation's backward, then the
+    // backward.
     Activation activation = Activation::NONE;
+    // Three-node backward: the backward reads saved statistics of its own rather than the
+    // inference's.
+    bool backwardOwnStatistics = false;
     bool overrideShape = false;
     bool xVirtual = false;
     bool intermediateNotVirtual = false;
@@ -129,6 +146,13 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
         tensors.push_back(data_objects::CreateTensorAttributesDirect(
             builder, uid, nullptr, data_objects::DataType::FLOAT, &strides, &dims, isVirtual));
     };
+    auto runningDims = perChannelDims;
+    runningDims[1] = spec.runningChannels.value_or(spec.dims[1]);
+    const auto runningStrides = packedStrides(runningDims);
+    const auto addRunningTensor = [&](int64_t uid, bool isVirtual = false) {
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(
+            builder, uid, nullptr, spec.runningType, &runningStrides, &runningDims, isVirtual));
+    };
     const auto addScalar = [&](int64_t uid, float value) {
         const std::vector<int64_t> scalarDims = {1};
         const data_objects::Float32Value scalar(value);
@@ -148,25 +172,61 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
     addTensor(SCALE_UID, true);
     if(spec.withSaved)
     {
-        addTensor(MEAN_UID, true);
-        addTensor(INV_VARIANCE_UID, true);
+        addTensor(MEAN_UID, true, spec.savedMeanVirtual);
+        addTensor(INV_VARIANCE_UID, true, spec.savedInvVarianceVirtual);
     }
 
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
     flatbuffers::Offset<void> batchnorm;
     data_objects::NodeAttributes type{};
     if(spec.backward)
     {
-        addTensor(DY_UID, false);
+        addTensor(DY_UID, false, isFused);
         addTensor(DX_UID, false);
         addTensor(DSCALE_UID, true);
         addTensor(DBIAS_UID, true);
+        if(isFused)
+        {
+            addTensor(BIAS_UID, true);
+            addTensor(Y_UID, false, !spec.intermediateNotVirtual);
+            addTensor(GRADIENT_UID, false);
+            if(spec.backwardOwnStatistics)
+            {
+                addTensor(BACKWARD_MEAN_UID, true);
+                addTensor(BACKWARD_INV_VARIANCE_UID, true);
+            }
+            const auto inference
+                = data_objects::CreateBatchnormInferenceAttributes(
+                      builder, X_UID, MEAN_UID, INV_VARIANCE_UID, SCALE_UID, BIAS_UID, Y_UID)
+                      .Union();
+            nodes.push_back(data_objects::CreateNodeDirect(
+                builder,
+                "batchnorm_inference",
+                spec.computeType,
+                data_objects::NodeAttributes::BatchnormInferenceAttributes,
+                inference));
+            data_objects::PointwiseAttributesBuilder activation(builder);
+            activation.add_operation(data_objects::PointwiseMode::RELU_BWD);
+            activation.add_in_0_tensor_uid(GRADIENT_UID);
+            activation.add_in_1_tensor_uid(Y_UID);
+            activation.add_out_0_tensor_uid(DY_UID);
+            const auto activationAttributes = activation.Finish().Union();
+            nodes.push_back(
+                data_objects::CreateNodeDirect(builder,
+                                               "activation_bwd",
+                                               spec.computeType,
+                                               data_objects::NodeAttributes::PointwiseAttributes,
+                                               activationAttributes));
+        }
         data_objects::BatchnormBackwardAttributesBuilder attributes(builder);
         attributes.add_dy_tensor_uid(DY_UID);
         attributes.add_x_tensor_uid(X_UID);
         if(spec.withSaved)
         {
-            attributes.add_mean_tensor_uid(MEAN_UID);
-            attributes.add_inv_variance_tensor_uid(INV_VARIANCE_UID);
+            attributes.add_mean_tensor_uid(spec.backwardOwnStatistics ? BACKWARD_MEAN_UID
+                                                                      : MEAN_UID);
+            attributes.add_inv_variance_tensor_uid(
+                spec.backwardOwnStatistics ? BACKWARD_INV_VARIANCE_UID : INV_VARIANCE_UID);
         }
         attributes.add_scale_tensor_uid(SCALE_UID);
         attributes.add_dx_tensor_uid(DX_UID);
@@ -180,15 +240,19 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
         addTensor(BIAS_UID, true);
         addTensor(Y_UID, false, isFused && !spec.intermediateNotVirtual);
         addScalar(EPSILON_UID, EPSILON);
+        const bool withMomentum = spec.withMomentum.value_or(spec.withRunning);
         if(spec.withRunning || spec.partialRunning)
         {
-            addTensor(PREV_MEAN_UID, true);
+            addRunningTensor(PREV_MEAN_UID);
         }
         if(spec.withRunning)
         {
-            addTensor(PREV_VARIANCE_UID, true);
-            addTensor(NEXT_MEAN_UID, true);
-            addTensor(NEXT_VARIANCE_UID, true);
+            addRunningTensor(PREV_VARIANCE_UID);
+            addRunningTensor(NEXT_MEAN_UID);
+            addRunningTensor(NEXT_VARIANCE_UID, spec.nextRunningVarianceVirtual);
+        }
+        if(withMomentum)
+        {
             addScalar(MOMENTUM_UID, MOMENTUM);
         }
         if(isFused)
@@ -213,18 +277,20 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
         if(spec.withRunning)
         {
             attributes.add_prev_running_variance_tensor_uid(PREV_VARIANCE_UID);
-            attributes.add_momentum_tensor_uid(MOMENTUM_UID);
             attributes.add_next_running_mean_tensor_uid(NEXT_MEAN_UID);
             attributes.add_next_running_variance_tensor_uid(NEXT_VARIANCE_UID);
+        }
+        if(withMomentum)
+        {
+            attributes.add_momentum_tensor_uid(MOMENTUM_UID);
         }
         batchnorm = attributes.Finish().Union();
         type = data_objects::NodeAttributes::BatchnormAttributes;
     }
 
-    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
     nodes.push_back(
         data_objects::CreateNodeDirect(builder, "batchnorm", spec.computeType, type, batchnorm));
-    if(isFused)
+    if(isFused && !spec.backward)
     {
         data_objects::PointwiseAttributesBuilder activation(builder);
         activation.add_operation(data_objects::PointwiseMode::RELU_FWD);
@@ -319,6 +385,24 @@ TEST(TestHipMlopsBatchnormTrainingGraphMatch, RoutesTrainingAndBackwardToTheirEn
                           s.withSaved = false;
                       }),
                       "BATCHNORM_BACKWARD");
+    // The three-node fusion: inference, the activation's backward, then the backward.
+    expectServedAlone(edited([](auto& s) {
+                          s.backward = true;
+                          s.activation = Activation::RELU;
+                      }),
+                      "BATCHNORM_BACKWARD");
+}
+
+// A saved pair virtual in both tensors is not requested (hasUnrequestedSavedPair()): the
+// one-node operand checks skip it, so training without running statistics still serves it.
+TEST(TestHipMlopsBatchnormTrainingGraphMatch, ServesTrainingWhoseSavedStatisticsAreBothVirtual)
+{
+    expectServedAlone(edited([](auto& s) {
+                          s.withRunning = false;
+                          s.savedMeanVirtual = true;
+                          s.savedInvVarianceVirtual = true;
+                      }),
+                      "BATCHNORM_TRAINING");
 }
 
 struct RefusalCase
@@ -356,6 +440,75 @@ INSTANTIATE_TEST_SUITE_P(
         RefusalCase{"PartialRunningStatistics", edited([](auto& s) {
                         s.withRunning = false;
                         s.partialRunning = true;
+                    })},
+        // checkRunningStatsComplete(): running statistics without the momentum (which
+        // addRunningStats() would also fail to resolve) and the momentum without them.
+        RefusalCase{"RunningStatisticsWithoutMomentum",
+                    edited([](auto& s) { s.withMomentum = false; })},
+        RefusalCase{"MomentumWithoutRunningStatistics", edited([](auto& s) {
+                        s.withRunning = false;
+                        s.withMomentum = true;
+                    })},
+        RefusalCase{"FusedMomentumWithoutRunningStatistics", edited([](auto& s) {
+                        s.activation = Activation::RELU;
+                        s.withRunning = false;
+                        s.withMomentum = true;
+                    })},
+        // addRunningStats(): the running statistics are validated as statistics, so FLOAT
+        // and one value per channel.
+        RefusalCase{"RunningStatisticsOfAnotherType",
+                    edited([](auto& s) { s.runningType = data_objects::DataType::HALF; })},
+        RefusalCase{"RunningStatisticsOfAnotherChannelCount",
+                    edited([](auto& s) { s.runningChannels = s.dims[1] + 1; })},
+        // hasUnrequestedSavedPair(): only a pair virtual in both tensors is not requested, and
+        // only without running statistics; checkOneNodeOperandsNotVirtual() and
+        // checkTrainingTensorVirtuality1Node() refuse any other virtual saved statistic.
+        RefusalCase{"OneSavedStatisticVirtual", edited([](auto& s) {
+                        s.withRunning = false;
+                        s.savedMeanVirtual = true;
+                    })},
+        RefusalCase{"BothSavedStatisticsVirtualWithRunningStatistics", edited([](auto& s) {
+                        s.savedMeanVirtual = true;
+                        s.savedInvVarianceVirtual = true;
+                    })},
+        // checkOneNodeOperandsNotVirtual() then checkTrainingTensorVirtuality1Node()'s
+        // checkRunningStatisticsTensorVirtuality(): a running statistic must be non-virtual.
+        RefusalCase{"VirtualRunningStatistic",
+                    edited([](auto& s) { s.nextRunningVarianceVirtual = true; })},
+        // checkTrainingTensorVirtuality2Node(): the fused graph has no unrequested saved pair,
+        // and its running statistics must be non-virtual too.
+        RefusalCase{"FusedBothSavedStatisticsVirtual", edited([](auto& s) {
+                        s.activation = Activation::RELU;
+                        s.withRunning = false;
+                        s.savedMeanVirtual = true;
+                        s.savedInvVarianceVirtual = true;
+                    })},
+        RefusalCase{"FusedVirtualRunningStatistic", edited([](auto& s) {
+                        s.activation = Activation::RELU;
+                        s.nextRunningVarianceVirtual = true;
+                    })},
+        // checkOneNodeOperandsNotVirtual(): the backward's saved statistics must be non-virtual.
+        RefusalCase{"BackwardVirtualSavedStatistic", edited([](auto& s) {
+                        s.backward = true;
+                        s.savedInvVarianceVirtual = true;
+                    })},
+        // checkBackwardActivationTensors(): the three-node graph's inference input must be
+        // non-virtual, its output virtual, and the backward must read the inference's
+        // statistics.
+        RefusalCase{"FusedBackwardVirtualInput", edited([](auto& s) {
+                        s.backward = true;
+                        s.activation = Activation::RELU;
+                        s.xVirtual = true;
+                    })},
+        RefusalCase{"FusedBackwardIntermediateNotVirtual", edited([](auto& s) {
+                        s.backward = true;
+                        s.activation = Activation::RELU;
+                        s.intermediateNotVirtual = true;
+                    })},
+        RefusalCase{"FusedBackwardStatisticsOtherThanTheInferences", edited([](auto& s) {
+                        s.backward = true;
+                        s.activation = Activation::RELU;
+                        s.backwardOwnStatistics = true;
                     })},
         RefusalCase{"FusedNodesSwapped", edited([](auto& s) {
                         s.activation = Activation::RELU;
