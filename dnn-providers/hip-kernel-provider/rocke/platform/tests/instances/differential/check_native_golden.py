@@ -37,13 +37,12 @@ entry for a refused config, so it cannot show a C++ table that drops trailing
 refusals, or adds some: where C++ ends, the Python emitter is asked about that
 index and the one before it, through run_diff.py's own Python runner.
 
-CI shards: each (family, flavor) check is a unit of work. In a sharded CI run
-(ROCKE_TEST_SHARD, else the gtest pair GTEST_SHARD_INDEX / GTEST_TOTAL_SHARDS,
-read by rocke.tests.ctest_shard like the installed pytest entries), a shard
-runs only its share of them, so every check still runs once per CI run. The
-order is family-major, flavor-minor, so with four flavors and four shards
-each shard checks one flavor of every family. With no shard, every check
-runs.
+CI shards: each (family, flavor) check is a unit of work, keyed
+``<family>/<flavor>``. With the rocke.tests.ci_shard activation flag, a sharded
+CI run (ROCKE_TEST_SHARD, else the gtest pair) runs only the keys its shard owns
+by that module's placement rule, so every check still runs once per CI run;
+given its key-listing flag, the run lists the keys instead of checking
+(tools/check_entry_times.py). With no shard, every check runs.
 
 What it cannot see: a refusal's message (the golden holds no messages;
 check_byte_identity.py compares them where the engine builds).
@@ -85,8 +84,13 @@ except ImportError:
 
 if str(PYROOT) not in sys.path:
     sys.path.insert(0, str(PYROOT))
-from rocke.tests.ci_shard import ACTIVATION_FLAG  # noqa: E402
-from rocke.tests.ctest_shard import parse_shard, resolve_shard  # noqa: E402
+from rocke.tests.ci_shard import (  # noqa: E402
+    ShardKeyListing,
+    add_shard_argument,
+    header_line,
+    list_keys_path,
+    shard_from_arguments,
+)
 
 
 def run_config(exe: Path, idx: int) -> tuple[int, bytes, str, bool]:
@@ -207,23 +211,9 @@ def check_family(family: str, exe: Path, blessed: dict[str, str]) -> list[str]:
     return problems
 
 
-def shard_checks(checks: list, env=None, from_gtest: bool = False) -> tuple[list, str]:
-    """(this CI shard's share of `checks`, a line naming the shard).
-
-    The shard is ROCKE_TEST_SHARD, or with ``from_gtest`` (the
-    rocke.tests.ci_shard activation flag) the gtest pair. The k-th check
-    belongs to shard k % n, so the shares of all shards partition `checks`.
-    Raises ValueError for a malformed shard variable."""
-    shard = resolve_shard(env, from_gtest=from_gtest)
-    if shard is None:
-        return list(checks), "native-golden shard: off"
-    spec, source = shard
-    owned, n = parse_shard(spec)
-    mine = [c for k, c in enumerate(checks) if k % n in owned]
-    return (
-        mine,
-        f"native-golden shard: {spec} ({source}): {len(mine)} of {len(checks)} checks",
-    )
+def check_key(family: str, flavor: str) -> str:
+    """The CI shard key of one (family, flavor) check."""
+    return f"{family}/{flavor}"
 
 
 def main() -> int:
@@ -233,15 +223,14 @@ def main() -> int:
         "--golden-file",
         help="check every family against this file (default: each family's home)",
     )
-    ap.add_argument(
-        ACTIVATION_FLAG,
-        dest="shard_from_gtest_env",
-        action="store_true",
-        help="check only this CI shard's share, from ROCKE_TEST_SHARD or else "
-        "GTEST_SHARD_INDEX and GTEST_TOTAL_SHARDS (rocke.tests.ci_shard)",
+    add_shard_argument(
+        ap,
+        help="check only this CI shard's share of the (family, flavor) checks",
+        list_help="list each (family, flavor) check with its shard key",
     )
     ap.add_argument("emitters", nargs="+", metavar="FAMILY=PATH")
     args = ap.parse_args()
+    shard = shard_from_arguments(ap, args)
 
     emitters = []
     for spec in args.emitters:
@@ -267,12 +256,17 @@ def main() -> int:
 
     flavors = [f.strip() for f in args.flavor.split(",") if f.strip()]
     checks = [(family, exe, flavor) for family, exe in emitters for flavor in flavors]
-    try:
-        checks, header = shard_checks(checks, from_gtest=args.shard_from_gtest_env)
-    except ValueError as e:
-        print(f"bad CI shard: {e}")
-        return 2
-    print(header)
+    listing = list_keys_path(args)
+    if listing is not None:
+        keys = [check_key(family, flavor) for family, _, flavor in checks]
+        ShardKeyListing({key: key for key in keys}).write(listing)
+        return 0
+    if args.shard_from_gtest_env:
+        print(header_line(shard))
+    if shard is not None:
+        keys = [check_key(family, flavor) for family, _, flavor in checks]
+        print(shard.split_line(keys))
+        checks = [c for c in checks if shard.owns(check_key(c[0], c[2]))]
 
     failed = 0
     for family, exe, flavor in checks:
@@ -290,7 +284,7 @@ def main() -> int:
             problems = [f"no golden for {LL}[{flavor}]; bless it with run_diff.py"]
         else:
             problems = check_family(family, exe, section[family])
-        n = len(section.get(family, {}))
+        n = len((section or {}).get(family, {}))
         if problems:
             failed += 1
             print(f"FAIL  {flavor}  {family}  ({n} blessed configs)")
