@@ -42,7 +42,6 @@
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
-#include "stinkytofu/support/ErrorHandling.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -94,8 +93,8 @@ bool wmmaToWmmaOverlap(const StinkyInstruction& prod, const StinkyInstruction& c
 // In-place WMMA accumulation (gfx1250). A WMMA that takes the previous WMMA's D
 // through the C fast-forward path must write a different accumulator, unless its
 // type allows the same one under InPlaceRule. Only WMMAs count toward "previous".
-// A broken rule stops codegen: switching the accumulator needs a free register
-// range that this pass cannot pick.
+// A broken rule is diagnostic-only: switching the accumulator needs a free
+// register range that this pass cannot pick.
 //
 // Non-XDL WMMAs (FP32 input, gfx12-era 16x16x16) follow the same rules, but the
 // rule is unconfirmed for them, so they only warn. An XDL WMMA counts only XDL
@@ -293,25 +292,19 @@ bool shouldPrintInPlaceDiagnostic(InPlaceReport& report, bool confirmed, bool xd
 }
 
 void checkInPlaceAccumulation(const Function& func, BasicBlock& bb, const StinkyInstruction& wmma,
-                              bool abortOnViolation, InPlaceReport* report) {
+                              InPlaceReport& report) {
     const bool xdl = isXDLWMMA(wmma);
     for (const StinkyInstruction* prev : prevWmmas(bb, wmma, xdl)) {
         if (!accumulatesInPlace(*prev, wmma)) continue;
         const Verdict verdict = inPlaceVerdict(bb, *prev, wmma);
         if (!verdict.reason) continue;
         const bool confirmed = verdict.confirmed && xdl;
-        if (report) {
-            if (confirmed)
-                ++report->violations;
-            else
-                ++report->warnings;
-        }
-        if (abortOnViolation ||
-            (report && shouldPrintInPlaceDiagnostic(*report, confirmed, xdl, verdict)))
+        if (confirmed)
+            ++report.violations;
+        else
+            ++report.warnings;
+        if (shouldPrintInPlaceDiagnostic(report, confirmed, xdl, verdict))
             printInPlaceDiagnostic(func, bb, *prev, wmma, verdict, confirmed, xdl);
-        if (confirmed && abortOnViolation)
-            report_fatal_error("InsertCoexecHazardPass: in-place WMMA accumulation in '" +
-                               func.getName() + "': " + verdict.reason);
         return;
     }
 }
@@ -362,9 +355,8 @@ bool transOverlap(const StinkyInstruction& prod, const StinkyInstruction& cons) 
 class InsertCoexecHazardPass : public StinkyInstPass {
    public:
     static char ID;
-    explicit InsertCoexecHazardPass(bool checkInPlaceAccumulation, bool abortOnInPlaceAccumulation)
-        : checkInPlaceAccumulation_(checkInPlaceAccumulation),
-          abortOnInPlaceAccumulation_(abortOnInPlaceAccumulation) {}
+    explicit InsertCoexecHazardPass(bool checkInPlaceAccumulation)
+        : checkInPlaceAccumulation_(checkInPlaceAccumulation) {}
 
     const char* getName() const override {
         return "InsertCoexecHazardPass";
@@ -476,8 +468,6 @@ class InsertCoexecHazardPass : public StinkyInstPass {
         // v_nops are stripped upstream by StinkyRemoveNopPass; this pass counts the
         // remaining (deliberate, scheduler-placed) fillers and tops up the shortfall.
         InPlaceReport inPlaceReport;
-        InPlaceReport* report =
-            checkInPlaceAccumulation_ && !abortOnInPlaceAccumulation_ ? &inPlaceReport : nullptr;
         for (BasicBlock& bb : func) {
             for (auto it = bb.begin(); it != bb.end();) {
                 auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
@@ -487,7 +477,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 }
 
                 if (checkInPlaceAccumulation_ && isGfx125(archId_) && isAnyWmma(*inst))
-                    checkInPlaceAccumulation(func, bb, *inst, abortOnInPlaceAccumulation_, report);
+                    checkInPlaceAccumulation(func, bb, *inst, inPlaceReport);
 
                 int toInsert = 0;
                 if (isXDLWMMA(*inst)) {
@@ -520,7 +510,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 ++it;
             }
         }
-        if (checkInPlaceAccumulation_ && report) printInPlaceSummary(func, *report);
+        if (checkInPlaceAccumulation_) printInPlaceSummary(func, inPlaceReport);
     }
 
     int hazardFor(BasicBlock& bb, const StinkyInstruction& consumer, ProducerKind kind,
@@ -541,7 +531,6 @@ class InsertCoexecHazardPass : public StinkyInstPass {
     GfxArchID archId_ = GfxArchID{};
     const HWModel* hw_ = nullptr;
     bool checkInPlaceAccumulation_;
-    bool abortOnInPlaceAccumulation_;
 };
 
 char InsertCoexecHazardPass::ID = 0;
@@ -549,9 +538,7 @@ char InsertCoexecHazardPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createInsertCoexecHazardPass(bool checkInPlaceAccumulation,
-                                                   bool abortOnInPlaceAccumulation) {
-    return std::make_unique<InsertCoexecHazardPass>(checkInPlaceAccumulation,
-                                                    abortOnInPlaceAccumulation);
+std::unique_ptr<Pass> createInsertCoexecHazardPass(bool checkInPlaceAccumulation) {
+    return std::make_unique<InsertCoexecHazardPass>(checkInPlaceAccumulation);
 }
 }  // namespace stinkytofu

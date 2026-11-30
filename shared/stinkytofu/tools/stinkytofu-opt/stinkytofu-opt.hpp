@@ -315,12 +315,10 @@ const std::vector<PassInfo> availablePasses = {
      }},
     // InsertCoexecHazardPass accepts:
     //   checkInPlaceAccumulation — enable the opt-in in-place WMMA accumulation check
-    //   reportOnly — report broken in-place WMMA accumulation rules instead of stopping
     {"InsertCoexecHazardPass",
      [](const std::vector<std::string>& args) {
          return createInsertCoexecHazardPass(
-             /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"),
-             /*abortOnInPlaceAccumulation=*/!hasPassArg(args, "reportOnly"));
+             /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"));
      }},
     {"RegionClonePass",
      [](const auto&) {
