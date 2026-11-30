@@ -190,7 +190,11 @@ def _check_in(name, value, allowed):
 def check_dense_bwd_arch(arch: str) -> None:
     """Raise ``ValueError`` unless ``arch`` is a target of the dense backward
     family (:data:`DENSE_BWD_ARCHS`)."""
-    _check_in("arch", arch, DENSE_BWD_ARCHS)
+    if arch not in DENSE_BWD_ARCHS:
+        raise ValueError(
+            f"dense attention backward failed - arch={arch!r}, expected one of "
+            f"{DENSE_BWD_ARCHS}"
+        )
 
 
 def _is_body_default(name, value) -> bool:
