@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,6 +21,8 @@
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormFwdInferenceKernel.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormFwdInferenceWithVarianceKernel.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/hip_mlops/HipMlopsTestSupport.hpp"
 
 /**
@@ -39,6 +42,7 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing::hip_mlops;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+namespace batchnorm = hip_kernel_provider::batchnorm;
 
 constexpr int64_t X_UID = 1;
 constexpr int64_t Y_UID = 2;
@@ -318,8 +322,27 @@ INSTANTIATE_TEST_SUITE_P(
                     })},
         RefusalCase{"SigmoidActivation",
                     edited([](auto& s) { s.activation = Activation::SIGMOID; })},
-        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })}),
+        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })},
+        // The element cap of the shape check (validateElementCountFitsUint32()): the batchnorm
+        // graph match has no launch-limit decline, so the cap alone refuses 2^32 elements.
+        RefusalCase{"ElementCountPastTheCap", edited([](auto& s) { s.dims = ELEMENT_CAP_DIMS; })},
+        RefusalCase{"VarianceElementCountPastTheCap", edited([](auto& s) {
+                        s.withVariance = true;
+                        s.dims = ELEMENT_CAP_DIMS;
+                    })}),
     [](const ::testing::TestParamInfo<RefusalCase>& info) { return info.param.name; });
+
+// The graph-level checks every engine runs before the batchnorm checks.
+TEST(TestHipMlopsBatchnormInferenceGraphMatch, DeclinesARaggedOrMisalignedTensor)
+{
+    for(const bool withVariance : {false, true})
+    {
+        SCOPED_TRACE(withVariance ? "variance and epsilon" : "inverse variance");
+        BatchnormGraph spec;
+        spec.withVariance = withVariance;
+        expectEachEngineCheckDeclines(engineFor(spec), buildBatchnormGraph(spec), X_UID);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Knob: one kernel per vector width
@@ -626,6 +649,65 @@ TEST(TestHipMlopsBatchnormInferenceDevice, EveryVectorWidthMatchesTheReference)
             }
             EXPECT_EQ(exercised, (std::set<int64_t>{1, 2, 4}));
         }
+    }
+}
+
+/// The compile options buildBatchnormFwdInferenceKernel() or
+/// buildBatchnormFwdInferenceWithVarianceKernel() gives @p spec's graph on this device with a
+/// vector width of @p vectorSize, or with the inference plans' choice.
+std::vector<std::string> buildOptions(const BatchnormGraph& spec, std::optional<int64_t> vectorSize)
+{
+    return buildOptionsOnThisDevice(
+        buildBatchnormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const auto& node = context.graph.getNodeWrapper(0);
+            const auto& tensorMap = context.graph.getTensorMap();
+            const auto& device = context.deviceProperties;
+            const auto pinned = [&](batchnorm::BatchnormInferenceConfig heuristic) {
+                return vectorSize.has_value()
+                           ? batchnorm::BatchnormInferenceConfig{static_cast<size_t>(*vectorSize)}
+                           : heuristic;
+            };
+            if(spec.withVariance)
+            {
+                const batchnorm::BatchnormFwdInferenceWithVarianceParams params(
+                    node.attributesAs<data_objects::BatchnormInferenceAttributesVarianceExt>(),
+                    tensorMap);
+                return std::vector<std::string>(
+                    batchnorm::buildBatchnormFwdInferenceWithVarianceKernel(
+                        params,
+                        device.gcnArchName,
+                        device.multiProcessorCount,
+                        device.warpSize,
+                        pinned(batchnorm::defaultBatchnormFwdInferenceWithVarianceConfig(params)))
+                        .options);
+            }
+            const batchnorm::BatchnormFwdInferenceParams params(
+                node.attributesAs<data_objects::BatchnormInferenceAttributes>(), tensorMap);
+            return std::vector<std::string>(
+                batchnorm::buildBatchnormFwdInferenceKernel(
+                    params,
+                    device.gcnArchName,
+                    device.multiProcessorCount,
+                    device.warpSize,
+                    pinned(batchnorm::defaultBatchnormFwdInferenceConfig(params)))
+                    .options);
+        });
+}
+
+TEST(TestHipMlopsBatchnormInferenceDevice, APinnedWidthReachesTheBuild)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // A spatial size of 8: the inference plans vectorize by 4; pinned, by 1.
+    for(const bool withVariance : {false, true})
+    {
+        SCOPED_TRACE(withVariance ? "variance and epsilon" : "inverse variance");
+        const auto spec = shape(withVariance, {2, 6, 2, 4});
+        const KnobSettings pins = {{"vector_size", 1}};
+        EXPECT_NE(pinnedTuple(ranked(spec), KNOBS, {}), pins);
+        checkInference(spec, pins);
+        expectThePinnedConfigurationWasCompiled(
+            engineFor(spec), buildOptions(spec, 1), buildOptions(spec, std::nullopt));
     }
 }
 

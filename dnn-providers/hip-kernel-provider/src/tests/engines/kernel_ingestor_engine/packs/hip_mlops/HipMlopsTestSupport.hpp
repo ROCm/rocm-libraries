@@ -22,6 +22,7 @@
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineConfigWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineDetailsWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
@@ -31,6 +32,7 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "core/Container.hpp"
 #include "core/Context.hpp"
 #include "core/Handle.hpp"
@@ -163,6 +165,76 @@ inline std::optional<std::string>
     }
     const auto* value = std::get_if<std::string>(&entry->second);
     return value == nullptr ? std::nullopt : std::make_optional(*value);
+}
+
+// ---------------------------------------------------------------------------
+// Refusals every family shares
+// ---------------------------------------------------------------------------
+
+/// N, C, H, W of 2^32 elements: past the 2^32 - 1 from which a family's validator refuses
+/// (IValidator::validateElementCountFitsUint32()), in a shape whose rows and channels launch
+/// well inside the thread limit.
+inline const std::vector<int64_t> ELEMENT_CAP_DIMS = {4096, 4, 512, 512};
+
+using TensorEdit = void (*)(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT&);
+
+/// @p builder's graph rebuilt with @p edit applied to the tensor of @p uid.
+inline flatbuffers::FlatBufferBuilder
+    withTensorEdited(const flatbuffers::FlatBufferBuilder& builder, int64_t uid, TensorEdit edit)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    auto graph = data_objects::UnPackGraph(builder.GetBufferPointer());
+    for(auto& tensor : graph->tensors)
+    {
+        if(tensor->uid == uid)
+        {
+            edit(*tensor);
+        }
+    }
+    flatbuffers::FlatBufferBuilder edited;
+    edited.Finish(data_objects::CreateGraph(edited, graph.get()));
+    return edited;
+}
+
+/// A uid no graph of these tests gives a tensor.
+constexpr int64_t RAGGED_OFFSET_UID = 1000;
+
+/// One tensor failing one of the graph-level checks every engine runs before its family's
+/// (passesEngineChecks() in HipMlopsNative.cpp), and passing the other two.
+struct EngineCheckEdit
+{
+    const char* check;
+    TensorEdit edit;
+};
+
+inline const std::array<EngineCheckEdit, 3> ENGINE_CHECK_EDITS = {{
+    // A ragged offset: the tensor's multiplier is then its own, so only the ragged check refuses.
+    {"hasNoRaggedTensorIds",
+     [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) {
+         tensor.ragged_offset_tensor_uid = RAGGED_OFFSET_UID;
+     }},
+    {"hasNoStrayRaggedOffsetMultiplier",
+     [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) {
+         tensor.ragged_offset_multiplier = 2;
+     }},
+    {"hasOnly16ByteAlignedTensors",
+     [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) { tensor.alignment = 8; }},
+}};
+
+/// @p engine alone serves @p builder's graph, and every engine declines it once the tensor of
+/// @p uid fails any one of the graph-level checks.
+inline void expectEachEngineCheckDeclines(const MlopsEngine& engine,
+                                          const flatbuffers::FlatBufferBuilder& builder,
+                                          int64_t uid)
+{
+    EXPECT_THAT(acceptingEngines(withTensorEdited(
+                    builder, uid, [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT&) {})),
+                ::testing::ElementsAre(engine.name));
+    for(const auto& [check, edit] : ENGINE_CHECK_EDITS)
+    {
+        SCOPED_TRACE(check);
+        EXPECT_THAT(acceptingEngines(withTensorEdited(builder, uid, edit)), ::testing::IsEmpty());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -528,11 +600,13 @@ inline std::vector<float> deterministicValues(size_t count, float phase)
     return values;
 }
 
-/// The workspace sizes a run saw: the engine's before the plan, and the plan's own.
+/// What a run saw: the workspace sizes, the engine's before the plan and the plan's own, and
+/// the kernel the plan built.
 struct EngineRun
 {
     size_t maxWorkspaceBytes = 0;
     size_t workspaceBytes = 0;
+    std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> kernel;
 };
 
 /// Builds @p engine's plan for @p builder's graph through the provider, as a plan build
@@ -564,19 +638,23 @@ inline void executeThroughTheEngine(const MlopsEngine& engine,
                     unpinned)
               : pinned.get();
 
-    EngineRun sizes;
-    ASSERT_NO_THROW(sizes.maxWorkspaceBytes
+    EngineRun seen;
+    ASSERT_NO_THROW(seen.maxWorkspaceBytes
                     = engineManager.getMaxWorkspaceSize(handle, graph, engineConfig));
 
     Context context;
     ASSERT_NO_THROW(engineManager.initializeExecutionContext(handle, graph, engineConfig, context));
     ASSERT_TRUE(context.hasValidPlan());
-    sizes.workspaceBytes = context.plan().getWorkspaceSize(handle);
+    seen.workspaceBytes = context.plan().getWorkspaceSize(handle);
+    if(const auto* built = context.plan().saveablePlan(); built != nullptr)
+    {
+        seen.kernel = built->kernel();
+    }
 
     std::optional<DeviceBuffer<std::byte>> workspace;
-    if(sizes.workspaceBytes > 0)
+    if(seen.workspaceBytes > 0)
     {
-        workspace.emplace(sizes.workspaceBytes);
+        workspace.emplace(seen.workspaceBytes);
     }
     ASSERT_NO_THROW(context.plan().execute(handle,
                                            buffers.data(),
@@ -586,8 +664,37 @@ inline void executeThroughTheEngine(const MlopsEngine& engine,
 
     if(run != nullptr)
     {
-        *run = sizes;
+        *run = seen;
     }
+}
+
+/// The compile options a family's build function gives @p builder's graph on this device:
+/// @p build reads the graph and the device from the match context, as the family's dispatch
+/// handler's prepare() does, and returns its KernelBuild's options.
+template <typename Build>
+std::vector<std::string> buildOptionsOnThisDevice(flatbuffers::FlatBufferBuilder builder,
+                                                  Build build)
+{
+    const GraphFixture fixture(std::move(builder), currentDeviceProperties());
+    return build(fixture.context());
+}
+
+/// After a plan of @p engine pinned to a configuration other than the default ran: its
+/// program was compiled with @p pinnedOptions, the options the family's build function gives
+/// the pinned configuration, which differ from @p defaultOptions, the default
+/// configuration's. So the pin reached the build, not only the choice of kernel.
+inline void expectThePinnedConfigurationWasCompiled(const MlopsEngine& engine,
+                                                    const std::vector<std::string>& pinnedOptions,
+                                                    const std::vector<std::string>& defaultOptions)
+{
+    EXPECT_NE(pinnedOptions, defaultOptions) << "the pinned configuration compiles as the default";
+    const auto kernels = loadedKernels(engine);
+    ASSERT_FALSE(kernels.empty());
+    // The compiler's module cache keys on (source file, options); every kernel of an engine
+    // compiles the same source file.
+    EXPECT_TRUE(compilation::HiprtcKernelCompiler::moduleCache().contains(
+        kernels.front().source.sourceFile, pinnedOptions))
+        << "no program compiled with the pinned configuration's options";
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing::hip_mlops

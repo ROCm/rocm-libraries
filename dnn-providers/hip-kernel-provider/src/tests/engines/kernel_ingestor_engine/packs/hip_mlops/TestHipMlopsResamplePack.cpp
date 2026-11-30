@@ -350,6 +350,17 @@ ResampleGraph directionOf(bool backward)
     return spec;
 }
 
+// The graph-level checks every engine runs before the Resample checks.
+TEST(TestHipMlopsResampleGraphMatch, DeclinesARaggedOrMisalignedTensor)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        const auto spec = directionOf(backward);
+        expectEachEngineCheckDeclines(engineFor(spec), buildResampleGraph(spec), SOURCE_UID);
+    }
+}
+
 TEST(TestHipMlopsResampleKnob, EachDirectionShipsAKernelPerBlockSize)
 {
     for(const bool backward : {false, true})
@@ -665,6 +676,42 @@ TEST(TestHipMlopsResampleDevice, EachBlockPinnedThroughTheKnobMatchesTheReferenc
                                     nullptr,
                                     pins));
         expectNear(dx.read(), backwardReference(dyValues, backward.mode, {}));
+    }
+}
+
+// The plan pinned to a block builds that block's kernel. That the block then reaches the
+// launch is not test-visible: the block size is launch geometry rather than a compile option
+// (buildResampleFwdKernel() and buildResampleBwdKernel() give every block the same options, so
+// the module cache cannot tell a pinned block from the default), IngestorKernelCode keeps the
+// geometry private, and every block computes the same result.
+TEST(TestHipMlopsResampleDevice, APinnedBlockBuildsItsKernel)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto x = deterministicValues(elementCount(INPUT_DIMS), 0.3f);
+    const auto dyValues = deterministicValues(elementCount(OUTPUT_DIMS), 2.3f);
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        // Each direction's block furthest from the default 256.
+        const KnobSettings pins = {{"block_size", backward ? 1024 : 128}};
+        const auto spec = directionOf(backward);
+        const DeviceBuffer<float> source(elementCount(backward ? OUTPUT_DIMS : INPUT_DIMS),
+                                         backward ? dyValues : x);
+        const DeviceBuffer<float> result(elementCount(backward ? INPUT_DIMS : OUTPUT_DIMS));
+        EngineRun run;
+        ASSERT_NO_FATAL_FAILURE(
+            executeThroughTheEngine(engineFor(spec),
+                                    buildResampleGraph(spec),
+                                    {{SOURCE_UID, source.get()}, {RESULT_UID, result.get()}},
+                                    &run,
+                                    pins));
+
+        ASSERT_TRUE(run.kernel.has_value());
+        EXPECT_EQ(knobTuple(*run.kernel, KNOBS), pins);
+        expectNear(result.read(),
+                   backward ? backwardReference(dyValues, spec.mode, {})
+                            : forwardReference(x, spec.mode));
     }
 }
 

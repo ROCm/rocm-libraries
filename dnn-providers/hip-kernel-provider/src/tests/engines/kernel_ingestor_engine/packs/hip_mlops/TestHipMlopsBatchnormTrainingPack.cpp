@@ -9,6 +9,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -22,6 +24,8 @@
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormBwdKernel.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/batchnorm/BatchnormFwdTrainingKernel.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/hip_mlops/HipMlopsTestSupport.hpp"
 
 /**
@@ -43,6 +47,7 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing::hip_mlops;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+namespace batchnorm = hip_kernel_provider::batchnorm;
 
 constexpr int64_t X_UID = 1;
 constexpr int64_t Y_UID = 2;
@@ -360,8 +365,27 @@ INSTANTIATE_TEST_SUITE_P(
                         s.activation = Activation::RELU;
                         s.intermediateNotVirtual = true;
                     })},
-        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })}),
+        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })},
+        // The element cap of the shape check (validateElementCountFitsUint32()): the batchnorm
+        // graph match has no launch-limit decline, so the cap alone refuses 2^32 elements.
+        RefusalCase{"ElementCountPastTheCap", edited([](auto& s) { s.dims = ELEMENT_CAP_DIMS; })},
+        RefusalCase{"BackwardElementCountPastTheCap", edited([](auto& s) {
+                        s.backward = true;
+                        s.dims = ELEMENT_CAP_DIMS;
+                    })}),
     [](const ::testing::TestParamInfo<RefusalCase>& info) { return info.param.name; });
+
+// The graph-level checks every engine runs before the batchnorm checks.
+TEST(TestHipMlopsBatchnormTrainingGraphMatch, DeclinesARaggedOrMisalignedTensor)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "training");
+        BatchnormGraph spec;
+        spec.backward = backward;
+        expectEachEngineCheckDeclines(engineFor(spec), buildBatchnormGraph(spec), X_UID);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Knobs: one kernel per configuration
@@ -957,12 +981,25 @@ TEST(TestHipMlopsBatchnormTrainingDevice, TheProviderAdvertisesTheRankedKnobs)
 const std::map<std::string, std::set<int64_t>> EVERY_KNOB_VALUE
     = {{"variant", {0, 1, 2, 3}}, {"block_size", {0, 256, 1024}}, {"vector_size", {1, 2, 4}}};
 
+/// A configuration a sweep ran in a layout: channel last, variant, vector size.
+using LayoutConfiguration = std::tuple<bool, int64_t, int64_t>;
+
+/// The variant 2 configurations the device sweeps below must run: every vector size in each
+/// layout, as NCHW vectorizes along the spatial dimension and NHWC along the channels.
+const std::set<LayoutConfiguration> EVERY_VARIANT_2_LAYOUT
+    = {{false, 2, 1}, {false, 2, 2}, {false, 2, 4}, {true, 2, 1}, {true, 2, 2}, {true, 2, 4}};
+
+/// What the device sweeps pinned: each knob's values, and each configuration with its layout.
+struct Exercised
+{
+    std::map<std::string, std::set<int64_t>> knobValues;
+    std::set<LayoutConfiguration> layoutConfigurations;
+};
+
 /// Pins each configuration @p spec's engine admits on this device in turn and runs @p check
-/// with it, adding the values pinned to @p exercised.
+/// with it, adding what it pinned to @p exercised.
 template <typename Check>
-void sweepConfigurations(const BatchnormGraph& spec,
-                         Check check,
-                         std::map<std::string, std::set<int64_t>>& exercised)
+void sweepConfigurations(const BatchnormGraph& spec, Check check, Exercised& exercised)
 {
     for(const auto& kernel : rankedKernelsOnThisDevice(engineFor(spec), buildBatchnormGraph(spec)))
     {
@@ -971,28 +1008,47 @@ void sweepConfigurations(const BatchnormGraph& spec,
         check(spec, pins);
         for(const auto& [knob, value] : pins)
         {
-            exercised[knob].insert(value);
+            exercised.knobValues[knob].insert(value);
         }
+        exercised.layoutConfigurations.emplace(spec.channelLast,
+                                               kernel.getIntMetadata("variant"),
+                                               kernel.getIntMetadata("vector_size"));
     }
 }
+
+/// Every knob value ran, and variant 2 at every vector size in each layout.
+void expectEveryConfigurationRan(const Exercised& exercised)
+{
+    EXPECT_EQ(exercised.knobValues, EVERY_KNOB_VALUE);
+    for(const auto& configuration : EVERY_VARIANT_2_LAYOUT)
+    {
+        EXPECT_EQ(exercised.layoutConfigurations.count(configuration), 1U)
+            << (std::get<0>(configuration) ? "NHWC" : "NCHW") << " variant 2, vector size "
+            << std::get<2>(configuration) << " never ran";
+    }
+}
+
+/// The shapes the device sweeps run: NCHW with 35 spatial positions reaches variants 0, 1 and
+/// 3 at either workgroup and unvectorized variant 2; NCHW with 576 (FwdNchwMultiple's shape)
+/// variant 2 at every vector size; NHWC with 8 channels variant 2 at every vector size.
+const std::vector<std::pair<std::vector<int64_t>, bool>> SWEEP_SHAPES
+    = {{{2, 6, 5, 7}, false}, {{3, 2, 24, 24}, false}, {{2, 8, 4, 4}, true}};
 
 TEST(TestHipMlopsBatchnormTrainingDevice, EveryTrainingConfigurationMatchesTheReference)
 {
     SKIP_IF_NO_DEVICES();
 
-    // NCHW reaches variants 0, 1 and 3 and unvectorized variant 2; NHWC every vector size.
-    std::map<std::string, std::set<int64_t>> exercised;
-    for(const bool channelLast : {false, true})
+    Exercised exercised;
+    for(const auto& [dims, channelLast] : SWEEP_SHAPES)
     {
         SCOPED_TRACE(channelLast ? "NHWC" : "NCHW");
+        SCOPED_TRACE(elementCount(dims));
         sweepConfigurations(
-            shape(false,
-                  channelLast ? std::vector<int64_t>{2, 8, 4, 4} : std::vector<int64_t>{2, 6, 5, 7},
-                  channelLast),
+            shape(false, dims, channelLast),
             [](const BatchnormGraph& spec, const KnobSettings& pins) { checkTraining(spec, pins); },
             exercised);
     }
-    EXPECT_EQ(exercised, EVERY_KNOB_VALUE);
+    expectEveryConfigurationRan(exercised);
 }
 
 TEST(TestHipMlopsBatchnormTrainingDevice, EveryBackwardConfigurationMatchesTheReference)
@@ -1000,26 +1056,97 @@ TEST(TestHipMlopsBatchnormTrainingDevice, EveryBackwardConfigurationMatchesTheRe
     SKIP_IF_NO_DEVICES();
 
     // Variant 2 launches three kernels with saved statistics and five recomputing them.
-    std::map<std::string, std::set<int64_t>> exercised;
+    Exercised exercised;
     for(const bool withSaved : {true, false})
     {
-        for(const bool channelLast : {false, true})
+        for(const auto& [dims, channelLast] : SWEEP_SHAPES)
         {
             SCOPED_TRACE(withSaved ? "with saved statistics" : "recomputing statistics");
             SCOPED_TRACE(channelLast ? "NHWC" : "NCHW");
+            SCOPED_TRACE(elementCount(dims));
             sweepConfigurations(
-                shape(true,
-                      channelLast ? std::vector<int64_t>{2, 8, 4, 4}
-                                  : std::vector<int64_t>{2, 6, 5, 7},
-                      channelLast,
-                      withSaved),
+                shape(true, dims, channelLast, withSaved),
                 [](const BatchnormGraph& spec, const KnobSettings& pins) {
                     checkBackward(spec, pins);
                 },
                 exercised);
         }
     }
-    EXPECT_EQ(exercised, EVERY_KNOB_VALUE);
+    expectEveryConfigurationRan(exercised);
+}
+
+/// @p pins (variant, block_size, vector_size) as the configuration a build takes.
+batchnorm::BatchnormSpatialConfig spatialConfig(const KnobSettings& pins)
+{
+    return {static_cast<int>(pins.at(0).second),
+            static_cast<size_t>(pins.at(1).second),
+            static_cast<size_t>(pins.at(2).second)};
+}
+
+/// The compile options buildBatchnormFwdTrainingKernel() or buildBatchnormBwdKernel() gives
+/// @p spec's graph on this device with @p pins, or with the launch heuristics' choice.
+std::vector<std::string> buildOptions(const BatchnormGraph& spec,
+                                      const std::optional<KnobSettings>& pins)
+{
+    return buildOptionsOnThisDevice(
+        buildBatchnormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const auto& node = context.graph.getNodeWrapper(0);
+            const auto& tensorMap = context.graph.getTensorMap();
+            const auto& device = context.deviceProperties;
+            if(spec.backward)
+            {
+                const batchnorm::BatchnormBwdParams params(
+                    node.attributesAs<data_objects::BatchnormBackwardAttributes>(), tensorMap);
+                const auto configuration = pins.has_value()
+                                               ? spatialConfig(*pins)
+                                               : batchnorm::defaultBatchnormBwdConfig(params);
+                return std::vector<std::string>(
+                    batchnorm::buildBatchnormBwdKernel(params, device.gcnArchName, configuration)
+                        .options);
+            }
+            const batchnorm::BatchnormFwdTrainingParams params(
+                node.attributesAs<data_objects::BatchnormAttributes>(), tensorMap);
+            const auto configuration = pins.has_value()
+                                           ? spatialConfig(*pins)
+                                           : batchnorm::defaultBatchnormFwdTrainingConfig(
+                                                 params, device.multiProcessorCount);
+            return std::vector<std::string>(
+                batchnorm::buildBatchnormFwdTrainingKernel(params,
+                                                           device.gcnArchName,
+                                                           device.multiProcessorCount,
+                                                           device.warpSize,
+                                                           configuration)
+                    .options);
+        });
+}
+
+TEST(TestHipMlopsBatchnormTrainingDevice, APinnedConfigurationReachesTheBuild)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Pinned away from the heuristics' choice: NCHW's variant 0 of 256 threads to variant 1 of
+    // 1024, NHWC's variant 2 by 4 to variant 2 by 2.
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "training");
+        for(const auto& [spec, pins] :
+            {std::make_pair(shape(backward, {2, 6, 5, 7}), config(1, 1024, 1)),
+             std::make_pair(shape(backward, {2, 8, 4, 4}, true), config(2, 0, 2))})
+        {
+            SCOPED_TRACE(spec.channelLast ? "NHWC" : "NCHW");
+            EXPECT_NE(unpinned(spec), pins);
+            if(backward)
+            {
+                checkBackward(spec, pins);
+            }
+            else
+            {
+                checkTraining(spec, pins);
+            }
+            expectThePinnedConfigurationWasCompiled(
+                engineFor(spec), buildOptions(spec, pins), buildOptions(spec, std::nullopt));
+        }
+    }
 }
 
 } // namespace

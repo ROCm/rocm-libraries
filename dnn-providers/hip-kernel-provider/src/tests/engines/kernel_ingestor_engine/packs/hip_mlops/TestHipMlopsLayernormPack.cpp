@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -20,6 +21,8 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/layernorm/LayernormBwdKernel.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/layernorm/LayernormFwdKernel.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/hip_mlops/HipMlopsTestSupport.hpp"
 
 /**
@@ -43,6 +46,7 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing::hip_mlops;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+namespace layernorm = hip_kernel_provider::layernorm;
 
 constexpr int64_t X_UID = 1;
 constexpr int64_t Y_UID = 2;
@@ -282,27 +286,46 @@ TEST_P(TestHipMlopsLayernormRefusal, EveryEngineDeclines)
 INSTANTIATE_TEST_SUITE_P(
     ,
     TestHipMlopsLayernormRefusal,
-    ::testing::Values(RefusalCase{"OverrideShapes",
-                                  edited([](auto& s) { s.overrideShape = true; })},
-                      RefusalCase{"TwoNodes", edited([](auto& s) { s.twoNodes = true; })},
-                      RefusalCase{"HalfCompute", edited([](auto& s) {
-                                      s.computeType = data_objects::DataType::HALF;
-                                  })},
-                      RefusalCase{"BackwardHalfCompute", edited([](auto& s) {
-                                      s.backward = true;
-                                      s.computeType = data_objects::DataType::HALF;
-                                  })},
-                      RefusalCase{"VirtualInput", edited([](auto& s) { s.xVirtual = true; })},
-                      RefusalCase{"BackwardVirtualInput", edited([](auto& s) {
-                                      s.backward = true;
-                                      s.xVirtual = true;
-                                  })},
-                      RefusalCase{"UnpackedInput", edited([](auto& s) { s.xUnpacked = true; })},
-                      RefusalCase{"BackwardUnpackedInput", edited([](auto& s) {
-                                      s.backward = true;
-                                      s.xUnpacked = true;
-                                  })}),
+    ::testing::Values(
+        RefusalCase{"OverrideShapes", edited([](auto& s) { s.overrideShape = true; })},
+        RefusalCase{"TwoNodes", edited([](auto& s) { s.twoNodes = true; })},
+        RefusalCase{"HalfCompute",
+                    edited([](auto& s) { s.computeType = data_objects::DataType::HALF; })},
+        RefusalCase{"BackwardHalfCompute", edited([](auto& s) {
+                        s.backward = true;
+                        s.computeType = data_objects::DataType::HALF;
+                    })},
+        RefusalCase{"VirtualInput", edited([](auto& s) { s.xVirtual = true; })},
+        RefusalCase{"BackwardVirtualInput", edited([](auto& s) {
+                        s.backward = true;
+                        s.xVirtual = true;
+                    })},
+        RefusalCase{"UnpackedInput", edited([](auto& s) { s.xUnpacked = true; })},
+        RefusalCase{"BackwardUnpackedInput", edited([](auto& s) {
+                        s.backward = true;
+                        s.xUnpacked = true;
+                    })},
+        // The element cap of the validator's shape check
+        // (validateElementCountFitsUint32()), which runs before the launch check:
+        // 2^32 elements in 4096 rows, whose launches fit the thread limit.
+        RefusalCase{"ElementCountPastTheCap", edited([](auto& s) { s.dims = ELEMENT_CAP_DIMS; })},
+        RefusalCase{"BackwardElementCountPastTheCap", edited([](auto& s) {
+                        s.backward = true;
+                        s.dims = ELEMENT_CAP_DIMS;
+                    })}),
     [](const ::testing::TestParamInfo<RefusalCase>& info) { return info.param.name; });
+
+// The graph-level checks every engine runs before the layernorm checks.
+TEST(TestHipMlopsLayernormGraphMatch, DeclinesARaggedOrMisalignedTensor)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        LayernormGraph spec;
+        spec.backward = backward;
+        expectEachEngineCheckDeclines(engineFor(spec), buildLayernormGraph(spec), X_UID);
+    }
+}
 
 // The launch boundary at the default workgroup (layernorm/TestLayernorm*Kernel.cpp,
 // BuildWithThreadCountAtLimitThrows): both directions launch outerSize * stride blocks of 1024
@@ -1002,6 +1025,68 @@ TEST(TestHipMlopsLayernormDevice, EachBackwardConfigurationPinnedThroughTheKnobs
             }
         }
     }
+}
+
+/// The compile options buildLayernormFwdKernel() gives @p spec's graph on this device with
+/// @p config.
+std::vector<std::string> forwardOptions(const LayernormGraph& spec,
+                                        const layernorm::LayernormFwdConfig& config)
+{
+    return buildOptionsOnThisDevice(
+        buildLayernormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const layernorm::LayernormFwdParams params(
+                context.graph.getNodeWrapper(0).attributesAs<data_objects::LayernormAttributes>(),
+                context.graph.getTensorMap());
+            return std::vector<std::string>(
+                layernorm::buildLayernormFwdKernel(
+                    params, context.deviceProperties.gcnArchName, config)
+                    .options);
+        });
+}
+
+/// The compile options buildLayernormBwdKernel() gives @p spec's graph on this device with
+/// @p config, or with the launch heuristics' choice.
+std::vector<std::string> backwardOptions(const LayernormGraph& spec,
+                                         std::optional<layernorm::LayernormBwdConfig> config)
+{
+    return buildOptionsOnThisDevice(
+        buildLayernormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const layernorm::LayernormBwdParams params(
+                context.graph.getNodeWrapper(0)
+                    .attributesAs<data_objects::LayernormBackwardAttributes>(),
+                context.graph.getTensorMap());
+            const auto computeUnits = context.deviceProperties.multiProcessorCount;
+            return std::vector<std::string>(
+                layernorm::buildLayernormBwdKernel(
+                    params,
+                    context.deviceProperties.gcnArchName,
+                    computeUnits,
+                    config.value_or(layernorm::defaultLayernormBwdConfig(params, computeUnits)))
+                    .options);
+        });
+}
+
+TEST(TestHipMlopsLayernormDevice, APinnedConfigurationReachesTheBuild)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // The forward at a workgroup of 256 rather than 1024.
+    const LayernormGraph forward{};
+    checkForward(forward, {{"local_size", 256}});
+    expectThePinnedConfigurationWasCompiled(
+        LAYERNORM_FWD_ENGINE,
+        forwardOptions(forward, {256}),
+        forwardOptions(forward, layernorm::defaultLayernormFwdConfig()));
+
+    // The backward's parallel reduction at 256 rather than the one-pass reduction at 1024
+    // the heuristics give 3 rows.
+    const auto backward = backwardOf({3, 5, 16, 30});
+    checkBackward(
+        backward, static_cast<double>(backward.epsilon), {{"parallel", 1}, {"local_size", 256}});
+    expectThePinnedConfigurationWasCompiled(
+        LAYERNORM_BWD_ENGINE,
+        backwardOptions(backward, layernorm::LayernormBwdConfig{true, 256}),
+        backwardOptions(backward, std::nullopt));
 }
 
 } // namespace

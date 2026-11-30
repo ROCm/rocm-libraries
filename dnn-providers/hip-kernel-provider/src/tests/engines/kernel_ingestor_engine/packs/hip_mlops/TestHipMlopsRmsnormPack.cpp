@@ -23,6 +23,8 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/rmsnorm/RMSnormBwdKernel.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/rmsnorm/RMSnormFwdKernel.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/hip_mlops/HipMlopsTestSupport.hpp"
 
 /**
@@ -43,6 +45,7 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing::hip_mlops;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+namespace rmsnorm = hip_kernel_provider::rmsnorm;
 
 constexpr int64_t X_UID = 1;
 constexpr int64_t Y_UID = 2;
@@ -412,8 +415,28 @@ INSTANTIATE_TEST_SUITE_P(
                     })},
         RefusalCase{"SigmoidActivation",
                     edited([](auto& s) { s.activation = Activation::SIGMOID; })},
-        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })}),
+        RefusalCase{"LeakyRelu", edited([](auto& s) { s.activation = Activation::LEAKY_RELU; })},
+        // The element cap of the validator's shape check (validateElementCountFitsUint32()),
+        // which runs before the launch check: 2^32 elements in 4096 rows, whose launches fit
+        // the thread limit.
+        RefusalCase{"ElementCountPastTheCap", edited([](auto& s) { s.dims = ELEMENT_CAP_DIMS; })},
+        RefusalCase{"BackwardElementCountPastTheCap", edited([](auto& s) {
+                        s.backward = true;
+                        s.dims = ELEMENT_CAP_DIMS;
+                    })}),
     [](const ::testing::TestParamInfo<RefusalCase>& info) { return info.param.name; });
+
+// The graph-level checks every engine runs before the RMSnorm checks.
+TEST(TestHipMlopsRmsnormGraphMatch, DeclinesARaggedOrMisalignedTensor)
+{
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        RmsnormGraph spec;
+        spec.backward = backward;
+        expectEachEngineCheckDeclines(engineFor(spec), buildRmsnormGraph(spec), X_UID);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Launch thread limit
@@ -907,6 +930,54 @@ TEST(TestHipMlopsRmsnormDevice, EachWorkgroupPinnedThroughTheKnobMatchesTheRefer
                 }
             }
         }
+    }
+}
+
+/// The compile options buildRMSnormFwdKernel() or buildRMSnormBwdKernel() gives @p spec's graph
+/// on this device with @p config.
+std::vector<std::string> buildOptions(const RmsnormGraph& spec,
+                                      const rmsnorm::RMSnormConfig& config)
+{
+    return buildOptionsOnThisDevice(
+        buildRmsnormGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const auto& node = context.graph.getNodeWrapper(0);
+            const auto& tensorMap = context.graph.getTensorMap();
+            const auto& arch = context.deviceProperties.gcnArchName;
+            if(spec.backward)
+            {
+                const rmsnorm::RMSnormBwdParams params(
+                    node.attributesAs<data_objects::RMSNormBackwardAttributes>(), tensorMap);
+                return std::vector<std::string>(
+                    rmsnorm::buildRMSnormBwdKernel(params, arch, config).options);
+            }
+            const rmsnorm::RMSnormFwdParams params(
+                node.attributesAs<data_objects::RMSNormAttributes>(), tensorMap);
+            return std::vector<std::string>(
+                rmsnorm::buildRMSnormFwdKernel(params, arch, config).options);
+        });
+}
+
+TEST(TestHipMlopsRmsnormDevice, APinnedWorkgroupReachesTheBuild)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // A workgroup of 1024 rather than the default 256.
+    for(const bool backward : {false, true})
+    {
+        SCOPED_TRACE(backward ? "backward" : "forward");
+        RmsnormGraph spec;
+        spec.backward = backward;
+        if(backward)
+        {
+            checkBackward(spec, {{"local_size", 1024}});
+        }
+        else
+        {
+            checkForward(spec, {{"local_size", 1024}});
+        }
+        expectThePinnedConfigurationWasCompiled(engineFor(spec),
+                                                buildOptions(spec, {1024}),
+                                                buildOptions(spec, rmsnorm::RMSnormConfig{}));
     }
 }
 
