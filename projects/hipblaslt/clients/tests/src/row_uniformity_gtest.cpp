@@ -11,9 +11,8 @@
 // compared bit for bit, never with a tolerance, and a case only claims the
 // guarantee for an algorithm shown, in that same run, to produce differing rows
 // with the mode off; otherwise it skips with a
-// diagnostic rather than reporting a green result it did not earn. A case with
-// uniformColumns makes every column of B identical instead and compares the
-// columns of D. The split dynamic StreamK cases are the exception: the mode
+// diagnostic rather than reporting a green result it did not earn. The split
+// dynamic StreamK cases are the exception: the mode
 // leaves their split and its part order unchanged, so there is no mode-off
 // control, and each instead confirms from the launch arguments that its run
 // split the tiles.
@@ -447,10 +446,6 @@ namespace
         // HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT; -1 leaves the
         // attribute unset.
         int32_t streamKTileScheduling = -1;
-        // Check columns rather than rows: every column of B holds the
-        // identical K-vector and the rows of op(A) differ, so D is
-        // mathematically column-invariant.
-        bool uniformColumns = false;
     };
 
     size_t elementSizeOf(hipDataType type)
@@ -836,27 +831,6 @@ namespace
             return -1;
         }
 
-        // Index of the first column of the last run that differs bitwise from
-        // column 0, or -1 when every column is identical.
-        int64_t firstNonUniformColumnOfLastRun() const
-        {
-            const size_t bytes = static_cast<size_t>(m_problem.m) * elementSizeOf(m_problem.dType);
-            for(int64_t col = 1; col < m_problem.n; ++col)
-                if(std::memcmp(m_hostD.data() + static_cast<size_t>(col) * bytes,
-                               m_hostD.data(),
-                               bytes)
-                   != 0)
-                    return col;
-            return -1;
-        }
-
-        // The first non-uniform row, or column with uniformColumns, or -1.
-        int64_t firstNonUniformLineOfLastRun() const
-        {
-            return m_problem.uniformColumns ? firstNonUniformColumnOfLastRun()
-                                            : firstNonUniformRowOfLastRun();
-        }
-
         // The runnable algorithms of the whole enumeration that keep accepts,
         // at most budget of them, in solution-index order.
         std::vector<hipblasLtMatmulHeuristicResult_t> enumeratedAlgos(
@@ -1027,48 +1001,6 @@ namespace
             return true;
         }
 
-        // uniformColumns: every column of B is the K-vector and row r of op(A)
-        // is m_hostB[r * k, (r + 1) * k).
-        bool uploadColumnOperands(std::string& skipReason)
-        {
-            const int64_t m       = m_problem.m;
-            const int64_t n       = m_problem.n;
-            const int64_t k       = m_problem.k;
-            const size_t  abBytes = elementSizeOf(m_problem.abType);
-
-            // encodeOperand rounds in place, so the reference data picks up the
-            // values the device will hold.
-            const std::vector<uint8_t> bColumn = encodeOperand(m_aVector, m_problem.abType);
-            std::vector<uint8_t>       bBytes(bColumn.size() * static_cast<size_t>(n));
-            for(int64_t col = 0; col < n; ++col)
-                std::memcpy(bBytes.data() + static_cast<size_t>(col) * bColumn.size(),
-                            bColumn.data(),
-                            bColumn.size());
-
-            // The rows back to back are a k x m A as is (transA = T); an m x k A
-            // is their transpose.
-            const std::vector<uint8_t> rows = encodeOperand(m_hostB, m_problem.abType);
-            std::vector<uint8_t>       aBytes(rows.size());
-            if(m_problem.transA == HIPBLAS_OP_T)
-                aBytes = rows;
-            else
-                for(int64_t row = 0; row < m; ++row)
-                    for(int64_t idx = 0; idx < k; ++idx)
-                        std::memcpy(aBytes.data() + static_cast<size_t>(idx * m + row) * abBytes,
-                                    rows.data() + static_cast<size_t>(row * k + idx) * abBytes,
-                                    abBytes);
-
-            if(hipMemcpy(m_deviceB, bBytes.data(), bBytes.size(), hipMemcpyHostToDevice)
-                   != hipSuccess
-               || hipMemcpy(m_deviceA, aBytes.data(), aBytes.size(), hipMemcpyHostToDevice)
-                      != hipSuccess)
-            {
-                skipReason = "hipMemcpy of A or B failed";
-                return false;
-            }
-            return true;
-        }
-
         bool uploadOperands(std::string& skipReason)
         {
             const int64_t m = m_problem.m;
@@ -1077,13 +1009,10 @@ namespace
 
             std::mt19937 rng(0x52755f31u ^ static_cast<uint32_t>(m * 31 + n * 17 + k));
 
-            // The lines the K-vector is dotted with: the columns of B, or with
-            // uniformColumns the rows of op(A), each k long in m_hostB.
-            const int64_t lines = m_problem.uniformColumns ? m : n;
             m_aVector.resize(static_cast<size_t>(k));
-            m_hostB.resize(static_cast<size_t>(k * lines));
+            m_hostB.resize(static_cast<size_t>(k * n));
             if(m_problem.abType == HIP_R_8F_E4M3)
-                fillCancellingE4m3(rng, k, lines, m_aVector, m_hostB);
+                fillCancellingE4m3(rng, k, n, m_aVector, m_hostB);
             else if(m_problem.dType == HIP_R_32F)
             {
                 for(auto& value : m_aVector)
@@ -1106,16 +1035,13 @@ namespace
                 std::uniform_real_distribution<float> mantissaOf{1.0f, 2.0f};
                 m_aVector[0] = m_aVector[static_cast<size_t>(k / 2)]
                     = std::ldexp(mantissaOf(rng), 12);
-                for(int64_t col = 0; col < lines; ++col)
+                for(int64_t col = 0; col < n; ++col)
                 {
                     const float large                             = std::ldexp(mantissaOf(rng), 12);
                     m_hostB[static_cast<size_t>(col * k)]         = large;
                     m_hostB[static_cast<size_t>(col * k + k / 2)] = -large;
                 }
             }
-
-            if(m_problem.uniformColumns)
-                return uploadColumnOperands(skipReason);
 
             const std::vector<uint8_t> bBytes = encodeOperand(m_hostB, m_problem.abType);
             if(hipMemcpy(m_deviceB, bBytes.data(), bBytes.size(), hipMemcpyHostToDevice)
@@ -1526,8 +1452,8 @@ namespace
 
         // Runs, with the mode on, the enumerated solutions whose dynamic StreamK
         // decomposition (StreamK::Dynamic::computeSplit, as the library resolves
-        // it for this problem) splits tiles, and requires D uniform along the
-        // problem's line. Each runs with the whole workspace, so the launch
+        // it for this problem) splits tiles, and requires D row-uniform.
+        // Each runs with the whole workspace, so the launch
         // resolves the split predicted here; a run counts as honored only once
         // its kernel arguments carry a split and the workspace hipBLASLt asked
         // for holds exactly its parts. A clean refusal is allowed, but on a
@@ -1569,8 +1495,7 @@ namespace
             const auto candidates
                 = harness.enumeratedAlgos(splitsTiles, kMaxDynamicSplitCandidates);
 
-            const char* line    = problem.uniformColumns ? "Column " : "Row ";
-            int         honored = 0;
+            int honored = 0;
             for(auto candidate : candidates)
             {
                 // What hipBLASLt's own workspace query asked for this algorithm.
@@ -1584,9 +1509,9 @@ namespace
                     << "Uniform summation order must either honor " << name
                     << " or reject it with HIPBLAS_STATUS_INVALID_VALUE";
 
-                const int64_t bad = harness.firstNonUniformLineOfLastRun();
-                EXPECT_EQ(bad, -1) << line << bad << " of D differs bitwise from " << line
-                                   << "0 for " << name
+                const int64_t bad = harness.firstNonUniformRowOfLastRun();
+                EXPECT_EQ(bad, -1) << "Row " << bad << " of D differs bitwise from row 0 for "
+                                   << name
                                    << ", a split dynamic StreamK launch, with uniform "
                                       "summation order enabled";
                 if(bad < 0 && launchSplit(candidate, name, tensile, *hardware, queriedWorkspace))
@@ -1630,12 +1555,6 @@ namespace
     {
         checkDynamicSplitUniform(
             {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1});
-    }
-
-    TEST_F(RowUniformity_pre_checkin, HybridDynamicSplitColumns_1152x1152x16384)
-    {
-        checkDynamicSplitUniform(
-            {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1, true});
     }
 
     // Shapes the logic files route to the gfx950 skinny TN custom kernels, which

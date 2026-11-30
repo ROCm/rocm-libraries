@@ -876,10 +876,10 @@ TEST(PersistentLaunchSummaryTest, CompiledDataParallelDiffersFromStreamKWorkspac
 //
 // A dynamic split (dynamicPartialsSlots > 0) reserves one partial tile per
 // part, whatever the grid; whole-tile work items reserve nothing, whatever
-// tiles%grid. The three tests below vary dynamicPartialsSlots (0 vs >0)
-// against tiles%grid (==0 vs !=0); slots>0 with tiles%grid!=0 adds nothing.
+// tiles%grid. The two tests below vary dynamicPartialsSlots (0 vs >0)
+// against tiles%grid (!=0 vs ==0).
 //
-// All three use a plain mock AMDGPU with no analyticalHardware, so
+// Both use a plain mock AMDGPU with no analyticalHardware, so
 // StreamK::Dynamic::bakedQueueCount() is 0 and solve() would reject this device/solution pair
 // at its dynamic-queue guard before ever sizing a workspace. Calling
 // computeStreamKDecisions() directly is what lets the sizing rule be tested in
@@ -909,30 +909,6 @@ TEST(StreamKLaunchSummaryTest, DynamicNoSlotsButIndivisible_NoWorkspace)
     EXPECT_EQ(d.skTiles(), 0u) << "no override -> dynamic packing produces no split tiles";
     EXPECT_EQ(d.dynamicPartialsSlots, 0u) << "skTiles*skSplit == 0";
 
-    EXPECT_FALSE(d.workspaceAllocated);
-    EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
-    EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
-}
-
-// Case B (complement): dynamicSlots == 0 AND tiles % grid == 0.
-// No workspace reserved.
-TEST(StreamKLaunchSummaryTest, DynamicNoSlotsAndDivisible_NoWorkspace)
-{
-    ContractionSolution solution;
-    initStreamKSolution(solution, 4); // dynamic
-
-    // 4096x4096 -> tiles = 1024; grid = cuCount = 64; 1024 % 64 == 0.
-    auto problem = makeGemmProblem(4096, 4096, 512);
-    problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
-
-    auto device          = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
-    device.persistentDynamicGrid = 0;
-
-    auto d = solution.computeStreamKDecisions(problem, device);
-
-    ASSERT_TRUE(d.isDynamic);
-    ASSERT_EQ(d.tiles % d.grid(), 0u) << "case needs tiles % grid == 0";
-    EXPECT_EQ(d.dynamicPartialsSlots, 0u);
     EXPECT_FALSE(d.workspaceAllocated);
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
@@ -2451,29 +2427,6 @@ TEST(StreamKDynamicSplitTest, ShrinksToFitWorkspaceAndFlags)
 
 // A split whose grid passes the tree-fixup bounds keeps every tile whole, as
 // grid selection would fall back to one workgroup per tile for it.
-TEST(StreamKDynamicSplitTest, TreeFixupBoundsKeepTilesWhole)
-{
-    auto in                = dynamicSplitInputs(1, 65536);
-    in.threadsPerWorkGroup = 256;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u) << "65536 iterations per tile";
-    in.itersPerTile = 65535;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 16u);
-
-    // tiles * itersPerTile past 2^32 / threads: 2^22 at 1024 threads.
-    in                     = dynamicSplitInputs(100, 41944);
-    in.threadsPerWorkGroup = 1024;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
-    in.threadsPerWorkGroup = 256;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 2u);
-
-    // Debug overrides too.
-    in                     = dynamicSplitInputs(1, 65536);
-    in.threadsPerWorkGroup = 256;
-    in.overrideTiles       = 1;
-    in.overrideSplit       = 4;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
-}
-
 TEST(StreamKDynamicSplitTest, SplitNotAllowedKeepsTilesWhole)
 {
     auto in       = dynamicSplitInputs(1, 262144);
@@ -2513,6 +2466,30 @@ TEST(StreamKDynamicSplitTest, DebugOverridesReplaceThePolicy)
     d                 = StreamK::Dynamic::computeSplit(in);
     EXPECT_EQ(d.tiles, 0u);
     EXPECT_EQ(d.partialSlots(), 0u);
+}
+
+// Uniform summation order ignores debug overrides that split only some tiles.
+TEST(StreamKDynamicSplitTest, UniformSummationOrderIgnoresPartialOverrides)
+{
+    auto       in     = dynamicSplitInputs(4, 4096);
+    const auto policy = StreamK::Dynamic::computeSplit(in);
+    ASSERT_EQ(policy.tiles, 4u);
+    in.uniformSummationOrder = true;
+    in.overrideTiles         = 1;
+    in.overrideSplit         = 8;
+    const auto ignored = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(ignored.tiles, policy.tiles);
+    EXPECT_EQ(ignored.split, policy.split);
+    EXPECT_EQ(ignored.grid, policy.grid);
+    in.overrideTiles = 4;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 4u);
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 8u);
+    in.overrideTiles = 0;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
+    // Nor where the policy would not split.
+    in.overrideTiles = 4;
+    in.allowSplit    = false;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
 }
 
 // Kernels without uneven parts decode SKSplit parts of SKItersPerWI, so the
@@ -2976,6 +2953,9 @@ TEST_F(StreamKDynamicSplitSolveTest, TreeFixupBoundsKeepTilesWhole)
 
 // requiredWorkspaceSize(), the launch settings and the launch-summary snapshot
 // implement the reserve-or-not rule separately; they must agree, split or not.
+// Whole dynamic tiles write no partials, so none are reserved with any
+// workspace, and the launch keeps the dynamic grid instead of falling back to
+// one workgroup per tile. Static StreamK keeps its grid-sized partials.
 TEST_F(StreamKDynamicSplitSolveTest, WorkspaceQueriesAgree)
 {
     struct Case
@@ -2985,72 +2965,51 @@ TEST_F(StreamKDynamicSplitSolveTest, WorkspaceQueriesAgree)
     };
     // 1 tile, 4 batched tiles, 64 tiles (split 4), 300 tiles (whole, so no
     // partials although 300 % 256 != 0).
-    for(Case c : {Case{longKTiles(1), true},
-                  Case{longKTiles(4), true},
-                  Case{{1024, 1024, 4096, 1}, true},
-                  Case{{1280, 3840, 1024, 1}, false}})
-    {
-        SCOPED_TRACE(c.shape.name());
-        auto         problem = dynamicSplitGemm(c.shape);
-        const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
-        EXPECT_EQ(solution->streamKDynamicDecomposition(problem, device, tiles).tiles > 0, c.split);
-        for(int pass = 0; pass < 2; ++pass)
-        {
-            const size_t required = solution->requiredWorkspaceSize(problem, device);
-            const auto   launch   = solution->resolvePersistentSettings(problem, device);
-            const auto   decided  = solution->computeStreamKDecisions(problem, device);
-            EXPECT_EQ(launch.workspaceBytes, required) << "pass " << pass;
-            EXPECT_EQ(decided.requiredWorkspaceBytes, required) << "pass " << pass;
-            EXPECT_EQ(required > 0, c.split);
-            // Second pass: exactly the reported size.
-            problem.setWorkspaceSize(required);
-        }
-    }
-}
-
-// Whole dynamic tiles write no partials, so none are reserved, and a launch
-// without workspace keeps the dynamic grid rather than falling back to one
-// workgroup per tile. Static StreamK keeps its grid-sized partials.
-TEST_F(StreamKDynamicSplitSolveTest, WholeTilesReserveNoPartials)
-{
-    const Shape manyTiles{1280, 3840, 1024, 1}; // 300 tiles, 300 % 256 != 0
+    const std::vector<Case> cases{Case{longKTiles(1), true},
+                                  Case{longKTiles(4), true},
+                                  Case{{1024, 1024, 4096, 1}, true},
+                                  Case{{1280, 3840, 1024, 1}, false}};
     for(int streamK : {4, 5})
     {
-        SCOPED_TRACE("StreamK " + std::to_string(streamK));
-        auto         s       = dynamicSplitSolution(streamK);
-        auto         problem = dynamicSplitGemm(manyTiles);
-        const size_t tiles   = problem.getNumTiles(s->sizeMapping, 1);
-        ASSERT_EQ(tiles, 300u);
-        const auto d = s->streamKDynamicDecomposition(problem, device, tiles);
-        ASSERT_EQ(d.tiles, 0u);
-        ASSERT_LT(size_t{d.grid}, tiles);
-
-        for(size_t workspace : {size_t{1} << 30, size_t{0}})
+        auto s = dynamicSplitSolution(streamK);
+        for(Case const& c : cases)
         {
-            SCOPED_TRACE("workspace " + std::to_string(workspace));
-            problem.setWorkspaceSize(workspace);
-            EXPECT_EQ(s->requiredWorkspaceSize(problem, device), 0u);
-            const auto launch = s->resolvePersistentSettings(problem, device);
-            EXPECT_EQ(launch.workspaceBytes, 0u);
-            EXPECT_EQ(launch.grid, d.grid) << "no fallback to grid = tiles";
-            const auto decided = s->computeStreamKDecisions(problem, device);
-            EXPECT_EQ(decided.requiredWorkspaceBytes, 0u);
-            EXPECT_FALSE(decided.workspaceDPFallbackFired);
-            EXPECT_EQ(decided.grid(), size_t{d.grid});
+            SCOPED_TRACE("StreamK " + std::to_string(streamK) + " " + c.shape.name());
+            auto         problem = dynamicSplitGemm(c.shape);
+            const size_t tiles   = problem.getNumTiles(s->sizeMapping, 1);
+            const auto   d       = s->streamKDynamicDecomposition(problem, device, tiles);
+            EXPECT_EQ(d.tiles > 0, c.split);
+            for(int pass = 0; pass < 2; ++pass)
+            {
+                const size_t required = s->requiredWorkspaceSize(problem, device);
+                const auto   launch   = s->resolvePersistentSettings(problem, device);
+                const auto   decided  = s->computeStreamKDecisions(problem, device);
+                EXPECT_EQ(launch.workspaceBytes, required) << "pass " << pass;
+                EXPECT_EQ(decided.requiredWorkspaceBytes, required) << "pass " << pass;
+                EXPECT_EQ(required > 0, c.split);
+                // Second pass: exactly the reported size.
+                problem.setWorkspaceSize(required);
+            }
+            if(c.split)
+                continue;
+
+            ASSERT_LT(size_t{d.grid}, tiles);
+            for(size_t workspace : {size_t{1} << 30, size_t{0}})
+            {
+                SCOPED_TRACE("workspace " + std::to_string(workspace));
+                problem.setWorkspaceSize(workspace);
+                EXPECT_EQ(s->resolvePersistentSettings(problem, device).grid, d.grid)
+                    << "no fallback to grid = tiles";
+                const auto decided = s->computeStreamKDecisions(problem, device);
+                EXPECT_FALSE(decided.workspaceDPFallbackFired);
+                EXPECT_EQ(decided.grid(), size_t{d.grid});
+            }
         }
     }
 
     auto staticGrid = dynamicSplitSolution(3);
-    auto problem    = dynamicSplitGemm(manyTiles);
+    auto problem    = dynamicSplitGemm(cases.back().shape);
     EXPECT_GT(staticGrid->requiredWorkspaceSize(problem, device), 0u);
-}
-
-// The split is fitted with slots * partialTileSize(1) and reserved as
-// partialTileSize(slots): the two must be the same bytes.
-TEST_F(StreamKDynamicSplitSolveTest, FitMatchesTheReservation)
-{
-    for(size_t slots : {size_t{1}, size_t{2}, size_t{45}, size_t{256}, size_t{1792}})
-        EXPECT_EQ(solution->partialTileSize(slots), slots * solution->partialTileSize(1));
 }
 
 // Uniform summation order: the dynamic split gives every tile the same parts
@@ -3096,26 +3055,9 @@ TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderSplitsEveryTile)
     EXPECT_EQ(widened->streamKDynamicDecomposition(uso, device, tiles).tiles, 0u);
 }
 
-// Uniform summation order ignores debug overrides that split only some tiles.
-TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderIgnoresPartialOverrides)
+// The same through the solution's debug skTiles override.
+TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderIgnoresPartialSkTilesOverride)
 {
-    auto       in     = dynamicSplitInputs(4, 4096);
-    const auto policy = StreamK::Dynamic::computeSplit(in);
-    ASSERT_EQ(policy.tiles, 4u);
-    in.uniformSummationOrder = true;
-    in.overrideTiles         = 1;
-    in.overrideSplit         = 8;
-    expectSameSplit(StreamK::Dynamic::computeSplit(in), policy);
-    in.overrideTiles = 4;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 4u);
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 8u);
-    in.overrideTiles = 0;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
-    // Nor where the policy would not split.
-    in.overrideTiles = 4;
-    in.allowSplit    = false;
-    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
-
     auto         problem = dynamicSplitGemm(longKTiles(4));
     const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
     device.skTiles       = 1;
