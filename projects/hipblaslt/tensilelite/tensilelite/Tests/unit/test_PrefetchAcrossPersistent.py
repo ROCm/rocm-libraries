@@ -2241,6 +2241,29 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert "s_wait_tensorcnt" not in close
 
 
+def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """A peer's multicast load can land in this workgroup's LDS, so the PAP
+    prefetch waits for one full cluster phase, a primed tile still waits for
+    the tile-close arrive, and the current peer's phantom flag survives PAP."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT,
+                         ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                         ForceDisableShadowInit=True, ClusterLocalRead=0)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    barrier = r"s_barrier_(?:signal|wait) -[13]"
+    prefetch = asm[asm.index("Do not prefetch a reservation twice"):]
+    prefetch = prefetch[:prefetch.index("checkpoint WorkGroup0 for PAP restore")]
+    assert re.findall(barrier, prefetch) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
+    primed = re.findall(r"s_cbranch_scc1\s+(\w+)\s*//\s*skip first PGR group if primed", asm)
+    assert primed
+    for target in primed:
+        entry = asm[asm.index(target + ":"):]
+        entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
+        assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
+    assert "restore current PersistentPhantomTile after PAP" in asm
+
+
 @pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
     (StaticGrid, False, False, 64, 0, 0),
     (StaticGrid, True, False, 32, 0, 0),
