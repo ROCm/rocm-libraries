@@ -1872,23 +1872,24 @@ _RECORDER_REFUSES_IF_ELSE = (
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
 )
-# What the LLVM 24 compiler builds below get wrong in the gfx950 dgrad kernels.
+# What the LLVM 24 compiler builds below get wrong in some gfx950 dgrad kernels.
 _SGPR_SPLIT_SPILL = (
     "the register allocator splits an SGPR tuple filled by one scalar load, "
     "copies only some of its pieces, spills the whole tuple and later reads a piece "
     "it never copied (a compiler defect: rocKE's IR is the same for every "
     "LLVM 24 build, and LLVM 20 builds these kernels correctly)"
 )
-# Where _SGPR_SPLIT_SPILL stands, which each of its quarantines records.
+# Where _SGPR_SPLIT_SPILL stands, which its quarantine records.
 _SGPR_SPLIT_SPILL_STATUS = (
-    "dispatch does not refuse these kernels (a known issue: "
+    "dispatch cannot select these kernels, since none is a registered instance "
+    "(test_grouped_conv_dispatch.py checks; a known issue: "
     "platform/dsl_docs/architecture/gfx_support_audit.md); the expiry follows "
     "the compiler fix, which has no target date yet"
 )
 # The compiler issue that tracks _SGPR_SPLIT_SPILL.
 _SGPR_SPLIT_SPILL_ISSUE = "LCOMPILER-3317"
-# The quarantines of _SGPR_SPLIT_SPILL expire together, as late as the window
-# allows while the compiler fix has no target date.
+# The quarantine of _SGPR_SPLIT_SPILL expires as late as the window allows
+# while the compiler fix has no target date.
 _SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
 
 
