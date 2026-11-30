@@ -1151,3 +1151,64 @@ def test_launch_plan_of_tf32_global_presplit_operands():
             for b in plain_conv.buffers
         )
         assert conv.buffers == want_bufs
+
+
+def test_launch_plan_of_dgrad_tf32_global_presplit_operands():
+    """A dgrad implicit-GEMM binary on TF32 global pre-split operands gets the
+    pre-pass of each pre-split operand in chunks of the binary's own
+    load widths (its spec's, which can be narrower than the identity's vector
+    widths), reads the images in the dY / W kernarg slots and keeps the
+    sub-GEMM table of the plain binary."""
+    from kernels.common.conv_tf32_presplit import (
+        tf32_presplit_identity_groups,
+        tf32_presplit_image_nbytes,
+        tf32_presplit_spec_for,
+    )
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    base = KernelIdentity.from_label(
+        "dgrad-implicit_gemm-tf32.tf32.fp32-2d-t128x128x32-w2x4-a32x32x16-v4x4x4-"
+        "compv4-cshuffle-grp-kouter-ukd-msg1024-wave64-gfx950-llvm23"
+    )
+    req = _req(arch="gfx950", direction="dgrad", N=2, C=64, K=96, G=1, Hi=10, Wi=12)
+    w_elems = 96 * 3 * 3 * 64
+    # The dgrad grid builds the filter (W) pre-split twin only.
+    for flags, want_ws in (
+        (dict(tf32_global_presplit_b=True), {"tf32_presplit_w": (1, w_elems)}),
+    ):
+        identity = dataclasses.replace(base, **flags)
+        spec = gc.ConvInstanceSpec(
+            name=identity.label(),
+            identity=identity,
+            block=gc._instance_block(identity),
+        )
+        plan = gc.launch_plan_for(req, spec)
+        plain = gc.launch_plan_for(
+            req, dataclasses.replace(spec, identity=base, name=base.label())
+        )
+        groups = tf32_presplit_identity_groups(identity)
+        assert dict(plan.workspaces) == {
+            k: tf32_presplit_image_nbytes(n) for k, (_, n) in want_ws.items()
+        }
+        assert plan.sub_gemm_table and plan.sub_gemm_table == plain.sub_gemm_table
+        assert plan.num_sub_gemms == plain.num_sub_gemms
+        *pre, conv = plan.steps
+        assert len(pre) == len(want_ws)
+        for step, (ws, (slot, elems)) in zip(pre, want_ws.items()):
+            assert step.identity is None
+            assert (
+                step.kernel.name
+                == tf32_presplit_spec_for(elems, groups[slot]).kernel_name()
+            )
+            assert step.buffers == (ws.removeprefix("tf32_presplit_"), None, ws)
+        (plain_conv,) = plain.steps
+        assert conv.identity == identity
+        assert (conv.grid, conv.block, conv.args) == (
+            plain_conv.grid,
+            plain_conv.block,
+            plain_conv.args,
+        )
+        assert conv.buffers == tuple(
+            f"tf32_presplit_{b}" if f"tf32_presplit_{b}" in want_ws else b
+            for b in plain_conv.buffers
+        )

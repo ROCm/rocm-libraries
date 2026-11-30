@@ -6493,7 +6493,9 @@ def _wgrad_accumulates(ident) -> bool:
     return ident.split_k > 1 and not ident.two_stage and ident.streamk == "off"
 
 
-def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src, nbytes, group):
+def _tf32_presplit_launch(
+    rt, compiled, KernelLauncher, LaunchConfig, arch, src, nbytes, group
+):
     """``(run, ws, ws_bytes)``: the TF32 global pre-split pre-pass of the fp32
     buffer ``src`` (``nbytes``) into a fresh workspace image ``ws`` read in
     chunks of ``group``. The pre-pass is shape-generic (the element count is a
@@ -6530,36 +6532,12 @@ def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src,
             "ws_bytes": ws_bytes,
         },
         config=LaunchConfig(
-            grid=tf32_presplit_grid(spec, elems), block=(spec.block_size, 1, 1), stream=0
+            grid=tf32_presplit_grid(spec, elems),
+            block=(spec.block_size, 1, 1),
+            stream=0,
         ),
     )
     return run, ws, ws_bytes
-
-
-def _tf32_presplit_groups(ident) -> tuple:
-    """The chunk width of each operand image a TF32 global pre-split binary
-    reads: its load width. The forward identity's vector widths are its load
-    widths; the wgrad K-outer loader can narrow them; a dgrad binary's B width
-    is the builder's choice for the probe problem it was built against (it can
-    be narrower than the identity's vector width), so ask its spec."""
-    if ident.direction == "wgrad":
-        from kernels.common.conv_implicit_gemm_wgrad import (
-            tf32_global_presplit_identity_groups,
-        )
-
-        a, b = tf32_global_presplit_identity_groups(ident)
-        return (a or ident.vector_size_a, b or ident.vector_size_b)
-    if ident.direction == "dgrad":
-        from kernels.common.conv_implicit_gemm_dgrad import (
-            _dgrad_sync_load_vecs,
-        )
-        from kernels.conv.aot_jobs import job_for_identity, spec_for_job
-
-        vec_a, vec_b, _ = _dgrad_sync_load_vecs(
-            spec_for_job(job_for_identity(ident), ident.dtype_a)
-        )
-        return vec_a, vec_b
-    return (ident.vector_size_a, ident.vector_size_b)
 
 
 def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
@@ -6577,7 +6555,9 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
     KernelLauncher, LaunchConfig, live_extras = rest[9:12]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
-    groups = _tf32_presplit_groups(ident)
+    from kernels.common.conv_tf32_presplit import tf32_presplit_identity_groups
+
+    groups = tf32_presplit_identity_groups(ident)
     pre, bufs, total = [], [], 0
     new_ptrs = list(ptrs)
     extras = {"gps_bufs": bufs}
@@ -6594,7 +6574,13 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
             return None
         try:
             run_i, ws, ws_bytes = _tf32_presplit_launch(
-                rt, compiled, KernelLauncher, LaunchConfig, arch, ptrs[i], sizes[i],
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                ptrs[i],
+                sizes[i],
                 groups[i],
             )
         except ValueError as e:
@@ -6643,9 +6629,7 @@ def _cached_bind_batch(
     and ``run`` issues them in order. A binary of any direction on TF32
     global pre-split operands goes through :func:`_cached_bind_gps` first.
     """
-    if not _gps_done and (
-        ident.tf32_global_presplit_a or ident.tf32_global_presplit_b
-    ):
+    if not _gps_done and (ident.tf32_global_presplit_a or ident.tf32_global_presplit_b):
         return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:
         return _cached_bind(direction, problem, ident, *rest)

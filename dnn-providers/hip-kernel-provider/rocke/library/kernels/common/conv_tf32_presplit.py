@@ -179,3 +179,28 @@ def tf32_presplit_image_nbytes(elems: int) -> int:
     """Bytes of one pre-split image (the fp32 tensor's own size), rounded up
     to :data:`TF32_PRESPLIT_ALIGN` so images can be packed in one workspace."""
     return ceil_div(4 * elems, TF32_PRESPLIT_ALIGN) * TF32_PRESPLIT_ALIGN
+
+
+def tf32_presplit_identity_groups(ident) -> tuple[int, int]:
+    """``(group_a, group_b)``: the chunk width of each operand image an AOT
+    binary with ``tf32_global_presplit_*`` reads, i.e. its load width for the
+    operand. The forward identity's vector widths are its load widths; the
+    wgrad K-outer loader narrows them on small tiles; a dgrad binary's widths
+    are the builder's choice for the probe problem it was built against (B can
+    be narrower than the identity's vector width), so ask its spec."""
+    if ident.direction == "wgrad":
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            tf32_global_presplit_identity_groups,
+        )
+
+        a, b = tf32_global_presplit_identity_groups(ident)
+        return (a or ident.vector_size_a, b or ident.vector_size_b)
+    if ident.direction == "dgrad":
+        from kernels.common.conv_implicit_gemm_dgrad import _dgrad_sync_load_vecs
+        from kernels.conv.aot_jobs import job_for_identity, spec_for_job
+
+        vec_a, vec_b, _ = _dgrad_sync_load_vecs(
+            spec_for_job(job_for_identity(ident), ident.dtype_a)
+        )
+        return vec_a, vec_b
+    return ident.vector_size_a, ident.vector_size_b

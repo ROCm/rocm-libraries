@@ -796,6 +796,7 @@ def tf32_presplit_launch_plan(
     """
     from kernels.common.conv_tf32_presplit import (
         tf32_presplit_grid,
+        tf32_presplit_identity_groups,
         tf32_presplit_image_nbytes,
         tf32_presplit_signature,
         tf32_presplit_spec_for,
@@ -814,17 +815,7 @@ def tf32_presplit_launch_plan(
         "wgrad": (dy_elems, x_elems),
     }[ident.direction]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
-    groups = (ident.vector_size_a, ident.vector_size_b)
-    if ident.direction == "wgrad":
-        # The wgrad K-outer loader narrows the recorded widths on small tiles.
-        from kernels.common.conv_implicit_gemm_wgrad import (
-            tf32_global_presplit_identity_groups,
-        )
-
-        groups = tuple(
-            g or v
-            for g, v in zip(tf32_global_presplit_identity_groups(ident), groups)
-        )
+    groups = tf32_presplit_identity_groups(ident)
     buffers = list(conv.buffers)
     steps, workspaces = [], {}
     for i in (0, 1):
@@ -907,8 +898,11 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         from kernels.common.conv_implicit_gemm_dgrad import pack_sub_gemm_buffer
 
         sub_gemms = list(_sub_gemms(ident, req))
-        return ConvLaunchPlan(
-            (step(args),),
+        plan = ConvLaunchPlan((step(args),))
+        if ident.tf32_global_presplit_a or ident.tf32_global_presplit_b:
+            plan = tf32_presplit_launch_plan(plan.steps[0], ident, _gemm_problem(req))
+        return dataclasses.replace(
+            plan,
             sub_gemm_table=tuple(
                 pack_sub_gemm_buffer(sub_gemms, ident.tile_m, ident.tile_n)
             ),
