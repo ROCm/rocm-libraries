@@ -252,7 +252,7 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesLeakyRelu)
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder
+    const auto builder
         = createValidMatmulBiasActivGraph({4, 8},
                                           {8, 1},
                                           {8, 5},
@@ -491,7 +491,7 @@ TEST_P(TestHipblasltMatmulPlanBuilderLeadingDimensionCases,
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder = withTensorStrides(
+    const auto builder = withTensorStrides(
         createBatchedGraph({4, 8}, {8, 1}, {8, 5}, {5, 1}, {4, 5}, {5, 1}, PointwiseMode::UNSET),
         GetParam().tensorName,
         GetParam().strides);
@@ -528,7 +528,7 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableAcceptsZeroLeadingDime
         SCOPED_TRACE(testCase.name);
         const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-        auto builder = withTensorStrides(
+        const auto builder = withTensorStrides(
             createBatchedGraph(
                 {4, 8}, {8, 1}, {8, 5}, {5, 1}, {4, 5}, {5, 1}, PointwiseMode::UNSET),
             testCase.tensorName,
@@ -546,7 +546,7 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesZeroLeadingDim
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder = withTensorStrides(
+    const auto builder = withTensorStrides(
         createBatchedGraph({4, 8}, {8, 1}, {8, 5}, {5, 1}, {4, 5}, {5, 1}, PointwiseMode::UNSET),
         "C_matmul",
         {0, 1});
@@ -563,15 +563,15 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesFinalOutputBat
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder = withTensorStrides(createBatchedGraph({2, 4, 8},
-                                                        {32, 8, 1},
-                                                        {2, 8, 5},
-                                                        {40, 5, 1},
-                                                        {2, 4, 5},
-                                                        {20, 5, 1},
-                                                        PointwiseMode::RELU_FWD),
-                                     "C",
-                                     {10, 5, 1});
+    const auto builder = withTensorStrides(createBatchedGraph({2, 4, 8},
+                                                              {32, 8, 1},
+                                                              {2, 8, 5},
+                                                              {40, 5, 1},
+                                                              {2, 4, 5},
+                                                              {20, 5, 1},
+                                                              PointwiseMode::RELU_FWD),
+                                           "C",
+                                           {10, 5, 1});
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
@@ -585,7 +585,7 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableIgnoresNonPositiveStri
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder
+    const auto builder
         = createBatchedGraph({1, 8}, {-1, 1}, {8, 5}, {5, 1}, {1, 5}, {5, 1}, PointwiseMode::UNSET);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
@@ -669,15 +669,15 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline,
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    auto builder = withTensorStrides(createBatchedGraph({2, 4, 8},
-                                                        {32, 8, 1},
-                                                        {2, 8, 5},
-                                                        {40, 5, 1},
-                                                        {2, 4, 5},
-                                                        {20, 5, 1},
-                                                        PointwiseMode::RELU_FWD),
-                                     "C",
-                                     {27, 5, 1});
+    const auto builder = withTensorStrides(createBatchedGraph({2, 4, 8},
+                                                              {32, 8, 1},
+                                                              {2, 8, 5},
+                                                              {40, 5, 1},
+                                                              {2, 4, 5},
+                                                              {20, 5, 1},
+                                                              PointwiseMode::RELU_FWD),
+                                           "C",
+                                           {27, 5, 1});
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     (void)_planBuilder.isApplicable(_handle, graph);
@@ -1007,7 +1007,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableAcceptsBiasBoundaryGraphs)
                 SCOPED_TRACE("activation=" + std::to_string(static_cast<int>(activMode))
                              + " biasFirst=" + std::to_string(biasFirst) + " biasStrides="
                              + std::to_string(strides[0]) + "," + std::to_string(strides[1]));
-                auto builder = withTensorStrides(
+                const auto builder = withTensorStrides(
                     createMatmulBiasGraph(true, activMode, biasFirst), "bias", strides);
                 const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
                 EXPECT_TRUE(_planBuilder.isApplicable(_handle, graph));
@@ -1022,7 +1022,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableAcceptsHalfOperandGraphs)
 {
     using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
     {
-        auto builder = withTensorDataType(
+        const auto builder = withTensorDataType(
             withTensorDataType(createFusedGraph(false, PointwiseMode::UNSET), "A", DataType::HALF),
             "B",
             DataType::HALF);
@@ -1151,7 +1151,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + bias only (no activation)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1167,7 +1167,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + bias + activation (GELU)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1183,7 +1183,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + activation only (no bias, standard ReLU)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1200,7 +1200,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + bias + activation (Swish)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1219,7 +1219,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + bias + activation (clamp)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1237,7 +1237,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + activation (ReLU with no clip or slope set)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1253,7 +1253,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Supported graph with matmul + bias + activation (ReLU6: upper clip only)
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1271,7 +1271,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Unsupported leaky ReLU (no hipBLASLt epilogue), even with an explicit zero lower clip
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1292,7 +1292,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicable)
 
     // Unsupported compute data type on activation node
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1469,7 +1469,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, GetWorkspaceSize)
 
     // Supported Graph with matmul + bias + activation
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},
@@ -1553,7 +1553,7 @@ TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlan)
 
     // Supported Graph with matmul + bias + activation
     {
-        auto builder = createValidMatmulBiasActivGraph(
+        const auto builder = createValidMatmulBiasActivGraph(
             {4, 8},
             {8, 1},
             {8, 5},

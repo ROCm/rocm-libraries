@@ -219,7 +219,8 @@ TEST(TestMatmulParams, AcceptsSizeOneKOperandsWithNonCanonicalStrides)
 
     {
         // A [M, 1] with column-style strides.
-        auto builder = createValidMatmulGraph({4, 1}, {1, 4}, {1, 5}, {5, 1}, cDims, cStrides);
+        const auto builder
+            = createValidMatmulGraph({4, 1}, {1, 4}, {1, 5}, {5, 1}, cDims, cStrides);
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
         ASSERT_NE(attrs, nullptr);
@@ -227,7 +228,8 @@ TEST(TestMatmulParams, AcceptsSizeOneKOperandsWithNonCanonicalStrides)
     }
     {
         // B [1, N] with strides that are neither 1.
-        auto builder = createValidMatmulGraph({4, 1}, {1, 1}, {1, 5}, {99, 100}, cDims, cStrides);
+        const auto builder
+            = createValidMatmulGraph({4, 1}, {1, 1}, {1, 5}, {99, 100}, cDims, cStrides);
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
         ASSERT_NE(attrs, nullptr);
@@ -256,7 +258,7 @@ hipblasOperation_t getTransAttribute(const HipblasltMatmulDesc& desc,
 // Fails if the transpose of a size-1 operand is derived from its raw strides.
 TEST(TestMatmulParams, SizeOneRowOperandWithNonCanonicalStridesIsTransposed)
 {
-    auto builder = createValidMatmulGraph({4, 1}, {1, 1}, {1, 5}, {99, 100}, {4, 5}, {5, 1});
+    const auto builder = createValidMatmulGraph({4, 1}, {1, 1}, {1, 5}, {99, 100}, {4, 5}, {5, 1});
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
     ASSERT_NE(attrs, nullptr);
@@ -292,7 +294,7 @@ TEST(TestMatmulParams, ThrowsOnColumnMajorOutput)
     const std::vector<int64_t> cDims = {4, 5};
     const std::vector<int64_t> cStrides = {1, 4}; // Column-major output
 
-    auto builder = createValidMatmulGraph(aDims, aStrides, bDims, bStrides, cDims, cStrides);
+    const auto builder = createValidMatmulGraph(aDims, aStrides, bDims, bStrides, cDims, cStrides);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
@@ -347,7 +349,7 @@ TEST(TestMatmulParams, AcceptsSingleColumnOutputWithNonCanonicalStride)
     const std::vector<int64_t> cDims = {4, 1};
     const std::vector<int64_t> cStrides = {1, 4};
 
-    auto builder = createValidMatmulGraph(aDims, aStrides, bDims, bStrides, cDims, cStrides);
+    const auto builder = createValidMatmulGraph(aDims, aStrides, bDims, bStrides, cDims, cStrides);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
@@ -601,7 +603,7 @@ TEST(TestMatmulParams, CLayoutBatchOffsetIgnoresSingletonBatchAxis)
 // not from the packed virtual matmul output.
 TEST(TestMatmulParams, CLayoutBatchOffsetTakesFinalOutputStrideWhenPadded)
 {
-    auto fused = createValidMatmulBiasActivGraph(
+    const auto fused = createValidMatmulBiasActivGraph(
         {2, 4, 8},
         {32, 8, 1},
         {2, 8, 5},
@@ -610,7 +612,7 @@ TEST(TestMatmulParams, CLayoutBatchOffsetTakesFinalOutputStrideWhenPadded)
         {20, 5, 1},
         false,
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD);
-    auto builder = mutateGraph(fused, [](auto& g) {
+    const auto builder = mutateGraph(fused, [](auto& g) {
         for(auto& tensor : g.tensors)
         {
             if(tensor->name == "C")
@@ -636,7 +638,7 @@ TEST(TestMatmulParams, CLayoutBatchOffsetTakesFinalOutputStrideWhenPadded)
 // the virtual matmul output is packed.
 TEST(TestMatmulParams, ThrowsOnFusedFinalOutputBatchStrideBelowMatrixSpan)
 {
-    auto fused = createValidMatmulBiasActivGraph(
+    const auto fused = createValidMatmulBiasActivGraph(
         {2, 4, 8},
         {32, 8, 1},
         {2, 8, 5},
@@ -645,7 +647,7 @@ TEST(TestMatmulParams, ThrowsOnFusedFinalOutputBatchStrideBelowMatrixSpan)
         {20, 5, 1},
         false,
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD);
-    auto builder = mutateGraph(fused, [](auto& g) {
+    const auto builder = mutateGraph(fused, [](auto& g) {
         for(auto& tensor : g.tensors)
         {
             if(tensor->name == "C")
@@ -678,7 +680,7 @@ TEST(TestMatmulParams, PlainOutputBatchStrideMustCoverOneMatrix)
 
     for(const auto& cStrides : {std::vector<int64_t>{10, 5, 1}, std::vector<int64_t>{0, 5, 1}})
     {
-        auto builder = makeGraph(cStrides);
+        const auto builder = makeGraph(cStrides);
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
         ASSERT_NE(attrs, nullptr);
@@ -687,7 +689,7 @@ TEST(TestMatmulParams, PlainOutputBatchStrideMustCoverOneMatrix)
             << "batch stride " << cStrides[0];
     }
 
-    auto builder = makeGraph({20, 5, 1});
+    const auto builder = makeGraph({20, 5, 1});
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
     ASSERT_NE(attrs, nullptr);
