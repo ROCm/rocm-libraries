@@ -129,7 +129,7 @@ namespace
         EXPECT_EQ(selectFallbackAmdsmiIndex(/*hipDeviceIndex=*/-1, /*amdsmiDeviceCount=*/4), 0u);
     }
 
-    // ROCM-34389: on APUs (gfx1150, gfx1170) amdsmi_get_gpu_xcd_counter()
+    // ROCM-34389: on APUs (for example gfx1150) amdsmi_get_gpu_xcd_counter()
     // returns success with 0 XCDs. Sampling 0 clocks left the per-XCD vectors
     // empty, and the HIPBLASLT_BENCH_FREQ report read element 0 of them.
     TEST(EfficiencyMonitorSmoke, smoke_ZeroXcdsFallsBackToSysclk)
