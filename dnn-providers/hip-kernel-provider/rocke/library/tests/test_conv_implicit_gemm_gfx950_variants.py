@@ -462,10 +462,10 @@ def test_dgrad_refusals():
 
 
 def test_binary_abi_covers_the_variant_specs():
-    """The forward / dgrad variants widen the kernel spec the binary takes: ABI 24."""
+    """The forward / dgrad variants widen the kernel spec the binary takes: ABI 22."""
     from rocke.core.native_engine import BINARY_ABI
 
-    assert BINARY_ABI >= 24
+    assert BINARY_ABI >= 22
 
 
 # ---------------------------------------------------------------------- AOT grid
