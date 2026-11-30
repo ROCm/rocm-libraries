@@ -65,7 +65,7 @@ def test_parse_therock_ref_reads_the_value_under_its_key(sde):
         '    value: "a022846cf553c2b135410a5168f97705f1b9c6ac"\n'
     )
     assert sde.parse_therock_ref(text) == PIN
-    with pytest.raises(sde.SetupError):
+    with pytest.raises(sde.SetupError, match="could not find a 40-hex therock-ref"):
         sde.parse_therock_ref("outputs:\n  kpack-ref:\n    value: x\n")
 
 

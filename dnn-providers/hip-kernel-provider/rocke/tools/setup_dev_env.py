@@ -486,6 +486,9 @@ def stdout_to_stderr() -> Iterator[None]:
 
 def _arch_from_hip() -> set[str]:
     """gfx targets reported by the installed HIP runtime (the driver's, on Windows)."""
+    # The script runs before rocKE is installed, so it cannot import the
+    # package; it loads rocKE's one ctypes layout of hipDeviceProp_t by path
+    # rather than keep a second copy of it.
     spec = importlib.util.spec_from_file_location(
         "_rocke_hip_device_properties",
         PLATFORM_PKG / "python" / "rocke" / "runtime" / "_hip_device_properties.py",
