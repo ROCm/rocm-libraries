@@ -91,26 +91,6 @@ TEST(TestBatchnormFwdTrainingActivParams, TensorPointersMatchExpectedUidsForGrap
     EXPECT_EQ(params.activationOut()->uid(), activAttrs->out_0_tensor_uid());
 }
 
-TEST(TestBatchnormFwdTrainingActivParams, ExtractsEpsilonValueCorrectly)
-{
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingActivGraph();
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const auto& bnNode = graph.getNode(0);
-    auto* bnAttrs = bnNode.attributes_as_BatchnormAttributes();
-    ASSERT_NE(bnAttrs, nullptr);
-
-    const auto& activNode = graph.getNode(1);
-    auto* activAttrs = activNode.attributes_as_PointwiseAttributes();
-    ASSERT_NE(activAttrs, nullptr);
-
-    const BatchnormFwdTrainingParams params(*bnAttrs, *activAttrs, graph.getTensorMap());
-
-    // Epsilon should be extracted as double
-    EXPECT_NEAR(params.epsilonValue(nullptr, 0), 1e-5, 1e-10);
-}
-
 // ============================================================================
 // Optional Feature Tests (Mean/Variance and Running Statistics)
 // ============================================================================

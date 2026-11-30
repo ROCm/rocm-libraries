@@ -53,8 +53,6 @@ public:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* bias() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* y() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invRMS() const;
-    double epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                        uint32_t numDeviceBuffers) const;
 
     const std::optional<core::utils::ActivationParams>& optActivation() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* activationOut() const;
@@ -65,7 +63,6 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _bias;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _y;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _invRMS;
-    hipdnn_plugin_sdk::ScalarOperand _epsilon;
 
     std::optional<core::utils::ActivationParams> _optActivation;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _activationOut;

@@ -42,13 +42,6 @@ LayernormBwdParams::LayernormBwdParams(
     , _invVariance(attributes.inv_variance_tensor_uid().has_value()
                        ? tensorMap.at(attributes.inv_variance_tensor_uid().value())
                        : nullptr)
-    , _epsilon(attributes.epsilon_tensor_uid().has_value()
-                   ? std::make_optional(hipdnn_plugin_sdk::makeScalarOperand(
-                         tensorMap, attributes.epsilon_tensor_uid().value(), "Epsilon"))
-                   : std::nullopt)
-    , _dx(tensorMap.at(attributes.dx_tensor_uid()))
-    , _dscale(tensorMap.at(attributes.dscale_tensor_uid()))
-    , _dbias(tensorMap.at(attributes.dbias_tensor_uid()))
 {
 }
 
@@ -76,31 +69,6 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
     LayernormBwdParams::invVariance() const
 {
     return _invVariance;
-}
-
-std::optional<double>
-    LayernormBwdParams::epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                                     uint32_t numDeviceBuffers) const
-{
-    return _epsilon.has_value() ? std::make_optional(hipdnn_plugin_sdk::toDouble(
-                                      hipdnn_plugin_sdk::resolveScalarOperand(
-                                          _epsilon.value(), deviceBuffers, numDeviceBuffers)))
-                                : std::nullopt;
-}
-
-const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* LayernormBwdParams::dx() const
-{
-    return _dx;
-}
-
-const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* LayernormBwdParams::dscale() const
-{
-    return _dscale;
-}
-
-const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* LayernormBwdParams::dbias() const
-{
-    return _dbias;
 }
 
 namespace

@@ -92,22 +92,6 @@ TEST(TestBatchnormFwdTrainingParams, IsMoveConstructible)
     EXPECT_NE(moved.y(), nullptr);
 }
 
-TEST(TestBatchnormFwdTrainingParams, ExtractsEpsilonValueCorrectly)
-{
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const auto& node = graph.getNode(0);
-    auto* attrs = node.attributes_as_BatchnormAttributes();
-    ASSERT_NE(attrs, nullptr);
-
-    const BatchnormFwdTrainingParams params(*attrs, graph.getTensorMap());
-
-    // Epsilon should be extracted as double
-    EXPECT_NEAR(params.epsilonValue(nullptr, 0), 1e-5, 1e-10);
-}
-
 TEST(TestBatchnormFwdTrainingParams, HandlesMeanVariancePresent)
 {
     auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(

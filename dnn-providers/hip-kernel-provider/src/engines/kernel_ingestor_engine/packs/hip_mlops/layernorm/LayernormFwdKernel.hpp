@@ -43,11 +43,7 @@ public:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* x() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* y() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* scale() const;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* bias() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* mean() const;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVariance() const;
-    double epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                        uint32_t numDeviceBuffers) const;
 
     static constexpr int64_t LOCAL_SIZE = 1024;
 
@@ -55,10 +51,7 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _x;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _y;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _scale;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _bias;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _mean;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _invVariance;
-    hipdnn_plugin_sdk::ScalarOperand _epsilon;
 };
 
 /// The default configuration: LOCAL_SIZE threads per row.

@@ -33,8 +33,6 @@ RMSnormFwdParams::RMSnormFwdParams(
     , _invRMS(attributes.inv_rms_tensor_uid().has_value()
                   ? tensorMap.at(attributes.inv_rms_tensor_uid().value())
                   : nullptr)
-    , _epsilon(hipdnn_plugin_sdk::makeScalarOperand(
-          tensorMap, attributes.epsilon_tensor_uid(), "Epsilon"))
     , _activationOut(nullptr)
 {
 }
@@ -68,13 +66,6 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* RMSnormFwdParams::
 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* RMSnormFwdParams::scale() const
 {
     return _scale;
-}
-
-double RMSnormFwdParams::epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                                      uint32_t numDeviceBuffers) const
-{
-    return hipdnn_plugin_sdk::toDouble(
-        hipdnn_plugin_sdk::resolveScalarOperand(_epsilon, deviceBuffers, numDeviceBuffers));
 }
 
 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* RMSnormFwdParams::bias() const

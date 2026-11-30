@@ -32,9 +32,6 @@ BatchnormFwdTrainingParams::BatchnormFwdTrainingParams(
     , _bias(&(findTensorAttributes(tensorMap, attributes.bias_tensor_uid())))
     , _activationOut(nullptr)
 {
-    _epsilon = hipdnn_plugin_sdk::makeScalarOperand(
-        tensorMap, attributes.epsilon_tensor_uid(), "Epsilon");
-
     // Save mean and inv_variance are optional; a pair that is virtual in both tensors is not
     // requested and stays unset.
     if(!hasUnrequestedSavedPair(attributes, tensorMap))
@@ -57,9 +54,6 @@ BatchnormFwdTrainingParams::BatchnormFwdTrainingParams(
        && attributes.next_running_mean_tensor_uid().has_value()
        && attributes.next_running_variance_tensor_uid().has_value())
     {
-        _momentum = hipdnn_plugin_sdk::makeScalarOperand(
-            tensorMap, attributes.momentum_tensor_uid().value(), "Momentum");
-
         _prevRunningMean
             = &(findTensorAttributes(tensorMap, attributes.prev_running_mean_tensor_uid().value()));
         _prevRunningVariance = &(
@@ -115,13 +109,6 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
     return _bias;
 }
 
-double BatchnormFwdTrainingParams::epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                                                uint32_t numDeviceBuffers) const
-{
-    return hipdnn_plugin_sdk::toDouble(
-        hipdnn_plugin_sdk::resolveScalarOperand(_epsilon, deviceBuffers, numDeviceBuffers));
-}
-
 bool BatchnormFwdTrainingParams::hasSaveMeanVariance() const
 {
     return (_mean != nullptr) && (_invVariance != nullptr);
@@ -154,18 +141,6 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
     BatchnormFwdTrainingParams::prevRunningVariance() const
 {
     return _prevRunningVariance;
-}
-
-double BatchnormFwdTrainingParams::momentumValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                                                 uint32_t numDeviceBuffers) const
-{
-    if(!_momentum.has_value())
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "momentumValue() called but momentum was not set");
-    }
-    return hipdnn_plugin_sdk::toDouble(
-        hipdnn_plugin_sdk::resolveScalarOperand(*_momentum, deviceBuffers, numDeviceBuffers));
 }
 
 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*

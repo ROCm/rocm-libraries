@@ -32,8 +32,6 @@ BatchnormFwdInferenceWithVarianceParams::BatchnormFwdInferenceWithVarianceParams
     , _estVariance(tensorMap.at(attributes.variance_tensor_uid()))
     , _activationOut(nullptr)
 {
-    _epsilon = hipdnn_plugin_sdk::makeScalarOperand(
-        tensorMap, attributes.epsilon_tensor_uid(), "Epsilon");
 }
 
 BatchnormFwdInferenceWithVarianceParams::BatchnormFwdInferenceWithVarianceParams(
@@ -52,8 +50,6 @@ BatchnormFwdInferenceWithVarianceParams::BatchnormFwdInferenceWithVarianceParams
     , _optActivation(parseActivation(pointwiseAttributes))
     , _activationOut(tensorMap.at(pointwiseAttributes.out_0_tensor_uid()))
 {
-    _epsilon = hipdnn_plugin_sdk::makeScalarOperand(
-        tensorMap, inferenceAttributes.epsilon_tensor_uid(), "Epsilon");
 }
 
 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
@@ -90,13 +86,6 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
     BatchnormFwdInferenceWithVarianceParams::estVariance() const
 {
     return _estVariance;
-}
-
-double BatchnormFwdInferenceWithVarianceParams::epsilonValue(
-    const hipdnnPluginDeviceBuffer_t* deviceBuffers, uint32_t numDeviceBuffers) const
-{
-    return hipdnn_plugin_sdk::toDouble(
-        hipdnn_plugin_sdk::resolveScalarOperand(_epsilon, deviceBuffers, numDeviceBuffers));
 }
 
 const std::optional<ActivationParams>&

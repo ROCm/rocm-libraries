@@ -46,11 +46,6 @@ public:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* scale() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* mean() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVariance() const;
-    std::optional<double> epsilonValue(const hipdnnPluginDeviceBuffer_t* deviceBuffers,
-                                       uint32_t numDeviceBuffers) const;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* dx() const;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* dscale() const;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* dbias() const;
 
     static const int64_t MAX_LOCAL_SIZE = 1024;
 
@@ -60,10 +55,6 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _scale;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _mean;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _invVariance;
-    std::optional<hipdnn_plugin_sdk::ScalarOperand> _epsilon;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _dx;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _dscale;
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _dbias;
 };
 
 /// Whether the launch heuristics split the scale/bias reduction of @p params across
