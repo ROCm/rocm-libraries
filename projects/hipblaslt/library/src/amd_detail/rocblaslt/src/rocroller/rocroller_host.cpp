@@ -6,6 +6,7 @@
  *********************************************************/
 
 #include "rocroller_host.hpp"
+#include "analytical_utils.hpp"
 #include "custom_kernels.hpp"
 #include "gemm.hpp"
 #include "kernel_type.hpp"
@@ -438,7 +439,11 @@ rocblaslt_status
     }
 
     std::vector<SolutionIndexParameters> solutionIndexParameters;
-    if(supportsBlockScaling(handle, kernelType))
+    if(!origamiHasHardwareModel(handle->properties.gcnArchName))
+        log_info(__func__,
+                 "no origami hardware model to rank rocRoller kernels for ",
+                 handle->properties.gcnArchName);
+    else if(supportsBlockScaling(handle, kernelType))
         solutionIndexParameters
             = chooseSolutionIndexParameters(kernelType, prob, requestedAlgoCount);
     else

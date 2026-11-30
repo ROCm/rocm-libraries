@@ -37,6 +37,7 @@
 #include "hipblaslt_random.hpp"
 #include "hipblaslt_vector.hpp"
 #ifdef CODE_COVERAGE
+#include "analytical_utils.hpp"
 #include "check_numerics_matrix.hpp"
 #include "hipblaslt_internal.hpp"
 #include "rocblaslt_mat_utils.hpp"
@@ -4301,6 +4302,24 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                   rocblaslt_status_invalid_value);
     }
 
+    // Solutions for prob on a handle whose architecture name is overwritten with arch.
+    auto countOnArch = [&](const char* arch, const RocblasltContractionProblem& prob) {
+        hipblasLtHandle_t archHandle = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&archHandle), HIPBLAS_STATUS_SUCCESS);
+        auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
+        strncpy(archName, arch, sizeof(archName));
+        int count = -1;
+        EXPECT_EQ(getRocRollerBestSolutions((rocblaslt_handle)archHandle,
+                                            prob,
+                                            1,
+                                            &rocroller_result,
+                                            max_workspace_size,
+                                            &count),
+                  rocblaslt_status_success);
+        EXPECT_EQ(hipblasLtDestroy(archHandle), HIPBLAS_STATUS_SUCCESS);
+        return count;
+    };
+
     // A device without block scaling, or one rocRoller does not know, gets no block-scaled
     // rocRoller kernels rather than an exception.
     RocblasltContractionProblem blockScaled = tiled;
@@ -4309,20 +4328,16 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     for(const char* arch : {"gfx942", "gfx1100"})
     {
         SCOPED_TRACE(arch);
-        hipblasLtHandle_t archHandle;
-        CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&archHandle));
-        auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
-        strncpy(archName, arch, sizeof(archName));
-        int count = -1;
-        EXPECT_EQ(getRocRollerBestSolutions((rocblaslt_handle)archHandle,
-                                            blockScaled,
-                                            1,
-                                            &rocroller_result,
-                                            max_workspace_size,
-                                            &count),
-                  rocblaslt_status_success);
-        EXPECT_EQ(count, 0);
-        CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(archHandle));
+        EXPECT_EQ(countOnArch(arch, blockScaled), 0);
+    }
+
+    // Nor does a device origami has no hardware constants for, for any problem. Ranking
+    // would ask origami for them, and origami throws.
+    for(const char* arch : {"gfx908", "gfx1103"})
+    {
+        SCOPED_TRACE(arch);
+        ASSERT_FALSE(origamiHasHardwareModel(arch));
+        EXPECT_EQ(countOnArch(arch, tiled), 0);
     }
 
     // Free GPU memory allocations
