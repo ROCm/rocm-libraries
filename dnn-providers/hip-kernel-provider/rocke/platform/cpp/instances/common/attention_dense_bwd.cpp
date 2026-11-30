@@ -41,9 +41,8 @@ rocke_kernel_def_t* rocke_build_attn_dense_bwd_main_new(rocke_ir_builder_t* b,
     {
         if(spec == NULL)
             throw ckc::ValueError("spec must not be NULL");
-        /* importlib.import_module(f"kernels.{arch}.attention_dense_bwd") */
-        if(a != "gfx942" && a != "gfx950")
-            throw ckc::ValueError("No module named 'kernels." + a + ".attention_dense_bwd'");
+        /* check_dense_bwd_arch(arch), before the per-arch module import */
+        dense_check_in("arch", a.c_str(), DENSE_BWD_ARCHS);
         /* check_dense_bwd_spec_class(spec, Gfx9xxAttentionDenseBwdSpec) */
         if(spec->arch_class == NULL || a != spec->arch_class)
         {

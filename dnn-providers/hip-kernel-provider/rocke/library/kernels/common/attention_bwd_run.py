@@ -416,9 +416,15 @@ def check_attn_dense_bwd_tensors(
 
 
 def _build_dense(spec, *, arch):
-    """The dense family's main kernel (per-arch builder, imported lazily)."""
+    """The dense family's main kernel (per-arch builder, imported lazily).
+
+    Raises ``ValueError`` for a target outside the dense family's, before the
+    import that would otherwise fail with ``ModuleNotFoundError``."""
     import importlib
 
+    from kernels.common.attention_dense_bwd_spec import check_dense_bwd_arch
+
+    check_dense_bwd_arch(arch)
     mod = importlib.import_module(f"kernels.{arch}.attention_dense_bwd")
     return mod.build_attention_dense_bwd(spec, arch=arch)
 
