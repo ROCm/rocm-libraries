@@ -1015,11 +1015,31 @@ std::optional<Plan>
                                    : tileFor(a, config, columnBlocks, computeUnits);
         }
     }
-    if(!tile.has_value()
-       || inputWindowBytes(a, config, *tile, reduction, config.math ? 2 : problem.elementBytes)
-              >= BUFFER_LIMIT)
+    if(!tile.has_value())
     {
         return std::nullopt;
+    }
+    // The default build addresses each image through one buffer of 31-bit offsets: the input
+    // image as the graph holds it and as the kernel reads it (3C bf16 channels for three-bf16;
+    // un images under batch unfold), and a z-ring's output image. Past that the config runs the
+    // K2_LARGE build, whose loads address bounded windows from 64-bit bases (inputWindowBytes);
+    // its rows kernels count rows of the image in 32 bits.
+    {
+        const int operandBytes = config.math ? 2 : problem.elementBytes;
+        const long long pixels = static_cast<long long>(a.di) * a.hi * a.wi;
+        const long long outImageBytes = static_cast<long long>(a.dout) * a.ho * a.wo * a.k
+                                        * (config.math ? 4 : problem.elementBytes);
+        const bool fits
+            = pixels * a.c * problem.elementBytes < BUFFER_LIMIT
+              && pixels * reduction * operandBytes * std::max(1, config.un) < BUFFER_LIMIT
+              && (!config.zring || outImageBytes < BUFFER_LIMIT);
+        if(!fits
+           && (inputWindowBytes(a, config, *tile, reduction, operandBytes) >= BUFFER_LIMIT
+               || (config.rows && static_cast<long long>(a.di) * a.hi > INT_LIMIT)))
+        {
+            return std::nullopt;
+        }
+        plan.large = !fits;
     }
     const long long gridX
         = static_cast<long long>(tile->tilesW) * tile->tilesH * tile->tilesD * a.n;
@@ -1466,6 +1486,12 @@ public:
         options.add("CONV_DIRECT_BC", std::to_string(config.bc));
         options.add("CONV_DIRECT_VEC", std::to_string(config.vec));
         options.add("CONV_DIRECT_RING", std::to_string(config.ring));
+        // Defined only for problems past the default build's buffers, so every other graph
+        // compiles the default build's code.
+        if(plan.large)
+        {
+            options.add("K2_LARGE", std::string("1"));
+        }
         if(config.fma)
         {
             options.add("CONV_DIRECT_TM", std::to_string(config.tm));

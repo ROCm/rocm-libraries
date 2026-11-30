@@ -224,6 +224,9 @@ struct Plan
     size_t splitInputOffset = 0, splitInputBytes = 0; ///< three-bf16 input
     size_t partialOffset = 0, partialBytes = 0; ///< split-C fp32 partials
     size_t workspaceBytes = 0;
+    /// The K2_LARGE build (64-bit window bases): set only where an image passes the default
+    /// build's 31-bit buffer (planFor).
+    bool large = false;
 };
 
 /**
@@ -232,7 +235,9 @@ struct Plan
  *        input window, z-ring output plane or formatted weights of 2 GiB or more: the buffers'
  *        31-bit offsets) or the device reports no units (@p computeUnits < 1).
  *
- * A load's window (its buffer from one 64-bit base) is the halo rows of one input plane (halo
+ * A problem whose images pass the default build's one 31-bit buffer per image runs the K2_LARGE
+ * build (Plan::large). There a load's window (its buffer from one 64-bit base) is the halo rows
+ * of one input plane (halo
  * and rows tiles), the planes a run tile spans, one plane (z-ring), a chunk's channel rows of
  * the image (channels-first), or the image itself (line tiles; un images under batch unfold).
  *

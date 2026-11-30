@@ -1693,7 +1693,18 @@ TEST(TestConvDirectPlan, EveryKindAddressesItsInputThroughBoundedWindows)
     big.input = {8192, 8192};
     big.channelsLast = true;
     big.dataType = DataType::HALF;
-    EXPECT_TRUE(planOf(big, ConfigFields{}, "HALF", 304).has_value());
+    // An image past the default build's buffer plans the K2_LARGE build; one within it, the
+    // default build (its code unchanged by the large path).
+    const auto bigPlan = planOf(big, ConfigFields{}, "HALF", 304);
+    ASSERT_TRUE(bigPlan.has_value());
+    EXPECT_TRUE(bigPlan->large);
+    auto small = big;
+    small.input = {8192, 4095}; // 2,146,959,360 bytes
+    const auto smallPlan = planOf(small, ConfigFields{}, "HALF", 304);
+    ASSERT_TRUE(smallPlan.has_value());
+    EXPECT_FALSE(smallPlan->large);
+    small.input = {8192, 4096}; // 2^31 bytes
+    EXPECT_TRUE(planOf(small, ConfigFields{}, "HALF", 304)->large);
     EXPECT_TRUE(planOf(big, fmaFields(8), "HALF", 304).has_value());
     auto row = big;
     row.input = {1, 11184810};
@@ -2167,7 +2178,9 @@ TEST(TestConvDirectPlan, ZringTilesAreSixteenColumnsAndOneBlockPerUnit)
     huge.dataType = DataType::HALF;
     huge.k = 4096;
     huge.input = {64, 64, 64};
-    EXPECT_TRUE(planOf(huge, zringFields(), "HALF", 8).has_value());
+    const auto hugePlan = planOf(huge, zringFields(), "HALF", 8);
+    ASSERT_TRUE(hugePlan.has_value());
+    EXPECT_TRUE(hugePlan->large) << "a 2^31-byte output image takes the K2_LARGE build";
     // The planes are the limit. Output: 4096 x 2047 x 128 fp16 channels plan; 4096 x 2048 is
     // 2^31 bytes and declines.
     auto outPlane = zringShape(6);
