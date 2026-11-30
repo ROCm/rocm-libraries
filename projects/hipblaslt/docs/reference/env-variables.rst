@@ -458,7 +458,7 @@ GEMM support. A build without that support does not consult them.
         | Selects whether heuristic queries consult the JIT library.
       - | Unset, empty or 0: heuristic queries do not consult JIT (default)
         | 1: a tuning-override match, then tuned exact-size solutions, then JIT-built solutions, then the other library solutions. A kernel already listed is skipped. Grouped GEMM is not covered. The JIT library directory is not pruned
-        | 2: the JIT library only
+        | 2: the JIT library only. Local exact-match kernels and prebuilt solutions are not returned
         | Any other value warns once and leaves JIT off
 
     * - | ``HIPBLASLT_JIT_LIBRARY_PATH``

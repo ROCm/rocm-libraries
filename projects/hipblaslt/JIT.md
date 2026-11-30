@@ -34,7 +34,7 @@ leaves the mode off.
 | --- | --- |
 | unset, empty or `0` | Heuristic queries do not consult JIT and return what a build without JIT returns. |
 | `1` | The override file, then the Equality provider rows, then the JIT library, then the other provider rows, then the `getAllSolutions` fill. Each source fills only the remaining request, and a kernel already returned is skipped. |
-| `2` | The JIT library only. The override file is not read. A problem the library does not solve returns success with no algorithms. |
+| `2` | The JIT library only. The override file is not read, and neither local kernels mapped with `hipblasLtLocalKernelSetExactMatch` nor prebuilt solutions are returned. A problem the library does not solve returns success with no algorithms. |
 
 A miss asks each backend added with `jit::addHeuristicBackend`, in order, for
 the slots still open, and publishes what it builds; a later query reuses the
