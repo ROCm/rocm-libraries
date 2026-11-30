@@ -539,8 +539,8 @@ struct fmha_fwd_splitkv_args
     const void* v_descale_ptr = nullptr;
 
     // Optional, for decode over very long ranges on gfx1250 (several workgroup clusters per
-    // tile): batch * nhead_q * 16 int32 on the device, zero before the first launch. Every
-    // launch leaves them zero; launches that share them must not overlap.
+    // tile): batch * nhead_q * ck_tile::kMaxClusterWorkgroups int32 on the device, zero before
+    // the first launch. Every launch leaves them zero; launches that share them must not overlap.
     void* split_counters_ptr = nullptr;
 };
 

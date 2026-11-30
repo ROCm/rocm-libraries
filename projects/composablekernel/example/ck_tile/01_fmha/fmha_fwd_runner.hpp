@@ -1835,8 +1835,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
     ck_tile::DeviceMem lse_acc_buf(lse_acc_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem o_acc_buf(o_acc_host.get_element_space_size_in_bytes());
     // fmha_fwd_splitkv_args::split_counters_ptr
-    ck_tile::DeviceMem split_counters_buf(static_cast<std::size_t>(batch) * nhead * 16 *
-                                          sizeof(int32_t));
+    ck_tile::DeviceMem split_counters_buf(static_cast<std::size_t>(batch) * nhead *
+                                          ck_tile::kMaxClusterWorkgroups * sizeof(int32_t));
     split_counters_buf.SetZero();
     ck_tile::DeviceMem lse_buf(lse_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem o_buf(o_host.get_element_space_size_in_bytes());
