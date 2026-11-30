@@ -620,7 +620,8 @@ orchestrated by
 [concern-specific fragments](platform/tests/README.md#cmake-registration-ownership)
 under `platform/tests/cmake/`. Installed Python CTest registration remains in
 [`platform/CMakeLists.txt`](platform/CMakeLists.txt), which includes the library
-suites' own list, [`library/tests/ctest_lists.cmake`](library/tests/ctest_lists.cmake). The provider's
+suites' own list, [`library/tests/ctest_lists.cmake`](library/tests/ctest_lists.cmake) (that list also
+registers one build-tree entry, `rocke_library_attention_strided_ab_dryrun`). The provider's
 external test-category YAML and TheRock's tier selection determine which
 registered tests actually execute. Check the selected list in the job log or
 with CTest's verbose listing. Registration alone does not establish CI coverage.
@@ -706,6 +707,16 @@ entries with explicit file lists. The byte-identity corpus also reaches
 their presence in the source tree nor their installation makes them gated.
 Coverage gaps in [§7](#7-current-state-vs-target-the-gap-registry-wip) therefore
 need to be checked against both registration and the selected CI tier.
+
+**Advisory-wrapper source tests.**
+[`library/tests/test_static_analysis_checks.py`](library/tests/test_static_analysis_checks.py)
+covers the non-blocking pre-push wrapper in `tools/static_analysis/` (see the
+[guide](docs/static-analysis.md)); it runs under `--noconftest`, so it needs no
+kernel or GPU fixtures. The root `pre-commit.yml` workflow runs it from a source
+checkout, in its own virtual environment, when the wrapper or its wiring changes
+(the step lists which files); a failing test fails that job. It does not run the
+advisory hooks on PR code or enforce analyzer findings, and it is not part of
+installed-artifact CTest.
 
 Installed library GPU selection includes attention tests, but their Torch and
 architecture gates can still skip all numeric execution. The pinned SDPA lane
