@@ -66,13 +66,23 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "group_lds_reads": False,
 }
 
-#: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits): an
-#: instance fixes them and runs every problem they cover. The defaults run any M and N with no
-#: K tail. Every instance runs any tile count (the pipeline's TailNumber picks the variant).
+#: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits, one key per
+#: trait): an instance fixes them and runs every problem they cover. The defaults run any M and N
+#: with no K tail. Every instance runs any tile count (the pipeline's TailNumber picks the
+#: variant).
 SHAPE_DEFAULTS: Dict[str, object] = {
-    "edge": True,
+    "edge_m": True,
+    "edge_n": True,
     "tail_steps": 0,
-    "wide": False,
+    "wide_a": False,
+    "wide_b": False,
+    "wide_d": False,
+}
+
+#: Keys that set several shape traits at once; a trait's own key, if given, wins.
+SHAPE_SHORTHANDS: Dict[str, Tuple[str, ...]] = {
+    "edge": ("edge_m", "edge_n"),
+    "wide": ("wide_a", "wide_b", "wide_d"),
 }
 
 # The short reason codes, in validate()'s order (MxTdmScheduledReason).
@@ -720,13 +730,26 @@ class MxTdmScheduledSpec:
 
 
 def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
-    """A complete tuning dict: the defaults for missing keys; unknown keys are an error."""
+    """A complete tuning dict: the defaults for missing keys, the shorthands spread over their
+    traits; unknown keys are an error."""
     tuning = dict(tuning or {})
-    unknown = set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS)
+    unknown = (
+        set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS) - set(SHAPE_SHORTHANDS)
+    )
     if unknown:
         raise ValueError(f"unknown comp_tdm_scheduled tuning keys: {sorted(unknown)}")
     out = dict(TUNING_DEFAULTS)
     out.update(SHAPE_DEFAULTS)
+    for shorthand, traits in SHAPE_SHORTHANDS.items():
+        if shorthand in tuning:
+            # With every trait given (a normalized tuning, say) the shorthand would set nothing.
+            if all(trait in tuning for trait in traits):
+                raise ValueError(
+                    f"comp_tdm_scheduled tuning key {shorthand!r} given with all of "
+                    f"{list(traits)}: give one or the other"
+                )
+            value = tuning.pop(shorthand)
+            out.update({trait: value for trait in traits})
     out.update(tuning)
     out["cluster_dim"] = tuple(out["cluster_dim"])
     if len(out["cluster_dim"]) == 2:
@@ -744,8 +767,9 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
             f"comp_tdm_scheduled lds_buffers must be an integer: {buffers!r}"
         )
     out["lds_buffers"] = int(buffers)
-    out["edge"] = bool(out["edge"])
-    out["wide"] = bool(out["wide"])
+    for traits in SHAPE_SHORTHANDS.values():
+        for trait in traits:
+            out[trait] = bool(out[trait])
     return out
 
 
@@ -848,12 +872,16 @@ def instance_name_suffix(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> st
     parts the name already carries, then the shape traits that are not the defaults."""
     t = normalize_tuning(tuning)
     suffix = spec.tuning_name(with_shape_parts=False)
-    if not t["edge"]:
+    if not (t["edge_m"] or t["edge_n"]):
         suffix += "_noedge"
+    elif not (t["edge_m"] and t["edge_n"]):
+        suffix += "_noedgem" if t["edge_n"] else "_noedgen"
     if t["tail_steps"]:
         suffix += f"_tail{t['tail_steps']}"
-    if t["wide"]:
-        suffix += "_wide"
+    # _wide for all three operands, else _wide and the letters of those that are (_widea, ...).
+    wide = "".join(name[-1] for name in SHAPE_SHORTHANDS["wide"] if t[name])
+    if wide:
+        suffix += "_wide" if wide == "abd" else f"_wide{wide}"
     return suffix
 
 
@@ -896,12 +924,11 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
 def cpp_kernel_traits(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
     """The MxTdmScheduledGemmTraits<...> spelling of a tuning's shape traits."""
     t = normalize_tuning(tuning)
-    edge = "true" if t["edge"] else "false"
-    wide = "true" if t["wide"] else "false"
-    return (
-        f"ck_tile::MxTdmScheduledGemmTraits<{edge}, {edge}, {wide}, {wide}, {wide}, "
-        f"{t['tail_steps']}>"
+    flags = ", ".join(
+        "true" if t[key] else "false"
+        for key in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")
     )
+    return f"ck_tile::MxTdmScheduledGemmTraits<{flags}, {t['tail_steps']}>"
 
 
 __all__ = [
@@ -911,6 +938,7 @@ __all__ = [
     "Pad",
     "REASONS",
     "SHAPE_DEFAULTS",
+    "SHAPE_SHORTHANDS",
     "TUNING_DEFAULTS",
     "cpp_cluster_sequence",
     "cpp_kernel_traits",

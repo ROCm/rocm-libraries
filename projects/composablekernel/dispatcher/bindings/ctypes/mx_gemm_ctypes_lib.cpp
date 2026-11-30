@@ -422,8 +422,8 @@ int dispatcher_run_mx_gemm(const void* A,
         return -1;
     }
 
-    // C is always a non-packed output type (fp16/bf16), so c_bytes byte-copy back
-    // to the caller buffer is a 1:1 element copy.
+    // C is always a non-packed output type (fp16, bf16 or fp8), so c_bytes byte-copy
+    // back to the caller buffer is a 1:1 element copy.
     std::memcpy(C, c_m_n.mData.data(), c_bytes);
 
     if(time_ms)

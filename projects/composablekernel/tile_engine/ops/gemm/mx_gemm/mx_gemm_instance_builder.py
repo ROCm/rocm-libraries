@@ -30,6 +30,22 @@ GemmKernelBuilder, _validation_utils = _import_gemm_kernel_builder()
 GEMM_MX_PIPELINES_BY_ARCH = _validation_utils.GEMM_MX_PIPELINES_BY_ARCH
 TDM_SCHEDULED_PIPELINE = _validation_utils.MX_TDM_SCHEDULED_PIPELINE
 mx_tdm_scheduled = _validation_utils.load_mx_tdm_scheduled()
+#: The C types an MX builder takes: comp_tdm_scheduled writes each of them; the other MX
+#: pipelines write the default only (the shared tables list no other MX C type).
+MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
+#: The C type of an MX kernel when none is given.
+MX_DEFAULT_C_DATATYPE = "fp16"
+
+
+def mx_c_datatype_reason(pipeline, datatype, c_datatype):
+    """Why a pipeline cannot write c_datatype from datatype ("" if it can; None is the default C)."""
+    if c_datatype is None or c_datatype == MX_DEFAULT_C_DATATYPE:
+        return ""
+    if c_datatype not in MX_C_DATATYPES:
+        return f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
+    if pipeline == TDM_SCHEDULED_PIPELINE:
+        return ""
+    return f"{pipeline} does not write {c_datatype} from {datatype}"
 
 
 class MxGemmKernelBuilder(GemmKernelBuilder):
@@ -45,6 +61,7 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
         seed=None,
         tier=None,
         manifest_path=None,
+        c_datatype=None,
     ):
         super().__init__(
             kernel_name_prefix,
@@ -58,6 +75,18 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             tier=tier,
             manifest_path=manifest_path,
         )
+        # The parent takes only its overrides; an MX C type is checked per pipeline instead
+        # (mx_c_datatype_reason), and kernels of the pipelines that do not write it are dropped.
+        if c_datatype is not None and c_datatype != self._default_c_datatype():
+            if c_datatype not in MX_C_DATATYPES:
+                raise ValueError(
+                    f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
+                )
+            self.c_datatype = c_datatype
+
+    def _takes_c_datatype(self, pipeline):
+        """Whether a pipeline writes this builder's C type."""
+        return not mx_c_datatype_reason(pipeline, self.datatype, self.c_datatype)
 
     def _generate_trait_combinations(self):
         arch = self.gpu_target.split(":", 1)[0]
@@ -111,6 +140,8 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             self.max_instances = max_instances
         expanded = []
         for kernel in kernels:
+            if not self._takes_c_datatype(kernel["trait_combo"][0]):
+                continue
             if kernel["trait_combo"][0] != TDM_SCHEDULED_PIPELINE:
                 expanded.append({**kernel, "tuning": None})
                 continue
@@ -126,10 +157,14 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
     def _generate_kernel_instance(
         self, tile_config, trait_combo, validate=False, tuning=None
     ):
-        if self._normalize_trait_combo(trait_combo)[0] == TDM_SCHEDULED_PIPELINE:
+        pipeline = self._normalize_trait_combo(trait_combo)[0]
+        if pipeline == TDM_SCHEDULED_PIPELINE:
             return self._generate_scheduled_instance(tile_config, trait_combo, tuning)
         if tuning is not None and not mx_tdm_scheduled.is_default_tuning(tuning):
             raise ValueError(f"only {TDM_SCHEDULED_PIPELINE} takes a tuning")
+        reason = mx_c_datatype_reason(pipeline, self.datatype, self.c_datatype)
+        if reason:
+            raise ValueError(reason)
         return super()._generate_kernel_instance(tile_config, trait_combo, validate)
 
     def _generate_scheduled_instance(self, tile_config, trait_combo, tuning):

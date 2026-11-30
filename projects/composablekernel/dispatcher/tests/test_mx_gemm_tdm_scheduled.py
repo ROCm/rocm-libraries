@@ -39,6 +39,7 @@ for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX, _HOST_TEST):
 
 import gemm_validation_utils as vu  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
+import numpy as np  # noqa: E402
 import parity_cases  # noqa: E402
 import unified_mx_gemm_codegen as codegen  # noqa: E402
 
@@ -67,6 +68,48 @@ class TestTuning(unittest.TestCase):
         # TdmEpilogue stores E with no vector width.
         with self.assertRaises(ValueError):
             sched.normalize_tuning({"store_width": 1})
+
+    def test_shape_traits(self):
+        # edge and wide set every trait of theirs; a trait's own key wins over its shorthand.
+        t = sched.normalize_tuning({"edge": False, "wide": True})
+        self.assertEqual(
+            [t[k] for k in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")],
+            [False, False, True, True, True],
+        )
+        t = sched.normalize_tuning({"edge": False, "edge_n": True, "wide_a": 1})
+        self.assertEqual(
+            [t[k] for k in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")],
+            [False, True, True, False, False],
+        )
+        self.assertNotIn("edge", t)
+        self.assertNotIn("wide", t)
+        # A shorthand given with every one of its traits would set nothing: refused.
+        with self.assertRaisesRegex(ValueError, "give one or the other"):
+            sched.normalize_tuning({**sched.normalize_tuning({}), "edge": False})
+        with self.assertRaisesRegex(ValueError, "give one or the other"):
+            sched.normalize_tuning(
+                {"wide": True, "wide_a": False, "wide_b": False, "wide_d": True}
+            )
+        spec = sched.spec_from_tile(TILE, {}, out_dtype="fp16")
+        for tuning, suffix, traits in (
+            ({}, "_c4x4", "true, true, false, false, false"),
+            ({"edge": False}, "_c4x4_noedge", "false, false, false, false, false"),
+            ({"edge_m": False}, "_c4x4_noedgem", "false, true, false, false, false"),
+            ({"edge_n": False}, "_c4x4_noedgen", "true, false, false, false, false"),
+            ({"wide": True}, "_c4x4_wide", "true, true, true, true, true"),
+            ({"wide_a": True}, "_c4x4_widea", "true, true, true, false, false"),
+            (
+                {"edge_n": False, "wide_a": True, "wide_d": True},
+                "_c4x4_noedgen_widead",
+                "true, false, true, false, true",
+            ),
+        ):
+            with self.subTest(tuning=tuning):
+                self.assertEqual(sched.instance_name_suffix(spec, tuning), suffix)
+                self.assertEqual(
+                    sched.cpp_kernel_traits(spec, tuning),
+                    f"ck_tile::MxTdmScheduledGemmTraits<{traits}, 0>",
+                )
 
     def test_lds_buffers_must_be_an_integer(self):
         # 3.0 is 3; a fraction, a string or a bool is refused, not truncated to a count.
@@ -308,8 +351,12 @@ class TestParity(unittest.TestCase):
             with self.subTest(row=row["name"]):
                 spec = parity_cases.row_spec(row)
                 t = sched.normalize_tuning(row["tuning"])
-                self.assertTrue(t["edge"] or not (spec.edge_m or spec.edge_n))
-                self.assertEqual(t["wide"], spec.wide_a or spec.wide_b or spec.wide_d)
+                self.assertTrue(t["edge_m"] or not spec.edge_m)
+                self.assertTrue(t["edge_n"] or not spec.edge_n)
+                for trait in sched.SHAPE_SHORTHANDS["wide"]:
+                    self.assertTrue(t[trait] or not getattr(spec, trait), trait)
+                wide = [t[trait] for trait in sched.SHAPE_SHORTHANDS["wide"]]
+                self.assertEqual(any(wide), spec.wide_a or spec.wide_b or spec.wide_d)
                 self.assertEqual(t["tail_steps"], spec.tail_steps)
 
     def test_enum_matches_reasons(self):
@@ -923,6 +970,91 @@ class TestDispatcher(unittest.TestCase):
                 self.assertTrue(cfg.is_valid())
                 name = codegen.kernel_name(cfg.to_codegen_config())
                 self.assertTrue(name.endswith(suffix), name)
+
+    def test_c_datatype(self):
+        base = "mx_gemm_fp4_rcr_comp_tdm_scheduled_tdm_intrawave_False_False_False_False_256x256x512_2x2x1_32x16x128"
+        # fp16 is the default: no suffix. comp_tdm_scheduled writes every C type.
+        self.assertEqual(codegen.kernel_name(_cfg(c_datatype="fp16")), base + "_c4x4")
+        for c, cpp in (("bf16", "ck_tile::bf16_t"), ("fp8", "ck_tile::fp8_t")):
+            with self.subTest(c=c):
+                cfg = _cfg(c_datatype=c, cluster_dim=[2, 2])
+                self.assertEqual(codegen.kernel_name(cfg), f"{base}_c{c}_c2x2")
+                with tempfile.TemporaryDirectory() as out:
+                    header = codegen.generate_kernel(Path(out), cfg).read_text()
+                self.assertIn(f"using CDataType = {cpp};", header)
+                kcfg = _kernel_config(c_datatype=c, tuning={"cluster_dim": (2, 2)})
+                self.assertTrue(
+                    codegen.kernel_name(kcfg.to_codegen_config()).endswith(
+                        f"_c{c}_c2x2"
+                    )
+                )
+                self.assertTrue(kcfg._fallback_name().endswith(f"_c{c}_c2x2"))
+        with self.assertRaisesRegex(ValueError, "c_datatype must be one of"):
+            codegen.kernel_name(_cfg(c_datatype="fp32"))
+        # The other pipelines write fp16 only.
+        other = {"pipeline": "comp_tdm", "tile_config": {**TILE, "warp_tile_m": 16}}
+        for dtype in ("fp4", "fp8"):
+            with self.assertRaisesRegex(
+                ValueError, f"does not write bf16 from {dtype}"
+            ):
+                codegen.kernel_name(_cfg(datatype=dtype, c_datatype="bf16", **other))
+        # A sweep drops the kernels of pipelines that do not write the C type.
+        path = _MX / "configs" / "bridge_ci_config_gfx1250.json"
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4", c_datatype="bf16")
+        self.assertTrue(cfgs)
+        self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
+        self.assertTrue(all("_cbf16" in c.name for c in cfgs))
+
+    def test_runner_takes_the_library_c_type(self):
+        self.assertEqual(mx.library_c_dtype("mx_gemm_fp4_..._16x16x128_c4x4"), "fp16")
+        self.assertEqual(mx.library_c_dtype("mx_gemm_..._16x16x128_cbf16_c2x2"), "bf16")
+        self.assertEqual(mx.library_c_dtype("mx_gemm_..._16x16x128_cfp8"), "fp8")
+
+        class FakeLib:
+            def __init__(self, so_path, *args, **kwargs):
+                pass
+
+            def kernel_name(self):
+                return "mx_gemm_fp4_..._16x16x128_cbf16_c2x2"
+
+        with mock.patch.object(mx, "MxGemmDispatcherLib", FakeLib):
+            self.assertEqual(
+                mx.GpuMxGemmRunner("x.so", dtype="fp4", arch="gfx1250").c_dtype, "bf16"
+            )
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                mx.GpuMxGemmRunner("x.so", dtype="fp4", arch="gfx1250", c_dtype="fp16")
+        self.assertEqual(mx.round_to_c(np.float32([1.5]), None).dtype, np.float16)
+
+    def test_c_rounding(self):
+        # bf16: to nearest, ties to even.
+        x = np.array([1 + 2**-8, 1 + 3 * 2**-8, -(1 + 2**-7), 3.0], dtype=np.float32)
+        self.assertEqual(
+            mx.round_to_bf16(x).tolist(), [1.0, 1 + 2**-6, -(1 + 2**-7), 3.0]
+        )
+        self.assertEqual(
+            mx.bf16_bits_to_float(np.array([0x3F80, 0xC040], np.uint16)).tolist(),
+            [1.0, -3.0],
+        )
+        # e4m3: every finite code decodes to a value round_to_fp8_e4m3 keeps; ties go to even;
+        # magnitudes past 448 saturate.
+        codes = np.arange(256, dtype=np.uint8)
+        vals = mx.decode_fp8_e4m3(codes)
+        finite = np.isfinite(vals)
+        self.assertEqual(int(np.count_nonzero(~finite)), 2)
+        self.assertTrue(
+            np.array_equal(mx.round_to_fp8_e4m3(vals[finite]), vals[finite])
+        )
+        self.assertEqual(
+            mx.decode_fp8_e4m3(np.array([0x01, 0x08, 0x7E, 0xFE], np.uint8)).tolist(),
+            [2.0**-9, 2.0**-6, 448.0, -448.0],
+        )
+        self.assertEqual(
+            mx.round_to_fp8_e4m3(
+                np.array([1.0625, 1.1875, 500.0, -1e6, 2.0**-10], np.float32)
+            ).tolist(),
+            [1.0, 1.25, 448.0, -448.0, 0.0],
+        )
+        self.assertEqual(mx.round_to_c(np.float32([1.5]), "fp16").dtype, np.float16)
 
     def test_tuning_config(self):
         path = _MX / "configs" / "comp_tdm_scheduled_tuning_gfx1250.json"

@@ -27,9 +27,12 @@
         "interleave_lds_regions": {"values": [true, false]},
         "lds_buffers": {"values": [2, 3]},
         "group_lds_reads": {"values": [false]},
-        "edge": {"values": [true]},
+        "edge_m": {"values": [true]},
+        "edge_n": {"values": [true]},
         "tail_steps": {"values": [0]},
-        "wide": {"values": [false]}
+        "wide_a": {"values": [false]},
+        "wide_b": {"values": [false]},
+        "wide_d": {"values": [false]}
     },
     "k_block_per_cu": 1
 }

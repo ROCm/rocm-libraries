@@ -24,7 +24,9 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
   fp8 : ck_tile::fp8_t  == float8_e4m3_t (OCP e4m3, bias 7, on gfx950/gfx1250)
   fp4 : ck_tile::pk_fp4_t == pk_float4_e2m1_t (two e2m1 values packed per byte;
         low nibble = even-K element, high nibble = odd-K element)
-  C   : ck_tile::fp16_t
+  C   : ck_tile::fp16_t by default; c_datatype bf16 (ck_tile::bf16_t) or fp8 (OCP e4m3,
+        saturating at 448) for the pipelines that write them (every C type for
+        comp_tdm_scheduled)
   scale: ck_tile::e8m0_t (biased exponent, byte e decodes to 2^(e-127); 127 == 1.0)
 """
 
@@ -41,6 +43,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -105,6 +108,14 @@ SCALE_BLOCK = 32
 
 # e8m0 byte for scale == 1.0 (2^(127-127)).
 E8M0_ONE = 127
+
+#: The C types (MxGemmKernelConfig.c_datatype; fp16 is the default).
+C_DTYPES = ("fp16", "bf16", "fp8")
+#: The numpy buffer the kernel writes C into: bf16 and fp8 as their raw bits.
+_C_BUFFER_DTYPES = {"fp16": np.float16, "bf16": np.uint16, "fp8": np.uint8}
+#: --verify's default tolerance (max|out - ref| / max|ref|) for a C type whose rounding step
+#: exceeds the sweep's default: one e4m3 step at the largest magnitude for fp8.
+C_DTYPE_VERIFY_TOL = {"fp8": 0.125}
 
 # =============================================================================
 # fp4 (e2m1) exact value grid, byte codes match pk_fp4 e2m1_to_fp32_table.
@@ -257,6 +268,7 @@ def float_to_e8m0(scale) -> np.ndarray:
 @dataclass
 class MxGemmKernelConfig:
     datatype: str = "fp8"  # fp8 | fp4
+    c_datatype: Optional[str] = None  # None (fp16) | fp16 | bf16 | fp8
     layout: str = "rcr"  # a/b/c ; only rcr supported by mx_gemm
     gpu_target: Optional[str] = None
     pipeline: Optional[str] = None
@@ -280,7 +292,8 @@ class MxGemmKernelConfig:
     k_block_per_cu: int = 1
 
     # comp_tdm_scheduled only: the tuning knobs and the instance's shape traits (keys of
-    # mx_tdm_scheduled.TUNING_DEFAULTS / SHAPE_DEFAULTS; missing keys take the defaults).
+    # mx_tdm_scheduled.TUNING_DEFAULTS / SHAPE_DEFAULTS, or the SHAPE_SHORTHANDS edge and
+    # wide; missing keys take the defaults).
     tuning: Optional[Dict[str, Any]] = None
 
     # cached name so we do not re-shell the codegen repeatedly.
@@ -308,6 +321,7 @@ class MxGemmKernelConfig:
         )
         return {
             **tuning,
+            **({"c_datatype": self.c_datatype} if self.c_datatype else {}),
             "datatype": self.datatype,
             "layout": self.layout,
             "gpu_target": arch,
@@ -407,6 +421,8 @@ class MxGemmKernelConfig:
         parts.append(f"{self.warp_m}x{self.warp_n}x{self.warp_k}")
         parts.append(f"{self.warp_tile_m}x{self.warp_tile_n}x{self.warp_tile_k}")
         name = "_".join(parts)
+        if self.c_datatype and self.c_datatype != "fp16":
+            name += f"_c{self.c_datatype}"
         if pipeline == "comp_tdm_scheduled":
             name += self._fallback_tuning_suffix()
         return name
@@ -434,7 +450,7 @@ class MxGemmKernelConfig:
                 self.tuning,
                 self.datatype,
                 self.datatype,
-                sched.TE_OUT_DTYPES["fp16"],
+                sched.TE_OUT_DTYPES[self.c_datatype or "fp16"],
             )
             return sched.instance_name_suffix(spec, self.tuning)
         except Exception:  # noqa: BLE001
@@ -714,13 +730,82 @@ def dequantize_fp4_packed(packed: np.ndarray, K: int) -> np.ndarray:
 # =============================================================================
 
 
-def mx_gemm_reference(A_deq, B_deq, scale_a_byte, scale_b_byte, prob: MxGemmProblem):
+def round_to_bf16(x) -> np.ndarray:
+    """float32 values rounded to bf16 (to nearest, ties to even), as float32."""
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32).astype(np.uint64)
+    u = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16
+    return u.astype(np.uint32).view(np.float32)
+
+
+def bf16_bits_to_float(bits) -> np.ndarray:
+    """Raw bf16 bits (uint16) -> float32 values, preserving shape."""
+    b = np.ascontiguousarray(bits, dtype=np.uint16).astype(np.uint32)
+    return (b << 16).view(np.float32)
+
+
+def round_to_fp8_e4m3(x) -> np.ndarray:
+    """float32 values rounded to OCP e4m3 (to nearest, ties to even, saturating at 448), as
+    float32: a step of 2^(e - 3) in the binade of 2^e, 2^-9 below 2^-6."""
+    x = np.asarray(x, dtype=np.float32)
+    a = np.minimum(np.abs(x), np.float32(448.0))
+    e = np.floor(np.log2(np.maximum(a, np.float32(2.0**-6))))
+    step = np.exp2(e - 3).astype(np.float32)
+    q = np.minimum(np.round(a / step) * step, np.float32(448.0))
+    return np.copysign(q, x).astype(np.float32)
+
+
+def decode_fp8_e4m3(bytes_arr) -> np.ndarray:
+    """Raw OCP e4m3 bytes (uint8) -> float32 values, every code (0x7F and 0xFF are NaN)."""
+    b = np.asarray(bytes_arr, dtype=np.uint8).astype(np.int32)
+    exp = (b >> 3) & 0xF
+    man = (b & 0x7).astype(np.float32)
+    mag = np.where(
+        exp == 0, man / 8.0 * 2.0**-6, (1.0 + man / 8.0) * np.exp2(exp - 7.0)
+    )
+    mag = np.where((exp == 15) & (man == 7), np.nan, mag)
+    return np.where(b >> 7, -mag, mag).astype(np.float32)
+
+
+def round_to_c(C, c_dtype: Optional[str] = "fp16") -> np.ndarray:
+    """float32 C rounded as the kernel stores it: float16 for fp16 (or None, the default C),
+    else float32 values on the C type's grid."""
+    c_dtype = c_dtype or "fp16"
+    if c_dtype == "fp16":
+        return np.asarray(C, dtype=np.float32).astype(np.float16)
+    if c_dtype == "bf16":
+        return round_to_bf16(C)
+    if c_dtype == "fp8":
+        return round_to_fp8_e4m3(C)
+    raise ValueError(f"c_dtype must be one of {C_DTYPES}, got {c_dtype!r}")
+
+
+def decode_c(buffer, c_dtype: Optional[str] = "fp16") -> np.ndarray:
+    """The kernel's C buffer as values: the float16 buffer itself for fp16 (or None), else
+    float32."""
+    c_dtype = c_dtype or "fp16"
+    if c_dtype == "fp16":
+        return buffer
+    if c_dtype == "bf16":
+        return bf16_bits_to_float(buffer)
+    if c_dtype == "fp8":
+        return decode_fp8_e4m3(buffer)
+    raise ValueError(f"c_dtype must be one of {C_DTYPES}, got {c_dtype!r}")
+
+
+def mx_gemm_reference(
+    A_deq,
+    B_deq,
+    scale_a_byte,
+    scale_b_byte,
+    prob: MxGemmProblem,
+    c_dtype: Optional[str] = "fp16",
+):
     """C[m,n] = sum_kb sa[m,kb]*sb[n,kb] * sum_{j in block} A[m,kb*32+j]*B[kb*32+j,n].
 
     A_deq: [M,K] dequantized floats (logical, unscaled A values).
     B_deq: [K,N] dequantized floats (logical, unscaled B values).
     scale_a_byte: e8m0 bytes [M, K/32] ; scale_b_byte: e8m0 bytes [N, K/32].
-    Accumulated in fp32, returned as fp16 (kernel output dtype).
+    Accumulated in fp32, rounded to the C type (round_to_c: fp16 as float16).
     """
     M, N, K = prob.M, prob.N, prob.K
     nkb = prob.scale_k
@@ -735,7 +820,7 @@ def mx_gemm_reference(A_deq, B_deq, scale_a_byte, scale_b_byte, prob: MxGemmProb
     A_scaled = A * sa_k  # [M, K]
     B_scaled = (B.T * sb_k).T  # [K, N]
     C = A_scaled.astype(np.float32) @ B_scaled.astype(np.float32)  # [M, N]
-    return C.astype(np.float16)
+    return round_to_c(C, c_dtype)
 
 
 # =============================================================================
@@ -743,18 +828,39 @@ def mx_gemm_reference(A_deq, B_deq, scale_a_byte, scale_b_byte, prob: MxGemmProb
 # =============================================================================
 
 
+def library_c_dtype(kernel_name: str) -> str:
+    """The C type of a kernel from its name's _c<type> token (the codegen's non-default C
+    suffix), else fp16."""
+    match = re.search(r"_c(bf16|fp8)(?=_|$)", kernel_name)
+    return match.group(1) if match else "fp16"
+
+
 class GpuMxGemmRunner:
-    def __init__(self, so_path: Path, dtype: str = "fp8", arch: Optional[str] = None):
+    def __init__(
+        self,
+        so_path: Path,
+        dtype: str = "fp8",
+        arch: Optional[str] = None,
+        c_dtype: Optional[str] = None,
+    ):
         # The fp8 numpy reference (quantize_fp8/dequantize_fp8) emits OCP e4m3
         # bytes; that only matches the device when the lib was compiled with
         # CK_TILE_USE_OCP_FP8 == 1 (the gfx950 default). Guard loudly so an
         # FNUZ arch can't silently diverge from the reference.
         arch = arch or _get_arch()
-        if dtype == "fp8":
-            assert_fp8_ocp_supported(arch)
         self._lib = MxGemmDispatcherLib(so_path)
+        # The C type the library was built with: its kernel name's _c<type> token (none for
+        # fp16). A c_dtype given must match it: the library writes M * N elements of its type.
+        built = library_c_dtype(self._lib.kernel_name())
+        if c_dtype is not None and c_dtype != built:
+            raise ValueError(
+                f"c_dtype {c_dtype!r} does not match the library's C type {built!r}"
+            )
+        if dtype == "fp8" or built == "fp8":
+            assert_fp8_ocp_supported(arch)
         self.dtype = dtype
         self.arch = arch
+        self.c_dtype = built
 
     @property
     def kernel_name(self) -> str:
@@ -792,13 +898,17 @@ class GpuMxGemmRunner:
         return A_deq, B_deq, A_bytes, B_bytes, sa_bytes, sb_bytes
 
     def run(self, prob: MxGemmProblem, A_bytes, B_bytes, sa_bytes, sb_bytes):
-        C = np.zeros((prob.M, prob.N), dtype=np.float16)
+        """C as values: float16 for an fp16 C, else float32 (decode_c)."""
+        C = np.zeros((prob.M, prob.N), dtype=_C_BUFFER_DTYPES[self.c_dtype])
         t = self._lib.run(A_bytes, B_bytes, C, sa_bytes, sb_bytes, prob)
-        return MxGemmResult(C=C, time_ms=t, kernel_name=self.kernel_name)
+        return MxGemmResult(
+            C=decode_c(C, self.c_dtype), time_ms=t, kernel_name=self.kernel_name
+        )
 
-    @staticmethod
-    def reference(A_deq, B_deq, sa_bytes, sb_bytes, prob: MxGemmProblem):
-        return mx_gemm_reference(A_deq, B_deq, sa_bytes, sb_bytes, prob)
+    def reference(self, A_deq, B_deq, sa_bytes, sb_bytes, prob: MxGemmProblem):
+        return mx_gemm_reference(
+            A_deq, B_deq, sa_bytes, sb_bytes, prob, c_dtype=self.c_dtype
+        )
 
 
 # =============================================================================
@@ -1010,12 +1120,14 @@ def expand_mx_sweep(
     layout: str = "rcr",
     max_instances: Optional[int] = None,
     seed: Optional[int] = None,
+    c_datatype: Optional[str] = None,
 ) -> List[MxGemmKernelConfig]:
     """TE JSON sweep config -> [MxGemmKernelConfig].
 
     Enumerates with the Old-TE MxGemmKernelBuilder (the validated and sampled
     list its CMake --list_kernels step builds), so a bridge sweep runs exactly
     the kernels of an Old-TE build of the same JSON, dtype and max_instances.
+    c_datatype (None: fp16) drops the kernels whose pipeline does not write it.
     """
     config_path = Path(config_path)
     if not config_path.is_file():
@@ -1032,6 +1144,7 @@ def expand_mx_sweep(
             config_json=str(config_path),
             max_instances=max_instances,
             seed=seed,
+            c_datatype=c_datatype,
         )
         kernels = builder._get_sampled_kernel_list()
     k_block_per_cu = int(builder.config.get("k_block_per_cu", 1))
@@ -1043,6 +1156,7 @@ def expand_mx_sweep(
         )
         cfg = MxGemmKernelConfig(
             datatype=dtype,
+            c_datatype=c_datatype,
             layout=layout,
             gpu_target=arch,
             pipeline=pipeline,

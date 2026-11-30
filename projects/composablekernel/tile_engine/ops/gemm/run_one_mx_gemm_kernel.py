@@ -5,8 +5,8 @@
 
 Speaks the run_one_gemm_kernel.py protocol (stdin JSON in, one JSON line per
 kernel out) so mx_gemm_full_benchmark.py reuses the gemm_full_benchmark.py
-Phase 3 runner. The payload also carries top-level ``dtype`` (fp4 | fp8) and
-``arch``.
+Phase 3 runner. The payload also carries top-level ``dtype`` (fp4 | fp8), ``c_dtype``
+(fp16, the default, bf16 or fp8: the C type the kernels were built with) and ``arch``.
 
 The payload's ``init`` picks the inputs. ``grid`` (default): grid-exact fp4/fp8
 values with random e8m0 block scales. ``trig`` (fp4 only): example 56's default
@@ -36,11 +36,13 @@ import numpy as np  # noqa: E402
 # Scale bytes 124..129 are 2^-3..2^2: exercises the scales without overflowing
 # the fp16 output.
 SCALE_BYTES = (124, 130)
+# For an fp8 C, 122..127 (2^-5..2^0) keep the outputs under e4m3's 448, where it saturates.
+FP8_C_SCALE_BYTES = (122, 128)
 
 # Midpoints between consecutive E2M1 magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6.
 _E2M1_MIDPOINTS = np.array([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0], dtype=np.float32)
 
-# (M, N, K, dtype, init) -> [A_deq | None, B_deq | None, A, B, scale_a, scale_b,
+# (M, N, K, dtype, c_dtype, init) -> [A_deq | None, B_deq | None, A, B, scale_a, scale_b,
 # (ref, denom) | None]; trig inputs dequantize only for --verify.
 _inputs = {}
 
@@ -67,7 +69,7 @@ def _trig_fp4(rng, rows, K, use_cos):
 
 
 def _inputs_for(runner, prob, init):
-    key = (prob.M, prob.N, prob.K, runner.dtype, init)
+    key = (prob.M, prob.N, prob.K, runner.dtype, runner.c_dtype, init)
     if key not in _inputs:
         if init == "trig":
             if runner.dtype != "fp4":
@@ -79,20 +81,23 @@ def _inputs_for(runner, prob, init):
         else:
             a_deq, b_deq, a, b, sa, sb = runner.make_inputs(prob, seed=42)
             rng = np.random.default_rng(43)
-            sa[:] = rng.integers(*SCALE_BYTES, size=sa.shape, dtype=np.uint8)
-            sb[:] = rng.integers(*SCALE_BYTES, size=sb.shape, dtype=np.uint8)
+            scales = FP8_C_SCALE_BYTES if runner.c_dtype == "fp8" else SCALE_BYTES
+            sa[:] = rng.integers(*scales, size=sa.shape, dtype=np.uint8)
+            sb[:] = rng.integers(*scales, size=sb.shape, dtype=np.uint8)
         _inputs[key] = [a_deq, b_deq, a, b, sa, sb, None]
     return _inputs[key]
 
 
-def _run_one(idx, item, dtype, arch, verify, verify_tol, init="grid"):
+def _run_one(idx, item, dtype, arch, verify, verify_tol, init="grid", c_dtype="fp16"):
     kernel_name = item.get("kernel_name", "unknown")
     out = {"idx": idx, "kernel": kernel_name}
     try:
         p = item["problem"]
         prob = MxGemmProblem(int(p["M"]), int(p["N"]), int(p["K"]))
         # CRITICAL: load the library ONLY inside this subprocess.
-        runner = GpuMxGemmRunner(item["so_path"], dtype=dtype, arch=arch)
+        runner = GpuMxGemmRunner(
+            item["so_path"], dtype=dtype, arch=arch, c_dtype=c_dtype
+        )
         cached = _inputs_for(runner, prob, init)
         a_deq, b_deq, a, b, sa, sb, ref = cached
         try:
@@ -120,7 +125,14 @@ def _run_one(idx, item, dtype, arch, verify, verify_tol, init="grid"):
                 r = runner.reference(a_deq, b_deq, sa, sb, prob).astype(np.float32)
                 ref = cached[6] = (r, float(np.max(np.abs(r))) or 1.0)
             max_rel = float(np.max(np.abs(got - ref[0])) / ref[1])
-            out.update(max_rel=max_rel, verified=bool(max_rel <= verify_tol))
+            verified = max_rel <= verify_tol
+            if runner.c_dtype == "fp8":
+                # Each element within one e4m3 step (2^(e - 3), 2^-9 below 2^-6) of the
+                # reference, at the larger of the two magnitudes.
+                mag = np.maximum(np.maximum(np.abs(got), np.abs(ref[0])), 2.0**-6)
+                step = np.exp2(np.floor(np.log2(mag)) - 3)
+                verified = verified and bool(np.all(np.abs(got - ref[0]) <= step))
+            out.update(max_rel=max_rel, verified=bool(verified))
     except Exception as e:
         out.update(ok=False, error=str(e))
     print(json.dumps(out), flush=True)
@@ -146,6 +158,7 @@ def main():
             bool(d.get("verify", False)),
             float(d.get("verify_tol", 2e-2)),
             d.get("init", "grid"),
+            d.get("c_dtype", "fp16"),
         )
 
 

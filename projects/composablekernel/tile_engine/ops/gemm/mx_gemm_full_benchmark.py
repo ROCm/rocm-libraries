@@ -41,6 +41,8 @@ _CONFIG_DIR = _THIS_DIR / "mx_gemm" / "configs"
 import gemm_full_benchmark as gfb  # noqa: E402  (also sets up sys.path)
 from dispatcher_common import normalize_arch  # noqa: E402
 from mx_gemm_utils import (  # noqa: E402
+    C_DTYPE_VERIFY_TOL,
+    C_DTYPES,
     _get_arch,
     expand_mx_sweep,
     setup_multiple_mx_gemm_dispatchers,
@@ -73,6 +75,13 @@ def main():
         help="gfx950 or gfx1250. Auto-detected via rocminfo when omitted.",
     )
     parser.add_argument("--dtype", default="fp4", choices=SUPPORTED_DTYPES)
+    parser.add_argument(
+        "--c-dtype",
+        default="fp16",
+        choices=C_DTYPES,
+        help="C type of the kernels (default fp16); the kernels of pipelines that do not "
+        "write it are left out (comp_tdm_scheduled writes every one)",
+    )
     parser.add_argument(
         "--problems",
         default=str(EXAMPLE_PROBLEMS),
@@ -124,8 +133,9 @@ def main():
     parser.add_argument(
         "--verify-tol",
         type=float,
-        default=gfb.DEFAULT_VERIFY_TOL,
-        help=f"Relative tolerance for --verify (default {gfb.DEFAULT_VERIFY_TOL})",
+        default=None,
+        help=f"Relative tolerance for --verify (default {gfb.DEFAULT_VERIFY_TOL}; "
+        f"for an fp8 C, {C_DTYPE_VERIFY_TOL['fp8']}: one e4m3 step at the largest value)",
     )
     parser.add_argument(
         "--init",
@@ -141,6 +151,8 @@ def main():
         help="Run Phase 1 only (compile all kernels, skip benchmarking)",
     )
     args = parser.parse_args()
+    if args.verify_tol is None:
+        args.verify_tol = C_DTYPE_VERIFY_TOL.get(args.c_dtype, gfb.DEFAULT_VERIFY_TOL)
 
     arch = normalize_arch(args.arch) if args.arch else _get_arch()
     config_paths = resolve_configs(args.configs, arch)
@@ -155,7 +167,7 @@ def main():
     print("Phase 1: Compile MX GEMM kernels")
     print(f"{'=' * 80}")
     print(f"  Configs: {', '.join(map(str, config_paths))}")
-    print(f"  Arch: {arch}  Dtype: {args.dtype}  Layout: rcr")
+    print(f"  Arch: {arch}  Dtype: {args.dtype}  C: {args.c_dtype}  Layout: rcr")
 
     all_configs = []
     for cfg_path in config_paths:
@@ -166,6 +178,7 @@ def main():
                 dtype=args.dtype,
                 max_instances=args.max_instances,
                 seed=args.seed,
+                c_datatype=args.c_dtype,
             )
         )
     if args.max_kernels > 0:
@@ -173,7 +186,9 @@ def main():
 
     print(f"  Expanded configs: {len(all_configs)}")
     if not all_configs:
-        print(f"  ERROR: 0 configs expanded for {args.dtype} on {arch}")
+        print(
+            f"  ERROR: 0 configs expanded for {args.dtype} with a {args.c_dtype} C on {arch}"
+        )
         return 1
     print(f"  Build workers: {args.workers}")
 
@@ -228,7 +243,12 @@ def main():
         _THIS_DIR / "run_one_mx_gemm_kernel.py",
         base_env,
         csv_path,
-        extra={"dtype": args.dtype, "arch": arch, "init": args.init},
+        extra={
+            "dtype": args.dtype,
+            "c_dtype": args.c_dtype,
+            "arch": arch,
+            "init": args.init,
+        },
     )
     gfb.print_summary(build_time, stats, devices, csv_path)
     if n_build_fail:
