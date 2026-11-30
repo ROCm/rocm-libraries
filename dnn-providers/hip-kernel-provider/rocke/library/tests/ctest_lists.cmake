@@ -299,6 +299,7 @@ set(_ROCKE_LIBRARY_PAGED_DECODE_CPU_RELPATHS
     "tests/library/tests/test_attention_kv_loader.py"
     "tests/library/tests/test_attention_paged_bounds.py"
     "tests/library/tests/test_decode_numeric_support.py"
+    "tests/library/tests/test_decode_reference.py"
     "tests/library/tests/test_paged_feature_admission.py"
     "tests/library/tests/test_paged_kv_decode.py"
     "tests/library/tests/test_paged_metadata_containment.py"

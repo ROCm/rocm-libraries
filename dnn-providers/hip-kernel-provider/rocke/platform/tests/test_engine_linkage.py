@@ -776,6 +776,7 @@ def test_installed_paged_decode_cohort_is_disjoint_and_enrolled(
         "test_attention_kv_loader.py",
         "test_attention_paged_bounds.py",
         "test_decode_numeric_support.py",
+        "test_decode_reference.py",
         "test_paged_feature_admission.py",
         "test_paged_kv_decode.py",
         "test_paged_metadata_containment.py",
