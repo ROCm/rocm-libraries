@@ -122,7 +122,6 @@ from rocke.core.codegen_policy import (
     normalize_scheduler_strategy,
 )
 from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
-
 from rocke.helpers.attention_band import AttnRuntimeBounds
 from rocke.helpers.spec import (
     non_default_fields,
@@ -144,7 +143,11 @@ from kernels.common._attention_bwd_band import (
     RuntimeBand,
     dkv_store_rule,
 )
-from kernels.common._attention_bwd_caps import BWD_BARRIER_FENCE
+from kernels.common._attention_bwd_caps import (
+    AGPR_ASM_TAIL_NOP,
+    BWD_BARRIER_FENCE,
+    check_asm_tail_nop,
+)
 from kernels.common._attention_bwd_body import (
     DEFAULT_G4_SLICING,
     DEFAULT_STAGE_ORDER,
@@ -162,7 +165,7 @@ from kernels.common._attention_bwd_body import (
     StatsView,
 )
 from kernels.common._attention_bwd_counted import COUNTED_ISSUES, StagedStep
-from kernels.common._attention_bwd_frag import ir_type
+from kernels.common._attention_bwd_frag import c_quad_transposable, ir_type
 from kernels.common._attention_bwd_gemm import lane_and_wave
 from kernels.common._attention_bwd_lds import (
     DKV_EPILOGUES,
@@ -191,7 +194,12 @@ from kernels.common._attention_bwd_tiles import (
     kv_operand_split,
     natural_grids,
 )
-from kernels.common._attention_bwd_valu import BF16_CASTS, BWD_EXP2S, STATS_VECS
+from kernels.common._attention_bwd_valu import (
+    BF16_CASTS,
+    BWD_EXP2S,
+    STATS_VECS,
+    check_stats_vec_layout,
+)
 from kernels.common._attention_bwd_worklist import (
     WorkList,
     XcdRemap,
@@ -827,8 +835,6 @@ def _canonical_asm_knobs(spec: "AttnBwdSpec") -> "AttnBwdSpec":
     ``"k_step"`` cluster: the resolved spec, its kernel name and its IR are
     those of the default.
     """
-    from kernels.common._attention_bwd_caps import AGPR_ASM_TAIL_NOP
-
     if spec.agpr_route != "asm_g13" or spec.atom_g13 is None:
         return spec
     # the asm GEMMs: G1 / G3 (K = kM0), and G0 / G2 (K = D) under s_in_agpr
@@ -1888,14 +1894,13 @@ def validate_attn_bwd_spec(
                 raise ValueError(
                     f"lds_swizzle {buf}={val}: DMA buffers read by tr_read need 'xor'"
                 )
-    if s.dkv_cell_vec != 1:
-        from kernels.common._attention_bwd_frag import c_quad_transposable
-
-        if not c_quad_transposable(BwdTileGeometry.from_spec(s, arch).g1.op):
-            raise ValueError(
-                f"dkv_cell_vec={s.dkv_cell_vec} needs a G1 / G3 C layout whose "
-                f"lane quads hold 4 consecutive columns of 4 rows (not on {arch})"
-            )
+    if s.dkv_cell_vec != 1 and not c_quad_transposable(
+        BwdTileGeometry.from_spec(s, arch).g1.op
+    ):
+        raise ValueError(
+            f"dkv_cell_vec={s.dkv_cell_vec} needs a G1 / G3 C layout whose "
+            f"lane quads hold 4 consecutive columns of 4 rows (not on {arch})"
+        )
     if s.slab_carry:
         if s.q_rotate:
             raise ValueError(
@@ -1998,8 +2003,6 @@ def validate_attn_bwd_spec(
             # the s_nop after each asm cluster must cover the ISA's MFMA result
             # wait states (G1 and G3 share the atom_g13 atom; with s_in_agpr
             # G0 / G2 are asm clusters on the atom_g02 atom too)
-            from kernels.common._attention_bwd_caps import check_asm_tail_nop
-
             check_asm_tail_nop(arch, s.dtype, _atom_k(s.atom_g13), s.asm_tail_nop)
             if s.s_in_agpr:
                 check_asm_tail_nop(arch, s.dtype, _atom_k(s.atom_g02), s.asm_tail_nop)
@@ -2110,8 +2113,6 @@ def validate_attn_bwd_spec(
                 "waves_per_eu=2 needs the register estimate <= half the file"
             )
     if s.stats_vec != 1:
-        from kernels.common._attention_bwd_valu import check_stats_vec_layout
-
         if not mfma:
             raise ValueError(f"stats_vec={s.stats_vec} is built for MFMA targets only")
         # the lane's C rows must form runs of stats_vec consecutive rows

@@ -75,7 +75,7 @@ Repeated spec/grid/epilogue code that should be a shared helper.
 
 ## PERF section
 
-### Unified-attention drift (gfx950): ~25-40% slower than README
+### Unified-attention drift (gfx950): slower than README
 - **Status: ENVIRONMENT / BASELINE — not a code regression.** Do not "fix" kernels.
 - **Drift is real & repeatable** (not box noise): with warmup>=10, iters>=30 on
   torch's stream (same HIP-event timer as README), CK latency is rock-stable

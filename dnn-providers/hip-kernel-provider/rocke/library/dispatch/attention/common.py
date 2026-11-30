@@ -234,12 +234,12 @@ class AttentionRequest(OperatorRequest):
         # without each site re-normalizing (and disagreeing about how).
         # ``object.__setattr__`` because the dataclass is frozen.
         object.__setattr__(self, "arch", canonical_arch(self.arch))
-        # Exact values, refused rather than coerced, and here rather than in a
-        # factory: requests key the selection caches, and ``1 == True`` with the
-        # same hash, so a later check is skipped by a cache hit; ``bool("false")``
-        # is True, so coercing where a flag is read turns it on.
-        # ``rocke.helpers.spec.require_bool`` is the shared refusal of a non-bool
-        # spec or request flag. ``_BOOL_FIELDS`` is defined below the class because
+        # Every bool field must be exactly a bool, refused rather than coerced,
+        # and checked here rather than in a factory: requests key the selection
+        # caches, where ``1`` and ``True`` are equal and hash alike, so a
+        # non-bool request could reuse the cached answer of a bool one; and
+        # ``bool("false")`` is True, so coercing where a flag is read would turn
+        # it on. ``_BOOL_FIELDS`` is defined below the class because
         # ``get_type_hints`` needs the finished class.
         require_bool_fields(self, *_BOOL_FIELDS)
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
