@@ -677,10 +677,11 @@ struct MxMoeLayerPlan
 //   768 to 7168; worst pick 6% slower than the best plan, 0.4% on average): atomic tasks within
 //   half the grid; per-slot persistent from 1024 pairs with at most 16 experts or an intermediate
 //   of 4096 or more.
-// - a8w4 (fp8_t; 6 shapes: 8 to 128 experts, same ranges otherwise; worst pick 7% slower, 1.0%
-//   on average): the heavier MX FP8 intermediate makes the overlap pay sooner: atomic tasks
-//   within three quarters of the grid; per-slot persistent from 256 pairs with at most 128
-//   experts.
+// - a8w4 (fp8_t; 6 shapes: 8 to 128 experts, same ranges otherwise; two sweeps on different days,
+//   worst pick 10% slower than the best plan, 1% on average; within 2% on a 256-expert shape not
+//   used to fit): the heavier MX FP8 intermediate makes the overlap pay sooner: atomic tasks within
+//   three quarters of the grid; per-slot persistent from 256 pairs with at most 32 experts or an
+//   intermediate of 4096 or more.
 template <typename AType = ck_tile::pk_fp4_t>
 MxMoeLayerPlan
 choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int inter)
@@ -709,7 +710,7 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
         return {false, experts <= 8 || one_wave};
     }
     if constexpr(Fp8)
-        return {true, pairs >= 256 && experts <= 128};
+        return {true, pairs >= 256 && (experts <= 32 || inter >= 4096)};
     else
         return {true, pairs >= 1024 && (experts <= 16 || inter >= 4096)};
 }
