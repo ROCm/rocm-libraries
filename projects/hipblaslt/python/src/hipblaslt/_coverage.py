@@ -45,23 +45,30 @@ class EnumDef:
         return {v.name: v for v in self.values}
 
 
-# Values the bindings deliberately don't bind, keyed by the C enum's name. Only two kinds belong
-# here: sentinels that grow whenever a value is added, and values the header marks "not
-# supported yet". hipDataType and hipblasComputeType_t also list the HIP types hipBLASLt doesn't
-# accept, because those enums belong to HIP and hipBLAS, not to hipBLASLt.
+# Values the bindings deliberately don't bind, keyed by the C enum's name. Only three kinds belong
+# here: sentinels that grow whenever a value is added, values the header marks "not supported
+# yet", and values newer than the pinned TheRock nightly the bindings build against, which can't
+# be bound by name until the pin moves. hipDataType and hipblasComputeType_t also list the HIP
+# types hipBLASLt doesn't accept, because those enums belong to HIP and hipBLAS, not to hipBLASLt.
 _SENTINEL = "a sentinel; it grows whenever a value is added"
 _NOT_YET = 'the header marks it "Not supported yet"'
+_NEWER_THAN_PIN = "not in the pinned nightly's header yet; bind it when HIPBLASLT_PY_ROCM_VERSION moves past it"
 _COMPLEX = "a complex type; hipBLASLt doesn't accept complex matrices"
 _UNSUPPORTED_TYPE = "hipBLASLt doesn't accept this type"
 _UNSUPPORTED_COMPUTE = (
     "hipBLASLt's compute-type handling (library/src/amd_detail) doesn't accept it"
 )
 ALLOWED_MISSING: dict[str, dict[str, str]] = {
+    "hipblasLtEpilogue_t": {
+        "HIPBLASLT_EPILOGUE_SWISH_AUX_EXT": _NEWER_THAN_PIN,
+        "HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT": _NEWER_THAN_PIN,
+    },
     "hipblasLtMatmulDescAttributes_t": {"HIPBLASLT_MATMUL_DESC_MAX": _SENTINEL},
     "hipblasLtMatmulPreferenceAttributes_t": {"HIPBLASLT_MATMUL_PREF_MAX": _SENTINEL},
     "hipblasLtInt4Encoding_t": {"HIPBLASLT_INT4_ENCODING_END_EXT": _SENTINEL},
     "hipblasLtMatmulMatrixScale_t": {
         "HIPBLASLT_MATMUL_MATRIX_SCALE_END": _SENTINEL,
+        "HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT": _NEWER_THAN_PIN,
         **{
             f"HIPBLASLT_MATMUL_MATRIX_SCALE_{v}": _NOT_YET
             for v in (
