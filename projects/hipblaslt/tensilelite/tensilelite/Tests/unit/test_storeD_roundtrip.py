@@ -216,6 +216,7 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
     kernel["EnableMatrixInstruction"] = True
     kernel["AdaptiveGemm"] = 0
     kernel["AdaptiveGemmGSUA"] = 0
+    kernel["TDMStoreInst"] = False
     kernel["ActivationFuncCall"] = False
     kernel["ISA"] = [9, 5, 0]
     kernel["KernelLanguage"] = "Assembly"
@@ -283,6 +284,7 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
     kernel["ProblemType"]["UseScaleAlphaVec"] = False
     kernel["ProblemType"]["UseScaleCD"] = False
     kernel["ProblemType"]["OutputAmaxD"] = False
+    kernel["ProblemType"]["OutputPeerD"] = False
     kernel["ProblemType"]["UseBias"] = False
     kernel["ProblemType"]["UseBeta"] = False
     kernel["ProblemType"]["BiasSrc"] = "D"
@@ -610,7 +612,7 @@ def _build_prologue(sgprs, num_agprs, mt0, mt1, stride_d=None, use_input_buf=Tru
     # Set num_records = BufferOOB = 0x80000000.  The store path redirects OOB elements
     # to byte offset 0x80000000 via v_mov_b32 vN, BufferOOB.  With num_records=0x80000000,
     # any store at offset >= 0x80000000 is out-of-bounds and silently suppressed.
-    # This matches how real Tensile kernels set up the SRD post-loop.
+    # This matches how real TensileLite kernels set up the SRD post-loop.
     m.add(SMovB32(dst=sgpr(srd_d + 2), src="0x80000000", comment="SrdD num_records = BufferOOB (2GB)"))
     m.add(SMovB32(dst=sgpr(srd_d + 3), src="0x20000", comment="SrdD format word"))
 

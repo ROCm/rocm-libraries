@@ -370,6 +370,53 @@ static void ll_fminmax3(rocke_lower_t* L,
                    inner);
 }
 
+/* Python _op_arith_fdot2 -> llvm.amdgcn.fdot2[.f32.bf16](a, b, c, i1 false). */
+static void _op_arith_fdot2(rocke_lower_t* L, const rocke_op_t* op)
+{
+    const rocke_value_t* res = ll_result(op);
+    if(!rocke_ll_live(L) || !res)
+    {
+        return;
+    }
+    const rocke_value_t* a = op->operands[0];
+    const rocke_value_t* b = op->operands[1];
+    const rocke_value_t* c = op->operands[2];
+    const rocke_type_t* elem = (a->type && a->type->elem) ? a->type->elem : NULL;
+    const char* elem_name = elem ? elem->name : NULL;
+    const char* vty = NULL;
+    const char* fn = NULL;
+    if(elem_name && strcmp(elem_name, "bf16") == 0)
+    {
+        vty = "<2 x bfloat>";
+        fn = "llvm.amdgcn.fdot2.f32.bf16";
+    }
+    else if(elem_name && strcmp(elem_name, "f16") == 0)
+    {
+        vty = "<2 x half>";
+        fn = "llvm.amdgcn.fdot2";
+    }
+    else
+    {
+        rocke_ll_fail(L,
+                      ROCKE_ERR_NOTIMPL,
+                      "fdot2: unsupported element type %s",
+                      elem_name ? elem_name : "(null)");
+        return;
+    }
+    char key[32];
+    snprintf(key, sizeof key, "amdgcn.fdot2.%s", elem_name);
+    rocke_ll_need(L, key);
+    rocke_ll_emitf(L,
+                   "  %s = call float @%s(%s %s, %s %s, float %s, i1 false)",
+                   res->name,
+                   fn,
+                   vty,
+                   rocke_ll_operand(L, a),
+                   vty,
+                   rocke_ll_operand(L, b),
+                   rocke_ll_operand(L, c));
+}
+
 /* Python _op_arith_fmax3 -> maxnum(a, maxnum(b, c)). */
 static void _op_arith_fmax3(rocke_lower_t* L, const rocke_op_t* op)
 {
@@ -733,6 +780,26 @@ static void _op_math_exp2_fast(rocke_lower_t* L, const rocke_op_t* op)
 {
     ll_math_f32_unary(L, op, "exp2_fast", "amdgcn.exp2.f32", "amdgcn.exp2.f32");
 }
+/* Python _op_math_ldexp -> llvm.ldexp.f32.i32 (one v_ldexp_f32). */
+static void _op_math_ldexp(rocke_lower_t* L, const rocke_op_t* op)
+{
+    char err[256];
+    if(!rocke_ll_live(L))
+    {
+        return;
+    }
+    if(const char* error = rocke_i_ldexp_op_error(op, err, sizeof err))
+    {
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+        return;
+    }
+    rocke_ll_need(L, "ldexp.f32.i32");
+    rocke_ll_emitf(L,
+                   "  %s = call float @llvm.ldexp.f32.i32(float %s, i32 %s)",
+                   op->results[0]->name,
+                   rocke_ll_operand(L, op->operands[0]),
+                   rocke_ll_operand(L, op->operands[1]));
+}
 /* Python _op_math_log2. */
 static void _op_math_log2(rocke_lower_t* L, const rocke_op_t* op)
 {
@@ -928,6 +995,7 @@ void rocke_ll_register_arith(void)
     rocke_ll_set_handler(ROCKE_OP_ARITH_FNEG, _op_arith_fneg);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FABS, _op_arith_fabs);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMA, _op_arith_fma);
+    rocke_ll_set_handler(ROCKE_OP_ARITH_FDOT2, _op_arith_fdot2);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMAX3, _op_arith_fmax3);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMIN3, _op_arith_fmin3);
     rocke_ll_set_handler(ROCKE_OP_ARITH_CMP, _op_arith_cmp);
@@ -949,6 +1017,7 @@ void rocke_ll_register_arith(void)
 
     rocke_ll_set_handler(ROCKE_OP_MATH_EXP2, _op_math_exp2);
     rocke_ll_set_handler(ROCKE_OP_MATH_EXP2_FAST, _op_math_exp2_fast);
+    rocke_ll_set_handler(ROCKE_OP_MATH_LDEXP, _op_math_ldexp);
     rocke_ll_set_handler(ROCKE_OP_MATH_LOG2, _op_math_log2);
     rocke_ll_set_handler(ROCKE_OP_MATH_RCP, _op_math_rcp);
     rocke_ll_set_handler(ROCKE_OP_MATH_RCP_FAST, _op_math_rcp_fast);
