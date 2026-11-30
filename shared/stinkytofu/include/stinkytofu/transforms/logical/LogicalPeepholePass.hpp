@@ -24,6 +24,8 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "stinkytofu/Export.hpp"
 
@@ -53,6 +55,15 @@ class Pass;
 /// pm.addPass(createLogicalPeepholePass());
 /// pm.run();
 /// ```
-STINKYTOFU_EXPORT std::unique_ptr<Pass> createLogicalPeepholePass();
+///
+/// *enabledPatterns* optionally restricts the pass to a subset of patterns by
+/// name (PatternMatcher::getName()). An empty list (the default) runs every
+/// pattern from createAllPatterns() -- preserving the behaviour the unit tests
+/// and intrinsic-compiler rely on. The gfx1250 logical-IR migration wires the
+/// pass into the production lowering pipeline with only the faithful activation
+/// fusion families enabled, so the remaining (more aggressive) patterns stay
+/// dormant until the migration is complete.
+STINKYTOFU_EXPORT std::unique_ptr<Pass> createLogicalPeepholePass(
+    std::vector<std::string> enabledPatterns = {});
 
 }  // namespace stinkytofu

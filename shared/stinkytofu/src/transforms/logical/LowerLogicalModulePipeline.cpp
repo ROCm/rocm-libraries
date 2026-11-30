@@ -46,6 +46,7 @@
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/pipeline/BackendRegistry.hpp"
 #include "stinkytofu/transforms/logical/CompositeInstructionLoweringPass.hpp"
+#include "stinkytofu/transforms/logical/LogicalPeepholePass.hpp"
 #include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 
 namespace stinkytofu {
@@ -149,6 +150,18 @@ void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
     PassManager pm;
     pm.setGemmTileConfig(config);
     pm.setAsmCapsConfig(caps);
+    // gfx1250 logical-IR migration (Phase 4, stage 1): run the high-level peephole
+    // on the still-logical IR, restricted to ONLY the faithful activation fusion
+    // families (createLogicalPeepholePass filters createAllPatterns() by name), so
+    // the more aggressive patterns stay dormant. This proves the pass path without
+    // changing output: while Activation.CombineInstructions still runs and the
+    // activation flip stays at module end, the activation stream is already fused
+    // when it reaches here, so these in-place self-op patterns find nothing to fold
+    // and the run is a byte-identical no-op. Stage 2 moves the flip earlier and
+    // retires the Python pass, at which point these families do the folding.
+    pm.addPass(createLogicalPeepholePass(
+        {"ActivationFaithfulAddFMA_F32", "ActivationFaithfulAddFMA_F16",
+         "ActivationFaithfulMulMul_F32", "ActivationFaithfulMulMul_F16"}));
     pm.addPass(createCompositeInstructionLoweringPass());
     pm.addPass(createToStinkyAsmPass());
     pm.run(func);
