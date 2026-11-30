@@ -7666,11 +7666,13 @@ class Solution(collections.abc.Mapping):
     # Tight layouts pair each component's ping/pong buffers when supported. Persistent
     # kernels retain their existing unpaired interleave if pairing is unavailable;
     # those that cannot afford the swap-mask SGPRs skip the attempt entirely.
+    _pairedCapacityExceeded = False
     if state["LDSSegmentInterleave"] == 1 and not state["TDMSplit"] and (not _segAligned or state.get("_WaveTileContiguousA")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
       _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
         _pairedOffsets = segPairedOffsets(state)
+        _pairedCapacityExceeded = _pairedOffsets is None
         _pairedReason = "layout exceeds MaxLDS" if _pairedOffsets is None else segPairedLayoutReason(state, _pairedOffsets)
       if _pairedReason is None:
         state["LDSSegInterleaveOffsets"] = _pairedOffsets
@@ -7679,6 +7681,8 @@ class Solution(collections.abc.Mapping):
       elif state["LDSSegmentBRotate"] or (_segRequested == 1 and not isPersistent(state)):
         # Non-persistent explicit tight interleave and tight B rotation require pairing.
         _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else "LDSSegmentInterleave=1"
+        if _pairedCapacityExceeded:
+          state["ValidDepthU"] = False  # A smaller DepthU may fit the paired buffers.
         reject(state, printRejectionReason, "%s requires paired LDS placement: %s" % (_parameter, _pairedReason))
         return
       elif not isPersistent(state):
@@ -7689,6 +7693,8 @@ class Solution(collections.abc.Mapping):
     # Reject both a failed pairing attempt and persistent paths that skip it.
     if state.get("_WaveTileContiguousA") and state["LDSSegmentInterleave"] == 1 \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
+      if _pairedCapacityExceeded:
+        state["ValidDepthU"] = False
       reject(state, printRejectionReason,
              "_WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
              "unpaired fallback is not supported")

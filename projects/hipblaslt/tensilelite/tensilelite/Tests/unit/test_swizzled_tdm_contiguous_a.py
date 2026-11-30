@@ -60,3 +60,41 @@ def test_swizzled_contiguous_a_variants(_gp_gfx1250, gfx1250_iim, assembler, sid
     if "TileProcessingStrategy" in fork:
         params.pop("StreamK")  # The helper's default legacy setting must not override this schedule.
     check_contiguous_reads(params, assembler, gfx1250_iim)
+
+
+@pytest.mark.parametrize("side", ["", "A"])
+@pytest.mark.parametrize("schedule", ["None", "StreamK", "DataParallel"])
+def test_contiguous_a_retries_depth_u_when_paired_lds_exceeds_capacity(
+    _gp_gfx1250, gfx1250_iim, assembler, side, schedule
+):
+    params = H.swizzled_params(gfx1250_iim, side, "f8", wt=(4, 2),
+                               VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1)
+    if schedule == "StreamK":
+        params.update(StreamK=3, GlobalSplitU=0)
+    elif schedule == "DataParallel":
+        params.pop("StreamK")
+        params.update(TileProcessingStrategy=schedule, WorkAssignment="StaticGrid", GlobalSplitU=0)
+
+    too_large = H.derive(dict(params, DepthU=1024), assembler, gfx1250_iim)
+    assert not too_large["Valid"]
+    fixed = H.derive(dict(params, DepthU=512), assembler, gfx1250_iim)
+    assert fixed["Valid"]
+    automatic = H.derive(params, assembler, gfx1250_iim)
+    assert automatic["Valid"]
+    assert automatic["DepthU"] == 512
+    assert automatic["_WaveTileContiguousA"]
+    assert automatic["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert automatic["LdsNumBytes"] == fixed["LdsNumBytes"] <= automatic["MaxLDS"]
+    assert automatic["LDSSegInterleaveOffsets"] == fixed["LDSSegInterleaveOffsets"]
+
+
+def test_contiguous_a_auto_depth_u_does_not_retry_unsupported_pairing(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys
+):
+    params = H.swizzled_params(gfx1250_iim, "A", "f8", wt=(4, 2),
+                               VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1,
+                               StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=1)
+    sol = H.derive(params, assembler, gfx1250_iim)
+    assert not sol["Valid"]
+    assert sol["DepthU"] == 1024
+    assert "requires paired LDS buffers" in capsys.readouterr().out
