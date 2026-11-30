@@ -428,13 +428,17 @@ class GL2PrefetchLoad(GL2Prefetch):
             # k-tile 0: keep its K index inside K (a no-op once K >= DepthU).
             foldKClamp: bool = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
             if foldKClamp:
-                assert not isMX, "TailFolding has no MX scales"
                 mod.add(SSubU32(sgpr(tmpSgprIdx2), sgpr("SizesSum+%u" % writer.states.unrollIdx), 1, comment="TailFolding: last K index"))
+                # an MX scale's K index (its perp index) counts MatrixInstK groups
+                kUnitShift: int = int(log2(kernel["MatrixInstK"])) if isMX else 0
+                if isMX:
+                    mod.add(SLShiftRightB32(dst=sgpr(tmpSgprIdx2), shiftHex=hex(kUnitShift), src=sgpr(tmpSgprIdx2),
+                                            comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
                 if writer.tailFoldGsu(kernel):
                     # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU
                     assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
-                    mod.add(SLShiftLeftB32(dst=sgpr(tmpSgprIdx3), shiftHex=hex(int(log2(kernel["DepthU"]))), src=sgpr(gsuIterSgpr),
-                                           comment="TailFolding: split start = start k-tile * DU"))
+                    mod.add(SLShiftLeftB32(dst=sgpr(tmpSgprIdx3), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=sgpr(gsuIterSgpr),
+                                           comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
                     mod.add(SSubI32(sgpr(tmpSgprIdx2), sgpr(tmpSgprIdx2), sgpr(tmpSgprIdx3), comment="TailFolding: last K index from the split start"))
                     mod.add(SMaxI32(dst=sgpr(tmpSgprIdx2), src0=sgpr(tmpSgprIdx2), src1=0, comment="TailFolding: >= 0"))
             for i in range(nl):
@@ -459,7 +463,7 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), comment="> edge limit?"))
                     mod.add(VCndMaskB32(vgpr(vgprAddrName), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), VCC()))
                 if foldKClamp:
-                    kIdx = vgprAddrName if tlu else tmpVgprCoalIdx
+                    kIdx = vgprAddrName if (tlu or isMX) else tmpVgprCoalIdx
                     mod.add(VCmpGtU32(VCC(), vgpr(kIdx), sgpr(tmpSgprIdx2), comment="TailFolding: past K?"))
                     mod.add(VCndMaskB32(vgpr(kIdx), vgpr(kIdx), sgpr(tmpSgprIdx2), VCC()))
                 if useSAddr:

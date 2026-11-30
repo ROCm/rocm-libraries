@@ -57,7 +57,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SCmpKGeU32, SCmpKGtU32, SCmpKLGU32, SCmpLeI32, SCmpLeU32, SCmpLgU32, SCmpLtU32, SCmpLtI32, \
   SEndpgm, SFf1B32, SGetRegB32, SFlbitI32B32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
-  SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrSaveExecB32, \
+  SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrB64, SOrSaveExecB32, \
   SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
   VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
@@ -91,7 +91,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
+from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartner, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
                                 tdmSharedScaleSetOwner, tdmSetOwner, tdmSetGroup, \
                                 tdmGrouping, tdmSharedSetOrder, tdmSharedScaleSetActive, \
@@ -567,6 +567,10 @@ class KernelWriterAssembly(KernelWriter):
     assert None not in fields and fields[0][0] == fields[1][0], \
       "%s/%s do not keep K in one field: %s" % (tcA, tcB, fields)
     if not kernel["ReuseAcrossPersistent"]:
+      if tcA in TDM_SCALE_TENSORS:
+        assert kStep is None, "an MX scale set takes its StaggerU wrap in tailFoldScaleKDim"
+        group1 = "tdm%sGroup1" % self._tdmPairedParityOrder(kernel, tPA, tPB)[0]["tensorChar"]
+        return self.tailFoldScaleKDim(kernel, group1, fields[0], None, "step")
       return self._tailFoldingShrinkTdmKDim32(kernel, tPA, tPB, fields, module, kStep)
     assert self.rapResidentKTiles(kernel) * kernel["DepthU"] < (1 << 16), \
       "the TDM K dim's high half is not zero"
@@ -593,6 +597,62 @@ class KernelWriterAssembly(KernelWriter):
                            comment="RAP: clamp the K dim at zero"))
     return module
 
+  def tailFoldScaleKDim(self, kernel, group1, field, kTiles, what, wrapPrefetchIndex=None) -> Module:
+    """TailFolding: an MX scale set's K dim -= k-tiles * DU/MatrixInstK, clamped at zero.
+
+    A scale counts K in MatrixInstK groups (dim1, ceil(K/MatrixInstK)) and its address increment is
+    (GSUC ? 1 : GSU) * DU/MatrixInstK rows of a run-time row pitch, so the step is not derived from the
+    increment but from sgprGSU. kTiles: None = one step, (GSUC ? 1 : GSU) k-tiles; ("gsu*", operand) = that
+    many steps; an operand = that many k-tiles (a GSU split start). The 32-bit field (bit 16 of the dword
+    pair) is extracted, reduced, clamped at zero -- a K-split wave starts DU/numComp into its k-tile and can
+    run out of K before its last issue -- and put back, so the neighbouring fields stay intact.
+    wrapPrefetchIndex (StaggerU): on the wrapIter the set moves back to the split's first k-tile, after which
+    it reads only the full k-tiles before the stagger start (the partial one is the split's last), so the K dim
+    becomes 0xFFFF groups instead of the exact (splitIters-1) steps no SGPR holds."""
+    module = Module("TailFolding: MX scale K dim (%s)" % what)
+    dword = field[0]
+    groups = field[1]
+    assert isPow2(groups), "DU/MatrixInstK (%u) must be a power of 2" % groups
+    pair = sgpr("%s+%u" % (group1, dword), 2)
+    with self.allocTmpSgpr(2, 2, tag="tailFoldScaleKDim") as t:
+      kdim, kt = sgpr(t.idx), sgpr(t.idx + 1)
+      module.add(SLShiftRightB64(dst=sgpr(t.idx, 2), shiftHex=hex(16), src=pair,
+                                 comment="TailFolding: scale K dim (32-bit field at bit 16)"))
+      if kTiles is None or isinstance(kTiles, tuple):
+        module.add(SAndB32(dst=kt, src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="TailFolding: GSU"))
+        module.add(SBitcmp1B32(src0=sgpr("GSU"), src1=15, comment="TailFolding: GSUC?"))
+        module.add(SCSelectB32(dst=kt, src0=1, src1=kt, comment="TailFolding: k-tiles per step = GSUC ? 1 : GSU"))
+        if isinstance(kTiles, tuple):
+          module.add(SMulI32(dst=kt, src0=kt, src1=kTiles[1], comment="TailFolding: k-tiles = steps * (GSUC ? 1 : GSU)"))
+        src = kt
+      else:
+        src = kTiles
+      if groups > 1:
+        module.add(SLShiftLeftB32(dst=kt, shiftHex=hex(int(log2(groups))), src=src,
+                                  comment="TailFolding: * DU/MatrixInstK(%u) scale K groups" % groups))
+        src = kt
+      module.add(SSubI32(dst=kdim, src0=kdim, src1=src, comment="TailFolding: scale K dim -= %s" % what))
+      module.add(SMaxI32(dst=kdim, src0=kdim, src1=0, comment="TailFolding: scale K dim >= 0"))
+      if wrapPrefetchIndex is not None:
+        if wrapPrefetchIndex:
+          module.add(SAddU32(dst=kt, src0=self.loopCounter(kernel, self.states.unrollIdx), src1=wrapPrefetchIndex,
+                             comment="remove pf(%u)" % wrapPrefetchIndex))
+          module.add(SCmpEQU32(src0=sgpr("StaggerUIter"), src1=kt, comment="Is this wrapIter? (pf)"))
+        else:
+          module.add(SCmpEQU32(src0=self.loopCounter(kernel, self.states.unrollIdx), src1=sgpr("StaggerUIter"),
+                               comment="Is this the wrapIter?"))
+        module.add(SCSelectB32(dst=kdim, src0=hex(0xFFFF), src1=kdim,
+                               comment="TailFolding: wrapIter -> full k-tiles only, scale K dim = 0xFFFF"))
+      module.add(SMovB32(dst=kt, src=0, comment="TailFolding: (high)"))
+      module.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(16), src=sgpr(t.idx, 2),
+                                comment="TailFolding: scale K dim back at bit 16"))
+      module.add(SAndB32(dst=sgpr("%s+%u" % (group1, dword)), src0=sgpr("%s+%u" % (group1, dword)), src1=hex(0x0000FFFF),
+                         comment="TailFolding: clear scale K dim (low half)"))
+      module.add(SAndB32(dst=sgpr("%s+%u" % (group1, dword + 1)), src0=sgpr("%s+%u" % (group1, dword + 1)), src1=hex(0xFFFF0000),
+                         comment="TailFolding: clear scale K dim (high half)"))
+      module.add(SOrB64(dst=pair, src0=pair, src1=sgpr(t.idx, 2), comment="TailFolding: scale K dim = %s result" % what))
+    return module
+
   def tailFoldGsu(self, kernel) -> bool:
     """The kernel carries runtime GSU (GSUSumIdx / GSU args): GlobalSplitU > 0 or -1."""
     return kernel["GlobalSplitU"] > 0 or kernel["GlobalSplitU"] == -1
@@ -601,10 +661,10 @@ class KernelWriterAssembly(KernelWriter):
     """Shift that turns the per-wave TDM address increment tdmABIncs (bytes along K) into the K dim step in
     the field's position (bit 16 of the low dword), or None when the step cannot be derived from it.
 
-    A and B must keep K contiguous at unit stride with K dim fields that step DU elements per k-tile (not
-    packed sub-byte F6/F4), unmirrored and unswizzled, with the same power-of-2 element size, so one
-    increment * 2^shift is the step of whichever tensor this wave carries: << 16 for 1-byte types (their
-    K dim counts bytes = elements), << 15 for 2-byte, << 14 for 4-byte."""
+    A and B must keep K contiguous at unit stride, unmirrored and unswizzled, with K dim units of the same
+    power-of-2 size, so one increment * 2^shift is the step of whichever tensor this wave carries: << 16
+    for types of at most one byte (their K dim counts bytes: elements for 1-byte types, packed bytes for
+    F6/F4, so F8 x F4 shares one shift too), << 15 for 2-byte, << 14 for 4-byte."""
     if not (kernel["NumWaves"] > 1 and not tdmPairOnEveryWave(kernel, "A", "B")) or self.states.globalReadIncsUseVgpr:
       return None
     pt = kernel["ProblemType"]
@@ -612,7 +672,7 @@ class KernelWriterAssembly(KernelWriter):
     unitBytes = set()
     for tc in ("A", "B"):
       field = tdmKDimField(kernel, tc, allowIterate=True)
-      if field is None or field[1] != kernel["DepthU"] or pt.get("SwizzleTensor%s" % tc) or unrollDim in pt["MirrorDims%s" % tc] \
+      if field is None or pt.get("SwizzleTensor%s" % tc) or unrollDim in pt["MirrorDims%s" % tc] \
          or not self.isConstUnitStride(self.strideRef(tc, unrollDim)):
         return None
       incBytes = kernel["_DepthU%s" % tc] * pt["DataType%s" % tc].numBytes()
@@ -645,9 +705,10 @@ class KernelWriterAssembly(KernelWriter):
     dword = fields[0][0]
     group1 = "tdm%sGroup1" % self._tdmPairedParityOrder(kernel, tPA, tPB)[0]["tensorChar"]
     lo, hi = sgpr("%s+%u" % (group1, dword)), sgpr("%s+%u" % (group1, dword + 1))
-    if fields[0][1] != fields[1][1]:
+    if fields[0][1] != fields[1][1] and not (tdmKDimStepIsAddrInc(kernel, tcA) and tdmKDimStepIsAddrInc(kernel, tcB)):
       raise RuntimeError("tail folding: %s/%s step K differently" % (tcA, tcB))
-    step = fields[0][1]
+    # A and B of at most one byte (F8 x F4) count K in bytes: each wave's step is its own address increment
+    step = fields[0][1] if fields[0][1] == fields[1][1] else "DU*bpe"
     if kStep is not None:
       what = "wrapIter ? -(splitIters-1)*step : step"
       module.add(SSubU32(dst=lo, src0=lo, src1=kStep[0], comment="TailFolding: K dim -= %s (low half)" % what))
@@ -657,7 +718,7 @@ class KernelWriterAssembly(KernelWriter):
     # the field's position; its high half (GSU * DU >= 2^16) goes to the next dword
     shift = self.tailFoldStepShift(kernel)
     inc = sgpr("tdm%s%sIncs" % (tcA, tcB))
-    what = "(GSUC ? 1 : GSU) * %u" % step
+    what = "(GSUC ? 1 : GSU) * %s" % step
     with self.allocTmpSgpr(2, tag="tailFoldStepFromInc") as t:
       module.add(SLShiftLeftB32(dst=sgpr(t.idx), shiftHex=hex(shift), src=inc,
                                 comment="TailFolding: K dim step = address increment << %u (low half)" % shift))
@@ -8345,6 +8406,11 @@ class KernelWriterAssembly(KernelWriter):
                                 comment="TailFolding: stagger start = stagger offset << %u" % shift))
         imod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim -= stagger start (low half)"))
         imod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim -= stagger start (high half)"))
+    elif tdmGroupName is None and tc in TDM_SCALE_TENSORS and commentTag == "stagger" \
+        and kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+      # the scale's split starts StaggerUIter steps of (GSUC ? 1 : GSU) k-tiles into its K groups
+      imod.add(self.tailFoldScaleKDim(kernel, "tdm%sGroup1" % self.tdmDescriptorSetOwner(kernel, tc),
+                                      tdmKDimField(kernel, tc), ("gsu*", sgpr("StaggerUIter")), "stagger start"))
 
     if skipLabel is not None:
       imod.add(skipLabel)
@@ -26139,10 +26205,11 @@ class KernelWriterAssembly(KernelWriter):
     # point of use (see _tdmSplitMultiWaveInc); nothing is initialized here.
 
     if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel) \
-        and tc in ("A", "B") and tc not in tdmStashedMembers(kernel):
+        and tc not in tdmStashedMembers(kernel):
       # tail folding with GSU: this split starts at k-tile S (GSUC == 0: GSUSumIdx, interleaved; GSUC == 1: the
       # k-tiles of the lower splits, contiguous, from the folded count ceil(K/DU)), so its K dim starts at
-      # K - S * DU. The split owning the partial last k-tile reaches K dim = r there. K % DU == 0: unchanged
+      # K - S * DU (in the field's units: S * DU/2 bytes for F4, S * DU*3/4 for F6, S * DU/MatrixInstK groups for an
+      # MX scale). The split owning the partial last k-tile reaches K dim = r there. K % DU == 0: unchanged
       # (the K dim then only stays >= what the split still reads).
       field = tdmKDimField(kernel, tc, allowIterate=True)
       if field is None:
@@ -26150,14 +26217,26 @@ class KernelWriterAssembly(KernelWriter):
       lo, hi = sgpr("%s+%u" % (descSgprName(1), field[0])), sgpr("%s+%u" % (descSgprName(1), field[0] + 1))
       splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
       with self.allocTmpSgpr(2, 2, tag="tailFoldSplitKDim") as t:
-        mod.add(SAndB32(dst=sgpr(t.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), src1=du - 1, comment="TailFolding: r = K & (DU-1)"))
+        mod.add(SAndB32(dst=sgpr(t.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), src1=kernel["DepthU"] - 1, comment="TailFolding: r = K & (DU-1)"))
         mod.add(SCBranchSCC0(labelName=splitDone.getLabelName(), comment="TailFolding: r == 0, K dim unchanged"))
         mod.add(comp.gsuIterOffset(self, kernel, tc, t.idx))
-        mod.add(SMovB32(dst=sgpr(t.idx + 1), src=0, comment="TailFolding: (high)"))
-        mod.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(16 + int(log2(du))), src=sgpr(t.idx, 2),
-                               comment="TailFolding: split start = start k-tile * DU, in the K dim field"))
-        mod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim = K - split start (low half)"))
-        mod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim = K - split start (high half)"))
+        if tc in TDM_SCALE_TENSORS:
+          # the scale K dim is clamped at zero (a K-split wave can start past K, see tailFoldScaleKDim)
+          mod.add(self.tailFoldScaleKDim(kernel, descSgprName(1), field, sgpr(t.idx), "split start"))
+        else:
+          # K dim units per k-tile: DU elements, DU/2 bytes (F4) or DU*3/4 bytes (F6, not a power of 2)
+          unitShift = 0
+          if not isPow2(field[1]):
+            mod.add(SMulI32(dst=sgpr(t.idx), src0=sgpr(t.idx), src1=field[1],
+                            comment="TailFolding: start k-tile * %u, the K dim units per k-tile" % field[1]))
+          else:
+            unitShift = int(log2(field[1]))
+          what = "DU" if field[1] == du else str(field[1])
+          mod.add(SMovB32(dst=sgpr(t.idx + 1), src=0, comment="TailFolding: (high)"))
+          mod.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(16 + unitShift), src=sgpr(t.idx, 2),
+                                 comment="TailFolding: split start = start k-tile * %s, in the K dim field" % what))
+          mod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim = K - split start (low half)"))
+          mod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim = K - split start (high half)"))
       mod.add(splitDone)
 
     return mod
@@ -27226,11 +27305,15 @@ class KernelWriterAssembly(KernelWriter):
         return mod
       # TDMFuse=0's lone scale rides every wave and advances by its own increment.
       tc: str = (tPA or tPB)['tensorChar']
-      if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
+      wrap = loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode
+      if wrap:
         self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex, f"tdm{tc}Group0",
                                            sgpr(f"GlobalReadIncs{tc}"), f"WrapU{tc}")
       else:
         mod.add(comp.incrementGlobalAddr(self, f"tdm{tc}Group0", f"GlobalReadIncs{tc}"))
+      if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+        mod.add(self.tailFoldScaleKDim(kernel, f"tdm{self.tdmDescriptorSetOwner(kernel, tc)}Group1",
+                                       tdmKDimField(kernel, tc), None, "step", prefetchIndex if wrap else None))
       return mod
     #TODO: TDM replace by universal tdm group sgpr
     tcA: str = tPA['tensorChar']
@@ -27282,6 +27365,9 @@ class KernelWriterAssembly(KernelWriter):
 
     elif loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
       tfStagger = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+      # an MX scale set's K dim takes the wrap in tailFoldScaleKDim, after the address step
+      tfScaleStagger = tfStagger and tcA in TDM_SCALE_TENSORS
+      tfStagger = tfStagger and not tfScaleStagger
       with self.allocTmpSgpr(2 if hoistedWrapUSel else 4, tag="tdmIncrementABWaveSperated_tmpSgprInfo") as tmpSgprInfo, \
            (self.allocTmpSgpr(2, 2, tag="tailFoldStaggerStep") if tfStagger else contextlib.nullcontext()) as kStep:
         incTmpLo = tmpSgprInfo.idx
@@ -27326,6 +27412,9 @@ class KernelWriterAssembly(KernelWriter):
                 src1=sgpr(incTmpLo, 2), comment="TDM addr += inc (with wrap, 64-bit)"))
         if tfStagger:
           mod.add(self.tailFoldingShrinkTdmKDim(kernel, tPA, tPB, (sgpr(kStep.idx), sgpr(kStep.idx + 1))))
+      if tfScaleStagger:
+        group1 = "tdm%sGroup1" % self._tdmPairedParityOrder(kernel, tPA, tPB)[0]["tensorChar"]
+        mod.add(self.tailFoldScaleKDim(kernel, group1, tdmKDimField(kernel, tcA), None, "step", prefetchIndex))
     else:
       mod.add(comp.incrementGlobalAddr(self, tdmGroup0, incSgprName))
 

@@ -3,13 +3,16 @@
 
 """Tail folding of the K tail into the TDM unroll loop (gfx1250), fixed at codegen.
 
-Every kernel whose structure allows it (any input type but packed sub-byte F4/F6, TDM A/B, PGR 1 or 2, ...) folds: the unroll loop runs
+Every kernel whose structure allows it (any input type but packed sub-byte F4/F6 without MX scales, TDM A/B, PGR 1 or 2, ...) folds: the unroll loop runs
 ceil(K/DU) iterations, the TDM K dim (shrunk at every address step) zero-fills the partial last k-tile, and
 no tail loop is emitted. Any other kernel keeps the develop tail loop. With GSU the folded k-tile count is
 distributed; each split's K dim starts at its own first k-tile (GSUC 0: interleaved, GSUC 1: contiguous).
 The K dim step is the wave's TDM address increment shifted into the field, so a kernel whose step cannot be
 derived that way (swizzled / mirrored K, non-unit K stride, A/B element sizes that differ, ...) keeps the tail loop.
 A TDM iterate-mode tensor folds too: its load walks whole rows (dim1) and keeps K in dim0. RAP still rejects it.
+MX kernels (F4/F6/F8 data with E8M0 scales on A, B or both) fold on the TDMFuse=0 grouping: the data K dim counts bytes
+and steps by the address increment, the scale K dim counts MatrixInstK groups and steps (GSUC ? 1 : GSU) * DU/MatrixInstK,
+clamped at zero.
 """
 
 import re
@@ -689,3 +692,212 @@ def test_fold_single_loop_escape_keeps_its_sync(tmp_path, no_comment):
     j = next(n for n in range(i, len(ins)) if ins[n].startswith("s_branch label_toPGR1"))
     escape = [l.split("//")[0].strip() for l in ins[i + 1:j]]
     assert "s_wait_tensorcnt 0" in escape and escape[-2:] == ["s_barrier_signal -1", "s_barrier_wait -1"], escape
+
+
+# ---- MX (F4 / F6 data with E8M0 scales) ----
+
+def _mx_config(dtype="F4", side="AB", extra=(), mi=(16, 16, 128, 1, 1, 2, 2, 2, 2), du=256):
+    # MX TN, TDM + SIA4 + PGR2 + PLR1, MT64x64 on 4 waves (scale K-split at DU 256), no cluster (StaggerU code),
+    # as Tests/common/gemm/gfx12/mxf4_gfx1250.yaml / mxf6_tdm_gfx1250.yaml.
+    pad = 0 if dtype == "F6" else -1
+    fork = {"MatrixInstruction": [list(mi)], "DepthU": [du], "TDMInst": [3], "LocalReadVectorWidth": [32], "ScheduleIterAlg": [4],
+            "PrefetchGlobalRead": [2], "PrefetchLocalRead": [1], "VectorWidthA": [1], "VectorWidthB": [-1 if dtype == "F4" else 1],
+            "GlobalReadVectorWidthA": [32], "GlobalReadVectorWidthB": [32], "LdsBlockSizePerPadA": [pad], "LdsBlockSizePerPadB": [pad],
+            "LdsPadA": [pad], "LdsPadB": [pad], "TransposeLDS": [1], "1LDSBuffer": [0], "SourceSwap": [True], "WavefrontSize": [32],
+            "UseSgprForGRO": [0], "ForceDisableShadowInit": [True], "ClusterDim": [[1, 1]]}
+    fork.update({k: [v] for k, v in extra})
+    problem = {"OperationType": "GEMM", "DataType": dtype, "DestDataType": "s", "ComputeDataType": "s", "HighPrecisionAccumulate": True,
+               "TransposeA": True, "TransposeB": False, "UseBeta": True, "Batched": True, "SupportUserArgs": True}
+    for tc in side:
+        problem.update({"MXBlock%s" % tc: 32, "DataTypeMXS%s" % tc: "E8"})
+    return {
+        "GlobalParameters": {"Architecture": "gfx1250", "PrintLevel": 0},
+        "BenchmarkProblems": [[problem, {
+            "InitialSolutionParameters": None,
+            "BenchmarkCommonParameters": [{"KernelLanguage": ["Assembly"]}],
+            "ForkParameters": [{k: v} for k, v in fork.items()],
+            "BenchmarkFinalParameters": [{"ProblemSizes": [{"Exact": [512, 512, 1, 1056]}]}],
+        }]],
+    }
+
+
+_SCALE_STEP = "// TailFolding: scale K dim = step result"
+_SCALE_FIELD = re.compile(r"^s_or_b64 s\[(sgprtdmMXS[AB]Group1\+2):sgprtdmMXS[AB]Group1\+2\+1\], .*// TailFolding: scale K dim = (\S.*) result", re.M)
+
+
+def _scale_steps(asm):
+    # address steps of the scale descriptors: their own increment (lone scale) or the parity-selected one
+    return len(re.findall(r"^s_add(_u32|c_u32|_u64) s\[sgprtdmMXS[AB]Group0\+2(\+1)?(:\S+)?\], .*// TDM (increment lo|addr \+= inc)", asm, re.M))
+
+
+def _check_scc_producers(asm, producer, consumer):
+    # the scheduler may interleave other work between an SCC producer and the s_cselect reading it, but no SALU
+    # that writes SCC; the first s_cselect after the producer is its reader
+    ins = _instructions(asm)
+    starts = [i for i, l in enumerate(ins) if producer in l]
+    assert starts, producer
+    for i in starts:
+        j = i + 1
+        while not ins[j].startswith("s_cselect"):
+            assert not ins[j].startswith("s_") or _SCC_SAFE.match(ins[j]), (ins[i], ins[j])
+            j += 1
+        assert any(c in ins[j] for c in consumer), (ins[i], ins[j])
+
+
+@pytest.mark.parametrize("side", ["AB", "A", "B"])
+@pytest.mark.parametrize("dtype", ["F4", "F6"])
+def test_fold_mx(tmp_path, dtype, side):
+    # MXFP4 / MXFP6 with scales on A, B or both fold: ceil(K/DU) before the first TDM issue, no tail loop. The data
+    # K dim (dim0, bytes) steps by the address increment << 16; each scale set's K dim (dim1, Group1 dwords 2-3,
+    # MatrixInstK groups) is updated at every scale address step, StaggerU wrap included, and clamped at zero.
+    asm = _emit_one(tmp_path, _mx_config(dtype, side), "tf_mx_%s_%s.yaml" % (dtype, side))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert asm.index(CEIL) < asm.index("tensor_load_to_lds")
+    assert re.findall(r"^s_lshl_b64 .*// TailFolding: K dim step = \(wrapIter \? WrapU : inc\) << 16", asm, re.M)
+    steps = re.findall(r"^s_or_b64 .*// TailFolding: scale K dim = step result", asm, re.M)
+    assert len(steps) == _scale_steps(asm) > 0
+    # dim1 of the scale set (MXSB's Group1 is an alias of MXSA's when both scales share the TDMFuse=0 scale set)
+    # (one scale set: whichever of MXSA/MXSB owns it, the other name is an alias of its Group1)
+    assert {f for f, _ in _SCALE_FIELD.findall(asm)} <= {"sgprtdmMXSAGroup1+2", "sgprtdmMXSBGroup1+2"}
+    if len({f for f, _ in _SCALE_FIELD.findall(asm)}) > 1:
+        assert re.search(r"^\.set sgprtdmMXSBGroup1, sgprtdmMXSAGroup1", asm, re.M)
+    whats = [w for _, w in _SCALE_FIELD.findall(asm)]
+    # one stagger start per live scale, one per address step
+    assert whats.count("stagger start") == len(side) and whats.count("step") == len(steps)
+    # the wrap sets the K dim to 0xffff groups at every (staggered) scale address step
+    assert len(re.findall(r"^s_cselect_b32 s\d+, 0xffff, s\d+ +// TailFolding: wrapIter", asm, re.M)) == len(steps)
+    assert len(re.findall(r"^s_max_i32 s\d+, s\d+, 0 +// TailFolding: scale K dim >= 0", asm, re.M)) == len(whats)
+    _check_borrow_pairs(asm)
+    _check_scc_producers(asm, "// TailFolding: GSUC?", ("// TailFolding: k-tiles per step = GSUC ? 1 : GSU",))
+    _check_scc_producers(asm, "// Is this the wrapIter?", ("select WrapU or normal inc (lo)", "// TailFolding: wrapIter -> full k-tiles only"))
+
+
+@pytest.mark.parametrize("dtype,du,unit", [
+    ("F4", 256, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x17 +// TailFolding: split start = start k-tile \* 128, in the K dim field"),
+    ("F6", 256, r"^s_mul_i32 s\d+, s\d+, 192 +// TailFolding: start k-tile \* 192, the K dim units per k-tile"),
+    ("F4", 128, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x16 +// TailFolding: split start = start k-tile \* 64, in the K dim field")])
+def test_fold_mx_gsu_split_start(tmp_path, dtype, du, unit):
+    # GSU (cluster, no StaggerU): each split's data K dim starts S * (DU/2 bytes for F4, DU*3/4 for F6) short, its
+    # scale K dim S * DU/MatrixInstK groups short (clamped at zero); the scale step is (GSUC ? 1 : GSU) * DU/MatrixInstK.
+    extra = [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2])]
+    asm = _emit_one(tmp_path, _mx_config(dtype, "AB", extra, du=du), "tf_mx_gsu_%s_%u.yaml" % (dtype, du))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm and "wrapIter" not in asm
+    assert len(re.findall(unit, asm, re.M)) == 2                              # A and B
+    # every split start, the scales' included, skips on r = K & (DU-1) == 0 (not the scale's DU/MXBlock)
+    assert len(re.findall(r"^s_and_b32 s\d+, s\[sgprSizesSum\+0\], %u +// TailFolding: r = K & \(DU-1\)" % (du - 1), asm, re.M)) == 4
+    assert "split start = start k-tile * DU, in the K dim field" not in asm   # the element step of 1+-byte types
+    whats = [w for _, w in _SCALE_FIELD.findall(asm)]
+    assert whats.count("split start") == 2 and whats.count("step") == _scale_steps(asm) > 0
+    g = du // 128
+    shift = re.findall(r"^s_lshl_b32 s\d+, s\d+, (0x\w+) +// TailFolding: \* DU/MatrixInstK\((\d+)\) scale K groups", asm, re.M)
+    if g > 1:
+        assert shift and all(int(sh, 16) == g.bit_length() - 1 and int(n) == g for sh, n in shift)
+    else:
+        assert not shift
+    _check_borrow_pairs(asm)
+
+
+def test_fold_mx_lone_scale_gl2(tmp_path):
+    # A lone scale (MX on A only) rides every wave by its own increment: its K dim is updated at each of its steps.
+    # GL2 prefetch: the scale's K index (its perp index) is clamped to the last MatrixInstK group from the split start.
+    extra = [("GlobalSplitU", 2), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2]), ("PrefetchGL2", 2)]
+    asm = _emit_one(tmp_path, _mx_config("F4", "A", extra), "tf_mx_lone.yaml")
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert "sgprtdmMXSAMXSBIncs" not in asm
+    assert _scale_steps(asm) == len(re.findall(r"// TailFolding: scale K dim = step result", asm)) > 0
+    assert "// TailFolding: last scale K group = (K-1) / MatrixInstK(128)" in asm
+    assert "// TailFolding: split start = start k-tile * DU / MatrixInstK" in asm
+    assert re.search(r"^v_cmp_gt_u32 vcc_lo, v\[vgprGL2PrefetchAddrMXSA_0\], s\d+ +// TailFolding: past K\?", asm, re.M)
+
+
+_MX_KEEP_TAIL = {
+    "paired": [("TDMFuse", 1)],               # {A,MXSA} + {MXSB,B}: a scale's K field inside a data set
+    "a_mx": [("TDMFuse", 2)],                 # {A,MXSA,MXSB} + {B}
+}
+
+
+@pytest.mark.parametrize("case", list(_MX_KEEP_TAIL))
+def test_fold_mx_shared_set_keeps_tail_loop(tmp_path, monkeypatch, case):
+    # A grouping that seats a scale on a data tensor's descriptor set keeps K in two fields of that set: no fold,
+    # the develop tail loop, never a reject.
+    seen = _record_fold(monkeypatch)
+    results = _emit(tmp_path, _mx_config("F4", "AB", _MX_KEEP_TAIL[case]), "tf_mx_keep_%s.yaml" % case)
+    assert results and seen and not any(seen)
+    for _, assembly, error in results:
+        assert error == 0
+        assert "TailFolding:" not in assembly and "label_TailLoopBeginL" in assembly
+
+
+_MX_REG_CASES = {
+    "f4_ab_stagger": lambda: _mx_config("F4", "AB", [("GlobalSplitU", 3), ("GlobalSplitUAlgorithm", "MultipleBuffer")]),
+    "f4_ab_gsu_cluster_gl2": lambda: _mx_config("F4", "AB", [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"),
+                                                             ("ClusterDim", [2, 2]), ("PrefetchGL2", 2)]),
+    "f4_a": lambda: _mx_config("F4", "A"),
+    "f6_ab_pgr1": lambda: _mx_config("F6", "AB", [("PrefetchGlobalRead", 1)]),
+    "f4_b_du128": lambda: _mx_config("F4", "B", du=128),
+}
+
+
+@pytest.mark.parametrize("case", list(_MX_REG_CASES))
+def test_fold_mx_registers_not_above_tail_loop_kernel(tmp_path, monkeypatch, case):
+    # The scale K dim updates use short-lived temporaries only: the SGPR and VGPR peaks of a folding MX kernel are
+    # not above those of the same kernel with the tail loop.
+    config = _MX_REG_CASES[case]()
+    fold = _emit_one(tmp_path, config, "tf_mx_reg_fold.yaml")
+    assert CEIL in fold and "label_TailLoopBeginL" not in fold
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmSeparateABDescriptors", lambda state: True)   # fold unsupported -> develop code
+    dev = _emit_one(tmp_path, config, "tf_mx_reg_dev.yaml")
+    assert CEIL not in dev and "label_TailLoopBeginL" in dev
+    assert _next_free_sgpr(fold) <= _next_free_sgpr(dev)
+    assert _next_free_vgpr(fold) <= _next_free_vgpr(dev)
+
+
+def _simulate_scale(K, DU, MIK, G, gsuc, stagger, nc):
+    """Scale K dim model for every K-split wave c (it reads DU/MIK/nc groups starting c*DU/nc elements into each k-tile):
+    init ceil((K - c*DU/nc)/MIK) clamped at 0, minus the split start (r != 0) and the stagger start, then at every issue
+    minus one step, clamped at 0; the wrap sets it to 0xFFFF. Returns the covered K groups."""
+    r = K % DU
+    g = DU // MIK
+    per = g // nc
+    covered = set()
+    for idx, (start, count) in enumerate(_split_model(K, DU, G, gsuc)):
+        tile_step = 1 if (gsuc or G == 1) else G
+        s = stagger % count if count else 0
+        for c in range(nc):
+            off = c * DU // nc
+            kd = max(-(-(K - off) // MIK), 0)
+            if r:
+                kd = max(kd - start * g, 0)
+            kd = max(kd - s * tile_step * g, 0)
+            for j in range(count):
+                pos = (s + j) % count
+                t = start + pos * tile_step
+                valid = max(-(-(K - t * DU - off) // MIK), 0)
+                if pos >= s:                                       # before the wrap
+                    if r:
+                        assert kd == valid, (K, DU, G, gsuc, stagger, nc, idx, c, j)
+                    else:
+                        assert kd >= min(valid, per)
+                else:                                              # after the wrap: full k-tiles only
+                    assert valid >= per and kd >= per
+                base = (t * DU + off) // MIK
+                covered |= set(range(base, base + min(kd, per)))
+                kd = 0xFFFF if (pos == count - 1) else max(kd - tile_step * g, 0)
+    return covered
+
+
+@pytest.mark.parametrize("nc", [1, 2])
+@pytest.mark.parametrize("DU", [128, 256, 512])
+@pytest.mark.parametrize("G", [1, 2, 3])
+@pytest.mark.parametrize("gsuc", [0, 1], ids=["gsuc0", "gsuc1"])
+def test_fold_mx_scale_k_dim_model(DU, G, gsuc, nc):
+    # every scale K group 0..ceil(K/MIK)-1 is loaded exactly where the tail loop would load it, and none past it
+    MIK = 128
+    if DU // MIK < nc:
+        pytest.skip("M-split: one K group per k-tile")
+    for K in list(range(32, 5 * DU + 33, 32)) + [131104]:
+        for stagger in (0, 1, 2, 5):
+            covered = _simulate_scale(K, DU, MIK, G, gsuc, stagger, nc)
+            assert covered == set(range(-(-K // MIK))), (K, DU, G, gsuc, stagger, nc)

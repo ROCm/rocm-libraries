@@ -22,6 +22,10 @@ def test_mx_scale_tail_crosses_padding_blocks(
 
     # One K step covers half a padding block, so the second increment must
     # include padding even when the generated tail body has only one iteration.
+    # The K tail loop is kept (no tail folding) so its increments can be read.
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmScaleSharesDataSet", lambda state: True)
     stride = 128
     block = 2 * stride
     sol, out = derive(

@@ -59,8 +59,8 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
                                        tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
                                        tdmPairOnEveryWave, \
-                                       tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
-                                       tdmWaveSeparated
+                                       tdmPapRejectReason, tdmScaleSharesDataSet, tdmSeparateABDescriptors, \
+                                       tdmWavePartition, tdmWaveSeparated
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, get_mxs_mt_config, \
@@ -4488,15 +4488,19 @@ class Solution(collections.abc.Mapping):
     # Tail folding (fixed at codegen): every kernel whose structure allows it folds a K tail into the
     # unroll loop -- ceil(K/DepthU) unroll iterations, TDM zero-fills the partial last k-tile -- and
     # emits no tail loop (NoTailLoop), the way RAP folds (RAP sets its own _TailFolding above). Any
-    # other kernel keeps the tail loop -- this never rejects a kernel. MX scales, sparse metadata and
-    # packed sub-byte types (F4/F6, whose TDM K dim does not step in elements) keep the tail loop.
-    # The K dim step is derived from the TDM address increment (KernelWriterAssembly.tailFoldStepShift),
+    # other kernel keeps the tail loop -- this never rejects a kernel. Sparse metadata keeps the tail loop.
+    # The data K dim step is derived from the TDM address increment (KernelWriterAssembly.tailFoldStepShift),
     # so A and B must also keep K contiguous at unit stride, unmirrored and unswizzled, with one
     # power-of-2 element size, and the increments must stay in SGPRs (BufferLoad).
+    # MX: data of at most one byte (F8/F6/F4, mixed included) counts K in bytes, one address increment per
+    # step; the scales count K in MatrixInstK groups and step (GSUC ? 1 : GSU) * DepthU/MatrixInstK
+    # (tailFoldScaleKDim). Only the TDMFuse=0 grouping folds: a scale on a data tensor's set keeps K in
+    # another field of that set. Packed sub-byte data without MX scales keeps the tail loop.
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
       du = state["DepthU"]
       pt = state["ProblemType"]
+      isMX = bool(pt["MXBlockA"] or pt["MXBlockB"])
       elemBytes = {pt["DataType%s" % tc].numBytes() for tc in ("A", "B")}
       unsupported = (
         state["NoTailLoop"]                                        # no K tail to fold
@@ -4508,8 +4512,10 @@ class Solution(collections.abc.Mapping):
         or du & (du - 1) != 0
         or not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state) or tdmPairOnEveryWave(state, "A", "B")
         or not tdmKDimTrackable(state, allowIterate=True)          # TDMIterateMode walks dim1, K stays in dim0
-        or not tdmKDimStepsInElements(state, allowIterate=True)    # packed sub-byte F4/F6
-        or state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"] or state["ProblemType"]["Sparse"]
+        or (not isMX and not tdmKDimStepsInElements(state, allowIterate=True))   # packed sub-byte F4/F6 without MX
+        or (isMX and (state.get("MXLoadInst") != "TDM"             # the scale K dim lives in its TDM descriptor
+                      or tdmScaleSharesDataSet(state)))            # a scale's K field inside a data set
+        or state["ProblemType"]["Sparse"]
         or state.get("TDMSplit", 0) or state["DirectToVgprA"] or state["DirectToVgprB"]
         or state.get("UseSubtileImpl", False)
         or not state["BufferLoad"]                                 # global read increments in VGPRs
@@ -4517,7 +4523,8 @@ class Solution(collections.abc.Mapping):
         or pt["UseInitialStridesAB"]                               # runtime (non-unit) K stride
         or any(pt["IndexAssignments%s" % tc][0] != pt["IndexUnroll"] or pt["IndexUnroll"] in pt["MirrorDims%s" % tc]
                for tc in ("A", "B"))
-        or len(elemBytes) != 1 or next(iter(elemBytes)) not in (1, 2, 4, 8, 16))
+        or (not (isMX and max(elemBytes) <= 1)
+            and (len(elemBytes) != 1 or next(iter(elemBytes)) not in (1, 2, 4, 8, 16))))
       if not unsupported:
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
