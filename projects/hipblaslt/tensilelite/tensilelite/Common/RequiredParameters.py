@@ -150,6 +150,7 @@ def getRequiredParametersMin() -> set:
         "TDMSplit",
         "TDMLoadWaveSync",
         "TDMIterateMode",
+        "TDMStoreInst",
         "MXScaleFormat",
         "MXLoadInst",
         'SwInstructionPrefetch',
@@ -185,6 +186,7 @@ def getRequiredParametersMin() -> set:
         'MinGRIncPerMfma',
         'UsePLRPack',
         'UseSubtileImpl',
+        'StoreCachelineAlign',
         'ClusterDim',
         'ClusterAIDMapping',
     })
