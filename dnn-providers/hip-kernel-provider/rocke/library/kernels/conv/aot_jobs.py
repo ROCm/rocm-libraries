@@ -1268,12 +1268,10 @@ def _fwd_pgr_unroll(dtype_a: str, tile: Tuple[int, int, int]) -> bool:
 # Arches whose TF32 forward kernels get TF32 global pre-split twins
 # (``tf32_global_presplit_*``): the emulated BF16x3 atoms with pre-split tiles.
 _FWD_GPS_ARCHS = frozenset({"gfx950"})
-# The pre-split operand sets built: the filter alone (its pre-pass is small and
-# cacheable) and both operands.
-_FWD_GPS_TWINS = (
-    {"tf32_global_presplit_b": True},
-    {"tf32_global_presplit_a": True, "tf32_global_presplit_b": True},
-)
+# The pre-split operand sets built: the filter alone. Its pre-pass is small
+# (and cacheable across calls); the input's pre-pass costs about what skipping
+# its split saves, so the both-operand twin is not built.
+_FWD_GPS_TWINS = ({"tf32_global_presplit_b": True},)
 
 
 def _fwd_gps(arch: str, dtype_a: str) -> bool:

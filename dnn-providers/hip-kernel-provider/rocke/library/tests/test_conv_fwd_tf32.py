@@ -542,6 +542,45 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
             (2, 4),
         )
 
+    def test_aot_twins(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        gps = {j.identity for j in jobs if j.identity.tf32_global_presplit_b}
+        want = {
+            replace(j.identity, tf32_global_presplit_b=True)
+            for j in jobs
+            if not j.identity.tf32_global_presplit_b
+            and not j.identity.async_dma
+            and j.identity.vector_size_a == 4
+            and not j.identity.split_k_cluster
+            and j.identity.group_merge == 1
+        }
+        # A filter pre-split twin next to every 16-byte register-staged kernel
+        # and variant, split-K too; no input pre-split twin.
+        self.assertEqual(gps, want)
+        self.assertTrue(any(i.split_k > 1 for i in gps))
+        self.assertFalse(any(j.identity.tf32_global_presplit_a for j in jobs))
+        for job in [j for j in jobs if j.identity in gps][:4]:
+            self.assertIn("-gpsb-", job.identity.label())
+            self.assertEqual(KernelIdentity.from_label(job.identity.label()), job.identity)
+            self.assertEqual(aj.job_for_identity(job.identity), job)
+        # fp32 compute has no twins.
+        f32_atom = target.mma.select_largest_k(
+            family="mma", a_dtype="fp32", b_dtype="fp32", c_dtype="fp32", m=32, n=32
+        )
+        f32_geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", f32_atom)]
+        f32 = list(aj._fwd_jobs("gfx950", "fp32", 64, "mma", target, geometries=f32_geo))
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in f32))
+
     def test_rejections(self):
         for kw, needle in (
             ({"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4}, "TF32"),
