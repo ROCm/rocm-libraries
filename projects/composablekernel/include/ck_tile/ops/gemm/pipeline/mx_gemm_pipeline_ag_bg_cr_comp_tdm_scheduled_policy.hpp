@@ -97,7 +97,8 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
     case MxTdmScheduledReason::Ok: return "ok";
     case MxTdmScheduledReason::ShapePositive: return "M, N and K must be positive";
     case MxTdmScheduledReason::KScaleBlock:
-        return "K must be a multiple of 32: each E8M0 scale covers 32 K values";
+        return "K must be a multiple of 32 for fp4 and 8-bit types (one E8M0 scale per 32 K "
+               "values) and of 16 for fp6 (whole 16-value packs)";
     case MxTdmScheduledReason::OutDtype: return "out_dtype must be one of fp8e4m3, fp16, bf16";
     case MxTdmScheduledReason::TileMN: return "tile_m and tile_n must be in 16, 32, 64, 128, 256";
     case MxTdmScheduledReason::Dtype: return "a_dtype and b_dtype must be in fp4, fp6, fp8, bf8";
@@ -112,7 +113,8 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
     case MxTdmScheduledReason::TileAtoms: return "the tile must hold whole WMMA atoms per wave";
     case MxTdmScheduledReason::ScaleSpan:
         return "A and B scale bytes must each be at most 2^31 (i32 offsets)";
-    case MxTdmScheduledReason::KShort: return "K must hold at least one full tile";
+    case MxTdmScheduledReason::KShort:
+        return "K must hold at least one full tile for fp4 and 8-bit types";
     case MxTdmScheduledReason::KLong:
         return "K plus the K the loads look ahead (max(gl2_prefetch_distance, lds_buffers) + 1 "
                "tiles) must fit in i32";
@@ -253,7 +255,10 @@ MxTdmScheduledSelectTraits(long_index_t M, long_index_t N, long_index_t K)
  * A is M x K and B is N x K, both K-contiguous (RCR); E is M x N row-major. A and B are
  * pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t of the same width, with one E8M0 scale per 32 K values in
  * the K-major layout [ceil(K / 128)][M or N][4] (see mx_scale_to_kmajor in
- * host/mx_processing.hpp). ODataType (E) is fp8_t (saturating), half_t or bf16_t.
+ * host/mx_processing.hpp). ODataType (E) is fp8_t (saturating), half_t or bf16_t. K is a multiple
+ * of 32 and at least tile_k; FP6 K is any multiple of 16 (whole 16-value packs). A partial last
+ * tile is zero-filled past K by the TDM, so the last FP6 scale may cover the K % 32 values left;
+ * every scale, padding included, must be finite.
  *
  * BlockGemmShape is a TileGemmShape: block tile (tile_m, tile_n, tile_k), block warps 2x2x1,
  * 4x1x1 or 1x4x1 and warp tile 32x16x128 (FP4) or 16x16x128: the scaled WMMA atom. A
@@ -487,6 +492,22 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
             return integer_divide_nonnegative<8 / bits>(k);
     }
 
+    /// The multiple of K: 32 (one E8M0 scale per 32 K values), or 16 for FP6 (whole 16-value
+    /// packs of 12 bytes; the last scale may then cover the K % 32 values left).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetKMultiple()
+    {
+        return GetElemBits<typename Problem::ADataType>() == 6 ? 16 : 32;
+    }
+
+    /// Whether K may be shorter than tile_k (FP6): its one partial tile (a K tail, or a loop tile
+    /// when it needs every K step) is then the only tile, and the loads past K reload tile 0.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool IsKShortAllowed()
+    {
+        return GetElemBits<typename Problem::ADataType>() == 6;
+    }
+
     /// Bytes of a 128-wide K step in an A or B row.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetStepBytes()
@@ -667,9 +688,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     /// byte k_byte: line by line from the tile's first byte or, for a straddling tile row, back
     /// from the tile's last byte, so the tiles of a row that starts on a line together reach
     /// every line of it. A partial tile's lines are clamped to the row's last byte; a straddling
-    /// row's are counted back from it. A straddling row's offsets stay at or after byte 0 only
-    /// while K >= tile_k (the pipeline's GetUnsupportedReason):
-    /// (GetGl2DataLines - 1) * kGl2LineBytes < row.
+    /// row's are counted back from it and clamped at byte 0, which they would cross only with
+    /// K < tile_k (FP6, IsKShortAllowed): with K >= tile_k, (GetGl2DataLines - 1) *
+    /// kGl2LineBytes < row keeps them at or after byte 0.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t
     GetGl2DataOffset(index_t k_byte, index_t packed_k, index_t line)
@@ -677,7 +698,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
         if constexpr(IsGl2LineStraddle<Problem>())
         {
             constexpr index_t row = GetKBytes<Problem>(Problem::BlockGemmShape::kK);
-            return min(k_byte + row - 1, packed_k - 1) - line * kGl2LineBytes;
+            return max(min(k_byte + row - 1, packed_k - 1) - line * kGl2LineBytes, index_t{0});
         }
         else
             return min(k_byte + line * kGl2LineBytes, packed_k - 1);

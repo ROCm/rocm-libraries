@@ -412,11 +412,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             long_index_t{(kGl2Distance > kLdsBuffers ? kGl2Distance : kLdsBuffers) + 1} * kTileK;
         if(M <= 0 || N <= 0 || K <= 0)
             reason = R::ShapePositive;
-        else if(K % 32)
+        else if(K % Policy::template GetKMultiple<Problem>())
             reason = R::KScaleBlock;
         else if(mn_span * integer_divide_ceil(long_index_t{K}, Policy::kAtomK) * 4 > (1ll << 31))
             reason = R::ScaleSpan;
-        else if(K < kTileK)
+        else if(K < kTileK && !Policy::template IsKShortAllowed<Problem>())
             reason = R::KShort;
         else if(long_index_t{K} > numeric<index_t>::max() - kKLookahead)
             reason = R::KLong;
@@ -568,10 +568,17 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 return parity + 1 == kLdsBuffers ? 0 : parity + 1;
         }
 
-        /// The K origin of a load at k: past the end of K the last tile is issued again (so the
-        /// buffer holds data the GEMM never reads), where a clipped window load would write
-        /// zeros.
-        CK_TILE_DEVICE index_t ClampK(index_t k) const { return k < K ? k : K - kTileK; }
+        /// The K origin of a load at k: k inside K; past K, K - tile_k (the last tile_k values of
+        /// K), or 0 when K < tile_k (FP6, the policy's IsKShortAllowed). The buffer then holds
+        /// data the GEMM never reads rather than the zeros a clipped window load would write, and
+        /// the origin stays in [0, K): Issue's tensorDim0, packed_k - k_byte, is unsigned.
+        CK_TILE_DEVICE index_t ClampK(index_t k) const
+        {
+            if constexpr(Policy::template IsKShortAllowed<Problem>())
+                return k < K ? k : max(K - kTileK, index_t{0});
+            else
+                return k < K ? k : K - kTileK;
+        }
 
         template <bool IsA>
         using DramWindowType = std::conditional_t<IsA, ADramWindow, BDramWindow>;
@@ -832,15 +839,15 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// holds an even tile and the next one, so the data lines are only prefetched for even
         /// tiles. Rows that neither hold whole lines nor divide one (FP6 rows: 96, 192 or 384 B)
         /// take ceil(row / line) lines per row, counted back from the tile's last byte
-        /// (the policy's GetGl2DataLines and GetGl2DataOffset). Past the end of K the last tile is
-        /// prefetched again.
+        /// (the policy's GetGl2DataLines and GetGl2DataOffset). Past the end of K the tile ClampK
+        /// loads is prefetched again.
         template <index_t AheadParity>
         CK_TILE_DEVICE void prefetch_for_tdm_cluster(index_t k_ahead) const
         {
             if constexpr(kGl2Distance != 0)
             {
                 constexpr index_t line = Policy::kGl2LineBytes;
-                k_ahead                = k_ahead < K ? k_ahead : K - kTileK;
+                k_ahead                = ClampK(k_ahead);
                 const index_t k_byte   = Policy::template GetKBytes<Problem>(k_ahead);
                 constexpr index_t data_lines =
                     Policy::template GetGl2DataLines<Problem, AheadParity>();
@@ -1467,8 +1474,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             else
                 s_barrier();
             // TDM loads of tiles 0 .. kLdsBuffers - 1 (data and scales) into their buffers. With
-            // fewer tiles than buffers, a later buffer gets the last tile again and is never read
-            // (a).
+            // fewer tiles than buffers, a later buffer gets the K window ClampK picks (the last
+            // tile_k values of K, or tile 0 when K < tile_k) and is never read (a).
             Issue(0, 0);
             Issue(ClampK(kTileK), 1);
             if constexpr(kLdsBuffers == 3)

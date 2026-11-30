@@ -47,7 +47,7 @@ std::vector<uint8_t> mx_scale_from_kmajor(const uint8_t* kmajor, index_t rows, l
 TEST(MxGemmTdmScheduledHostRef, ScaleShuffleRoundTripsAndPadsThePartialKStep)
 {
     std::mt19937 rng(7);
-    for(long_index_t K : {128, 256, 1024, 32, 96, 160, 4128})
+    for(long_index_t K : {128, 256, 1024, 32, 96, 160, 4128, 16, 48, 80})
     {
         SCOPED_TRACE(K);
         const index_t rows        = 48;
@@ -310,7 +310,8 @@ std::vector<float> plain_reference(const Operands& o, index_t M, index_t N, long
 template <typename T, typename O>
 void check_kmajor_reference()
 {
-    for(long_index_t K : {128, 160, 512})
+    // 48 ends in a partial scale group of 16 K values, as an FP6 K may.
+    for(long_index_t K : {128, 160, 512, 48})
     {
         SCOPED_TRACE(K);
         const index_t M = 37, N = 23;

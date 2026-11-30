@@ -540,10 +540,51 @@ TEST(MxGemmTdmScheduledHost, Gl2LinesOfStraddlingRows)
     EXPECT_EQ(Policy::GetGl2DataOffset<Fp4K1024>(1024, 1152, 1), 1151);
 }
 
+// FP6 K below tile_k: every prefetch past K takes tile 0 (ClampK), at row byte 0. Counted back
+// from the row's last byte, the lines of a row shorter than GetGl2DataLines lines would go below
+// byte 0 and are clamped there: every offset is inside the row, and the lines reach every line of
+// it. At K = 256 of tile_k 512 (192 B of a 384 B tile row), line 1 is at 191 - 256, clamped to 0.
+template <index_t TileK>
+void check_gl2_lines_short_k()
+{
+    SCOPED_TRACE("fp6 tile_k " + std::to_string(TileK));
+    using P      = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, TileK, 2, 2, 16>;
+    using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
+    constexpr index_t line  = Policy::kGl2LineBytes;
+    constexpr index_t lines = Policy::GetGl2DataLines<P, 0>();
+    for(const index_t K : {16, 48, 112, 144, 240, 256, 400, 496})
+    {
+        if(K >= TileK)
+            continue;
+        const index_t packed_k = Policy::GetKBytes<P>(K);
+        std::set<index_t> reached;
+        for(index_t l = 0; l < lines; ++l)
+        {
+            const index_t offset = Policy::GetGl2DataOffset<P>(0, packed_k, l);
+            EXPECT_EQ(offset, std::max(packed_k - 1 - l * line, index_t{0})) << K << " " << l;
+            EXPECT_GE(offset, 0) << K << " " << l;
+            EXPECT_LT(offset, packed_k) << K << " " << l;
+            reached.insert(offset / line);
+        }
+        EXPECT_EQ(static_cast<index_t>(reached.size()), (packed_k + line - 1) / line) << K;
+    }
+}
+
+TEST(MxGemmTdmScheduledHost, Gl2LinesOfShortK)
+{
+    check_gl2_lines_short_k<128>();
+    check_gl2_lines_short_k<256>();
+    check_gl2_lines_short_k<512>();
+    using P512   = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
+    using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
+    EXPECT_EQ(Policy::GetGl2DataOffset<P512>(0, 192, 0), 191);
+    EXPECT_EQ(Policy::GetGl2DataOffset<P512>(0, 192, 1), 0);
+}
+
 // Bytes of K values of an A or B row: K / 2 for FP4, 3 K / 4 for FP6 and K for the 8-bit types,
 // at 0, a K step, a K tail (2048 + 160), 2^28 and 2^31 - 1568 (3 K would pass i32 there).
 // MxTdmScheduledSelectTraits sizes the rows the same way on the host: at M = N = 1024, A and B
-// pass 2^31 bytes above K = 2^22 for FP4, above K = 2796192 (the last multiple of 32 at most
+// pass 2^31 bytes above K = 2^22 for FP4, above K = 2796192 (the last multiple of 16 at most
 // 2^23 / 3) for FP6 and above K = 2^21 for the 8-bit types.
 TEST(MxGemmTdmScheduledHost, RowBytesOfKValues)
 {
@@ -573,7 +614,7 @@ TEST(MxGemmTdmScheduledHost, RowBytesOfKValues)
     EXPECT_FALSE(wide(Bf8{}, long_index_t{1} << 21));
     EXPECT_TRUE(wide(Bf8{}, (long_index_t{1} << 21) + 256));
     EXPECT_FALSE(wide(Fp6{}, long_index_t{2796192}));
-    EXPECT_TRUE(wide(Fp6{}, long_index_t{2796192} + 32));
+    EXPECT_TRUE(wide(Fp6{}, long_index_t{2796192} + 16));
 }
 
 // The FP6 MAB instance on 65536 x 16 x 65536: A is 3 GiB, past 2^31 bytes, so
@@ -832,6 +873,56 @@ TEST(MxGemmTdmScheduledHost, LongKTailRunsInTheLoop)
     EXPECT_EQ(Tile128::GetUnsupportedReason(1024, 1024, 1024 + 32), nullptr);
     EXPECT_NE(Tail1::GetUnsupportedReason(1024, 1024, 2048 + 160), nullptr);
     EXPECT_EQ(Tail1::GetUnsupportedReason(1024, 1024, 2048 + 96), nullptr);
+}
+
+// FP6 K below tile_k: no whole tile, so the K tail is the only tile (TailNumber::Two with 2
+// buffers, Three with 3), or with K above tile_k - 128 one partial tile of every K step, run in
+// the loop (TailNumber::One); an instance with the K tail's steps runs it. FP6 K is a multiple of
+// 16 (the parity rows hold FP4 and FP8 to K % 32 and K >= tile_k).
+TEST(MxGemmTdmScheduledHost, Fp6ShortK)
+{
+    using ck_tile::TailNumber;
+    using Lb2     = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
+    using Lb3     = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
+    using P512    = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
+    using P128    = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 128, 2, 2, 16>;
+    using Tile512 = PipelineOf<P512, Lb2>;
+    using Tile128 = PipelineOf<P128, Lb2>;
+    const auto tail_steps = [](auto problem, index_t K) {
+        return ck_tile::MxTdmScheduledSelectTraits<decltype(problem)>(256, 2048, K).tail_steps;
+    };
+    EXPECT_EQ(tail_steps(P512{}, 16), 1);
+    EXPECT_EQ(tail_steps(P512{}, 112), 1);
+    EXPECT_EQ(tail_steps(P512{}, 144), 2);
+    EXPECT_EQ(tail_steps(P512{}, 384), 3);
+    EXPECT_EQ(tail_steps(P512{}, 400), 0);
+    EXPECT_EQ(tail_steps(P128{}, 48), 0);
+    static_assert(Tile512::GetFullTiles(16) == 0);
+    static_assert(Tile512::GetFullTiles(384) == 0);
+    static_assert(Tile512::GetFullTiles(400) == 1);
+    static_assert(Tile128::GetFullTiles(48) == 1);
+    static_assert(Tile512::GetTailNumber(48) == TailNumber::Two);
+    static_assert(PipelineOf<P512, Lb3>::GetTailNumber(48) == TailNumber::Three);
+    static_assert(Tile512::GetTailNumber(400) == TailNumber::One);
+    using Tail1 = PipelineOf<
+        ProblemOf<ck_tile::pk_fp6x16_t,
+                  ck_tile::bf16_t,
+                  64,
+                  128,
+                  512,
+                  2,
+                  2,
+                  16,
+                  4,
+                  4,
+                  ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 1>>,
+        Lb2>;
+    for(const index_t K : {16, 48, 112})
+        EXPECT_EQ(Tail1::GetUnsupportedReason(256, 2048, K), nullptr) << K;
+    EXPECT_EQ(Tile512::GetUnsupportedReason(256, 2048, 400), nullptr);
+    EXPECT_EQ(Tile128::GetUnsupportedReason(256, 2048, 48), nullptr);
+    EXPECT_STREQ(Tail1::GetUnsupportedReason(256, 2048, 24),
+                 ck_tile::mx_tdm_scheduled_reason_message(MxTdmScheduledReason::KScaleBlock));
 }
 
 } // namespace

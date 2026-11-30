@@ -132,6 +132,7 @@ class TestTuning(unittest.TestCase):
         # A K tail has fewer K steps than a tile (K mod tile_k at most tile_k - 128); a partial
         # tile of every K step runs in the loop as a whole tile, on an instance without a tail.
         fp8 = {**TILE, "tile_m": 128, "tile_n": 128, "tile_k": 256, "warp_tile_m": 16}
+        fp6 = {**TILE, "tile_m": 64, "tile_n": 128, "warp_tile_m": 16}
 
         def spec(K, tile, **kw):
             return sched.spec_from_tile(
@@ -147,6 +148,14 @@ class TestTuning(unittest.TestCase):
             (1024 + 32, {**fp8, "tile_k": 128}, {"a_dtype": "fp8"}, 0, 9),
             (2048 + 384, TILE, {}, 3, 4),
             (2048 + 416, TILE, {}, 0, 5),
+            # FP6: K a multiple of 16, and below tile_k (the host test's Fp6ShortK).
+            (16, fp6, {"a_dtype": "fp6"}, 1, 0),
+            (112, fp6, {"a_dtype": "fp6"}, 1, 0),
+            (144, fp6, {"a_dtype": "fp6"}, 2, 0),
+            (384, fp6, {"a_dtype": "fp6"}, 3, 0),
+            (400, fp6, {"a_dtype": "fp6"}, 0, 1),
+            (48, {**fp6, "tile_k": 128}, {"a_dtype": "fp6"}, 0, 1),
+            (2048 + 16, fp6, {"a_dtype": "fp6"}, 1, 4),
         ):
             s = spec(K, tile, **kw)
             self.assertEqual(s.validate(), "ok", K)
@@ -496,17 +505,17 @@ class TestLdsLayout(unittest.TestCase):
 
     def test_wide_operands(self):
         # At M = N = 1024, A and B pass 2^31 bytes above K = 2^22 for FP4 (K / 2 bytes per row),
-        # above K = 2796192 for FP6 (3 K / 4 bytes; the last multiple of 32 at most 2^23 / 3) and
+        # above K = 2796192 for FP6 (3 K / 4 bytes; the last multiple of 16 at most 2^23 / 3) and
         # above K = 2^21 for the 8-bit types, as in MxTdmScheduledSelectTraits.
         fp8 = {**TILE, "tile_m": 128, "tile_n": 128, "tile_k": 256, "warp_tile_m": 16}
         fp6 = {**TILE, "tile_m": 64, "tile_n": 128, "warp_tile_m": 16}
-        for tile, a_dtype, k_max in (
-            (TILE, "fp4", 1 << 22),
-            (fp6, "fp6", 2796192),
-            (fp8, "fp8", 1 << 21),
-            (fp8, "bf8", 1 << 21),
+        for tile, a_dtype, k_max, k_step in (
+            (TILE, "fp4", 1 << 22, sched.BLOCK_K),
+            (fp6, "fp6", 2796192, sched.FP6_PACK_K),
+            (fp8, "fp8", 1 << 21, sched.BLOCK_K),
+            (fp8, "bf8", 1 << 21, sched.BLOCK_K),
         ):
-            for K, wide in ((k_max, False), (k_max + sched.BLOCK_K, True)):
+            for K, wide in ((k_max, False), (k_max + k_step, True)):
                 with self.subTest(a_dtype=a_dtype, K=K):
                     spec = sched.spec_from_tile(
                         tile, {}, a_dtype=a_dtype, M=1024, N=1024, K=K

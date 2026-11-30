@@ -4,8 +4,8 @@
 // comp_tdm_scheduled on gfx1250 against reference_mx_gemm_tdm_scheduled, bit for bit on the
 // sparse check inputs: every type and output, both atoms and wave groups, each schedule variant
 // (grouped reads included), clusters, K paths (even and odd tile counts, the tile count modulo 3
-// with 3 LDS buffers, K tails, K a multiple of 32 only), edges and FP8 saturation. E goes through
-// LDS and is stored by TDM. Needs a gfx1250 device.
+// with 3 LDS buffers, K tails; FP6 K a multiple of 16 and below tile_k), edges and FP8 saturation.
+// E goes through LDS and is stored by TDM. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -204,8 +204,7 @@ TEST(MxGemmTdmScheduled, Fp6TileCounts)
 }
 
 // K tails of one K step (SM) and three (MAB), each after an even and an odd whole-tile count, the
-// second with a partial last K step (K a multiple of 32 only); and a partial tile of every K
-// step, which runs in the loop.
+// second with a partial last K step; and a partial tile of every K step, which runs in the loop.
 TEST(MxGemmTdmScheduled, Fp6KTail)
 {
     using SmTail1  = Fp6Sm<Fp6SmTu, Shape<false, false, 1>>;
@@ -216,6 +215,37 @@ TEST(MxGemmTdmScheduled, Fp6KTail)
     check<MabTail3>(1024, 16, 2048 + 352);
     check<Fp6Sm<Fp6SmTu, Shape<false, false, 0>>>(256, 2048, 1536 + 416);
     check<Fp6Mab<Fp6MabTu, Shape<false, false, 0>>>(1024, 16, 1536 + 480);
+}
+
+// FP6 K a multiple of 16: where K % 32 is 16, the last E8M0 scale covers 16 K values and 16
+// zeros the TDM writes past K; and K below tile_k, where the K tail is the only tile and the
+// loads past K (the second buffer's first load, the refills and the SM tuning's GL2 prefetches)
+// take tile 0. K = 16, 48, 96 and 112 (a one-step tail, no whole tile), 528 (one whole tile and
+// a one-step tail), 144, 160 and 240 (two steps, no whole tile), 400 (a partial tile of every K
+// step, run in the loop) and 1840 (three whole tiles and a three-step tail), with the SM tuning
+// (PrefetchLdsRead) and the MAB tuning (direct reads).
+TEST(MxGemmTdmScheduled, Fp6KMultipleOf16)
+{
+    using ck_tile::TailNumber;
+    using SmTail1  = Fp6Sm<Fp6SmTu, Shape<false, false, 1>>;
+    using MabTail1 = Fp6Mab<Fp6MabTu, Shape<false, false, 1>>;
+    using SmTail2  = WithTailNum<Fp6Sm<Fp6SmTu, Shape<false, false, 2>>, TailNumber::Two>::type;
+    using MabTail2 = WithTailNum<Fp6Mab<Fp6MabTu, Shape<false, false, 2>>, TailNumber::Two>::type;
+    using SmTail3  = WithTailNum<Fp6Sm<Fp6SmTu, Shape<false, false, 3>>, TailNumber::One>::type;
+    for(const index_t K : {16, 48, 96, 112, 528})
+    {
+        check<SmTail1>(256, 2048, K);
+        check<MabTail1>(1024, 16, K);
+    }
+    for(const index_t K : {144, 160, 240})
+    {
+        check_kernel<SmTail2>(256, 2048, K, kSparseScaleShift);
+        check_kernel<MabTail2>(1024, 16, K, kSparseScaleShift);
+    }
+    check<Fp6Sm<Fp6SmTu, Shape<false, false, 0>>>(256, 2048, 400);
+    check<Fp6Mab<Fp6MabTu, Shape<false, false, 0>>>(1024, 16, 400);
+    check_kernel<SmTail3>(256, 2048, 1840, kSparseScaleShift);
+    check<Fp6Mab<Fp6MabTu, Shape<false, false, 3>>>(1024, 16, 1840);
 }
 
 // Three LDS buffers: the SM tuning (PrefetchLdsRead, cluster 4x4) and a direct-read tile
@@ -359,9 +389,9 @@ TEST(MxGemmTdmScheduled, GroupedReadsTileCounts)
 }
 
 // Grouped reads with K tails: one K step after each remainder modulo 3 of the whole tiles, with
-// the 4x4 cluster and, with edges, without a cluster, and a partial last K step (K a multiple of
-// 32 only); TailNumber::Full without a cluster at tile counts 1 to 6, with and without a K tail;
-// a partial last tile of every K step, run in the loop.
+// the 4x4 cluster and, with edges, without a cluster, and a partial last K step; TailNumber::Full
+// without a cluster at tile counts 1 to 6, with and without a K tail; a partial last tile of every
+// K step, run in the loop.
 TEST(MxGemmTdmScheduled, GroupedReadsKTail)
 {
     using RgNoCluster = Tu<1, 1, 2, true, false, false, 3, true>;
@@ -463,15 +493,42 @@ TEST(MxGemmTdmScheduled, Fp6Edges)
     check<MabEdge>(256 + 17, 8, 2048);
 }
 
+// FP6 K below tile_k. With 3 LDS buffers every buffer's first load is tile 0: TailNumber::Three
+// (no whole tile) with PrefetchLdsRead and the 4x4 cluster (one- and two-step tails) and with
+// direct reads, and TailNumber::One (one partial tile of every K step, run in the loop); grouped
+// reads; with 2 buffers and no cluster, partial M and N tiles, and GL2 distance 4, whose prologue
+// prefetches tiles 2 and 3, which ClampK takes to tile 0: with rows of 36 and 84 B, the second
+// line of each row is clamped at byte 0.
+TEST(MxGemmTdmScheduled, Fp6ShortKBuffersAndEdges)
+{
+    using ck_tile::TailNumber;
+    using Sm3Tail2 = WithTailNum<Fp6Sm<Fp6Sm3Tu, Shape<false, false, 2>>, TailNumber::Three>::type;
+    using NarrowTail1 =
+        WithTailNum<Fp6Narrow<Fp6Narrow3Tu, Shape<false, false, 1>>, TailNumber::Three>::type;
+    using Gl2Ahead = WithTailNum<Fp6Sm<Tu<1, 1, 4, true, false, false>, Shape<false, false, 1>>,
+                                 TailNumber::Two>::type;
+    check<Fp6Sm<Fp6Sm3Tu, Shape<false, false, 1>>>(256, 2048, 48);
+    check_kernel<Sm3Tail2>(256, 2048, 240, kSparseScaleShift);
+    check_kernel<NarrowTail1>(512, 16, 80, kSparseScaleShift);
+    check<Fp6Sm<Fp6Sm3Tu, Shape<false, false, 0>>>(256, 2048, 400);
+    check<Fp6Sm<Fp6SmRgTu, Shape<false, false, 1>>>(256, 2048, 112);
+    check<Fp6Sm<Tu<1, 1, 2, true, false, false>, Shape<true, true, 1>>>(64 + 41, 128 + 67, 48);
+    check_kernel<Gl2Ahead>(256, 256, 48, kSparseScaleShift);
+    check_kernel<Gl2Ahead>(256, 256, 112, kSparseScaleShift);
+}
+
 // tile_k 128 and 256 (96 B and 192 B rows: one GL2 line each, the one holding the tile's last
 // byte), each with a partial last tile in the loop, whose line is clamped at the row's end;
 // SplitBLdsRead with interleaved regions, with a cluster and without one (the refill's wait then
 // counts the reads in flight, 3 per FP6 fragment); the 1x4 wave group; FP8 and FP16 out.
 TEST(MxGemmTdmScheduled, Fp6TilesAndOutputs)
 {
-    using S = Shape<false, false, 0>;
-    check<Kernel<pk_fp6x16_t, pk_fp6x16_t, fp8_t, 128, 128, 128, 2, 2, 16, Tu<2, 2>, S>>(
-        512, 512, 1024 + 32);
+    using S       = Shape<false, false, 0>;
+    using Fp6K128 = Kernel<pk_fp6x16_t, pk_fp6x16_t, fp8_t, 128, 128, 128, 2, 2, 16, Tu<2, 2>, S>;
+    check<Fp6K128>(512, 512, 1024 + 32);
+    // K below tile_k: the partial tile is the only one, and every load and GL2 prefetch past K,
+    // the prologue's at distance 4 included, takes tile 0.
+    check<Fp6K128>(512, 512, 112);
     check<Kernel<pk_fp6x16_t, pk_fp6x16_t, half_t, 128, 128, 256, 2, 2, 16, Tu<1, 1>, S>>(
         512, 512, 2048 + 160);
     check<Kernel<pk_fp6x16_t, pk_fp6x16_t, bf16_t, 64, 256, 512, 1, 4, 16, Tu<2, 2>, S>>(

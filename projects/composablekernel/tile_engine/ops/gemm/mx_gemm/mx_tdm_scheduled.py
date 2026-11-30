@@ -24,6 +24,8 @@ ATOM_K = 128
 WAVE = 32
 WAVES = 4
 BLOCK_K = 32
+#: K values in an FP6 pack (12 bytes): FP6 K is a multiple of this (GetKMultiple).
+FP6_PACK_K = 16
 DATA_PAD_BYTES = 16
 BANK_CYCLE_BYTES = 256
 MXS_BLOCK_BYTES = 256
@@ -587,10 +589,13 @@ class MxTdmScheduledSpec:
 
         check_shape: check the rules that need M, N and K (off for a tile-only instance).
         """
+        # FP6 takes any K that is a multiple of 16, below tile_k too (GetKMultiple,
+        # IsKShortAllowed).
+        fp6 = self.a_dtype == "fp6"
         if check_shape:
             if self.M <= 0 or self.N <= 0 or self.K <= 0:
                 return "shape_positive"
-            if self.K % BLOCK_K:
+            if self.K % (FP6_PACK_K if fp6 else BLOCK_K):
                 return "k_scale_block"
         if self.out_dtype not in OUT_DTYPES:
             return "out_dtype"
@@ -602,7 +607,6 @@ class MxTdmScheduledSpec:
         if self.dtype_bits(self.b_dtype) != self.elem_bits:
             return "dtype_width"
         fp4 = self.a_dtype == "fp4"
-        fp6 = self.a_dtype == "fp6"
         if not (
             self.tile_k in (128, 256)
             or ((fp4 or fp6) and self.tile_k == 512)
@@ -624,7 +628,7 @@ class MxTdmScheduledSpec:
             )
             if mn_span * _ceil_div(self.K, ATOM_K) * 4 > I32_SPAN:
                 return "scale_span"
-            if self.K < self.tile_k:
+            if self.K < self.tile_k and not fp6:
                 return "k_short"
             # The loads look max(gl2_prefetch_distance, lds_buffers) + 1 tiles past K in i32.
             lookahead = (

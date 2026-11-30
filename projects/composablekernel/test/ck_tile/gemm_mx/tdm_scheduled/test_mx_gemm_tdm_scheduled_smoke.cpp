@@ -4,8 +4,8 @@
 // comp_tdm_scheduled smoke test on gfx1250: a few small problems against
 // reference_mx_gemm_tdm_scheduled, bit for bit on the sparse check inputs. FP4 whole tiles, an
 // FP4 edge with a K tail, one 8-bit instance, FP6 with and without PrefetchLdsRead, FP6 with 3
-// LDS buffers, FP6 with grouped reads, and FP8 saturation. test_mx_gemm_tdm_scheduled.cpp has the
-// full coverage. Needs a gfx1250 device.
+// LDS buffers, FP6 with grouped reads, FP6 with K below tile_k, and FP8 saturation.
+// test_mx_gemm_tdm_scheduled.cpp has the full coverage. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -103,6 +103,26 @@ TEST(MxGemmTdmScheduledSmoke, Fp6GroupedReads)
                          Shape<false, false, 0>>;
     check_kernel<WithTailNum<Fp6Rg, ck_tile::TailNumber::One>::type>(
         128, 256, 4 * 512, kSparseScaleShift);
+}
+
+// FP6 K = 80, below tile_k and a multiple of 16 only: the K tail is the only tile, and its last
+// E8M0 scale covers 16 K values. Direct reads without a cluster, 2x2 tiles. Only the
+// TailNumber::Two kernel, the one this problem runs, is built.
+TEST(MxGemmTdmScheduledSmoke, Fp6ShortK)
+{
+    using Fp6Short = Kernel<pk_fp6x16_t,
+                            pk_fp6x16_t,
+                            bf16_t,
+                            256,
+                            16,
+                            512,
+                            4,
+                            1,
+                            16,
+                            Tu<1, 1, 0, false, false>,
+                            Shape<false, false, 1>>;
+    check_kernel<WithTailNum<Fp6Short, ck_tile::TailNumber::Two>::type>(
+        512, 32, 80, kSparseScaleShift);
 }
 
 /// Scales 2^14 above the sparse check's on each operand take E past +-448: FP8 saturates.
