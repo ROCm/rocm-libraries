@@ -7,6 +7,7 @@ String fixtures only: nothing is built, and the hipblaslt package is never impor
 
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,14 @@ _spec = importlib.util.spec_from_file_location(
 sync = importlib.util.module_from_spec(_spec)
 sys.modules["check_enum_sync"] = sync
 _spec.loader.exec_module(sync)
-coverage = sync.load_coverage(_HERE.parents[3])
+_real = sync.load_coverage(_HERE.parents[3])
+# The real parser with an allow-list that matches the fixtures below. The real ALLOWED_MISSING
+# follows the real headers, so its entries aren't in these fixtures.
+coverage = types.ModuleType("coverage_fixture")
+coverage.__dict__.update(_real.__dict__)
+coverage.ALLOWED_MISSING = {
+    "hipblasLtMatmulDescAttributes_t": {"HIPBLASLT_MATMUL_DESC_MAX": _real._SENTINEL}
+}
 
 HEADER = """
 typedef enum {
@@ -56,7 +64,7 @@ def _check(header=HEADER, enums_cpp=ENUMS_CPP):
 
 
 def test_in_sync_is_clean():
-    # HIPBLASLT_MATMUL_DESC_MAX is a sentinel in the real ALLOWED_MISSING.
+    # HIPBLASLT_MATMUL_DESC_MAX is allow-listed as a sentinel.
     assert _check() == []
 
 
