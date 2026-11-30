@@ -1842,6 +1842,9 @@ def _wgrad_jobs(
                                 unroll_k=True,
                             )
                         )
+                    # TF32 global pre-split twins: dY / X read as pre-split
+                    # images written by the pre-pass.
+                    kcfgs += _wgrad_gps_twins(arch, kcfgs, dtype)
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(
@@ -1860,7 +1863,12 @@ def _wgrad_jobs(
                             spec_kwargs=kc,
                             caps=caps,
                         )
-                        if grouped and _wgrad_pointwise_copy(arch, kc, dtype):
+                        if (
+                            grouped
+                            and not kc.get("tf32_global_presplit_a")
+                            and not kc.get("tf32_global_presplit_b")
+                            and _wgrad_pointwise_copy(arch, kc, dtype)
+                        ):
                             # The ungrouped pointwise twin: flat dY / X
                             # addressing in place of the implicit-GEMM
                             # decode, served to 1x1 / stride 1 / pad 0
@@ -2124,6 +2132,48 @@ def _wgrad_tf32_overlap(arch: str, cfg: dict, dtype: str) -> bool:
         and not cfg.get("async_dma")
         and not cfg.get("unroll_k")
     )
+
+
+# Arches whose TF32 wgrad kernels get TF32 global pre-split twins
+# (``tf32_global_presplit_*``): the emulated BF16x3 atoms with pre-split
+# K-outer tiles.
+_WGRAD_GPS_ARCHS = frozenset({"gfx950"})
+# The pre-split operand sets built (A = dY, B = X). Both wgrad operands are
+# activations, so each pre-pass costs about one copy of its tensor; which set
+# pays depends on how often the kernel re-splits each operand (X once per
+# filter tap and M tile, dY once per N tile), so all three are ranked.
+_WGRAD_GPS_TWINS = (
+    {"tf32_global_presplit_a": True},
+    {"tf32_global_presplit_b": True},
+    {"tf32_global_presplit_a": True, "tf32_global_presplit_b": True},
+)
+
+
+def _wgrad_gps(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job gets TF32 global pre-split twins: TF32 on the
+    pre-split K-outer tile (``_wgrad_tf32_presplit``: register-staged, not the
+    single-buffer register-prefetch loop) at the widest fp32 vectors (4 / 4),
+    on the gfx950 arches."""
+    return (
+        arch in _WGRAD_GPS_ARCHS
+        and dtype == "tf32"
+        and bool(cfg.get("lds_k_outer"))
+        and cfg.get("wave_size", 64) == 64
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and (not cfg.get("prefetch_global_regs") or bool(cfg.get("unroll_k")))
+        and cfg.get("streamk", "off") == "off"
+    )
+
+
+def _wgrad_gps_twins(arch: str, kcfgs: List[dict], dtype: str) -> List[dict]:
+    """The TF32 global pre-split twins of the wgrad configurations ``kcfgs``."""
+    return [
+        dict(kc, **t)
+        for kc in kcfgs
+        if _wgrad_gps(arch, kc, dtype)
+        for t in _WGRAD_GPS_TWINS
+    ]
 
 
 def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
@@ -2817,6 +2867,10 @@ def count_jobs(
                     # The overlapped register-prefetch twins of the (4, 4)
                     # TF32 kernels, every stage.
                     total += layouts * stages
+                    if target.gfx in _WGRAD_GPS_ARCHS:
+                        # The TF32 global pre-split twins of the plain and
+                        # the overlapped (4, 4) kernels.
+                        total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
                 if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.

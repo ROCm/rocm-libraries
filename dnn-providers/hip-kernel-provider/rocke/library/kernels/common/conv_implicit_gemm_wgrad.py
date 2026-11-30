@@ -649,6 +649,22 @@ class WgradConvSpec:
     # Default False: strictly additive, so every existing config emits
     # byte-identical IR and keeps its kernel name. Tagged ``xcd``.
     xcd_tile_order: bool = False
+    # TF32 global pre-split, per GEMM operand (A = dY, B = X). When set, the
+    # operand's buffer is not the fp32 tensor but its pre-split image
+    # (``kernels.common.conv_tf32_presplit``: per chunk of the loader's vector
+    # width, the bf16 ``big`` halves then the ``small`` halves, in the fp32
+    # chunk's own bytes), written by the pre-pass ahead of this kernel. The
+    # pre-split K-outer LDS store (:func:`_wgrad_tf32_presplit`) then takes the
+    # two halves straight from the loaded vector instead of splitting it: same
+    # values, same MFMA order, so the result is bit-for-bit the in-kernel
+    # split's. Both wgrad operands are activations: each dY element is split
+    # once per N tile and each X element once per filter tap and M tile in the
+    # kernel, against once per launch in the pre-pass (about 8 bytes of DRAM
+    # traffic per element). The caller owns the workspace and the pre-pass
+    # (``tf32_global_presplit_groups`` gives each image's chunk width).
+    # Default False: strictly additive; tagged ``gpsa`` / ``gpsb``.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
 
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
@@ -887,6 +903,8 @@ class WgradConvSpec:
                 "skpers": self.streamk == "persistent",
                 f"skr{self.streamk_reduction}": self.streamk != "off"
                 and self.streamk_reduction != "linear",
+                "gpsa": self.tf32_global_presplit_a,
+                "gpsb": self.tf32_global_presplit_b,
                 # The name carries no dtype, and on gfx950 the TF32 and BF16
                 # atoms share a shape tag (a32x32x16), so without this a TF32
                 # kernel could collide with a BF16 one in the compile cache.
@@ -1108,6 +1126,9 @@ class WgradConvSpec:
         _xcd_why = _xcd_tile_order_conflict(self)
         if _xcd_why:
             raise ValueError(_xcd_why)
+        _gps_why = _wgrad_tf32_global_presplit_reason(self)
+        if _gps_why:
+            raise ValueError(_gps_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1776,14 +1797,87 @@ def _wgrad_tf32_presplit(spec: "WgradConvSpec") -> bool:
     )
 
 
+def _wgrad_tf32_global_presplit_reason(spec: "WgradConvSpec") -> str:
+    """Why ``spec.tf32_global_presplit_{a,b}`` cannot be honoured, or ``""``.
+
+    A pre-split operand is consumed by the pre-split K-outer LDS store
+    (:func:`_wgrad_tf32_presplit`), so the kernel must stage pre-split tiles:
+    TF32 compute on the K-outer wave64 tile with register-staged loads. Mirrors
+    ``rocke_wgrad_tf32_global_presplit_reason``.
+    """
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return ""
+    if not spec.data.is_tf32:
+        return "tf32_global_presplit needs TF32 compute"
+    if not _wgrad_tf32_presplit(spec):
+        return (
+            "tf32_global_presplit needs the pre-split K-outer TF32 tiles "
+            "(lds_k_outer, wave64, register-staged loads: not async_dma nor the "
+            "single-buffer register-prefetch loop)"
+        )
+    return ""
+
+
+def tf32_global_presplit_groups(
+    spec: "WgradConvSpec",
+) -> Tuple[Optional[int], Optional[int]]:
+    """``(group_a, group_b)``: the chunk width of the pre-split image each
+    operand of ``spec`` reads (A = dY, B = X; the K-outer loader's vector
+    width along the channel axis), ``None`` for an operand that is not
+    pre-split. The pre-pass must write the image with this group."""
+    p = spec.merged_problem
+    caps = (
+        _wgrad_free_axis_vec(p.kpg, spec.data.dtype_a, spec.vector_size_a),
+        _wgrad_free_axis_vec(p.cpg, spec.data.dtype_b, spec.vector_size_b),
+    )
+    return _wgrad_gps_groups(
+        (spec.tf32_global_presplit_a, spec.tf32_global_presplit_b),
+        (spec.tile_m, spec.tile_n),
+        spec.tile_k,
+        spec.block_size,
+        caps,
+    )
+
+
+def tf32_global_presplit_identity_groups(ident) -> Tuple[Optional[int], Optional[int]]:
+    """:func:`tf32_global_presplit_groups` of an AOT wgrad identity: its load
+    widths are the recorded ``vector_size_a`` / ``_b`` caps, narrowed to what
+    the K-outer tile spreads evenly over the block (a 32-wide dY tile over 512
+    threads loads 2-wide), exactly as the builder picks them."""
+    return _wgrad_gps_groups(
+        (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b),
+        (ident.tile_m, ident.tile_n),
+        ident.tile_k,
+        ident.warp_m * ident.warp_n * ident.wave_size,
+        (ident.vector_size_a, ident.vector_size_b),
+    )
+
+
+def _wgrad_gps_groups(flags, frees, tile_k, threads, caps):
+    return tuple(
+        CoalescedTileLoader.choose_vec(
+            tile_rows=tile_k,
+            tile_cols=free,
+            block_size=threads,
+            max_vec=cap,
+            vector_axis="col",
+        )
+        if flag
+        else None
+        for flag, free, cap in zip(flags, frees, caps)
+    )
+
+
 class _PresplitStores:
     """A sync tile loader whose LDS stores split each fp32 element into its
     BF16x3 halves (``big`` at ``[row, col]``, ``small`` ``small_col`` columns to
-    the right); everything else is the wrapped loader's."""
+    the right); everything else is the wrapped loader's. With ``pre_split``
+    the operand is a pre-split image and the store takes the halves apart."""
 
-    def __init__(self, loader, small_col: int) -> None:
+    def __init__(self, loader, small_col: int, pre_split: bool = False) -> None:
         self._loader = loader
         self._small_col = small_col
+        self._pre_split = pre_split
 
     def __getattr__(self, name):
         return getattr(self._loader, name)
@@ -1791,7 +1885,14 @@ class _PresplitStores:
     def store_lds(self, b, *, smem_dst, staged) -> None:
         for row, col, v in staged:
             _tf32_presplit_store(
-                b, smem_dst, row, col, v, self._loader.load_vec, self._small_col
+                b,
+                smem_dst,
+                row,
+                col,
+                v,
+                self._loader.load_vec,
+                self._small_col,
+                pre_split=self._pre_split,
             )
 
     def load(self, b, *, tid, smem_dst, descriptor, rsrc=None, ptr=None) -> None:
@@ -2535,6 +2636,9 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _xcd_why = _xcd_tile_order_conflict(spec, arch)
     if _xcd_why:
         return False, _xcd_why
+    _gps_why = _wgrad_tf32_global_presplit_reason(spec)
+    if _gps_why:
+        return False, _gps_why
     # The wgrad builder has no load/math wave split, so a "wavelet" spec built
     # silently as "mem" under another name. Reject it instead of benchmarking
     # one kernel twice.
@@ -3096,6 +3200,13 @@ def build_implicit_gemm_conv_wgrad(
     # Pre-split TF32 (_wgrad_tf32_presplit): bf16 K-outer tiles of the fp32
     # tiles' bytes, big at columns [0, S) and small at [S, 2 S) of each K row.
     presplit = _wgrad_tf32_presplit(spec)
+    # TF32 global pre-split: the operand buffers hold pre-split images, which
+    # only the pre-split LDS store consumes.
+    if (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b) and not presplit:
+        raise ValueError(
+            "tf32_global_presplit needs the pre-split K-outer TF32 tiles of the "
+            "register-staged loads"
+        )
     if presplit:
         if op.emulation is None or op.emulation.recipe.value != "bf16x3":
             raise ValueError(
@@ -3513,8 +3624,12 @@ def build_implicit_gemm_conv_wgrad(
             vector_axis=b_axis,
         )
         if presplit:
-            a_sync_loader = _PresplitStores(a_sync_loader, a_kouter_stride)
-            b_sync_loader = _PresplitStores(b_sync_loader, b_kouter_stride)
+            a_sync_loader = _PresplitStores(
+                a_sync_loader, a_kouter_stride, spec.tf32_global_presplit_a
+            )
+            b_sync_loader = _PresplitStores(
+                b_sync_loader, b_kouter_stride, spec.tf32_global_presplit_b
+            )
 
     # The gfx1250 async loop keeps the plain pipeline's (hint-free) policy; the
     # MFMA async loop keeps its own.

@@ -815,6 +815,16 @@ def tf32_presplit_launch_plan(
     }[ident.direction]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
     groups = (ident.vector_size_a, ident.vector_size_b)
+    if ident.direction == "wgrad":
+        # The wgrad K-outer loader narrows the recorded widths on small tiles.
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            tf32_global_presplit_identity_groups,
+        )
+
+        groups = tuple(
+            g or v
+            for g, v in zip(tf32_global_presplit_identity_groups(ident), groups)
+        )
     buffers = list(conv.buffers)
     steps, workspaces = [], {}
     for i in (0, 1):

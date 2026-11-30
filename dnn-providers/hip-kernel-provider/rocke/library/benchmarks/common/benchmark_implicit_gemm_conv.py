@@ -6536,6 +6536,20 @@ def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src,
     return run, ws, ws_bytes
 
 
+def _tf32_presplit_groups(ident) -> tuple:
+    """The chunk width of each operand image a TF32 global pre-split binary
+    reads: its load width (the recorded vector widths, except where the wgrad
+    K-outer loader narrows them)."""
+    if ident.direction == "wgrad":
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            tf32_global_presplit_identity_groups,
+        )
+
+        a, b = tf32_global_presplit_identity_groups(ident)
+        return (a or ident.vector_size_a, b or ident.vector_size_b)
+    return (ident.vector_size_a, ident.vector_size_b)
+
+
 def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     """:func:`_cached_bind_batch` of a binary that reads TF32 global pre-split
     operands (``tf32_global_presplit_{a,b}``; A / B are the kernarg slots 0 / 1:
@@ -6551,7 +6565,7 @@ def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
     KernelLauncher, LaunchConfig, live_extras = rest[9:12]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
-    groups = (ident.vector_size_a, ident.vector_size_b)
+    groups = _tf32_presplit_groups(ident)
     pre, bufs, total = [], [], 0
     new_ptrs = list(ptrs)
     extras = {"gps_bufs": bufs}

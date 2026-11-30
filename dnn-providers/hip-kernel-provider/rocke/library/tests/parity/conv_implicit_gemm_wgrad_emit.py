@@ -143,6 +143,15 @@
 #         (128), split-K atomic (129, the zero-filled redirect past the slice
 #         end), two-stage under compv3 on the 16x16x32 atom (130) and 3-D
 #         split-K into the cshuffle epilogue (131).
+#   132-141 -- TF32 global pre-split operands (tf32_global_presplit_a / _b,
+#         A = dY, B = X; see _gps_spec): on config 116 (prefetch_addr) A and B
+#         (132), A only (133), B only (134); the overlapped register-prefetch
+#         loop A and B (135, config 128) and two-stage on the 16x16x32 atom B
+#         only (136, config 130); 3-D uniform decode A and B (137, config 122);
+#         3-D split-K with 2-wide loads (138, the one-word unpack) and 2-D with
+#         1-wide loads (139, the scalar unpack), A and B; and the M-outer TF32
+#         tile (140, config 73) and fp32 (141, config 109), which both engines
+#         must reject.
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -1190,6 +1199,8 @@ def _spec(idx: int):
         return replace(spec, xcd_tile_order=True, **extra), arch
     if 128 <= idx <= 131:
         return _tf32_overlap_spec(idx)
+    if 132 <= idx <= 141:
+        return _gps_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1360,6 +1371,30 @@ def _tf32_overlap_spec(idx: int):
     from dataclasses import replace
 
     return replace(spec, **kw), arch
+
+
+def _gps_spec(idx: int):
+    """Configs 132-141: TF32 global pre-split operands on the pre-split loops.
+    Keep in lockstep with make_cfg_gps() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    base, a, b, kw = {
+        132: (116, True, True, {}),
+        133: (116, True, False, {}),
+        134: (116, False, True, {}),
+        135: (128, True, True, {}),
+        136: (130, False, True, {}),
+        137: (122, True, True, {}),
+        138: (119, True, True, dict(vector_size_a=2, vector_size_b=2)),
+        139: (87, True, True, dict(vector_size_a=1, vector_size_b=1)),
+        140: (73, False, True, {}),
+        141: (109, True, False, {}),
+    }[idx]
+    spec, arch = _spec(base)
+    return (
+        replace(spec, tf32_global_presplit_a=a, tf32_global_presplit_b=b, **kw),
+        arch,
+    )
 
 
 # (problem kwargs, data dtypes (a/b, d), atom edge, streamk, reduction, ctas, arch)

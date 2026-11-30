@@ -251,6 +251,15 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * WgradConvSpec.xcd_tile_order. Appended last.
      * Default false: every existing config emits byte-identical IR. */
     bool xcd_tile_order; /* default false */
+    /* TF32 global pre-split per GEMM operand (A = dY, B = X;
+     * WgradConvSpec.tf32_global_presplit_a / _b): the operand buffer holds the
+     * conv_tf32_presplit image (per loader-width chunk, the bf16 big halves
+     * then the small halves), which the pre-split K-outer LDS store takes
+     * apart instead of splitting. Needs the pre-split K-outer TF32 tiles
+     * (rocke_wgrad_tf32_presplit). Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool tf32_global_presplit_a; /* default false */
+    bool tf32_global_presplit_b; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -279,6 +288,10 @@ bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* 
  * (rocke_conv_tf32_presplit_*) and read by the 16-bit
  * transpose read. */
 bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_tf32_global_presplit_reason: why tf32_global_presplit_{a,b}
+ * cannot be honoured, or NULL. */
+const char*
+rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
 
 /* Python _kouter_fp32_pad: the row pad (elements) of one fp32 K-outer operand
  * tile -- (16 - tile_mn) mod 32 for the 16-wide atom, 0 for the 32-wide one. */

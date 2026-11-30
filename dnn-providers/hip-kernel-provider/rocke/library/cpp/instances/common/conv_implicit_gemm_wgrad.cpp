@@ -86,6 +86,8 @@ rocke_implicit_gemm_conv_wgrad_spec_t rocke_implicit_gemm_conv_wgrad_spec_defaul
     s.prefetch_global_regs = false;
     s.uniform_k_decode = false;
     s.xcd_tile_order = false;
+    s.tf32_global_presplit_a = false;
+    s.tf32_global_presplit_b = false;
     s.streamk = "off";
     s.streamk_reduction = "linear";
     s.streamk_ctas = -1;
@@ -135,6 +137,20 @@ bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
 {
     return rocke_conv_data_is_tf32(s->mma_dtype) && s->lds_k_outer && s->wave_size == 64
            && !s->async_dma && (!s->prefetch_global_regs || s->unroll_k);
+}
+
+const char*
+rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s)
+{
+    if(!s->tf32_global_presplit_a && !s->tf32_global_presplit_b)
+        return NULL;
+    if(!rocke_conv_data_is_tf32(s->mma_dtype))
+        return "tf32_global_presplit needs TF32 compute";
+    if(!rocke_wgrad_tf32_presplit(s))
+        return "tf32_global_presplit needs the pre-split K-outer TF32 tiles "
+               "(lds_k_outer, wave64, register-staged loads: not async_dma nor the "
+               "single-buffer register-prefetch loop)";
+    return NULL;
 }
 
 int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
@@ -451,12 +467,12 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     const char* parts[5] = {short_buf, t_buf, w_buf, a_buf, pe_buf};
 
     /* flags: async, kouter, pad{N}, spk/spkauto, gm{G}, twostage, wsr{N}, unroll, pfa,
-     * rpf, pgr, ukd, xcd, sk, skpers, skr{reduction}, tf32 -- at most WGRAD_NAME_MAX_FLAGS
+     * rpf, pgr, ukd, xcd, sk, skpers, skr{reduction}, gpsa, gpsb, tf32 -- at most WGRAD_NAME_MAX_FLAGS
      * when every conditional tag is present. The name is built before
      * validation, so an invalid spec can reach the maximum too. */
     enum
     {
-        WGRAD_NAME_MAX_FLAGS = 17
+        WGRAD_NAME_MAX_FLAGS = 19
     };
     char pad_flag[32] = {0};
     const char* flag_names[WGRAD_NAME_MAX_FLAGS];
@@ -592,6 +608,13 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
             n_flags++;
         }
     }
+    /* TF32 global pre-split operands; only tagged when set. Mirrors Python. */
+    flag_names[n_flags] = "gpsa";
+    flag_on[n_flags] = s->tf32_global_presplit_a ? 1 : 0;
+    n_flags++;
+    flag_names[n_flags] = "gpsb";
+    flag_on[n_flags] = s->tf32_global_presplit_b ? 1 : 0;
+    n_flags++;
     /* The name carries no dtype, and on gfx950 the TF32 and BF16 atoms share a
      * shape tag (a32x32x16), so without this a TF32 kernel could collide with a
      * BF16 one in the compile cache. Last, and only when set, so every other
@@ -1519,6 +1542,18 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
             why = "xcd_tile_order and chiplet_swizzle both remap the tile grid";
         else if(arch == NULL || strcmp(arch, ROCKE_WGRAD_XCD_TILE_ORDER_ARCH) != 0)
             why = "xcd_tile_order is evaluated on ['gfx950'] only";
+        if(why != NULL)
+        {
+            if(reason && reason_cap)
+                snprintf(reason, reason_cap, "%s", why);
+            return false;
+        }
+    }
+
+    /* TF32 global pre-split operands. Mirrors Python
+     * _wgrad_tf32_global_presplit_reason. */
+    {
+        const char* why = rocke_wgrad_tf32_global_presplit_reason(s);
         if(why != NULL)
         {
             if(reason && reason_cap)
@@ -2505,14 +2540,16 @@ static void wgrad_store_lds(rocke_ir_builder_t* b,
         return;
     }
     const int small_col = t ? ctx->presplit_kouter_col_b : ctx->presplit_kouter_col_a;
+    const bool pre_split = t ? ctx->gps_b : ctx->gps_a;
     for(int i = 0; i < staged->count; ++i)
-        rocke_conv_tf32_presplit_store(b,
-                                       smem,
-                                       staged->vecs[i].row,
-                                       staged->vecs[i].col,
-                                       staged->vecs[i].v,
-                                       loader->load_vec,
-                                       small_col);
+        rocke_conv_tf32_presplit_store_ex(b,
+                                          smem,
+                                          staged->vecs[i].row,
+                                          staged->vecs[i].col,
+                                          staged->vecs[i].v,
+                                          loader->load_vec,
+                                          small_col,
+                                          pre_split);
 }
 
 // Wgrad a_load_override: calls the sync coalesced loader with wgrad_dy_descriptor
@@ -3689,6 +3726,18 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         /* Python presplit (_wgrad_tf32_presplit): bf16 K-outer tiles of the
          * fp32 tiles' bytes, big at [0, S) and small at [S, 2 S) of a K row. */
         ctx->tf32_presplit_kouter = rocke_wgrad_tf32_presplit(spec);
+        /* Python: the operand buffers hold pre-split images, which only the
+         * pre-split LDS store consumes. */
+        ctx->gps_a = spec->tf32_global_presplit_a;
+        ctx->gps_b = spec->tf32_global_presplit_b;
+        if((ctx->gps_a || ctx->gps_b) && !ctx->tf32_presplit_kouter)
+        {
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "tf32_global_presplit needs the pre-split K-outer TF32 tiles of the "
+                            "register-staged loads");
+            return false;
+        }
         if(ctx->tf32_presplit_kouter)
         {
             if(rocke_arch_mma_op_is_native(ctx->op)
@@ -4690,8 +4739,14 @@ static void wgrad_overlap_store_chunk(rocke_conv_build_ctx_t* ctx, const wgrad_o
     if(ctx->tf32_presplit_kouter)
     {
         const int small_col = w->t ? ctx->presplit_kouter_col_b : ctx->presplit_kouter_col_a;
-        rocke_conv_tf32_presplit_store(
-            b, w->dst, w->vec.row, w->vec.col, w->vec.v, loader->load_vec, small_col);
+        rocke_conv_tf32_presplit_store_ex(b,
+                                          w->dst,
+                                          w->vec.row,
+                                          w->vec.col,
+                                          w->vec.v,
+                                          loader->load_vec,
+                                          small_col,
+                                          w->t ? ctx->gps_b : ctx->gps_a);
         return;
     }
     rocke_ctl_staged_t one;

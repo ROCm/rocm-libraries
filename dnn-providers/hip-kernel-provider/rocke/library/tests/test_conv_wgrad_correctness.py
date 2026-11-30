@@ -3293,6 +3293,30 @@ def _tf32_tensors_and_reference(p, arch: str):
     return X, dY, dW, ref
 
 
+def _tf32_global_presplit_images(spec, dY, X):
+    """``(dY, X)`` with each operand ``spec`` reads pre-split
+    (``tf32_global_presplit_a`` / ``_b``) replaced by its conv_tf32_presplit
+    image, written on the device in chunks of the binary's load width."""
+    import numpy as np
+    import torch
+
+    from kernels.common.conv_implicit_gemm_wgrad import tf32_global_presplit_groups
+
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return dY, X
+    from kernels.common.conv_tf32_presplit import tf32_presplit_spec_for
+    from tests.test_conv_tf32_presplit import run_presplit
+
+    out = []
+    for t, group in zip((dY, X), tf32_global_presplit_groups(spec)):
+        if group is None:
+            out.append(t)
+            continue
+        img = run_presplit(t.numpy(), tf32_presplit_spec_for(t.numel(), group))
+        out.append(torch.from_numpy(img.view(np.float32).copy()).reshape(t.shape))
+    return out[0], out[1]
+
+
 def _run_tf32(spec, arch: str):
     """Build, launch and return ``(dW, reference)`` for one TF32 wgrad spec.
 
@@ -3328,6 +3352,9 @@ def _run_tf32(spec, arch: str):
 
     p = spec.problem
     X, dY, dW, ref = _tf32_tensors_and_reference(p, arch)
+    # TF32 global pre-split operands: the kernel reads the device pre-pass's
+    # images of dY (A) / X (B) in place of the tensors.
+    dY, X = _tf32_global_presplit_images(spec, dY, X)
 
     art = compile_kernel(build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch)
     streamk = spec.streamk != "off"
@@ -3729,6 +3756,57 @@ class TestConvWgradTf32(unittest.TestCase):
     not _SKIP_REASON and GPU_ARCH == "gfx950",
     _SKIP_REASON or f"uniform_k_decode is exercised on gfx950 (got {GPU_ARCH})",
 )
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvWgradTf32GlobalPresplitBitExact(unittest.TestCase):
+    """TF32 global pre-split operands (``tf32_global_presplit_a`` = dY,
+    ``_b`` = X): the conv_tf32_presplit pre-pass writes each operand's image
+    on the device, the kernel reads the images, and dW equals the in-kernel
+    pre-split kernel's bit for bit -- on the carried-offset, plain and
+    overlapped register-prefetch loops, each operand alone and both, 1-, 2-
+    and 4-wide loads, two-stage split-K, 2-D and 3-D (uniform decode)."""
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the TF32 global pre-split is gfx950-only")
+        from dataclasses import replace
+
+        import torch
+
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        p2 = _tf32_problem(_SHAPES[0])
+        p3 = ConvProblem(
+            N=1, Di=4, Hi=5, Wi=34, C=16, K=32, Z=3, Y=3, X=3,
+            sD=1, pD=1, dD=1, pH=1, pW=1,
+        )  # fmt: skip
+        ov = dict(prefetch_global_regs=True, unroll_k=True)
+        ts = dict(split_k=3, two_stage=True)
+        for atom, knobs, ops, p in (
+            ((32, 16), dict(prefetch_addr=True), "ab", p2),
+            ((32, 16), dict(prefetch_addr=True), "a", p2),
+            ((16, 32), dict(ts, pipeline="compv3", prefetch_addr=True), "b", p2),
+            ((32, 16), dict(ov), "ab", p2),
+            ((16, 32), dict(ov, **ts), "a", p2),
+            ((32, 16), dict(vector_size_a=1, vector_size_b=1), "ab", p2),
+            ((32, 16), dict(vector_size_a=2, vector_size_b=2), "ab", p2),
+            ((32, 16), dict(ov, uniform_k_decode=True, xcd_tile_order=True), "ab", p3),
+            ((32, 16), dict(ts, prefetch_addr=True), "ab", p3),
+        ):
+            with self.subTest(atom=atom, knobs=knobs, ops=ops, is_3d=p.is_3d):
+                spec = _tf32_spec(p, atom, lds_k_outer=True, **knobs)
+                gps = replace(
+                    spec,
+                    tf32_global_presplit_a="a" in ops,
+                    tf32_global_presplit_b="b" in ops,
+                )
+                got, _ = _run_tf32(gps, GPU_ARCH)
+                want, _ = _run_tf32(spec, GPU_ARCH)
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "global pre-split dW differs from the in-kernel split",
+                )
+
+
 class TestConvWgradUniformKDecode(unittest.TestCase):
     """GPU numerics for ``uniform_k_decode`` (the per-tile reduction decode).
 

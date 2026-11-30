@@ -516,8 +516,39 @@ static int
     return 0;
 }
 
+/* TF32 global pre-split operands, configs 132-141. Mirrors the Python
+ * _gps_spec.
+ *  132-134: config 116 (prefetch_addr), A and B / A only / B only
+ *  135: config 128 (overlapped register-prefetch loop), A and B
+ *  136: config 130 (overlapped, two-stage, 16x16x32 atom), B only
+ *  137: config 122 (3-D, uniform decode), A and B
+ *  138: config 119 (3-D split-K) with 2-wide loads, A and B
+ *  139: config 87 with 1-wide loads, A and B
+ *  140: config 73 (M-outer TF32), B: rejected by both engines
+ *  141: config 109 (fp32), A: rejected by both engines */
+static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch);
+static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    static const int bases[] = {116, 116, 116, 128, 130, 122, 119, 87, 73, 109};
+    if(make_cfg(bases[idx - 132], spec, arch) != 0)
+        return -1;
+    if(idx == 138 || idx == 139)
+    {
+        const int v = idx == 138 ? 2 : 1;
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = v;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = v;
+    }
+    spec->tf32_global_presplit_a = idx != 134 && idx != 136 && idx != 140;
+    spec->tf32_global_presplit_b = idx != 133 && idx != 141;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 132 && idx <= 141)
+        return make_cfg_gps(idx, spec, arch);
     if(idx >= 125 && idx <= 127)
     {
         if(make_ukd_cfg(idx == 126 ? 121 : 120, spec, arch) != 0)
