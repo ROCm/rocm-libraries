@@ -2725,7 +2725,7 @@ private:
 void expectMiscountedScoresDegradeToDeclaredOrder(Miscount miscount,
                                                   const std::string& expectedReport)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const auto heuristic = detail::UhdKernelHeuristicAccess::withAdapter(
         ENGINE_SIGNATURE,

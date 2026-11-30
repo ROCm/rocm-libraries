@@ -289,7 +289,7 @@ TEST_F(TestTreeDataAdapter, ARefusedBufferSizeReportsWhy)
 
 TEST_F(TestTreeDataAdapter, AWrongFileIdentifierReportsWhy)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     auto buffer = GbdtModelBuilder()
@@ -309,7 +309,7 @@ TEST_F(TestTreeDataAdapter, AWrongFileIdentifierReportsWhy)
 
 TEST_F(TestTreeDataAdapter, ABufferThatFailsVerificationReportsWhy)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const auto good = GbdtModelBuilder()
@@ -331,7 +331,7 @@ TEST_F(TestTreeDataAdapter, ABufferThatFailsVerificationReportsWhy)
 
 TEST_F(TestTreeDataAdapter, ANonFiniteBaseScoreReportsWhy)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const auto buffer = GbdtModelBuilder()
