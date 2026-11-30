@@ -431,6 +431,8 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "halo_max_wo",
             "split_k_cluster",
             "xcd_tile_order",
+            "tf32_global_presplit_a",
+            "tf32_global_presplit_b",
         ):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]
