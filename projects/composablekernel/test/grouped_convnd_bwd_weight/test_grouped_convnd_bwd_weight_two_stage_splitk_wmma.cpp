@@ -32,24 +32,16 @@ namespace instance = ck::tensor_operation::device::instance;
 using PassThrough  = ck::tensor_operation::element_wise::PassThrough;
 
 template <typename DataType>
-using InstanceList = std::conditional_t<
-    std::is_same_v<DataType, ck::half_t>,
-    instance::device_grouped_conv_bwd_weight_two_stage_nhwgc_wmma_c_shuffle_f16_instances<
+using InstanceList =
+    instance::device_grouped_conv_bwd_weight_two_stage_nhwgc_wmma_c_shuffle_instances<
         2,
         NHWGC,
         GKYXC,
         NHWGK,
+        DataType,
         instance::ConvBwdWeightDefault,
         ck::BlockGemmPipelineScheduler::Intrawave,
-        ck::BlockGemmPipelineVersion::v1>,
-    instance::device_grouped_conv_bwd_weight_two_stage_nhwgc_wmma_c_shuffle_bf16_instances<
-        2,
-        NHWGC,
-        GKYXC,
-        NHWGK,
-        instance::ConvBwdWeightDefault,
-        ck::BlockGemmPipelineScheduler::Intrawave,
-        ck::BlockGemmPipelineVersion::v1>>;
+        ck::BlockGemmPipelineVersion::v1>;
 
 template <typename DataType>
 class TestGroupedConvndBwdWeightTwoStageSplitKWmma : public ::testing::Test
