@@ -443,6 +443,44 @@ _hkp_resolve_op_schema_registry()
     assert registry("HKP_TEST_DEFAULT", "d") == registries["c"]
 
 
+@pytest.mark.parametrize("first", ["empty", "path"])
+def test_a_registry_given_on_the_first_configure_is_kept(consumer, first):
+    """A value passed on the very first configure was set by the user, even when it
+    is empty: no previous default exists for it to equal. It is kept on that
+    configure and on a reconfigure against a different default. An empty registry
+    leaves the build without one, and says so."""
+    defaults = {name: consumer.root / f"{name}.json" for name in "ab"}
+    user = consumer.root / "user.json"
+    for path in (*defaults.values(), user):
+        path.write_text("{}", encoding="utf-8")
+    consumer._write(
+        f"""add_library(hipdnn_flatbuffers_sdk INTERFACE IMPORTED)
+set(HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY "${{HKP_TEST_DEFAULT}}")
+_hkp_resolve_op_schema_registry()
+get_property(_reason GLOBAL PROPERTY HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE)
+{_report("registry", "${HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY}")}
+{_report("reason", "${_reason}")}
+"""
+    )
+    given = "" if first == "empty" else str(user)
+
+    for output in (
+        consumer.configure(
+            f"-DHKP_TEST_DEFAULT={defaults['a']}",
+            f"-DHIPKERNELPROVIDER_OP_SCHEMA_REGISTRY={given}",
+        ),
+        consumer.configure(f"-DHKP_TEST_DEFAULT={defaults['b']}"),
+    ):
+        if first == "empty":
+            assert _reported(output, "registry") == ""
+            assert "HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY is empty" in _reported(
+                output, "reason"
+            )
+        else:
+            assert Path(_reported(output, "registry")) == user
+            assert _reported(output, "reason") == ""
+
+
 @pytest.mark.parametrize(
     ("option", "expected"),
     [("OFF", "fam"), ("ON", "")],
