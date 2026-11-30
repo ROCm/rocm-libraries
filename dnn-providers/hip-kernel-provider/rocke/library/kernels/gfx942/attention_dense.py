@@ -194,7 +194,7 @@ from rocke.core.ir import (
     I64,
 )
 from rocke.helpers.attention import mfma_32x32x8_for_dtype
-from rocke.helpers.schedule import DS, MFMA, SALU, VALU, VMEM
+from rocke.helpers.schedule import DS, MFMA, SALU, TRANS, VALU, VMEM
 
 # Shared problem/geometry fields live in an architecture-neutral module.
 from kernels.common.attention_dense_decode import (
@@ -1647,33 +1647,90 @@ class _DeadlinePacer:
 
     A unit is ``(cost, dead, deps, fn)``: estimated issue cycles, the last chunk
     it may go in, the units whose results it reads, and the function that emits
-    it. :meth:`fill` places units in chunk ``si``: the ready ones (every
-    dependency placed in an earlier chunk, so no result is read right after it
-    issues), earliest deadline first, while the chunk holds less than (remaining
-    cost) / (remaining chunks) and at least half of the next unit still fits;
-    plus every ready unit at its deadline, and at least one unit. :meth:`drain`
-    emits what is left after the last chunk, in dependency order."""
+    it; ``lo`` is the first chunk it may go in, and a ``trans`` unit (a
+    transcendental) is placed only by :meth:`fill_trans`. ``fixed`` holds the
+    issue cycles each chunk already carries (memory, SALU, placed trans units),
+    and counts against the chunk's share. :meth:`fill` places the other units in
+    chunk ``si``: the ready ones (every dependency placed in an earlier chunk, so
+    no result is read right after it issues), earliest deadline first, while the
+    chunk holds less than (remaining cost) / (remaining chunks) and at least half
+    of the next unit still fits; plus every ready unit at its deadline, and at
+    least one unit. :meth:`drain` emits what is left after the last chunk, in
+    dependency order."""
 
-    def __init__(self, n_chunks):
+    def __init__(self, n_chunks, fixed=None):
         self.n_chunks = n_chunks
-        self._units = []  # dict(cost, dead, deps, fn, slot)
+        # Estimated issue cycles each chunk already holds (memory, SALU).
+        self.fixed = list(fixed) if fixed is not None else [0] * n_chunks
+        self._units = []  # dict(cost, dead, deps, fn, slot, lo)
 
-    def add(self, cost, dead, deps, fn):
-        """Adds a unit and returns its id, for later units' ``deps``."""
+    def add(self, cost, dead, deps, fn, lo=0, trans=False):
+        """Adds a unit and returns its id, for later units' ``deps``. ``lo`` is
+        the first chunk it may go in. A ``trans`` unit (a transcendental) goes
+        only in a chunk's MFMA region, right after the MFMA, one per chunk
+        (:meth:`fill_trans`)."""
         self._units.append(
-            {"cost": cost, "dead": dead, "deps": deps, "fn": fn, "slot": None}
+            {
+                "cost": cost,
+                "dead": dead,
+                "deps": deps,
+                "fn": fn,
+                "slot": None,
+                "lo": lo,
+                "trans": trans,
+            }
         )
         return len(self._units) - 1
+
+    def fill_trans(self, si, allowed=None, only_if_due=False):
+        """Emits at most one ready trans unit for chunk ``si`` (earliest deadline
+        first) when the chunk has room for it (never if ``only_if_due``), or when
+        it is due: for some deadline D, more unplaced trans units are due by D
+        than later chunks up to D that ``allowed`` lets take one. Returns its
+        cost, or 0."""
+        U = self._units
+        if allowed is None:
+            allowed = lambda k: True
+        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
+        cap = rem / (self.n_chunks - si) - self.fixed[si]
+        ready = [
+            i
+            for i, u in enumerate(U)
+            if u["trans"]
+            and u["slot"] is None
+            and u["lo"] <= si
+            and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
+        ]
+        if not ready:
+            return 0
+        i = min(ready, key=lambda i: (U[i]["dead"], i))
+        dls = sorted({u["dead"] for u in U if u["trans"] and u["slot"] is None})
+        must = U[i]["dead"] <= si or any(
+            sum(1 for u in U if u["trans"] and u["slot"] is None and u["dead"] <= d)
+            > sum(1 for k in range(si + 1, min(d, self.n_chunks - 1) + 1) if allowed(k))
+            for d in dls
+        )
+        if not must and (only_if_due or cap < U[i]["cost"] / 2):
+            return 0
+        U[i]["fn"]()
+        U[i]["slot"] = si
+        self.fixed[si] += U[i]["cost"]
+        return U[i]["cost"]
+
+    def trans_left(self):
+        return sum(1 for u in self._units if u["trans"] and u["slot"] is None)
 
     def fill(self, si):
         """Emits chunk ``si``'s units; returns their ids in emission order."""
         U = self._units
-        rem = sum(u["cost"] for u in U if u["slot"] is None)
-        cap = rem / (self.n_chunks - si)
+        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
+        cap = rem / (self.n_chunks - si) - self.fixed[si]
         ready = [
             i
             for i, u in enumerate(U)
             if u["slot"] is None
+            and not u["trans"]
+            and u["lo"] <= si
             and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
         ]
         ready.sort(key=lambda i: (U[i]["dead"], i))
@@ -1712,12 +1769,13 @@ class _VtSlot:
     PV(j) reads, and ``w`` receives V(j+1). ``read_base`` caches the per-tile
     read base; ``read_v`` builds it at the tile's first V read."""
 
-    __slots__ = ("r", "read_base", "w")
+    __slots__ = ("addr", "r", "read_base", "w")
 
     def __init__(self, r=None, w=None):
         self.r = r
         self.w = w
         self.read_base = None
+        self.addr = {}  # pack kk -> its read address, built a chunk ahead
 
 
 def _build_attention_dense_single_buffer(
@@ -2070,6 +2128,17 @@ def _build_attention_dense_single_buffer(
                 2,
             )
 
+    def v_addr(kk, vt):
+        """qk_lookahead: pack kk's V^T read address (element index) for ``vt``,
+        cached so PV(j) can build it in the chunk before the reads."""
+        # In bytes once per tile, so the per-pack XOR needs no shift of its own.
+        vb2 = b.shl(vt.read_base, b.const_i32(1))
+        vx = b.lshr(
+            vb2 if kk == 0 else b.xor(vb2, b.const_i32(kk * 16)), b.const_i32(1)
+        )
+        vt.addr[kk] = vx
+        return vx
+
     def read_v(dt, kk, vt=None):
         """PV A-operand = V^T[dim, key]. dim=dt*32+lane_m, keys=kk*8+lane_h*4+{0..3}.
 
@@ -2105,8 +2174,9 @@ def _build_attention_dense_single_buffer(
                     ),
                     b.xor(d_base, sw),
                 )
-            vb = vt.read_base
-            vx = vb if kk == 0 else b.xor(vb, b.const_i32(kk * 8))
+            vx = vt.addr.get(kk)
+            if vx is None:
+                vx = v_addr(kk, vt)
             e = b.add(vx, b.const_i32(dt * 32 * V_LDROW))
             return b.smem_load_vN(
                 V_lds, b.const_i32(0), b.const_i32(0), e, dtype=dtype, n=4
@@ -2230,6 +2300,23 @@ def _build_attention_dense_single_buffer(
                     kv_row = paged_kv_row(b, wphys_base, gkey, spec.block_size)
                 else:
                     kv_row = gkey
+                if kswz and QKLA and wphys_base is None:
+                    # qk_lookahead: the row part is a multiple of the 128-element row,
+                    # so the swizzle XOR only changes the lane column. The lane term
+                    # 2 * (gcol ^ swizzle) is loop-invariant (one VGPR per row slot),
+                    # and each row adds its uniform byte offset to it.
+                    ks_ = b.shl(b.land(row, b.const_i32(7)), b.const_i32(3))
+                    lane_x = b.mul(b.xor(gcol, ks_), b.const_i32(2))
+                    uni2 = b.add(
+                        b.mul(k_base, b.const_i32(2)),
+                        b.mul(kv_row, b.mul(_stride_k(), b.const_i32(2))),
+                    )
+                    voff2 = b.add(uni2, lane_x)
+                    # Two steps per row: its address, then (a chunk later) the load.
+                    yield
+                    b.async_buffer_load_lds_addr(rsrc, row_base, voff2, zero_soff, 1)
+                    yield
+                    continue
                 voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
                 if kswz:
                     # Lane writes LDS col 2*lane; fetch the logical col that the
@@ -2468,10 +2555,13 @@ def _build_attention_dense_single_buffer(
             if BR:
                 query_tok = b.add(query_tok, diag_off)
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
+            # qk_lookahead: an opaque lane keeps these key offsets at the mask,
+            # instead of holding them in VGPRs through the tile loops.
+            mask_lane = b.optimization_barrier(lane) if QKLA else lane
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
-                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, mask_lane, i))
                     if upper:
                         s_reg[nsub][i] = b.select(
                             b.cmp_le(ktok, query_tok), s_reg[nsub][i], neg_inf
@@ -2654,12 +2744,23 @@ def _build_attention_dense_single_buffer(
             # One lane base; the swizzle's chunk offset (t % 4) * 16 goes in by XOR.
             k_h8 = b.mul(lane_h, b.const_i32(8))
             k_swz = b.shl(b.land(lane_m, b.const_i32(7)), b.const_i32(3))
-            k_a = b.add(b.mul(lane_m, b.const_i32(LDROW)), b.xor(k_h8, k_swz))
-            k_a = b.add(b.mul(kbuf, b.const_i32(BN * LDROW)), k_a)
+            # The base in bytes, built from byte terms (not a shifted element base),
+            # so the per-read XOR needs no shift of its own.
+            k_a2 = b.add(
+                b.mul(kbuf, b.const_i32(2 * BN * LDROW)),
+                b.add(
+                    b.mul(lane_m, b.const_i32(2 * LDROW)),
+                    b.shl(b.xor(k_h8, k_swz), b.const_i32(1)),
+                ),
+            )
+            # The four swizzled bases once per tile (no address VALU next to the
+            # reads, so none waits on a VALU result right before it).
+            k_x2s = [k_a2] + [b.xor(k_a2, b.const_i32(c * 32)) for c in (1, 2, 3)]
             k8s = {}
 
             def read8(t, nsub):
-                k_x = k_a if t % 4 == 0 else b.xor(k_a, b.const_i32((t % 4) * 16))
+                k_x2 = k_x2s[t % 4]
+                k_x = b.lshr(k_x2, b.const_i32(1))
                 col = b.add(k_x, b.const_i32(nsub * 32 * LDROW + (t // 4) * 64))
                 return b.smem_load_vN(
                     K_lds, b.const_i32(0), b.const_i32(0), col, dtype=dtype, n=8
@@ -2695,7 +2796,13 @@ def _build_attention_dense_single_buffer(
         # They only decide how much work goes after each MFMA; the work is the same.
         C_MX, C_MSK, C_ALPHA, C_RS = 2, 4, 28, 4  # max, mask, alpha, O rescale (each)
         C_EXP, C_PACK = 24, 40  # per P exp, per P pack (as costed in Region B)
-        C_VST_B, C_VLD_B = 16, 4  # per V(j+1) store item, per V(j+1) load item
+        # Per V(j+1) store item and per V(j+1) load item: issue-cycle estimates of the
+        # item's instructions, read from the compiled ISA.
+        C_VST_B, C_VLD_B = 32, 16
+        # PV chunk fixed costs (ISA): V reads (LDS + address VALU), a K DMA row,
+        # and the SALU for the next DMA row (lands one chunk before it).
+        # (the V-read address and the DMA row offset are built a chunk ahead).
+        C_PV_VRD, C_PV_KDMA, C_PV_KSALU = 8, 4, 16
         N_KDMA = 8  # K DMA rows per wave per tile (D128 / BN64)
         PA = 2  # P packs 0..PA built in Region B, the rest in PV(j)
 
@@ -2732,15 +2839,28 @@ def _build_attention_dense_single_buffer(
                 # A hard scheduling boundary between chunks.
                 b.sched_barrier(0)
 
-            def lds_after_mfma():
+            def lds_after_mfma(trans=False):
                 # This chunk's region: VALU (addresses, perms), SALU (M0, offsets), the
-                # MFMA, then its LDS and VMEM ops. An LDS op right after an MFMA issues
-                # with no gap; after a VALU op it waits 8 cycles.
-                b.sched_group_barrier(VALU, 64, 0)
-                b.sched_group_barrier(SALU, 32, 0)
-                b.sched_group_barrier(MFMA, 1, 0)
-                b.sched_group_barrier(DS, 16, 0)
-                b.sched_group_barrier(VMEM, 8, 0)
+                # MFMA, its v_exp (if any: right after the MFMA, while the wave's own
+                # MFMA holds the pipe), then its LDS and VMEM ops. An LDS op right after
+                # an MFMA issues with no gap; after a VALU op it waits 8 cycles.
+                if trans:
+                    # With an exp in the region: SALU, the MFMA, its memory ops, then
+                    # the exp (still under the wave's own MFMA), then other VALU. A
+                    # memory op right after a v_exp waits 8 cycles, so none follows it;
+                    # the VALU mask also takes transcendentals, so TRANS comes first.
+                    b.sched_group_barrier(SALU, 32, 0)
+                    b.sched_group_barrier(MFMA, 1, 0)
+                    b.sched_group_barrier(DS, 16, 0)
+                    b.sched_group_barrier(VMEM, 8, 0)
+                    b.sched_group_barrier(TRANS, 1, 0)
+                    b.sched_group_barrier(VALU, 64, 0)
+                else:
+                    b.sched_group_barrier(VALU, 64, 0)
+                    b.sched_group_barrier(SALU, 32, 0)
+                    b.sched_group_barrier(MFMA, 1, 0)
+                    b.sched_group_barrier(DS, 16, 0)
+                    b.sched_group_barrier(VMEM, 8, 0)
 
             o_acc = list(o_acc)
             st = {}
@@ -2783,53 +2903,90 @@ def _build_attention_dense_single_buffer(
                 yield -1
                 tile_max = b.fmax(mx, sh_)
                 m_new = b.fmax(m_i, tile_max)
-                alpha = exp2(b.fsub(m_i, m_new))
-                st.update(s=sv, m=m_new, alpha=alpha)
-                yield C_ALPHA
-                o = list(o_acc)
+                st.update(s=sv, m=m_new, d_alpha=b.fsub(m_i, m_new))
+                yield C_ALPHA - 16
+
+            def head_rest(n_rem, fixed):
+                """The head after m_new as units over the last ``n_rem`` QK(j+1)
+                chunks: alpha's exp, the O rescale and P packs 0..PA. Every exp is a
+                trans unit (right after a chunk's MFMA, one per chunk)."""
+                bp = _DeadlinePacer(n_rem, fixed)
+                add_u = bp.add
+                last = n_rem - 1
+                sv = st["s"]
+
+                def f_alpha():
+                    st["alpha"] = exp2(st["d_alpha"])
+
+                u_alpha = add_u(16, 0, [], f_alpha, trans=True)
+                o_el = [[None] * 16 for _ in range(D_TILES)]
                 for dt in range(D_TILES):
-                    elems = []
                     for i in range(16):
-                        # Opaque to SLP: plain v_mul_f32. A v_pk_mul_f32 cannot issue
-                        # within NumPasses + 2 issue slots of an XDL MFMA, which every
-                        # chunk of this region follows.
-                        elems.append(
-                            b.optimization_barrier(
-                                b.fmul(b.vec_extract(o[dt], i), alpha)
+
+                        def f_rs(dt=dt, i=i):
+                            # Opaque to SLP: plain v_mul_f32. A v_pk_mul_f32 cannot
+                            # issue within NumPasses + 2 issue slots of an XDL MFMA,
+                            # which every chunk of this region follows.
+                            o_el[dt][i] = b.optimization_barrier(
+                                b.fmul(b.vec_extract(o_acc[dt], i), st["alpha"])
                             )
-                        )
-                        yield C_RS
-                    o[dt] = b.vec_pack(elems, F32)
-                st["o"] = o
-                packs = []
+
+                        add_u(C_RS, last, [u_alpha], f_rs)
+                val = {}
+                # Exp e (0-based, in pack order) is due by chunk last - (n_exp - e):
+                # one trans slot per chunk, with room after the last for its round
+                # and word; each subtract is due one chunk before its exp.
+                n_exp = 4 * (PA + 1)
                 for kk in range(PA + 1):
-                    # Each stage over the pack's 4 elements before the next stage, so
-                    # no exp result is read right after it issues.
-                    ds = []
+                    rid = []
                     for j2 in range(4):
-                        ds.append(
-                            b.optimization_barrier(
-                                b.fsub(sv[kk // 4][(kk % 4) * 4 + j2], st["m"])
+                        key = (kk, j2)
+                        e_dl = last - (n_exp - (4 * kk + j2))
+
+                        def f_sub(key=key):
+                            k_, j_ = key
+                            val[("d",) + key] = b.optimization_barrier(
+                                b.fsub(sv[k_ // 4][(k_ % 4) * 4 + j_], st["m"])
                             )
-                        )
-                        yield 4
-                    ps = []
-                    for j2 in range(4):
-                        ps.append(b.optimization_barrier(exp2(ds[j2])))
-                        yield 16
-                    rr = []
-                    for j2 in range(4):
-                        l_acc[0] = b.fadd(l_acc[0], ps[j2])
-                        yield 4
-                    for j2 in range(4):
-                        rr.append(b.optimization_barrier(_bf16_round_bits(b, ps[j2])))
-                        yield 8
-                    words = []
+
+                        def f_exp(key=key):
+                            val[("p",) + key] = b.optimization_barrier(
+                                exp2(val[("d",) + key])
+                            )
+
+                        def f_add(key=key):
+                            l_acc[0] = b.fadd(l_acc[0], val[("p",) + key])
+
+                        def f_rnd(key=key):
+                            val[("r",) + key] = b.optimization_barrier(
+                                _bf16_round_bits(b, val[("p",) + key])
+                            )
+
+                        u_sub = add_u(4, e_dl - 1, [], f_sub)
+                        u_exp = add_u(16, e_dl, [u_sub], f_exp, trans=True)
+                        add_u(4, last, [u_exp], f_add)
+                        rid.append(add_u(8, last, [u_exp], f_rnd))
                     for h2 in range(2):
-                        words.append(_bf16_pair_word(b, rr[2 * h2], rr[2 * h2 + 1]))
-                        yield 4
-                    packs.append(b.bitcast(b.vec_pack(words, I32), VectorType(BF16, 4)))
-                st["packs"] = packs
+
+                        def f_word(kk=kk, h2=h2):
+                            val[("w", kk, h2)] = _bf16_pair_word(
+                                b, val[("r", kk, 2 * h2)], val[("r", kk, 2 * h2 + 1)]
+                            )
+
+                        add_u(4, last, [rid[2 * h2], rid[2 * h2 + 1]], f_word)
+
+                def finish():
+                    bp.drain("Region B head units")
+                    st["o"] = [b.vec_pack(o_el[dt], F32) for dt in range(D_TILES)]
+                    st["packs"] = [
+                        b.bitcast(
+                            b.vec_pack([val[("w", kk, 0)], val[("w", kk, 1)]], I32),
+                            VectorType(BF16, 4),
+                        )
+                        for kk in range(PA + 1)
+                    ]
+
+                return bp, finish
 
             def pv_even():
                 """PV(j) with the rest of the tile's VALU work spread over its MFMAs.
@@ -2850,7 +3007,25 @@ def _build_attention_dense_single_buffer(
                 s_raw = list(s_out)
                 sv = st["s"]
                 s_flat = [None] * (N_SUB * 16)
-                pacer = _DeadlinePacer(n_s)
+                # K(j+2) DMA rows right after PV MFMAs 2, 4, .., 2 * N_KDMA.
+                dma_slots = {2 * r + 2 for r in range(N_KDMA)}
+                fixed = [
+                    (
+                        C_PV_VRD
+                        if si % D_TILES == 0 and si // D_TILES + 1 < KK_STEPS
+                        else 0
+                    )
+                    + (
+                        4
+                        if (si + 1) % D_TILES == 0
+                        and (si + 1) // D_TILES + 1 < KK_STEPS
+                        else 0
+                    )
+                    + (C_PV_KDMA if si in dma_slots else 0)
+                    + (C_PV_KSALU if si + 1 in dma_slots else 0)
+                    for si in range(n_s)
+                ]
+                pacer = _DeadlinePacer(n_s, fixed)
                 add_u = pacer.add
 
                 val = {}
@@ -2880,9 +3055,12 @@ def _build_attention_dense_single_buffer(
                             )
 
                         u_sub = add_u(4, dl - 3, [], f_sub)
-                        u_exp = add_u(16, dl - 2, [u_sub], f_exp)
+                        u_exp = add_u(16, dl - 2, [u_sub], f_exp, trans=True)
                         add_u(4, n_s - 1, [u_exp], f_add)
-                        rid.append(add_u(8, dl - 1, [u_exp], f_rnd))
+                        r_deps = [u_exp]
+                        # 3-source (bf16 round, v_perm word): as late as the pack
+                        # allows.
+                        rid.append(add_u(8, dl - 1, r_deps, f_rnd, lo=dl - 3))
                     for h2 in range(2):
 
                         def f_word(pk=pk, h2=h2):
@@ -2895,9 +3073,7 @@ def _build_attention_dense_single_buffer(
                                     b.vec_pack(ws, I32), VectorType(BF16, 4)
                                 )
 
-                        add_u(4, dl, [rid[2 * h2], rid[2 * h2 + 1]], f_word)
-                # K(j+2) DMA rows right after PV MFMAs 2, 4, .., 2 * N_KDMA.
-                dma_slots = {2 * r + 2 for r in range(N_KDMA)}
+                        add_u(4, dl, [rid[2 * h2], rid[2 * h2 + 1]], f_word, lo=dl - 1)
                 for e in range(N_SUB * 16):
 
                     def f_ssc(e=e):
@@ -2922,11 +3098,27 @@ def _build_attention_dense_single_buffer(
                     if si in dma_slots:
                         next(k_steps, None)
                         gb = True
-                    if gb:
-                        lds_after_mfma()
+                    # A V-read chunk takes an exp only when it is due: there the
+                    # read address VALU stays ahead of the MFMA, not before the read.
+                    vrd = lambda k: k % D_TILES == 0 and k // D_TILES + 1 < KK_STEPS
+                    tr = (
+                        pacer.fill_trans(
+                            si, lambda k, v=vrd: not v(k), only_if_due=vrd(si)
+                        )
+                        > 0
+                    )
+                    if gb or tr:
+                        lds_after_mfma(tr)
                     fence()
+                    if si + 1 in dma_slots:
+                        next(k_steps, None)  # the next DMA row's address
+                    nk = (si + 1) // D_TILES + 1
+                    if (si + 1) % D_TILES == 0 and nk < KK_STEPS and vt is not None:
+                        v_addr(nk, vt)  # the next pack's V^T read address
                     pacer.fill(si)
                     fence()
+                if pacer.trans_left():
+                    raise AssertionError("qk_lookahead: a PV(j) exp missed its MFMA")
                 pacer.drain("PV(j) units")
                 for _ in k_steps:
                     pass
@@ -2950,14 +3142,16 @@ def _build_attention_dense_single_buffer(
             )
             hv = head()
             done = 0
-            # head() units: max pairs, alpha, rescale elements, pack stages
-            n_units = N_SUB * 8 + 1 + D_TILES * 16 + (PA + 1) * 18
+            bp = None
+            bp_off = 0  # the chunk head_rest's pacer starts at (set with bp)
             used = 0
             # Tile start: the first K reads, then row-max VALU (S(j) is already in
-            # registers), then MFMA #1.
+            # registers), then MFMA #1. HEAD_PRE covers the wave's wait for its first
+            # K read (the SIMD pair's head reads queue on the shared LDS).
             next(qk_next)
             fence()
-            while done < 32:
+            HEAD_PRE = 44
+            while done < HEAD_PRE:
                 c = next(hv, None)
                 if c is None or c == -1:
                     break
@@ -2965,40 +3159,109 @@ def _build_attention_dense_single_buffer(
                 used += 1
             fence()
             VLD_STRIDE = 4  # V(j+1) load item k after QK MFMA 4 * k
+            VST_STRIDE = 1  # V(j+1) store item k after QK MFMA n_b / 2 + 4 * k
+            vst_next = 0  # a V store item's ds_writes land in the following chunk
+            # Each chunk's other fixed costs (ISA): the K ds_read_b128 QK_READ_AHEAD
+            # MFMAs ahead (4, plus 4 for its XOR unless t % 4 == 0), and the next V
+            # load item's soffset SALU (8) in the chunk before its loads.
+            fixed_b = []
+            for i in range(n_b):
+                c = 0
+                o = i + 1 + QK_READ_AHEAD
+                if o < n_b and (o // N_SUB) % 2 == 0:
+                    c += 4 + (4 if (o // N_SUB // 2) % 4 else 0)
+                if (i + 1) % VLD_STRIDE == 0 and (i + 1) // VLD_STRIDE < V_ITEMS:
+                    c += 8
+                # A V store item's VALU (v_perm, address XOR) lands ahead of the
+                # MFMA it is placed with, i.e. in the previous chunk.
+                if n_b // 2 <= i + 1 < n_b // 2 + V_ITEMS:
+                    c += C_VST_B // 2
+                fixed_b.append(c)
+            tot_b += sum(fixed_b)
+            # Chunks whose K read (QK_READ_AHEAD MFMAs ahead) needs a swizzle XOR:
+            # no exp there, so the XOR stays ahead of the MFMA, away from its read.
+            kx_chunks = set()
+            for i in range(n_b):
+                o = i + QK_READ_AHEAD
+                if o < n_b and (o // N_SUB) % 2 == 0 and (o // N_SUB // 2) % 4:
+                    kx_chunks.add(i)
+            # Nor in a V store chunk: its v_perm/XOR stay ahead of the MFMA.
+            kx_chunks |= set(range(n_b // 2, n_b // 2 + V_ITEMS))
+
+            def fixed_mem(k):
+                # V(j+1) load/store cost in QK chunk k, as the loop below places them.
+                c = 0
+                if k % VLD_STRIDE == 0 and k // VLD_STRIDE < V_ITEMS:
+                    c += C_VLD_B
+                if k >= n_b // 2 and k - n_b // 2 < V_ITEMS:
+                    c += C_VST_B // 2
+                return c
+
             for i in range(n_b):
                 next(qk_next)
+                base = done
+                done += vst_next + fixed_b[i]
+                vst_next = 0
                 vld_here = i % VLD_STRIDE == 0
-                if i >= 1:
+                tr = False
+                if bp is not None and i not in kx_chunks:
+                    c_t = bp[0].fill_trans(
+                        i - bp_off, lambda k, o=bp_off: k + o not in kx_chunks
+                    )
+                    done += c_t
+                    tr = c_t > 0
+                if i >= 1 or tr:
                     # V(j+1) stores (B's second half, after their loads landed) and
                     # loads join the MFMA's region; pack 0's V reads go out after
                     # MFMA n_b - 1 so they land before PV(j)'s first MFMA.
-                    if i >= n_b // 2 and next(vst_b, "end") != "end":
-                        done += C_VST_B
+                    if (
+                        i >= n_b // 2
+                        and (i - n_b // 2) % VST_STRIDE == 0
+                        and next(vst_b, "end") != "end"
+                    ):
+                        done += C_VST_B // 2  # its ds_writes; the VALU was booked ahead
                     if i == n_b - 2:
                         st["vr0"] = [read_v(dt, 0, vt) for dt in range(D_TILES)]
                     if vld_here:
                         vld_here = False
                         if next(v_steps, "end") != "end":
                             done += C_VLD_B
-                    lds_after_mfma()
+                    lds_after_mfma(tr)
                 fence()  # the MFMA stays at the head of its chunk
                 if vld_here and next(v_steps, "end") != "end":
                     done += C_VLD_B
-                # At least one unit per chunk, and never so many that fewer units
-                # remain than MFMAs still to cover.
-                first = True
-                while first or (
-                    done < (i + 1) * tot_b / n_b and n_units - used > n_b - i - 1
-                ):
-                    first = False
-                    c = next(hv, None)
-                    if c is None or c == -1:
-                        break
-                    done += c
-                    used += 1
+                # At least one unit per chunk, up to this chunk's share of what is
+                # left (its V loads and stores count), and never so many that fewer
+                # units remain than MFMAs still to cover.
+                share = (tot_b - base) / (n_b - i)
+                if bp is None:
+                    # No unit when the chunk's V loads/stores already fill its share.
+                    first = done - base < share
+                    while first or (done - base < share):
+                        first = False
+                        c = next(hv, None)
+                        if c is None:
+                            # head() done: the rest of the head from this chunk on.
+                            bp_off = i
+                            fx = [fixed_b[k] + fixed_mem(k) for k in range(i, n_b)]
+                            fx[0] = done - base
+                            bp = head_rest(n_b - i, fx)
+                            bp[0].fill(0)
+                            break
+                        if c == -1:
+                            break
+                        done += c
+                        used += 1
+                else:
+                    bp[0].fill(i - bp_off)
                 fence()
             for _ in hv:
                 pass
+            if bp is None:
+                raise AssertionError("qk_lookahead: head() did not finish in Region B")
+            if bp[0].trans_left():
+                raise AssertionError("qk_lookahead: a Region B exp missed its MFMA")
+            bp[1]()
             for _ in vst_b:
                 pass
             b.sched_barrier(0)
@@ -3151,15 +3414,19 @@ def _build_attention_dense_single_buffer(
                 (wave*2 + c) ^ s == c ^ (wave*2 ^ s))."""
                 d0 = b.mul(lane, b.const_i32(2))
                 w2 = b.mul(wave, b.const_i32(2))
-                slot_e = b.mul(w_slot, b.const_i32(D * V_LDROW))
                 bases = []
                 for r in range(2):
                     dr = d0 if r == 0 else b.add(d0, b.const_i32(1))
                     sw = b.shl(vswz_key(dr), b.const_i32(2))
+                    # In bytes, built from byte terms, so the per-item XOR needs no
+                    # shift of its own.
                     bases.append(
                         b.add(
-                            b.add(slot_e, b.mul(dr, b.const_i32(V_LDROW))),
-                            b.xor(w2, sw),
+                            b.add(
+                                b.mul(w_slot, b.const_i32(2 * D * V_LDROW)),
+                                b.mul(dr, b.const_i32(2 * V_LDROW)),
+                            ),
+                            b.shl(b.xor(w2, sw), b.const_i32(1)),
                         )
                     )
                 for it, (x0, x1) in enumerate(values):
@@ -3169,7 +3436,10 @@ def _build_attention_dense_single_buffer(
                     )
                     c = it * 2 * WAVES
                     for r in range(2):
-                        e = bases[r] if c == 0 else b.xor(bases[r], b.const_i32(c))
+                        e = b.lshr(
+                            bases[r] if c == 0 else b.xor(bases[r], b.const_i32(2 * c)),
+                            b.const_i32(1),
+                        )
                         b.smem_store_vN(
                             V_lds,
                             [b.const_i32(0), b.const_i32(0), e],
