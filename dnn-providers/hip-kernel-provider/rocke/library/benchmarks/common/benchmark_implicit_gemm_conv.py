@@ -6538,8 +6538,10 @@ def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src,
 
 def _tf32_presplit_groups(ident) -> tuple:
     """The chunk width of each operand image a TF32 global pre-split binary
-    reads: its load width (the recorded vector widths, except where the wgrad
-    K-outer loader narrows them)."""
+    reads: its load width. The forward identity's vector widths are its load
+    widths; the wgrad K-outer loader can narrow them; a dgrad binary's B width
+    is the builder's choice for the probe problem it was built against (it can
+    be narrower than the identity's vector width), so ask its spec."""
     if ident.direction == "wgrad":
         from kernels.common.conv_implicit_gemm_wgrad import (
             tf32_global_presplit_identity_groups,
@@ -6547,6 +6549,16 @@ def _tf32_presplit_groups(ident) -> tuple:
 
         a, b = tf32_global_presplit_identity_groups(ident)
         return (a or ident.vector_size_a, b or ident.vector_size_b)
+    if ident.direction == "dgrad":
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            _dgrad_sync_load_vecs,
+        )
+        from kernels.conv.aot_jobs import job_for_identity, spec_for_job
+
+        vec_a, vec_b, _ = _dgrad_sync_load_vecs(
+            spec_for_job(job_for_identity(ident), ident.dtype_a)
+        )
+        return vec_a, vec_b
     return (ident.vector_size_a, ident.vector_size_b)
 
 
