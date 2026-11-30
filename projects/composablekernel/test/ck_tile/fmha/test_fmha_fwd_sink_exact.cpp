@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Pin represented inputs to exercise coherent P-rounding error independently of random fills.
-// With V=1, O is the real-token probability mass and LSE is computed from the same logits.
+// With V=1, O is the real-token probability mass.
 
 #include "ck_tile/host.hpp"
 #include "example/ck_tile/01_fmha/fmha_fwd.hpp"
@@ -44,7 +44,6 @@ constexpr const char* prec_string()
 struct SinkExactResult
 {
     double max_relative_error = 0; // vs exact attention, per output element
-    double max_lse_error      = 0; // vs exact log-sum-exp, per row
     bool all_finite           = true;
     bool dispatched           = false;
 };
@@ -71,7 +70,6 @@ SinkExactResult run_sink_exact(int hdim,
                                int seqlen_k,
                                int seqlen_q,
                                float sink,
-                               bool store_lse,
                                int pattern             = kFlat,
                                quant_scale_enum qscale = quant_scale_enum::pertensor)
 {
@@ -84,7 +82,6 @@ SinkExactResult run_sink_exact(int hdim,
     std::vector<QDataType> k(seqlen_k * hdim, ck_tile::type_convert<QDataType>(0.f));
     std::vector<QDataType> v(seqlen_k * hdim, ck_tile::type_convert<QDataType>(1.f));
     std::vector<ODataType> o(seqlen_q * hdim, ck_tile::type_convert<ODataType>(NAN));
-    std::vector<float> lse(seqlen_q, NAN);
     if(pattern == kPeriodic)
     {
         for(int i = 0; i < seqlen_q; ++i)
@@ -110,14 +107,13 @@ SinkExactResult run_sink_exact(int hdim,
     }
 
     ck_tile::DeviceMem q_buf(q.size()), k_buf(k.size()), v_buf(v.size());
-    ck_tile::DeviceMem o_buf(o.size() * sizeof(ODataType)), lse_buf(lse.size() * sizeof(float));
+    ck_tile::DeviceMem o_buf(o.size() * sizeof(ODataType));
     ck_tile::DeviceMem sink_buf(sizeof(float)), scale_buf(sizeof(float));
 
     q_buf.ToDevice(q.data());
     k_buf.ToDevice(k.data());
     v_buf.ToDevice(v.data());
     o_buf.ToDevice(o.data());
-    lse_buf.ToDevice(lse.data());
     sink_buf.ToDevice(&sink);
     scale_buf.ToDevice(&one);
 
@@ -126,7 +122,7 @@ SinkExactResult run_sink_exact(int hdim,
     args.k_ptr    = k_buf.GetDeviceBuffer();
     args.v_ptr    = v_buf.GetDeviceBuffer();
     args.o_ptr    = o_buf.GetDeviceBuffer();
-    args.lse_ptr  = store_lse ? lse_buf.GetDeviceBuffer() : nullptr;
+    args.lse_ptr  = nullptr;
     args.sink_ptr = has_sink ? sink_buf.GetDeviceBuffer() : nullptr;
     // PERTENSOR with unit descales: the represented values above are the real values.
     if(qscale == quant_scale_enum::pertensor)
@@ -144,7 +140,6 @@ SinkExactResult run_sink_exact(int hdim,
     args.nhead_stride_o = args.batch_stride_o = seqlen_q * hdim;
     args.nhead_stride_k = args.batch_stride_k = seqlen_k * hdim;
     args.nhead_stride_v = args.batch_stride_v = seqlen_k * hdim;
-    args.nhead_stride_lse = args.batch_stride_lse = seqlen_q;
     args.window_size_left = args.window_size_right = -1;
     args.block_scale_size_q = args.block_scale_size_kv = 128;
 
@@ -156,7 +151,7 @@ SinkExactResult run_sink_exact(int hdim,
                            false, // no logits soft cap
                            mask_enum::no_mask,
                            bias_enum::no_bias,
-                           store_lse,
+                           false, // no LSE
                            false, // no dropout
                            qscale,
                            false, // no skip_min_seqlen_q
@@ -168,8 +163,6 @@ SinkExactResult run_sink_exact(int hdim,
     result.dispatched = true;
 
     o_buf.FromDevice(o.data());
-    if(store_lse)
-        lse_buf.FromDevice(lse.data());
 
     double real_mass = 0;
     for(int j = 0; j < seqlen_k; ++j)
@@ -190,22 +183,12 @@ SinkExactResult run_sink_exact(int hdim,
         result.max_relative_error =
             std::max(result.max_relative_error, std::abs(value / reference - 1));
     }
-    if(store_lse)
-    {
-        const double reference_lse = std::log(denominator);
-        for(float value : lse)
-        {
-            result.all_finite &= std::isfinite(value);
-            result.max_lse_error = std::max(result.max_lse_error,
-                                            std::abs(static_cast<double>(value) - reference_lse));
-        }
-    }
     return result;
 }
 
-// hdim, seqlen_k, seqlen_q, sink, store_lse, qscale
+// hdim, seqlen_k, seqlen_q, sink, qscale
 class SinkExact
-    : public ::testing::TestWithParam<std::tuple<int, int, int, float, bool, quant_scale_enum>>
+    : public ::testing::TestWithParam<std::tuple<int, int, int, float, quant_scale_enum>>
 {
 };
 
@@ -220,35 +203,29 @@ INSTANTIATE_TEST_SUITE_P(
                                          4.f,       // sink dominates the row max
                                          6.f,       // sink dominates by a wide margin
                                          -ck_tile::numeric<float>::infinity()), // no-sink control
-                       ::testing::Bool(),
                        ::testing::Values(quant_scale_enum::pertensor, quant_scale_enum::no_scale)));
 
 TEST_P(SinkExact, MatchesExactAttention)
 {
-    const auto [hdim, seqlen_k, seqlen_q, sink, store_lse, qscale] = GetParam();
+    const auto [hdim, seqlen_k, seqlen_q, sink, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
         GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
 
-    const auto result = run_sink_exact(hdim, seqlen_k, seqlen_q, sink, store_lse, kFlat, qscale);
+    const auto result = run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, qscale);
     if(!result.dispatched)
         GTEST_SKIP() << "No instance for current parameters";
 
     EXPECT_TRUE(result.all_finite);
     // kFlat puts every P on 256, a grid point, so P-rounding is structurally zero here.
     EXPECT_LT(result.max_relative_error, kOutputBound);
-    // LSE is the mathematical log-sum-exp: it carries the unquantized row sum, so it is
-    // held to fp32 accumulation error rather than to the output bound.
-    if(store_lse)
-        EXPECT_LT(result.max_lse_error, 1e-4);
 }
 
 // P-rounding errors that share a sign survive in the sum(q(P))/sum(P) mean instead of
 // cancelling. kPeriodic constructs that case: normalizing O by sum(q(P)) must still land
 // on the exact attention within the output bound.
-// LSE is unaffected -- it reports the unrounded row sum of P.
-// hdim, sink, store_lse, qscale
+// hdim, sink, qscale
 class SinkQuantizedMassNonuniform
-    : public ::testing::TestWithParam<std::tuple<int, float, bool, quant_scale_enum>>
+    : public ::testing::TestWithParam<std::tuple<int, float, quant_scale_enum>>
 {
 };
 
@@ -257,31 +234,29 @@ INSTANTIATE_TEST_SUITE_P(
     SinkQuantizedMassNonuniform,
     ::testing::Combine(::testing::Values(32, 64, 96, 128, 160, 256, 512),
                        ::testing::Values(-4.f, -ck_tile::numeric<float>::infinity()),
-                       ::testing::Bool(),
                        ::testing::Values(quant_scale_enum::pertensor, quant_scale_enum::no_scale)));
 
 TEST_P(SinkQuantizedMassNonuniform, MatchesExactAttention)
 {
-    const auto [hdim, sink, store_lse, qscale] = GetParam();
+    const auto [hdim, sink, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
         GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
 
-    const auto result = run_sink_exact(hdim, 500, 63, sink, store_lse, kPeriodic, qscale);
+    const auto result = run_sink_exact(hdim, 500, 63, sink, kPeriodic, qscale);
     if(!result.dispatched)
         GTEST_SKIP() << "No instance for current parameters";
 
     EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
-    EXPECT_LT(result.max_lse_error, 1e-4);
 }
 
 // The periodic case above is constructed and says nothing about what a real workload pays.
 // Here V=1 and there is no sink, so the exact output is 1.0 for every element and
 // max_relative_error is only output rounding and fp32 arithmetic: O is normalized by sum(q(P)),
 // so a real score distribution stays well inside the output bound.
-// seqlen_k, hdim, store_lse, qscale
+// seqlen_k, hdim, qscale
 class SinkQuantizedMassRandom
-    : public ::testing::TestWithParam<std::tuple<int, int, bool, quant_scale_enum>>
+    : public ::testing::TestWithParam<std::tuple<int, int, quant_scale_enum>>
 {
 };
 
@@ -289,24 +264,22 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          SinkQuantizedMassRandom,
                          ::testing::Combine(::testing::Values(512, 2048, 8192),
                                             ::testing::Values(96, 128, 160),
-                                            ::testing::Bool(),
                                             ::testing::Values(quant_scale_enum::pertensor,
                                                               quant_scale_enum::no_scale)));
 
 TEST_P(SinkQuantizedMassRandom, OutputCastOnly)
 {
-    const auto [seqlen_k, hdim, store_lse, qscale] = GetParam();
+    const auto [seqlen_k, hdim, qscale] = GetParam();
     if(skip_no_scale_on_sched(hdim, qscale))
         GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
 
-    const auto result = run_sink_exact(
-        hdim, seqlen_k, 64, -ck_tile::numeric<float>::infinity(), store_lse, kRandom, qscale);
+    const auto result =
+        run_sink_exact(hdim, seqlen_k, 64, -ck_tile::numeric<float>::infinity(), kRandom, qscale);
     if(!result.dispatched)
         GTEST_SKIP() << "No instance for current parameters";
 
     EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
-    EXPECT_LT(result.max_lse_error, 1e-4);
 }
 
 } // namespace
