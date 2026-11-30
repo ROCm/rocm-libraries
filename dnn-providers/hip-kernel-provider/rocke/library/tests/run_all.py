@@ -69,7 +69,6 @@ EXPLICIT_GATES = {
     "counted-structural": TESTS / "gates" / "attention_bwd_counted_structural_gate.py",
     "counted-compiler": TESTS / "gates" / "attention_bwd_counted_compiler_gate.py",
 }
-_OPTIONAL_ISA_ENV = "ROCKE_COUNTED_ISA_OPTIONAL"
 _STAGE_OUTPUT_ARGS = (
     "--basetemp",
     "--log-file",
@@ -132,11 +131,13 @@ def _has_stage_output(arguments: list[str]) -> bool:
 def _gate_environment(
     name: str,
     *,
-    require_compiler: bool,
     gate_arch: str | None = None,
     partial: bool = False,
 ) -> dict[str, str]:
-    """Return an isolated gate environment with explicit compiler policy."""
+    """Return an isolated gate environment: this process's environment without
+    the pytest and gate settings a gate run must not inherit, with plugin
+    autoload off, the gate-run and partial-run flags set, and, for the
+    counted-compiler gate, ``gate_arch`` as its arch."""
     partial = partial or gate_arch is not None
     environment = dict(os.environ)
     if name in EXPLICIT_GATES:
@@ -150,18 +151,16 @@ def _gate_environment(
             environment.pop("ROCKE_TEST_SHARD", None)
     if name == "counted-compiler":
         # The gate's compiles share one comgr cache directory of this process
-        # tree, so an inherited opt-out of it is dropped. On a compiler other
-        # than the gate's reference toolchain its preflight skips every case
-        # until AICK-3320 and ends the session with 77 (an INCOMPLETE run, never
-        # a plain GREEN; a failure when the gate is required).
+        # tree, so an inherited opt-out of it is dropped. A broken toolchain
+        # fails the gate at preflight. On a compiler other than the gate's
+        # reference toolchain its preflight skips every case until AICK-3320
+        # and ends the session with 77: an INCOMPLETE run, never a plain GREEN
+        # (the installed entry reports the same run as a skip); a failure when
+        # the run requires the gate (--require-compiler-gate, judged in ``main``).
         environment.pop("ROCKE_BWD_NO_COMGR_PIN", None)
         environment.pop("ROCKE_BWD_ISA_ARCH", None)
         if gate_arch is not None:
             environment["ROCKE_BWD_ISA_ARCH"] = gate_arch
-        if require_compiler:
-            environment.pop(_OPTIONAL_ISA_ENV, None)
-        else:
-            environment[_OPTIONAL_ISA_ENV] = "1"
     return environment
 
 
@@ -502,9 +501,10 @@ def main() -> int:
     parser.add_argument(
         "--require-compiler-gate",
         action="store_true",
-        help="fail when the counted ISA gate cannot run (no llvm-objdump, a comgr "
-        "without a target, or, until AICK-3320, a compiler other than its "
-        "reference toolchain); the default local run reports that gate as skipped",
+        help="fail when the counted ISA gate skips its cases because, until "
+        "AICK-3320, the compiler is not its reference toolchain; without it that "
+        "run is INCOMPLETE. A broken toolchain (no llvm-objdump, a comgr without "
+        "a target) fails the gate either way",
     )
     parser.add_argument(
         "--allow-partial-gate",
@@ -699,7 +699,6 @@ def main() -> int:
     for name in gates:
         environment = _gate_environment(
             name,
-            require_compiler=args.require_compiler_gate,
             gate_arch=args.gate_arch if name == "counted-compiler" else None,
             partial=gate_filtered or args.gate_arch is not None,
         )

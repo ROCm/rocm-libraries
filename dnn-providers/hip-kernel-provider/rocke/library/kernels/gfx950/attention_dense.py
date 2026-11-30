@@ -29,7 +29,7 @@ step-1 pipeline with every WINNING lever baked in as always-on (no env gates):
     K-major PV traversal keeps it at zero spill.
 
 Measured on gfx950 (bf16, D=128, causal, 128/8 GQA, Sq=8192, 0 spill, err ~1.46e-3
-vs SDPA). Absolute TFLOPS swing +/-25-30% with auto-clock, so only SAME-SESSION
+vs SDPA). Absolute TFLOPS swing widely with auto-clock, so only SAME-SESSION
 ratios are load-bearing; one representative session, each number pinned to its
 config (grid / decode / V-pad / lazy):
 
