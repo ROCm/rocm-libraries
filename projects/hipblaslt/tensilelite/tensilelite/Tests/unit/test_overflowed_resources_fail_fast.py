@@ -128,8 +128,9 @@ def _sgprWriter(**flags):
     kw = _writer(**flags)
     kw.db = {"AssertOnSgprOverflow": False}
     checkedIn = []
+    # checkOutAligned grows the pool past the 2 SGPRs it hands out at MAX_SGPR - 1.
     kw.sgprPool = SimpleNamespace(
-        size=lambda: MAX_SGPR,
+        size=lambda: MAX_SGPR + 1,
         checkOutAligned=lambda num, alignment, tag, preventOverflow: MAX_SGPR - 1,
         checkIn=checkedIn.append,
     )
@@ -204,6 +205,61 @@ def test_check_resources_accepts_a_kernel_that_fits():
     kw = _writer()
     assert _checkResources(kw, 128) == []
     assert kw.states.overflowedResources == 0
+
+
+# judgeRegisterBudget exits on a PostLoopStoreInNll (PLSIN) kernel that overflows its registers,
+# so it cannot be emitted as an empty shell and silently dropped. Stopping early must not get
+# around that by rejecting the kernel before generation reaches judgeRegisterBudget.
+def _overflowStaticVgprs(kw):
+    kw.vgprPool = SimpleNamespace(size=lambda: MAX_VGPR + 1)
+    kw._rejectStaticVgprOverflow({})
+
+
+def _overflowTmpSgprs(kw):
+    kw.db = {"AssertOnSgprOverflow": False}
+    kw.sgprPool = SimpleNamespace(
+        size=lambda: MAX_SGPR + 1,
+        checkOutAligned=lambda num, alignment, tag, preventOverflow: MAX_SGPR - 1,
+        checkIn=lambda idx: None,
+    )
+    with kw.allocTmpSgpr(2):
+        pass
+
+
+@pytest.mark.parametrize(
+    "overflow, message",
+    [(_overflowStaticVgprs, "needs 257 VGPRs"), (_overflowTmpSgprs, "needs 103 SGPRs")],
+    ids=["static-vgpr", "tmp-sgpr"],
+)
+def test_a_plsin_register_overflow_exits_when_generation_stops_early(capsys, overflow, message):
+    kw = _writer()
+    kw.states.postLoopStoreInNll = True
+    with pytest.raises(SystemExit):
+        overflow(kw)
+    assert "PostLoopStoreInNll kernel KernelUnderTest " + message in capsys.readouterr().out
+
+
+def test_a_plsin_kernel_rejected_without_a_register_overflow_stops_as_usual():
+    kw = _writer()
+    kw.states.postLoopStoreInNll = True
+    with pytest.raises(RuntimeError, match="resulted in error 5$"):
+        kw.setOverflowedResources({}, 5)
+
+
+@pytest.mark.parametrize(
+    "vgprs, sgprs, message",
+    [(MAX_VGPR + 1, 80, "needs 257 VGPRs"), (128, MAX_SGPR + 1, "needs 103 SGPRs")],
+    ids=["vgpr", "sgpr"],
+)
+def test_judge_register_budget_exits_on_a_plsin_register_overflow(capsys, vgprs, sgprs, message):
+    """judgeRegisterBudget also judges the counts declared after register allocation, which the
+    pools no longer describe, so it checks the counts it is given itself."""
+    kw = _writer()
+    kw.states.postLoopStoreInNll = True
+    mkb = SimpleNamespace(setGprs=lambda **counts: None)
+    with pytest.raises(SystemExit):
+        kw.judgeRegisterBudget({}, mkb, vgprs, 0, sgprs)
+    assert "PostLoopStoreInNll kernel KernelUnderTest " + message in capsys.readouterr().out
 
 
 # The only functions allowed to assign overflowedResources directly, keyed by package-relative

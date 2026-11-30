@@ -2824,34 +2824,13 @@ class KernelWriterAssembly(KernelWriter):
     standing: clearing one is deferRegisterOverflowForAllocation's job.
     """
     mkb.setGprs(totalVgprs=totalVgprs, totalAgprs=totalAgprs, totalSgprs=totalSgprs)
+    self.exitOnPostLoopStoreInNllRegisterOverflow(totalVgprs, totalSgprs)
 
     verdict = 0
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
       verdict = 1
-      if self.states.postLoopStoreInNll:
-        printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
-                  "It would be emitted as an empty shell and silently dropped from "
-                  "the library."
-                  % (self.states.kernelName, totalVgprs,
-                     self.states.regCaps["MaxVgpr"]))
     elif totalSgprs > self.states.regCaps["MaxSgpr"]:
       verdict = 2
-      # An overflow is not a build failure: the kernel is emitted as an .if 0 /
-      # s_endpgm shell and simply disappears from the library, so the only
-      # symptom is a silent performance cliff at run time. PLSIN clears the cap
-      # by only 2 registers and does it by freeing a contiguous kernarg run,
-      # which any change to the kernarg layout or to the store epilogue's peak
-      # can undo -- so for these kernels make it loud rather than silent.
-      #
-      # Raising here rather than once the verdict settles costs nothing: no
-      # StinkyTofu backend reaches a PLSIN kernel, so it never defers.
-      if self.states.postLoopStoreInNll:
-        printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
-                  "It would be emitted as an empty shell and silently dropped from "
-                  "the library. Re-check the persistent constant park set "
-                  "against the current SGPR peak."
-                  % (self.states.kernelName, totalSgprs,
-                     self.states.regCaps["MaxSgpr"]))
 
     # TODO: Add target occupancy or kept the occupancy settings from globalWriteBatch
     kernel["CUOccupancy"] = self.getOccupancy(kernel["NumThreads"], totalVgprs, totalSgprs, \
@@ -2871,6 +2850,39 @@ class KernelWriterAssembly(KernelWriter):
 
     if verdict and not self.states.overflowedResources:
       self.states.overflowedResources = verdict
+
+  def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
+    """Exit when a PostLoopStoreInNll kernel overflows its VGPR or SGPR cap.
+
+    An overflow is not a build failure: the kernel is emitted as an .if 0 /
+    s_endpgm shell and simply disappears from the library, so the only
+    symptom is a silent performance cliff at run time. PLSIN clears the SGPR
+    cap by only 2 registers and does it by freeing a contiguous kernarg run,
+    which any change to the kernarg layout or to the store epilogue's peak
+    can undo -- so for these kernels make it loud rather than silent.
+
+    judgeRegisterBudget calls this with the counts it judges, and
+    stopOnOverflowedResources with the pool sizes before it stops a kernel
+    early, so stopping early cannot drop such a kernel either.
+
+    Raising before the verdict settles costs nothing: no StinkyTofu backend
+    reaches a PLSIN kernel, so it never defers.
+    """
+    if not self.states.postLoopStoreInNll:
+      return
+    if totalVgprs > self.states.regCaps["MaxVgpr"]:
+      printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
+                "It would be emitted as an empty shell and silently dropped from "
+                "the library."
+                % (self.states.kernelName, totalVgprs,
+                   self.states.regCaps["MaxVgpr"]))
+    elif totalSgprs > self.states.regCaps["MaxSgpr"]:
+      printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
+                "It would be emitted as an empty shell and silently dropped from "
+                "the library. Re-check the persistent constant park set "
+                "against the current SGPR peak."
+                % (self.states.kernelName, totalSgprs,
+                   self.states.regCaps["MaxSgpr"]))
 
   ##############################################################################
   # deferRegisterOverflowForAllocation

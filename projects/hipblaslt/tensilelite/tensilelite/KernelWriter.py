@@ -11573,21 +11573,34 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     still has to settle (see KernelWriterAssembly.deferRegisterOverflowForAllocation)."""
     return False
 
+  def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
+    """Override in KernelWriterAssembly to exit on a PostLoopStoreInNll register overflow."""
+    pass
+
   def stopOnOverflowedResources(self, kernel, mkb=None, afterAllocation: bool = False) -> None:
     """Stop generating a kernel once overflowedResources is set.
 
     _getKernelSource rejects every kernel that ends with a code set, so the rest of the kernel
     would usually be generated only to be discarded. Raise the same error now instead, unless
     ForceGenerateKernel asks for the source anyway, or the code is a register budget verdict
-    that allocation may still clear. A code set during an emission whose states
-    a later restore discards (the ReuseAcrossPersistent fill copy, rapRestoreEmitterState; the
-    earlier AdaptiveGemmNTAB bodies, _restoreNtabState) used to be dropped; it now rejects
-    the kernel too.
+    that allocation may still clear.
+
+    This also fixes a latent bug. The ReuseAcrossPersistent fill copy (rapRestoreEmitterState)
+    and the earlier AdaptiveGemmNTAB bodies (_restoreNtabState) restore emitter state after
+    they are emitted, and the restore used to clear a code set during that emission. That code
+    ships: the fill copy runs for the first tile, and every NTAB body is emitted and one of
+    them runs, picked by the GSU bits. So the restore erased a real rejection, and the kernel
+    was accepted. Now the kernel is rejected when the code is set, so some RAP and NTAB kernels
+    that used to be accepted are dropped, which can change tuning results.
 
     mkb and afterAllocation are printRejectionReason's.
     """
     if not self.states.overflowedResources:
       return
+    # A PostLoopStoreInNll kernel that overflows its registers must exit, not be dropped.
+    # The pools only grow, so an overflow they already show would have reached the same exit
+    # in judgeRegisterBudget had generation run to the end.
+    self.exitOnPostLoopStoreInNllRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())
     # Under force-apply allocation a register budget verdict is raised, like the others, when
     # code generation ends (a verdict allocation already ruled on included).
     if self._overflowAwaitsAllocation(kernel):
