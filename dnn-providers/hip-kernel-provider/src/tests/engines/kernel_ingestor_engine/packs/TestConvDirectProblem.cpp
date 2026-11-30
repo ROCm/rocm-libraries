@@ -2164,12 +2164,14 @@ TEST(TestConvDirectPlan, ZringTilesAreSixteenColumnsAndOneBlockPerUnit)
     EXPECT_TRUE(planOf(k68, zringFields(), "HALF", 8).has_value());
     // An output image of 2^31 bytes (64 planes): its stores address one plane at a time.
     auto huge = zringShape(64);
+    huge.dataType = DataType::HALF;
     huge.k = 4096;
     huge.input = {64, 64, 64};
     EXPECT_TRUE(planOf(huge, zringFields(), "HALF", 8).has_value());
     // The planes are the limit. Output: 4096 x 2047 x 128 fp16 channels plan; 4096 x 2048 is
     // 2^31 bytes and declines.
     auto outPlane = zringShape(6);
+    outPlane.dataType = DataType::HALF;
     outPlane.k = 128;
     outPlane.input = {6, 4096, 2047};
     EXPECT_TRUE(planOf(outPlane, zringFields(), "HALF", 8).has_value());
@@ -2178,6 +2180,7 @@ TEST(TestConvDirectPlan, ZringTilesAreSixteenColumnsAndOneBlockPerUnit)
     // Input: 4096 x 4095 x 64 fp16 channels plan (4 output channels: a small output plane);
     // 4096 x 4096 is 2^31 bytes and declines.
     auto inPlane = zringShape(6);
+    inPlane.dataType = DataType::HALF;
     inPlane.c = 64;
     inPlane.k = 4;
     inPlane.input = {6, 4096, 4095};
