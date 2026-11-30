@@ -148,17 +148,24 @@ using fmha_kernel =
 // every split.
 static int cluster_splits(const fmha_fwd_splitkv_args& a)
 {{
+#if CK_TILE_ENABLE_CLUSTER_LAUNCH
     using k_ = fmha_kernel;
     if(!k_::kClusterCombine || a.max_seqlen_q != 1 || a.o_ptr == nullptr)
         return 0;
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)
         return a.num_splits;
+    // the split counters are per head group, so the group's rows must be one tile
     return a.split_counters_ptr != nullptr && max_cluster == k_::kMaxClusterSplits &&
                    a.num_splits % max_cluster == 0 &&
-                   a.num_splits / max_cluster <= k_::kMaxClusterSplits
+                   a.num_splits / max_cluster <= k_::kMaxClusterSplits &&
+                   a.nhead_q / a.nhead_k <= k_::FmhaPipeline::kM0
                ? max_cluster
                : 0;
+#else
+    (void)a;
+    return 0;
+#endif
 }}
 
 static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
