@@ -42,10 +42,10 @@ workgroup count is a formula of the shape) — keep per-shape identity. Baked gr
 still take batch and both seqlens as parameters; that ABI does not make a baked
 diagonal safe to reuse for a different sequence-length difference.
 
-Paged K/V (single sequence) reads the cache through one buffer resource over the
-whole cache with i32 offsets. A cache past the i32 K/V buffer range needs
-`use_i64_kv_addr`, which the spec requires and dispatch sets at binding; the
-mechanism is in [ALGORITHM.md](../ALGORITHM.md) §7.2 and §8.4.
+Paged K/V (one sequence, several, or packed varlen) reads the cache through one
+buffer resource over the whole cache with i32 offsets. A cache past the i32 K/V buffer
+range needs `use_i64_kv_addr`, which the spec requires and dispatch sets at binding;
+the mechanism is in [ALGORITHM.md](../ALGORITHM.md) §7.2 and §8.4.
 
 Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits: every
 kernel takes twelve trailing `i32` arguments, a batch, head and token element stride per
