@@ -437,10 +437,9 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
                     hwidx = (k + (lid * read_size)) - (nidx * mio_bn_config::hw);
                     index = nidx * mio_bn_config::chw + chwid + hwidx;
                     read4 = *(reinterpret_cast<const fp_prec_read_vec_type*>(x_in + index));
-                    typename mapped_vector_type<FpPrecType, 4>::type read4Prec =
-                        cast<typename mapped_vector_type<FpPrecType, 4>::type>(read4);
+                    fp_prec_read_vec_type read4Prec = cast<fp_prec_read_vec_type>(read4);
 
-                    miopen::reduction::welford_step_unroll<FpPrecType, 4>(
+                    miopen::reduction::welford_step_unroll<FpPrecType, read_size>(
                         read4Prec, mean, variance, curN);
                 }
             }};
@@ -458,10 +457,9 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
                 if(index + 3 < (mio_bn_config::nchw))
                 {
                     read4 = *(reinterpret_cast<const fp_prec_read_vec_type*>(x_in + index));
-                    typename mapped_vector_type<FpPrecType, 4>::type read4Prec =
-                        cast<typename mapped_vector_type<FpPrecType, 4>::type>(read4);
+                    fp_prec_read_vec_type read4Prec = cast<fp_prec_read_vec_type>(read4);
 
-                    miopen::reduction::welford_step_unroll<FpPrecType, 4>(
+                    miopen::reduction::welford_step_unroll<FpPrecType, read_size>(
                         read4Prec, mean, variance, curN);
                 }
             }
