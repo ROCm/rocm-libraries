@@ -38,7 +38,7 @@
 #define HIPBLASLT_VERSION_PATCH     @hipblaslt_VERSION_PATCH@
 /* The tweak is the git short hash. C++ code stringizes the bare token (the
  * library and downstream projects do), so C++ keeps it. A bare hash is not a
- * valid C token, so C gets the same hash as a string literal. */
+ * valid C value, so C gets the same hash as a string literal. */
 #ifdef __cplusplus
 #define HIPBLASLT_VERSION_TWEAK     @hipblaslt_VERSION_TWEAK@
 #else
