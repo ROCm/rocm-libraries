@@ -153,11 +153,16 @@ def _run(spec, monkeypatch=None, swz=None):
     """Build (with the debug ``CK_SWZ_R/W/L`` overrides ``swz`` when given),
     run once on random data and return the worst error relative to the f64
     bound."""
-    import torch
+    import numpy as np
 
     from rocke.core.ir import PtrType
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     if swz is not None:
         for k, v in zip(("CK_SWZ_R", "CK_SWZ_W", "CK_SWZ_L"), swz):
@@ -179,27 +184,34 @@ def _run(spec, monkeypatch=None, swz=None):
         else:
             sig.append({"name": prm.name, "type": str(nm)})
     launch = KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
-    g = torch.Generator(device="cuda")
-    g.manual_seed(7)
-    A = (torch.rand(_M, _K, device="cuda", generator=g) * 2 - 1).half()
-    B = (torch.rand(_N, _K, device="cuda", generator=g) * 2 - 1).half()
-    C = torch.full((_M, _N), float("nan"), dtype=torch.float16, device="cuda")
+    rng = np.random.default_rng(7)
+    A = (rng.random((_M, _K), dtype=np.float32) * 2 - 1).astype(np.float16)
+    B = (rng.random((_N, _K), dtype=np.float32) * 2 - 1).astype(np.float16)
+    C = DeviceArray(np.full((_M, _N), np.nan, dtype=np.float16))
     t = spec.tile
     launch(
-        {"A": A, "B": B, "C": C, "M": _M, "N": _N, "K": _K},
+        {
+            "A": DeviceArray(A),
+            "B": DeviceArray(B),
+            "C": C,
+            "M": _M,
+            "N": _N,
+            "K": _K,
+        },
         config=LaunchConfig(
             grid=(-(-_N // t.tile_n), -(-_M // t.tile_m), 1),
             block=(spec.block_size, 1, 1),
         ),
     )
-    torch.cuda.synchronize()
-    ref = A.double() @ B.double().t()
+    synchronize_and_release()
+    A64, B64 = A.astype(np.float64), B.astype(np.float64)
+    ref = A64 @ B64.T
     bound = (
-        ref.abs() * 2.0**-10
-        + (A.double().abs() @ B.double().abs().t()) * (_K * 2.0**-23)
+        np.abs(ref) * 2.0**-10
+        + (np.abs(A64) @ np.abs(B64).T) * (_K * 2.0**-23)
         + 2.0**-24
     )
-    err = ((C.double() - ref).abs() / bound).nan_to_num(nan=float("inf"))
+    err = np.nan_to_num(np.abs(C.read().astype(np.float64) - ref) / bound, nan=np.inf)
     return float(err.max())
 
 

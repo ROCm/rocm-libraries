@@ -71,37 +71,47 @@ def _launcher(kd):
 
 
 def _free_gib():
-    import torch
+    from rocke.runtime.hip_module import get_device_free_memory
 
-    free, _total = torch.cuda.mem_get_info()
-    return free / 2**30
+    free = get_device_free_memory()
+    return 0.0 if free is None else free / 2**30
+
+
+def _workspace(plan, vals):
+    """The stream-K flags and partials of ``plan``: one zeroed device buffer."""
+    import numpy as np
+    from rocke.runtime.device_array import DeviceArray
+
+    fb, pb = plan.workspace_split()
+    ws = DeviceArray(np.zeros(fb + pb, dtype=np.uint8))
+    vals.update(SkFlags=ws, SkPart=ws.view((pb,), offset=fb))
 
 
 def _run(plan, *, conj_b=False, epi="", rows=None, tail=0, seed=5, spec_override=None):
     """(bad, worst, nonfinite, tail_touched) of one launch of ``plan``."""
-    import torch
+    import numpy as np
     from rocke.instances.common.gemm_universal import build_universal_gemm
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     M, Nc, Kc = plan.M, plan.Nc, plan.Kc
     spec = spec_override if spec_override is not None else plan.spec
     kd = build_universal_gemm(spec, "gfx950")
     L = _launcher(kd)
-    g = torch.Generator(device="cuda")
-    g.manual_seed(seed)
+    rng = np.random.default_rng(seed)
 
     def crnd(r, c):
-        x = torch.rand(r, c, 2, device="cuda", generator=g) * 2 - 1
-        return torch.view_as_complex(x)
+        x = rng.random((r, c, 2), dtype=np.float32) * 2 - 1
+        return x.view(np.complex64).reshape(r, c)
 
     A, B = crnd(M, Kc), crnd(Nc, Kc)
     Cc = crnd(M, Nc) if epi == "bilinear" else None
-    buf = torch.full((M * 2 * Nc + tail,), float("nan"), device="cuda")
-    D = buf[: M * 2 * Nc].view(M, 2 * Nc)
+    buf = DeviceArray(np.full(M * 2 * Nc + tail, np.nan, dtype=np.float32))
+    # the operands' (re, im) f32 words, read by the kernel as bf16 halves
     vals = {
-        "A": torch.view_as_real(A).view(torch.bfloat16).view(M, 4 * Kc),
-        "B": torch.view_as_real(B).view(torch.bfloat16).view(Nc, 4 * Kc),
-        "C": D,
+        "A": DeviceArray(A.view(np.float32)),
+        "B": DeviceArray(B.view(np.float32)),
+        "C": buf,
         "M": M,
         "N": 2 * Nc,
         "K": 4 * Kc,
@@ -112,46 +122,46 @@ def _run(plan, *, conj_b=False, epi="", rows=None, tail=0, seed=5, spec_override
         vals.update(
             beta_re=_BETA.real,
             beta_im=_BETA.imag,
-            Cin=torch.view_as_real(Cc).view(M, 2 * Nc),
+            Cin=DeviceArray(Cc.view(np.float32)),
         )
     if spec.trait.streamk:
-        fb, pb = plan.workspace_split()
-        ws = torch.zeros(fb + pb, dtype=torch.uint8, device="cuda")
-        vals.update(
-            SkFlags=ws[:fb].view(torch.int32), SkPart=ws[fb:].view(torch.float32)
-        )
+        _workspace(plan, vals)
     L(
         {p.name: vals[p.name] for p in kd.params},
         config=LaunchConfig(grid=plan.grid, block=plan.block, fence=False),
     )
-    torch.cuda.synchronize()
-    tail_touched = int((~torch.isnan(buf[M * 2 * Nc :])).sum()) if tail else 0
+    synchronize_and_release()
+    out = buf.read()
+    tail_touched = int((~np.isnan(out[M * 2 * Nc :])).sum()) if tail else 0
+    D = out[: M * 2 * Nc].reshape(M, 2 * Nc)
     al = _ALPHA if epi else complex(1, 0)
     bad, worst = 0, 0.0
     nonfinite = 0
-    row_ids = torch.arange(M, device="cuda") if rows is None else rows
-    Bt = (B.conj() if conj_b else B).to(torch.complex128)
-    bbr, bbi = Bt.real.abs(), Bt.imag.abs()
-    for r0 in range(0, row_ids.numel(), 1024):
+    row_ids = np.arange(M) if rows is None else rows
+    Bt = (B.conj() if conj_b else B).astype(np.complex128)
+    bbr, bbi = np.abs(Bt.real), np.abs(Bt.imag)
+    for r0 in range(0, row_ids.size, 1024):
         rr = row_ids[r0 : r0 + 1024]
-        Ar = A[rr].to(torch.complex128)
-        ref = al * (Ar @ Bt.t())
-        aar, aai = Ar.real.abs(), Ar.imag.abs()
-        bound = abs(al) * torch.complex(
-            aar @ bbr.t() + aai @ bbi.t(), aar @ bbi.t() + aai @ bbr.t()
-        )
+        Ar = A[rr].astype(np.complex128)
+        ref = al * (Ar @ Bt.T)
+        aar, aai = np.abs(Ar.real), np.abs(Ar.imag)
+        bnd_re = abs(al) * (aar @ bbr.T + aai @ bbi.T)
+        bnd_im = abs(al) * (aar @ bbi.T + aai @ bbr.T)
         if Cc is not None:
-            Cr = Cc[rr].to(torch.complex128)
+            Cr = Cc[rr].astype(np.complex128)
             ref = ref + _BETA * Cr
-            bound = bound + abs(_BETA) * torch.complex(Cr.real.abs(), Cr.imag.abs())
-        refr = torch.view_as_real(ref)
-        bnd = torch.view_as_real(bound)
+            bnd_re = bnd_re + abs(_BETA) * np.abs(Cr.real)
+            bnd_im = bnd_im + abs(_BETA) * np.abs(Cr.imag)
+        refr = np.stack((ref.real, ref.imag), axis=-1)
+        bnd = np.stack((bnd_re, bnd_im), axis=-1)
         tol = (
-            2 * 2.0**-24 * refr.abs() + bnd * (2.0**-23 + 2 * Kc * 2.0**-23) + 2.0**-126
+            2 * 2.0**-24 * np.abs(refr)
+            + bnd * (2.0**-23 + 2 * Kc * 2.0**-23)
+            + 2.0**-126
         )
-        got = D[rr].view(-1, Nc, 2).double()
-        nonfinite += int((~torch.isfinite(got)).sum())
-        q = torch.nan_to_num((got - refr).abs() / tol, nan=float("inf"))
+        got = D[rr].reshape(-1, Nc, 2).astype(np.float64)
+        nonfinite += int((~np.isfinite(got)).sum())
+        q = np.nan_to_num(np.abs(got - refr) / tol, nan=np.inf)
         bad += int((q > 1).sum())
         worst = max(worst, float(q.max()))
     return bad, worst, nonfinite, tail_touched
@@ -197,7 +207,7 @@ def test_default_addressing_is_wrong_past_2gib():
 
 
 def test_big_d_past_i32_elements_is_exact():
-    import torch
+    import numpy as np
 
     from rocke.dispatch.gemm.cf32 import plan_cf32_gemm
 
@@ -206,15 +216,9 @@ def test_big_d_past_i32_elements_is_exact():
     M, Nc, Kc = 23552, 46080, 64  # D: 2.17e9 f32 elements
     plan = plan_cf32_gemm(M, Nc, Kc)
     assert plan.spec.trait.wide_addr
-    g = torch.Generator(device="cuda")
-    g.manual_seed(3)
-    rows = torch.cat(
-        [
-            torch.randperm(M, device="cuda", generator=g)[:1024],
-            torch.arange(M - 512, M, device="cuda"),
-        ]
-    )
-    rows = torch.unique(rows).sort().values
+    rng = np.random.default_rng(3)
+    # np.unique returns the rows sorted
+    rows = np.unique(np.concatenate([rng.permutation(M)[:1024], np.arange(M - 512, M)]))
     _assert_exact(_run(plan, rows=rows))
 
 
@@ -296,59 +300,52 @@ def test_bilinear_route_pick_small_is_exact():
 
 def _run_real(plan, *, epi="", tail=0, seed=9):
     """(bad, worst, nonfinite, tail_touched) of one launch of a real f32 plan."""
-    import torch
-    from rocke.runtime.launcher import LaunchConfig
+    import numpy as np
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     M, N, K = plan.M, plan.N, plan.K
     kd = plan.kernel
     L = _launcher(kd)
-    g = torch.Generator(device="cuda")
-    g.manual_seed(seed)
-    A = torch.rand(M, K, device="cuda", generator=g) * 2 - 1
-    B = torch.rand(N, K, device="cuda", generator=g) * 2 - 1
-    Cin = (
-        torch.rand(M, N, device="cuda", generator=g) * 2 - 1
-        if epi == "bilinear"
-        else None
-    )
+    rng = np.random.default_rng(seed)
+    A = rng.random((M, K), dtype=np.float32) * 2 - 1
+    B = rng.random((N, K), dtype=np.float32) * 2 - 1
+    Cin = rng.random((M, N), dtype=np.float32) * 2 - 1 if epi == "bilinear" else None
     al, be = (1.25, -0.5) if epi else (1.0, 0.0)
-    buf = torch.full((M * N + tail,), float("nan"), device="cuda")
-    D = buf[: M * N].view(M, N)
+    buf = DeviceArray(np.full(M * N + tail, np.nan, dtype=np.float32))
+    # the f32 operands, read by the kernel as bf16 halves
     vals = {
-        "A": A.view(torch.bfloat16),
-        "B": B.view(torch.bfloat16),
-        "C": D,
+        "A": DeviceArray(A),
+        "B": DeviceArray(B),
+        "C": buf,
         **plan.dims,
     }
     if epi:
         vals["alpha_re"] = al
     if epi == "bilinear":
-        vals.update(beta_re=be, Cin=Cin)
+        vals.update(beta_re=be, Cin=DeviceArray(Cin))
     if plan.spec.trait.streamk:
-        fb, pb = plan.workspace_split()
-        ws = torch.zeros(fb + pb, dtype=torch.uint8, device="cuda")
-        vals.update(
-            SkFlags=ws[:fb].view(torch.int32), SkPart=ws[fb:].view(torch.float32)
-        )
+        _workspace(plan, vals)
     L(
         {p.name: vals[p.name] for p in kd.params},
         config=LaunchConfig(grid=plan.grid, block=plan.block, fence=False),
     )
-    torch.cuda.synchronize()
-    tail_touched = int((~torch.isnan(buf[M * N :])).sum()) if tail else 0
-    A64, B64 = A.double(), B.double()
-    ref = al * (A64 @ B64.t())
-    bnd = abs(al) * (A64.abs() @ B64.abs().t())
+    synchronize_and_release()
+    out = buf.read()
+    tail_touched = int((~np.isnan(out[M * N :])).sum()) if tail else 0
+    A64, B64 = A.astype(np.float64), B.astype(np.float64)
+    ref = al * (A64 @ B64.T)
+    bnd = abs(al) * (np.abs(A64) @ np.abs(B64).T)
     if Cin is not None:
-        ref = ref + be * Cin.double()
-        bnd = bnd + abs(be) * Cin.double().abs()
-    tol = 2 * 2.0**-24 * ref.abs() + bnd * (2.0**-23 + 2 * K * 2.0**-23) + 2.0**-126
-    got = D.double()
-    q = torch.nan_to_num((got - ref).abs() / tol, nan=float("inf"))
+        ref = ref + be * Cin.astype(np.float64)
+        bnd = bnd + abs(be) * np.abs(Cin.astype(np.float64))
+    tol = 2 * 2.0**-24 * np.abs(ref) + bnd * (2.0**-23 + 2 * K * 2.0**-23) + 2.0**-126
+    got = out[: M * N].reshape(M, N).astype(np.float64)
+    q = np.nan_to_num(np.abs(got - ref) / tol, nan=np.inf)
     return (
         int((q > 1).sum()),
         float(q.max()),
-        int((~torch.isfinite(got)).sum()),
+        int((~np.isfinite(got)).sum()),
         tail_touched,
     )
 

@@ -22,17 +22,15 @@ Skipped unless the visible device is a gfx950 (the GETT family is gfx950-only).
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-# torch's HIP runtime is initialised first (the device buffers are torch tensors; the
-# kernels launch through rocke's runtime on the same device)
 _ARCH = None
 try:
-    import torch
+    from rocke.runtime.hip_module import get_device_arch
 
-    if torch.cuda.is_available():
-        _ARCH = torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
-except Exception:  # noqa: BLE001 - no torch / no device
+    _ARCH = get_device_arch(0)
+except Exception:  # noqa: BLE001 - no runtime / no device
     _ARCH = None
 
 pytestmark = [
@@ -128,21 +126,20 @@ def _kc_single(req):
 
 def _run(plan, req, *, alpha, beta, poison=False):
     """Run ``plan`` on random strided operands: (D, reference) as float64 views."""
-    import torch
-
     from rocke.dispatch.families.tensor_gett import (
         build_pack_step,
         gett_operand_sources,
     )
     from rocke.instances.common.tensor import build_tensor_gett
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     p = req.problem
     ext = dict(p.extents)
-    tdt = torch.float16 if p.dtype in ("fp16", "f16") else torch.bfloat16
-    g = torch.Generator(device="cuda")
-    g.manual_seed(11)
-    ops, views = {}, {}
+    sdt = "fp16" if p.dtype in ("fp16", "f16") else "bf16"
+    rng = np.random.default_rng(11)
+    host, views = {}, {}
     for nm, modes, st in (
         ("A", p.modes_a, p.strides_a),
         ("B", p.modes_b, p.strides_b),
@@ -151,34 +148,36 @@ def _run(plan, req, *, alpha, beta, poison=False):
         st = _packed(modes, ext) if st is None else dict(st)
         n = _span(modes, ext, st)
         # magnitudes in [0.25, 1): no exact zeros (Inf * 0 would make the NaN pattern ambiguous)
-        u = torch.rand(n, generator=g, device="cuda")
-        s = torch.where(torch.rand(n, generator=g, device="cuda") < 0.5, -1.0, 1.0)
-        flat = (s * (0.25 + 0.75 * u)).to(tdt)
+        u = rng.random(n, dtype=np.float32)
+        neg = rng.random(n, dtype=np.float32) < 0.5
+        s = np.where(neg, np.float32(-1), np.float32(1))
+        flat = encode(s * (0.25 + 0.75 * u), sdt)
         if nm == "D":
-            cin = flat.clone()
-            flat = torch.full((n,), float("nan"), device="cuda", dtype=tdt)
-            ops["Cin"] = cin
-        ops[nm] = flat
+            host["Cin"] = flat
+            flat = np.full(n, encode(np.nan, sdt))
+        host[nm] = flat
         views[nm] = (modes, [ext[m] for m in modes], [st[m] for m in modes])
 
     def view(t, nm):
-        modes, size, stride = views[nm]
-        return torch.as_strided(t, size, stride)
+        """The strided logical view of the flat host buffer ``t`` of operand ``nm``."""
+        _modes, size, stride = views[nm]
+        return np.lib.stride_tricks.as_strided(
+            t, size, [s * t.itemsize for s in stride]
+        )
 
     if poison:
-        va, vb = view(ops["A"], "A"), view(ops["B"], "B")
-        va[(0,) * len(p.modes_a)] = float("nan")
+        va, vb = view(host["A"], "A"), view(host["B"], "B")
+        va[(0,) * len(p.modes_a)] = encode(np.nan, sdt)
         idx = [ext[m] - 1 for m in p.modes_b]
-        vb[tuple(idx)] = float("inf")
+        vb[tuple(idx)] = encode(np.inf, sdt)
         idx[-1] = 0
-        vb[tuple(idx)] = float("-inf")
+        vb[tuple(idx)] = encode(-np.inf, sdt)
 
+    ops = {nm: DeviceArray(t, sdt) for nm, t in host.items()}
     work = []
     for step in plan.packs:
         kd = build_pack_step(step, "gfx950")
-        Y = torch.full(
-            (step.workspace_bytes // 2,), float("nan"), device="cuda", dtype=tdt
-        )
+        Y = DeviceArray(np.full(step.workspace_bytes // 2, encode(np.nan, sdt)), sdt)
         _launcher(kd)(
             {"X": ops[step.operand], "Y": Y},
             config=LaunchConfig(grid=tuple(step.grid), block=tuple(step.block)),
@@ -209,39 +208,40 @@ def _run(plan, req, *, alpha, beta, poison=False):
             grid=tuple(plan.gett.grid), block=tuple(plan.gett.block), fence=False
         ),
     )
-    torch.cuda.synchronize()
+    synchronize_and_release()
+
+    def f64(t, nm):
+        return decode(np.ascontiguousarray(view(t, nm)), sdt).astype(np.float64)
 
     letters = {m: chr(ord("a") + i) for i, m in enumerate(sorted(ext))}
     eq = "{},{}->{}".format(
         *("".join(letters[m] for m in ms) for ms in (p.modes_a, p.modes_b, p.modes_d))
     )
-    A64 = view(ops["A"], "A").double()
-    B64 = view(ops["B"], "B").double()
-    acc = torch.einsum(eq, A64, B64)
-    absb = torch.einsum(eq, A64.abs(), B64.abs())
+    A64 = f64(host["A"], "A")
+    B64 = f64(host["B"], "B")
+    acc = np.einsum(eq, A64, B64)
+    absb = np.einsum(eq, np.abs(A64), np.abs(B64))
     ref = alpha * acc
     bound = abs(alpha) * absb
     if p.knobs.bilinear:
-        C64 = view(ops["Cin"], "D").double()
+        C64 = f64(host["Cin"], "D")
         ref = ref + beta * C64
-        bound = bound + abs(beta) * C64.abs()
-    return view(ops["D"], "D").double(), ref, bound, p.dtype
+        bound = bound + abs(beta) * np.abs(C64)
+    return f64(ops["D"].read(), "D"), ref, bound, p.dtype
 
 
 def _check(D, ref, bound, dtype, K):
-    import torch
-
     u = 2.0**-11 if dtype in ("fp16", "f16") else 2.0**-8
-    nan_ref, nan_d = torch.isnan(ref), torch.isnan(D)
-    assert torch.equal(
+    nan_ref, nan_d = np.isnan(ref), np.isnan(D)
+    assert np.array_equal(
         nan_ref, nan_d
     ), f"NaN pattern differs: {int(nan_ref.sum())} expected, {int(nan_d.sum())} written"
-    inf_ref = torch.isinf(ref)
-    assert torch.equal(inf_ref, torch.isinf(D)), "Inf pattern differs"
-    assert torch.equal(ref[inf_ref], D[inf_ref]), "Inf signs differ"
-    fin = torch.isfinite(ref)
-    tol = 2 * u * ref[fin].abs() + 4 * 2.0**-24 * K * bound[fin] + 2.0**-24
-    q = (D[fin] - ref[fin]).abs() / tol
+    inf_ref = np.isinf(ref)
+    assert np.array_equal(inf_ref, np.isinf(D)), "Inf pattern differs"
+    assert np.array_equal(ref[inf_ref], D[inf_ref]), "Inf signs differ"
+    fin = np.isfinite(ref)
+    tol = 2 * u * np.abs(ref[fin]) + 4 * 2.0**-24 * K * bound[fin] + 2.0**-24
+    q = np.abs(D[fin] - ref[fin]) / tol
     bad = int((q > 1).sum())
     assert bad == 0, f"{bad} wrong outputs (worst {float(q.max()):.3g} x tolerance)"
 
@@ -308,8 +308,6 @@ def test_k_contiguous_single_launch_on_mn_operands_is_wrong():
     """The K-contiguous GETT launched once on MN-contiguous user operands (what the registry
     candidate did before it required its own copies) must produce wrong outputs: the device
     check above can see a wrong route."""
-    import torch
-
     import rocke.dispatch.families.tensor_gett as TG
     from rocke.dispatch.families.tensor_gett import TensorGettPlan
 
@@ -322,8 +320,8 @@ def test_k_contiguous_single_launch_on_mn_operands_is_wrong():
     )
     D, ref, bound, dt = _run(plan, req, alpha=1.0, beta=0.0)
     u = 2.0**-8
-    tol = 2 * u * ref.abs() + 4 * 2.0**-24 * _k(req) * bound + 2.0**-24
-    bad = int((torch.nan_to_num((D - ref).abs() / tol, nan=float("inf")) > 1).sum())
+    tol = 2 * u * np.abs(ref) + 4 * 2.0**-24 * _k(req) * bound + 2.0**-24
+    bad = int((np.nan_to_num(np.abs(D - ref) / tol, nan=np.inf) > 1).sum())
     assert bad > 0, "a K-contiguous launch on MN-contiguous operands was exact"
 
 
@@ -355,11 +353,5 @@ def test_nan_and_inf_reach_exactly_their_outputs(name):
     D, ref, bound, dt = _run(
         plan_tensor_gett(req), req, alpha=1.0, beta=0.0, poison=True
     )
-    assert int(torch_isnan_count(ref)) > 0
+    assert int(np.isnan(ref).sum()) > 0
     _check(D, ref, bound, dt, _k(req))
-
-
-def torch_isnan_count(t):
-    import torch
-
-    return torch.isnan(t).sum()

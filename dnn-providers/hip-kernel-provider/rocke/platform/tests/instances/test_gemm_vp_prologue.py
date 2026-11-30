@@ -414,12 +414,10 @@ class TestConverters(unittest.TestCase):
 # ------------------------------------------------------------------ device (gfx942)
 def _device_arch():
     try:
-        import torch
+        from rocke.runtime.hip_module import get_device_arch
 
-        if not torch.cuda.is_available():
-            return None
-        return torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
-    except Exception:  # noqa: BLE001 - no torch / no device
+        return get_device_arch(0)
+    except Exception:  # noqa: BLE001 - no runtime / no device
         return None
 
 
@@ -458,11 +456,17 @@ def _device_arch():
     ],
 )
 def test_vp_prologue_device(recipe, cx, mode, batched, wide, extra):
-    import torch
+    import numpy as np
 
     from rocke.core.ir import PtrType
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     extra = dict(extra)
     sm = extra.pop("_split", "rne")
@@ -508,18 +512,17 @@ def test_vp_prologue_device(recipe, cx, mode, batched, wide, extra):
     assert launch_shape_error(s, M, N, Kh0) is None
     if batched:
         assert batched_launch_error(s, M, N, Kh0, L, M * Kh0, Nr0 * Kh0, M * N) is None
-    g = torch.Generator(device="cuda")
-    g.manual_seed(11)
+    rng = np.random.default_rng(11)
     Nr = N // 2 if cx != "plain" else N
-    A = torch.rand(L, M, Kf, device="cuda", generator=g) * 2 - 1
-    B = torch.rand(L, Nr, Kf, device="cuda", generator=g) * 2 - 1
-    if not f32:
-        A, B = A.to(torch.bfloat16), B.to(torch.bfloat16)
+    # f32 words read by the kernel as bf16 halves, or bf16 operands (h16)
+    st = "fp32" if f32 else "bf16"
+    A = encode(rng.random((L, M, Kf), dtype=np.float32) * 2 - 1, st)
+    B = encode(rng.random((L, Nr, Kf), dtype=np.float32) * 2 - 1, st)
     Kh = 2 * Kf if f32 else Kf
-    D = torch.full((L, M, N), float("nan"), device="cuda")
+    D = DeviceArray(np.full((L, M, N), np.nan, dtype=np.float32))
     vals = {
-        "A": A.view(torch.bfloat16) if f32 else A,
-        "B": B.view(torch.bfloat16) if f32 else B,
+        "A": DeviceArray(A, st),
+        "B": DeviceArray(B, st),
         "C": D,
         "M": M,
         "N": N,
@@ -536,30 +539,31 @@ def test_vp_prologue_device(recipe, cx, mode, batched, wide, extra):
             fence=False,
         ),
     )
-    torch.cuda.synchronize()
-    A64, B64 = A.double(), B.double()
+    synchronize_and_release()
+    A64, B64 = decode(A, st).astype(np.float64), decode(B, st).astype(np.float64)
     if cx == "plain":
-        ref = A64 @ B64.transpose(1, 2)
-        mag = A64.abs() @ B64.abs().transpose(1, 2)
+        ref = A64 @ B64.transpose(0, 2, 1)
+        mag = np.abs(A64) @ np.abs(B64).transpose(0, 2, 1)
     else:
-        Ac = torch.complex(A64[..., 0::2], A64[..., 1::2])
-        Bc = torch.complex(B64[..., 0::2], B64[..., 1::2])
+        Ac = A64[..., 0::2] + 1j * A64[..., 1::2]
+        Bc = B64[..., 0::2] + 1j * B64[..., 1::2]
         if cx == "conj":
             Ac, Bc = Ac.conj(), Bc.conj()
-        Dc = Ac @ Bc.transpose(1, 2)
-        ref = torch.stack((Dc.real, Dc.imag), dim=-1).reshape(L, M, N)
-        m = (A64[..., 0::2].abs() + A64[..., 1::2].abs()) @ (
-            B64[..., 0::2].abs() + B64[..., 1::2].abs()
-        ).transpose(1, 2)
-        mag = torch.stack((m, m), dim=-1).reshape(L, M, N)
+        Dc = Ac @ Bc.transpose(0, 2, 1)
+        ref = np.stack((Dc.real, Dc.imag), axis=-1).reshape(L, M, N)
+        m = (np.abs(A64[..., 0::2]) + np.abs(A64[..., 1::2])) @ (
+            np.abs(B64[..., 0::2]) + np.abs(B64[..., 1::2])
+        ).transpose(0, 2, 1)
+        mag = np.stack((m, m), axis=-1).reshape(L, M, N)
     rel = {"cvt": 2 * 2.0**-8, "x3": 2.0**-14, "x4": 2.0**-14}.get(
         recipe, 32 * 2.0**-24
     )
     if recipe == "h16":
         rel = 0.0
     tol = mag * (rel + 2 * Kf * 2.0**-24) + 1e-30
-    err = ((D.double() - ref).abs() / tol).nan_to_num(nan=float("inf"))
-    assert bool(torch.isfinite(D).all())
+    got = D.read().astype(np.float64)
+    err = np.nan_to_num(np.abs(got - ref) / tol, nan=np.inf)
+    assert bool(np.isfinite(got).all())
     assert float(err.max()) <= 1.0
 
 
@@ -570,11 +574,16 @@ def test_vp_prologue_device(recipe, cx, mode, batched, wide, extra):
 def test_split_nan_encodings_device(split_mode, recipe):
     """NaN words (0xFFFFFFFF, 0x7FFF8000, a low-payload 0x7F800001) and +-Inf in A
     reach the output as NaN in every split mode; the other outputs stay finite."""
-    import torch
+    import numpy as np
 
     from rocke.core.ir import PtrType
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     s = _pro(_spec(), recipe=recipe, split_mode=split_mode)
     kd = build_universal_gemm(s, arch="gfx942")
@@ -593,26 +602,27 @@ def test_split_nan_encodings_device(split_mode, recipe):
     art = compile_kernel(kd, arch="gfx942", capture_ir_text=False, backend="python")
     launch = KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
     M, N, Kf = 128, 128, 64
-    g = torch.Generator(device="cuda")
-    g.manual_seed(5)
-    A = torch.rand(M, Kf, device="cuda", generator=g) * 2 - 1
-    B = torch.rand(N, Kf, device="cuda", generator=g) * 2 - 1
+    rng = np.random.default_rng(5)
+    A = rng.random((M, Kf), dtype=np.float32) * 2 - 1
+    B = rng.random((N, Kf), dtype=np.float32) * 2 - 1
     words = [-1, 0x7FFF8000, 0x7F800001, 0x7F800000, -8388608]  # NaN x3, +Inf, -Inf
-    Ai = A.view(torch.int32)
+    Ai = A.view(np.int32)
     for r, w in enumerate(words):
         Ai[3 + 7 * r, 5 + r] = w
-    D = torch.full((M, N), 0.0, device="cuda")
-    vals = {"A": A.view(torch.bfloat16), "B": B.view(torch.bfloat16), "C": D}
+    D = DeviceArray(np.zeros((M, N), dtype=np.float32))
+    # the f32 operands, read by the kernel as bf16 halves
+    vals = {"A": DeviceArray(A), "B": DeviceArray(B), "C": D}
     vals.update(M=M, N=N, K=2 * Kf)
     launch(
         {p.name: vals[p.name] for p in kd.params},
         config=LaunchConfig(grid=(1, 1, 1), block=(s.block_size, 1, 1), fence=False),
     )
-    torch.cuda.synchronize()
+    synchronize_and_release()
+    Dh = D.read()
     bad_rows = [3 + 7 * r for r in range(len(words))]
     for r in bad_rows:
         # every split recipe turns an Inf operand into NaN too (Inf - Inf residual)
-        assert bool(torch.isnan(D[r]).all()), (split_mode, recipe, r)
-    keep = torch.ones(M, dtype=torch.bool, device="cuda")
+        assert bool(np.isnan(Dh[r]).all()), (split_mode, recipe, r)
+    keep = np.ones(M, dtype=bool)
     keep[bad_rows] = False
-    assert bool(torch.isfinite(D[keep]).all())
+    assert bool(np.isfinite(Dh[keep]).all())

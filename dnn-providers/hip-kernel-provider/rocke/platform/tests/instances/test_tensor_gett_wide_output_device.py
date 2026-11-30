@@ -66,7 +66,7 @@ def _launcher(kd):
 
 def _run(dtype: str, *, bilinear=False, epi_pair=False):
     """(bad, worst, nonfinite) of one launch checked on every output."""
-    import torch
+    import numpy as np
     from rocke.instances.common.tensor import (
         TensorGettSpec,
         build_tensor_gett,
@@ -75,7 +75,9 @@ def _run(dtype: str, *, bilinear=False, epi_pair=False):
         tensor_gett_grid,
     )
     from rocke.instances.common.tensor.gett import GettKnobs
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     ma, mb, md = _MODES
     spec = TensorGettSpec.make(
@@ -91,20 +93,18 @@ def _run(dtype: str, *, bilinear=False, epi_pair=False):
     plan = spec.plan()
     kd = build_tensor_gett(spec)
     L = _launcher(kd)
-    tdt = torch.float16 if dtype == "fp16" else torch.bfloat16
-    g = torch.Generator(device="cuda")
-    g.manual_seed(7)
+    rng = np.random.default_rng(7)
     M, N, K = _EXT["M"], _EXT["N"], _EXT["K"]
-    A = (torch.rand((K, M), generator=g, device="cuda") * 2 - 1).to(tdt)
-    B = (torch.rand((K, N), generator=g, device="cuda") * 2 - 1).to(tdt)
+    A = encode(rng.random((K, M), dtype=np.float32) * 2 - 1, dtype)
+    B = encode(rng.random((K, N), dtype=np.float32) * 2 - 1, dtype)
     Cin = (
-        (torch.rand((N, M), generator=g, device="cuda") * 2 - 1).to(tdt)
+        encode(rng.random((N, M), dtype=np.float32) * 2 - 1, dtype)
         if bilinear
         else None
     )
     alpha, beta = 0.75, -1.25
-    D = torch.full((N, M), float("nan"), device="cuda", dtype=tdt)
-    ops = {"A": A, "B": B}
+    D = DeviceArray(np.full((N, M), encode(np.nan, dtype)), dtype)
+    ops = {"A": DeviceArray(A, dtype), "B": DeviceArray(B, dtype)}
     ga, gb = launch_operands(spec)
     vals = {
         "A": ops[ga],
@@ -116,28 +116,34 @@ def _run(dtype: str, *, bilinear=False, epi_pair=False):
         "alpha": alpha,
     }
     if bilinear:
-        vals.update(Cin=Cin, beta=beta)
+        vals.update(Cin=DeviceArray(Cin, dtype), beta=beta)
     L(
         {p.name: vals[p.name] for p in kd.params},
         config=LaunchConfig(
             grid=tensor_gett_grid(spec), block=(256, 1, 1), fence=False
         ),
     )
-    torch.cuda.synchronize()
+    synchronize_and_release()
+    Dh = D.read()
+
+    def f64(x):
+        return decode(np.ascontiguousarray(x), dtype).astype(np.float64)
+
     u = 2.0**-11 if dtype == "fp16" else 2.0**-8
-    A64 = A.double()
-    bad, worst, nonfinite = 0, 0.0, int((~torch.isfinite(D)).sum())
+    A64 = f64(A)
+    bad, worst, nonfinite = 0, 0.0, 0
     for n0 in range(0, N, 2048):
         n1 = min(N, n0 + 2048)
-        Bc = B[:, n0:n1].double()
-        ref = alpha * (Bc.t() @ A64)
-        absb = abs(alpha) * (Bc.abs().t() @ A64.abs())
+        Bc = f64(B[:, n0:n1])
+        ref = alpha * (Bc.T @ A64)
+        absb = abs(alpha) * (np.abs(Bc).T @ np.abs(A64))
         if bilinear:
-            ref += beta * Cin[n0:n1].double()
-            absb += abs(beta) * Cin[n0:n1].double().abs()
-        tol = 2 * u * ref.abs() + 4 * 2.0**-24 * K * absb + 2.0**-24
-        q = (D[n0:n1].double() - ref).abs() / tol
-        q = torch.nan_to_num(q, nan=float("inf"))
+            ref += beta * f64(Cin[n0:n1])
+            absb += abs(beta) * np.abs(f64(Cin[n0:n1]))
+        tol = 2 * u * np.abs(ref) + 4 * 2.0**-24 * K * absb + 2.0**-24
+        got = f64(Dh[n0:n1])
+        nonfinite += int((~np.isfinite(got)).sum())
+        q = np.nan_to_num(np.abs(got - ref) / tol, nan=np.inf)
         bad += int((q > 1).sum())
         worst = max(worst, float(q.max()))
     return bad, worst, nonfinite
