@@ -487,7 +487,17 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
     # THIS thread's own main-loop count (the Welford count is per-thread).
     main_per_thread = b.div(main_elems, b.const_i32(BS))
     count_p = b.fadd(b.sitofp_f32(main_per_thread), tail_count_p)
-    inv_count_p = b.fdiv(b.const_f32(1.0), count_p)
+    # A thread whose tail lanes are all masked out of the runtime ``cols``
+    # span (possible when runtime ``cols`` < BS) gets a real count_p of 0 --
+    # sum_p is correctly 0 for it too, but 1/count_p would be a literal
+    # 1/0 = inf (and sum_p/count_p a 0/0 = NaN) that poisons the block merge
+    # below even at weight 0 (its delta term is NaN * 0 = NaN, not 0).
+    # Dividing by max(count_p, 1) instead keeps every real (count>=1)
+    # thread's mean_p untouched and gives a 0-count thread a harmless,
+    # finite mean_p=0/1=0 -- the merge still uses the REAL (possibly-zero)
+    # count_p as that thread's weight, so it contributes nothing either way.
+    count_safe = b.fmax(count_p, b.const_f32(1.0))
+    inv_count_p = b.fdiv(b.const_f32(1.0), count_safe)
     mean_p = b.fmul(sum_p, inv_count_p)
     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 

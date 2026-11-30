@@ -238,6 +238,12 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         return false;
     }
 
+    if(spec->wave_size <= 0 || (spec->wave_size & (spec->wave_size - 1)) != 0)
+    {
+        bn_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
+        return false;
+    }
+
     if(spec->fast_reduce && !spec->training)
     {
         bn_set_reason(reason, reason_cap, "fast_reduce requires training=True");
@@ -1441,9 +1447,19 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
 
                     if(tail_chunks)
                     {
+                        rocke_value_t* count_safe;
                         count_val = rocke_b_fadd(
                             b, rocke_b_const_f32(b, (double)(N * ept_row)), tail_count_p);
-                        mean_p = rocke_b_fdiv(b, p1.sum_p, count_val);
+                        /* A thread whose tail lanes are all masked out (possible
+                         * when HW < BS) gets a real count_val of 0 -- sum_p is
+                         * 0 too -- dividing by max(count_val, 1) instead of
+                         * count_val avoids a literal 0/0 = NaN that would
+                         * otherwise poison the block merge below even at weight
+                         * 0 (its delta term is NaN * 0 = NaN, not 0). The merge
+                         * still uses the REAL count_val as that thread's
+                         * weight. */
+                        count_safe = rocke_b_fmax(b, count_val, rocke_b_const_f32(b, 1.0));
+                        mean_p = rocke_b_fdiv(b, p1.sum_p, count_safe);
                     }
                     else
                     {
@@ -1519,8 +1535,17 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                             new_running_mean = rocke_b_fadd(b, term_a, term_b);
                         }
                         {
+                            /* RunningVar tracks the unbiased (Bessel-corrected)
+                             * variance, matching PyTorch/MIOpen training
+                             * semantics; `var` itself stays the biased Welford
+                             * variance used for normalization (inv_std below). */
+                            rocke_value_t* count_sub1 = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
+                            rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
+                            rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
+                            rocke_value_t* var_unbiased =
+                                rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
                             rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var);
+                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                             new_running_var = rocke_b_fadd(b, term_a, term_b);
                         }
                         rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
@@ -1821,8 +1846,17 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                             new_running_mean = rocke_b_fadd(b, term_a, term_b);
                         }
                         {
+                            /* RunningVar tracks the unbiased (Bessel-corrected)
+                             * variance, matching PyTorch/MIOpen training
+                             * semantics; `var` itself stays the biased Welford
+                             * variance used for normalization (inv_std below). */
+                            rocke_value_t* count_sub1 = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
+                            rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
+                            rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
+                            rocke_value_t* var_unbiased =
+                                rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
                             rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var);
+                            rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                             new_running_var = rocke_b_fadd(b, term_a, term_b);
                         }
                         rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);
@@ -2090,7 +2124,7 @@ rocke_status_t rocke_batchnorm2d_lower_to_llvm(const rocke_batchnorm2d_spec_t* s
                                                char* err,
                                                size_t err_cap)
 {
-    rocke_ir_builder_t b;
+    rocke_ir_builder_t b = {};
     rocke_kernel_def_t* kernel;
     rocke_status_t st;
 
@@ -2873,8 +2907,20 @@ rocke_kernel_def_t*
                 new_running_mean = rocke_b_fadd(b, term_a, term_b);
             }
             {
+                /* RunningVar tracks the unbiased (Bessel-corrected) variance,
+                 * matching PyTorch/MIOpen training semantics; `var` itself
+                 * stays the biased Welford variance used for normalization
+                 * (inv_std below). The merged element count for this channel
+                 * is the full compile-time-known N*HW (the split-kernel merge
+                 * only returns (mean, var), not the merged count). */
+                rocke_value_t* full_count = rocke_b_const_f32(b, (double)(N * HW));
+                rocke_value_t* count_sub1 = rocke_b_fsub(b, full_count, rocke_b_const_f32(b, 1.0));
+                rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
+                rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
+                rocke_value_t* var_unbiased =
+                    rocke_b_fmul(b, var, rocke_b_fdiv(b, full_count, count_minus_1));
                 rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
-                rocke_value_t* term_b = rocke_b_fmul(b, momentum, var);
+                rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                 new_running_var = rocke_b_fadd(b, term_a, term_b);
             }
             rocke_b_global_store(b, RunningMean, channel, new_running_mean, 1);

@@ -139,7 +139,7 @@ def _request_errors(req: OperatorRequest) -> list[str]:
         errors.append(f"unsupported op {req.op!r}")
     for flag in ("training", "backward"):
         if not isinstance(getattr(req, flag), bool):
-            errors.append(f"{flag} must be a bool")
+            errors.append(f"{flag} must be a bool, got {type(getattr(req, flag)).__name__}")
     for field in ("n", "c", "h", "w"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
@@ -175,7 +175,7 @@ def _make_spec(
         block_size=block_size,
         vec=vec,
         dtype=dtype,
-        training=bool(req.training),
+        training=req.training,
         channels_per_block=channels_per_block,
         n_groups=n_groups,
         fast_reduce=fast_reduce,
