@@ -5518,7 +5518,11 @@ def _launch_problem(direction, problem):
 
 def _extras_bytes(extras) -> int:
     """Device bytes :func:`_extras_and_grid` allocated for one launch config."""
-    return int(extras.get("ws_bytes", 0)) + int(extras.get("sub_gemm_bytes", 0))
+    return (
+        int(extras.get("ws_bytes", 0))
+        + int(extras.get("sub_gemm_bytes", 0))
+        + int(extras.get("gps_bytes", 0))
+    )
 
 
 def _fast_rank_candidates(
@@ -5780,6 +5784,8 @@ def _free_extras(rt, live_extras: list) -> None:
         for key in ("ws_ptr", "sub_gemm_buf"):
             if key in extras:
                 rt.free(extras[key])
+        for buf in extras.get("gps_bufs", ()):
+            rt.free(buf)
     live_extras.clear()
 
 
@@ -6485,14 +6491,135 @@ def _wgrad_accumulates(ident) -> bool:
     return ident.split_k > 1 and not ident.two_stage and ident.streamk == "off"
 
 
-def _cached_bind_batch(batch_chunks, direction, problem, ident, *rest):
+def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src, nbytes, group):
+    """``(run, ws, ws_bytes)``: the TF32 global pre-split pre-pass of the fp32
+    buffer ``src`` (``nbytes``) into a fresh workspace image ``ws`` read in
+    chunks of ``group``. The pre-pass is shape-generic (the element count is a
+    kernarg) and compiled once per (group, vec) in a run, like Stage 2."""
+    from rocke import compile_kernel
+    from kernels.common.conv_tf32_presplit import (
+        build_conv_tf32_presplit,
+        tf32_presplit_grid,
+        tf32_presplit_image_nbytes,
+        tf32_presplit_signature,
+        tf32_presplit_spec_for,
+    )
+
+    elems = nbytes // 4
+    spec = tf32_presplit_spec_for(elems, group)
+    key = ("tf32_presplit", spec.group, spec.vec)
+    if key not in compiled:
+        art = compile_kernel(build_conv_tf32_presplit(spec, arch=arch), arch=arch)
+        compiled[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=tf32_presplit_signature(spec),
+        )
+    ws_bytes = tf32_presplit_image_nbytes(elems)
+    if ws_bytes > _INT32_MAX:
+        raise ValueError(f"TF32 pre-split image of {ws_bytes} bytes exceeds i32")
+    ws = rt.alloc(ws_bytes)
+    run = compiled[key].bind(
+        {
+            "x_ptr": src,
+            "ws_ptr": ws,
+            "elems": elems,
+            "x_bytes": nbytes,
+            "ws_bytes": ws_bytes,
+        },
+        config=LaunchConfig(
+            grid=tf32_presplit_grid(spec, elems), block=(spec.block_size, 1, 1), stream=0
+        ),
+    )
+    return run, ws, ws_bytes
+
+
+def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
+    """:func:`_cached_bind_batch` of a forward binary that reads TF32 global
+    pre-split operands (``tf32_global_presplit_{a,b}``).
+
+    Each pre-split operand is split into a workspace image by the
+    conv_tf32_presplit pre-pass (its chunk width is the binary's load width
+    for that operand), the binary is bound on the images, and ``run`` issues
+    the pre-passes and then the binary: the pre-pass is part of the op's time
+    and of what ``--verify`` checks. The image of the weights could be cached
+    across calls in real use; here it is rebuilt and timed every launch.
+    """
+    meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
+    KernelLauncher, LaunchConfig, live_extras = rest[9:12]
+    flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
+    groups = (ident.vector_size_a, ident.vector_size_b)
+    pre, bufs, total = [], [], 0
+    new_ptrs = list(ptrs)
+    extras = {"gps_bufs": bufs}
+    live_extras.append(extras)
+    for i in (0, 1):
+        if not flags[i]:
+            continue
+        if not groups[i] or (sizes[i] // 4) % groups[i]:
+            print(
+                f"  [skip] {ident.label()}: no pre-split image of operand "
+                f"{'AB'[i]} for load width {groups[i]}",
+                flush=True,
+            )
+            return None
+        try:
+            run_i, ws, ws_bytes = _tf32_presplit_launch(
+                rt, compiled, KernelLauncher, LaunchConfig, arch, ptrs[i], sizes[i],
+                groups[i],
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        total += ws_bytes
+        extras["gps_bytes"] = total
+        pre.append(run_i)
+        new_ptrs[i] = ws
+    bound = _cached_bind_batch(
+        batch_chunks,
+        direction,
+        problem,
+        ident,
+        meta,
+        rt,
+        launcher,
+        case_dtype,
+        split_k,
+        tuple(new_ptrs),
+        sizes,
+        *rest[7:],
+        _gps_done=True,
+    )
+    if bound is None:
+        return None
+    conv_run, label = bound
+
+    def run(pre=tuple(pre), conv_run=conv_run):
+        for launch in pre:
+            launch()
+        conv_run()
+
+    return run, label
+
+
+def _cached_bind_batch(
+    batch_chunks, direction, problem, ident, *rest, _gps_done: bool = False
+):
     """:func:`_cached_bind` over the batch slices of :func:`_batch_chunks`.
 
     ``rest`` is the rest of :func:`_cached_bind`'s arguments. One slice binds
     the problem as is; several bind one launch each -- the A and D operands
     (the activations; B is the weights) offset to the slice's first image --
-    and ``run`` issues them in order.
+    and ``run`` issues them in order. A forward binary on TF32 global
+    pre-split operands goes through :func:`_cached_bind_gps` first.
     """
+    if (
+        not _gps_done
+        and direction == "fwd"
+        and (ident.tf32_global_presplit_a or ident.tf32_global_presplit_b)
+    ):
+        return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:
         return _cached_bind(direction, problem, ident, *rest)
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail = rest

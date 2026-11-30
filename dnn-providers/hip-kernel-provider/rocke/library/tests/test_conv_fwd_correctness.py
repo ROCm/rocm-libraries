@@ -1126,7 +1126,10 @@ def _launch_fwd(spec, arch: str, A_t, B_t):
 
     problem = spec.problem
     artifact = compile_kernel(build_implicit_gemm_conv(spec, arch=arch), arch=arch)
-    D_t = torch.empty(problem.N, problem.Ho, problem.Wo, problem.K, dtype=torch.float32)
+    depth = (problem.Do,) if problem.is_3d else ()
+    D_t = torch.empty(
+        problem.N, *depth, problem.Ho, problem.Wo, problem.K, dtype=torch.float32
+    )
     rt = Runtime()
     A_dev, B_dev, D_dev = (
         rt.alloc(A_t.nbytes),
@@ -1139,7 +1142,7 @@ def _launch_fwd(spec, arch: str, A_t, B_t):
     launcher = KernelLauncher(
         hsaco=artifact.hsaco,
         kernel_name=artifact.kernel_name,
-        signature=conv_args_signature("fp32", is_3d=False),
+        signature=conv_args_signature("fp32", is_3d=problem.is_3d),
     )
     grid = (
         (spec.grid_N_gemm + spec.tile_n - 1) // spec.tile_n,
@@ -1220,6 +1223,104 @@ class TestConvFwdTf32PresplitBitExact(unittest.TestCase):
                 self.assertTrue(
                     torch.equal(got.view(torch.int32), want.view(torch.int32)),
                     "pre-split result differs from the emulated one",
+                )
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdTf32GlobalPresplitBitExact(unittest.TestCase):
+    """TF32 global pre-split operands (``tf32_global_presplit_a`` / ``_b``):
+    the conv_tf32_presplit pre-pass writes each operand's image on the device,
+    the kernel reads the images, and the result equals the in-kernel pre-split
+    kernel's bit for bit -- on every register-staged loop, each operand alone
+    and both, 1-, 2- and 4-wide loads, 2-D and 3-D (the halo loop)."""
+
+    def _images(self, spec, A_t, B_t):
+        import numpy as np
+        import torch
+
+        from kernels.common.conv_implicit_gemm import tf32_global_presplit_groups
+        from kernels.common.conv_tf32_presplit import tf32_presplit_spec_for
+        from tests.test_conv_tf32_presplit import run_presplit
+
+        out = []
+        for t, group in zip((A_t, B_t), tf32_global_presplit_groups(spec)):
+            if group is None:
+                out.append(t)
+                continue
+            img = run_presplit(t.numpy(), tf32_presplit_spec_for(t.numel(), group))
+            out.append(torch.from_numpy(img.view(np.float32).copy()).reshape(t.shape))
+        return out
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the TF32 global pre-split is gfx950-only")
+        import torch
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+        )
+
+        problems = {
+            "2d": ConvProblem(N=2, Hi=9, Wi=9, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+            "3d": ConvProblem(
+                **dict(N=1, Di=6, Hi=7, Wi=9, C=32, K=32, Z=3, Y=3, X=3),
+                **dict(pD=1, pH=1, pW=1, sD=1, dD=1),
+            ),
+        }
+        torch.manual_seed(0)
+        for m, k, pipeline, knobs, ops, dims in (
+            (32, 16, "compv4", {}, "ab", "2d"),
+            (16, 32, "mem", {"unroll_k": True}, "a", "2d"),
+            (32, 16, "compv3", {"prefetch_global_regs": True}, "b", "2d"),
+            (
+                32,
+                16,
+                "compv4",
+                {"prefetch_global_regs": True, "unroll_k": True},
+                "ab",
+                "2d",
+            ),
+            (16, 32, "compv4", {"vector_size_a": 1, "vector_size_b": 1}, "ab", "2d"),
+            (16, 32, "compv4", {"vector_size_a": 2, "vector_size_b": 2}, "ab", "2d"),
+            (16, 32, "compv3", {"prefetch_global_regs": True}, "ab", "3d"),
+        ):
+            problem = problems[dims]
+            di, z = ((problem.Di,), (problem.Z,)) if problem.is_3d else ((), ())
+            A_t = torch.empty(problem.N, *di, problem.Hi, problem.Wi, problem.C)
+            B_t = torch.empty(problem.K, *z, problem.Y, problem.X, problem.C)
+            A_t.uniform_(-1.0, 1.0)
+            B_t.uniform_(-1.0, 1.0)
+            A_t.view(-1)[::97] = 3.3961e38
+            A_t.view(-1)[1::97] = -3.3961e38
+            B_t.view(-1)[::89] = 1.0e-30
+            with self.subTest(atom=(m, k), pipeline=pipeline, knobs=knobs, ops=ops):
+                spec = ImplicitGemmConvSpec(
+                    problem=problem,
+                    data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                    tile_m=64,
+                    tile_n=32 if problem.is_3d else 64,
+                    tile_k=32,
+                    warp_m=2,
+                    warp_n=1 if problem.is_3d else 2,
+                    warp_tile_m=m,
+                    warp_tile_n=m,
+                    warp_tile_k=k,
+                    pipeline=pipeline,
+                    epilogue="cshuffle",
+                    **knobs,
+                )
+                gps = replace(
+                    spec,
+                    tf32_global_presplit_a="a" in ops,
+                    tf32_global_presplit_b="b" in ops,
+                )
+                got = _launch_fwd(gps, GPU_ARCH, *self._images(gps, A_t, B_t))
+                want = _launch_fwd(spec, GPU_ARCH, A_t, B_t)
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "global pre-split result differs from the in-kernel split",
                 )
 
 

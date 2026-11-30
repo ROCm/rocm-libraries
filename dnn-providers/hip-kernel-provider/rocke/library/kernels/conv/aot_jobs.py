@@ -1202,6 +1202,7 @@ def _fwd_jobs(
                     unroll_k,
                     async_dma,
                     (tile_m, tile_n, tile_k),
+                    arch,
                 ):
                     var_cfg = dict(cfg, **extra)
                     yield BuildJob(
@@ -1264,6 +1265,27 @@ def _fwd_pgr_unroll(dtype_a: str, tile: Tuple[int, int, int]) -> bool:
     return dtype_a == "tf32" and tile_k == 32 and tile_m * tile_n == 128 * 256
 
 
+# Arches whose TF32 forward kernels get TF32 global pre-split twins
+# (``tf32_global_presplit_*``): the emulated BF16x3 atoms with pre-split tiles.
+_FWD_GPS_ARCHS = frozenset({"gfx950"})
+# The pre-split operand sets built: the filter alone (its pre-pass is small and
+# cacheable) and both operands.
+_FWD_GPS_TWINS = (
+    {"tf32_global_presplit_b": True},
+    {"tf32_global_presplit_a": True, "tf32_global_presplit_b": True},
+)
+
+
+def _fwd_gps(arch: str, dtype_a: str) -> bool:
+    """Whether TF32 global pre-split twins are built for a forward kernel."""
+    return arch in _FWD_GPS_ARCHS and dtype_a == "tf32"
+
+
+def _fwd_gps_twins(variants: List[dict]) -> List[dict]:
+    """The TF32 global pre-split twins of ``variants`` (extra spec keys)."""
+    return [dict(v, **t) for v in variants for t in _FWD_GPS_TWINS]
+
+
 def _fwd_store_variants(
     mma_family: str,
     dtype_a: str,
@@ -1273,6 +1295,7 @@ def _fwd_store_variants(
     unroll_k: bool,
     async_dma: bool,
     tile: Tuple[int, int, int] = (0, 0, 0),
+    arch: str = "",
 ) -> List[dict]:
     """Extra spec keys of the variants built next to a plain forward kernel.
 
@@ -1297,9 +1320,12 @@ def _fwd_store_variants(
     # The per-tile uniform reduction decode (``uniform_k_decode``) next to the
     # register-prefetch variants above (it pays off mostly on that loop):
     # served to problems whose cpg is a multiple of tile_k.
-    return out + [
-        dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")
-    ]
+    out += [dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")]
+    # TF32 global pre-split twins of the plain kernel and every variant: the
+    # operands are read as pre-split images written by the pre-pass.
+    if _fwd_gps(arch, dtype_a):
+        out += _fwd_gps_twins([{}] + out)
+    return out
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1473,6 +1499,9 @@ def _fwd_split_jobs(
             # The per-tile uniform reduction decode next to the
             # register-prefetch loop.
             variants.append(dict(prefetch_global_regs=True, uniform_k_decode=True))
+            # TF32 global pre-split twins of each.
+            if _fwd_gps(arch, da):
+                variants += _fwd_gps_twins(list(variants))
         for extra in variants[1:]:
             var_cfg = dict(cfg, **extra)
             yield BuildJob(
@@ -2735,6 +2764,7 @@ def count_jobs(
                                 unroll_k,
                                 async_dma,
                                 geo[:3],
+                                target.gfx,
                             )
                         )
                         for va in _VECS
@@ -2751,8 +2781,12 @@ def count_jobs(
                     total += len(split_vecs) * split_vecs_c
                     # The register-prefetch kernel and its uniform-decode
                     # twin.
+                    # With TF32 global pre-split twins of all three.
+                    per_pgr = 2 + (
+                        3 * len(_FWD_GPS_TWINS) if _fwd_gps(target.gfx, da) else 0
+                    )
                     total += (
-                        2
+                        per_pgr
                         * sum(_fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs)
                         * split_vecs_c
                     )

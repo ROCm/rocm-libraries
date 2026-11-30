@@ -306,6 +306,8 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.prefetch_global_regs = false;
     s.nontemporal_store = false;
     s.uniform_k_decode = false;
+    s.tf32_global_presplit_a = false;
+    s.tf32_global_presplit_b = false;
 
     /* #8624 vector-sizes-as-args: default None => auto-select. */
     s.has_vector_size_a = false;
@@ -403,8 +405,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char gm_buf[24];
     char skc_buf[24];
     const char* parts[6];
-    const char* flag_names[10];
-    int flag_on[10];
+    const char* flag_names[12];
+    int flag_on[12];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -466,13 +468,17 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     flag_on[7] = s->nontemporal_store ? 1 : 0;
     flag_names[8] = "ukd";
     flag_on[8] = s->uniform_k_decode ? 1 : 0;
+    flag_names[9] = "gpsa";
+    flag_on[9] = s->tf32_global_presplit_a ? 1 : 0;
+    flag_names[10] = "gpsb";
+    flag_on[10] = s->tf32_global_presplit_b ? 1 : 0;
     /* TF32 compute keeps fp32 storage, so nothing else in the name tells it
      * from an fp32 kernel with the same atom shape. Last, and only when set,
      * so every existing name is unchanged. */
-    flag_names[9] = "tf32";
-    flag_on[9] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    flag_names[11] = "tf32";
+    flag_on[11] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 10, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 12, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1243,6 +1249,23 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
                                ? "uniform_k_decode is not supported with the pointwise path"
                            : s->group_merge > 1
                                ? "uniform_k_decode is not supported with group_merge"
+                               : NULL;
+        if(what != NULL)
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s", what);
+        }
+    }
+
+    /* Python _fwd_tf32_global_presplit_reason (arch-free part): a pre-split
+     * operand is consumed by the pre-split LDS store of the register-staged
+     * loads; the build refuses a kernel that stages no pre-split tiles. */
+    if(s->tf32_global_presplit_a || s->tf32_global_presplit_b)
+    {
+        const char* what = !rocke_conv_data_is_tf32(s->mma_dtype)
+                               ? "tf32_global_presplit needs TF32 compute"
+                           : s->async_dma ? "tf32_global_presplit is not supported with async_dma"
+                           : (s->pipeline != NULL && strcmp(s->pipeline, "wavelet") == 0)
+                               ? "tf32_global_presplit is not supported with the wavelet pipeline"
                                : NULL;
         if(what != NULL)
         {

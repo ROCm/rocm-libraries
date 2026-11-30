@@ -157,6 +157,12 @@ class KernelIdentity:
     # 0 (see identity_supports_problem for both). Left out of the hash while
     # False, like prefetch_addr.
     uniform_k_decode: bool = False
+    # fwd (ImplicitGemmConvSpec.tf32_global_presplit_a / _b): the A (input)
+    # / B (filter) operand is read as its TF32 pre-split image, which the
+    # launch writes with the conv_tf32_presplit pre-pass into workspace. Left
+    # out of the hash while False, like prefetch_addr.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
     # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
     # Left out of the hash while False, like prefetch_addr.
     xcd_tile_order: bool = False
@@ -270,6 +276,9 @@ class KernelIdentity:
             del fields["nontemporal_store"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
+        for name in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            if not fields[name]:
+                del fields[name]
         if not fields["xcd_tile_order"]:
             del fields["xcd_tile_order"]
         if not fields["patch"]:

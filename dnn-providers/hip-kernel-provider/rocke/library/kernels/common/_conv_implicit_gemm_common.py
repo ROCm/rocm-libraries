@@ -787,6 +787,34 @@ def _tf32_presplit_vec(b: IRBuilder, v: Value, n: int) -> Tuple[Value, Value]:
     return big, small
 
 
+def _tf32_presplit_unpack(b: IRBuilder, v: Value, n: int) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 halves of a chunk loaded from a pre-split image.
+
+    ``v`` is what the loader read where the fp32 chunk of ``n`` elements lives
+    (a scalar when ``n == 1``); in the image (``conv_tf32_presplit`` with
+    ``group == n``) those bytes hold the ``n`` bf16 ``big`` halves followed by
+    the ``n`` ``small`` halves. Reinterpretation only: no value changes.
+    """
+    if n == 1:
+        pair = b.bitcast(v, VectorType(BF16, 2))
+        return b.vec_extract(pair, 0), b.vec_extract(pair, 1)
+    if n % 2:
+        raise ValueError(f"_tf32_presplit_unpack: n must be 1 or even, got {n}")
+    words = b.vec_bitcast(v, VectorType(I32, n))
+    half = n // 2
+    halves = []
+    for first in (0, half):
+        if half == 1:
+            word = b.vec_extract(words, first)
+            halves.append(b.bitcast(word, VectorType(BF16, 2)))
+        else:
+            part = b.vec_pack(
+                [b.vec_extract(words, first + i) for i in range(half)], I32
+            )
+            halves.append(b.vec_bitcast(part, VectorType(BF16, n)))
+    return halves[0], halves[1]
+
+
 def _tf32_presplit_store(
     b: IRBuilder,
     smem: Value,
@@ -795,11 +823,17 @@ def _tf32_presplit_store(
     v: Value,
     n: int,
     small_col: int,
+    *,
+    pre_split: bool = False,
 ) -> None:
     """Split the fp32 chunk ``v`` (``n`` elements, a scalar when ``n == 1``)
     and store its bf16 ``big`` at ``[row, col]`` and ``small`` at
-    ``[row, col + small_col]`` of the pre-split tile ``smem``."""
-    if n == 1:
+    ``[row, col + small_col]`` of the pre-split tile ``smem``. With
+    ``pre_split`` the chunk was loaded from a pre-split image and already
+    holds the halves (:func:`_tf32_presplit_unpack`)."""
+    if pre_split:
+        big, small = _tf32_presplit_unpack(b, v, n)
+    elif n == 1:
         big, small = _tf32_presplit_elem(b, v)
     else:
         big, small = _tf32_presplit_vec(b, v, n)

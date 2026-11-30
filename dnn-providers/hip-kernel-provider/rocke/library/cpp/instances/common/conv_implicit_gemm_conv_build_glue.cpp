@@ -652,6 +652,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                                     ctx->lds_layout.row_stride,
                                     &ctx->presplit_row,
                                     &ctx->presplit_col);
+    /* Python gps_a / gps_b: the operand buffers hold pre-split images, which
+     * only the pre-split LDS store consumes. */
+    ctx->gps_a = spec->tf32_global_presplit_a;
+    ctx->gps_b = spec->tf32_global_presplit_b;
+    if((ctx->gps_a || ctx->gps_b) && !ctx->tf32_presplit)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "tf32_global_presplit needs the pre-split LDS tiles of the "
+                        "register-staged loads");
+        return false;
+    }
 
     /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
      * rows plus one zero row). */

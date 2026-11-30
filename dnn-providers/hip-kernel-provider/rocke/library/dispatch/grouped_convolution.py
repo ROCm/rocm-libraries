@@ -133,6 +133,7 @@ from rocke.helpers.split_k import num_cus as arch_num_cus
 from rocke.core.lower_llvm import LLVM_FLAVORS
 from .conv_winograd_plan import (
     ConvWinogradSpec,
+    WinogradKernel,
     winograd_flavor_reason,
     winograd_launch_plan,
     winograd_steps,
@@ -779,6 +780,81 @@ class ConvLaunchPlan:
         )
 
 
+def tf32_presplit_launch_plan(
+    conv: ConvLaunchStep, ident: KernelIdentity, problem: ConvProblem
+) -> ConvLaunchPlan:
+    """The plan of an implicit-GEMM ``conv`` step whose binary reads TF32
+    global pre-split operands (``tf32_global_presplit_a`` / ``_b``).
+
+    Each pre-split operand gets a conv_tf32_presplit pre-pass step that writes
+    its image into the caller-allocated workspace ``tf32_presplit_<operand>``
+    (the operand's own byte size, 256-byte aligned), in chunks of the binary's
+    load width for that operand; the conv step then reads the image in the
+    operand's kernarg slot. The steps run in order on one stream. A filter's
+    image only changes with the filter, so a caller may keep it across calls
+    and skip that step.
+    """
+    from kernels.common.conv_tf32_presplit import (
+        tf32_presplit_grid,
+        tf32_presplit_image_nbytes,
+        tf32_presplit_signature,
+        tf32_presplit_spec_for,
+    )
+
+    depth = (problem.Di,) if problem.is_3d else ()
+    taps = (problem.Z,) if problem.is_3d else ()
+    elems = (
+        _prod((problem.N, *depth, problem.Hi, problem.Wi, problem.C)),
+        _prod((problem.K, *taps, problem.Y, problem.X, problem.cpg)),
+    )
+    flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
+    groups = (ident.vector_size_a, ident.vector_size_b)
+    buffers = list(conv.buffers)
+    steps, workspaces = [], {}
+    for i in (0, 1):
+        if not flags[i]:
+            continue
+        src, ws = conv.buffers[i], f"tf32_presplit_{conv.buffers[i]}"
+        spec = tf32_presplit_spec_for(elems[i], groups[i])
+        steps.append(
+            ConvLaunchStep(
+                identity=None,
+                grid=tf32_presplit_grid(spec, elems[i]),
+                block=(spec.block_size, 1, 1),
+                signature=tuple(tf32_presplit_signature(spec)),
+                buffers=(src, None, ws),
+                kernel=WinogradKernel(
+                    spec.kernel_name(),
+                    functools.partial(_build_tf32_presplit, spec),
+                ),
+                kernargs=(
+                    ("buf", src, 0),
+                    ("buf", ws, 0),
+                    ("i32", elems[i]),
+                    ("bytes", src),
+                    ("bytes", ws),
+                ),
+            )
+        )
+        workspaces[ws] = tf32_presplit_image_nbytes(elems[i])
+        buffers[i] = ws
+    steps.append(dataclasses.replace(conv, buffers=tuple(buffers)))
+    return ConvLaunchPlan(tuple(steps), workspaces)
+
+
+def _prod(xs) -> int:
+    out = 1
+    for x in xs:
+        out *= int(x)
+    return out
+
+
+def _build_tf32_presplit(spec, arch: str):
+    from kernels.common.conv_tf32_presplit import build_conv_tf32_presplit
+
+    return build_conv_tf32_presplit(spec, arch=arch)
+
+
 def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaunchPlan:
     """How to run the admitted instance ``spec`` on ``req``.
 
@@ -808,7 +884,12 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             tile_n=ident.tile_n,
         )
         if spec.direction != "dgrad":
-            return ConvLaunchPlan((step(args),))
+            conv = step(args)
+            if spec.direction == "fwd" and (
+                ident.tf32_global_presplit_a or ident.tf32_global_presplit_b
+            ):
+                return tf32_presplit_launch_plan(conv, ident, _gemm_problem(req))
+            return ConvLaunchPlan((conv,))
         from kernels.common.conv_implicit_gemm_dgrad import pack_sub_gemm_buffer
 
         sub_gemms = list(_sub_gemms(ident, req))

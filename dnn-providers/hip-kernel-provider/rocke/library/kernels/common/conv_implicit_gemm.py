@@ -391,6 +391,20 @@ class ImplicitGemmConvSpec:
     # pointwise or group-merged addressing. False (the default) emits none of
     # this; tags the name ``ukd``.
     uniform_k_decode: bool = False
+    # TF32 global pre-split, per GEMM operand (A = input X, B = filter W).
+    # When set, the operand's buffer is not the fp32 tensor but its pre-split
+    # image (``kernels.common.conv_tf32_presplit``: per chunk of the loader's
+    # vector width, the bf16 ``big`` halves then the ``small`` halves, in the
+    # fp32 chunk's own bytes), written by the pre-pass ahead of this kernel.
+    # The pre-split LDS store then takes the two halves straight from the
+    # loaded vector instead of splitting it: same values, same MFMA order, so
+    # the result is bit-for-bit the in-kernel split's. Needs the pre-split LDS
+    # tiles (TF32 on a BF16x3 atom, register-staged loads). The caller owns the
+    # workspace and the pre-pass (``tf32_global_presplit_groups`` gives each
+    # image's chunk width). False (the default) emits none of this; tags the
+    # name ``gpsa`` / ``gpsb``.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
 
     @property
     def block_size(self) -> int:
@@ -498,6 +512,8 @@ class ImplicitGemmConvSpec:
                 "pgr": self.prefetch_global_regs,
                 "nts": self.nontemporal_store,
                 "ukd": self.uniform_k_decode,
+                "gpsa": self.tf32_global_presplit_a,
+                "gpsb": self.tf32_global_presplit_b,
                 # TF32 compute keeps fp32 storage, so nothing else in the name
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
@@ -535,6 +551,9 @@ class ImplicitGemmConvSpec:
         _tf32_why = _fwd_tf32_reason(self)
         if _tf32_why:
             raise ValueError(_tf32_why)
+        _gps_why = _fwd_tf32_global_presplit_reason(self)
+        if _gps_why:
+            raise ValueError(_gps_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -948,6 +967,46 @@ def _fwd_uniform_k_decode_reason(spec: ImplicitGemmConvSpec) -> str:
     return ""
 
 
+def _fwd_tf32_global_presplit_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.tf32_global_presplit_{a,b}`` cannot be honoured, or ``""``
+    (arch-free; :func:`is_valid_spec` adds the atom check).
+
+    A pre-split operand is consumed by the pre-split LDS store, so the kernel
+    must stage pre-split tiles: TF32 compute, register-staged loads (not async
+    DMA or the wavelet pipeline) and an unswizzled LDS layout whose row stride
+    is a multiple of 8.
+    """
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return ""
+    if not spec.data.is_tf32:
+        return "tf32_global_presplit needs TF32 compute"
+    if spec.async_dma:
+        return "tf32_global_presplit is not supported with async_dma"
+    if spec.pipeline == "wavelet":
+        return "tf32_global_presplit is not supported with the wavelet pipeline"
+    layout = spec.effective_lds_layout()
+    if layout.swizzle is not None or layout.row_stride % 8:
+        return (
+            "tf32_global_presplit needs the pre-split LDS tiles (an unswizzled "
+            "layout whose row stride is a multiple of 8)"
+        )
+    return ""
+
+
+def tf32_global_presplit_groups(
+    spec: ImplicitGemmConvSpec,
+) -> Tuple[Optional[int], Optional[int]]:
+    """``(group_a, group_b)``: the chunk width of the pre-split image each
+    operand of ``spec`` reads (its loader's vector width), ``None`` for an
+    operand that is not pre-split. The pre-pass must write the image with this
+    group (``conv_tf32_presplit_spec_for(elems, group)``)."""
+    load_vec_a, load_vec_b = _sync_load_vecs(spec)
+    return (
+        load_vec_a if spec.tf32_global_presplit_a else None,
+        load_vec_b if spec.tf32_global_presplit_b else None,
+    )
+
+
 def fwd_uniform_k_decode_problem_reason(
     spec_tile_k: int, problem: ConvProblem
 ) -> Optional[str]:
@@ -1100,6 +1159,21 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _ukd_why = _fwd_uniform_k_decode_reason(spec)
     if _ukd_why:
         return False, _ukd_why
+    _gps_why = _fwd_tf32_global_presplit_reason(spec)
+    if _gps_why:
+        return False, _gps_why
+    if spec.tf32_global_presplit_a or spec.tf32_global_presplit_b:
+        try:
+            _gps_op = _resolve_conv_op(spec, arch)
+        except ValueError as e:
+            return False, str(e)
+        if not _tf32_presplit_applies(
+            _gps_op, spec.data, spec.effective_lds_layout()
+        ):
+            return False, (
+                "tf32_global_presplit needs an MFMA atom emulated by BF16x3 "
+                f"on {arch}"
+            )
     if spec.nontemporal_store and (
         spec.epilogue != "cshuffle" or spec.data.dtype_d != "fp32"
     ):
@@ -1862,6 +1936,14 @@ def _build_implicit_gemm_conv_impl(
     presplit_row, presplit_col = _tf32_presplit_layout(
         spec.warp_tile_m, block_k, lds_layout.row_stride
     )
+    # TF32 global pre-split: the operand buffers hold pre-split images, which
+    # only the pre-split LDS store consumes.
+    gps_a, gps_b = spec.tf32_global_presplit_a, spec.tf32_global_presplit_b
+    if (gps_a or gps_b) and not presplit:
+        raise ValueError(
+            "tf32_global_presplit needs the pre-split LDS tiles of the "
+            "register-staged loads"
+        )
     if presplit:
         smem_dtype_a = smem_dtype_b = BF16
 
@@ -2520,7 +2602,14 @@ def _build_implicit_gemm_conv_impl(
                 staged = loader.load_global(b, tid=tid, descriptor=desc, rsrc=rsrc_)
                 for row, col, v in staged:
                     _tf32_presplit_store(
-                        b, dst, row, col, v, loader.load_vec, presplit_col
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
                     )
             return
         if a_load_override is not None:
@@ -3128,7 +3217,14 @@ def _build_implicit_gemm_conv_impl(
             if presplit:
                 for row, col, v in staged:
                     _tf32_presplit_store(
-                        b, dst, row, col, v, loader.load_vec, presplit_col
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
                     )
             else:
                 loader.store_lds(b, smem_dst=dst, staged=staged)
@@ -3229,7 +3325,16 @@ def _build_implicit_gemm_conv_impl(
 
         def _store_chunk(loader, dst, row, col, v):
             if presplit:
-                _tf32_presplit_store(b, dst, row, col, v, loader.load_vec, presplit_col)
+                _tf32_presplit_store(
+                    b,
+                    dst,
+                    row,
+                    col,
+                    v,
+                    loader.load_vec,
+                    presplit_col,
+                    pre_split=gps_b if loader is b_sync_loader else gps_a,
+                )
             else:
                 loader.store_lds(b, smem_dst=dst, staged=[(row, col, v)])
 
@@ -3399,7 +3504,14 @@ def _build_implicit_gemm_conv_impl(
             if presplit:
                 for row, col, v in staged:
                     _tf32_presplit_store(
-                        b, dst, row, col, v, loader.load_vec, presplit_col
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
                     )
             else:
                 loader.store_lds(b, smem_dst=dst, staged=staged)

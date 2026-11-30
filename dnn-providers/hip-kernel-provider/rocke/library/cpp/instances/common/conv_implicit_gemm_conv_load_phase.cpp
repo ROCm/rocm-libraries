@@ -1004,13 +1004,14 @@ void rocke_conv_emit_load_phase(rocke_conv_build_ctx_t* ctx,
             rocke_coalesced_tile_loader_load_global(
                 b, loaders[t], ctx->tid, fns[t], ctx, rsrcs[t], NULL, &staged);
             for(int i = 0; i < staged.count; ++i)
-                rocke_conv_tf32_presplit_store(b,
-                                               dsts[t],
-                                               staged.vecs[i].row,
-                                               staged.vecs[i].col,
-                                               staged.vecs[i].v,
-                                               loaders[t]->load_vec,
-                                               small_cols[t]);
+                rocke_conv_tf32_presplit_store_ex(b,
+                                                  dsts[t],
+                                                  staged.vecs[i].row,
+                                                  staged.vecs[i].col,
+                                                  staged.vecs[i].v,
+                                                  loaders[t]->load_vec,
+                                                  small_cols[t],
+                                                  t == 1 ? ctx->gps_b : ctx->gps_a);
         }
         return;
     }

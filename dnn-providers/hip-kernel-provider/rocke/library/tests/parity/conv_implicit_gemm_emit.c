@@ -940,6 +940,42 @@ static int make_cfg_ukd(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
     return 0;
 }
 
+/* TF32 global pre-split operands. Mirrors _gps_spec() in
+ * conv_implicit_gemm_emit.py.
+ *  113: config 55 (TF32 32x32x16, compv4/default), A and B
+ *  114: config 93 (1-wide loads), A and B: the scalar unpack
+ *  115: config 104 (overlapped register-prefetch loop), B only
+ *  116: config 96 (register-prefetch loop), A only
+ *  117: config 58 (3-D TF32, the halo loop), A and B
+ *  118: config 82 (TF32 split_k=2), B only
+ *  119: config 94 (lds_k_pad=4, not pre-split), A: rejected by both engines
+ *  120: config 86 (fp32), B: rejected by both engines
+ *  121: config 54 with 2-wide loads, A and B: the one-word unpack */
+static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    int rc = (idx == 113)   ? make_cfg_tf32(55, spec, arch)
+             : (idx == 114) ? make_cfg_tf32_presplit(93, spec, arch)
+             : (idx == 115) ? make_cfg_pgr(104, spec, arch)
+             : (idx == 116) ? make_cfg_pgr(96, spec, arch)
+             : (idx == 117) ? make_cfg_tf32(58, spec, arch)
+             : (idx == 118) ? make_cfg_tf32_split_k(82, spec, arch)
+             : (idx == 119) ? make_cfg_tf32_presplit(94, spec, arch)
+             : (idx == 120) ? make_cfg_fp32_k_pack(86, spec, arch)
+                            : make_cfg_tf32(54, spec, arch);
+    if(rc != 0)
+        return -1;
+    if(idx == 121)
+    {
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = 2;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 2;
+    }
+    spec->tf32_global_presplit_a = idx != 115 && idx != 118 && idx != 120;
+    spec->tf32_global_presplit_b = idx != 116 && idx != 119;
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -1005,6 +1041,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 106 && idx <= 112)
     {
         if(make_cfg_ukd(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 113 && idx <= 121)
+    {
+        if(make_cfg_gps(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

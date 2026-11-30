@@ -624,6 +624,8 @@ def _spec_raw(idx: int):
         return _pgr_spec(idx)
     if 106 <= idx <= 112:
         return _ukd_spec(idx)
+    if 113 <= idx <= 121:
+        return _gps_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1082,6 +1084,45 @@ def _ukd_spec(idx: int):
     if idx == 112:
         spec = replace(spec, prefetch_global_regs=True, unroll_k=True)
     return replace(spec, uniform_k_decode=True), arch
+
+
+# TF32 global pre-split operands (tf32_global_presplit_a / _b): the
+# pre-split LDS store takes loaded pre-split images apart. Keep in lockstep
+# with make_cfg_gps() in conv_implicit_gemm_emit.c.
+#  113: config 55 (TF32 32x32x16, compv4/default), A and B
+#  114: config 93 (1-wide loads), A and B: the scalar unpack
+#  115: config 104 (overlapped register-prefetch loop), B only
+#  116: config 96 (register-prefetch loop), A only
+#  117: config 58 (3-D TF32, the halo loop), A and B
+#  118: config 82 (TF32 split_k=2), B only
+#  119: config 94 (lds_k_pad=4, not pre-split), A: rejected by both engines
+#  120: config 86 (fp32), B: rejected by both engines
+#  121: config 54 with 2-wide loads, A and B: the one-word unpack
+
+
+def _gps_spec(idx: int):
+    make, base = {
+        113: (_tf32_spec, 55),
+        114: (_tf32_presplit_spec, 93),
+        115: (_pgr_spec, 104),
+        116: (_pgr_spec, 96),
+        117: (_tf32_spec, 58),
+        118: (_tf32_split_k_spec, 82),
+        119: (_tf32_presplit_spec, 94),
+        120: (_fp32_k_pack_spec, 86),
+        121: (_tf32_spec, 54),
+    }[idx]
+    spec, arch = make(base)
+    if idx == 121:
+        spec = replace(spec, vector_size_a=2, vector_size_b=2)
+    return (
+        replace(
+            spec,
+            tf32_global_presplit_a=idx not in (115, 118, 120),
+            tf32_global_presplit_b=idx not in (116, 119),
+        ),
+        arch,
+    )
 
 
 def main() -> int:

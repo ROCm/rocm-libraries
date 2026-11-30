@@ -445,6 +445,52 @@ void rocke_conv_tf32_presplit_vec(rocke_ir_builder_t* b,
     *out_small = rocke_b_vec_trunc_f32_to_bf16(b, rest);
 }
 
+/* Python _tf32_presplit_unpack: reinterpret a chunk loaded from a pre-split
+ * image as its n big halves followed by its n small halves. */
+void rocke_conv_tf32_presplit_unpack(rocke_ir_builder_t* b,
+                                     rocke_value_t* v,
+                                     int n,
+                                     rocke_value_t** out_big,
+                                     rocke_value_t** out_small)
+{
+    rocke_value_t* halves[2] = {NULL, NULL};
+    if(n == 1)
+    {
+        rocke_value_t* pair = rocke_b_bitcast(b, v, rocke_vector_type(b, rocke_bf16(), 2));
+        *out_big = rocke_b_vec_extract(b, pair, 0);
+        *out_small = rocke_b_vec_extract(b, pair, 1);
+        return;
+    }
+    if(n % 2 || n > 32)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "_tf32_presplit_unpack: n must be 1 or even, got %d", n);
+        *out_big = *out_small = NULL;
+        return;
+    }
+    rocke_value_t* words = rocke_b_vec_bitcast(b, v, rocke_vector_type(b, rocke_i32(), n));
+    const int half = n / 2;
+    for(int h = 0; h < 2; ++h)
+    {
+        const int first = h * half;
+        if(half == 1)
+        {
+            rocke_value_t* word = rocke_b_vec_extract(b, words, first);
+            halves[h] = rocke_b_bitcast(b, word, rocke_vector_type(b, rocke_bf16(), 2));
+        }
+        else
+        {
+            rocke_value_t* lanes[16];
+            for(int i = 0; i < half; ++i)
+                lanes[i] = rocke_b_vec_extract(b, words, first + i);
+            rocke_value_t* part = rocke_b_vec_pack(b, lanes, half, rocke_i32());
+            halves[h] = rocke_b_vec_bitcast(b, part, rocke_vector_type(b, rocke_bf16(), n));
+        }
+    }
+    *out_big = halves[0];
+    *out_small = halves[1];
+}
+
 void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     rocke_value_t* smem,
                                     rocke_value_t* row,
@@ -453,9 +499,23 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     int n,
                                     int small_col)
 {
+    rocke_conv_tf32_presplit_store_ex(b, smem, row, col, v, n, small_col, false);
+}
+
+void rocke_conv_tf32_presplit_store_ex(rocke_ir_builder_t* b,
+                                       rocke_value_t* smem,
+                                       rocke_value_t* row,
+                                       rocke_value_t* col,
+                                       rocke_value_t* v,
+                                       int n,
+                                       int small_col,
+                                       bool pre_split)
+{
     rocke_value_t* big = NULL;
     rocke_value_t* small = NULL;
-    if(n == 1)
+    if(pre_split)
+        rocke_conv_tf32_presplit_unpack(b, v, n, &big, &small);
+    else if(n == 1)
         rocke_conv_tf32_presplit_elem(b, v, &big, &small);
     else
         rocke_conv_tf32_presplit_vec(b, v, n, &big, &small);

@@ -201,6 +201,9 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.nontemporal_store = dict_bool(d, "nontemporal_store", s.nontemporal_store);
     /* The per-tile uniform reduction decode: different A/B addressing. */
     s.uniform_k_decode = dict_bool(d, "uniform_k_decode", s.uniform_k_decode);
+    /* TF32 global pre-split operands: the LDS store takes the halves apart. */
+    s.tf32_global_presplit_a = dict_bool(d, "tf32_global_presplit_a", s.tf32_global_presplit_a);
+    s.tf32_global_presplit_b = dict_bool(d, "tf32_global_presplit_b", s.tf32_global_presplit_b);
     /* The wavelet load-wave count sizes the launch block and the load-wave
      * loaders; dropped, a non-default count builds a different kernel. */
     s.num_load_waves = dict_int(d, "num_load_waves", s.num_load_waves);

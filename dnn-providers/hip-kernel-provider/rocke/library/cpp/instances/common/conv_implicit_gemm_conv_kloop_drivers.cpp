@@ -326,13 +326,15 @@ static void conv_pgr_store(rocke_conv_build_ctx_t* ctx,
     if(ctx->tf32_presplit)
     {
         for(int i = 0; i < staged->count; ++i)
-            rocke_conv_tf32_presplit_store(ctx->b,
-                                           dst,
-                                           staged->vecs[i].row,
-                                           staged->vecs[i].col,
-                                           staged->vecs[i].v,
-                                           loader->load_vec,
-                                           ctx->presplit_col);
+            rocke_conv_tf32_presplit_store_ex(ctx->b,
+                                              dst,
+                                              staged->vecs[i].row,
+                                              staged->vecs[i].col,
+                                              staged->vecs[i].v,
+                                              loader->load_vec,
+                                              ctx->presplit_col,
+                                              loader == &ctx->b_sync_loader ? ctx->gps_b
+                                                                            : ctx->gps_a);
     }
     else
         rocke_coalesced_tile_loader_store_lds(ctx->b, loader, dst, staged);
@@ -471,13 +473,15 @@ static void conv_overlap_store_chunk(rocke_conv_build_ctx_t* ctx, const conv_ove
 {
     if(ctx->tf32_presplit)
     {
-        rocke_conv_tf32_presplit_store(ctx->b,
-                                       w->dst,
-                                       w->vec.row,
-                                       w->vec.col,
-                                       w->vec.v,
-                                       w->loader->load_vec,
-                                       ctx->presplit_col);
+        rocke_conv_tf32_presplit_store_ex(ctx->b,
+                                          w->dst,
+                                          w->vec.row,
+                                          w->vec.col,
+                                          w->vec.v,
+                                          w->loader->load_vec,
+                                          ctx->presplit_col,
+                                          w->loader == &ctx->b_sync_loader ? ctx->gps_b
+                                                                           : ctx->gps_a);
     }
     else
     {

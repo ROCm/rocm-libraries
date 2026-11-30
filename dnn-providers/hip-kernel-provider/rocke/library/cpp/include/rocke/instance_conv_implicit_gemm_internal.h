@@ -186,6 +186,22 @@ void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
                                     rocke_value_t* v,
                                     int n,
                                     int small_col);
+/* Python _tf32_presplit_unpack: the (big, small) bf16 halves of a chunk of n
+ * elements loaded from a pre-split image (n == 1: a scalar f32 word). */
+void rocke_conv_tf32_presplit_unpack(rocke_ir_builder_t* b,
+                                     rocke_value_t* v,
+                                     int n,
+                                     rocke_value_t** out_big,
+                                     rocke_value_t** out_small);
+/* Python _tf32_presplit_store(..., pre_split=pre_split). */
+void rocke_conv_tf32_presplit_store_ex(rocke_ir_builder_t* b,
+                                       rocke_value_t* smem,
+                                       rocke_value_t* row,
+                                       rocke_value_t* col,
+                                       rocke_value_t* v,
+                                       int n,
+                                       int small_col,
+                                       bool pre_split);
 void rocke_conv_tf32_presplit_frag(rocke_ir_builder_t* b,
                                    rocke_value_t* smem,
                                    rocke_value_t* row,
@@ -480,6 +496,10 @@ typedef struct rocke_conv_build_ctx
     bool tf32_presplit;
     int presplit_row; /* row length of the bf16 tile (Python presplit_row) */
     int presplit_col; /* column of the small half (Python presplit_col) */
+    /* TF32 global pre-split operands (Python gps_a / gps_b): the A / B loads
+     * read pre-split images; the pre-split store takes them apart. */
+    bool gps_a;
+    bool gps_b;
     /* Pre-split TF32 K-outer tiles (wgrad, Python _wgrad_tf32_presplit): big at
      * columns [0, S) and small at [S, 2 S) of each K row, S per operand; read
      * by the 16-bit transpose read. Zeroed by the ctx memset. */

@@ -130,6 +130,9 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         nontemporal_store=spec.nontemporal_store,
         # The per-tile uniform reduction decode: different A/B addressing.
         uniform_k_decode=spec.uniform_k_decode,
+        # TF32 global pre-split operands: the LDS store takes the halves apart.
+        tf32_global_presplit_a=spec.tf32_global_presplit_a,
+        tf32_global_presplit_b=spec.tf32_global_presplit_b,
         # The wavelet load-wave count changes the launch block and the loaders.
         num_load_waves=spec.num_load_waves,
         # The fused accumulator epilogue changes the emitted epilogue (and

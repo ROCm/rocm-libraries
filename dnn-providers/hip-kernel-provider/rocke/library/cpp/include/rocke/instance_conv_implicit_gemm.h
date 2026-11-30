@@ -192,6 +192,13 @@ typedef struct rocke_implicit_gemm_conv_spec
      * a K tile lies inside one filter tap, so its tap ((z,) y, x, c0) is
      * decoded once per tile; serves problems with cpg % tile_k == 0 only. */
     bool uniform_k_decode; /* default false */
+    /* TF32 global pre-split per GEMM operand
+     * (ImplicitGemmConvSpec.tf32_global_presplit_a / _b): the operand buffer
+     * holds the conv_tf32_presplit image (per loader-width chunk, the bf16
+     * big halves then the small halves), which the pre-split LDS store takes
+     * apart instead of splitting. Needs the pre-split LDS tiles. */
+    bool tf32_global_presplit_a; /* default false */
+    bool tf32_global_presplit_b; /* default false */
 
     /* #8624 vector-sizes-as-args: per-operand load/store vector widths
      * (elements). has_* false => Python None => auto-select (choose_load_vec /

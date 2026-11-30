@@ -491,6 +491,72 @@ class TestConvFwdTf32Presplit(unittest.TestCase):
         self.assertFalse(pre(_spec(16, 32, lds_k_pad=4)))
 
 
+class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
+    """``tf32_global_presplit_a`` / ``_b``: operands read as pre-split images
+    (``conv_tf32_presplit``) on gfx950; GPU bit-exactness is in
+    ``test_conv_fwd_correctness.TestConvFwdTf32GlobalPresplitBitExact``."""
+
+    @staticmethod
+    def _splits(kernel):
+        # One packed round per lane pair of every split; the unpack has none.
+        return sum(
+            1 for op in _walk(kernel.body) if op.name.startswith("vector.trunc_f32_to")
+        )
+
+    def test_name_tags_each_operand_before_tf32(self):
+        name = _spec(16, 32, tf32_global_presplit_b=True).kernel_name()
+        self.assertTrue(name.endswith("_gpsb_tf32"), name)
+        self.assertNotIn("gpsa", name)
+        name = _spec(
+            16, 32, tf32_global_presplit_a=True, tf32_global_presplit_b=True
+        ).kernel_name()
+        self.assertTrue(name.endswith("_gpsa_gpsb_tf32"), name)
+        self.assertNotIn("gps", _spec(16, 32).kernel_name())
+
+    def test_operands_drop_their_split(self):
+        base = self._splits(build_implicit_gemm_conv(_spec(16, 32), arch="gfx950"))
+        self.assertGreater(base, 0)
+        both = _spec(16, 32, tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(self._splits(build_implicit_gemm_conv(both, arch="gfx950")), 0)
+        for flag in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            one = build_implicit_gemm_conv(_spec(16, 32, **{flag: True}), arch="gfx950")
+            self.assertLess(0, self._splits(one))
+            self.assertLess(self._splits(one), base)
+
+    def test_groups_are_the_loader_widths(self):
+        from kernels.common.conv_implicit_gemm import tf32_global_presplit_groups
+
+        spec = _spec(16, 32, vector_size_a=2, vector_size_b=4)
+        self.assertEqual(tf32_global_presplit_groups(spec), (None, None))
+        self.assertEqual(
+            tf32_global_presplit_groups(
+                _spec(
+                    16,
+                    32,
+                    vector_size_a=2,
+                    vector_size_b=4,
+                    tf32_global_presplit_a=True,
+                    tf32_global_presplit_b=True,
+                )
+            ),
+            (2, 4),
+        )
+
+    def test_rejections(self):
+        for kw, needle in (
+            ({"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4}, "TF32"),
+            ({"async_dma": True}, "async_dma"),
+            ({"lds_k_pad": 4}, "pre-split LDS tiles"),
+        ):
+            with self.subTest(knob=sorted(kw)):
+                spec = replace(_spec(16, 32), tf32_global_presplit_b=True, **kw)
+                ok, why = is_valid_spec(spec, "gfx950")
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+                with self.assertRaisesRegex(ValueError, needle):
+                    build_implicit_gemm_conv(spec, arch="gfx950")
+
+
 class TestConvFwdNontemporalStore(unittest.TestCase):
     """``nontemporal_store``: streaming fp32 output stores in the cshuffle
     epilogue, and the variants the AOT grid builds."""
