@@ -37,6 +37,7 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "backends/common/registry.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
 #include "logger.hpp"
@@ -316,15 +317,33 @@ hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
     return retVal;
 }
 
+// The kernel cache belongs to the backend that keeps one. Without such a backend there is
+// nothing to write or read, and both calls succeed without touching the file.
 hiptensorStatus_t hiptensorWriteKernelCacheToFile(const hiptensorHandle_t handle,
                                                   const char              fileName[])
 {
-    return HIPTENSOR_STATUS_SUCCESS;
+    if(handle == nullptr)
+    {
+        return HIPTENSOR_STATUS_NOT_INITIALIZED;
+    }
+    if(fileName == nullptr)
+    {
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+    return hiptensor::backend::writeKernelCache(handle, fileName);
 }
 
 hiptensorStatus_t hiptensorReadKernelCacheFromFile(hiptensorHandle_t handle, const char fileName[])
 {
-    return HIPTENSOR_STATUS_SUCCESS;
+    if(handle == nullptr)
+    {
+        return HIPTENSOR_STATUS_NOT_INITIALIZED;
+    }
+    if(fileName == nullptr)
+    {
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+    return hiptensor::backend::readKernelCache(handle, fileName);
 }
 
 hiptensorStatus_t hiptensorCreateTensorDescriptor(const hiptensorHandle_t      handle,
@@ -644,6 +663,12 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
         return status;
     }
 
+    if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreatePermutation", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     (*desc)->mTag        = 0u;
@@ -731,6 +756,13 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
         {
             return status;
         }
+    }
+
+    if(auto status
+       = hiptensor::checkComputeDescriptor("hiptensorCreateElementwiseBinary", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
     }
 
     *desc                = new hiptensorOperationDescriptor();
@@ -829,6 +861,13 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
         }
     }
 
+    if(auto status
+       = hiptensor::checkComputeDescriptor("hiptensorCreateElementwiseTrinary", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc                = new hiptensorOperationDescriptor();
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -897,6 +936,12 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
         return checkResult;
     }
 
+    if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreateReduction", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc                = new hiptensorOperationDescriptor();
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -935,23 +980,6 @@ hiptensorStatus_t contractionCreatePlanPreference(const hiptensorHandle_t   hand
                                                   hiptensorAlgo_t           algo,
                                                   hiptensorJitMode_t        jitMode);
 
-namespace
-{
-    void initPlanPreference(hiptensorPlanPreference& pref,
-                            hiptensorAlgo_t          algo,
-                            hiptensorJitMode_t       jitMode)
-    {
-        pref.mAutotuneMode     = HIPTENSOR_AUTOTUNE_MODE_NONE;
-        pref.mCacheMode        = HIPTENSOR_CACHE_MODE_PEDANTIC;
-        pref.mIncrementalCount = 0;
-        pref.mKernelRank       = 0;
-        pref.mJit              = jitMode;
-
-        pref.mSelectionAlgorithm = algo;
-        pref.mSolution.store(nullptr);
-    }
-} // namespace
-
 hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handle,
                                                 hiptensorPlanPreference_t* pref,
                                                 hiptensorAlgo_t            algo,
@@ -969,7 +997,15 @@ hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handl
     }
 
     *pref = new hiptensorPlanPreference();
-    initPlanPreference(**pref, algo, jitMode);
+
+    (*pref)->mAutotuneMode     = HIPTENSOR_AUTOTUNE_MODE_NONE;
+    (*pref)->mCacheMode        = HIPTENSOR_CACHE_MODE_PEDANTIC;
+    (*pref)->mIncrementalCount = 0;
+    (*pref)->mKernelRank       = 0;
+    (*pref)->mJit              = jitMode;
+
+    (*pref)->mSelectionAlgorithm = algo;
+    (*pref)->mSolution.store(nullptr);
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
@@ -1065,17 +1101,6 @@ hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHandle_t  handle,
     }
 }
 
-hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t              handle,
-                                              const hiptensorOperationDescriptor_t desc,
-                                              const hiptensorPlanPreference_t      planPref,
-                                              const hiptensorWorksizePreference_t  workspacePref,
-                                              uint64_t* workspaceSizeEstimate);
-hiptensorStatus_t
-                  contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
-                                                     const hiptensorOperationDescriptor_t desc,
-                                                     const hiptensorPlanPreference_t      planPref,
-                                                     const hiptensorWorksizePreference_t  workspacePref,
-                                                     uint64_t*                            workspaceSizeEstimate);
 hiptensorStatus_t hiptensorEstimateWorkspaceSize(const hiptensorHandle_t              handle,
                                                  const hiptensorOperationDescriptor_t desc,
                                                  const hiptensorPlanPreference_t      planPref,
@@ -1089,35 +1114,27 @@ hiptensorStatus_t hiptensorEstimateWorkspaceSize(const hiptensorHandle_t        
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, desc);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, workspaceSizeEstimate);
+    if(checkResult == HIPTENSOR_STATUS_SUCCESS
+       && (desc->mOperationType == HIPTENSOR_CONTRACTION
+           || desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY))
+    {
+        // Contraction estimates depend on the preference on every backend.
+        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, planPref);
+    }
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;
     }
 
-    if(desc->mOperationType == HIPTENSOR_CONTRACTION)
-    {
-        return contractionGetWorkspaceSize(
-            handle, desc, planPref, workspacePref, workspaceSizeEstimate);
-    }
-    if(desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY)
-    {
-        return contractionTrinaryGetWorkspaceSize(
-            handle, desc, planPref, workspacePref, workspaceSizeEstimate);
-    }
-    *workspaceSizeEstimate = 0u;
-    return HIPTENSOR_STATUS_SUCCESS;
+    // The backend a plan of this operation would select estimates its workspace.
+    hiptensor::backend::EstimateContext context;
+    context.handle        = handle;
+    context.desc          = desc;
+    context.planPref      = planPref;
+    context.workspacePref = workspacePref;
+    return hiptensor::backend::estimateWorkspace(context, *workspaceSizeEstimate);
 }
 
-hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handle,
-                                      hiptensorPlan_t                      plan,
-                                      const hiptensorOperationDescriptor_t desc,
-                                      const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit);
-hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t              handle,
-                                             hiptensorPlan_t                      plan,
-                                             const hiptensorOperationDescriptor_t desc,
-                                             const hiptensorPlanPreference_t      pref,
-                                             uint64_t workspaceSizeLimit);
 hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handle,
                                       hiptensorPlan_t*                     plan,
                                       const hiptensorOperationDescriptor_t desc,
@@ -1131,14 +1148,14 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, plan);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, desc);
+    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, pref);
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;
     }
 
-    // Owned here until it is returned, so a failed initialization frees it and leaves *plan as is.
-    auto            ownedPlan   = std::make_unique<hiptensorPlan>();
-    hiptensorPlan_t newPlan     = ownedPlan.get();
+    (*plan)                     = new hiptensorPlan();
+    hiptensorPlan_t newPlan     = *plan;
     newPlan->mRequiredWorkspace = workspaceSizeLimit;
 
     // Deep-copy the tensor descriptors referenced by the operation descriptor
@@ -1170,16 +1187,7 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     newPlan->mOwnedOpDesc->mDescD = newPlan->mOwnedDescD.get();
     newPlan->mOwnedOpDesc->mDescE = newPlan->mOwnedDescE.get();
 
-    // A null preference selects the defaults of hiptensorCreatePlanPreference.
-    if(pref != nullptr)
-    {
-        newPlan->mOwnedPref = std::make_unique<hiptensorPlanPreference>(*pref);
-    }
-    else
-    {
-        newPlan->mOwnedPref = std::make_unique<hiptensorPlanPreference>();
-        initPlanPreference(*newPlan->mOwnedPref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE);
-    }
+    newPlan->mOwnedPref = std::make_unique<hiptensorPlanPreference>(*pref);
 
     newPlan->mOpDesc = newPlan->mOwnedOpDesc.get();
     newPlan->mPref   = newPlan->mOwnedPref.get();
@@ -1193,21 +1201,13 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
         newPlan->mOwnedOpDesc->mOpAC = HIPTENSOR_OP_ADD;
     }
 
-    auto status = HIPTENSOR_STATUS_SUCCESS;
-    if(desc->mOperationType == HIPTENSOR_CONTRACTION)
+    // The backend is selected and prepared now, for every operation. The plan keeps its own copy
+    // of the descriptors, so the problem the backend checks is the one every execution runs.
+    auto status = hiptensor::backend::createPlanBackend(handle, newPlan, workspaceSizeLimit);
+    if(status != HIPTENSOR_STATUS_SUCCESS)
     {
-        status = contractionInitPlan(
-            handle, newPlan, newPlan->mOpDesc, newPlan->mPref, workspaceSizeLimit);
-    }
-    else if(desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY)
-    {
-        status = contractionTrinaryInitPlan(
-            handle, newPlan, newPlan->mOpDesc, newPlan->mPref, workspaceSizeLimit);
-    }
-
-    if(status == HIPTENSOR_STATUS_SUCCESS)
-    {
-        *plan = ownedPlan.release();
+        delete newPlan;
+        *plan = nullptr;
     }
     return status;
 }

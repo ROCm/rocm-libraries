@@ -25,14 +25,11 @@
  *******************************************************************************/
 
 // Argument handling of hiptensorCreatePlan, hiptensorEstimateWorkspaceSize and
-// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated, a
-// null plan preference selects the defaults, and a failed plan creation leaves the caller's
-// plan handle untouched.
-
-#include <vector>
+// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated and
+// leave the caller's plan handle untouched, and a plan creation that fails afterwards frees the
+// plan and returns no plan.
 
 #include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 
 namespace
@@ -73,12 +70,6 @@ namespace
                     hiptensorDestroyTensorDescriptor(desc);
                 }
             }
-            if(mStream != nullptr)
-            {
-                static_cast<void>(hipStreamDestroy(mStream));
-            }
-            static_cast<void>(hipFree(mDevA));
-            static_cast<void>(hipFree(mDevB));
             if(mHandle != nullptr)
             {
                 hiptensorDestroy(mHandle);
@@ -162,9 +153,6 @@ namespace
         hiptensorOperationDescriptor_t mOpDesc    = nullptr;
         hiptensorPlanPreference_t      mPref      = nullptr;
         hiptensorPlan_t                mPlan      = nullptr;
-        hipStream_t                    mStream    = nullptr;
-        float*                         mDevA      = nullptr;
-        float*                         mDevB      = nullptr;
         int32_t                        mModesA[2] = {'m', 'n'};
         int32_t                        mModesB[2] = {'n', 'm'};
     };
@@ -200,9 +188,19 @@ TEST_F(CreatePlanArgsTest, NullDescriptorLeavesPlanUnchanged)
     EXPECT_EQ(mPlan, kSentinelPlan);
 }
 
-// The plan is allocated before kernel selection fails, so a failure from selection
-// is the path where the plan must be freed instead of returned.
-TEST_F(CreatePlanArgsTest, FailedSelectionLeavesPlanUnchanged)
+TEST_F(CreatePlanArgsTest, NullPreferenceLeavesPlanUnchanged)
+{
+    ASSERT_NO_FATAL_FAILURE(createPermutation());
+
+    mPlan = kSentinelPlan;
+    EXPECT_EQ(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, nullptr, 0),
+              HIPTENSOR_STATUS_NOT_INITIALIZED);
+    EXPECT_EQ(mPlan, kSentinelPlan);
+}
+
+// The plan is allocated before kernel selection fails, so a failure from selection is the path
+// where the plan must be freed instead of returned.
+TEST_F(CreatePlanArgsTest, FailedSelectionReturnsNoPlan)
 {
     auto status = createContraction();
     if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
@@ -229,59 +227,7 @@ TEST_F(CreatePlanArgsTest, FailedSelectionLeavesPlanUnchanged)
 
     mPlan = kSentinelPlan;
     EXPECT_NE(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, mPref, 0), HIPTENSOR_STATUS_SUCCESS);
-    EXPECT_EQ(mPlan, kSentinelPlan);
-}
-
-// Plan creation only: kernel selection runs with the default preference.
-TEST_F(CreatePlanArgsTest, NullPreferenceCreatesContractionPlan)
-{
-    auto status = createContraction();
-    if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
-    {
-        GTEST_SKIP() << "contraction not supported on this device";
-    }
-    ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
-
-    ASSERT_EQ(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, nullptr, 0), HIPTENSOR_STATUS_SUCCESS);
-    EXPECT_NE(mPlan, nullptr);
-}
-
-TEST_F(CreatePlanArgsTest, NullPreferenceUsesDefaults)
-{
-    ASSERT_NO_FATAL_FAILURE(createPermutation());
-
-    ASSERT_EQ(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, nullptr, 0), HIPTENSOR_STATUS_SUCCESS);
-    ASSERT_NE(mPlan, nullptr);
-
-    constexpr size_t   nelems = kM * kN;
-    std::vector<float> hostA(nelems);
-    std::vector<float> hostB(nelems, 0.0f);
-    for(size_t i = 0; i < nelems; ++i)
-    {
-        hostA[i] = static_cast<float>(i + 1);
-    }
-
-    ASSERT_EQ(hipMalloc(&mDevA, sizeof(float) * nelems), hipSuccess);
-    ASSERT_EQ(hipMalloc(&mDevB, sizeof(float) * nelems), hipSuccess);
-    ASSERT_EQ(hipMemcpy(mDevA, hostA.data(), sizeof(float) * nelems, hipMemcpyHostToDevice),
-              hipSuccess);
-    ASSERT_EQ(hipMemset(mDevB, 0, sizeof(float) * nelems), hipSuccess);
-    ASSERT_EQ(hipStreamCreate(&mStream), hipSuccess);
-
-    float alpha = 1.0f;
-    ASSERT_EQ(hiptensorPermute(mHandle, mPlan, &alpha, mDevA, mDevB, mStream),
-              HIPTENSOR_STATUS_SUCCESS);
-    ASSERT_EQ(hipStreamSynchronize(mStream), hipSuccess);
-    ASSERT_EQ(hipMemcpy(hostB.data(), mDevB, sizeof(float) * nelems, hipMemcpyDeviceToHost),
-              hipSuccess);
-
-    for(int64_t m = 0; m < kM; ++m)
-    {
-        for(int64_t n = 0; n < kN; ++n)
-        {
-            EXPECT_EQ(hostB[n + m * kN], hostA[m + n * kM]) << "Mismatch at m=" << m << ", n=" << n;
-        }
-    }
+    EXPECT_EQ(mPlan, nullptr);
 }
 
 TEST_F(CreatePlanArgsTest, EstimateWorkspaceSizeRejectsNullArguments)
