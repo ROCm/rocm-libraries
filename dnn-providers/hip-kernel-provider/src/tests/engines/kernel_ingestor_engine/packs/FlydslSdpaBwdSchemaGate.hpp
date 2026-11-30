@@ -313,7 +313,7 @@ inline std::vector<std::string> failures(const hipdnn_plugin_sdk::ingestor::Desc
     {
         const auto buffer = buildStampedBackwardGraph(c.spec, c.stamp);
         const GraphWrapper graph(buffer.GetBufferPointer(), buffer.GetSize());
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
         const bool served = engine.applicable(graph);
         if(served != c.served)
@@ -369,7 +369,7 @@ inline std::optional<std::string>
         = std::string(SCHEMA_GATE_LOG) + " " + sdkVersion + " but this graph requires " + stamp;
     const auto expectSchemaDecline
         = [&](const char* path, const auto& ask) -> std::optional<std::string> {
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
         if(ask() || !recorder.hasLogContaining(HIPDNN_SEV_INFO, gateLog)
            || recorder.hasLogContaining(HIPDNN_SEV_INFO, GRAPH_MATCH_DECLINE_LOG)
