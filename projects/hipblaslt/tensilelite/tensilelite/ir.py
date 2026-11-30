@@ -490,18 +490,23 @@ def maybe_logical_leaf(inst):
 #
 # The globalWriteStore region (addStore, decorated with
 # logical_region("globalWriteStore"), subtile-guarded) is the [G] epilogue store
-# path: addStore -> chooseGlobalWrite emits the buffer-store opcodes below for the
-# D/E/Bias/TD/WS tensors. They are MUBUFStoreInstruction subclasses; rocisa
-# GlobalWriteInstruction has no schedCategory override, so it reports Other, and
-# schedCategoryForOpcode falls through to Other too -> no C++ classification entry
-# (the oracle matches). The converter already lowers MUBUFStoreInstruction (and a
-# leaf passes its logical node straight through), and the C++ epilogue grouping is
-# Module("GlobalWriteElements") name-based, so a store leaf needs no further seam.
+# path: addStore -> chooseGlobalWrite emits the buffer-store (BufferStore*, buffer
+# branch) and flat-store (GlobalStore*, BufferStore=0 branch) opcodes below for the
+# D/E/Bias/TD/WS tensors. BufferStore* are MUBUFStoreInstruction subclasses and
+# GlobalStore* are GLOBALStoreInstruction subclasses, but both derive from rocisa
+# GlobalWriteInstruction, which has no schedCategory override, so each reports
+# Other, and schedCategoryForOpcode falls through to Other too -> no C++
+# classification entry (the oracle matches; schedExactKind/schedWeight also use the
+# Instruction base None/1 on both sides). The converter already lowers both
+# MUBUFStoreInstruction and GLOBALStoreInstruction (and a leaf passes its logical
+# node straight through), and the C++ epilogue grouping is Module(
+# "GlobalWriteElements") name-based, so a store leaf needs no further seam.
 # The store's src is a ValuC-relative symbolic VGPR (e.g. "vgprValuC+-34" for nvf4),
 # resolved at .set lowering by the same resolveSymbolicOperands/parseEndpoint path
 # P3-8 put in place for acc->arch. No post-construction memToken on the main store
-# path (unlike ds_load), so eager flip is safe. The flat-store (GlobalStore*) path
-# (BufferStore=0) and the subtile paired-store emitters stay rocisa for now.
+# path (unlike ds_load), so eager flip is safe for both the buffer and flat store
+# branches (P3-15 added the GlobalStore* flat path). The subtile paired-store
+# emitters still stay rocisa (region is suppressed on UseSubtileImpl).
 #
 # The globalReadBuffer region (chooseGlobalRead, buffer branch, subtile-guarded) is
 # the [C3] non-TDM buffer-load path: the main-loop global read (globalReadDo /
@@ -526,6 +531,8 @@ _MIGRATED = {
     "SAddU64",
     "BufferStoreB8", "BufferStoreB16", "BufferStoreB32",
     "BufferStoreB64", "BufferStoreB128", "BufferStoreD16HIB16",
+    "GlobalStoreB8", "GlobalStoreB16", "GlobalStoreB32",
+    "GlobalStoreB64", "GlobalStoreB128", "GlobalStoreD16HIB16",
     "BufferLoadB32", "BufferLoadB64", "BufferLoadB96", "BufferLoadB128",
     "BufferLoadD16U8", "BufferLoadD16HIU8", "BufferLoadD16B16", "BufferLoadD16HIB16",
 }
