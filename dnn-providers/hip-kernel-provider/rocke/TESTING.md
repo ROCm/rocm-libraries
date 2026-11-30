@@ -1440,7 +1440,9 @@ entry point with no test marked; its docstring says what it does not see. A GPU 
 or to its own lower `--timeout`. A test slower than half of that declares its
 slowest measured CI time with `@pytest.mark.rocke_measured_seconds(seconds)`,
 which raises that test's limit alone to twice the time
-(`rocke.tests.item_time_limit`). Every GPU pytest entry also loads
+(`rocke.tests.item_time_limit`). The `rocke_pytest_<part>` entries load the
+same plugin with their 60 s per-test limit, so the mark works in every platform
+pytest entry, not only the GPU ones. Every GPU pytest entry also loads
 `rocke.tests.require_gpu`, which fails a run that finds no GPU (its docstring
 says why). Where the build installs the shared C++ engine beside the package,
 every GPU pytest entry also loads `rocke.tests.differential_engines`, which
