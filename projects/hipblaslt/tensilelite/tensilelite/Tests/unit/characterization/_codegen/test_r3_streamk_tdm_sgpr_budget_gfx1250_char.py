@@ -304,8 +304,8 @@ def test_streamk_tdm_stagger_prologue_keeps_cheap_parity_read(emitted):
 
 
 def test_streamk_tdm_emits_no_dead_stagger_code(emitted):
-    """PAP + TDM forces StaggerU=0 and no runtime stagger, so the stagger amount
-    is always 0: no StaggerUIter or WrapU state and no WrapU select in the loop."""
+    """PAP + TDM turns SupportCustomStaggerU off, so the host never writes the
+    runtime stagger and it is always 0: no StaggerUIter or WrapU state."""
     for r in emitted:
         src, variant = r["src"], r["variant"]
         for name in ("sgprStaggerUIter", "sgprWrapUA", "sgprWrapUB", "sgprWrapUMXSA"):
@@ -320,8 +320,8 @@ def _unroll_loop_body(src):
 
 
 def test_streamk_tdm_kloop_has_no_serial_readfirstlane(emitted):
-    """Zero Serial v_readfirstlane in the K-loop; parity sites use s_bitcmp1
-    ArgType, 8. Peak must stay <= 106 on the tight variant.
+    """Zero Serial v_readfirstlane in the K-loop. Peak must stay <= 106 on the
+    tight variant.
     """
     for r in emitted:
         src, variant = r["src"], r["variant"]

@@ -209,6 +209,22 @@ def test_spellings_of_one_register_allocation_config_are_not_merges(capsys):
     assert _register_allocation_warnings(capsys) == []
 
 
+def test_mixed_custom_stagger_u_group_builds_stagger_code_and_warns(capsys):
+    # SupportCustomStaggerU decides whether the stagger code is emitted but is not
+    # in the name, so a group that mixes it builds the code, whatever the order.
+    kernels = [_kernel(), _kernel(), _kernel()]
+    for kernel, on in zip(kernels, (False, True, False)):
+        kernel["InternalSupportParams"] = {"SupportCustomStaggerU": on}
+
+    [group] = groupKernelRecords(kernels, False)
+
+    assert group.representative is kernels[1]
+    assert group.aliases == tuple(kernels)
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if "SupportCustomStaggerU" in line]
+    assert len(warnings) == 1 and "built with the stagger code" in warnings[0]
+
+
 def test_metadata_fans_out_to_all_placement_aliases():
     kernels = [_kernel(), _kernel()]
     kernels[0]["codeObjectFile"] = "first"
