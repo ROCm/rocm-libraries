@@ -117,13 +117,20 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* The mask follows the 16x16x16 PV A operand (P from LDS or registers) and
-     * the transposed 32x32x8 body's S^T; the non-transposed 32x32x8 body holds
-     * P otherwise. */
-    if(s->dropout && s->use_mfma_32x32x8 && !s->use_transposed_qk_32x32)
+    if(s->dropout && s->dropout_mask)
     {
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "dropout is not supported with the non-transposed 32x32x8 body");
+        rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "dropout and dropout_mask are exclusive");
+        return false;
+    }
+    /* The mask follows the 16x16x16 body's P (PV A operand or C slots) and the
+     * transposed 32x32x8 body's S^T; the non-transposed 32x32x8 body holds P
+     * otherwise. */
+    if((s->dropout || s->dropout_mask) && s->use_mfma_32x32x8 && !s->use_transposed_qk_32x32)
+    {
+        rocke_attn2d_set_err(b,
+                             ROCKE_ERR_VALUE,
+                             "%s is not supported with the non-transposed 32x32x8 body",
+                             s->dropout ? "dropout" : "dropout_mask");
         return false;
     }
 

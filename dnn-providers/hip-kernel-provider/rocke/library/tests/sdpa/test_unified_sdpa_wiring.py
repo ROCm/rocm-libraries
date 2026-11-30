@@ -35,7 +35,6 @@ from dispatch.sdpa.bind_unified import (
 from dispatch.sdpa.common import (
     SDPA_FEATURES,
     SdpaBias,
-    SdpaDropout,
     SdpaFp8,
 )
 from tests.sdpa.request_cases import (
@@ -47,6 +46,8 @@ from tests.sdpa.request_cases import (
     paged,
     ragged_offset,
     dropout_dump_refusals,
+    dropout_mask_refusals,
+    explicit_dropout,
     seeded_dropout,
 )
 
@@ -102,15 +103,6 @@ _DECLINED_CASES = {
     "bias_broadcast": replace(_BASE, bias=SdpaBias(packed((8, 8)))),
     "alibi": replace(_BASE, alibi=True),
     "sinks": replace(_BASE, sink_token=packed((1, 4, 1, 1))),
-    "dropout_mask": replace(
-        _BASE,
-        dropout=SdpaDropout(
-            0.1, mask=packed((2, 4, 8, 8), "uint8"), scale=packed((1,))
-        ),
-    ),
-    "dropout_scale": replace(
-        _BASE, dropout=replace(seeded_dropout(), scale=packed((1,)))
-    ),
     "paged": paged(_BASE),
     "block_mask": replace(_BASE, block_mask=packed((2, 4, 1, 1), "uint8")),
     "fp8": _unified_request(dtype="fp8_e4m3", fp8=SdpaFp8(descale_q=packed((1,)))),
@@ -143,8 +135,6 @@ _NOT_YET_IMPLEMENTED_FEATURES = {
     "bias_broadcast",
     "alibi",
     "sinks",
-    "dropout_mask",
-    "dropout_scale",
     "paged",
     "block_mask",
     "fp8",
@@ -590,6 +580,12 @@ _VARLEN = {
 }
 
 
+_GROUPS = [
+    pytest.param(seeded_dropout(), id="seeded"),
+    pytest.param(explicit_dropout(), id="mask"),
+]
+
+
 @pytest.mark.parametrize("arch", ARCHES)
 @pytest.mark.parametrize("by_value", [False, True], ids=["device", "by_value"])
 def test_seeded_dropout_is_admitted(arch, by_value):
@@ -601,19 +597,24 @@ def test_seeded_dropout_is_admitted(arch, by_value):
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-def test_seeded_dropout_with_lse_is_admitted(arch):
+@pytest.mark.parametrize("group", _GROUPS)
+def test_dropout_with_lse_is_admitted(arch, group):
     req = _unified_request(
-        arch=arch, right_bound=0, stats=packed((2, 4, 8, 1)), dropout=seeded_dropout()
+        arch=arch, right_bound=0, stats=packed((2, 4, 8, 1)), dropout=group
     )
     _admitted(req)
 
 
 @pytest.mark.parametrize("arch", ARCHES)
 @pytest.mark.parametrize("length_mode", sorted(_VARLEN))
-def test_varlen_dropout_is_admitted_here_and_declined_by_dense(arch, length_mode):
+@pytest.mark.parametrize("group", _GROUPS)
+def test_varlen_dropout_is_admitted_here_and_declined_by_dense(
+    arch, length_mode, group
+):
     """Dense SDPA takes one length per batch, so unified serves padded and
-    ragged dropout, with the mask over the declared extents."""
-    req = replace(_VARLEN[length_mode], arch=arch, dropout=seeded_dropout())
+    ragged dropout (seeded or explicit mask), with the mask over the declared
+    extents."""
+    req = replace(_VARLEN[length_mode], arch=arch, dropout=group)
     _admitted(req)
     ok, reason = sdpa_dense_admits(req)
     assert not ok and reason.startswith(f"{length_mode}: ")
@@ -643,6 +644,35 @@ def test_dropout_the_kernels_cannot_take_is_declined(why):
 
 def test_no_dropout_request_translates_to_dropout_off():
     assert to_attention_request(_BASE).dropout_p == 0.0
+
+
+# --- explicit dropout mask ----------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("mask_dims", [(2, 4, 8, 8), (1, 4, 8, 8), (1, 1, 8, 8)])
+@pytest.mark.parametrize("by_value", [False, True], ids=["device", "by_value"])
+def test_explicit_mask_is_admitted(arch, mask_dims, by_value):
+    req = replace(
+        _CAUSAL, arch=arch, dropout=explicit_dropout(mask_dims, by_value=by_value)
+    )
+    _admitted(req)
+    attn = to_attention_request(req)
+    assert attn.dropout_mask and attn.dropout_p == 0.0
+    problem = attention_problem(attn)
+    assert problem.dropout_mask and not problem.dropout
+
+
+@pytest.mark.parametrize("why", sorted(dropout_mask_refusals(_BASE)))
+def test_explicit_mask_the_kernels_cannot_take_is_declined(why):
+    group, feature, fragment = dropout_mask_refusals(_BASE)[why]
+    reason = _declined(replace(_BASE, dropout=group))
+    assert reason.startswith(f"{feature}: ") and fragment in reason, reason
+
+
+def test_explicit_mask_on_an_arch_without_it_is_declined():
+    req = replace(_CAUSAL, arch="gfx1151", dropout=explicit_dropout())
+    _declined(req)
 
 
 # --- dropout_launch_inputs: what a launch reads ------------------------------
@@ -712,3 +742,79 @@ def test_no_dropout_ignores_seed_and_offset():
 def test_launch_inputs_the_request_does_not_describe_are_refused(group, given, match):
     with pytest.raises(ValueError, match=match):
         _launch_inputs(group, **given)
+
+
+def test_explicit_mask_inputs_pass_through_and_a_by_value_scale_is_a_float():
+    mask = HostArray((1, 4, 8, 8), "fp32")
+    got = _launch_inputs(
+        explicit_dropout((1, 4, 8, 8)), dropout_mask=mask, dropout_scale=2
+    )
+    assert got["dropout_mask"] is mask
+    assert got["dropout_scale"] == 2.0 and type(got["dropout_scale"]) is float
+    assert "dropout_p" not in got and "dropout_seed" not in got
+
+
+def test_explicit_mask_device_scale_passes_through_as_an_array():
+    mask, scale = HostArray((2, 4, 8, 8), "fp32"), HostArray((1,), "fp32")
+    got = _launch_inputs(
+        explicit_dropout(by_value=False), dropout_mask=mask, dropout_scale=scale
+    )
+    assert got["dropout_scale"] is scale
+
+
+@pytest.mark.parametrize(
+    "by_value, given, match",
+    [
+        (
+            True,
+            {"dropout_mask": HostArray((2, 4, 8, 8), "fp32")},
+            "pass tensors\\['dropout_scale'\\]",
+        ),
+        (True, {"dropout_scale": 1.0}, "pass tensors\\['dropout_mask'\\]"),
+        (
+            True,
+            {"dropout_mask": HostArray((2, 4, 8, 8), "fp16"), "dropout_scale": 1.0},
+            "dropout_mask must be fp32",
+        ),
+        (
+            True,
+            {"dropout_mask": HostArray((1, 4, 8, 8), "fp32"), "dropout_scale": 1.0},
+            "is not the request's dims",
+        ),
+        (
+            True,
+            {"dropout_mask": HostArray((2, 4, 8, 8), "fp32"), "dropout_scale": True},
+            "must be a real number, got bool",
+        ),
+        (
+            True,
+            {
+                "dropout_mask": HostArray((2, 4, 8, 8), "fp32"),
+                "dropout_scale": HostArray((1,), "fp32"),
+            },
+            "must be a real number",
+        ),
+        (
+            False,
+            {
+                "dropout_mask": HostArray((2, 4, 8, 8), "fp32"),
+                "dropout_scale": HostArray((1,), "fp16"),
+            },
+            "dropout_scale must be fp32",
+        ),
+    ],
+    ids=[
+        "scale_missing",
+        "mask_missing",
+        "mask_dtype",
+        "mask_shape",
+        "bool",
+        "array_by_value",
+        "scale_dtype",
+    ],
+)
+def test_explicit_mask_inputs_the_request_does_not_describe_are_refused(
+    by_value, given, match
+):
+    with pytest.raises(ValueError, match=match):
+        _launch_inputs(explicit_dropout(by_value=by_value), **given)

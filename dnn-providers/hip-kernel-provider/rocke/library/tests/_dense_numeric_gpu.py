@@ -153,8 +153,9 @@ def dense_reference(
     ignored without it), ``window`` keeps the ``window`` keys ending at the diagonal
     (0 = unbounded), ``bottom_right`` moves the diagonal to ``s_kv - s_q``. ``sinks``
     (one logit per query head) joins every row's softmax with no value row.
-    ``dropout`` is ``(keep mask [B, Hq, Sq, Skv], scale)`` (``sdpa_reference``'s
-    explicit-mask dropout; packed rows read it at in-sequence positions).
+    ``dropout`` is ``(mask [B, Hq, Sq, Skv], scale)``, the mask boolean or
+    real (``sdpa_reference``'s explicit-mask dropout; packed rows read it at
+    in-sequence positions).
 
     ``O`` comes back in the input layout; ``LSE`` (natural log) is ``[B, Hq, Sq, 1]``
     (``[T, Hq, 1]`` packed). A row with no visible key has ``O = 0`` and
@@ -208,8 +209,9 @@ def _memo_key(stored, sink_values, scale, band, q_offsets, kv_offsets, dropout):
         digest.update(sink_values.tobytes())
     if dropout is not None:
         mask, drop_scale = dropout
-        digest.update(repr((mask.shape, float(drop_scale))).encode())
-        digest.update(np.ascontiguousarray(mask, dtype=bool).data)
+        mask = np.ascontiguousarray(mask)
+        digest.update(repr((mask.shape, mask.dtype.str, float(drop_scale))).encode())
+        digest.update(mask.data)
     offsets = tuple(
         None if x is None else tuple(int(i) for i in x) for x in (q_offsets, kv_offsets)
     )

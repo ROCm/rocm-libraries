@@ -20,7 +20,6 @@ import pytest
 from dispatch.attention.unified_rules import TUNING_ALGORITHM
 from dispatch.sdpa import (
     SdpaBias,
-    SdpaDropout,
     dispatch_sdpa_all,
     registered_sdpa_combos,
     sdpa_sweep_space,
@@ -28,7 +27,13 @@ from dispatch.sdpa import (
 from dispatch.sdpa.bind_dense import sdpa_dense_candidates
 from dispatch.sdpa.bind_unified import sdpa_unified_candidates
 
-from tests.sdpa.request_cases import make_request, packed, paged, seeded_dropout
+from tests.sdpa.request_cases import (
+    explicit_dropout,
+    make_request,
+    packed,
+    paged,
+    seeded_dropout,
+)
 
 ARCHES = ("gfx942", "gfx950")
 
@@ -163,11 +168,9 @@ def _declined_by_both(arch):
     base = _ADMITTED[arch]
     return {
         "bias": replace(base, bias=SdpaBias(packed((2, 4, 8, 8)))),
+        # A served mask plus a probability names two dropout forms.
         "dropout_mask": replace(
-            base,
-            dropout=SdpaDropout(
-                0.1, mask=packed((2, 4, 8, 8), "uint8"), scale=packed((1,))
-            ),
+            base, dropout=replace(explicit_dropout(), probability=0.1)
         ),
         "block_mask": replace(base, block_mask=packed((2, 4, 1, 1), "uint8")),
         "paged": paged(base),
@@ -202,6 +205,19 @@ def test_seeded_dropout_reaches_only_dropout_specs(arch):
     assert combos
     for _, spec in combos:
         assert spec.kernel_spec.dropout, spec
+    assert len(dispatch_sdpa_all(req)) == len(combos)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_explicit_dropout_mask_reaches_only_dropout_mask_specs(arch):
+    """An explicit mask builds the mask kernel, never the Philox one or the
+    kernel without dropout."""
+    req = replace(_ADMITTED[arch], dropout=explicit_dropout())
+    combos = registered_sdpa_combos(req)
+    assert combos
+    for _, spec in combos:
+        assert spec.kernel_spec.dropout_mask, spec
+        assert not spec.kernel_spec.dropout, spec
     assert len(dispatch_sdpa_all(req)) == len(combos)
 
 

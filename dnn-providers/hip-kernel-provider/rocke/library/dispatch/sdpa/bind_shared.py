@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from rocke.core.storage import element_bytes
 from rocke.runtime.device_array import (
     ArrayInfo,
     array_info,
@@ -97,9 +98,10 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
         mask_type = AttentionMaskType.NO_MASK
 
     is_window = mask_type == AttentionMaskType.SLIDING_WINDOW
-    # The gates decline every dropout form but probability + seed + offset before
-    # translating, so only that form reaches the attention request.
-    dropout_p = 0.0 if req.dropout is None else req.dropout.probability or 0.0
+    # The gates decline a mask together with a probability before translating,
+    # so at most one dropout form reaches the attention request.
+    drop = req.dropout
+    dropout_p = 0.0 if drop is None else drop.probability or 0.0
     return AttentionRequest(
         batch=req.batch,
         nhead_q=req.h_q,
@@ -120,6 +122,7 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
         use_alibi=req.alibi,
         emit_lse=req.stats is not None,
         dropout_p=dropout_p,
+        dropout_mask=drop is not None and drop.mask is not None,
     )
 
 
@@ -220,8 +223,6 @@ _SHARED_DECLINE_REASONS = {
     "bias_broadcast": "NOT_YET_IMPLEMENTED: no {family} candidate declares additive-bias support",
     "alibi": "NOT_YET_IMPLEMENTED: no {family} candidate declares alibi support",
     "sinks": "NOT_YET_IMPLEMENTED: no reference oracle for sink tokens",
-    "dropout_mask": "NOT_YET_IMPLEMENTED: the {family} kernels take no explicit dropout mask",
-    "dropout_scale": "NOT_YET_IMPLEMENTED: the {family} kernels take no dropout scale tensor",
     "paged": "NOT_YET_IMPLEMENTED: the page-table format is not mapped (see SdpaPaged)",
     "block_mask": "NOT_YET_IMPLEMENTED: the {family} kernels take no block mask",
     "fp8": "NOT_YET_IMPLEMENTED: the {family} kernels take no descale/scale tensors",
@@ -308,6 +309,8 @@ def _dropout_rejects(req: SdpaRequest, family: str) -> tuple[bool, str] | None:
     drop = req.dropout
     if drop is None:
         return None
+    if drop.mask is not None or drop.scale is not None:
+        return _dropout_mask_rejects(req, family)
     p = drop.probability
     if p is None:
         return False, (
@@ -375,6 +378,75 @@ def _dropout_dump_rejects(req: SdpaRequest, family: str, p: float):
     return None
 
 
+def _dropout_mask_rejects(req: SdpaRequest, family: str):
+    """hipDNN's explicit form (SdpaSemanticsRegister SEM-015): a FLOAT mask
+    ``[B|1, H_q|1, Sq, Skv]`` that multiplies P, and a one-element FLOAT scale.
+    The kernels index the mask by batch, head, query and key with the key
+    stride fixed at 1 (one vector load covers a lane's consecutive keys)."""
+    drop = req.dropout
+    mask, scale = drop.mask, drop.scale
+    if mask is None:
+        return False, (
+            f"dropout_scale: the {family} kernels take a dropout scale tensor only "
+            "with a dropout mask"
+        )
+    if drop.probability or drop.seed is not None or drop.offset is not None:
+        return False, (
+            "dropout_mask: a dropout mask with a probability, seed or offset names "
+            f"two dropout forms; the {family} kernels take one"
+        )
+    if drop.rng_dump is not None:
+        return False, (
+            "dropout_mask: a dropout mask draws nothing, so there is no rng_dump "
+            "to write"
+        )
+    from kernels.common._attention_dropout import DROPOUT_MASK_DTYPE
+
+    if ELEMENT_TYPES.get(mask.dtype) != DROPOUT_MASK_DTYPE:
+        return False, (
+            f"dropout_mask: the {family} kernels read a {DROPOUT_MASK_DTYPE} mask, "
+            f"got {mask.dtype}"
+        )
+    b, h, s_q, s_kv = mask.dims if len(mask.dims) == 4 else (None,) * 4
+    if (
+        mask.ragged
+        or b not in (1, req.batch)
+        or h not in (1, req.h_q)
+        or (s_q, s_kv) != (req.s_q, req.s_kv)
+    ):
+        return False, (
+            f"dropout_mask: the mask must have dims [B|1, H_q|1, Sq, Skv] of "
+            f"{(req.batch, req.h_q, req.s_q, req.s_kv)}, got {mask.dims}"
+        )
+    if s_kv > 1 and mask.strides[3] != 1:
+        return False, (
+            f"dropout_mask: the {family} kernels read the mask with key stride 1, "
+            f"got strides {mask.strides}"
+        )
+    elem_bytes = element_bytes(mask.dtype)
+    if mask.alignment < elem_bytes:
+        return False, (
+            f"dropout_mask: the mask is {mask.alignment}-byte aligned; the "
+            f"{family} kernels declare a {elem_bytes}-byte aligned pointer"
+        )
+    if scale is None:
+        return False, (
+            "dropout_scale: a dropout mask needs a one-element fp32 dropout "
+            "scale; it is missing"
+        )
+    if scale.dtype != "fp32" or scale.volume != 1 or scale.ragged:
+        return False, (
+            f"dropout_scale: the scale must be one fp32 element, got {scale.dtype} "
+            f"of dims {scale.dims}"
+        )
+    if not scale.by_value and scale.alignment < 4:
+        return False, (
+            f"dropout_scale: the device scale is {scale.alignment}-byte aligned; "
+            f"the {family} kernels declare a 4-byte aligned pointer"
+        )
+    return None
+
+
 # --- launch --------------------------------------------------------------------
 
 
@@ -402,8 +474,9 @@ def launch_stream(stream: Any, device: Any, family: str) -> int:
 
 
 def dropout_launch_inputs(req: SdpaRequest, tensors: Mapping[str, Any]) -> dict:
-    """``dropout_seed`` / ``dropout_offset`` for one launch, or ``{}`` without
-    dropout.
+    """``dropout_seed`` / ``dropout_offset`` for one launch (``dropout_mask`` /
+    ``dropout_scale`` for a mask request, see :func:`_dropout_mask_inputs`), or
+    ``{}`` without dropout.
 
     Read from ``tensors`` on every launch, not once at bind: a training step
     changes them every call. A by-value seed or offset is a Python int (an
@@ -415,6 +488,8 @@ def dropout_launch_inputs(req: SdpaRequest, tensors: Mapping[str, Any]) -> dict:
     drop = req.dropout
     if drop is None:
         return {}
+    if drop.mask is not None:
+        return _dropout_mask_inputs(drop, tensors)
     out = {}
     for name in ("seed", "offset"):
         key = f"dropout_{name}"
@@ -438,6 +513,48 @@ def dropout_launch_inputs(req: SdpaRequest, tensors: Mapping[str, Any]) -> dict:
             raise ValueError(f"{key}={value} does not fit the request's INT64")
         out[key] = value
     return out
+
+
+def check_dense_layout(name: str, info, desc: SdpaTensor) -> None:
+    """Refuse an array whose shape or non-broadcast strides differ from the
+    request's: the kernels read it in place."""
+    if info.shape != tuple(desc.dims):
+        raise ValueError(
+            f"{name}: shape {info.shape} is not the request's dims {desc.dims}"
+        )
+    for n, got, want in zip(desc.dims, info.strides, desc.strides):
+        if n > 1 and got != want:
+            raise ValueError(
+                f"{name}: strides {info.strides} are not the request's strides "
+                f"{desc.strides}"
+            )
+
+
+def _dropout_mask_inputs(drop, tensors: Mapping[str, Any]) -> dict:
+    """The caller's mask, checked against its descriptor (dtype, dims, and the
+    strides of every non-broadcast dim: the kernels read it in place), and the
+    scale: a Python real for a by-value scale, else a one-element FP32 array
+    the kernel reads. Read per launch like seed and offset; the runner checks
+    devices and the scale's value."""
+    for key in ("dropout_mask", "dropout_scale"):
+        if tensors.get(key) is None:
+            raise ValueError(
+                f"{key}: the request has a dropout mask; pass tensors[{key!r}]"
+            )
+    mask, desc = tensors["dropout_mask"], drop.mask
+    check_dtype("dropout_mask", mask, desc)
+    check_dense_layout("dropout_mask", array_info(mask), desc)
+    scale = tensors["dropout_scale"]
+    if drop.scale.by_value:
+        if isinstance(scale, (bool, np.bool_)) or not isinstance(scale, numbers.Real):
+            raise ValueError(
+                "dropout_scale: the request passes the scale by value, so it must "
+                f"be a real number, got {type(scale).__name__}"
+            )
+        scale = float(scale)
+    else:
+        check_dtype("dropout_scale", scale, drop.scale)
+    return {"dropout_mask": mask, "dropout_scale": scale}
 
 
 def dropout_dump_input(req: SdpaRequest, tensors: Mapping[str, Any]):
@@ -527,17 +644,7 @@ class Operand:
         self.starts: list[int] | None = None
         self.lengths: list[int] | None = None
         if not desc.ragged:
-            if info.shape != tuple(desc.dims):
-                raise ValueError(
-                    f"{name}: shape {info.shape} is not the request's "
-                    f"dims {desc.dims}"
-                )
-            for n, got, want in zip(desc.dims, info.strides, desc.strides):
-                if n > 1 and got != want:
-                    raise ValueError(
-                        f"{name}: strides {info.strides} are not the "
-                        f"request's strides {desc.strides}"
-                    )
+            check_dense_layout(name, info, desc)
             return
         if offsets is None:
             raise ValueError(f"ragged operand {name!r} needs its ragged offsets")

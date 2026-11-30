@@ -27,7 +27,13 @@ from tests.sdpa.binding_harness import (
     torch_caller_cases,
 )
 from tests.sdpa.request_bridge import request_from_case
-from tests.sdpa.request_cases import make_request, packed, seeded_dropout
+from tests.sdpa.request_cases import (
+    MASK_BH_FORMS,
+    explicit_dropout,
+    make_request,
+    packed,
+    seeded_dropout,
+)
 
 _ARCHES = ("gfx942", "gfx950")
 _FOUND, _ABSENCE = probe_device_arch()
@@ -89,6 +95,40 @@ def test_rng_dump_is_the_mask_the_kernel_drew():
         d=128,
         right_bound=0,
         dropout=replace(seeded_dropout(0.2), rng_dump=packed((2, 4, 256, 256))),
+    )
+    assert sdpa_dense_admits(req) == (True, "ok")
+    bind_and_check_request(sdpa_dense_bind, req, seed=7)
+
+
+def _dropout_mask_request(mask_bh, *, by_value, right_bound=0):
+    s = 256
+    return make_request(
+        arch=ARCH,
+        s_q=s,
+        s_kv=s,
+        d=128,
+        right_bound=right_bound,
+        stats=packed((2, 4, s, 1)),
+        dropout=explicit_dropout((*mask_bh, s, s), by_value=by_value),
+    )
+
+
+@pytest.mark.parametrize(
+    "mask_bh,by_value", list(MASK_BH_FORMS.values()), ids=list(MASK_BH_FORMS)
+)
+def test_dropout_mask_matches_the_request_reference(mask_bh, by_value):
+    """Dispatch, bind and launch a causal explicit-mask request with LSE: the
+    mask's non-binary weights and the scale multiply P, LSE stays
+    pre-dropout."""
+    req = _dropout_mask_request(mask_bh, by_value=by_value)
+    assert sdpa_dense_admits(req) == (True, "ok")
+    bind_and_check_request(sdpa_dense_bind, req, seed=7)
+
+
+def test_dropout_mask_without_causal_matches_the_request_reference():
+    """Every key tile is visited, so every mask element is read."""
+    req = _dropout_mask_request(
+        MASK_BH_FORMS["full-device"][0], by_value=False, right_bound=-1
     )
     assert sdpa_dense_admits(req) == (True, "ok")
     bind_and_check_request(sdpa_dense_bind, req, seed=7)

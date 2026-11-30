@@ -31,6 +31,7 @@ from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 from .candidate import make_dense_candidate
 from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
+    DROPOUT_FEATURES,
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
@@ -168,7 +169,7 @@ def tuned_base_spec(req: AttentionRequest):
         persistent=head_size == 128 and not paged,
     )
     # The KV split serves chunked prefill (inference); its spec refuses dropout.
-    if spec.causal_bottom_right and not spec.dropout:
+    if spec.causal_bottom_right and not (spec.dropout or spec.dropout_mask):
         from kernels.common.attention_dense_kv_split import (
             max_kv_segments_for_extent,
         )
@@ -304,6 +305,7 @@ def _make_spec(
         waves_per_eu=_tuned_waves_per_eu(head_size, dtype),
         emit_lse=bool(req.emit_lse),
         dropout=req.dropout_p > 0.0,
+        dropout_mask=req.dropout_mask,
         causal_bottom_right=bottom_right,
         causal_diag_split=diag_split,
         window_wave_skip=window_wave_skip,
@@ -353,10 +355,10 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
                 "sliding_window",
                 "sinks",
                 "lse",
-                "dropout",
                 "layout_paged",
             }
-        ),
+        )
+        | DROPOUT_FEATURES,
         # tuned_base_spec picks these from the dtype, head size, work count and window.
         recorded=frozenset(
             {"persistent", "waves_per_eu", "block_m", "block_n", "window_wave_skip"}
@@ -382,9 +384,9 @@ def _make_gfx942_attention_dense_qbminor_candidate() -> KernelCandidate:
                 "sliding_window",
                 "sinks",
                 "lse",
-                "dropout",
             }
-        ),
+        )
+        | DROPOUT_FEATURES,
         recorded=frozenset({"waves_per_eu"}),
     )
 
@@ -419,9 +421,9 @@ def _make_gfx942_attention_dense_aot_candidate(
                 "sliding_window",
                 "sinks",
                 "lse",
-                "dropout",
             }
-        ),
+        )
+        | DROPOUT_FEATURES,
         recorded=frozenset({"waves_per_eu"}),
         axis_names=None if persistent else frozenset(),
     )

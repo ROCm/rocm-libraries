@@ -199,7 +199,9 @@ def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> N
     For requests the case table cannot express, such as seeded dropout: a
     by-value seed or offset is passed as an int, a device one as a
     one-element int64 array; an rng_dump must equal the reference's keep
-    mask bit for bit.
+    mask bit for bit. An explicit dropout mask goes to the device as
+    ``make_tensors`` built it; its scale stays a float when by value, else
+    a one-element FP32 device array.
     """
     host = make_tensors(req, seed=seed)
     for name in ("q", "k", "v"):
@@ -224,7 +226,13 @@ def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> N
             tensors[key] = DeviceArray(np.asarray(host[key], np.int32).reshape(-1))
     if req.stats is not None:
         tensors["stats"] = DeviceArray(np.zeros(req.stats.dims, np.float32))
-    if req.dropout is not None:
+    if req.dropout is not None and req.dropout.mask is not None:
+        tensors["dropout_mask"] = DeviceArray(host["dropout_mask"])
+        scale = host["dropout_scale"]
+        tensors["dropout_scale"] = (
+            scale if req.dropout.scale.by_value else DeviceArray(scale)
+        )
+    elif req.dropout is not None:
         for name in ("seed", "offset"):
             key = f"dropout_{name}"
             by_value = getattr(req.dropout, name).by_value

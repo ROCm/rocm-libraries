@@ -41,6 +41,7 @@ from tests.sdpa.binding_harness import (
 from tests.sdpa.request_bridge import request_from_case
 from tests.sdpa.request_cases import (
     bhsd,
+    explicit_dropout,
     make_request,
     packed,
     ragged_offset,
@@ -577,3 +578,25 @@ def test_no_dropout_launch_passes_no_dropout_arguments(monkeypatch, current_stre
     binding.launch()
     assert not {"dropout_seed", "dropout_offset", "dropout_p"} & set(calls[0])
     assert not calls[0]["problem"].dropout
+
+
+def test_explicit_mask_and_scale_reach_the_kernel_at_every_launch(
+    monkeypatch, current_stream
+):
+    """The mask and scale are read per launch like seed and offset; no
+    probability reaches the kernel, and the problem keeps the declared extents
+    the mask is indexed over."""
+    req = replace(_dropout_request(), dropout=explicit_dropout((1, 4, 8, 12)))
+    mask = DeviceArray(np.ones((1, 4, 8, 12), np.float32))
+    tensors = _dropout_tensors(req, dropout_mask=mask, dropout_scale=1.5)
+    binding, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    tensors["dropout_scale"] = 2.0
+    binding.launch()
+    assert [c["dropout_scale"] for c in calls] == [1.5, 2.0]
+    call = calls[0]
+    assert call["dropout_mask"] is mask
+    assert not {"dropout_seed", "dropout_offset", "dropout_p"} & set(call)
+    problem = call["problem"]
+    assert problem.dropout_mask and not problem.dropout
+    assert (problem.max_seqlen_q, problem.max_seqlen_k) == (8, 12)

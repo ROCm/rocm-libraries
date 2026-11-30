@@ -4,7 +4,8 @@
 """Dropout of the gfx942 unified tiled 2D kernel on the GPU: the mask bit for
 bit, O and LSE (checks in ``_unified_dropout_gpu``) on the transposed 32x32x8
 body (plain and with the sliced-K ring) and the 16x16x16 body with P in
-registers (D256) or read back from LDS. gfx942 tiled 2D takes causal masks only.
+registers (D256) or read back from LDS, for the Philox mask and the explicit mask
+tensor. gfx942 tiled 2D takes causal masks only.
 """
 
 from __future__ import annotations
@@ -12,7 +13,13 @@ from __future__ import annotations
 import pytest
 from rocke.tests.gpu import current_device_arch_in
 
-from ._unified_dropout_gpu import Case, check_mask, check_output_and_lse
+from ._unified_dropout_gpu import (
+    Case,
+    MaskCase,
+    check_explicit_mask,
+    check_mask,
+    check_output_and_lse,
+)
 
 pytestmark = pytest.mark.gpu
 
@@ -45,6 +52,19 @@ _OUTPUT_CASES = [
     Case("plds_fp16_d64", (64, 5, 90), (64, 90, 200), True, "fp16", 64, "plds", 0.3, "value"),
 ]  # fmt: skip
 
+# Explicit mask; max kv_len % 4 != 0 in most cases (the last 4-key run of a row
+# crosses Skv); broadcast = (sequence, head). A window takes a 16x16 body only at
+# head size 64 here.
+_EXPLICIT_CASES = [
+    MaskCase("t32_binary", (1024, 77, 513), (1024, 500, 603), "bf16", 128, "t32", "binary", "value", right_bound=0),
+    MaskCase("t32ring_real_bcast_bh", (1024, 77, 513), (1200, 500, 603), "fp16", 128, "t32ring", "real", "device", broadcast=(True, True), right_bound=0),
+    MaskCase("t32_window_padded", (2000,), (2003,), "bf16", 128, "t32", "real", "value", right_bound=0, sliding_window=96, row_pad=5),
+    MaskCase("regpv_real", (200, 33, 128), (256, 701, 128), "bf16", 128, "regpv", "real", "value", right_bound=0),
+    MaskCase("regpv_d256_binary_bcast_b", (200, 33, 77), (256, 77, 203), "bf16", 256, "regpv", "binary", "device", broadcast=(True, False), right_bound=0),
+    MaskCase("plds_fp16_d64", (64, 5, 90), (64, 90, 201), "fp16", 64, "plds", "real", "device", right_bound=0),
+    MaskCase("plds_d64_window_bcast_h_padded", (64, 5, 90), (64, 90, 201), "bf16", 64, "plds", "binary", "value", broadcast=(False, True), right_bound=0, sliding_window=48, row_pad=3),
+]  # fmt: skip
+
 
 def _ids(cases):
     return [pytest.param(c, id=c.name) for c in cases]
@@ -58,3 +78,8 @@ def test_mask_bit_exact(gfx942, case):
 @pytest.mark.parametrize("case", _ids(_OUTPUT_CASES))
 def test_output_and_lse(gfx942, case):
     check_output_and_lse(case, _ARCH, _body)
+
+
+@pytest.mark.parametrize("case", _ids(_EXPLICIT_CASES))
+def test_explicit_mask(gfx942, case):
+    check_explicit_mask(case, _ARCH, _body)

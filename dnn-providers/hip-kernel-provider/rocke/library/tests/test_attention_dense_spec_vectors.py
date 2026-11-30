@@ -1173,6 +1173,10 @@ def _gfx950_cases():
         dict(dropout=True, kv_segments=3, kv_storage_dtype="fp8e4m3"),
         dict(dropout=True, kv_segments=3, lds_v_row_pad=4),
         dict(dropout=True, kv_segments=0),
+        dict(dropout=True, dropout_mask=True),
+        dict(dropout=True, dropout_mask=True, kv_segments=3),
+        dict(dropout_mask=True, kv_segments=3),
+        dict(dropout_mask=True, kv_storage_dtype="fp8e4m3"),
         dict(kv_segments=64, seqlen_q=32768),
         dict(kv_segments=64, seqlen_q=32512),
         # Ragged Q/O cap is BYTES, independently of KV element bound.
@@ -1280,6 +1284,9 @@ def _gfx950_cases():
                     dict(dropout=True, varlen=True, emit_lse=True),
                     dict(dropout=True, paged=True, block_size=16, num_kv_blocks=64),
                     dict(dropout=True, persistent=True, num_persistent=8),
+                    dict(dropout_mask=True, emit_lse=True),
+                    dict(dropout_mask=True, varlen=True),
+                    dict(dropout_mask=True, persistent=True, num_persistent=8),
                 ):
                     cases.append(dict(dtype=dtype, head_size=d, block_m=bm, **mode))
     rng = random.Random(_GFX950_SEED)

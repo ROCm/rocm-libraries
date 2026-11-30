@@ -16,14 +16,19 @@ the key its MMA C layout maps the slot's row to. The tile helpers take that map
 consecutive keys from a multiple of 4: the words of one Philox call, used in
 order, so no lane exchange is needed. Slot 0 must hold a lane's lowest key of
 its sub-tile (the run counters add their distance from it).
+
+An explicit mask (hipDNN's custom dropout form) replaces the drawn bits with a
+caller tensor ``M`` and scale ``s``: ``O = (P * M * s) V``, with the same row
+sum, LSE and epilogue fold. Each four-key run is one vector load of ``M``.
 """
 
 from __future__ import annotations
 
+import math
 import numbers
 from dataclasses import dataclass
 
-from rocke.core.ir import F32, I32, I64, PtrType
+from rocke.core.ir import F32, I32, I64, PtrType, dtype_to_ir_type, type_bytes
 from rocke.helpers.attention_dropout import (
     dropout_keep,
     dropout_row_counter,
@@ -65,13 +70,13 @@ class DropoutState:
     mad64: bool = False
 
 
-def _value_or_load(b, ptr, value):
+def _value_or_load(b, ptr, value, ty=I64, align=8):
     """The load sits behind the null check: a by-value launch passes no address."""
     from_memory = b.cmp_ne(b.global_ptr_to_i64(ptr), b.const_i64(0))
-    branch = b.scf_if_else(from_memory, result_types=[I64])
+    branch = b.scf_if_else(from_memory, result_types=[ty])
     with branch as (then_ctx, else_ctx):
         with then_ctx:
-            b.scf_yield(b.global_load(ptr, b.const_i32(0), I64, align=8))
+            b.scf_yield(b.global_load(ptr, b.const_i32(0), ty, align=align))
         with else_ctx:
             b.scf_yield(value)
     (result,) = branch.results
@@ -109,6 +114,23 @@ def declare_dropout_params(
         xor3=xor3,
         mad64=mad64,
     )
+
+
+def dropout_form(spec):
+    """``"dropout"`` (drawn), ``"dropout_mask"`` (caller mask) or None: the
+    name a refusal gives. A spec takes at most one."""
+    if spec.dropout and spec.dropout_mask:
+        raise ValueError("dropout and dropout_mask are exclusive")
+    if spec.dropout:
+        return "dropout"
+    return "dropout_mask" if spec.dropout_mask else None
+
+
+def dropout_row_coords(b, row, *, nqk, kv_head_idx, qb_start_pos):
+    """``(head, query)`` of a tiled 2D row: the rows of a block pack the ``nqk``
+    query heads of one KV head per query position."""
+    head = b.add(b.mul(kv_head_idx, b.const_i32(nqk)), b.mod(row, b.const_i32(nqk)))
+    return head, b.add(qb_start_pos, b.div(row, b.const_i32(nqk)))
 
 
 def dropout_query_counter(
@@ -203,6 +225,19 @@ def dropout_signature(sig):
     return sig
 
 
+def _require_q_device(name: str, info, q) -> None:
+    from rocke.runtime.device_array import array_info
+
+    if info.device is None:
+        raise ValueError(f"{name} must be in device memory")
+    q_device = array_info(q).device
+    if info.device != q_device:
+        raise ValueError(
+            f"{name} must be on the same device as q, got device {info.device} "
+            f"and {q_device}"
+        )
+
+
 def _seed_or_offset(name: str, value, q) -> tuple[object, int]:
     """``(pointer, value)`` kernargs of one of seed / offset.
 
@@ -226,14 +261,7 @@ def _seed_or_offset(name: str, value, q) -> tuple[object, int]:
             f"{name} must be an int64 array of one element, got {info.dtype} "
             f"of shape {info.shape}"
         )
-    if info.device is None:
-        raise ValueError(f"{name} must be in device memory")
-    q_device = array_info(q).device
-    if info.device != q_device:
-        raise ValueError(
-            f"{name} must be on the same device as q, got device {info.device} "
-            f"and {q_device}"
-        )
+    _require_q_device(name, info, q)
     return value, 0
 
 
@@ -288,4 +316,303 @@ def dropout_launch_args(
         "dropout_offset": offset,
         "dropout_threshold": dropout_threshold(p),
         "dropout_scale": dropout_scale(p),
+    }
+
+
+# ----- Explicit mask -------------------------------------------------------
+
+#: The mask's element type (hipDNN passes FLOAT). The kernel's loads and the
+#: launch checks derive from it; the scale stays f32 whatever the mask holds.
+DROPOUT_MASK_DTYPE = "fp32"
+_MASK_TYPE = dtype_to_ir_type(DROPOUT_MASK_DTYPE)
+_MASK_BYTES = type_bytes(_MASK_TYPE)
+
+# Kernel params, in ABI order; ``ptr:<elem>`` is a global pointer. Strides are
+# elements, 0 on a broadcast batch or head dim; the key stride is 1. The scale
+# comes by value or from device memory as seed and offset do.
+DROPOUT_MASK_PARAMS = (
+    ("dropout_mask", f"ptr:{_MASK_TYPE.name}"),
+    ("dropout_mask_stride_b", "i64"),
+    ("dropout_mask_stride_h", "i64"),
+    ("dropout_mask_stride_q", "i64"),
+    ("dropout_scale_ptr", "ptr:f32"),
+    ("dropout_scale", "f32"),
+)
+
+
+@dataclass(frozen=True)
+class DropoutMaskState:
+    """The explicit-mask state a body reads once per CTA."""
+
+    mask: object
+    stride_b: object
+    stride_h: object
+    stride_q: object
+    scale: object
+
+
+def declare_dropout_mask_params(b) -> DropoutMaskState:
+    """Declare the params of :data:`DROPOUT_MASK_PARAMS` and resolve the scale."""
+    mask = b.param(
+        "dropout_mask",
+        PtrType(_MASK_TYPE, "global"),
+        noalias=True,
+        readonly=True,
+        align=_MASK_BYTES,
+    )
+    strides = [
+        b.param(name, I64)
+        for name in (
+            "dropout_mask_stride_b",
+            "dropout_mask_stride_h",
+            "dropout_mask_stride_q",
+        )
+    ]
+    scale_ptr = b.param(
+        "dropout_scale_ptr",
+        PtrType(F32, "global"),
+        noalias=True,
+        readonly=True,
+        align=4,
+    )
+    scale_val = b.param("dropout_scale", F32)
+    return DropoutMaskState(
+        mask,
+        *strides,
+        scale=_value_or_load(b, scale_ptr, scale_val, F32, align=4),
+    )
+
+
+def dropout_mask_row_offset(b, st: DropoutMaskState, *, batch, head, query, seqlen_q):
+    """Element offset (i64) of key 0 of mask row ``(batch, head, query)``; hoist
+    per work item. Positions are as :func:`dropout_query_counter`'s.
+
+    The query clamps to ``seqlen_q - 1``: padded rows of a partial query block
+    compute P they never store, and clamped they read a real row instead of
+    past the tensor.
+    """
+    query = b.smin(query, b.sub(seqlen_q, b.const_i32(1)))
+    off = b.mul(b.zext(batch, I64), st.stride_b)
+    off = b.add(off, b.mul(b.zext(head, I64), st.stride_h))
+    return b.add(off, b.mul(b.zext(query, I64), st.stride_q))
+
+
+def dropout_mask_row(b, st: DropoutMaskState, **row):
+    """Pointer to key 0 of a mask row; keys index it in i32."""
+    off = dropout_mask_row_offset(b, st, **row)
+    return b.global_ptr_add(st.mask, b.mul(off, b.const_i64(_MASK_BYTES)))
+
+
+def load_dropout_mask_tile(
+    b, row, *, nsub, slots, tile_key0, slot_key, sub_keys, seqlen_kv
+):
+    """One KV tile's mask values as f32, ``m[nsub][slot]`` (the layout of ``p``
+    in :func:`apply_dropout_tile`; ``slot_key`` and ``sub_keys`` as there).
+
+    A tile inside ``seqlen_kv`` takes one vector load per four-key run; the
+    tile that crosses it loads key by key, those past it read as 0 (their P is
+    0 already; the guard keeps the read inside the row). Rows start at any
+    element, so the vector loads claim only element alignment.
+    """
+    run_keys = [
+        [
+            b.add(
+                b.add(tile_key0, b.const_i32(n * sub_keys)),
+                slot_key(KEYS_PER_CALL * g),
+            )
+            for g in range(slots // KEYS_PER_CALL)
+        ]
+        for n in range(nsub)
+    ]
+    inside = b.cmp_le(b.add(tile_key0, b.const_i32(nsub * sub_keys)), seqlen_kv)
+    branch = b.scf_if_else(inside, result_types=[F32] * (nsub * slots))
+    with branch as (then_ctx, else_ctx):
+        with then_ctx:
+            vals = []
+            for keys in run_keys:
+                for key in keys:
+                    run = b.global_load_vN(
+                        row, key, _MASK_TYPE, KEYS_PER_CALL, align=_MASK_BYTES
+                    )
+                    vals += [
+                        b.cast_to_f32(b.vec_extract(run, w))
+                        for w in range(KEYS_PER_CALL)
+                    ]
+            b.scf_yield(*vals)
+        with else_ctx:
+            zero, key_zero = b.const_f32(0.0), b.const_i32(0)
+            vals = []
+            for keys in run_keys:
+                for key0 in keys:
+                    for w in range(KEYS_PER_CALL):
+                        key = b.add(key0, b.const_i32(w))
+                        inside_key = b.cmp_lt(key, seqlen_kv)
+                        safe = b.select(inside_key, key, key_zero)
+                        m = b.global_load(row, safe, _MASK_TYPE, align=_MASK_BYTES)
+                        vals.append(b.select(inside_key, b.cast_to_f32(m), zero))
+            b.scf_yield(*vals)
+    flat = list(branch.results)
+    return [flat[n * slots : (n + 1) * slots] for n in range(nsub)]
+
+
+def load_dropout_mask_slots(b, rows, *, nsub, tile_key0, lane_key, sub_keys, seqlen_kv):
+    """One KV tile's mask values as f32, ``m[nsub][slot]``, for a layout whose
+    slots hold one key of different rows: slot ``s`` of sub-tile ``n`` is key
+    ``tile_key0 + n * sub_keys + lane_key`` of the row at ``rows[s]``
+    (:func:`dropout_mask_row` pointers).
+
+    Each slot is one load; lanes that hold consecutive keys make it coalesce.
+    The tile guard is :func:`load_dropout_mask_tile`'s.
+    """
+    keys = [
+        b.add(b.add(tile_key0, b.const_i32(n * sub_keys)), lane_key)
+        for n in range(nsub)
+    ]
+    inside = b.cmp_le(b.add(tile_key0, b.const_i32(nsub * sub_keys)), seqlen_kv)
+    branch = b.scf_if_else(inside, result_types=[F32] * (nsub * len(rows)))
+    with branch as (then_ctx, else_ctx):
+        with then_ctx:
+            vals = [
+                b.cast_to_f32(b.global_load(row, key, _MASK_TYPE, align=_MASK_BYTES))
+                for key in keys
+                for row in rows
+            ]
+            b.scf_yield(*vals)
+        with else_ctx:
+            zero, key_zero = b.const_f32(0.0), b.const_i32(0)
+            vals = []
+            for key in keys:
+                inside_key = b.cmp_lt(key, seqlen_kv)
+                safe = b.select(inside_key, key, key_zero)
+                for row in rows:
+                    m = b.global_load(row, safe, _MASK_TYPE, align=_MASK_BYTES)
+                    vals.append(b.select(inside_key, b.cast_to_f32(m), zero))
+            b.scf_yield(*vals)
+    flat = list(branch.results)
+    return [flat[n * len(rows) : (n + 1) * len(rows)] for n in range(nsub)]
+
+
+def dropout_mask_mul(b, p, m):
+    """Every kernel's one product of P and its mask value, so a change to
+    how a mask value meets P is made here once."""
+    return b.fmul(p, m)
+
+
+def apply_dropout_mask_tile(b, row, p, *, tile_key0, slot_key, sub_keys, seqlen_kv):
+    """Multiply one KV tile's P (``p[nsub][slot]``) by the mask; the scale stays
+    out (folded into ``1 / l``)."""
+    m = load_dropout_mask_tile(
+        b,
+        row,
+        nsub=len(p),
+        slots=len(p[0]),
+        tile_key0=tile_key0,
+        slot_key=slot_key,
+        sub_keys=sub_keys,
+        seqlen_kv=seqlen_kv,
+    )
+    return [
+        [dropout_mask_mul(b, pv, mv) for pv, mv in zip(sub, msub)]
+        for sub, msub in zip(p, m)
+    ]
+
+
+def dropout_mask_signature(sig):
+    """Append the explicit-mask params to a ``SignatureBuilder`` (ABI order)."""
+    for name, ty in DROPOUT_MASK_PARAMS:
+        if ty.startswith("ptr:"):
+            sig = sig.ptr(name, ty[len("ptr:") :])
+        else:
+            sig = sig.scalar(name, ty)
+    return sig
+
+
+def _dropout_scale_arg(value, q) -> tuple[object, float]:
+    """``(pointer, value)`` kernargs of the scale: a real number by value, or a
+    device float32 array of one element on ``q``'s device."""
+    import numpy as np
+
+    from rocke.runtime.device_array import array_info
+
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(
+            "dropout_scale must be a float or a device float32 array, got bool"
+        )
+    if isinstance(value, numbers.Real):
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"dropout_scale must be finite, got {value}")
+        return None, value
+    info = array_info(value)
+    if info.dtype != "fp32" or info.numel != 1:
+        raise ValueError(
+            f"dropout_scale must be a float32 array of one element, got {info.dtype} "
+            f"of shape {info.shape}"
+        )
+    _require_q_device("dropout_scale", info, q)
+    return value, 0.0
+
+
+def dropout_mask_launch_args(
+    enabled: bool, *, dropout_mask, dropout_scale, q, mask_shape
+) -> dict:
+    """Kernargs of the explicit-mask params, or ``{}`` when the spec has it off.
+
+    ``dropout_mask``: a :data:`DROPOUT_MASK_DTYPE` device array on ``q``'s
+    device of shape ``[B|1, Hq|1, max_sq, max_sk]`` with key stride 1, where
+    ``mask_shape`` is ``(B, Hq, max_sq, max_sk)``; a batch or head extent of 1
+    broadcasts. Every element must be finite, also where causal or a window
+    removes the key: the kernels multiply a visited tile's P (0 there) by the
+    mask, so a non-finite value turns its row of O into NaN, whereas hipDNN's
+    reference never reads those elements. ``dropout_scale``: see
+    :func:`_dropout_scale_arg`. Inputs that disagree with the spec raise rather
+    than launch a kernel whose ABI has (or lacks) the mask params.
+    """
+    from rocke.runtime.device_array import array_info, strided_extent
+
+    named = (("dropout_mask", dropout_mask), ("dropout_scale", dropout_scale))
+    given = [n for n, v in named if v is not None]
+    if not enabled:
+        if given:
+            raise ValueError(f"{', '.join(given)} provided but the dropout mask is off")
+        return {}
+    if len(given) != 2:
+        raise ValueError("the dropout mask requires dropout_mask and dropout_scale")
+    info = array_info(dropout_mask)
+    if info.dtype != DROPOUT_MASK_DTYPE:
+        raise ValueError(
+            f"dropout_mask must have dtype {DROPOUT_MASK_DTYPE}, got {info.dtype}"
+        )
+    batch, heads, max_sq, max_sk = (int(n) for n in mask_shape)
+    shape = info.shape
+    if (
+        len(shape) != 4
+        or shape[0] not in (1, batch)
+        or shape[1] not in (1, heads)
+        or shape[2:] != (max_sq, max_sk)
+    ):
+        raise ValueError(
+            f"dropout_mask shape {shape} is not [B|1, Hq|1, max_sq, max_sk] of "
+            f"{tuple(mask_shape)}"
+        )
+    if max_sk > 1 and info.strides[3] != 1:
+        raise ValueError(f"dropout_mask must have key stride 1, got {info.strides[3]}")
+    _require_q_device("dropout_mask", info, q)
+    # The kernel forms each row's byte offset in signed i64.
+    if strided_extent(shape, info.strides) * info.element_size >= 1 << 63:
+        raise ValueError(
+            f"dropout_mask {shape} with strides {info.strides} reaches past 2**63 "
+            "bytes, beyond the kernel's i64 row arithmetic"
+        )
+    stride_b, stride_h, stride_q = (
+        0 if n == 1 else int(s) for n, s in zip(shape[:3], info.strides[:3])
+    )
+    scale_ptr, scale = _dropout_scale_arg(dropout_scale, q)
+    return {
+        "dropout_mask": dropout_mask,
+        "dropout_mask_stride_b": stride_b,
+        "dropout_mask_stride_h": stride_h,
+        "dropout_mask_stride_q": stride_q,
+        "dropout_scale_ptr": scale_ptr,
+        "dropout_scale": scale,
     }

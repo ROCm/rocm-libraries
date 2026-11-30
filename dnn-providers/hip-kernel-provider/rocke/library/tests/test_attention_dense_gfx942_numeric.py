@@ -43,7 +43,12 @@ from kernels.gfx942.attention_dense import (
 )
 
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
-from ._dense_dropout_gpu import check_mask, check_output_and_lse, check_paged
+from ._dense_dropout_gpu import (
+    check_explicit_mask,
+    check_mask,
+    check_output_and_lse,
+    check_paged,
+)
 from ._dense_numeric_gpu import (
     Alias,
     assert_close,
@@ -2317,6 +2322,52 @@ class TestDenseDropoutNumericGfx942:
             form="mixed",
             p=0.3,
             tol=attention_tolerance("bf16"),
+        )
+
+
+class TestDenseDropoutMaskNumericGfx942:
+    """Explicit-mask dropout on both grids against the reference."""
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "s,causal,kind,scale_form,broadcast",
+        [
+            (512, True, "binary", "value", (False, False)),
+            (768, False, "real", "device", (True, True)),
+            (512, True, "real", "value", (False, True)),
+        ],
+        ids=["s512-causal-binary", "s768-real-bcast-bh", "s512-causal-bcast-h"],
+    )
+    def test_output_and_lse(self, persistent, s, causal, kind, scale_form, broadcast):
+        spec = _spec("bf16", 128, 8, 2, persistent, batch=2, sq=s, causal=causal)
+        spec = dataclasses.replace(spec, dropout_mask=True, emit_lse=True)
+        check_explicit_mask(
+            run_attention_dense_torch,
+            spec,
+            kind=kind,
+            scale_form=scale_form,
+            broadcast=broadcast,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    def test_paged_matches_contiguous(self):
+        shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
+        paged = dataclasses.replace(shipped, dropout_mask=True)
+        contiguous = dataclasses.replace(
+            paged, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
+        )
+        check_paged(
+            run_attention_dense_torch,
+            paged,
+            contiguous,
+            form="device",
+            p=0.3,
+            tol=attention_tolerance("bf16"),
+            explicit=True,
         )
 
 

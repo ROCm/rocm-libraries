@@ -436,6 +436,16 @@ _CONFIGS[30] = {
     "dropout": True,
 }
 
+# --- idx31-38: explicit dropout mask, each an existing config plus dropout_mask.
+_CONFIGS[31] = {**_CONFIGS[5], "dropout_mask": True}
+_CONFIGS[32] = {**_CONFIGS[18], "dropout_mask": True}
+_CONFIGS[33] = {**_CONFIGS[7], "dropout_mask": True}
+_CONFIGS[34] = {**_CONFIGS[7], "block_m_per_warp": 32, "dropout_mask": True}
+_CONFIGS[35] = {**_CONFIGS[30], "dropout": False, "dropout_mask": True}
+_CONFIGS[36] = {**_CONFIGS[1], "dropout_mask": True}
+_CONFIGS[37] = {**_CONFIGS[3], "dropout_mask": True}
+_CONFIGS[38] = {**_CONFIGS[5], "sliding_window": 1024, "dropout_mask": True}
+
 
 def _kernel(idx: int):
     if idx not in _CONFIGS:

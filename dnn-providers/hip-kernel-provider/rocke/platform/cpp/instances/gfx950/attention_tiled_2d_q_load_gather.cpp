@@ -340,14 +340,10 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
         for(int i = 0; i < n_rows; ++i)
         {
             rocke_value_t* row = rocke_b_add(B, ctx->wave_row_base, in_warp_rows[i]);
-            rocke_value_t* nqk = rocke_b_const_i32(B, ctx->NQK);
-            rocke_value_t* head_base = rocke_b_mul(B, ctx->kv_head_idx, nqk);
-            rocke_value_t* nqk2 = rocke_b_const_i32(B, ctx->NQK);
-            rocke_value_t* head_in = rocke_b_mod(B, row, nqk2);
-            rocke_value_t* head = rocke_b_add(B, head_base, head_in);
-            rocke_value_t* nqk3 = rocke_b_const_i32(B, ctx->NQK);
-            rocke_value_t* q_in = rocke_b_div(B, row, nqk3);
-            rocke_value_t* query = rocke_b_add(B, ctx->qb_start_pos, q_in);
+            rocke_value_t* head;
+            rocke_value_t* query;
+            rocke_dropout_row_coords(
+                B, row, ctx->NQK, ctx->kv_head_idx, ctx->qb_start_pos, &head, &query);
             rocke_dropout_query_counter(B,
                                         &ctx->drop,
                                         ctx->seq_idx,
@@ -359,6 +355,37 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
                                         ctx->drop_rows[i]);
         }
         ctx->drop_rows_count = n_rows;
+    }
+
+    /* ---- explicit dropout mask row pointers (Python dmask_rows) ----
+     * Once per CTA: the transposed 32x32 body's S^T column, or the row of each
+     * 16x16 C slot. All in-warp rows first, as Python's list; the query is
+     * bounded by the sequence's query length. */
+    if(ctx->spec->dropout_mask)
+    {
+        rocke_value_t* in_warp_rows[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];
+        int n_rows;
+        if(ctx->USE_MFMA_32X32)
+        {
+            in_warp_rows[0] = rocke_gfx950_attention_tiled_2d_mfma_32x32_c_col(B, ctx->lane, 0);
+            n_rows = 1;
+        }
+        else
+        {
+            n_rows = ctx->REGS_PER_LANE;
+            for(int reg = 0; reg < n_rows; ++reg)
+                in_warp_rows[reg] = rocke_gfx950_attn2d_in_warp_row(ctx, reg);
+        }
+        for(int i = 0; i < n_rows; ++i)
+        {
+            rocke_value_t* row = rocke_b_add(B, ctx->wave_row_base, in_warp_rows[i]);
+            rocke_value_t* head;
+            rocke_value_t* query;
+            rocke_dropout_row_coords(
+                B, row, ctx->NQK, ctx->kv_head_idx, ctx->qb_start_pos, &head, &query);
+            ctx->dmask_rows[i] = rocke_dropout_mask_row(
+                B, &ctx->dmask, ctx->seq_idx, head, query, ctx->cur_batch_q_len);
+        }
     }
 
     /* ---- m_inits / l_inits (1352-1375) ---- */

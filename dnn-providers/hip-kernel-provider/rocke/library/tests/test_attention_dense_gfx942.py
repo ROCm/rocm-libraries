@@ -342,6 +342,7 @@ _PRIVATE_PERTURBATIONS = {
     "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
     "dropout": (True,),
+    "dropout_mask": (True,),
 }
 
 _PERTURBATIONS = {**_SPEC_PERTURBATIONS, **_PRIVATE_PERTURBATIONS}
@@ -1709,10 +1710,10 @@ def test_gfx942_auto_decode_cannot_leak_to_gqa_pair():
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
 #   emit_lse: an optional extra output, legal on every config the body accepts.
-#   dropout: its refusal (kv_segments > 1) is the constructor's, so no
-#     supports() row can reach it.
+#   dropout, dropout_mask: their refusals (kv_segments > 1, each other) are the
+#     constructor's, so no supports() row can reach them.
 _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
-    {"use_exp2_fast", "emit_lse", "dropout"}
+    {"use_exp2_fast", "emit_lse", "dropout", "dropout_mask"}
 )
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
@@ -1820,6 +1821,9 @@ _CONTRACT_GRID = [
     # --- private: dropout (no rejected region -- see the comment above) ---
     dict(dropout=True),
     dict(dropout=True, persistent=True, num_persistent=304),
+    # --- private: dropout_mask (no rejected region -- see the comment above) ---
+    dict(dropout_mask=True),
+    dict(dropout_mask=True, persistent=True, num_persistent=304),
 ]
 
 

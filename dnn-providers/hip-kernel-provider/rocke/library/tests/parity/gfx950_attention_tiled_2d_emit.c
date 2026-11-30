@@ -1266,6 +1266,33 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->block_m_per_warp = 32;
         s->dropout = true;
         break;
+
+    /* --- idx85-92: explicit dropout mask (lockstep with the Python
+     *     _CONFIGS[85..92]), each an existing config plus dropout_mask. */
+    case 85:
+    case 86:
+    case 87:
+    case 88:
+    case 89:
+    {
+        static const int mask_base[] = {68, 64, 29, 23, 3};
+        make_spec(mask_base[idx - 85], s);
+        s->dropout_mask = true;
+        break;
+    }
+    case 90:
+        make_spec(5, s);
+        s->block_m_per_warp = 32;
+        s->dropout_mask = true;
+        break;
+    case 91:
+        make_spec(62, s);
+        s->dropout_mask = true;
+        break;
+    case 92:
+        make_spec(6, s);
+        s->dropout_mask = true;
+        break;
     default:
         return -1;
     }

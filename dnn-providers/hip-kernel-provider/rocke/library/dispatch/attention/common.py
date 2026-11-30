@@ -215,6 +215,9 @@ class AttentionRequest(OperatorRequest):
     # 0 = off. Seed and offset are launch inputs, not request fields: a training
     # step changes them every call while the kernel stays the same.
     dropout_p: float = 0.0
+    # Dropout by a caller-owned mask instead of Philox draws: the mask and its
+    # scale are launch inputs, like seed and offset. Exclusive with dropout_p > 0.
+    dropout_mask: bool = False
     # Query-side options of a packed request (hipDNN's paged SDPA graphs).
     # ``dense_q`` (paged only): Q / O (and LSE) are batch-strided
     # ``[B, seqlen_q, Hq, D]`` with no ``cu_seqlens_q``. ``seqused_q`` (ragged
@@ -278,6 +281,8 @@ class AttentionRequest(OperatorRequest):
         # Likewise dropout: every dropout-off request keeps its request_hash.
         if d["dropout_p"] == 0.0:
             del d["dropout_p"]
+        if d["dropout_mask"] is False:
+            del d["dropout_mask"]
         d["dtype"] = self.dtype.lower()
         # IntEnum and raw-int callers describe the same request/cache identity.
         d["mask_type"] = _parse_attention_mask_type(self.mask_type).value
@@ -366,6 +371,8 @@ class AttentionRequest(OperatorRequest):
             active.add("runtime_head_dims")
         if self.dropout_p > 0.0:
             active.add("dropout")
+        if self.dropout_mask is True:
+            active.add("dropout_mask")
         active.update(
             name for name in QUERY_SIDE_OPTIONS if getattr(self, name) is True
         )
@@ -452,6 +459,10 @@ ATTENTION_FEATURES = frozenset(
 )
 
 
+# The dropout mask is served wherever Philox dropout is.
+DROPOUT_FEATURES = frozenset({"dropout", "dropout_mask"})
+
+
 def _request_errors(
     req: OperatorRequest, *, allow_unequal_head_dims: bool = False
 ) -> list[str]:
@@ -492,6 +503,8 @@ def _request_errors(
         errors.append("dense_q requires layout='paged'")
     if req.seqused_q is True and layout not in ("ragged", "paged"):
         errors.append("seqused_q requires layout='ragged' or 'paged'")
+    if req.dropout_mask is True and req.dropout_p > 0.0:
+        errors.append("dropout_p and dropout_mask are exclusive")
     try:
         mask_type = _parse_attention_mask_type(req.mask_type)
     except ValueError as exc:
@@ -858,6 +871,7 @@ def _problem_with_num_cus(
         right_bound=band.kernel_right_bound,
         emit_lse=bool(req.emit_lse),
         dropout=req.dropout_p > 0.0,
+        dropout_mask=req.dropout_mask,
     )
 
 
@@ -936,19 +950,20 @@ class AttentionSpec:
     # Dropout adds kernel arguments: a distinct kernel, kept out of the identity
     # while off like ``emit_lse``.
     dropout: bool = False
+    dropout_mask: bool = False
 
     def __post_init__(self) -> None:
-        # identity() and kernel_name() branch on the flags (emit_lse and
-        # dropout among them), so a truthy non-bool (1, "yes") would silently
-        # produce another identity: refuse it instead.
+        # identity() and kernel_name() branch on the flags (emit_lse and the
+        # dropout flags among them), so a truthy non-bool (1, "yes") would
+        # silently produce another identity: refuse it instead.
         require_annotated_bool_fields(self)
 
     def identity(self) -> dict:
-        """``spec_hash`` payload: every field, except ``emit_lse`` and ``dropout``
-        when they are off, so such a spec keeps the hash that stored caches
+        """``spec_hash`` payload: every field, except ``emit_lse`` and the dropout
+        flags when they are off, so such a spec keeps the hash that stored caches
         already hold."""
         payload = asdict(self)
-        for name in ("emit_lse", "dropout"):
+        for name in ("emit_lse", "dropout", "dropout_mask"):
             if not payload[name]:
                 del payload[name]
         return payload
@@ -978,6 +993,8 @@ class AttentionSpec:
             parts.append("lse")
         if self.dropout:
             parts.append("do")
+        if self.dropout_mask:
+            parts.append("dmask")
         return kernel_name_join(*parts)
 
 
@@ -1077,16 +1094,17 @@ class AttentionTuningSpec:
             if not is_dataclass(spec):
                 raise TypeError(f"tuning kernel spec must be a dataclass, got {spec!r}")
             # LSE fields at their defaults are left out (emit_lse off, lse_layout
-            # token-major), as is dropout off, so those keys and the spec_hash
-            # taken over them are the ones stored before the fields existed. The
-            # RDNA WMMA prefill
-            # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) are left out the same way while they are off.
+            # token-major), as are the dropout flags off, so those keys and the
+            # spec_hash taken over them are the ones stored before the fields
+            # existed. The RDNA WMMA prefill ``dense_q`` / ``seqused_q`` layout
+            # options (from the request's fields of the same names) are left out
+            # the same way while they are off.
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", "dropout", *QUERY_SIDE_OPTIONS)
+                    f.name
+                    in ("emit_lse", "dropout", "dropout_mask", *QUERY_SIDE_OPTIONS)
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")

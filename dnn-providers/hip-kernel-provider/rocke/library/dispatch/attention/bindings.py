@@ -77,6 +77,11 @@ def validate_tuning_attention_contract(request, problem, spec) -> None:
             f"request.dropout_p={request.dropout_p} disagrees with "
             f"problem.dropout={problem.dropout}"
         )
+    if request.dropout_mask != problem.dropout_mask:
+        raise ValueError(
+            f"request.dropout_mask={request.dropout_mask} disagrees with "
+            f"problem.dropout_mask={problem.dropout_mask}"
+        )
 
     kernel_spec = spec.kernel_spec
     for name, expected in (
@@ -104,12 +109,13 @@ def validate_tuning_attention_contract(request, problem, spec) -> None:
                 f"kernel_spec.emit_lse={spec_lse} disagrees with "
                 f"problem.emit_lse={problem.emit_lse}"
             )
-    spec_dropout = bool(getattr(kernel_spec, "dropout", False))
-    if spec_dropout != problem.dropout:
-        raise ValueError(
-            f"kernel_spec.dropout={spec_dropout} disagrees with "
-            f"problem.dropout={problem.dropout}"
-        )
+    for name in ("dropout", "dropout_mask"):
+        spec_value = bool(getattr(kernel_spec, name, False))
+        if spec_value != getattr(problem, name):
+            raise ValueError(
+                f"kernel_spec.{name}={spec_value} disagrees with "
+                f"problem.{name}={getattr(problem, name)}"
+            )
 
     reduce_spec = spec.reduce_spec
     if reduce_spec is not None:
@@ -271,6 +277,8 @@ _DENSE_RUNNER_INPUTS = frozenset(
         "lse",
         "dropout_seed",
         "dropout_offset",
+        "dropout_mask",
+        "dropout_scale",
     }
 )
 _DENSE_OPTIONAL_INPUTS = {
@@ -279,6 +287,8 @@ _DENSE_OPTIONAL_INPUTS = {
 }
 # Read per launch as well as at bind time: a training step changes them every call.
 _DROPOUT_INPUTS = ("dropout_seed", "dropout_offset")
+# The explicit mask and its scale, read per launch likewise.
+_DROPOUT_MASK_INPUTS = ("dropout_mask", "dropout_scale")
 # The launch's arrays rng_dump must not overlap: the dump reads the seed and
 # offset, and a later launch reads the rest.
 _DENSE_DROPOUT_DUMP_DISJOINT = (
@@ -299,6 +309,10 @@ def _dropout_inputs(request, given: Mapping[str, Any]) -> dict:
     present = [name for name in _DROPOUT_INPUTS if given.get(name) is not None]
     p = float(request.dropout_p)
     if p == 0.0:
+        if present and request.dropout_mask:
+            raise ValueError(
+                f"{', '.join(present)} given but the request takes a dropout_mask"
+            )
         if present:
             raise ValueError(
                 f"{', '.join(present)} given but request.dropout_p is 0 (dropout off)"
@@ -311,18 +325,40 @@ def _dropout_inputs(request, given: Mapping[str, Any]) -> dict:
     return {name: given[name] for name in _DROPOUT_INPUTS} | {"dropout_p": p}
 
 
+def _dropout_mask_inputs(request, given: Mapping[str, Any]) -> dict:
+    """``dropout_mask`` / ``dropout_scale`` from ``given`` (checked by the
+    runner), or ``{}`` when the request has no dropout mask. As for
+    :func:`_dropout_inputs`, missing inputs with the mask on, or inputs with it
+    off, are refused."""
+    present = [name for name in _DROPOUT_MASK_INPUTS if given.get(name) is not None]
+    if not request.dropout_mask:
+        if present:
+            raise ValueError(
+                f"{', '.join(present)} given but request.dropout_mask is off"
+            )
+        return {}
+    if len(present) != len(_DROPOUT_MASK_INPUTS):
+        raise ValueError("request.dropout_mask requires dropout_mask and dropout_scale")
+    return {name: given[name] for name in _DROPOUT_MASK_INPUTS}
+
+
 def _refuse_stray_dropout_inputs(request, tensors: Mapping[str, Any]) -> None:
-    """Bind-time half of :func:`_dropout_inputs`: seed/offset bound with
-    dropout off fail here. With dropout on they may still come per launch."""
+    """Bind-time half of :func:`_dropout_inputs` and
+    :func:`_dropout_mask_inputs`: inputs of a dropout form the request lacks
+    fail here. Those of its own form may still come per launch."""
     if float(request.dropout_p) == 0.0:
         _dropout_inputs(request, tensors)
         _dropout_dump_input(request, tensors)
+    if not request.dropout_mask:
+        _dropout_mask_inputs(request, tensors)
 
 
 def _dropout_dump_input(request, given: Mapping[str, Any]):
-    """The caller's ``rng_dump`` array, or ``None``; refused with dropout off,
-    where there is no mask to dump."""
+    """The caller's ``rng_dump`` array, or ``None``; refused without Philox
+    dropout, where there is no drawn mask to dump."""
     rng_dump = given.get("rng_dump")
+    if rng_dump is not None and request.dropout_mask:
+        raise ValueError("rng_dump given but the request takes a dropout_mask")
     if rng_dump is not None and float(request.dropout_p) == 0.0:
         raise ValueError("rng_dump given but request.dropout_p is 0 (dropout off)")
     return rng_dump
@@ -401,7 +437,8 @@ def bind_dense_attention_torch(
     An ``emit_lse`` spec also needs ``tensors["lse"]``: a caller-owned FP32
     buffer the kernel fills in place (the runner validates it). A dropout
     request takes ``dropout_seed`` / ``dropout_offset`` from ``tensors`` or the
-    launch kwargs (see :func:`_dropout_inputs`). For a paged spec,
+    launch kwargs (see :func:`_dropout_inputs`), a ``dropout_mask`` request its
+    ``dropout_mask`` / ``dropout_scale`` likewise. For a paged spec,
     ``unsafe_skip_paged_value_validation=True`` skips the runner's synchronized
     block-table/kv_lens value checks (graph capture, hot paths), as for the
     unified binding; the structural checks stay. Only for callers that guarantee
@@ -435,6 +472,11 @@ def bind_dense_attention_torch(
         raise ValueError(
             f"kernel_spec.dropout={spec.dropout} disagrees with "
             f"request.dropout_p={request.dropout_p}"
+        )
+    if bool(spec.dropout_mask) != request.dropout_mask:
+        raise ValueError(
+            f"kernel_spec.dropout_mask={spec.dropout_mask} disagrees with "
+            f"request.dropout_mask={request.dropout_mask}"
         )
     _refuse_stray_dropout_inputs(request, tensors)
     bind_k_scale = bind_v_scale = None
@@ -480,6 +522,11 @@ def bind_dense_attention_torch(
             request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_INPUTS}
         )
         call.update(dropout)
+        call.update(
+            _dropout_mask_inputs(
+                request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_MASK_INPUTS}
+            )
+        )
         rng_dump = _dropout_dump_input(
             request, {"rng_dump": _kw.get("rng_dump", tensors.get("rng_dump"))}
         )
@@ -531,8 +578,9 @@ def bind_tuning_attention_torch(
     """Bind an explicit unified 2D/3D tuning spec to paged tensors.
 
     Metadata values are snapshotted once; callers must rebind after mutating
-    sequence lengths or block tables (``dropout_seed`` / ``dropout_offset``, read
-    from ``tensors`` or the launch kwargs, are not). Trusted callers that enforce those
+    sequence lengths or block tables (``dropout_seed`` / ``dropout_offset`` and
+    ``dropout_mask`` / ``dropout_scale``, read from ``tensors`` or the launch
+    kwargs, are not). Trusted callers that enforce those
     invariants externally may pass
     ``unsafe_skip_paged_value_validation=True`` to skip the synchronized value
     check; structural ABI validation is never skipped.
@@ -609,6 +657,9 @@ def bind_tuning_attention_torch(
         rng_dump = _dropout_dump_input(
             request, {"rng_dump": _kw.get("rng_dump", tensors.get("rng_dump"))}
         )
+        dropout_mask = _dropout_mask_inputs(
+            request, {n: _kw.get(n, tensors.get(n)) for n in _DROPOUT_MASK_INPUTS}
+        )
         lse = _kw.get("lse", tensors.get("lse"))
         launch_stream = int(_kw.get("stream", stream))
         run = partial(
@@ -633,6 +684,7 @@ def bind_tuning_attention_torch(
             tuning_spec=spec,
             lse=lse,
             **dropout,
+            **dropout_mask,
         )
         return _run_with_dropout_dump(
             request,

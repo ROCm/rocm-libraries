@@ -5,8 +5,9 @@
 
 The lane-to-counter map of ``kernels.common._attention_dropout`` runs
 through the integer IR evaluator against the mask oracle
-(``rocke.numeric.philox_dropout``); the spec flag's refusals, name, ABI, IR and
-launch arguments are checked without a device.
+(``rocke.numeric.philox_dropout``), and the explicit mask's row offsets and
+load indices against the C layout; the spec flags' refusals, names, ABI, IR
+and launch arguments are checked without a device.
 """
 
 from __future__ import annotations
@@ -20,25 +21,36 @@ from unittest import mock
 import numpy as np
 
 from kernels.common._attention_dropout import (
+    DROPOUT_MASK_DTYPE,
+    DROPOUT_MASK_PARAMS,
     DROPOUT_PARAMS,
+    DropoutMaskState,
     DropoutState,
+    apply_dropout_mask_tile,
     apply_dropout_tile,
     dropout_launch_args,
+    dropout_mask_launch_args,
+    dropout_mask_row_offset,
     dropout_query_counter,
+    load_dropout_mask_tile,
 )
 from kernels.gfx942 import attention_dense as dense942
 from kernels.gfx950 import attention_dense as dense950
 from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row as c_row942
 from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row as c_row950
-from rocke.core.ir import I32, IRBuilder
+from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
 from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.numeric import philox_dropout as oracle
 from rocke.tests.host_arrays import HostArray
 from rocke.tests.int_eval import evaluate_int_ops
 
+from ._bounds_check_ir import walk_ops
+from ._dropout_mask_ir import assert_mask_scale_ir, int_ops, mask_branches
+
 M32 = 0xFFFFFFFF
 ROUND_FORMS = ((False, False), (False, True), (True, True))  # (xor3, mad64)
 PARAM_NAMES = [name for name, _ in DROPOUT_PARAMS]
+MASK_PARAM_NAMES = [name for name, _ in DROPOUT_MASK_PARAMS]
 # q (device 0) and the mask's (B, Hq, max_sq, max_sk) of a launch.
 _LAUNCH = {"q": HostArray((1,), "bf16"), "mask_shape": (2, 8, 64, 64)}
 # The C-layout row map each dense body passes as ``slot_key``.
@@ -142,68 +154,111 @@ def _spec(arch, **kw):
     return _ARCHS[arch][1](**base)
 
 
+# The Philox flag and the explicit-mask flag share the spec refusals, the
+# layouts and the name, cache key and signature rules.
+_FLAGS = {
+    "dropout": ("_do", PARAM_NAMES),
+    "dropout_mask": ("_dmask", MASK_PARAM_NAMES),
+}
+
+
 class DropoutSpecTest(unittest.TestCase):
     def test_refusals(self):
+        for flag in _FLAGS:
+            for arch in _ARCHS:
+                with self.subTest(flag=flag, arch=arch):
+                    with self.assertRaisesRegex(
+                        ValueError, rf"^{flag} is not supported with kv_segments > 1$"
+                    ):
+                        _spec(arch, causal=True, kv_segments=2, **{flag: True})
+                    with self.assertRaisesRegex(
+                        ValueError, rf"{flag}=.*, expected a bool"
+                    ):
+                        _spec(arch, **{flag: 1})
+            with self.subTest(flag=flag, case="fp8"):
+                with self.assertRaisesRegex(
+                    ValueError, rf"^{flag} is not supported with fp8 KV storage$"
+                ):
+                    _spec("gfx950", kv_storage_dtype="fp8e4m3", **{flag: True})
+
+    def test_the_two_flags_are_exclusive(self):
         for arch in _ARCHS:
             with self.subTest(arch=arch):
                 with self.assertRaisesRegex(
-                    ValueError, r"^dropout is not supported with kv_segments > 1$"
+                    ValueError, r"^dropout and dropout_mask are exclusive$"
                 ):
-                    _spec(arch, causal=True, dropout=True, kv_segments=2)
-                with self.assertRaisesRegex(ValueError, r"dropout=.*, expected a bool"):
-                    _spec(arch, dropout=1)
-        with self.assertRaisesRegex(
-            ValueError, r"^dropout is not supported with fp8 KV storage$"
-        ):
-            _spec("gfx950", dropout=True, kv_storage_dtype="fp8e4m3")
+                    _spec(arch, dropout=True, dropout_mask=True)
 
     def test_training_layouts_admitted(self):
         # SEM-015 counts positions within a sequence over the declared extents,
         # which varlen and paged bodies already index by.
-        _spec("gfx950", causal=True, varlen=True, dropout=True)
-        for arch in _ARCHS:
-            with self.subTest(arch=arch):
-                _spec(
-                    arch,
-                    batch=1,
-                    causal=True,
-                    paged=True,
-                    block_size=64,
-                    num_kv_blocks=16,
-                    dropout=True,
-                )
+        for flag in _FLAGS:
+            _spec("gfx950", causal=True, varlen=True, **{flag: True})
+            for arch in _ARCHS:
+                with self.subTest(flag=flag, arch=arch):
+                    _spec(
+                        arch,
+                        batch=1,
+                        causal=True,
+                        paged=True,
+                        block_size=64,
+                        num_kv_blocks=16,
+                        **{flag: True},
+                    )
 
-    def test_name_and_abi(self):
-        for arch, (mod, _) in _ARCHS.items():
-            for persistent, head_size in ((False, 128), (True, 128), (False, 64)):
-                with self.subTest(arch=arch, persistent=persistent, d=head_size):
-                    self._check_name_and_abi(mod, arch, persistent, head_size)
+    def test_name_abi_and_ir(self):
+        for flag in _FLAGS:
+            for arch, (mod, _) in _ARCHS.items():
+                for persistent, head_size in ((False, 128), (True, 128), (False, 64)):
+                    with self.subTest(
+                        flag=flag, arch=arch, persistent=persistent, d=head_size
+                    ):
+                        self._check(mod, arch, persistent, head_size, flag)
 
-    def _check_name_and_abi(self, mod, arch, persistent, head_size):
+    def _check(self, mod, arch, persistent, head_size, flag):
+        suffix, param_names = _FLAGS[flag]
         off = _spec(arch, persistent=persistent, head_size=head_size)
-        on = dataclasses.replace(off, dropout=True)
-        self.assertNotIn("_do", off.kernel_name())
-        self.assertRegex(on.kernel_name(), r"_do(_|$)")
+        on = dataclasses.replace(off, **{flag: True})
+        self.assertNotIn(suffix, off.kernel_name())
+        self.assertRegex(on.kernel_name(), rf"{suffix}(_|$)")
         self.assertNotEqual(
             mod.attention_dense_cache_key(on, arch=arch),
             mod.attention_dense_cache_key(off, arch=arch),
         )
         sig = mod.attention_dense_signature(on)
-        n = len(PARAM_NAMES)
-        self.assertEqual([a["name"] for a in sig[-n:]], PARAM_NAMES)
+        n = len(param_names)
+        self.assertEqual([a["name"] for a in sig[-n:]], param_names)
         self.assertEqual(sig[:-n], mod.attention_dense_signature(off))
         kernel = mod.build_attention_dense(on)
-        self.assertEqual([p.name for p in kernel.params][-n:], PARAM_NAMES)
+        self.assertEqual([p.name for p in kernel.params][-n:], param_names)
         ir_on = lower_kernel_to_llvm(kernel, arch=arch)
         ir_off = lower_kernel_to_llvm(mod.build_attention_dense(off), arch=arch)
         self.assertNotIn("dropout", ir_off)
-        # The mask reads the threshold and the epilogue the scale: a body that
-        # lost either would leave the param unused.
-        self.assertRegex(ir_on, r"icmp sgt i32 [^\n]*%dropout_threshold")
-        self.assertRegex(ir_on, r"fmul [^\n]*%dropout_scale")
-        # Seed and offset come from memory only behind a null check.
-        for name in ("dropout_seed_ptr", "dropout_offset_ptr"):
-            self.assertRegex(ir_on, rf"ptrtoint ptr addrspace\(1\) %{name} to i64")
+        if flag == "dropout":
+            # The mask reads the threshold and the epilogue the scale: a body
+            # that lost either would leave the param unused.
+            self.assertRegex(ir_on, r"icmp sgt i32 [^\n]*%dropout_threshold")
+            self.assertRegex(ir_on, r"fmul [^\n]*%dropout_scale")
+            # Seed and offset come from memory only behind a null check.
+            for name in ("dropout_seed_ptr", "dropout_offset_ptr"):
+                self.assertRegex(ir_on, rf"ptrtoint ptr addrspace\(1\) %{name} to i64")
+            return
+        # Every mask value of every tile multiplies P: a body that dropped the
+        # product would leave a branch's results unread.
+        branches = mask_branches(kernel)
+        self.assertGreater(len(branches), 0)
+        fmul_operands = {
+            v.name
+            for op in walk_ops(kernel.body)
+            if op.name == "arith.fmul"
+            for v in op.operands
+        }
+        for branch in branches:
+            self.assertEqual(len(branch.results), 32)  # BN = 64: 2 x 16 slots
+            unread = [r.name for r in branch.results if r.name not in fmul_operands]
+            self.assertEqual(unread, [])
+        assert_mask_scale_ir(self, ir_on)
+        self.assertRegex(ir_on, r"load <4 x float>, ptr addrspace\(1\) [^\n]*, align 4")
 
 
 class DropoutRowIndexTest(unittest.TestCase):
@@ -344,14 +399,28 @@ class DropoutLaunchBindingTest(unittest.TestCase):
     def test_runner_binds_the_kernel_params(self):
         for arch, (mod, _) in _ARCHS.items():
             for persistent in (False, True):
-                with self.subTest(arch=arch, persistent=persistent):
-                    self._check_binding(mod, arch, persistent)
+                for form in ("philox", "mask"):
+                    with self.subTest(arch=arch, persistent=persistent, form=form):
+                        self._check_binding(mod, arch, persistent, form)
 
-    def _check_binding(self, mod, arch, persistent):
+    def _check_binding(self, mod, arch, persistent, form):
         import rocke.helpers.compile as compile_mod
         import rocke.runtime as runtime_mod
 
-        spec = _spec(arch, persistent=persistent, dropout=True)
+        b, s, hq, hkv, d = 2, 512, 8, 8, 128
+        if form == "philox":
+            spec = _spec(arch, persistent=persistent, dropout=True)
+            drop = dict(
+                dropout_seed=HostArray((1,), "i64"), dropout_offset=7, dropout_p=0.1
+            )
+            names_want = PARAM_NAMES
+        else:
+            spec = _spec(arch, persistent=persistent, dropout_mask=True)
+            drop = dict(
+                dropout_mask=HostArray((1, hq, s, s), DROPOUT_MASK_DTYPE),
+                dropout_scale=HostArray((1,), "fp32"),
+            )
+            names_want = MASK_PARAM_NAMES
         built, bound = [], []
 
         def compile_kernel(kernel, *, arch, **_):
@@ -362,7 +431,6 @@ class DropoutLaunchBindingTest(unittest.TestCase):
             names = [a["name"] for a in signature]
             return lambda vals, **__: bound.append((names, dict(vals)))
 
-        b, s, hq, hkv, d = 2, 512, 8, 8, 128
         q = HostArray((b, s, hq, d), "bf16")
         kv = HostArray((b, s, hkv, d), "bf16")
         with mock.patch.object(
@@ -380,15 +448,222 @@ class DropoutLaunchBindingTest(unittest.TestCase):
                 out=HostArray((b, s, hq, d), "bf16"),
                 scale=0.125,
                 arch=arch,
-                dropout_seed=HostArray((1,), "i64"),
-                dropout_offset=7,
-                dropout_p=0.1,
+                **drop,
             )
         (kernel,) = built
         ((names, vals),) = bound
         self.assertEqual([p.name for p in kernel.params], names)
         self.assertLessEqual(set(names), set(vals))
-        self.assertEqual({n for n in vals if n.startswith("dropout")}, set(PARAM_NAMES))
+        self.assertEqual({n for n in vals if n.startswith("dropout")}, set(names_want))
+
+
+class DropoutMaskTileTest(unittest.TestCase):
+    def test_row_offset(self):
+        Sq = 70
+        b = IRBuilder("dmask_row")
+        z, h, q, sq = (b.param(n, I32) for n in ("z", "h", "q", "sq"))
+        sb, sh, sqs = (b.param(n, I64) for n in ("sb", "sh", "sqs"))
+        st = DropoutMaskState(None, sb, sh, sqs, None)
+        off = dropout_mask_row_offset(b, st, batch=z, head=h, query=q, seqlen_q=sq)
+        # Strides past i32, a broadcast head (stride 0), and padded query rows
+        # (q >= Sq), which read the last real row.
+        strides = ((3 << 31, 0, 1 << 20), (8 * Sq * 128, Sq * 128, 128))
+        for s_b, s_h, s_q in strides:
+            for zz, hh, qq in ((0, 0, 0), (5, 7, 3), (2, 1, Sq - 1), (2, 1, Sq + 13)):
+                inputs = dict(z=zz, h=hh, q=qq, sq=Sq, sb=s_b, sh=s_h, sqs=s_q)
+                (got,) = evaluate_int_ops(b, inputs, [off])
+                want = zz * s_b + hh * s_h + min(qq, Sq - 1) * s_q
+                self.assertEqual(got, want, inputs)
+
+    def test_tile_load_indices(self):
+        for arch, c_row in _C_ROW.items():
+            with self.subTest(arch=arch):
+                self._check_tile_loads(c_row)
+
+    def _check_tile_loads(self, c_row):
+        BN, N_SUB, SUB_KEYS, SLOTS = 64, 2, 32, 16
+        b = IRBuilder("dmask_tile")
+        row = b.param("row", PtrType(F32, "global"))
+        lane, tile, skv = (b.param(n, I32) for n in ("lane", "tile", "skv"))
+        load_dropout_mask_tile(
+            b,
+            row,
+            nsub=N_SUB,
+            slots=SLOTS,
+            tile_key0=b.mul(tile, b.const_i32(BN)),
+            slot_key=lambda slot: c_row(b, lane, slot),
+            sub_keys=SUB_KEYS,
+            seqlen_kv=skv,
+        )
+        slot_keys = [c_row(b, lane, slot) for slot in range(SLOTS)]
+        (branch,) = [op for op in b.kernel.body.ops if op.name == "scf.if_else"]
+        then_ops, else_ops = (r.ops for r in branch.regions)
+        vec_loads = [op for op in then_ops if op.name == "memref.global_load_vN"]
+        loads = [op for op in else_ops if op.name == "memref.global_load_typed"]
+        self.assertEqual(len(vec_loads), N_SUB * SLOTS // 4)
+        self.assertEqual(len(loads), N_SUB * SLOTS)
+        self._check_yield_order(then_ops, vec_loads)
+        top = int_ops(b.kernel.body.ops)
+        outputs = (
+            [branch.operands[0]] + [op.operands[1] for op in vec_loads] + slot_keys
+        )
+        else_outputs = [op.operands[1] for op in loads]
+        # Skv = 203: tile 3 crosses it, tile 4 lies past it.
+        for skv_v in (192, 203):
+            for ln in (0, 33, 63):
+                for t in range(4):
+                    inputs = dict(lane=ln, tile=t, skv=skv_v)
+                    got = evaluate_int_ops(b, inputs, outputs, top)
+                    runs = len(vec_loads)
+                    inside, vec_idx, keys = got[0], got[1 : 1 + runs], got[1 + runs :]
+                    want_keys = [
+                        t * BN + n * SUB_KEYS + keys[slot]
+                        for n in range(N_SUB)
+                        for slot in range(SLOTS)
+                    ]
+                    for slot in range(SLOTS):
+                        self.assertEqual(keys[slot], keys[slot & ~3] + (slot & 3))
+                    self.assertEqual(inside, int((t + 1) * BN <= skv_v), inputs)
+                    self.assertEqual(vec_idx, want_keys[::4], inputs)
+                    got_else = evaluate_int_ops(
+                        b, inputs, else_outputs, top + int_ops(else_ops)
+                    )
+                    want_else = [k if k < skv_v else 0 for k in want_keys]
+                    self.assertEqual(got_else, want_else, inputs)
+
+    def _check_yield_order(self, then_ops, vec_loads):
+        """The k-th yielded value is element ``k % 4`` of run ``k // 4``."""
+        made_by = {r.name: op for op in then_ops for r in op.results}
+        (yield_op,) = [op for op in then_ops if op.name == "scf.yield"]
+        for k, value in enumerate(yield_op.operands):
+            op = made_by[value.name]
+            while op.name != "vector.extract" and op.operands[0].name in made_by:
+                if op.operands[0].name == vec_loads[k // 4].results[0].name:
+                    break
+                op = made_by[op.operands[0].name]
+            self.assertEqual(op.operands[0].name, vec_loads[k // 4].results[0].name)
+
+    def test_apply_multiplies_p_by_the_mask(self):
+        b = IRBuilder("dmask_apply")
+        row = b.param("row", PtrType(F32, "global"))
+        lane, tile, skv = (b.param(n, I32) for n in ("lane", "tile", "skv"))
+        p_in = [[b.param(f"p{n}x{s}", F32) for s in range(16)] for n in range(2)]
+        p_out = apply_dropout_mask_tile(
+            b,
+            row,
+            p_in,
+            tile_key0=b.mul(tile, b.const_i32(64)),
+            slot_key=lambda slot: c_row950(b, lane, slot),
+            sub_keys=32,
+            seqlen_kv=skv,
+        )
+        (branch,) = [op for op in b.kernel.body.ops if op.name == "scf.if_else"]
+        made_by = {r.name: op for op in b.kernel.body.ops for r in op.results}
+        for n in range(2):
+            for s in range(16):
+                op = made_by[p_out[n][s].name]
+                self.assertEqual(op.name, "arith.fmul")
+                self.assertEqual(
+                    [v.name for v in op.operands],
+                    [p_in[n][s].name, branch.results[n * 16 + s].name],
+                )
+
+
+def _mask(shape=(2, 8, 64, 64), **kw):
+    return HostArray(shape, DROPOUT_MASK_DTYPE, **kw)
+
+
+class DropoutMaskLaunchArgsTest(unittest.TestCase):
+    def test_forms(self):
+        mask = _mask()
+        got = dropout_mask_launch_args(
+            True, dropout_mask=mask, dropout_scale=2.5, **_LAUNCH
+        )
+        self.assertEqual(sorted(got), sorted(MASK_PARAM_NAMES))
+        self.assertIs(got["dropout_mask"], mask)
+        self.assertEqual(
+            [got[f"dropout_mask_stride_{d}"] for d in "bhq"], [8 * 64 * 64, 64 * 64, 64]
+        )
+        self.assertIsNone(got["dropout_scale_ptr"])  # packed as a null pointer
+        self.assertEqual(got["dropout_scale"], 2.5)
+        # Batch and head broadcast read one plane (stride 0); free strides pass.
+        scale = HostArray((1,), "fp32")
+        wide = _mask((1, 1, 64, 64), strides=(0, 7, 100, 1))
+        got = dropout_mask_launch_args(
+            True, dropout_mask=wide, dropout_scale=scale, **_LAUNCH
+        )
+        self.assertEqual([got[f"dropout_mask_stride_{d}"] for d in "bhq"], [0, 0, 100])
+        self.assertIs(got["dropout_scale_ptr"], scale)
+        self.assertEqual(got["dropout_scale"], 0.0)
+        self.assertEqual(
+            dropout_mask_launch_args(
+                False, dropout_mask=None, dropout_scale=None, **_LAUNCH
+            ),
+            {},
+        )
+
+    def test_refusals(self):
+        def call(enabled=True, mask=None, scale=1.25, mask_shape=(2, 8, 64, 64)):
+            return dropout_mask_launch_args(
+                enabled,
+                dropout_mask=_mask() if mask is None else mask,
+                dropout_scale=scale,
+                q=_LAUNCH["q"],
+                mask_shape=mask_shape,
+            )
+
+        cases = [
+            (
+                dict(enabled=False),
+                r"^dropout_mask, dropout_scale provided but the dropout mask is off$",
+            ),
+            (
+                dict(scale=None),
+                r"^the dropout mask requires dropout_mask and dropout_scale$",
+            ),
+            (
+                dict(mask=HostArray((2, 8, 64, 64), "bf16")),
+                r"^dropout_mask must have dtype fp32, got bf16$",
+            ),
+            (dict(mask=_mask((2, 8, 64))), re.escape("dropout_mask shape (2, 8, 64)")),
+            (
+                dict(mask=_mask((2, 4, 64, 64))),
+                re.escape("shape (2, 4, 64, 64) is not"),
+            ),
+            (
+                dict(mask=_mask((2, 8, 64, 63))),
+                re.escape("shape (2, 8, 64, 63) is not"),
+            ),
+            (
+                dict(mask=_mask(strides=(64, 128, 1024, 2))),
+                r"^dropout_mask must have key stride 1, got 2$",
+            ),
+            (
+                dict(mask=_mask(device=1)),
+                r"^dropout_mask must be on the same device as q, got device 1 and 0$",
+            ),
+            (
+                dict(mask=_mask((1, 1, 64, 64), strides=(0, 0, 1 << 60, 1))),
+                re.escape("reaches past 2**63 bytes"),
+            ),
+            (dict(scale=float("nan")), r"^dropout_scale must be finite, got nan$"),
+            (
+                dict(scale=HostArray((2,), "fp32")),
+                re.escape(
+                    "dropout_scale must be a float32 array of one element, got fp32 of shape (2,)"
+                ),
+            ),
+            (
+                dict(scale=HostArray((1,), "fp32", device=None)),
+                r"^dropout_scale must be in device memory$",
+            ),
+        ]
+        for kw, msg in cases:
+            with self.subTest(**{k: repr(v) for k, v in kw.items()}):
+                with self.assertRaisesRegex(ValueError, msg):
+                    call(**kw)
+        with self.assertRaisesRegex(TypeError, "got bool"):
+            call(scale=True)
 
 
 if __name__ == "__main__":

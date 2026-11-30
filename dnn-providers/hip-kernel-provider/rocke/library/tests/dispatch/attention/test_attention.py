@@ -27,7 +27,7 @@ from dispatch.attention.common import ATTENTION_FEATURES
 # whose kernels write LSE (dense, RDNA WMMA, ``attention_unified_2d``,
 # ``attention_unified_3d`` and every unified tuning candidate except the gfx942
 # 4-warp GQA one) declare it, so every other candidate must keep declining it.
-# ``dropout`` follows the same pattern: the gfx942/gfx950 dense candidates,
+# ``dropout`` and ``dropout_mask`` follow the same pattern: the gfx942/gfx950 dense candidates,
 # ``attention_unified_2d`` and the gfx942/gfx950 tiled 2D tuning candidates
 # except the 4-warp GQA and non-transposed 32x32 ones.
 # The generated tuning candidates are not in this map; their feature set is
@@ -36,6 +36,7 @@ _GFX950_DENSE_FEATURES = {
     "band",
     "causal",
     "dropout",
+    "dropout_mask",
     "full_attention",
     "layout_dense",
     "lse",
@@ -86,6 +87,7 @@ EXPECTED_FEATURES = {
         "layout_paged",
         "lse",
         "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -95,6 +97,7 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "lse",
         "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -104,6 +107,7 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "lse",
         "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -113,6 +117,7 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "lse",
         "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -122,6 +127,7 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "lse",
         "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -156,6 +162,7 @@ EXPECTED_FEATURES = {
         "sliding_window",
         "lse",
         "dropout",
+        "dropout_mask",
     },
     "attention_unified_3d": {
         "band",
@@ -314,6 +321,7 @@ _REQUEST_BOOL_FLAGS = (
     "runtime_head_dims",
     "dense_q",
     "seqused_q",
+    "dropout_mask",
 )
 
 
@@ -635,7 +643,7 @@ class TestAttentionDispatch(unittest.TestCase):
                 set() if "_u2d_gfx942_4warp_" in candidate.name else {"lse"}
             )
             if any(body in candidate.name for body in dropout_bodies):
-                expected.add("dropout")
+                expected |= {"dropout", "dropout_mask"}
             with self.subTest(candidate=candidate.name):
                 self.assertEqual(set(candidate.capability.supports_features), expected)
 

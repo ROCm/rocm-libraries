@@ -35,8 +35,11 @@ def _signed(v: int, bits: int) -> int:
     return v - (1 << bits) if v >= (1 << (bits - 1)) else v
 
 
-def evaluate_int_ops(builder, inputs: Mapping[str, object], outputs: Iterable) -> list:
-    """Run ``builder.kernel.body.ops`` (no regions) and return the values of ``outputs``.
+def evaluate_int_ops(
+    builder, inputs: Mapping[str, object], outputs: Iterable, ops=None
+) -> list:
+    """Run ``ops`` (default ``builder.kernel.body.ops``; no regions) and return
+    the values of ``outputs``.
 
     ``inputs`` maps parameter names (with or without the leading ``%``) to ints,
     taken mod ``2**bits`` of the parameter's type (so a negative i32 is its u32
@@ -56,7 +59,7 @@ def evaluate_int_ops(builder, inputs: Mapping[str, object], outputs: Iterable) -
     def val(v):
         return env[v.name]
 
-    for op in builder.kernel.body.ops:
+    for op in builder.kernel.body.ops if ops is None else ops:
         if op.name == "func.return":
             continue
         if op.regions:
@@ -111,6 +114,8 @@ def evaluate_int_ops(builder, inputs: Mapping[str, object], outputs: Iterable) -
             for i in range(32):
                 idx = ((a >> i) & 1) << 2 | ((c >> i) & 1) << 1 | ((d >> i) & 1)
                 out |= ((t >> idx) & 1) << i
+        elif op.name == "arith.smin":
+            out = min(_signed(a, bits), _signed(c, bits)) & mask
         elif op.name == "arith.umul_hi_i32":
             out = (a * c) >> 32
         elif op.name == "arith.zext":

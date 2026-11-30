@@ -807,6 +807,11 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
         for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
             ctx->rcp_l[r] = rocke_b_fmul(b, ctx->rcp_l[r], ctx->drop.scale);
     }
+    if(ctx->spec->dropout_mask)
+    {
+        for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
+            ctx->rcp_l[r] = rocke_b_fmul(b, ctx->rcp_l[r], ctx->dmask.scale);
+    }
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
         ctx->l_zero[r] = rocke_b_fcmp(b, "oeq", ctx->l_final[r], ctx->zero_f);
 
@@ -858,6 +863,8 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             inv_l_t = rocke_b_rcp(b, ctx->l_final[0]);
             if(ctx->spec->dropout)
                 inv_l_t = rocke_b_fmul(b, inv_l_t, ctx->drop.scale);
+            if(ctx->spec->dropout_mask)
+                inv_l_t = rocke_b_fmul(b, inv_l_t, ctx->dmask.scale);
             l_zero_t = rocke_b_fcmp(b, "oeq", ctx->l_final[0], ctx->zero_f);
             if(ctx->spec->emit_lse)
             {

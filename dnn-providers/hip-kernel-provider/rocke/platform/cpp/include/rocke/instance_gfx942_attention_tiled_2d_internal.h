@@ -191,6 +191,8 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_dropout_state_t drop;
     rocke_value_t* drop_max_sq;
     rocke_value_t* drop_max_sk;
+    /* spec->dropout_mask only: the mask pointer, strides and resolved scale. */
+    rocke_dropout_mask_state_t dmask;
 
     /* ---- grid ids + wave decomposition (lines 1371-1388) ---- */
     rocke_value_t* q_block_global_idx;
@@ -284,6 +286,9 @@ typedef struct rocke_gfx942_attn2d_build_ctx
      * body's S^T column (Python drop_rows). */
     rocke_value_t* drop_rows[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE / 4][2];
     int drop_rows_count;
+    /* spec->dropout_mask only: mask row pointers, one per 16x16 C slot or one
+     * for the transposed 32x32x8 body's S^T column (Python dmask_rows). */
+    rocke_value_t* dmask_rows[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
 
     /* ---- SSA constants (lines 1891-1912) ---- */
     rocke_value_t* zero_f;

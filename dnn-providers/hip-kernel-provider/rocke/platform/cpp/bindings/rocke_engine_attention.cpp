@@ -870,6 +870,7 @@ rocke_attention_tiled_2d_spec_t t2d_build(const py::dict& d, Store& st)
     s.emit_lse = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "emit_lse", s.emit_lse);
     s.lse_head_major = t2d_lse_head_major(d);
     s.dropout = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout", s.dropout);
+    s.dropout_mask = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout_mask", s.dropout_mask);
     /* Every other field the C struct shares with the Python spec. A field left
      * out here silently keeps its C default, so the native builder would build
      * a different kernel (e.g. gfx942 x8 transposed specs fail validation
@@ -1103,6 +1104,7 @@ rocke_attention_tiled_2d_spec_t fkv_build(const py::dict& d, Store& st)
     s.emit_lse = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "emit_lse", s.emit_lse);
     s.lse_head_major = t2d_lse_head_major(d);
     s.dropout = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout", s.dropout);
+    s.dropout_mask = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout_mask", s.dropout_mask);
     std::string v;
     if(a_str(d, "dtype", v))
         s.dtype = st.keep(v);
@@ -1477,7 +1479,7 @@ void reg3(py::module_& m,
 
 /* Refuse a problem that sets a UnifiedAttentionProblem field the C struct has no
  * member for, where the field changes the Python gfx950 tiled-2D spec: additive
- * bias (selector gates and spec field), the LSE output, dropout, a pinned
+ * bias (selector gates and spec field), the LSE output, dropout (drawn or by mask), a pinned
  * waves_per_eu, and the top-left / right-bounded mask. Dropping one would run the C++ selector on a
  * different problem than the Python one and return a different spec without
  * saying so. A field left at its default carries no information and is accepted.
@@ -1487,7 +1489,7 @@ void reg3(py::module_& m,
 static void require_c_representable_problem(const py::dict& d)
 {
     std::vector<std::string> unsupported;
-    for(const char* flag : {"emit_lse", "dropout", "use_additive_bias"})
+    for(const char* flag : {"emit_lse", "dropout", "dropout_mask", "use_additive_bias"})
     {
         if(dict_spec_flag(d, PROBLEM_OWNER, flag, false))
             unsupported.push_back(std::string(flag) + "=True");
@@ -1583,6 +1585,7 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     if(s.lse_head_major)
         d["lse_layout"] = "head_major";
     d["dropout"] = s.dropout;
+    d["dropout_mask"] = s.dropout_mask;
     return d;
 }
 

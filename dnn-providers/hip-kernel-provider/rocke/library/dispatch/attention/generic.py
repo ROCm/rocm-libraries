@@ -36,6 +36,7 @@ from rocke.dispatch.core import (
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_FEATURES,
+    DROPOUT_FEATURES,
     UNIFIED_BLOCK_SIZES,
     UNIFIED_DTYPES,
     UNIFIED_HEAD_SIZES,
@@ -77,11 +78,12 @@ _UNIFIED_CAPABILITY = Capability(
 _UNIFIED_LSE_CAPABILITY = dataclasses.replace(
     _UNIFIED_CAPABILITY, supports_features=ATTENTION_FEATURES | {"lse"}
 )
-# Dropout exists on the tiled 2D path only; its gate refuses the arches without it.
+# Dropout (Philox or mask) exists on the tiled 2D path only; its gate refuses
+# the arches without it.
 _UNIFIED_PATH_CAPABILITY = {
     "2d": dataclasses.replace(
         _UNIFIED_CAPABILITY,
-        supports_features=ATTENTION_FEATURES | {"lse", "dropout"},
+        supports_features=ATTENTION_FEATURES | {"lse"} | DROPOUT_FEATURES,
     ),
     "3d": _UNIFIED_LSE_CAPABILITY,
 }
@@ -122,7 +124,7 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
         routed = problem.select_path(req.arch)
         if path != routed and path != select_auto_path(problem, req.arch):
             return False, f"problem routes to {routed!r} path, not {path!r}"
-        if problem.emit_lse or problem.dropout:
+        if problem.emit_lse or problem.dropout or problem.dropout_mask:
             ok, why = unified_lse_path_gate(path)(problem, arch=req.arch)
             if not ok:
                 return False, why
@@ -148,6 +150,7 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
             sliding_window=problem.sliding_window,
             emit_lse=problem.emit_lse,
             dropout=problem.dropout,
+            dropout_mask=problem.dropout_mask,
         )
 
     candidate = KernelCandidate(
