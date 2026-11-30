@@ -689,9 +689,9 @@ TEST_F(RegisterAllocationPassTest, OnlyAllocateBringsAnOutOfReachScaleOperandBac
     EXPECT_LT(allocated->assignmentOf(outOfReach).idx, kVgprBankSize) << allocated->toString();
 }
 
-TEST_F(RegisterAllocationPassTest, AutoAllocatesAnOutOfReachScaleOperandBeforeTryingToHoldIt) {
-    // Hold refuses this kernel, so Auto has to reach the colouring through
-    // its first attempt, and the report says the treatment was found by trying.
+TEST_F(RegisterAllocationPassTest, AutoAllocatesAnOutOfReachScaleOperandWhenHoldingItIsRefused) {
+    // Hold refuses this kernel, so Auto reaches the colouring through its
+    // second attempt, and the report says why it needed one.
     BasicBlock* entry = block("entry");
     StinkyInstruction* wmma = outOfReachScaleOperand(*func, entry);
     ASSERT_TRUE(liftForAllocation(*func));
@@ -708,7 +708,9 @@ TEST_F(RegisterAllocationPassTest, AutoAllocatesAnOutOfReachScaleOperandBeforeTr
     ASSERT_TRUE(result.hasValue()) << result.getError();
     EXPECT_LT(result->assignmentOf(outOfReach).idx, kVgprBankSize) << result->toString();
     EXPECT_TRUE(contains(report, "unbankable[auto allocated")) << report;
-    EXPECT_FALSE(contains(report, "was refused")) << report;
+    EXPECT_TRUE(contains(report, "allocated them because the hold attempt was refused: "))
+        << report;
+    EXPECT_TRUE(contains(report, "v300")) << report;
 }
 
 namespace {
@@ -783,7 +785,9 @@ std::string runPassCapturingRemarks(Function& func, RegisterAllocationOptions op
 
 }  // namespace
 
-TEST_F(RegisterAllocationPassTest, AutoHoldsTheScaleOperandsWhenAllocatingThemIsRefused) {
+TEST_F(RegisterAllocationPassTest, AutoHoldsTheScaleOperandsFirst) {
+    // The shape of the bank-0 conflict, which Allocate refuses: Auto holds
+    // first, so it colours on its first attempt and says nothing was refused.
     BasicBlock* entry = block("entry");
     inReachScaleOperand(*func, entry);
     const std::string before = physicalIR(*func);
@@ -798,14 +802,10 @@ TEST_F(RegisterAllocationPassTest, AutoHoldsTheScaleOperandsWhenAllocatingThemIs
     Expected<AllocationResult> result = allocateRegisters(*func, allocator, options, &report);
 
     ASSERT_TRUE(result.hasValue()) << result.getError();
-    EXPECT_EQ(allocator.attempts, 2);
+    EXPECT_EQ(allocator.attempts, 1);
     EXPECT_TRUE(contains(report, "unbankable[auto held v130:131 v140:141]")) << report;
-    EXPECT_TRUE(contains(report,
-                         "held them because the allocate attempt was refused: no room under the "
-                         "ceiling"))
-        << report;
-    // The refused attempt changed nothing; the identity colouring that won
-    // was applied once.
+    EXPECT_FALSE(contains(report, "was refused")) << report;
+    // The identity colouring that won was applied once.
     EXPECT_FALSE(func->hasAttachedSSA());
     EXPECT_EQ(physicalIR(*func), before);
 }
@@ -837,8 +837,8 @@ TEST_F(RegisterAllocationPassTest, AutoNamesBothRefusalsWhenNeitherColours) {
     ASSERT_TRUE(result.hasError());
     EXPECT_EQ(allocator.attempts, 2);
     EXPECT_EQ(result.getError(),
-              "@kernel: refused whether the operands that cannot name a bank are allocated or "
-              "held\n  allocate: refused\n  hold: refused");
+              "@kernel: refused whether the operands that cannot name a bank are held or "
+              "allocated\n  hold: refused\n  allocate: refused");
 }
 
 TEST_F(RegisterAllocationPassTest, EachAttemptWritesItsOwnPlacementTable) {
@@ -852,8 +852,8 @@ TEST_F(RegisterAllocationPassTest, EachAttemptWritesItsOwnPlacementTable) {
     ASSERT_TRUE(allocateRegisters(*func, allocator, options).hasError());
 
     EXPECT_EQ(allocator.dumpPaths,
-              (std::vector<std::string>{"dump/blocks.always-refuses.allocate.tsv",
-                                        "dump/blocks.always-refuses.hold.tsv"}));
+              (std::vector<std::string>{"dump/blocks.always-refuses.hold.tsv",
+                                        "dump/blocks.always-refuses.allocate.tsv"}));
 }
 
 TEST_F(RegisterAllocationPassTest, AutoIsOneAttemptWhenNoOperandIsUnbankable) {
