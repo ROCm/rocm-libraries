@@ -34,7 +34,6 @@
 
 #include <array>
 #include <cstring>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -66,8 +65,7 @@ inline HipEventPtr make_hip_event()
 ///     error reported anywhere.
 ///
 /// Note this bounds the number of WORK-ITEMS per dimension, not the number of
-/// workgroups; the Y/Z workgroup-count limit of some architectures is checked separately by
-/// CheckWorkgroupCount().
+/// workgroups. It does not validate the architecture-specific Y/Z workgroup-count limits.
 ///
 /// \param gdims Global work size, in work-items (already gridDim * blockDim).
 /// \param name Kernel name, used in the exception message.
@@ -85,30 +83,6 @@ MIOPEN_INTERNALS_EXPORT void ValidateGlobalWorkSize(const std::array<size_t, 3>&
 ///     workgroups run nothing and 70000 run only the first 4464.
 /// Returns std::numeric_limits<size_t>::max() for architectures without such a limit.
 MIOPEN_INTERNALS_EXPORT size_t GetMaxWorkgroupsYZ(const std::string& gcn_arch_name);
-
-/// \param gdims Global work size, in work-items.
-/// \param ldims Local work size (workgroup size), in work-items.
-/// \param name Kernel name, used in the exception message.
-/// \param max_workgroups_yz Largest allowed Y and Z workgroup count.
-/// \throws miopen::Exception if the Y or Z workgroup count exceeds \p max_workgroups_yz.
-MIOPEN_INTERNALS_EXPORT void CheckWorkgroupCount(const std::array<size_t, 3>& gdims,
-                                                 const std::array<size_t, 3>& ldims,
-                                                 const std::string& name,
-                                                 size_t max_workgroups_yz);
-
-/// The checks every kernel launch must pass: ValidateGlobalWorkSize(), then CheckWorkgroupCount()
-/// with the limit \p get_max_workgroups_yz returns. The limit is only requested for grids above the
-/// smallest limit of any architecture, so small launches need no device query.
-MIOPEN_INTERNALS_EXPORT void ValidateLaunch(const std::array<size_t, 3>& gdims,
-                                            const std::array<size_t, 3>& ldims,
-                                            const std::string& name,
-                                            const std::function<size_t()>& get_max_workgroups_yz);
-
-/// ValidateLaunch() with the limit of the device that runs \p stream.
-MIOPEN_INTERNALS_EXPORT void ValidateLaunch(const std::array<size_t, 3>& gdims,
-                                            const std::array<size_t, 3>& ldims,
-                                            const std::string& name,
-                                            hipStream_t stream);
 
 struct HipEventProfiler
 {
