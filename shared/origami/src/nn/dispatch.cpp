@@ -40,7 +40,7 @@ class TilewrightRecommender final : public IRecommender {
       : handle_(handle), model_(std::move(model)) {}
 
   model_info_t info() const override {
-    if (const model_info_t* registered = nn::model_info(handle_)) {
+    if (std::optional<model_info_t> registered = nn::model_info(handle_)) {
       return *registered;
     }
     model_info_t fallback;
@@ -86,8 +86,7 @@ std::optional<std::vector<prediction_result_t>> try_rank_with_model(
   if (handle < 0) return std::nullopt;
 
   // One lookup, taken before ranking. The registry only stores tilewright payloads, so a
-  // non-null payload implies the tilewright backend. Avoids model_info(), whose pointer can
-  // dangle after a concurrent unload.
+  // non-null payload implies the tilewright backend.
   std::shared_ptr<const twrec::detail::LoadedModel> model = model_payload(handle);
   if (model == nullptr) return std::nullopt;
 

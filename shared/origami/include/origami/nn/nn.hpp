@@ -34,6 +34,7 @@
 #include "origami/types.hpp"
 #include "origami/origami_export.h"
 
+#include <optional>
 #include <string>
 
 namespace origami::nn {
@@ -55,7 +56,9 @@ ORIGAMI_EXPORT bool nn_inference_requested(inference_mode_t requested = inferenc
 
 ORIGAMI_EXPORT void unload_model(model_handle_t handle);
 
-ORIGAMI_EXPORT const model_info_t* model_info(model_handle_t handle);
+/// Copy of the registered info for `handle`, or nullopt if it is not loaded. Returned by value so
+/// it stays valid if the handle is unloaded afterwards, on this thread or another.
+ORIGAMI_EXPORT std::optional<model_info_t> model_info(model_handle_t handle);
 
 ORIGAMI_EXPORT void set_default_model(model_handle_t handle);
 

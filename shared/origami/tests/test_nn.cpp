@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -412,8 +413,8 @@ TEST_CASE("NN: load_models_for_logic loads gfx950 tilewright weights", "[nn][til
   const auto models = origami::nn::load_models_for_logic(logic_stem, weights_dir);
   REQUIRE(models.tilewright >= 0);
 
-  const origami::nn::model_info_t* info = origami::nn::model_info(models.tilewright);
-  REQUIRE(info != nullptr);
+  const std::optional<origami::nn::model_info_t> info = origami::nn::model_info(models.tilewright);
+  REQUIRE(info.has_value());
   REQUIRE(info->backend == origami::nn::backend_id_t::tilewright_v1);
   REQUIRE(info->arch == "gfx950");
   REQUIRE(info->features.feature_names_hash ==
@@ -647,14 +648,29 @@ TEST_CASE("NN: is_kernel_feasible cache-hint gate", "[nn]") {
   REQUIRE(origami::nn::filter::is_kernel_feasible(problem, hardware, good_hints) == true);
 }
 
+TEST_CASE("NN: model_info is a copy that outlives unload_model", "[nn][tilewright]") {
+  const origami::nn::model_handle_t handle =
+      origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR).tilewright;
+  REQUIRE(handle >= 0);
+
+  const std::optional<origami::nn::model_info_t> info = origami::nn::model_info(handle);
+  REQUIRE(info.has_value());
+  origami::nn::unload_model(handle);
+
+  // The registry entry is gone, but the copy is still valid.
+  REQUIRE_FALSE(origami::nn::model_info(handle).has_value());
+  REQUIRE(info->arch == "gfx950");
+  REQUIRE(info->backend == origami::nn::backend_id_t::tilewright_v1);
+}
+
 TEST_CASE("NN: unload_model releases model info and payload", "[nn][tilewright]") {
   const origami::nn::model_handle_t handle =
       origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR).tilewright;
   REQUIRE(handle >= 0);
-  REQUIRE(origami::nn::model_info(handle) != nullptr);
+  REQUIRE(origami::nn::model_info(handle).has_value());
 
   origami::nn::unload_model(handle);
-  REQUIRE(origami::nn::model_info(handle) == nullptr);
+  REQUIRE_FALSE(origami::nn::model_info(handle).has_value());
 
   const auto hardware                    = make_hardware(950);
   const auto problem                     = make_problem(1024, 3072, 2048);
@@ -699,7 +715,7 @@ TEST_CASE("NN: unload_model while ranking is in flight", "[nn][tilewright]") {
   stop.store(true);
   ranker.join();
 
-  REQUIRE(origami::nn::model_info(handle) == nullptr);
+  REQUIRE_FALSE(origami::nn::model_info(handle).has_value());
 }
 
 // The tests below use the checked-in fixture, so they run on any machine. The fixture's score is
@@ -710,8 +726,8 @@ TEST_CASE("NN fixture: loads through the index and reports its structure", "[nn]
   const FixtureModel fixture;
   REQUIRE(fixture.handle() >= 0);
 
-  const origami::nn::model_info_t* info = origami::nn::model_info(fixture.handle());
-  REQUIRE(info != nullptr);
+  const std::optional<origami::nn::model_info_t> info = origami::nn::model_info(fixture.handle());
+  REQUIRE(info.has_value());
   REQUIRE(info->backend == origami::nn::backend_id_t::tilewright_v1);
   REQUIRE(info->arch == "gfx950");
   REQUIRE(info->features.feature_names_hash ==

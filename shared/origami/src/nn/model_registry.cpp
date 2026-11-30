@@ -226,12 +226,12 @@ void unload_model(model_handle_t handle) {
   if (g_default_es == handle) g_default_es = invalid_handle;
 }
 
-const model_info_t* model_info(model_handle_t handle) {
-  if (handle < 0) return nullptr;
+std::optional<model_info_t> model_info(model_handle_t handle) {
+  if (handle < 0) return std::nullopt;
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto it = g_infos.find(handle);
-  if (it == g_infos.end()) return nullptr;
-  return &it->second;
+  if (it == g_infos.end()) return std::nullopt;
+  return it->second;
 }
 
 void set_default_model(model_handle_t handle) {
