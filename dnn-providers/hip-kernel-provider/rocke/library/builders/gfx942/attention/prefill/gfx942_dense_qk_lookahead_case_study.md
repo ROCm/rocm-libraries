@@ -99,6 +99,12 @@ not a power of two ≥ 64) are recorded as refused and not timed.
 
 #### Staged sweep methodology
 
+The sweep is
+[`benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py`](../../../../benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py).
+Its subcommands run in order per workload: `staged` (stage 1, the search below), `ok` (the stage-1 rows that
+ran, passed the FP32 check and were fully timed), `stage2` (the re-time), then `table` / `update` (the table
+below). The commands are under Reproduce, in [Shape-by-shape kernel identity](#shape-by-shape-kernel-identity).
+
 For each workload and each T value, an exhaustive block coordinate descent:
 
 | Stage | Procedure |
@@ -109,6 +115,9 @@ For each workload and each T value, an exhaustive block coordinate descent:
 | **SWE** | Time every combination of SWE, with L and S1 at the current best. |
 | **Repeat** | Repeat L → S1 → SWE until a full pass changes nothing (at most 4 passes). |
 | **Stage 2** | Re-time the workload's 8 fastest distinct configurations (across all T) together with the baseline. |
+
+Exceptions: B=1 S=4096 (both Hkv) and the first two T values of B=1 S=8192 Hkv=16 ran without the warm start and
+without the early stop (see Reproduce).
 
 No combination inside a block is pruned; each block is searched again with the other blocks at their current best,
 so a value that only helps in combination with another block's value is found.
@@ -142,14 +151,14 @@ check (`max|err|` 1.3e-3 to 2.1e-3 across workloads; winner and baseline equal a
 | 1 | 1024 | 16 | **+26.7%** | 21.1% | 1.267× (1.263–1.267) | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2_kdb1_vpf1_krowpad12_iglp1_prio1_dsplit` |
 | 1 | 2048 | 8 | **+18.2%** | 15.4% | 1.182× (1.176–1.183) | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_bthkvmin_gfx942_wpe1_kdb1_vpf1_krowpad4_vrowpad8_vswz0_pvkmaj_dsplit` |
 | 1 | 2048 | 16 | **+16.3%** | 14.0% | 1.163× (1.160–1.163) | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_persist304_hqminswz_gfx942_wpe2_kdb1_vpf1_iglp1_dsplit` |
-| 1 | 4096 | 8 | **+13.3%** | 11.8% | 1.133× (1.133–1.136) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe3_kdb1_vpf1_krowpad4_pvkmaj_fence2_dsplit` |
+| 1 | 4096 | 8 | **+14.0%** | 12.3% | 1.140× (1.136–1.140) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe1_kdb1_vpf1_krowpad12_pvkmaj_fence2_dsplit` |
 | 1 | 4096 | 16 | **+14.0%** | 12.3% | 1.140× (1.137–1.140) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe3_kdb1_vpf1_krowpad12_pvkmaj_fence2_dsplit` |
-| 1 | 8192 | 8 | _skipped_ | _skipped_ | _skipped_ | _skipped_ | _skipped_ |
 | 1 | 8192 | 16 | **+14.4%** | 12.6% | 1.144× (1.144–1.147) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe3_kdb1_vpf1_krowpad4_pvkmaj_fence1_dsplit` |
 | 1 | 16384 | 8 | **+13.5%** | 11.9% | 1.135× (1.134–1.136) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_bthkvmin_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hqminswz_gfx942_wpe2_kdb1_vpf1_krowpad4_fence1_dsplit` |
-| 16 | 4096 | 8 | _skipped_ | _skipped_ | _skipped_ | _skipped_ | _skipped_ |
 | 16 | 4096 | 16 | **+17.9%** | 15.2% | 1.179× (1.179–1.180) | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_gfx942_wpe2` | `rocke_attention_dense_d128_bn64_bf16_causal_lazyrs_persist304_hkvmaj_gfx942_wpe2_kdb1_vpf1_krowpad12_fence2_dsplit` |
-| 16 | 8192 | 8 | _skipped_ | _skipped_ | _skipped_ | _skipped_ | _skipped_ |
+
+Skipped due to compute constraints: B=1 S=8192 Hkv=8, B=16 S=4096 Hkv=8 and B=16 S=8192 Hkv=8. They have no
+Step-0 winner, and the "vs Step-0 winner" column in Results is blank for them.
 
 ## Optimization 1: QK lookahead (`qk_lookahead=True`)
 
@@ -188,9 +197,26 @@ fill the 64 KiB LDS.
 QK and PV are emitted as generators that yield after each MFMA. After every
 MFMA, the body emits one fenced chunk of independent VALU/LDS work: max, mask,
 `alpha`, O rescale, exp, P pack, the V(j+1) load and store, or a K DMA row. Chunk
-sizes come from a fixed per-operation issue-cycle estimate. No two MFMAs are
-emitted back to back. The estimate decides only where work goes, not what work
-is done.
+sizes come from per-operation issue-cycle estimates read from the compiled ISA.
+Each chunk's fixed work (its K reads, V(j+1) loads and stores, K DMA rows and
+their SALU) counts against the chunk's share, so its VALU gets what is left. No
+two MFMAs are emitted back to back. The estimate decides only where work goes,
+not what work is done.
+
+A deadline-first scheduler (`_DeadlinePacer`) places the units:
+
+- every `v_exp` goes right after an MFMA, at most one per chunk, in the order
+  MFMA → memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the
+  V(j+1) store chunks take no exp; a chunk that reads V takes one only when it is
+  due;
+- the bf16 rounding of P (3-source VALU) goes as late as its pack allows;
+- each pack's V^T read address and the next K DMA row's offset are built one
+  chunk before their use;
+- at tile start, row-max VALU is placed before MFMA 1, over the wait for the
+  first K read.
+
+K and V^T LDS addresses are built from byte offsets, so the per-read swizzle XOR
+needs no shift of its own.
 
 In QK, the two key subtiles alternate, so consecutive MFMAs never depend on each
 other. Each still accumulates in order, so the scores match the non-pipelined
@@ -297,7 +323,7 @@ other binary in the table is 512 threads/WG.
 | Arm | VGPR | AGPR | SGPR | VGPR / SGPR spills | Scratch | LDS bytes | waves/SIMD | `v_mfma` | `ds_read` | `ds_write` | `buffer_load` | `s_barrier` | `s_waitcnt` | VALU | SALU |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | gfx942_dense default | 220 | 0 | 45 | 0 / 0 | 0 B | 33792 | 2 | 64 | 32 | 8 | 8 | 3 | 31 | 1125 | 437 |
-| `qk_lookahead` | 250 | 0 | 96 | 0 / 0 | 0 B | 65536 | 2 | 192 | 120 | 48 | 24 | 6 | 105 | 1947 | 726 |
+| `qk_lookahead` | 244 | 0 | 95 | 0 / 0 | 0 B | 65536 | 2 | 192 | 120 | 48 | 24 | 6 | 102 | 1865 | 700 |
 
 Both arms are spill-free with 0 B scratch on all twelve shapes. `qk_lookahead`
 uses the whole 64 KiB LDS: two K slots and two V^T slots (1a, 1d). Each tile loop
@@ -313,10 +339,16 @@ All workloads are BF16, Hq=32, D=128, causal, Sq = Skv = S, on gfx942 (304 CUs).
 |---|---|---|---|---|
 | gfx942_dense default | `attention_tuning_spec(req, "gfx942_dense", knobs={})`: the candidate's tuned default spec (spec_id pinned, no knobs) | True | `None` → policy, resolves on (persistent grid) | `auto` |
 | `qk_lookahead` | `attention_tuning_spec(req, "gfx942_dense", knobs=QKLA_KNOBS)` | True | `None` → policy, resolves on | `xcd_local` |
+| Step-0 winner | `dispatch_attention` with `spec_id="gfx942_dense_persist_aot"`, `tuning_id="auto"` and the shape's Step-0 winner knobs as `tuning_knobs`; the resolved kernel name must equal the shape's winning kernel in the Step-0 table, or the run aborts | True | `None` → policy, resolves on (persistent grid) | the candidate's `bt_hkv_minor`, except where the winner pins it: `hq_minor_swz` at B=1 S=2048 Hkv=16 and B=1 S=16384 Hkv=8, `hkv_major` at B=16 S=4096 Hkv=16 |
 | AITER RTNA | `flash_attn_func(q, k, v, causal=True)`: AITER's default kernel selection with its default bf16 output rounding, RTNA (`how_v3_bf16_cvt` left at its default) | — | — | — |
 | AITER RTNE | the same with `how_v3_bf16_cvt=0`: RTNE output rounding, the rounding the rocKE kernels use | — | — | — |
 
 AITER is pinned at commit `97452bc933e571facd206ea01348852ef0c96e97`.
+
+AITER RTNE is the equivalent-work comparison: it rounds the bf16 output the same
+way as both rocKE arms (round to nearest, ties to even). AITER RTNA is AITER's
+default selection, what a caller gets without setting `how_v3_bf16_cvt`; its
+output rounding differs from the rocKE arms'.
 
 ### Speedup of `qk_lookahead`
 
@@ -329,26 +361,26 @@ faster.
 
 | dtype | B | S | Hkv | qk_lookahead vs gfx942_dense default (%) | qk_lookahead vs Step-0 winner (%) | qk_lookahead vs AITER RTNA (%) | qk_lookahead vs AITER RTNE (%) | gfx942_dense default vs AITER RTNA (%) | qk_lookahead vs gfx942_dense default (×, range) | qk_lookahead vs Step-0 winner (×, range) | qk_lookahead vs AITER RTNA (×, range) | qk_lookahead vs AITER RTNE (×, range) | gfx942_dense default vs AITER RTNA (×, range) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
-| bf16 | 1 | 1024 | 8 | +33.9% | +5.7% | +32.6% | +39.8% | −0.7% | 1.339× (1.311–1.353) | 1.057× (1.054–1.057) | 1.326× (1.320–1.344) | 1.398× (1.394–1.422) | 0.993× (0.990–1.007) |
-| bf16 | 1 | 1024 | 16 | +36.5% | +6.9% | +34.2% | +41.7% | −1.6% | 1.365× (1.354–1.374) | 1.069× (1.069–1.071) | 1.342× (1.333–1.346) | 1.417× (1.411–1.431) | 0.984× (0.977–0.986) |
-| bf16 | 1 | 2048 | 8 | +30.0% | +10.1% | +8.8% | +13.7% | −15.7% | 1.300× (1.288–1.307) | 1.101× (1.097–1.102) | 1.088× (1.086–1.097) | 1.137× (1.136–1.147) | 0.843× (0.831–0.845) |
-| bf16 | 1 | 2048 | 16 | +33.6% | +13.6% | +10.3% | +13.7% | −18.0% | 1.336× (1.324–1.346) | 1.136× (1.134–1.136) | 1.103× (1.078–1.104) | 1.137× (1.121–1.145) | 0.820× (0.814–0.826) |
-| bf16 | 1 | 4096 | 8 | +35.9% | +22.3% | +4.7% | +8.1% | −22.9% | 1.359× (1.354–1.364) | 1.223× (1.221–1.228) | 1.047× (1.044–1.051) | 1.081× (1.079–1.087) | 0.771× (0.768–0.773) |
-| bf16 | 1 | 4096 | 16 | +37.3% | +22.1% | +4.2% | +8.0% | −24.1% | 1.373× (1.372–1.376) | 1.221× (1.217–1.223) | 1.042× (1.042–1.044) | 1.080× (1.078–1.083) | 0.759× (0.758–0.759) |
-| bf16 | 1 | 8192 | 8 | +36.3% | _skipped_ | +5.8% | +10.2% | −22.2% | 1.363× (1.357–1.369) | _skipped_ | 1.058× (1.056–1.065) | 1.102× (1.101–1.103) | 0.778× (0.776–0.778) |
-| bf16 | 1 | 8192 | 16 | +36.7% | +19.6% | +5.2% | +9.2% | −23.3% | 1.367× (1.365–1.372) | 1.196× (1.195–1.197) | 1.052× (1.047–1.055) | 1.092× (1.089–1.092) | 0.767× (0.767–0.772) |
-| bf16 | 1 | 16384 | 8 | +46.0% | +25.0% | +13.5% | +19.0% | −22.3% | 1.460× (1.458–1.461) | 1.250× (1.249–1.251) | 1.135× (1.131–1.136) | 1.190× (1.187–1.190) | 0.777× (0.776–0.777) |
-| bf16 | 16 | 4096 | 8 | +29.8% | _skipped_ | +2.3% | +5.8% | −21.2% | 1.298× (1.294–1.301) | _skipped_ | 1.023× (1.020–1.025) | 1.058× (1.057–1.062) | 0.788× (0.788–0.788) |
-| bf16 | 16 | 4096 | 16 | +39.2% | +17.6% | +1.3% | +5.0% | −27.3% | 1.392× (1.386–1.394) | 1.176× (1.174–1.179) | 1.013× (1.008–1.017) | 1.050× (1.046–1.051) | 0.727× (0.727–0.729) |
-| bf16 | 16 | 8192 | 8 | +29.2% | _skipped_ | **−1.7%** | +2.5% | −23.9% | 1.292× (1.288–1.295) | _skipped_ | **0.983×** (0.983–0.984) | 1.025× (1.024–1.025) | 0.761× (0.760–0.763) |
-| **geomean** |  |  |  | **+35.3%** | **+15.7%** (9 shapes) | **+9.6%** | **+14.1%** | **−19.0%** | **1.353×** | **1.157×** (9 shapes) | **1.096×** | **1.141×** | **0.810×** |
+| bf16 | 1 | 1024 | 8 | +37.3% | +9.7% | +41.0% | +47.5% | +2.7% | 1.373× (1.362–1.374) | 1.097× (1.096–1.098) | 1.410× (1.386–1.411) | 1.475× (1.460–1.489) | 1.027× (1.009–1.036) |
+| bf16 | 1 | 1024 | 16 | +38.1% | +10.7% | +37.3% | +45.7% | −0.7% | 1.381× (1.377–1.396) | 1.107× (1.106–1.107) | 1.373× (1.372–1.380) | 1.457× (1.444–1.505) | 0.993× (0.984–1.002) |
+| bf16 | 1 | 2048 | 8 | +33.6% | +11.0% | +12.6% | +18.2% | −15.4% | 1.336× (1.327–1.338) | 1.110× (1.109–1.115) | 1.126× (1.123–1.130) | 1.182× (1.165–1.191) | 0.846× (0.840–0.848) |
+| bf16 | 1 | 2048 | 16 | +37.6% | +15.3% | +12.4% | +16.9% | −19.0% | 1.376× (1.350–1.398) | 1.153× (1.151–1.153) | 1.124× (1.093–1.132) | 1.169× (1.145–1.187) | 0.810× (0.810–0.817) |
+| bf16 | 1 | 4096 | 8 | +38.5% | +26.2% | +7.0% | +11.7% | −23.4% | 1.385× (1.383–1.397) | 1.262× (1.261–1.269) | 1.070× (1.056–1.072) | 1.117× (1.114–1.118) | 0.766× (0.762–0.775) |
+| bf16 | 1 | 4096 | 16 | +40.5% | +26.3% | +5.9% | +10.6% | −24.6% | 1.405× (1.394–1.413) | 1.263× (1.262–1.272) | 1.059× (1.057–1.065) | 1.106× (1.105–1.114) | 0.754× (0.753–0.758) |
+| bf16 | 1 | 8192 | 8 | +39.9% | _skipped_ | +8.6% | +13.2% | −22.4% | 1.399× (1.393–1.402) | _skipped_ | 1.086× (1.085–1.087) | 1.132× (1.126–1.133) | 0.776× (0.775–0.779) |
+| bf16 | 1 | 8192 | 16 | +40.5% | +22.8% | +7.4% | +11.7% | −23.6% | 1.405× (1.402–1.406) | 1.228× (1.227–1.230) | 1.074× (1.071–1.074) | 1.117× (1.115–1.118) | 0.764× (0.762–0.766) |
+| bf16 | 1 | 16384 | 8 | +51.3% | +28.1% | +15.7% | +21.4% | −23.5% | 1.513× (1.507–1.520) | 1.281× (1.281–1.282) | 1.157× (1.157–1.162) | 1.214× (1.213–1.216) | 0.765× (0.765–0.768) |
+| bf16 | 16 | 4096 | 8 | +34.1% | _skipped_ | +4.2% | +8.5% | −22.2% | 1.341× (1.340–1.341) | _skipped_ | 1.042× (1.042–1.043) | 1.085× (1.085–1.087) | 0.778× (0.777–0.778) |
+| bf16 | 16 | 4096 | 16 | +44.0% | +21.6% | +3.6% | +7.9% | −28.0% | 1.440× (1.439–1.441) | 1.216× (1.214–1.216) | 1.036× (1.035–1.036) | 1.079× (1.079–1.079) | 0.720× (0.719–0.720) |
+| bf16 | 16 | 8192 | 8 | +33.2% | _skipped_ | +1.0% | +4.9% | −24.2% | 1.332× (1.331–1.335) | _skipped_ | 1.010× (1.009–1.011) | 1.049× (1.049–1.050) | 0.758× (0.757–0.758) |
+| **geomean** |  |  |  | **+39.0%** | **+18.9%** (9 shapes) | **+12.4%** | **+17.5%** | **−19.2%** | **1.390×** | **1.189×** (9 shapes) | **1.124×** | **1.175×** | **0.808×** |
 
 At these measured configurations only:
 
 - `qk_lookahead` is faster than the gfx942_dense default on all 12 shapes.
 - It is faster than AITER RTNE, the equal-rounding comparison, on all 12 shapes.
-- It is faster than AITER RTNA on 11 of 12 shapes. It is slower at B=16, S=8192,
-  Hkv=8 (0.983×, −1.7%).
+- It is faster than AITER RTNA on all 12 shapes; the smallest margin is at B=16,
+  S=8192, Hkv=8 (1.010×, +1.0%).
 
 ### Correctness
 
@@ -437,13 +469,13 @@ sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
 | Component | Configuration |
 | :--- | :--- |
 | Hardware target | gfx942, 304 CUs |
-| Kernel source SHA-256 | `93aa9938533556141ac650f65970596921bd679d5245048a85ad3da79928f5c4` |
+| Kernel source SHA-256 | `6b6c91eef0dd9c84c66f8fd07973e173aaaf3ab00cb9a0b2f023ce12feaffad2` |
 | Benchmark harness SHA-256 | `0b1bdde3a98a91e8e022c2d940b2f3cf8698a22c4d5a98018ae65046d6dece05` |
 | ROCm stack | 10.0.0 |
 | HIP | `7.15.26333` |
 | Python | `3.12.3` |
 | NumPy | `2.5.5` |
-| Triton | `3.8.0+git4cff872c.rocm10.0.0` |
+| Triton | `3.8.0+amd.rocm7.2.0.git7cb7b059` |
 | PyTorch (AITER arms) | `2.13.0+rocm10.0.0` |
 | AITER | `97452bc933e571facd206ea01348852ef0c96e97` (clean) |
 | ROCKE compiler backend | Python |
@@ -502,3 +534,34 @@ python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py 
 python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --seed 944 --out-dir <dir>/run3
 python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --combine <dir>/run1 <dir>/run2 <dir>/run3
 ```
+
+Step-0 lever sweep: on a `develop` checkout at the commit whose source hashes are listed under
+[Configuration](#configuration), with `dense_step0_lever_sweep.py` from this branch. Per workload, with
+`B`, `H` (`Hkv`) and `S` its shape, tag `b<B>_hq32_hkv<H>_s<S>`, and `<seed>` the
+`staged_<tag>_summary.jsonl` of the workload it is seeded from (table below):
+
+```
+P=library/benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py
+T="256,64,1 256,64,2 256,64,3 256,32,1 256,32,2 256,32,3 128,64,1 128,64,2 128,64,3 128,32,1 128,32,2 128,32,3"
+python $P staged <dir> --batch B --heads 32 --kv-heads H --seqlen S --jobs 20 --one-build \
+    --cut 1.2 --seed-summary <dir>/<seed> --t $T
+python $P ok <dir> --batch B --heads 32 --kv-heads H --seqlen S
+python $P stage2 <dir>/s2_<tag>.json <dir>/staged_<tag>_ok.jsonl --top-k 8
+python $P table <dir>/s0_table.json <dir> 1,2048,8 1,2048,16 1,4096,8 1,4096,16 1,8192,16 1,16384,8 16,4096,16
+python $P update <dir>/s0_table.json <dir>/s0_table_direct.json <dir_direct> 1,1024,8 1,1024,16
+```
+
+| Workload (B, S, Hkv) | Seeded from | Flags that differ from the commands above |
+|---|---|---|
+| 1, 4096, 8 | — | `staged` without `--cut` and `--seed-summary` |
+| 1, 4096, 16 | — | `staged` without `--cut` and `--seed-summary` |
+| 1, 1024, 8 | (1, 4096, 8) | the table row is a second run in `<dir_direct>` with `--direct` on `staged` and `stage2`; the first run (without `--direct`) seeds (1, 2048, 8) |
+| 1, 1024, 16 | (1, 4096, 16) | as (1, 1024, 8); its first run seeds (1, 2048, 16) |
+| 1, 2048, 8 | (1, 1024, 8) | — |
+| 1, 2048, 16 | (1, 1024, 16) | — |
+| 1, 8192, 16 | (1, 4096, 16) | first `staged ... --t 256,64,1 256,64,2` without `--cut` and `--seed-summary`, then `staged ... --resume` with them for the other 10 T values |
+| 1, 16384, 8 | (1, 8192, 16) | first `staged ... --t 256,64,1 256,64,2`, then `staged ... --resume --iters 5` for the other 10 T values |
+| 16, 4096, 16 | (1, 16384, 8) | `staged ... --iters 5` |
+
+The "vs Step-0 winner" column of Results is measured on this branch with
+`python $P compare <dir>/s0_table_direct.json <out>.json`.

@@ -234,6 +234,11 @@ Full-cohort parity and perf are driven by the live harness at
 `benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py` (`--mode all`),
 which is the numeric gate for this kernel — the same role the bench plays on gfx950.
 
+The Step-0 lever sweep for bf16 D128 causal prefill is
+[`benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py`](../../../../benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py)
+(subcommands `staged`, `ok`, `stage2`, `table` / `update`, `compare`); method and commands are in the
+[QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md#staged-sweep-methodology).
+
 `_occupancy_probe.py` is the static resource guard (VGPR / AGPR / spill / LDS, comgr only,
 no GPU): re-run it after any lever change to confirm 0 spill and to see which resource
 is the occupancy limiter.
