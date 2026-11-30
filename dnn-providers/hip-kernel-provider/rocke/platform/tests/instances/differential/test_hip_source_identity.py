@@ -77,6 +77,11 @@ import run_diff
 
 # Emitters that build no kernel, so they have no hip-case output.
 NO_KERNEL_FAMILIES = {
+    "attention_bwd_layout": "prints the backward host decision tables, not a kernel",
+    "attention_bwd_sched": "prints the backward stage tables, not a kernel",
+    "attention_bwd_sched_params": "prints the backward stage tables, not a kernel",
+    "attention_bwd_spec": "prints the backward spec decisions, not a kernel",
+    "attention_bwd_spec_extra": "prints the backward spec decisions, not a kernel",
     "conv_abi": "prints kernel argument lists, not a kernel",
 }
 
@@ -103,6 +108,7 @@ FAMILIES_WITHOUT_HIP_LOWERING = {
     "a target has split wait counters",
     "gfx1151_wmma_fmha_decode": "math.exp2_fast; the bf16 WMMA atoms",
     "gfx1151_wmma_fmha_fwd_v2": "math.exp2_fast; the bf16 WMMA atoms",
+    "gfx942_attention_4warp_gqa": "math.exp2_fast",
     "gfx942_attention_tiled_3d": "math.exp2_fast; tile.readlane",
     "gfx950_attention_tiled_3d": "math.exp2_fast; tile.readlane",
     "xf32_bf16x3_mma": "the emulated XF32 atoms, which only the LLVM path expands",
