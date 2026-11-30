@@ -85,9 +85,10 @@ __device__ __forceinline__ IndexType flattenSpatialIndex(int64_t d, int64_t h, i
     }
 }
 
-extern "C" __global__ void ResampleFwd(const InputType* __restrict__ x,
-                                       OutputType* __restrict__ y,
-                                       IndexType* __restrict__ index)
+extern "C" __global__ void __launch_bounds__(HIP_PLUGIN_RESAMPLE_BLOCK_SIZE)
+    ResampleFwd(const InputType* __restrict__ x,
+                OutputType* __restrict__ y,
+                IndexType* __restrict__ index)
 {
     static_assert(std::is_same<ComputeType, float>::value,
                   "ResampleFwd currently supports float compute type only");

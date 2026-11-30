@@ -23,6 +23,8 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "core/Container.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/resample/ResampleBwdKernel.hpp"
+#include "engines/kernel_ingestor_engine/packs/hip_mlops/resample/ResampleFwdKernel.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/hip_mlops/HipMlopsTestSupport.hpp"
 
@@ -679,12 +681,35 @@ TEST(TestHipMlopsResampleDevice, EachBlockPinnedThroughTheKnobMatchesTheReferenc
     }
 }
 
-// The plan pinned to a block builds that block's kernel. That the block then reaches the
-// launch is not test-visible: the block size is launch geometry rather than a compile option
-// (buildResampleFwdKernel() and buildResampleBwdKernel() give every block the same options, so
-// the module cache cannot tell a pinned block from the default), IngestorKernelCode keeps the
-// geometry private, and every block computes the same result.
-TEST(TestHipMlopsResampleDevice, APinnedBlockBuildsItsKernel)
+/// The compile options the direction's build function gives @p spec's graph on this device
+/// with @p config.
+std::vector<std::string> buildOptions(const ResampleGraph& spec,
+                                      const resample::ResampleConfig& config)
+{
+    return buildOptionsOnThisDevice(
+        buildResampleGraph(spec), [&](const hipdnn_plugin_sdk::ingestor::MatchContext& context) {
+            const auto& node = context.graph.getNodeWrapper(0);
+            const auto& tensorMap = context.graph.getTensorMap();
+            const auto& arch = context.deviceProperties.gcnArchName;
+            if(spec.backward)
+            {
+                const resample::ResampleBwdParams params(
+                    node.attributesAs<data_objects::ResampleBwdAttributes>(),
+                    tensorMap,
+                    node.computeDataType());
+                return std::vector<std::string>(
+                    resample::buildResampleBwdKernel(params, arch, config).options);
+            }
+            const resample::ResampleFwdParams params(
+                node.attributesAs<data_objects::ResampleFwdAttributes>(),
+                tensorMap,
+                node.computeDataType());
+            return std::vector<std::string>(
+                resample::buildResampleFwdKernel(params, arch, config).options);
+        });
+}
+
+TEST(TestHipMlopsResampleDevice, APinnedBlockReachesTheBuild)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -694,7 +719,8 @@ TEST(TestHipMlopsResampleDevice, APinnedBlockBuildsItsKernel)
     {
         SCOPED_TRACE(backward ? "backward" : "forward");
         // Each direction's block furthest from the default 256.
-        const KnobSettings pins = {{"block_size", backward ? 1024 : 128}};
+        const unsigned int block = backward ? 1024 : 128;
+        const KnobSettings pins = {{"block_size", block}};
         const auto spec = directionOf(backward);
         const DeviceBuffer<float> source(elementCount(backward ? OUTPUT_DIMS : INPUT_DIMS),
                                          backward ? dyValues : x);
@@ -712,6 +738,11 @@ TEST(TestHipMlopsResampleDevice, APinnedBlockBuildsItsKernel)
         expectNear(result.read(),
                    backward ? backwardReference(dyValues, spec.mode, {})
                             : forwardReference(x, spec.mode));
+        // The block is a compile option (the kernel's launch bounds), so the pinned block's
+        // program is in the module cache.
+        expectThePinnedConfigurationWasCompiled(engineFor(spec),
+                                                buildOptions(spec, resample::ResampleConfig{block}),
+                                                buildOptions(spec, resample::ResampleConfig{}));
     }
 }
 

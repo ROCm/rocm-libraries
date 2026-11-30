@@ -93,9 +93,10 @@ __device__ __forceinline__ int64_t
     return count;
 }
 
-extern "C" __global__ void ResampleBwd(const DyType* __restrict__ dy,
-                                       const IndexType* __restrict__ index,
-                                       DxType* __restrict__ dx)
+extern "C" __global__ void __launch_bounds__(HIP_PLUGIN_RESAMPLE_BLOCK_SIZE)
+    ResampleBwd(const DyType* __restrict__ dy,
+                const IndexType* __restrict__ index,
+                DxType* __restrict__ dx)
 {
     static_assert(std::is_same<ComputeType, float>::value,
                   "ResampleBwd currently supports float compute type only");

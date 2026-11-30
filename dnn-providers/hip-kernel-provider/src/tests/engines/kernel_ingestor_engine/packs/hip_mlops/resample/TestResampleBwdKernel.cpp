@@ -240,6 +240,11 @@ TEST(TestResampleBwdKernel, BuildTakesTheBlockOfTheConfigAndCoversDx)
     EXPECT_EQ(build.blockSize, 256u);
     EXPECT_EQ(build.gridSize, 1u);
     EXPECT_TRUE(hasOption(build.options, "--offload-arch=gfx942"));
+    EXPECT_TRUE(hasOption(build.options, "-DHIP_PLUGIN_RESAMPLE_BLOCK_SIZE=256"));
+
+    const auto pinned = buildResampleBwdKernel(params, "gfx942", ResampleConfig{1024});
+    EXPECT_EQ(pinned.blockSize, 1024u);
+    EXPECT_TRUE(hasOption(pinned.options, "-DHIP_PLUGIN_RESAMPLE_BLOCK_SIZE=1024"));
 }
 
 TEST(TestResampleBwdKernel, BuildSetsExpectedDefines)
