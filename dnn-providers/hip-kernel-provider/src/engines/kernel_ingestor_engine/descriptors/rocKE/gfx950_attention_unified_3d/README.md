@@ -63,7 +63,7 @@ agree.
 ## Engine estimate (L1)
 
 The UED also binds `predict_engine` for gfx950: the trained `tflops` model
-`3a81fea5-ec9e-41f3-b085-d3c0dc820dc4`, under
+`df0ae1d4-d023-4a51-862d-846bfebdf229`, under
 `heuristics/14daee8f-98ca-491f-9497-c8ad4e7eefac/predict_engine/gfx950/tflops/`
 (`heuristic.uhd.json` in git, `model.bin` in DVC, `model.bin.dvc`). It estimates the engine's
 TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine
