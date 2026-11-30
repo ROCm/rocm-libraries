@@ -436,9 +436,9 @@ def test_per_side_ragged_and_lse_forms():
     # a dense request ignores the multipliers and lse_ragged=False
     dense = _req(ragged_offset_multipliers={"q": 0}, lse_ragged=False)
     assert attn_bwd_support(dense, "gfx942", policy=FULL).ok
-    with pytest.raises(TypeError, match="ragged_offset_multipliers"):
+    with pytest.raises(ValueError, match=r"ragged_offset_multipliers\['q'\]=1.5"):
         _req(ragged_offset_multipliers={"q": 1.5})
-    with pytest.raises(TypeError, match="lse_ragged"):
+    with pytest.raises(ValueError, match="lse_ragged=1, expected a bool"):
         _req(lse_ragged=1)
 
 

@@ -456,7 +456,10 @@ def _freeze_ints(mapping):
     pairs = dict(mapping)
     for k, v in pairs.items():
         if not _is_int(v):
-            raise TypeError(f"ragged_offset_multipliers[{k!r}] must be an int: {v!r}")
+            raise ValueError(
+                "ragged offset multipliers failed - "
+                f"ragged_offset_multipliers[{k!r}]={v!r}, expected an int"
+            )
     return _FrozenInts({k: int(v) for k, v in pairs.items()})
 
 
