@@ -589,6 +589,13 @@ rocblaslt_status getKernelFromAlgo(rocblaslt_handle                   handle,
         return rocblaslt_status_invalid_value;
     }
 
+    // A Stream-K kernel sizes its grid with origami's model of the device.
+    if(solutionIndexParameters.streamK && !origamiHasHardwareModel(handle->properties.gcnArchName))
+    {
+        log_info(__func__, "Stream-K solution without an origami hardware model: ", solutionIndex);
+        return rocblaslt_status_invalid_value;
+    }
+
     auto existingKernel = rocroller_handle->cache.getKernel(
         kernelType, solutionIndexParameters, ProblemDims{prob.m, prob.n, prob.k});
     if(existingKernel)

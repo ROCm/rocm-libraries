@@ -42,6 +42,7 @@
 #include "hipblaslt_internal.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
+#include "solution_selection.hpp"
 #include "status.h"
 #include "tensile_host.hpp"
 #include "utility.hpp"
@@ -4302,21 +4303,20 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                   rocblaslt_status_invalid_value);
     }
 
-    // Solutions for prob on a handle whose architecture name is overwritten with arch.
-    auto countOnArch = [&](const char* arch, const RocblasltContractionProblem& prob) {
+    // Runs check on a handle whose architecture name is overwritten with arch.
+    auto onArch = [](const char* arch, const auto& check) {
         hipblasLtHandle_t archHandle = nullptr;
-        EXPECT_EQ(hipblasLtCreate(&archHandle), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtCreate(&archHandle), HIPBLAS_STATUS_SUCCESS);
         auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
         strncpy(archName, arch, sizeof(archName));
-        int count = -1;
-        EXPECT_EQ(getRocRollerBestSolutions((rocblaslt_handle)archHandle,
-                                            prob,
-                                            1,
-                                            &rocroller_result,
-                                            max_workspace_size,
-                                            &count),
-                  rocblaslt_status_success);
+        check((rocblaslt_handle)archHandle);
         EXPECT_EQ(hipblasLtDestroy(archHandle), HIPBLAS_STATUS_SUCCESS);
+    };
+    auto countFor = [&](rocblaslt_handle archHandle, const RocblasltContractionProblem& prob) {
+        int count = -1;
+        EXPECT_EQ(getRocRollerBestSolutions(
+                      archHandle, prob, 1, &rocroller_result, max_workspace_size, &count),
+                  rocblaslt_status_success);
         return count;
     };
 
@@ -4328,16 +4328,24 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     for(const char* arch : {"gfx942", "gfx1100"})
     {
         SCOPED_TRACE(arch);
-        EXPECT_EQ(countOnArch(arch, blockScaled), 0);
+        onArch(arch, [&](rocblaslt_handle h) { EXPECT_EQ(countFor(h, blockScaled), 0); });
     }
 
-    // Nor does a device origami has no hardware constants for, for any problem. Ranking
-    // would ask origami for them, and origami throws.
+    // Nor does a device origami has no hardware constants for, for any problem: ranking asks
+    // origami for them, and origami throws. A Stream-K index, whose grid size also comes from
+    // origami, is refused there before a kernel is built.
+    const int streamKIndex = parametersToIndex({{64, 64, 64}, false, true});
     for(const char* arch : {"gfx908", "gfx1103"})
     {
         SCOPED_TRACE(arch);
         ASSERT_FALSE(origamiHasHardwareModel(arch));
-        EXPECT_EQ(countOnArch(arch, tiled), 0);
+        onArch(arch, [&](rocblaslt_handle h) {
+            EXPECT_EQ(countFor(h, tiled), 0);
+            auto   streamK   = algo_with_index(streamKIndex);
+            size_t workspace = 0;
+            EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+                      rocblaslt_status_invalid_value);
+        });
     }
 
     // Free GPU memory allocations
