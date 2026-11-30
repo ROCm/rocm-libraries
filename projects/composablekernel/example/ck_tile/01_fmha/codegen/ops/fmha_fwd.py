@@ -2365,6 +2365,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         ) -> bool:
             # The unpadded dcheck/dvcheck need hdim % submax == 0, which no head dim in
             # the bucket meets when submax exceeds the bucket bound (e.g. d32 stored as 64).
+            # fp16/bf16 are left to get_fwd_blobs' padded-twin replacement.
+            if problem_ctx.dtype not in cls._DT_FP8_FP8BF16 + cls._DT_MXFP8:
+                return True
             pipeline, tile = kernel_ctx.pipeline, kernel_ctx.tile
             if pipeline.tag != "qr_tdm":
                 return True
