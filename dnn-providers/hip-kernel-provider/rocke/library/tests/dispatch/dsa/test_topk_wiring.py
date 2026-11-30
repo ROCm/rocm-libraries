@@ -1,0 +1,173 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Dispatch wiring for DSA top-k selection (CPU-only, no GPU).
+
+Asserts the candidate is registered and selectable on both target arches, that
+it produces the spec / grid / block / signature, and that it refuses what it
+should: an unsupported arch, a non-DSA op, a wrong request type, and the
+dense-fallback shape where seqlen_k is at or below k.
+
+The dense-fallback refusal gets the most attention here because it is the one
+gate a benchmark or a downstream test could silently route around and end up
+measuring or verifying the wrong path.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+_TESTS = Path(__file__).resolve().parents[2]
+_LIBRARY = _TESTS.parent
+_PLATFORM_PYTHON = _LIBRARY.parent / "platform" / "python"
+for _path in (str(_LIBRARY), str(_PLATFORM_PYTHON)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from dispatch.dsa import (  # noqa: E402
+    DSA_INDEXER_REGISTRY,
+    DSA_TOPK_REGISTRY,
+    IndexerRequest,
+    TopkRequest,
+    dispatch_dsa_topk,
+    topk_candidates,
+    topk_sweep_space,
+)
+
+
+def _req(**over) -> TopkRequest:
+    base = dict(seqlen_q=8, seqlen_k=1024, k=256, arch="gfx942")
+    base.update(over)
+    return TopkRequest(**base)
+
+
+class TestTopkRegistration(unittest.TestCase):
+    def test_candidate_is_registered(self):
+        names = [c.name for c in topk_candidates()]
+        self.assertEqual(names, ["dsa_topk_radix"])
+
+    def test_candidate_identity(self):
+        (cand,) = topk_candidates()
+        self.assertEqual(cand.family, "dsa_topk")
+        self.assertEqual(cand.algorithm, "radix_select_v1")
+        self.assertEqual(cand.spec_id, "radix_select_v1")
+
+    def test_registry_is_separate_from_the_indexer(self):
+        """Two operators, two registries: a selection request must never be
+        answered by a scoring candidate, nor the reverse."""
+        self.assertIsNot(DSA_TOPK_REGISTRY, DSA_INDEXER_REGISTRY)
+        topk_names = {c.name for c in DSA_TOPK_REGISTRY.candidates()}
+        indexer_names = {c.name for c in DSA_INDEXER_REGISTRY.candidates()}
+        self.assertFalse(topk_names & indexer_names)
+
+
+class TestTopkSelection(unittest.TestCase):
+    def test_selects_on_both_arches(self):
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                result = dispatch_dsa_topk(_req(arch=arch))
+                self.assertEqual(result.candidate.name, "dsa_topk_radix")
+
+    def test_spec_carries_the_request_shape(self):
+        result = dispatch_dsa_topk(_req(seqlen_q=16, seqlen_k=4096, k=2048))
+        self.assertEqual(result.spec.seqlen_q, 16)
+        self.assertEqual(result.spec.seqlen_k, 4096)
+        self.assertEqual(result.spec.k, 2048)
+
+    def test_grid_is_one_workgroup_per_query_row(self):
+        result = dispatch_dsa_topk(_req(seqlen_q=37))
+        self.assertEqual(result.grid, (37, 1, 1))
+
+    def test_block_follows_the_requested_block_size(self):
+        result = dispatch_dsa_topk(_req(block_size=1024))
+        self.assertEqual(result.block, (1024, 1, 1))
+
+    def test_signature_is_the_kernel_abi(self):
+        result = dispatch_dsa_topk(_req())
+        self.assertEqual(
+            [p["name"] for p in result.signature],
+            [
+                "scores",
+                "topk_idx",
+                "topk_count",
+                "q_pos_base",
+                "seqlen_q",
+                "seqlen_k",
+                "k",
+            ],
+        )
+
+    def test_sweep_space_offers_the_candidate(self):
+        self.assertEqual(len(topk_sweep_space(_req())), 1)
+
+
+class TestTopkRefusals(unittest.TestCase):
+    def test_dense_fallback_shape_is_refused(self):
+        """seqlen_k <= k selects everything, so it routes to dense, not here."""
+        (cand,) = topk_candidates()
+        for seqlen_k, k in ((256, 256), (128, 256)):
+            with self.subTest(seqlen_k=seqlen_k, k=k):
+                ok, why = cand.admits(_req(seqlen_k=seqlen_k, k=k))
+                self.assertFalse(ok)
+                self.assertIn("seqlen_k", why)
+
+    def test_one_above_the_boundary_is_admitted(self):
+        (cand,) = topk_candidates()
+        ok, why = cand.admits(_req(seqlen_k=257, k=256))
+        self.assertTrue(ok, why)
+
+    def test_dispatch_raises_on_the_dense_fallback_shape(self):
+        with self.assertRaises(Exception):
+            dispatch_dsa_topk(_req(seqlen_k=256, k=256))
+
+    def test_sweep_space_is_empty_for_a_refused_request(self):
+        self.assertEqual(topk_sweep_space(_req(k=0)), ())
+
+    def test_unsupported_arch_is_refused(self):
+        (cand,) = topk_candidates()
+        ok, _ = cand.admits(_req(arch="gfx1151"))
+        self.assertFalse(ok)
+
+    def test_non_dsa_op_is_refused(self):
+        (cand,) = topk_candidates()
+        ok, why = cand.admits(_req(op="attention"))
+        self.assertFalse(ok)
+
+    def test_wrong_request_type_is_refused(self):
+        """An indexer request must never be admitted by the top-k candidate.
+
+        The capability prefilter happens to catch this one on dtype (the
+        indexer is bf16, top-k reads f32 scores) before the support predicate
+        gets to check the type, so this asserts the refusal rather than which
+        gate produced it.
+        """
+        (cand,) = topk_candidates()
+        other = IndexerRequest(
+            seqlen_q=8, seqlen_k=64, n_index_heads=4, index_head_dim=16, arch="gfx942"
+        )
+        ok, why = cand.admits(other)
+        self.assertFalse(ok, why)
+
+    def test_wrong_request_type_is_refused_by_the_predicate(self):
+        """Past the capability prefilter, the type check is the backstop."""
+        from dispatch.dsa.topk import _request_errors
+
+        other = IndexerRequest(
+            seqlen_q=8, seqlen_k=64, n_index_heads=4, index_head_dim=16, arch="gfx942"
+        )
+        errors = _request_errors(other)
+        self.assertTrue(any("TopkRequest" in e for e in errors), errors)
+
+    def test_bad_tile_is_refused(self):
+        (cand,) = topk_candidates()
+        # 256 bins cannot be scanned by a 64-wide block: the bin scan is
+        # single-block and there is no multi-pass scan to fall back on.
+        ok, why = cand.admits(_req(block_size=64, bits_per_pass=8))
+        self.assertFalse(ok)
+        self.assertIn("single-block", why)
+
+
+if __name__ == "__main__":
+    unittest.main()
