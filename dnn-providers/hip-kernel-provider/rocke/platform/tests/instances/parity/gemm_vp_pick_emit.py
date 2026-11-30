@@ -6,7 +6,8 @@
 # family: the gfx942 dispatcher's register-staged (vgpr_prefetch) RCR picks over a log grid of f16 / bf16 GEMM shapes (incl. the x6 and cf32 route shapes), deduplicated.
 # The configurations are the frozen table _gemm_vp_cases.CASES["gemm_vp_pick"] (see
 # _gemm_vp_common.py); gemm_vp_pick_emit.c builds the same specs through the C API.
-# `python gemm_vp_pick_emit.py --c-cases` prints the case rows of gemm_vp_pick_emit.c.
+# `python gemm_vp_pick_emit.py --c-cases` prints gemm_vp_pick_emit_cases.inc, the case rows
+# that run_diff.py generates for gemm_vp_pick_emit.c at build time.
 import sys
 
 from _gemm_vp_common import main as _main

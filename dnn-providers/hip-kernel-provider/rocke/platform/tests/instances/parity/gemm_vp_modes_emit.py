@@ -6,7 +6,8 @@
 # family: vgpr_prefetch modes 1-4 with depth 1-3, vp_unroll, the mode-4 main-loop levers singly and combined, pads (tight resources), the K tail, split-K (atomic, aligned slices, in-launch serial reduction), swizzle / schedule / epilogue variants, gfx950, and the out_f32 prologue.
 # The configurations are the frozen table _gemm_vp_cases.CASES["gemm_vp_modes"] (see
 # _gemm_vp_common.py); gemm_vp_modes_emit.c builds the same specs through the C API.
-# `python gemm_vp_modes_emit.py --c-cases` prints the case rows of gemm_vp_modes_emit.c.
+# `python gemm_vp_modes_emit.py --c-cases` prints gemm_vp_modes_emit_cases.inc, the case rows
+# that run_diff.py generates for gemm_vp_modes_emit.c at build time.
 import sys
 
 from _gemm_vp_common import main as _main
