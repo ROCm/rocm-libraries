@@ -92,12 +92,16 @@ class TestConvAddr64Kernel(unittest.TestCase):
         artifact = compile_kernel(kernel, arch=arch)
 
         torch.manual_seed(0)
-        A_t = torch.empty(problem.N, problem.Hi, problem.Wi, problem.C).uniform_(
-            -1.0, 1.0
-        ).to(torch.float16)
-        B_t = torch.empty(problem.K, problem.Y, problem.X, problem.C).uniform_(
-            -1.0, 1.0
-        ).to(torch.float16)
+        A_t = (
+            torch.empty(problem.N, problem.Hi, problem.Wi, problem.C)
+            .uniform_(-1.0, 1.0)
+            .to(torch.float16)
+        )
+        B_t = (
+            torch.empty(problem.K, problem.Y, problem.X, problem.C)
+            .uniform_(-1.0, 1.0)
+            .to(torch.float16)
+        )
         D_t = torch.empty(
             problem.N, problem.Ho, problem.Wo, problem.K, dtype=torch.float16
         )
@@ -168,10 +172,9 @@ class TestConvAddr64Kernel(unittest.TestCase):
     def test_strided_padded_shape_matches_torch_reference(self):
         """Hi=Wi=15, sH=sW=2, pH=pW=1, Y=X=3 -> Ho=Wo=8, so Ho*Wo == tile_m
         (64): every tile stays within one image. A shape where Ho*Wo is not
-        a multiple of tile_m exercises the documented image-boundary
-        precondition in make_a_descriptor_addr64 / make_d_descriptor_addr64
-        (not yet supported in this slice -- see plan section 2.2's
-        p_image_aligned), not a bug in this test."""
+        a multiple of tile_m (and N > 1) hits the image-boundary admission
+        check ImplicitGemmConvSpec.validate() now enforces -- see
+        test_conv_fwd_addr64.py -- not a bug in this test."""
         from kernels.common.conv_implicit_gemm import ConvProblem
 
         problem = ConvProblem(

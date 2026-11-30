@@ -881,7 +881,8 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
     if direction == "fwd":
         if "ws_ptr" in extras:
             # Split-K forward: the degree and the workspace, with the slice
-            # width rounded to the binary's tile_k.
+            # width rounded to the binary's tile_k. addr64 does not yet
+            # support split-K, so it is never passed here.
             return ConvArgs.from_problem(
                 problem, tile_m=tm, tile_n=tn, tile_k=tk
             ).to_launch_values(
@@ -892,7 +893,7 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
                 ws_bytes=extras["ws_bytes"],
             )
         return ConvArgs.from_problem(problem, tile_m=tm, tile_n=tn).to_launch_values(
-            *ptrs, *sizes
+            *ptrs, *sizes, addr64=identity.addr64
         )
     if direction == "wgrad":
         return ConvArgs.from_problem(

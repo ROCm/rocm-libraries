@@ -1009,7 +1009,17 @@ def _fwd_jobs(
                     spec_kwargs=cfg,
                     caps=caps,
                 )
-        geometry = (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom)
+        geometry = (
+            tile_m,
+            tile_n,
+            tile_k,
+            warp_m,
+            warp_n,
+            wt,
+            pipeline,
+            epilogue,
+            atom,
+        )
         yield from _fwd_merged_jobs(arch, da, db, dd, flavor, wave_size, geometry)
         if _fwd_split_target(arch):
             yield from _fwd_split_jobs(
@@ -2254,7 +2264,9 @@ def _direction_jobs(
     wave_size = target.wave_size
     mma_family = "wmma" if wave_size == 32 else "mma"
     if direction == "fwd":
-        return _fwd_jobs(arch, dtype, wave_size, mma_family, target, addr64=addr64, **kw)
+        return _fwd_jobs(
+            arch, dtype, wave_size, mma_family, target, addr64=addr64, **kw
+        )
     if direction == "wgrad":
         return _wgrad_jobs(
             arch,

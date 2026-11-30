@@ -356,7 +356,7 @@ def carry_decode_i32(
     ``(n, [do,] ho, wo)`` via plain i32 ``udiv``/``urem`` carry
     propagation, innermost coord outward -- no magic numbers, since the
     dividend at each step (``origin_coord + carry``) is always small
-    (bounded by ``dim + block_m``). See plan section 3 item 2.
+    (bounded by ``dim + block_m``).
 
     ``origin_coords`` and ``dims_i32`` follow :func:`tile_origin_decode_i64`'s
     ordering: ``origin_coords`` is ``[n0, *trailing]`` (one more entry than
