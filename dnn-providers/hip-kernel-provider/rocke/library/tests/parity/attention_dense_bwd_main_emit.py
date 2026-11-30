@@ -404,6 +404,16 @@ def _knobs() -> tuple:
     return tuple(out)
 
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr. 154 is the unknown-arch config.
+_EXPECTED_REJECTIONS = {
+    154: (
+        r"dense attention backward failed - arch='gfx1201', expected one of "
+        r"\('gfx942', 'gfx950'\)"
+    ),
+}
+
+
 def _configs() -> tuple:
     out = [(f"case {cid}", _case(cid)) for cid, _a, _p in _planned()]
     out += _aux_configs()

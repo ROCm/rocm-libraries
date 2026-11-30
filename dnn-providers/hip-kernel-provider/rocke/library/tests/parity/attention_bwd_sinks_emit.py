@@ -78,6 +78,15 @@ NULL_VARIANTS = (
 )
 PENDING_NS = (4, 8)
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr. 164 hands a dQ fragment to the NullSink.
+_EXPECTED_REJECTIONS = {
+    164: (
+        r"dQ sink consume failed - sink=NullSink, expected a sink that takes dQ "
+        r"fragments \(split-dQ mode emits no G4\)"
+    ),
+}
+
 
 def _configs():
     out = []
