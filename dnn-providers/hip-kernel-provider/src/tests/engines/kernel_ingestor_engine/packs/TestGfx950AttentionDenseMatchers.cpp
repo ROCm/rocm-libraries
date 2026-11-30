@@ -35,8 +35,11 @@
  * silent-wrong-answer cases first, then faults, then declined features.
  *
  * Rules the gfx942 pack shares belong in TestAttentionDenseMatchers.cpp, which runs them
- * on both arches. What stays here is what gfx950 alone decides: it serves no sliding
- * window and writes no softmax statistics, and its tiles and ranking are its own.
+ * on both arches. What stays here turns on a field of this arch's AttentionDenseArch:
+ * servesWindows (gfx950 declines every window), candidateWritesLse (null here, so every
+ * softmax-statistics output is declined), candidateGrid and isSupportedTile, which the
+ * tile, ranking and work-order cases read. candidateAddsBias is non-null on both arches,
+ * so the bias cases are shared.
  *
  * These are matcher-only: no device, no compile, no launch.
  */
@@ -137,14 +140,6 @@ bool matchesKernel(const GraphSpec& graphSpec, const KernelSpec& kernelSpec)
 /// Runs kernel_match alone on @p graphSpec with @p bound, the binding a well-formed graph
 /// produced. kernel_match is reached here without graph_match having accepted this graph,
 /// which is the only way to exercise its own guards.
-bool kernelMatchesWithBinding(const GraphSpec& graphSpec,
-                              const BoundTokens& bound,
-                              const KernelSpec& kernelSpec)
-{
-    const Graph graph(GFX950_ATTENTION_DENSE, graphSpec);
-    return hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(std::string(
-        GFX950_ATTENTION_DENSE.kernelMatchSymbol))(graph.context(), bound, makeKernel(kernelSpec));
-}
 
 double scoreOf(const KernelSpec& kernelSpec)
 {
@@ -392,21 +387,6 @@ std::vector<Tile> coldOrder(const GraphSpec& graph, const std::vector<KernelSpec
 }
 
 // ---------------------------------------------------------------------------
-// Positive controls. Every negative below is only meaningful because these pass.
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsHeadSize64)
-{
-    GraphSpec spec;
-    spec.headSize = 64;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// Silent-wrong-answer cases first
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Decline logging. hipDNN tells the caller only "No engine configurations available for
 // the graph", so the engine's INFO line is the one place the cause shows. Each line
 // carries a cause key in brackets; these tests check the key and the operand named, not
@@ -469,114 +449,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, LogsTheCauseOfEachOtherDecline)
         EXPECT_EQ(decline.cause, testCase.cause) << decline.detail;
         EXPECT_FALSE(decline.detail.empty());
     }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, ServesTheDeprecatedBottomRightBooleanAtEqualSeqLens)
-{
-    // The positive neighbour: at Sq == Skv the corners coincide, and the graph is served
-    // by the causal candidate and refused by the unmasked one.
-    GraphSpec spec;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    spec.causalMaskBottomRightDeprecated = true;
-
-    KernelSpec causal;
-    causal.causal = 1;
-    EXPECT_TRUE(matchesKernel(spec, causal));
-
-    KernelSpec unmasked;
-    unmasked.causal = 0;
-    EXPECT_FALSE(matchesKernel(spec, unmasked));
-}
-
-// ---------------------------------------------------------------------------
-// Faults and malformed input
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesAGraphWithoutASingleSdpaNode)
-{
-    // kernel_match re-reads the node instead of trusting graph_match to have vetted it.
-    // The binding is the well-formed graph's, so only the node can refuse.
-    const auto bound = matchGraph(GraphSpec{});
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_TRUE(kernelMatchesWithBinding(GraphSpec{}, *bound, KernelSpec{}));
-
-    {
-        SCOPED_TRACE("two nodes");
-        GraphSpec spec;
-        spec.twoNodes = true;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-    {
-        SCOPED_TRACE("non-SDPA node");
-        GraphSpec spec;
-        spec.pointwiseOnly = true;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-}
-
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesAGraphMissingTheQueryOrKeyTensor)
-{
-    // kernel_match reads the problem's extents from Q and K itself, so it must find both.
-    const auto bound = matchGraph(GraphSpec{});
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_TRUE(kernelMatchesWithBinding(GraphSpec{}, *bound, KernelSpec{}));
-
-    for(const int64_t uid : {Q_UID, K_UID})
-    {
-        SCOPED_TRACE(uid);
-        GraphSpec spec;
-        spec.omitTensorUid = uid;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesUnsupportedHeadSize)
-{
-    GraphSpec spec;
-    spec.headSize = 256;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// Cross-operand shape agreement.
-//
-// The kernel derives ONE problem shape from Q and K and addresses every operand from
-// it -- there are no per-tensor extent kernargs. An operand whose dims disagree is
-// therefore walked with the wrong bounds: in-bounds wrong elements where the operand
-// is larger, an out-of-bounds write where the output is smaller. One axis of one operand
-// at a time runs on both arches in TestAttentionDenseMatchers.cpp; the case here has
-// extents too large to derive strides from at all.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Extents whose products do not fit in int64_t. Every one is declined, and every one
-// would be accepted by an unchecked product that wrapped modulo 2^64: the wrapped value
-// is 0 or INT64_MIN, which is under any bound and equals the strides written below. The
-// fixture forms none of these products either -- strides are written out wherever
-// deriving them would overflow. The 32-bit bounds, and K/V and Q/O counts past int64_t,
-// run on both arches in TestAttentionDenseMatchers.cpp.
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesKeyValueExtentsOf2To97Bytes)
-{
-    // B = S = H = 2^30 on every operand, D64: K/V is 2^97 bytes and Q is 2^96 elements,
-    // and S * H * D = 2^66 would wrap to the batch stride 0 every operand carries. As
-    // above, the Q and K/V bounds decline before that product is observable in any verdict.
-    constexpr int64_t EXTENT = int64_t{1} << 30;
-    const std::vector<int64_t> wrappedStrides{0, 64, EXTENT * 64, 1};
-    GraphSpec spec;
-    spec.batch = EXTENT;
-    spec.numQueryHeads = EXTENT;
-    spec.numKvHeads = EXTENT;
-    spec.seqLenQ = EXTENT;
-    spec.seqLenKv = EXTENT;
-    spec.headSize = 64;
-    spec.operand(Q_UID).strides = wrappedStrides;
-    spec.operand(K_UID).strides = wrappedStrides;
-    spec.operand(V_UID).strides = wrappedStrides;
-    spec.operand(O_UID).strides = wrappedStrides;
-    EXPECT_FALSE(matchGraph(spec).has_value());
 }
 
 // ---------------------------------------------------------------------------

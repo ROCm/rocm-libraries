@@ -30,9 +30,14 @@
  *
  * Both packs bind the same graphMatches/kernelMatches (AttentionDenseNative.cpp), so a
  * rule that holds on one must hold on the other. The per-arch suites
- * (TestGfx94xAttentionDenseMatchers.cpp) keep what differs: masks, stats, tiles, ranking.
- * Each decline here is checked by the cause the matcher logs, so a graph declined for an
- * earlier, unrelated reason cannot pass for the rule under test.
+ * (TestGfx94xAttentionDenseMatchers.cpp) keep what turns on a field of their own
+ * AttentionDenseArch: windows, softmax statistics, the launch grid, and the tiles.
+ *
+ * A decline must be attributable to the rule under test, never to an earlier and
+ * unrelated refusal. Most cases get that from the cause the matcher logs. The rest
+ * perturb a single field of the served base graph, with the unperturbed graph asserted
+ * first as a control, which pins the decline just as tightly where the cause is shared
+ * with a neighbouring rule or differs between the arches.
  *
  * The additive-bias cases at the end run on the arches that serve one, which is both
  * (biasServingArches()), so this file is the only home for them. A bias case added to a
@@ -980,12 +985,13 @@ TEST_P(TestAttentionDenseMatch, DeclinesANonSdpaNode)
 }
 
 /// Token-major like BSHD but head fastest-varying: same row and batch pitch, with the head
-/// and element strides exchanged.
+/// and element strides exchanged. The body reads the batch, head and token strides from
+/// its arguments, but not the head_dim one, which it still requires to be unit.
 TEST_P(TestAttentionDenseMatch, DeclinesBsdhLayout)
 {
     auto spec = baseGraph();
     spec.operand(Q_UID).layout = SdpaLayout::BSDH;
-    EXPECT_EQ(loggedDecline(arch(), spec).cause, "layout");
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "head_dim_stride");
 }
 
 /// A single-head tensor is byte-identically BSHD and BHSD, so a strict compare would
@@ -1289,7 +1295,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesBottomRightCausalWhenSeqLensDiffer)
     auto spec = baseGraph();
     spec.seqLenKv = SEQ * 2;
     spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
 }
 
 TEST_P(TestAttentionDenseMatch, AcceptsBottomRightCausalWhenSeqLensMatch)
@@ -1311,7 +1317,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesTheDeprecatedBottomRightBooleanAtUnequal
     spec.rightBound = std::nullopt;
     spec.causalMaskBottomRightDeprecated = true;
     spec.seqLenKv = SEQ * 2;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesBothDeprecatedCausalBooleans)
@@ -1319,7 +1325,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesBothDeprecatedCausalBooleans)
     auto spec = baseGraph();
     spec.causalMaskDeprecated = true;
     spec.causalMaskBottomRightDeprecated = true;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
 }
 
 TEST_P(TestAttentionDenseMatch, DeclinesDeprecatedCausalWithRightBoundBelowMinusOne)
@@ -1327,7 +1333,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesDeprecatedCausalWithRightBoundBelowMinus
     auto spec = baseGraph();
     spec.causalMaskDeprecated = true;
     spec.rightBound = -5;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
 }
 
 TEST_P(TestAttentionDenseMatch, StillServesPlainDeprecatedCausalWithNoBound)
@@ -1405,7 +1411,7 @@ TEST_P(TestAttentionDenseMatch, DeclinesCausalWithNonZeroRightBound)
     spec.causalMaskDeprecated = true;
     spec.leftBound = std::nullopt;
     spec.rightBound = 64;
-    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "mask");
 }
 
 TEST_P(TestAttentionDenseMatch, ReadsDeprecatedCausalWithBottomRightAlignmentAsBottomRight)
@@ -1552,6 +1558,109 @@ TEST_P(TestAttentionDenseMatch, LogsTheOutputWhenOnlyOsStridesOverlap)
                                   "overlap themselves"),
               std::string::npos)
         << decline.detail;
+}
+
+// =============================================================================
+// Head size and the 64-bit extent bounds, which read no arch field, and the re-reads
+// kernel_match does of the graph it is handed rather than trusting graph_match.
+// =============================================================================
+
+namespace
+{
+
+/// kernel_match for @p kernel against @p bound, in the context of @p graphSpec. The
+/// binding and the graph can be made to disagree, which is what the re-read cases need.
+bool kernelMatchesWithBinding(const AttentionDenseTestArch& arch,
+                              const GraphSpec& graphSpec,
+                              const BoundTokens& bound,
+                              const KernelDefinition& kernel)
+{
+    const Graph graph(arch, graphSpec);
+    return hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(
+        std::string(arch.kernelMatchSymbol))(graph.context(), bound, kernel);
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseMatch, AcceptsHeadSize64)
+{
+    auto spec = baseGraph();
+    spec.headSize = 64;
+    EXPECT_TRUE(matchGraph(arch(), spec).has_value());
+}
+
+/// 96 is a head size no catalog kernel is built for, 256 is past the largest. Neither
+/// reads an arch field: isSupportedHeadSize is the same rule on both packs.
+TEST_P(TestAttentionDenseMatch, DeclinesUnsupportedHeadSize)
+{
+    for(const int64_t headSize : {int64_t{96}, int64_t{256}})
+    {
+        SCOPED_TRACE("head_size " + std::to_string(headSize));
+        auto spec = baseGraph();
+        spec.headSize = headSize;
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "head_size");
+    }
+}
+
+/// B = S = H = 2^30 on every operand, D64: K/V is 2^97 bytes and Q is 2^96 elements, and
+/// S * H * D = 2^66 would wrap to the batch stride 0 every operand carries. The Q and K/V
+/// bounds decline before that product is observable in any verdict.
+TEST_P(TestAttentionDenseMatch, DeclinesKeyValueExtentsOf2To97Bytes)
+{
+    constexpr int64_t EXTENT = int64_t{1} << 30;
+    const std::vector<int64_t> wrappedStrides{0, 64, EXTENT * 64, 1};
+    auto spec = baseGraph();
+    spec.batch = EXTENT;
+    spec.numQueryHeads = EXTENT;
+    spec.numKvHeads = EXTENT;
+    spec.seqLenQ = EXTENT;
+    spec.seqLenKv = EXTENT;
+    spec.headSize = 64;
+    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
+    {
+        spec.operand(uid).strides = wrappedStrides;
+    }
+    EXPECT_FALSE(matchGraph(arch(), spec).has_value());
+}
+
+/// kernel_match re-reads the node instead of trusting graph_match to have vetted it. The
+/// binding is the well-formed graph's, so only the node can refuse.
+TEST_P(TestAttentionDenseMatch, RefusesAGraphWithoutASingleSdpaNode)
+{
+    const auto bound = matchGraph(arch(), baseGraph());
+    ASSERT_TRUE(bound.has_value());
+    const auto candidate = makeKernel(arch(), baseGraph());
+    EXPECT_TRUE(kernelMatchesWithBinding(arch(), baseGraph(), *bound, candidate));
+
+    {
+        SCOPED_TRACE("two nodes");
+        auto spec = baseGraph();
+        spec.twoNodes = true;
+        EXPECT_FALSE(kernelMatchesWithBinding(arch(), spec, *bound, candidate));
+    }
+    {
+        SCOPED_TRACE("non-SDPA node");
+        auto spec = baseGraph();
+        spec.pointwiseOnly = true;
+        EXPECT_FALSE(kernelMatchesWithBinding(arch(), spec, *bound, candidate));
+    }
+}
+
+/// kernel_match reads the problem's extents from Q and K itself, so it must find both.
+TEST_P(TestAttentionDenseMatch, RefusesAGraphMissingTheQueryOrKeyTensor)
+{
+    const auto bound = matchGraph(arch(), baseGraph());
+    ASSERT_TRUE(bound.has_value());
+    const auto candidate = makeKernel(arch(), baseGraph());
+    EXPECT_TRUE(kernelMatchesWithBinding(arch(), baseGraph(), *bound, candidate));
+
+    for(const int64_t uid : {Q_UID, K_UID})
+    {
+        SCOPED_TRACE("uid " + std::to_string(uid));
+        auto spec = baseGraph();
+        spec.omitTensorUid = uid;
+        EXPECT_FALSE(kernelMatchesWithBinding(arch(), spec, *bound, candidate));
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(,

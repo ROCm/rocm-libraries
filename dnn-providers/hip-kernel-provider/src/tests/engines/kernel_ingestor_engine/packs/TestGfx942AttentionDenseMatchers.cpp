@@ -622,28 +622,6 @@ TEST(TestGfx942AttentionDenseGraphMatch, LeavesTheGfx950TwinDecliningEveryStatsO
     EXPECT_EQ(bound->count("gfx950_attention_dense.stats.uid"), 0U);
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAnUnsupportedOperandOrLayout)
-{
-    auto headSize = baseGraph();
-    headSize.headSize = 96;
-    EXPECT_FALSE(matchGraph(headSize).has_value());
-
-    auto fp32 = baseGraph();
-    fp32.dataType = data_objects::DataType::FLOAT;
-    EXPECT_FALSE(matchGraph(fp32).has_value());
-
-    // Q with the head dimension no longer the fastest axis: the kernel reads its elements one
-    // apart, which no stride argument expresses.
-    auto bsdh = baseGraph();
-    bsdh.operand(Q_UID).layout = SdpaLayout::BSDH;
-    EXPECT_EQ(loggedDecline(bsdh).cause, "head_dim_stride");
-
-    auto gqa = baseGraph();
-    gqa.numQueryHeads = 12;
-    gqa.numKvHeads = 8;
-    EXPECT_FALSE(matchGraph(gqa).has_value());
-}
-
 // =============================================================================
 // Strided layouts. The grid and persistent bodies read the twelve stride arguments, so the
 // graph match admits any layout the stride predicate admits (the shared suite pins the
