@@ -31,7 +31,12 @@ from ...helpers.reduction import (
 )
 from ...helpers.spec import kernel_name_join
 from ...helpers.tensor_view import make_lds_view
-from .batchnorm2d import _wave_size_error, i32_index_fits
+from .batchnorm2d import (
+    _wave_size_error,
+    bwd_load_saved_stats,
+    bwd_saved_stats_params,
+    i32_index_fits,
+)
 
 
 # Ints per channel record of the sync buffer: [0] arrival counter, [1:3] and [3:5]
@@ -425,8 +430,7 @@ def build_batchnorm2d_ro_bwd(spec: BatchNorm2DRoSpec) -> KernelDef:
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     dY = b.param("dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
-    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
-    InvStd = b.param("InvStd", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    Mean, InvStd = bwd_saved_stats_params(b, spec)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     dScale = b.param("dScale", PtrType(F32, "global"), noalias=True, writeonly=True)
     dBias = b.param("dBias", PtrType(F32, "global"), noalias=True, writeonly=True)
@@ -460,8 +464,7 @@ def build_batchnorm2d_ro_bwd(spec: BatchNorm2DRoSpec) -> KernelDef:
                 ch, sub, _S, hw_lo, hw_len, n_lo, _n_cnt, total = _ro_item(
                     b, p_c, p_n, HW, G["p_nch"], G["p_hwch"], G["p_sh"], G["p_sn"], w_id
                 )
-                mean_c = load_scalar_as_f32(b, Mean, ch, dtype=spec.dtype)
-                invstd_c = load_scalar_as_f32(b, InvStd, ch, dtype=spec.dtype)
+                mean_c, invstd_c = bwd_load_saved_stats(b, spec, Mean, InvStd, ch)
                 scale_c = b.global_load_f32(Scale, ch)
                 xr, dr, oks = [], [], []
                 for j in range(R):
