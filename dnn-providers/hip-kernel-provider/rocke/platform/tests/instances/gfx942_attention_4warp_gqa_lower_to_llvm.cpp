@@ -61,7 +61,7 @@ static void test_lowers_like_the_builder(void)
     rocke_ir_builder_t b;
 
     rocke_status_t st = rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
-        &spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &got, err, sizeof(err));
+        &spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &got, err, sizeof(err));
     if(st != ROCKE_OK || got == NULL || strstr(got, "_4wgqa") == NULL)
     {
         fail("lower/valid_spec", err);
@@ -75,7 +75,7 @@ static void test_lowers_like_the_builder(void)
         fail("lower/reference_build", rocke_ir_builder_error(&b));
     }
     else if(rocke_lower_kernel_to_llvm_ex(
-                kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx942", &want, err, sizeof(err))
+                kernel, ROCKE_LLVM_FLAVOR_LLVM20, "gfx942", &want, err, sizeof(err))
             != ROCKE_OK)
     {
         fail("lower/reference_lower", err);
@@ -95,7 +95,7 @@ static void test_lowers_like_the_builder(void)
     /* NULL arch means gfx942. */
     got = NULL;
     st = rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
-        &spec, NULL, ROCKE_LLVM_FLAVOR_AUTO, &got, err, sizeof(err));
+        &spec, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &got, err, sizeof(err));
     if(st != ROCKE_OK || got == NULL)
         fail("lower/null_arch", err);
     else
@@ -111,7 +111,7 @@ static void expect_refused(const char* what,
     char err[ERR_CAP] = "";
     char* ll = (char*)"sentinel";
     rocke_status_t st = rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     if(st != want)
     {
         char detail[ERR_CAP + 64];
@@ -154,7 +154,7 @@ static void test_refusals(void)
         "refuse/negative_block_size", &spec, ROCKE_ERR_VALUE, "block_size must be positive");
 
     if(rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
-           NULL, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err))
+           NULL, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err))
            != ROCKE_ERR_VALUE
        || ll != NULL)
         fail("refuse/null_spec", err);
@@ -163,7 +163,7 @@ static void test_refusals(void)
 
     spec = d256_spec();
     if(rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
-           &spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, NULL, err, sizeof(err))
+           &spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, NULL, err, sizeof(err))
        != ROCKE_ERR_VALUE)
         fail("refuse/null_out", err);
     else
