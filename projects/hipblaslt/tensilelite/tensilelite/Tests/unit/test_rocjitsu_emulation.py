@@ -38,7 +38,11 @@ def rocm(tmp_path):
     root = tmp_path / "rocm"
     rocjitsu = root / "bin" / "rocjitsu"
     rocjitsu.parent.mkdir(parents=True)
-    rocjitsu.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+    rocjitsu.write_text(
+        '#!/bin/sh\n'
+        '[ "$1" = --version ] && { echo "rocjitsu 0.0.0"; echo "git revision: 1234abcd"; exit 0; }\n'
+        'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
+    )
     rocjitsu.chmod(0o755)
     configs = root / "share" / "rocjitsu" / "configs"
     configs.mkdir(parents=True)
@@ -75,6 +79,9 @@ def run(tmp_path, rocm, source, *, timeout=20, workers=0, env=()):
         "PYTEST_NUM_WORKERS",
         "PYTEST_TEST_TIMEOUT",
     )
+    durations = tmp_path / "durations.json"
+    if not durations.exists():  # a test that does not care about order gets no durations
+        durations.write_text("{}")
     run_env = {
         **{name: value for name, value in os.environ.items() if name not in ci_names},
         "ROCM_PATH": str(rocm),
@@ -115,6 +122,8 @@ def test_teardown(cleanup): pass
     assert result.returncode == 1, result.stdout + result.stderr
     assert (progress["selected"], progress["finished"]) == (5, 5)
     assert (progress["passed"], progress["failed"], progress["skipped"]) == (1, 2, 2)
+    # The log names the emulator build, so two CI runs can be compared.
+    assert "rocjitsu version: rocjitsu 0.0.0 git revision: 1234abcd" in result.stdout
 
 
 @linux_only
@@ -162,6 +171,16 @@ def test_hang():
     assert (progress["selected"], progress["passed"], progress["incomplete"]) == (2, 1, 1)
     pid = int((tmp_path / "test_example.pid").read_text())
     assert not Path(f"/proc/{pid}").exists(), "timed-out client was not reaped"
+
+
+@linux_only
+def test_missing_durations_file_is_an_error(tmp_path):
+    class Config:
+        def getoption(self, name):
+            return str(tmp_path / "missing.json")
+
+    with pytest.raises(pytest.UsageError, match="no such file"):
+        plugin.pytest_collection_modifyitems(Config(), [])
 
 
 @linux_only
@@ -352,6 +371,8 @@ def test_emulation_setup_keeps_overrides(tmp_path, rocm):
     }
     _, run_env = launcher.emulation_setup(env, 96, tmp_path)
     assert (run_env["PYTEST_NUM_WORKERS"], run_env["PYTEST_TEST_TIMEOUT"]) == ("3", "600")
+    # The 96 cores are shared among the 3 requested workers.
+    assert run_env["OMP_NUM_THREADS"] == "32"
 
 
 @linux_only
