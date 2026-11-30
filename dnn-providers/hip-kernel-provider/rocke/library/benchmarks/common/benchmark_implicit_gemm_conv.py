@@ -6535,15 +6535,16 @@ def _tf32_presplit_launch(rt, compiled, KernelLauncher, LaunchConfig, arch, src,
 
 
 def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
-    """:func:`_cached_bind_batch` of a forward binary that reads TF32 global
-    pre-split operands (``tf32_global_presplit_{a,b}``).
+    """:func:`_cached_bind_batch` of a binary that reads TF32 global pre-split
+    operands (``tf32_global_presplit_{a,b}``; A / B are the kernarg slots 0 / 1:
+    fwd X / W, dgrad dY / W, wgrad dY / X).
 
     Each pre-split operand is split into a workspace image by the
     conv_tf32_presplit pre-pass (its chunk width is the binary's load width
     for that operand), the binary is bound on the images, and ``run`` issues
     the pre-passes and then the binary: the pre-pass is part of the op's time
-    and of what ``--verify`` checks. The image of the weights could be cached
-    across calls in real use; here it is rebuilt and timed every launch.
+    and of what ``--verify`` checks. An image of the weights could be cached
+    across calls in real use; here every image is rebuilt and timed every launch.
     """
     meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
     KernelLauncher, LaunchConfig, live_extras = rest[9:12]
@@ -6611,13 +6612,11 @@ def _cached_bind_batch(
     ``rest`` is the rest of :func:`_cached_bind`'s arguments. One slice binds
     the problem as is; several bind one launch each -- the A and D operands
     (the activations; B is the weights) offset to the slice's first image --
-    and ``run`` issues them in order. A forward binary on TF32 global
-    pre-split operands goes through :func:`_cached_bind_gps` first.
+    and ``run`` issues them in order. A binary of any direction on TF32
+    global pre-split operands goes through :func:`_cached_bind_gps` first.
     """
-    if (
-        not _gps_done
-        and direction == "fwd"
-        and (ident.tf32_global_presplit_a or ident.tf32_global_presplit_b)
+    if not _gps_done and (
+        ident.tf32_global_presplit_a or ident.tf32_global_presplit_b
     ):
         return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:

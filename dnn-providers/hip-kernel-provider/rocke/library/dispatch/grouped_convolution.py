@@ -803,10 +803,16 @@ def tf32_presplit_launch_plan(
 
     depth = (problem.Di,) if problem.is_3d else ()
     taps = (problem.Z,) if problem.is_3d else ()
-    elems = (
-        _prod((problem.N, *depth, problem.Hi, problem.Wi, problem.C)),
-        _prod((problem.K, *taps, problem.Y, problem.X, problem.cpg)),
-    )
+    x_elems = _prod((problem.N, *depth, problem.Hi, problem.Wi, problem.C))
+    w_elems = _prod((problem.K, *taps, problem.Y, problem.X, problem.cpg))
+    out_depth = (problem.Do,) if problem.is_3d else ()
+    dy_elems = _prod((problem.N, *out_depth, problem.Ho, problem.Wo, problem.K))
+    # The (A, B) kernarg operands of each direction.
+    elems = {
+        "fwd": (x_elems, w_elems),
+        "dgrad": (dy_elems, w_elems),
+        "wgrad": (dy_elems, x_elems),
+    }[ident.direction]
     flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
     groups = (ident.vector_size_a, ident.vector_size_b)
     buffers = list(conv.buffers)
@@ -885,9 +891,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         )
         if spec.direction != "dgrad":
             conv = step(args)
-            if spec.direction == "fwd" and (
-                ident.tf32_global_presplit_a or ident.tf32_global_presplit_b
-            ):
+            if ident.tf32_global_presplit_a or ident.tf32_global_presplit_b:
                 return tf32_presplit_launch_plan(conv, ident, _gemm_problem(req))
             return ConvLaunchPlan((conv,))
         from kernels.common.conv_implicit_gemm_dgrad import pack_sub_gemm_buffer
