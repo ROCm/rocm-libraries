@@ -180,12 +180,13 @@ rocke_status_t rocke_tv_make_buffer_resource(rocke_ir_builder_t* b,
  * regardless of operand width) before truncating to the i32
  * num_records make_buffer_resource expects. Mirrors
  * rocke.helpers.tensor_view.make_tile_buffer_resource op for op. */
-rocke_status_t rocke_tv_make_tile_buffer_resource(rocke_ir_builder_t* b,
-                                                  rocke_tv_buffer_resource_t* out,
-                                                  rocke_value_t* ptr,
-                                                  rocke_value_t* origin_i64,
-                                                  rocke_value_t* total_bytes_i64,
-                                                  rocke_value_t* soffset /* NULL => const_i32(0) */);
+rocke_status_t
+    rocke_tv_make_tile_buffer_resource(rocke_ir_builder_t* b,
+                                       rocke_tv_buffer_resource_t* out,
+                                       rocke_value_t* ptr,
+                                       rocke_value_t* origin_i64,
+                                       rocke_value_t* total_bytes_i64,
+                                       rocke_value_t* soffset /* NULL => const_i32(0) */);
 
 /* tile_origin_decode_i64(b, m0_i64, dims_i64, num_dims, out): the addr64
  * tile-origin M-decode, ``m0 -> (n0, [do0,] ho0, wo0)`` by exact i64

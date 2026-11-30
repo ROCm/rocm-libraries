@@ -81,7 +81,8 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_capability_keys.py"
     "tests/library/tests/test_module_cache.py"
     "tests/library/tests/test_run_conv_shards.py"
-    "tests/library/tests/test_convolution_backward_data_aot_packaging.py")
+    "tests/library/tests/test_convolution_backward_data_aot_packaging.py"
+    "tests/library/tests/test_conv_fwd_addr64.py")
 set(_ROCKE_LIBRARY_CONV_TESTS "")
 foreach(_rocke_conv_test ${_ROCKE_LIBRARY_CONV_TEST_RELPATHS})
   string(APPEND _ROCKE_LIBRARY_CONV_TESTS
@@ -591,6 +592,8 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_winograd_gen_gpu.py"
     "tests/library/tests/test_conv_winograd_dispatch_gpu.py"
     "tests/library/tests/test_conv_implicit_gemm_numeric.py"
+    "tests/library/tests/test_conv_addr64_descriptor.py"
+    "tests/library/tests/test_conv_addr64_kernel.py"
     "tests/library/tests/test_conv_direct_tf32_mfma.py::TestDirectTf32Gpu"
     "tests/library/tests/test_conv_direct_tf32_scalar.py::TestGpuCorrectness"
     # The sweep sampler (test_sweep_candidates) compiles exact-fp32 grid

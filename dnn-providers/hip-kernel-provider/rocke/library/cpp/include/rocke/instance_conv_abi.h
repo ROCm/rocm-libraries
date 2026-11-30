@@ -73,25 +73,32 @@ bool rocke_conv_arg_names(const char* direction,
                           bool two_stage,
                           rocke_conv_arg_list_t* out);
 
-/* As above, plus wgrad's stream-K variant and fwd's addr64 large-tensor
- * variant: `streamk` names the reduction ("atomic", "workspace", "linear" or
- * "tree") of a stream-K kernel, or is NULL for a kernel without stream-K. A
- * stream-K list carries the reduction's buffers after ks_count and then the
- * partition block. `addr64` selects the large-tensor forward-addressing ABI:
- * fwd-only, 2D-only, and mutually exclusive with two_stage (no split-K
- * builder for it yet) -- widens the byte triple, p_M, and the strides
- * multiplying a possibly-huge leading coord to i64, and drops the m_ magic
- * pair (addr64's M-decode is exact division, not magic). Returns false for a
- * non-wgrad direction with streamk set, an unknown reduction, stream-K
- * combined with two_stage, addr64 on a non-fwd direction, addr64 combined
- * with is_3d, or addr64 combined with two_stage -- the cases
- * conv_arg_names()/_fwd_arg_names() raise on. */
+/* As above, plus wgrad's stream-K variant: `streamk` names the reduction
+ * ("atomic", "workspace", "linear" or "tree") of a stream-K kernel, or is
+ * NULL for a kernel without stream-K. A stream-K list carries the
+ * reduction's buffers after ks_count and then the partition block. Returns
+ * false for a non-wgrad direction with streamk set, an unknown reduction, or
+ * stream-K combined with two_stage -- the cases conv_arg_names() raises on.
+ *
+ * This signature is a stable public ABI entry point: it must not gain, lose
+ * or reorder parameters in place (see rocke/abi.h's "when to bump" note --
+ * an old caller compiled against a narrower signature would otherwise pass
+ * its `out` pointer into whatever new slot was inserted). A new ABI variant
+ * (like `rocke_conv_fwd_arg_names_addr64` below) gets its own function. */
 bool rocke_conv_arg_names_ex(const char* direction,
                              bool is_3d,
                              bool two_stage,
                              const char* streamk,
-                             bool addr64,
                              rocke_conv_arg_list_t* out);
+
+/* fwd's addr64 large-tensor forward-addressing ABI: fwd-only, 2D-only, and
+ * mutually exclusive with two_stage/stream-K/split-K (no builder for those
+ * combinations yet) -- widens the byte triple, p_M, and the strides
+ * multiplying a possibly-huge leading coord to i64, and drops the m_ magic
+ * pair (addr64's M-decode is exact division, not magic). Always builds the
+ * fwd/2D/non-two-stage/non-stream-K list; there is nothing else to select,
+ * so there is no direction/is_3d/two_stage/streamk parameter to get wrong. */
+bool rocke_conv_fwd_arg_names_addr64(rocke_conv_arg_list_t* out);
 
 /* Direct grouped conv ABI ("fwd", "dgrad" or "wgrad"); false for any other
  * direction. */

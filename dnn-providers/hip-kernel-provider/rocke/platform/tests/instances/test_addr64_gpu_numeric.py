@@ -91,9 +91,9 @@ def test_in_bounds_read_at_a_small_origin():
 
 
 def test_in_bounds_read_at_an_origin_past_4_gib(request):
-    """Plan section 5: a tile origin beyond 4 GiB that is still within the
-    buffer's real extent reads the real value through -- not just a clamp to
-    zero. Needs free VRAM comfortably past 4 GiB + 64 bytes; skip if short."""
+    """A tile origin beyond 4 GiB that is still within the buffer's real
+    extent reads the real value through -- not just a clamp to zero. Needs
+    free VRAM comfortably past 4 GiB + 64 bytes; skip if short."""
     origin = (1 << 32) + 4096  # > 4 GiB
     a_bytes = origin + 64
     try:
@@ -106,8 +106,8 @@ def test_in_bounds_read_at_an_origin_past_4_gib(request):
 
 
 def test_origin_past_4_gib_against_a_small_real_buffer_clamps_to_zero():
-    """Plan section 5's clamp contract, proven on hardware (not just lowered
-    IR text): an origin far beyond a small buffer's real extent makes
+    """The clamp contract, proven on hardware (not just lowered IR text):
+    an origin far beyond a small buffer's real extent makes
     ``num_records`` clamp to 0, so the hardware never dereferences the
     (unmapped) address -- the load returns 0 and the kernel does not fault."""
     origin = 5_000_000_000  # > 4 GiB, far past the 64-byte real allocation

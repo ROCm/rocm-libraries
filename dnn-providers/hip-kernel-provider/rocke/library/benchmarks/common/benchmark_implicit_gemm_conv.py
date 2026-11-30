@@ -5870,7 +5870,10 @@ def _signature_for_identity(ident, dtype):
             storage_dtype(dtype), direction="dgrad", is_3d=ident.is_3d
         )
     return conv_args_signature(
-        storage_dtype(dtype), is_3d=ident.is_3d, two_stage=ident.two_stage
+        storage_dtype(dtype),
+        is_3d=ident.is_3d,
+        two_stage=ident.two_stage,
+        addr64=ident.addr64,
     )
 
 

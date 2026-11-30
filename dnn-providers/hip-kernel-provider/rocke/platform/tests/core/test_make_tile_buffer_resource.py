@@ -63,12 +63,28 @@ def test_lowering_scalarizes_the_origin_and_clamps_with_select_not_smax():
     assert len(re.findall(r"icmp sgt i64 .*, 2147483647", ll)) == 1
     assert len(re.findall(r"select i1 %\w+, i64 ", ll)) == 2
     assert "@llvm.smax" not in ll and "@llvm.smin" not in ll
-    assert re.search(r"trunc i64 %sel\d+ to i32", ll)
-    assert re.search(
-        r"@llvm\.amdgcn\.make\.buffer\.rsrc\.p1\(ptr addrspace\(1\) %gptr\d+, "
-        r"i16 0, i32 %tr\d+,",
+    tr_match = re.search(r"%(tr\d+) = trunc i64 %sel\d+ to i32", ll)
+    assert tr_match
+    tr_name = tr_match.group(1)
+    # The rsrc call's num_records operand must derive from the clamped,
+    # truncated i32 (tr_name) -- never the raw unclamped i64 -- whether the
+    # intrinsic takes it directly as i32 (llvm20's make.buffer.rsrc.p1) or
+    # zext'd back to i64 (llvm21+'s make.buffer.rsrc.p8.p1). Matching the
+    # operands rather than the intrinsic's mangled suffix keeps this
+    # assertion correct regardless of which flavor the host's COMGR resolves.
+    rsrc_call = re.search(
+        r"@llvm\.amdgcn\.make\.buffer\.rsrc\.\S*p1\("
+        r"ptr addrspace\(1\) %gptr\d+, i16 0, ([^,]+),",
         ll,
     )
+    assert rsrc_call
+    num_records_operand = rsrc_call.group(1)
+    if num_records_operand == f"i32 %{tr_name}":
+        pass
+    else:
+        zext_match = re.search(rf"%(nb64\S*) = zext i32 %{tr_name} to i64", ll)
+        assert zext_match
+        assert num_records_operand == f"i64 %{zext_match.group(1)}"
 
 
 def test_compiles_to_a_real_hsaco():

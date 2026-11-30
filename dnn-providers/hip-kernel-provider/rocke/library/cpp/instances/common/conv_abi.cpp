@@ -112,11 +112,8 @@ void grid(rocke_conv_arg_list_t* out)
 
 /* Pointer triple + byte-size triple that opens every direction's list.
  * ``addr64`` widens the byte triple to i64 (large-tensor forward addressing). */
-void leading(rocke_conv_arg_list_t* out,
-             const char* a,
-             const char* b,
-             const char* d,
-             bool addr64 = false)
+void leading(
+    rocke_conv_arg_list_t* out, const char* a, const char* b, const char* d, bool addr64 = false)
 {
     char buf[ROCKE_CONV_ARG_NAME_CAP];
     push(out, a, ROCKE_CONV_ARG_A);
@@ -310,14 +307,13 @@ bool rocke_conv_arg_names(const char* direction,
                           bool two_stage,
                           rocke_conv_arg_list_t* out)
 {
-    return rocke_conv_arg_names_ex(direction, is_3d, two_stage, NULL, /*addr64=*/false, out);
+    return rocke_conv_arg_names_ex(direction, is_3d, two_stage, NULL, out);
 }
 
 bool rocke_conv_arg_names_ex(const char* direction,
                              bool is_3d,
                              bool two_stage,
                              const char* streamk,
-                             bool addr64,
                              rocke_conv_arg_list_t* out)
 {
     out->count = 0;
@@ -335,21 +331,21 @@ bool rocke_conv_arg_names_ex(const char* direction,
         if(strcmp(direction, "wgrad") != 0 || !streamk_reduction_known(streamk) || two_stage)
             return false;
     }
-    if(addr64)
-    {
-        /* fwd-only, 2D-only, no split-K builder for it yet -- same rejections
-         * as the Python conv_arg_names(addr64=True). */
-        if(strcmp(direction, "fwd") != 0 || is_3d || two_stage)
-            return false;
-    }
     if(strcmp(direction, "fwd") == 0)
-        fwd_arg_names(out, is_3d, two_stage, addr64);
+        fwd_arg_names(out, is_3d, two_stage, /*addr64=*/false);
     else if(strcmp(direction, "wgrad") == 0)
         wgrad_arg_names(out, is_3d, two_stage, streamk);
     else if(strcmp(direction, "dgrad") == 0)
         dgrad_arg_names(out, is_3d);
     else
         return false;
+    return true;
+}
+
+bool rocke_conv_fwd_arg_names_addr64(rocke_conv_arg_list_t* out)
+{
+    out->count = 0;
+    fwd_arg_names(out, /*is_3d=*/false, /*split_k=*/false, /*addr64=*/true);
     return true;
 }
 

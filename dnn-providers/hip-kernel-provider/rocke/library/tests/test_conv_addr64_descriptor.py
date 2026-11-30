@@ -110,7 +110,9 @@ def _build_probe_kernel():
     d_off, d_valid = d_desc.offset(b, m=d, k_out=k)
 
     def _valid_to_i32(v):
-        return b.const_i32(1) if v is None else b.select(v, b.const_i32(1), b.const_i32(0))
+        return (
+            b.const_i32(1) if v is None else b.select(v, b.const_i32(1), b.const_i32(0))
+        )
 
     b.global_store(out, b.const_i32(0), a_off)
     b.global_store(out, b.const_i32(1), _valid_to_i32(a_valid))
@@ -182,8 +184,11 @@ def _python_reference(n0, ho0, wo0, d, k):
 
     hi = ho * s["sH"] + y * s["dH"] - s["pH"]
     wi = wo * s["sW"] + x * s["dW"] - s["pW"]
-    a_valid = (0 <= hi < s["Hi"]) and (0 <= wi < s["Wi"]) and (0 <= y < s["Y"]) and (
-        0 <= x < s["X"]
+    a_valid = (
+        (0 <= hi < s["Hi"])
+        and (0 <= wi < s["Wi"])
+        and (0 <= y < s["Y"])
+        and (0 <= x < s["X"])
     )
     a_off = hi * _A_STRIDE_HI + wi * _A_STRIDE_WI + c
 

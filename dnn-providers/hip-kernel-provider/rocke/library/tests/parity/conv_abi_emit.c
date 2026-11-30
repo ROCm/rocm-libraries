@@ -131,7 +131,7 @@ int main(int argc, char** argv)
         ok = rocke_conv_arg_names("dgrad", false, true, &list);
         break;
     case 19:
-        ok = rocke_conv_arg_names_ex("fwd", false, false, NULL, /*addr64=*/true, &list);
+        ok = rocke_conv_fwd_arg_names_addr64(&list);
         break;
     default:
         fprintf(stderr, "unknown config index %d\n", idx);

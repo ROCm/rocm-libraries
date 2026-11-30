@@ -544,7 +544,9 @@ class TestUnmergeAddr64:
         assert out["w"].valid is in_valid
 
     def test_origin_coords_count_mismatch_rejected(self):
-        with pytest.raises(ValueError, match="len\\(lowers\\) == len\\(origin_coords\\)"):
+        with pytest.raises(
+            ValueError, match="len\\(lowers\\) == len\\(origin_coords\\)"
+        ):
             UnmergeAddr64("d", ("n", "h", "w"), [1, 2], [3])
 
     def test_dims_count_mismatch_rejected(self):

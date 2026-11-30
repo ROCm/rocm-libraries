@@ -1730,11 +1730,11 @@ def make_a_descriptor_addr64(
     *absolutely* here (safe in i32, since ``Ho``/``Wi`` never depend on
     ``N``) and added to an origin that only contains ``n0``'s contribution
     -- so a tile whose M-range crosses an image boundary would read through
-    the wrong image's base for every lane past the crossing. Plan section
-    2.2's ``p_image_aligned`` (not implemented in this slice) is precisely
-    the host-side guarantee that prevents this; until it lands, a caller
-    must only reach this descriptor when it already knows the tile cannot
-    cross an image boundary (e.g. ``Ho*Wo`` is a multiple of ``block_m``).
+    the wrong image's base for every lane past the crossing.
+    ``ImplicitGemmConvSpec.validate()`` enforces this at admission (refuses
+    ``addr64`` unless ``N == 1`` or ``Ho*Wo`` is a multiple of ``tile_m``);
+    any other caller of this descriptor must uphold the same precondition
+    itself.
     """
     neg_pH = b.sub(b.const_i32(0), params["p_pH"])
     neg_pW = b.sub(b.const_i32(0), params["p_pW"])
@@ -1779,7 +1779,9 @@ def make_d_descriptor_addr64(
     -> N[D]HWK``, 2D only. Excludes ``"n"``/``p_D_stride_n`` for the same
     reason as :func:`make_a_descriptor_addr64` -- same image-boundary
     precondition applies."""
-    transforms = [spatial_unmerge_addr64(params, upper="m", origin_coords=origin_coords)]
+    transforms = [
+        spatial_unmerge_addr64(params, upper="m", origin_coords=origin_coords)
+    ]
     coord_names = ["ho", "wo", "k_out"]
     strides = [params["p_D_stride_ho"], params["p_D_stride_wo"], b.const_i32(1)]
     return DynamicTensorDescriptor.create(
@@ -1802,11 +1804,10 @@ def addr64_a_origin_bytes(
     ``Hi``/``Wi``, never by ``N``, so i32 is safe there regardless of
     addr64), so folding ``hi_first * stride_hi`` into the origin *as well*
     would double-count that contribution -- it would be added once here
-    and again through the per-lane ``hi * stride_hi``. (Plan section 2.1's
-    tighter ``hi_first``-based origin is a footprint-shrinking refinement
-    for the host-side admission check in section 6.2, not implemented in
-    this slice; it would need the per-lane offset to compute the *delta*
-    ``hi - hi_first`` instead of the absolute ``hi``.)
+    and again through the per-lane ``hi * stride_hi``. A tighter
+    ``hi_first``-based origin would shrink the resource's footprint further,
+    but is not implemented in this slice; it would need the per-lane offset
+    to compute the *delta* ``hi - hi_first`` instead of the absolute ``hi``.
 
     Feed the result to
     :func:`rocke.helpers.tensor_view.make_tile_buffer_resource`'s
