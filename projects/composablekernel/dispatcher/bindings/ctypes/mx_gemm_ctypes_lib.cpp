@@ -26,11 +26,13 @@
  * profiler. A/B/C byte sizes come from HostTensor::get_element_space_size_in_bytes(),
  * which divides the logical element count by numeric_traits<T>::PackedSize -- so
  * fp8 (PackedSize==1) allocates M*K bytes while fp4 (pk_fp4_t PackedSize==2, two
- * e2m1 elements per byte) allocates M*K/2 bytes. The incoming A/B host buffers
+ * e2m1 elements per byte) allocates M*K/2 bytes and fp6 (pk_fp6x16_t, sixteen
+ * e2m3 elements in 12 bytes) 3*M*K/4. The incoming A/B host buffers
  * are therefore expected PHYSICALLY packed ([M,K/PackedSize]/[N,K/PackedSize]
- * bytes); strides passed to the kernel stay in LOGICAL element units.
+ * objects); strides passed to the kernel stay in LOGICAL element units.
  * Layout is fixed by the compiled-in ALayout/BLayout/CLayout (rcr: A row-major
- * [M,K], B col-major [K,N] == [N,K] storage, C row-major [M,N]). K % 32 == 0.
+ * [M,K], B col-major [K,N] == [N,K] storage, C row-major [M,N]). K is a multiple
+ * of 32, or of 16 for fp6 (whole packs; the last E8M0 scale then covers 16 values).
  * v1 scope: k_batch == 1 (no split-K).
  *
  * The scale pre-shuffle mirrors mx_gemm_profiler.hpp exactly: pack params are
@@ -110,7 +112,7 @@ void dispatcher_cleanup() { g_initialized = false; }
  * Run microscaling GEMM: C[M,N] = (A[M,K] * scale_a) . (B[K,N] * scale_b).
  *
  * A, B, C are host pointers. scale_a/scale_b are raw e8m0 bytes, unpacked and
- * unshuffled, shaped [M, K/32] and [N, K/32] row-major respectively. The lib
+ * unshuffled, shaped [M, ceil(K/32)] and [N, ceil(K/32)] row-major respectively. The lib
  * builds HostTensors from them, uses the same architecture-specific scale layout
  * as the Tile Engine profiler, uploads everything, and calls SelectedKernel::launch.
  *
@@ -160,10 +162,12 @@ int dispatcher_run_mx_gemm(const void* A,
         std::cerr << "dispatcher_run_mx_gemm: M,N,K must be > 0\n";
         return -1;
     }
-    if(K % 32 != 0)
+    // An fp6 row is whole 16-value packs; the other types take whole E8M0 scale groups.
+    constexpr int k_multiple = std::is_same_v<ADataType, ck_tile::pk_fp6x16_t> ? 16 : 32;
+    if(K % k_multiple != 0)
     {
-        std::cerr << "dispatcher_run_mx_gemm: MX GEMM requires K to be a multiple of 32, got K="
-                  << K << "\n";
+        std::cerr << "dispatcher_run_mx_gemm: MX GEMM requires K to be a multiple of " << k_multiple
+                  << ", got K=" << K << "\n";
         return -1;
     }
     if(k_batch != 1)
@@ -213,7 +217,7 @@ int dispatcher_run_mx_gemm(const void* A,
     const ck_tile::index_t stride_c =
         static_cast<ck_tile::index_t>(ck_tile::get_default_stride(m, n, 0, is_row_major(layout_c)));
 
-    const ck_tile::index_t scale_k_size = k / 32;
+    const ck_tile::index_t scale_k_size = ck_tile::integer_divide_ceil(k, 32);
 
     // ---- Scale pre-shuffle pack params, derived from SelectedKernel (compile
     // time), exactly mirroring mx_gemm_profiler.hpp. ----
@@ -259,7 +263,7 @@ int dispatcher_run_mx_gemm(const void* A,
     }
 
     // ---- Build unshuffled scale HostTensors from the incoming raw e8m0 bytes.
-    // scale_a: [M, K/32] row-major; scale_b: [N, K/32] row-major. ----
+    // scale_a: [M, ceil(K/32)] row-major; scale_b: [N, ceil(K/32)] row-major. ----
     ck_tile::HostTensor<ScaleType> scale_a_host(
         {static_cast<std::size_t>(m), static_cast<std::size_t>(scale_k_size)},
         {static_cast<std::size_t>(scale_k_size), static_cast<std::size_t>(1)});
@@ -314,13 +318,15 @@ int dispatcher_run_mx_gemm(const void* A,
 
     // ---- Build A/B/C HostTensors with the SAME descriptors the Old-TE profiler
     // uses, then allocate/copy through ck_tile::DeviceMem. This makes the byte
-    // accounting packing-correct for BOTH fp8 (PackedSize==1) and fp4
-    // (pk_fp4_t::PackedSize==2, i.e. two logical e2m1 elements per byte):
+    // accounting packing-correct for fp8 (PackedSize==1), fp4
+    // (pk_fp4_t::PackedSize==2, i.e. two logical e2m1 elements per byte) and fp6
+    // (pk_fp6x16_t: PackedSize==16 in a 12-byte object):
     // HostTensor<T>::get_element_space_size_in_bytes() ==
     //   sizeof(T) * (logical_elems / numeric_traits<T>::PackedSize).
     // The incoming A/B host buffers are already PHYSICALLY packed
-    // ([M, K/PackedSize] and [N, K/PackedSize] bytes for fp4; [M,K]/[N,K] for
-    // fp8), so we byte-copy them into mData (which is sized in physical objects).
+    // ([M, K/PackedSize] and [N, K/PackedSize] bytes for fp4; [M, 3K/4] and
+    // [N, 3K/4] bytes for fp6; [M,K]/[N,K] for fp8), so we byte-copy them into
+    // mData (which is sized in physical objects).
     // Strides remain in LOGICAL element units (get_default_stride above uses
     // logical M,N,K), which is what the kernel expects.
     ck_tile::HostTensor<ADataType> a_m_k(
@@ -422,8 +428,8 @@ int dispatcher_run_mx_gemm(const void* A,
         return -1;
     }
 
-    // C is always a non-packed output type (fp16/bf16), so c_bytes byte-copy back
-    // to the caller buffer is a 1:1 element copy.
+    // C is always a non-packed output type (fp16, bf16 or fp8), so c_bytes byte-copy
+    // back to the caller buffer is a 1:1 element copy.
     std::memcpy(C, c_m_n.mData.data(), c_bytes);
 
     if(time_ms)

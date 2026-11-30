@@ -1050,10 +1050,10 @@ class TestSweepWorker(unittest.TestCase):
 
         cls.worker = run_one_mx_gemm_kernel
 
-    def _run(self, run_impl, dtype="fp4", init="grid"):
+    def _run(self, run_impl, dtype="fp4", init="grid", c_dtype="fp16"):
         class FakeRunner(mx.GpuMxGemmRunner):
-            def __init__(self, so_path, dtype="fp8", arch=None):
-                self.dtype, self.arch = dtype, arch
+            def __init__(self, so_path, dtype="fp8", arch=None, c_dtype="fp16"):
+                self.dtype, self.arch, self.c_dtype = dtype, arch, c_dtype
 
             kernel_name = "fake"
             run = run_impl
@@ -1068,7 +1068,16 @@ class TestSweepWorker(unittest.TestCase):
             patch.object(self.worker, "GpuMxGemmRunner", FakeRunner),
             patch("builtins.print") as out,
         ):
-            self.worker._run_one(0, item, dtype, "gfx950", True, 2e-2, init)
+            self.worker._run_one(
+                0,
+                item,
+                dtype,
+                "gfx950",
+                True,
+                0.125 if c_dtype == "fp8" else 2e-2,
+                init,
+                c_dtype,
+            )
         return json.loads(out.call_args[0][0])
 
     def test_trig_codes_match_example_56(self):
@@ -1135,6 +1144,62 @@ class TestSweepWorker(unittest.TestCase):
         res = self._run(run)
         self.assertTrue(res["ok"])
         self.assertFalse(res["verified"])
+
+    def test_random_fp6_inputs(self):
+        # Example 56's FP6 bench data: every code's exponent top bit clear, scales 2^-3..2^3,
+        # ceil(K / 32) of them; --verify dequantizes the packed rows.
+        rng = np.random.default_rng(7)
+        data, scales = self.worker._random_fp6(rng, 5, 80)
+        self.assertEqual((data.shape, scales.shape), ((5, 60), (5, 3)))
+        values = mx.dequantize_fp6_packed(data, 80)
+        self.assertLessEqual(float(np.abs(values).max()), 1.875)
+        self.assertGreater(len(np.unique(values)), 16)
+        self.assertTrue(np.all((scales >= 124) & (scales <= 130)))
+        cache = self.worker._inputs
+
+        def run(self, prob, a, b, sa, sb):
+            a_deq = mx.dequantize_fp6_packed(a, prob.K)
+            b_deq = mx.dequantize_fp6_packed(b, prob.K).T
+            c = mx_gemm_reference(a_deq, b_deq, sa, sb, prob)
+            return mx.MxGemmResult(C=c, time_ms=0.5, kernel_name="fake")
+
+        res = self._run(run, dtype="fp6", init="random")
+        self.assertTrue(res["ok"] and res["verified"], res)
+        self.assertEqual(next(iter(cache.values()))[2].shape, (64, 96))
+        res = self._run(lambda *a: None, dtype="fp4", init="random")
+        self.assertIn("fp6 only", res["error"])
+
+    def test_fp8_c_checks_every_element(self):
+        # An fp8 C passes within one e4m3 step per element, with scales that keep it under 448;
+        # three steps off on one element near 2 fails, though the global max_rel stays small.
+        cache = self.worker._inputs
+
+        def reference(prob, sa, sb):
+            a_deq, b_deq = next(iter(cache.values()))[:2]
+            return mx_gemm_reference(a_deq, b_deq, sa, sb, prob, c_dtype="fp8")
+
+        def exact(self, prob, a, b, sa, sb):
+            return mx.MxGemmResult(
+                C=reference(prob, sa, sb), time_ms=0.5, kernel_name="k"
+            )
+
+        def off(self, prob, a, b, sa, sb):
+            c = reference(prob, sa, sb).copy()
+            i = np.unravel_index(np.argmin(np.abs(np.abs(c) - 2.0)), c.shape)
+            c[i] += 3 * np.exp2(np.floor(np.log2(np.abs(c[i]))) - 3)
+            return mx.MxGemmResult(C=c, time_ms=0.5, kernel_name="k")
+
+        res = self._run(exact, c_dtype="fp8")
+        self.assertTrue(res["ok"] and res["verified"], res)
+        self.assertLess(np.max(np.abs(reference(*self._last_scales()))), 448.0)
+        res = self._run(off, c_dtype="fp8")
+        self.assertTrue(res["ok"], res)
+        self.assertLess(res["max_rel"], 0.125)
+        self.assertFalse(res["verified"])
+
+    def _last_scales(self):
+        _, _, _, _, sa, sb, _ = next(iter(self.worker._inputs.values()))
+        return mx.MxGemmProblem(64, 32, 128), sa, sb
 
     def test_unsupported_shape_is_skipped_not_failed(self):
         def run(self, prob, a, b, sa, sb):

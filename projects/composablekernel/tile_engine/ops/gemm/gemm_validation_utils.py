@@ -684,6 +684,7 @@ ELEMENT_SIZE_MAP = {
     "bf8": 1,
     "int4": 0.5,
     "fp4": 0.5,
+    "fp6": 0.75,
     "int32": 4,
     "fp32": 4,
     "fp64": 8,
@@ -2168,6 +2169,7 @@ def get_dtype_string(datatype: str) -> str:
     dtype_map = {
         "fp16": "ck_tile::fp16_t",
         "fp4": "ck_tile::pk_fp4_t",
+        "fp6": "ck_tile::pk_fp6x16_t",
         "fp8": "ck_tile::fp8_t",
         "bf8": "ck_tile::bf8_t",
         "bf16": "ck_tile::bf16_t",
