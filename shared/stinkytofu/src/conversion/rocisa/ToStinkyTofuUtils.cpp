@@ -1090,6 +1090,31 @@ struct DeferLeafVgprSymbolicGuard {
 /// \return StinkyRegister representing the container, or invalid register if conversion fails
 StinkyRegister toStinkyRegister(const rocisa::Container* container, bool hasVgprMsb,
                                 GfxArchID arch) {
+    // gfx1250 logical-IR migration (Phase 4, HolderToGpr port): a deferred
+    // index-Holder (resolveBase >= 0, holderType == 0) carries its activation temp
+    // base on the operand; the base + idx add is done HERE in the converter
+    // (lowering front) instead of Python assignGpr/HolderToGpr. The result is the
+    // same numeric register, so byte-identical with the native path that resolves
+    // via getCopiedRC. HolderContainer IS a RegisterContainer, so this must run
+    // before the RegisterContainer branch below (which would misread holderIdx as
+    // the physical index). On the native path holders are already plain
+    // RegisterContainers here (getCopiedRC), so this branch only fires on the
+    // activation logicalize path.
+    if (const rocisa::HolderContainer* holder =
+            dynamic_cast<const rocisa::HolderContainer*>(container)) {
+        if (holder->resolveBase >= 0 && holder->holderType == 0) {
+            RegType regType = stringToRegType(holder->regType);
+            int physicalIdx = holder->holderIdx + holder->resolveBase;
+            StinkyRegister reg{regType, static_cast<uint32_t>(physicalIdx),
+                               static_cast<uint16_t>(holder->regNum)};
+            reg.reg.isMinus = holder->isMinus ? 1 : 0;
+            reg.reg.isAbs = holder->isAbs ? 1 : 0;
+            return reg;
+        }
+        // resolveBase unset / name-based holder: fall through to the
+        // RegisterContainer branch (named holders resolve via their symbolic name).
+    }
+
     if (const rocisa::RegisterContainer* regCont =
             dynamic_cast<const rocisa::RegisterContainer*>(container)) {
         // isOff=true signals the MUBUF "off" keyword (no address register).

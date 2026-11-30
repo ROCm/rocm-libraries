@@ -1324,6 +1324,17 @@ namespace rocisa
         int         holderIdx;
         int         holderType;
         std::vector<int> holderOffsets;
+        // gfx1250 logical-IR migration (Phase 4, HolderToGpr port): when >= 0, the
+        // Holder -> physical-GPR base add is DEFERRED to the C++ converter
+        // (toStinkyRegister does holderIdx + resolveBase) instead of Python
+        // assignGpr/HolderToGpr. Only the activation logicalize path sets it; -1
+        // keeps the legacy "resolve in Python (getCopiedRC)" behaviour.
+        int         resolveBase = -1;
+
+        void setResolveBase(int base)
+        {
+            resolveBase = base;
+        }
 
         HolderContainer(const std::string& regType, const std::string& holderName, float regNum)
             : RegisterContainer(regType, RegName(holderName), 0, regNum)
@@ -1358,6 +1369,7 @@ namespace rocisa
             , holderIdx(other.holderIdx)
             , holderType(other.holderType)
             , holderOffsets(other.holderOffsets)
+            , resolveBase(other.resolveBase)
         {
         }
 
@@ -1367,6 +1379,7 @@ namespace rocisa
             , holderIdx(other.holderIdx)
             , holderType(other.holderType)
             , holderOffsets(std::move(other.holderOffsets))
+            , resolveBase(other.resolveBase)
         {
         }
 
@@ -1379,6 +1392,7 @@ namespace rocisa
                 holderIdx  = other.holderIdx;
                 holderType = other.holderType;
                 holderOffsets = other.holderOffsets;
+                resolveBase = other.resolveBase;
             }
             return *this;
         }
@@ -1392,6 +1406,7 @@ namespace rocisa
                 holderIdx  = other.holderIdx;
                 holderType = other.holderType;
                 holderOffsets = std::move(other.holderOffsets);
+                resolveBase = other.resolveBase;
             }
             return *this;
         }

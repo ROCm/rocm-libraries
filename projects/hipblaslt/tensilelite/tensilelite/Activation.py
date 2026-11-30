@@ -435,6 +435,19 @@ class ActivationModule:
             module = HolderToGpr(module, gprIdx[idx], pf)
         return module
 
+    def deferAssignGpr(self, module, vgprIdx, sgprIdx):
+        # gfx1250 logical-IR migration (Phase 4, HolderToGpr port): on the activation
+        # logicalize path, DON'T resolve Holders to physical GPRs here. Instead stamp
+        # the per-regType base onto each index-Holder and leave it a HolderContainer,
+        # so the stream flips to LogicalLeaf carrying neutral holders. The base + idx
+        # add is deferred to the C++ converter (toStinkyRegister), which yields the
+        # same numeric register as HolderToGpr -> byte-identical with the native path.
+        patternPrefix = ["v", "s"]
+        gprIdx = [vgprIdx, sgprIdx]
+        for idx, pf in enumerate(patternPrefix):
+            module = StampHolderBase(module, gprIdx[idx], pf)
+        return module
+
     def setUsePK(self, usePK):
         self.usePK = usePK
 
@@ -1349,6 +1362,31 @@ def HolderToGpr(module, idx, pf):
                     if isinstance(param, HolderContainer) and param.regType == pf:
                         param.setRegNum(idx)
                         item.setSrc(itemIdx, param.getCopiedRC())
+    return module
+
+def StampHolderBase(module, idx, pf):
+    # gfx1250 logical-IR migration (Phase 4, HolderToGpr port): same walk as
+    # HolderToGpr, but instead of resolving the index-Holder to a physical
+    # RegisterContainer (setRegNum + getCopiedRC) we only record the base
+    # (setResolveBase) and KEEP it a HolderContainer. The base + idx add happens
+    # later in the C++ converter (toStinkyRegister). Mirrors HolderToGpr's dst/src
+    # structure so it covers exactly the same operands.
+    for itemIdx, item in enumerate(module.items()):
+        if isinstance(item, Module):
+            newItem = StampHolderBase(item, idx, pf)
+            module.setItem(itemIdx, newItem)
+        elif isinstance(item, SNop):
+            pass
+        elif isinstance(item, Instruction):
+            if isinstance(item.dst, HolderContainer) and item.dst.regType == pf:
+                d = item.dst
+                d.setResolveBase(idx)
+                item.dst = d
+            if item.srcs:
+                for srcIdx, param in enumerate(item.srcs):
+                    if isinstance(param, HolderContainer) and param.regType == pf:
+                        param.setResolveBase(idx)
+                        item.setSrc(srcIdx, param)
     return module
 
 def addSpace(alignStr, str):
