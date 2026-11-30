@@ -68,7 +68,7 @@ TEST(TestMultiLaunchLaunchSet, KeepsAKernelWhoseLaunchesItsHandlerLaunches)
         return;
     }
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     TwoStageDispatchHandler handler({PRODUCE_LAUNCH, CONSUME_LAUNCH});
@@ -93,7 +93,7 @@ TEST(TestMultiLaunchLaunchSet, DropsAKernelWhoseLaunchesItsHandlerDoesNotLaunch)
         return;
     }
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     // The handler launches one of the kernel's two launches.
