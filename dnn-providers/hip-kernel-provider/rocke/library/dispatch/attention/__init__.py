@@ -377,7 +377,7 @@ def priority_ranker(
     return candidates
 
 
-# Per-arch dense candidate order for unpinned contiguous-layout requests.
+# Per-arch dense candidate order for unpinned dense-layout requests.
 _DENSE_AUTO_ORDER = {
     # One candidate whose default spec already picks its body.
     "gfx942": lambda req: (gfx942_dense.CANDIDATE_NAME,),
@@ -400,11 +400,13 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     more than one query row to the first dense candidate of its arch's order
     that admits it.
 
-    An unspecified layout never reaches the dense kernels. A paged request no
-    candidate of its arch's paged order admits keeps the unified route, which
-    reads paged K/V too. Single-row (decode) requests go to the strided
-    split-KV decode kernel (contiguous K/V, read as a strided view) or to
-    unified (paged K/V).
+    An unspecified layout never reaches the dense kernels. Dense requests may
+    use any ``[B, S, H, D]`` strides the runner admits (see
+    :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
+    bodies read packed tensors only. A paged request no candidate of its arch's
+    paged order admits keeps the unified route, which reads paged K/V too.
+    Single-row (decode) requests go to the strided split-KV decode kernel
+    (dense K/V, read as a strided view) or to unified (paged K/V).
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
@@ -434,11 +436,11 @@ def dispatch_attention(
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
     CTA geometry the instance builder resolves (see :mod:`.common`). The
-    exceptions are prefill on an arch with a dense kernel: a request for
-    contiguous tensors (``layout='dense'``) with more than one query row gets that
-    kernel's default spec, and a ``layout='paged'`` request the first dense paged
+    exceptions are prefill on an arch with a dense kernel: a request for dense
+    tensors (``layout='dense'``) with more than one query row gets that kernel's
+    default spec, and a ``layout='paged'`` request the first dense paged
     candidate that admits it (see :func:`_dense_auto_pin`); with one query row and
-    contiguous tensors gfx942/gfx950 take the strided split-KV decode kernel.
+    dense tensors gfx942/gfx950 take the strided split-KV decode kernel.
     Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs

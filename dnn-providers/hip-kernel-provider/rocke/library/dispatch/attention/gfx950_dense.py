@@ -363,7 +363,7 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
 
 
 def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """Candidate names, best first, for an unpinned contiguous request (paged:
+    """Candidate names, best first, for an unpinned dense-layout request (paged:
     :func:`dense_paged_auto_order`).
 
     The persistent body pays off once the default tile yields at least one
