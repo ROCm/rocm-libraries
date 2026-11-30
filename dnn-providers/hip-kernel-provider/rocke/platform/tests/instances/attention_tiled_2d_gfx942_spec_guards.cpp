@@ -94,7 +94,7 @@ static void expect_2d_builds(const char* what, const rocke_attention_tiled_2d_sp
 
     err[0] = '\0';
     st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     if(st != ROCKE_OK || ll == NULL || ll[0] == '\0')
     {
         fail(what, err);
@@ -117,7 +117,7 @@ static void expect_2d_rejects(const char* what,
 
     err[0] = '\0';
     st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     free(ll);
     if(st == ROCKE_OK)
     {
@@ -398,7 +398,7 @@ static rocke_status_t
 
     err[0] = '\0';
     st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
-        spec, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, err_cap);
+        spec, "gfx942", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
     if(st == ROCKE_OK && (ll == NULL || ll[0] == '\0'))
     {
         st = ROCKE_ERR_VALUE;
