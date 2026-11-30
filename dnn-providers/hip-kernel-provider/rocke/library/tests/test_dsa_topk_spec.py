@@ -1,0 +1,260 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Host-level contract tests for DSA top-k: the spec validator and the oracle.
+
+Level 1 (host unit and contract) per TESTING.md 5.0.3, so these run on CPU with
+no GPU, no comgr and no lowering. They pin three things the later stages build
+on:
+
+* the validator's refusals, especially the ``seqlen_k <= k`` dense-fallback
+  boundary, which a benchmark or a numeric test that forgot it would silently
+  turn into a measurement of the wrong path;
+* the order-preserving f32-to-uint32 key the radix passes consume, including
+  the negative-zero normalisation that keeps equal scores producing equal keys;
+* the oracle's own semantics (causal bound, ascending output, short-row count,
+  sentinel fill, tie-break), because every later gate is stated against it, so
+  an oracle that is wrong here is a gate that proves nothing later.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from builders.common.dsa.hostpack import (
+    TOPK_SENTINEL,
+    f32_to_sortable_u32,
+    ref_topk_select,
+)
+from kernels.common.dsa_topk import (
+    TOPK_KEY_BITS,
+    TopkSpec,
+    TopkTileSpec,
+    dsa_topk_grid,
+    dsa_topk_signature,
+    is_valid_spec,
+)
+
+_ARCHES = ("gfx942", "gfx950")
+
+
+def _spec(**over) -> TopkSpec:
+    """A valid baseline spec, with any field (including tile knobs) overridden."""
+    tile = TopkTileSpec(
+        block_size=over.pop("block_size", 256),
+        bits_per_pass=over.pop("bits_per_pass", 8),
+    )
+    fields = dict(seqlen_q=8, seqlen_k=1024, k=256, tile=tile)
+    fields.update(over)
+    return TopkSpec(**fields)
+
+
+# --------------------------------------------------------------------------
+# Spec and validator
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_default_spec_is_valid(arch: str) -> None:
+    ok, why = is_valid_spec(_spec(), arch=arch)
+    assert ok, why
+
+
+def test_unsupported_arch_is_refused() -> None:
+    ok, why = is_valid_spec(_spec(), arch="gfx1151")
+    assert not ok
+    assert "gfx942/gfx950" in why
+
+
+def test_dense_fallback_boundary_is_refused() -> None:
+    """seqlen_k <= k is the dense-fallback shape and must not reach this kernel."""
+    for seqlen_k, k in ((256, 256), (128, 256)):
+        ok, why = is_valid_spec(_spec(seqlen_k=seqlen_k, k=k))
+        assert not ok, f"seqlen_k={seqlen_k} k={k} should refuse"
+        assert "dense fallback" in why
+    # One above the boundary is a real selection problem.
+    ok, why = is_valid_spec(_spec(seqlen_k=257, k=256))
+    assert ok, why
+
+
+@pytest.mark.parametrize(
+    "over,needle",
+    [
+        (dict(k=0), "k must be positive"),
+        (dict(seqlen_q=0), "must be positive"),
+        (dict(dtype="bf16"), "unsupported score dtype"),
+        (dict(block_size=100), "not a multiple of wave_size"),
+        (dict(block_size=2048), "outside (0, 1024]"),
+        (dict(bits_per_pass=7), f"must divide {TOPK_KEY_BITS}"),
+    ],
+)
+def test_validator_refusals(over: dict, needle: str) -> None:
+    ok, why = is_valid_spec(_spec(**over))
+    assert not ok
+    assert needle in why
+
+
+def test_bins_may_not_exceed_block_size() -> None:
+    """The bin scan is single-block, so num_bins > block_size has no primitive."""
+    ok, why = is_valid_spec(_spec(block_size=64, bits_per_pass=8))
+    assert not ok
+    assert "single-block" in why
+    # Same digit width fits once the block is wide enough.
+    ok, _ = is_valid_spec(_spec(block_size=256, bits_per_pass=8))
+    assert ok
+
+
+def test_i32_offset_overflow_is_refused() -> None:
+    ok, why = is_valid_spec(_spec(seqlen_q=2**20, seqlen_k=2**12, k=2048))
+    assert not ok
+    assert "overflows the i32" in why
+
+
+def test_runtime_shape_is_not_in_the_kernel_name() -> None:
+    """One binary per (block_size, bits_per_pass) serves every shape and every k."""
+    a = _spec(seqlen_q=8, seqlen_k=1024, k=256).kernel_name()
+    b = _spec(seqlen_q=4096, seqlen_k=65536, k=2048).kernel_name()
+    assert a == b
+    assert _spec(bits_per_pass=4).kernel_name() != a
+
+
+def test_lds_fits_and_tracks_the_tile() -> None:
+    spec = _spec()
+    assert spec.lds_bytes() == 4 * (spec.tile.num_bins + spec.tile.block_size)
+    # The whole point of the counting algorithm: a few KB, not the ~16 KB per
+    # query a streaming best-of-k set would hold against the 64 KB cap.
+    assert spec.lds_bytes() < 8 * 1024
+
+
+def test_grid_is_one_workgroup_per_query_row() -> None:
+    assert dsa_topk_grid(_spec(seqlen_q=37)) == (37, 1, 1)
+
+
+def test_signature_carries_runtime_shape_and_k() -> None:
+    sig = dsa_topk_signature(_spec())
+    assert [p["name"] for p in sig] == [
+        "scores",
+        "topk_idx",
+        "topk_count",
+        "q_pos_base",
+        "seqlen_q",
+        "seqlen_k",
+        "k",
+    ]
+    by_name = {p["name"]: p["type"] for p in sig}
+    assert by_name["scores"] == "ptr<f32, global>"
+    assert by_name["topk_idx"] == "ptr<i32, global>"
+    assert by_name["topk_count"] == "ptr<i32, global>"
+    # seqlen_q, seqlen_k and k ride in as scalars, which is what lets one binary
+    # serve every shape and every k.
+    for scalar in ("q_pos_base", "seqlen_q", "seqlen_k", "k"):
+        assert by_name[scalar] == "i32", (scalar, by_name[scalar])
+
+
+# --------------------------------------------------------------------------
+# The order-preserving key
+# --------------------------------------------------------------------------
+
+
+def test_key_mapping_is_order_preserving() -> None:
+    vals = np.array(
+        [-3.0e38, -1e10, -1.5, -1.0, -1e-30, 0.0, 1e-30, 1.0, 1.5, 1e10, 3.0e38],
+        dtype=np.float32,
+    )
+    keys = f32_to_sortable_u32(vals)
+    assert np.all(np.diff(keys.astype(np.int64)) > 0), keys
+
+
+def test_key_mapping_normalises_negative_zero() -> None:
+    """-0.0 and +0.0 are numerically equal, so they must map to the same key."""
+    keys = f32_to_sortable_u32(np.array([-0.0, 0.0], dtype=np.float32))
+    assert keys[0] == keys[1]
+
+
+def test_key_mapping_matches_a_sort_on_random_data() -> None:
+    rng = np.random.default_rng(0)
+    vals = rng.standard_normal(4096).astype(np.float32) * 1e3
+    by_float = np.argsort(vals, kind="stable")
+    by_key = np.argsort(f32_to_sortable_u32(vals), kind="stable")
+    assert np.array_equal(by_float, by_key)
+
+
+# --------------------------------------------------------------------------
+# The oracle
+# --------------------------------------------------------------------------
+
+
+def test_oracle_matches_argsort_without_causal_masking() -> None:
+    rng = np.random.default_rng(1)
+    seqlen_q, seqlen_k, k = 4, 512, 64
+    scores = rng.standard_normal((seqlen_q, seqlen_k)).astype(np.float32)
+    # q_pos_base past the key length makes every key visible to every row.
+    idx, cnt = ref_topk_select(scores, k, q_pos_base=seqlen_k)
+    assert np.all(cnt == k)
+    for q in range(seqlen_q):
+        expect = np.sort(np.argsort(-scores[q], kind="stable")[:k])
+        assert np.array_equal(idx[q], expect.astype(np.int32))
+
+
+def test_oracle_output_is_sorted_ascending() -> None:
+    rng = np.random.default_rng(2)
+    scores = rng.standard_normal((6, 256)).astype(np.float32)
+    idx, cnt = ref_topk_select(scores, 32, q_pos_base=256)
+    for q in range(idx.shape[0]):
+        real = idx[q, : cnt[q]]
+        assert np.all(np.diff(real) > 0), real
+
+
+def test_oracle_respects_the_causal_bound() -> None:
+    """Row t may only select keys at or before position q_pos_base + t."""
+    rng = np.random.default_rng(3)
+    seqlen_q, seqlen_k, k = 8, 64, 4
+    scores = rng.standard_normal((seqlen_q, seqlen_k)).astype(np.float32)
+    idx, cnt = ref_topk_select(scores, k, q_pos_base=0)
+    for q in range(seqlen_q):
+        assert np.all(idx[q, : cnt[q]] <= q)
+
+
+def test_oracle_short_rows_report_a_short_count_and_sentinel_fill() -> None:
+    """Early rows have fewer than k valid keys, so they select all of them."""
+    rng = np.random.default_rng(4)
+    k = 8
+    scores = rng.standard_normal((6, 64)).astype(np.float32)
+    idx, cnt = ref_topk_select(scores, k, q_pos_base=0)
+    for q in range(6):
+        visible = min(k, q + 1)
+        assert cnt[q] == visible
+        # Everything visible is selected, in order.
+        expect = np.arange(visible, dtype=np.int32)
+        assert np.array_equal(idx[q, : cnt[q]], expect)
+        assert np.all(idx[q, cnt[q] :] == TOPK_SENTINEL)
+
+
+def test_oracle_breaks_ties_toward_the_lower_position() -> None:
+    """All-equal scores: the selection is the first k positions, in order."""
+    scores = np.zeros((1, 32), dtype=np.float32)
+    idx, cnt = ref_topk_select(scores, 5, q_pos_base=32)
+    assert cnt[0] == 5
+    assert np.array_equal(idx[0], np.arange(5, dtype=np.int32))
+
+
+def test_oracle_tie_at_the_boundary_admits_the_earlier_key() -> None:
+    """Two keys tie exactly at the k-th slot; the earlier position wins."""
+    scores = np.array([[5.0, 1.0, 3.0, 1.0]], dtype=np.float32)
+    idx, cnt = ref_topk_select(scores, 3, q_pos_base=4)
+    assert cnt[0] == 3
+    # 5.0 at 0 and 3.0 at 2 are unambiguous; the 1.0 tie picks position 1.
+    assert np.array_equal(idx[0], np.array([0, 1, 2], dtype=np.int32))
+
+
+def test_oracle_never_selects_a_masked_future_key() -> None:
+    """A sentinel-scored key is ranked last even though the bound already hides it."""
+    from builders.common.dsa.hostpack import NEG_INF_SCORE
+
+    scores = np.full((1, 8), NEG_INF_SCORE, dtype=np.float32)
+    scores[0, 3] = 1.0
+    scores[0, 6] = 2.0
+    idx, cnt = ref_topk_select(scores, 2, q_pos_base=8)
+    assert cnt[0] == 2
+    assert np.array_equal(idx[0], np.array([3, 6], dtype=np.int32))
