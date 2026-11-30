@@ -441,17 +441,16 @@ _ATTN_BIAS_STRIDE_NAMES = ("bias_stride_b", "bias_stride_h", "bias_stride_q")
 
 
 def _attn_bias_strides(
-    request, attn_bias, element_bytes: int | None
+    request, attn_bias, bias_strides: tuple[int, ...], element_bytes: int | None
 ) -> tuple[int, ...]:
     """Validate ``attn_bias`` as ``[B|1, H|1, Sq|1, Sk]`` with a unit key stride
     and return its batch, head and query element strides (0 on a size-1,
-    broadcast dimension).
+    broadcast dimension). ``bias_strides`` are its element strides, as the
+    caller reads them from its kind of array.
 
     ``element_bytes`` bounds the tensor's byte extent to I32, for kernels that
     address it in bytes; ``None`` skips that (the unified runner bounds its i32
     element index and the storage itself)."""
-    from rocke.runtime.device_array import array_info
-
     bias_shape = _shape(attn_bias, "attn_bias")
     if len(bias_shape) != 4:
         raise ValueError(
@@ -473,7 +472,6 @@ def _attn_bias_strides(
             f"attn_bias key dim must equal seqlen_k={int(request.seqlen_k)}, "
             f"got {bias_shape[3]}"
         )
-    bias_strides = array_info(attn_bias).strides
     if bias_shape[3] > 1 and bias_strides[3] != 1:
         raise ValueError("attn_bias innermost (key) dimension must be contiguous")
     if element_bytes is not None:
@@ -523,7 +521,9 @@ def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
         return {}
     if attn_bias is None:
         raise ValueError("an additive bias requires tensors['attn_bias']")
-    batch, head, query = _attn_bias_strides(request, attn_bias, None)
+    batch, head, query = _attn_bias_strides(
+        request, attn_bias, array_info(attn_bias).strides, None
+    )
     q = tensors.get("q")
     try:
         _validate_additive_bias(
@@ -1440,7 +1440,10 @@ def _rdna_validate_and_collect(
                 f"{view.bias!r} bias, got {bias_kind}"
             )
         strides = _attn_bias_strides(
-            request, attn_bias, 4 if bias_kind == "fp32" else 2
+            request,
+            attn_bias,
+            tuple(int(s) for s in attn_bias.stride()),
+            4 if bias_kind == "fp32" else 2,
         )
         values["attn_bias_ptr"] = attn_bias
         values.update(zip(_ATTN_BIAS_STRIDE_NAMES, strides))
