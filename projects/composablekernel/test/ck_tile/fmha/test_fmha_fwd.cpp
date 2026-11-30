@@ -1150,22 +1150,26 @@ void ExpectFp8Pipeline(int hdim, const std::string& kernel_name, bool is_v_rowma
             GTEST_SKIP() << "gfx125x MX runs on row-major V only";               \
     } while(0)
 
-// Head dims with instances in this build; test/ck_tile/fmha/CMakeLists.txt lists them.
+// Head dims built (test/ck_tile/fmha/CMakeLists.txt); a head dim without its own instances skips.
+// The leading 0 keeps the array non-empty when nothing is built.
 #ifdef CK_TILE_TEST_FMHA_BUILT_HDIMS
-constexpr int kBuiltHdims[] = {CK_TILE_TEST_FMHA_BUILT_HDIMS};
-#define SKIP_IF_HDIM_NOT_BUILT(hdim)                                                \
-    do                                                                              \
-    {                                                                               \
-        if(std::find(std::begin(kBuiltHdims), std::end(kBuiltHdims), (hdim)) ==     \
-           std::end(kBuiltHdims))                                                   \
-            GTEST_SKIP() << "No head dim " << (hdim) << " instances in this build"; \
-    } while(0)
+constexpr int kBuiltHdims[] = {0, CK_TILE_TEST_FMHA_BUILT_HDIMS};
+constexpr bool IsHdimBuilt(int hdim)
+{
+    for(int built : kBuiltHdims)
+        if(built == hdim)
+            return true;
+    return false;
+}
 #else
-#define SKIP_IF_HDIM_NOT_BUILT(hdim) \
-    do                               \
-    {                                \
-    } while(0)
+constexpr bool IsHdimBuilt(int) { return true; }
 #endif
+#define SKIP_IF_HDIM_NOT_BUILT(hdim)                                  \
+    do                                                                \
+    {                                                                 \
+        if(!IsHdimBuilt(hdim))                                        \
+            GTEST_SKIP() << "Head dim " << (hdim) << " is not built"; \
+    } while(0)
 
 class QuantScale
     : public TestWithParam<std::tuple<mode_enum,

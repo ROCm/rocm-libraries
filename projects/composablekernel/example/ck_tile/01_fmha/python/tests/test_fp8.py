@@ -10,7 +10,9 @@ from ck_tile_fmha import fmha_fp8_func, fmha_func, fmha_varlen_fp8_func, fmha_va
 def fp8_unsupported_reason(qscale, d, return_lse=False, mask="none"):
     arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
     if arch.startswith("gfx1250"):
-        return "gfx1250 FP8 requires head dimension <= 256" if d > 256 else None
+        if d > 256:
+            return "the Python package (receipt 5) builds FP8 head dims <= 256"
+        return "gfx1250 FP8 has no LSE instances" if return_lse else None
     if d > 128:
         return "test_fp8_large_head covers gfx9 head dimensions above 128"
     if qscale == "perhead":

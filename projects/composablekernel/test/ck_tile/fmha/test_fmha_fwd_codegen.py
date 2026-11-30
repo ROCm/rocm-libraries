@@ -3276,11 +3276,12 @@ class TestGfx125QrReplacement(unittest.TestCase):
                             seen.add(condition)
 
     def test_instance_budget(self):
-        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter.
-        # Upper bounds allow further pruning while catching instance growth.
+        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are the
+        # merged counts (11928 / 16468) plus about 5% headroom; the default optdim build is much
+        # smaller. They allow further pruning while catching instance growth.
         for mask, total in (
-            ("simplified", 11216),
-            ("generic", 16228),
+            ("simplified", 12500),
+            ("generic", 17300),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)

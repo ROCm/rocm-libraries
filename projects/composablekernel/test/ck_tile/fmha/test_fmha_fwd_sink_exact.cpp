@@ -23,6 +23,20 @@ using ODataType = FmhaFwdTypeConfig<DataTypeConfig>::ODataType;
 // The 1% output gain bound the quantization-scale suites use.
 constexpr double kOutputBound = 0.01;
 
+// Head dims built (test/ck_tile/fmha/CMakeLists.txt). The leading 0 keeps the array non-empty.
+#ifdef CK_TILE_TEST_FMHA_BUILT_HDIMS
+constexpr int kBuiltHdims[] = {0, CK_TILE_TEST_FMHA_BUILT_HDIMS};
+constexpr bool IsHdimBuilt(int hdim)
+{
+    for(int built : kBuiltHdims)
+        if(built == hdim)
+            return true;
+    return false;
+}
+#else
+constexpr bool IsHdimBuilt(int) { return true; }
+#endif
+
 // d64 / d128 / d256 dispatch to qr_tdm_fp8_sched; every other head dim to qr_tdm.
 constexpr bool is_sched_hdim(int hdim) { return hdim == 64 || hdim == 128 || hdim == 256; }
 
@@ -186,6 +200,16 @@ SinkExactResult run_sink_exact(int hdim,
     return result;
 }
 
+// A head dim that is not built skips; a built one with no dispatched instance fails.
+#define REQUIRE_DISPATCHED(result, hdim)                              \
+    do                                                                \
+    {                                                                 \
+        if(!IsHdimBuilt(hdim))                                        \
+            GTEST_SKIP() << "Head dim " << (hdim) << " is not built"; \
+        if(!(result).dispatched)                                      \
+            FAIL() << "No instance for head dim " << (hdim);          \
+    } while(0)
+
 // hdim, seqlen_k, seqlen_q, sink, qscale
 class SinkExact
     : public ::testing::TestWithParam<std::tuple<int, int, int, float, quant_scale_enum>>
@@ -212,8 +236,7 @@ TEST_P(SinkExact, MatchesExactAttention)
         GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
 
     const auto result = run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, qscale);
-    if(!result.dispatched)
-        GTEST_SKIP() << "No instance for current parameters";
+    REQUIRE_DISPATCHED(result, hdim);
 
     EXPECT_TRUE(result.all_finite);
     // kFlat puts every P on 256, a grid point, so P-rounding is structurally zero here.
@@ -243,8 +266,7 @@ TEST_P(SinkQuantizedMassNonuniform, MatchesExactAttention)
         GTEST_SKIP() << "qr_tdm_fp8_sched does not normalize O by sum(q(P)) without a scale";
 
     const auto result = run_sink_exact(hdim, 500, 63, sink, kPeriodic, qscale);
-    if(!result.dispatched)
-        GTEST_SKIP() << "No instance for current parameters";
+    REQUIRE_DISPATCHED(result, hdim);
 
     EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
@@ -275,8 +297,7 @@ TEST_P(SinkQuantizedMassRandom, OutputCastOnly)
 
     const auto result =
         run_sink_exact(hdim, seqlen_k, 64, -ck_tile::numeric<float>::infinity(), kRandom, qscale);
-    if(!result.dispatched)
-        GTEST_SKIP() << "No instance for current parameters";
+    REQUIRE_DISPATCHED(result, hdim);
 
     EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
