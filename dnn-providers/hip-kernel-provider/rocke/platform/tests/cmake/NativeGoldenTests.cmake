@@ -83,5 +83,6 @@ if(_rocke_native_golden_args)
                    ${_rocke_native_golden_args})
   set_tests_properties(rocke_native_golden_ll
                        PROPERTIES LABELS "ckc;python;golden;host;standard"
+                                  ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python"
                                   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
