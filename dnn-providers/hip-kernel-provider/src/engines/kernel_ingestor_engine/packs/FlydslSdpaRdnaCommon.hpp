@@ -28,6 +28,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -327,18 +328,31 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
 
-/// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
-/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
-/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
-/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
-/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
-/// kernel's 32-bit offsets, or not a plain device tensor.
-inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
-                                                      int64_t batch,
-                                                      int64_t heads,
-                                                      int64_t seqLenQ,
-                                                      int64_t seqLenKv,
-                                                      data_objects::DataType queryType)
+/// The one-past-the-last element offset a (batch, head) slice of a bias at @p strides reaches:
+/// the kernel reads whole KV tiles, up to one tile past the last key (those reads come back
+/// as zero), so the offsets it forms reach that far. nullopt past int64.
+inline std::optional<int64_t>
+    biasSliceReach(const BiasStrides& strides, int64_t seqLenQ, int64_t seqLenKv)
+{
+    const auto lastQuery = checkedProduct({seqLenQ - 1, strides[2]});
+    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, strides[3]});
+    if(!lastQuery.has_value() || !lastKey.has_value()
+       || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey)
+    {
+        return std::nullopt;
+    }
+    return *lastQuery + *lastKey;
+}
+
+/// The bias's strides as servableBiasStrides() reads them, short of its size test: every
+/// other check, so a nullopt here is not a size failure.
+inline std::optional<BiasStrides>
+    biasStridesWithoutSizeTest(const data_objects::TensorAttributes& bias,
+                               int64_t batch,
+                               int64_t heads,
+                               int64_t seqLenQ,
+                               int64_t seqLenKv,
+                               data_objects::DataType queryType)
 {
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
@@ -372,17 +386,70 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
         }
         result[targetAxis] = stride;
     }
+    return result;
+}
 
-    // The kernel reads whole KV tiles, up to one tile past the last key (those reads come
-    // back as zero), so the offsets it forms reach that far.
-    const auto lastQuery = checkedProduct({seqLenQ - 1, result[2]});
-    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, result[3]});
-    if(!lastQuery.has_value() || !lastKey.has_value()
-       || *lastQuery > BIAS_SLICE_ELEMENT_LIMIT - *lastKey)
+/// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
+/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
+/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
+/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
+/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
+/// kernel's 32-bit offsets, or not a plain device tensor.
+inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
+                                                      int64_t batch,
+                                                      int64_t heads,
+                                                      int64_t seqLenQ,
+                                                      int64_t seqLenKv,
+                                                      data_objects::DataType queryType)
+{
+    const auto result
+        = biasStridesWithoutSizeTest(bias, batch, heads, seqLenQ, seqLenKv, queryType);
+    if(!result.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto reach = biasSliceReach(*result, seqLenQ, seqLenKv);
+    if(!reach.has_value() || *reach > BIAS_SLICE_ELEMENT_LIMIT)
     {
         return std::nullopt;
     }
     return result;
+}
+
+/**
+ * @brief Why the RDNA family's graph match declines the bias, for the decline log: the
+ *        (batch, head) slice's elements against BIAS_SLICE_ELEMENT_LIMIT when that size test
+ *        (servableBiasStrides()) is what failed, else the bias as the graph declares it.
+ *        @p bias is null when the graph names no such tensor.
+ */
+inline std::string describeBiasDecline(const data_objects::TensorAttributes* bias,
+                                       int64_t biasUid,
+                                       int64_t batch,
+                                       int64_t heads,
+                                       int64_t seqLenQ,
+                                       int64_t seqLenKv,
+                                       data_objects::DataType queryType)
+{
+    if(bias == nullptr)
+    {
+        return "bias tensor (uid " + std::to_string(biasUid) + ") is not in the graph";
+    }
+    const auto operand = sdpa_graph::describeOperand("bias", *bias);
+    const auto strides
+        = biasStridesWithoutSizeTest(*bias, batch, heads, seqLenQ, seqLenKv, queryType);
+    if(strides.has_value() && declaresAlignment(*bias, VECTOR_BYTES))
+    {
+        const auto reach = biasSliceReach(*strides, seqLenQ, seqLenKv);
+        if(!reach.has_value() || *reach > BIAS_SLICE_ELEMENT_LIMIT)
+        {
+            return operand + ": one (batch, head) slice spans "
+                   + (reach.has_value() ? std::to_string(*reach) + " elements"
+                                        : std::string("more than 2^63 elements"))
+                   + ", past the 32-bit buffer limit of " + std::to_string(BIAS_SLICE_ELEMENT_LIMIT)
+                   + " elements";
+        }
+    }
+    return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
 }
 
 /// The graph's shape, read from Q and K. Callers must have validated both operands.
@@ -595,6 +662,16 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                                    problem.dataType)
                    .has_value())
         {
+            // The one graph match of the RDNA prefill, decode and aiw engines.
+            const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+            HIPDNN_PLUGIN_LOG_INFO(declined
+                                   << describeBiasDecline(bias,
+                                                          attributes.attn_mask_tensor_uid().value(),
+                                                          problem.batch,
+                                                          problem.numHeads,
+                                                          problem.seqLenQ,
+                                                          problem.seqLenKv,
+                                                          problem.dataType));
             return std::nullopt;
         }
         biasUid = attributes.attn_mask_tensor_uid().value();

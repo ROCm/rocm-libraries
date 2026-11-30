@@ -32,6 +32,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "core/Handle.hpp"
@@ -10235,6 +10236,90 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOff
             spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The bias decline log: the one graph match of the RDNA prefill, decode and aiw engines says
+// why it declined a bias graph at INFO. The size message appears only where the (batch,
+// head) slice's elements are what failed.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A bf16 bias [1, 1, Sq, Skv] over the default graph whose query rows are @p queryPitch
+/// elements apart.
+SdpaGraphSpec pitchedBiasSpec(int64_t queryPitch)
+{
+    SdpaGraphSpec spec;
+    spec.withBias = true;
+    spec.biasDataType = DataType::BFLOAT16;
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
+    spec.biasStrides = {queryPitch * spec.seqLenQ, queryPitch * spec.seqLenQ, queryPitch, 1};
+    return spec;
+}
+
+constexpr std::array<const PackSymbols*, 3> RDNA_FAMILY_ENGINES{
+    &FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA_DECODE, &FLYDSL_SDPA_AIW};
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheSliceElementsWhereThe32BitSizeCheckFailed)
+{
+    // 127 * 2^24 + 158 = 2130706590 elements, past the 2^30 - 1 limit; the same bias at a
+    // pitch of 128 is served, so the slice's size is the only cause.
+    const GraphFixture packed(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(128)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 24)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        ASSERT_TRUE(matchesGraph(*engine, packed.context()).has_value());
+
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 2130706590 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 1073741823 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherCheck)
+{
+    // A key extent that is neither 1 nor Skv: no object reads it, whatever its size.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv - 1};
+    spec.biasStrides = {int64_t{128} * 127, int64_t{128} * 127, 127, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias (uid "));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, LogsNoBiasDeclineForAServableBias)
+{
+    // 127 * 2^22 + 158 = 532676766 elements: served, so nothing is logged.
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 22)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+    }
+}
+
+} // namespace
 
 // The same key-side form through the aiw engine, which declines a rebased query side: K's
 // sequences end at token 18, past B * S = 4.
