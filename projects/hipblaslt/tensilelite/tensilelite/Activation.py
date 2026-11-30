@@ -335,6 +335,12 @@ class ActivationModule:
         # We only need to run CombineInstructions if the called module calls another
         # module inside.
         self.needCombine = False
+        # gfx1250 logical-IR migration (stage-2): set by the caller when the activation
+        # stream will be flipped to LogicalLeaf, so postProcess defers its build-time
+        # coefficient passes to the C++ LogicalPeepholePass. For a composite activation
+        # (needCombine) this skips BOTH CombineInstructions and ConvertCoeffToHex (they
+        # are coupled through getMagic), which the peephole reproduces fold-then-hex.
+        self.skipCombine = False
         # Cache
         self.cacheDict = {}
         self.useCache = False
@@ -408,9 +414,18 @@ class ActivationModule:
         return usage
 
     def postProcess(self, cDataType, module):
-        if self.needCombine:
+        # gfx1250 logical-IR migration (stage-2): on the trial/logicalize path a
+        # composite activation (needCombine) hands BOTH build-time coefficient passes
+        # to the C++ LogicalPeepholePass -- CombineInstructions (FuseInstruction) and
+        # ConvertCoeffToHex. They must move together: ConvertCoeffToHex/getMagic hexes
+        # the fused exp coefficient, so fusion must see the original double first, then
+        # the hex is re-applied in C++ (fold-then-hex). Non-composite activations keep
+        # ConvertCoeffToHex here (nothing fuses, no precision coupling).
+        deferToPeephole = self.needCombine and self.skipCombine
+        if self.needCombine and not self.skipCombine:
             CombineInstructions(module)
-        module = ConvertCoeffToHex(module, cDataType, self.usePK)
+        if not deferToPeephole:
+            module = ConvertCoeffToHex(module, cDataType, self.usePK)
         return module
 
     def assignGpr(self, module, vgprIdx, sgprIdx):
@@ -437,6 +452,9 @@ class ActivationModule:
 
     def setAlt(self, alt: bool):
         self.isAlt = alt
+
+    def setSkipCombine(self, skip: bool):
+        self.skipCombine = skip
 
     ################################################################################
     ################################################################################

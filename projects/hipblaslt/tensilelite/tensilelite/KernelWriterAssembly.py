@@ -112,7 +112,7 @@ from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgp
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
-from .ir import logical_region, maybe_logical_leaf, sched_rocisa_view
+from .ir import logical_region, maybe_logical_leaf, sched_rocisa_view, activation_logicalizes
 from .ir import Instruction as _LogicalFlipInstruction
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
@@ -25254,6 +25254,11 @@ class KernelWriterAssembly(KernelWriter):
 
   def getActivationDestDataType(self, kernel, activation, activationTypeStr: str, gwvw, \
   elementSumIdxIn, elementSumIdxOut, tmpVgpr, tmpSgpr):
+    # gfx1250 logical-IR (stage-2): if this stream will flip to LogicalLeaf (same
+    # gate as _logicalizeActivationMath, i.e. trial + gfx1250, excluding subtile),
+    # hand fusion to the C++ LogicalPeepholePass by skipping Python CombineInstructions.
+    activation.setSkipCombine(activation_logicalizes()
+                              and not self.states.kernel["UseSubtileImpl"])
     module = Module("ActivationAfterPack")
     for vi in range(0, gwvw):
       sumIdxVIn  = elementSumIdxIn + vi
@@ -25296,6 +25301,9 @@ class KernelWriterAssembly(KernelWriter):
 
   def getActivationActivationComputeType(self, kernel, activation, activationTypeStr: str, gwvw, \
     elementSumIdxIn, elementSumIdxOut, tmpVgpr, tmpSgpr, satInt8=False, enableValuCPrefix=False):
+    # gfx1250 logical-IR (stage-2): same skip-combine gate as getActivationDestDataType.
+    activation.setSkipCombine(activation_logicalizes()
+                              and not self.states.kernel["UseSubtileImpl"])
     module = Module("ActivationBeforePack")
     if satInt8:
       activation.setSaturationForInt8(True)
