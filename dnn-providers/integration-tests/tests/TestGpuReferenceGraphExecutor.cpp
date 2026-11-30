@@ -746,7 +746,7 @@ void runResampleBwdExecutorVsCpu()
 
 } // namespace
 
-TEST(TestGpuReferenceGraphExecutor, CanBeConstructed)
+TEST(TestGpuReferenceGraphExecutorDevice, CanBeConstructed)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -886,7 +886,7 @@ TEST(TestGpuReferenceGraphExecutor, IsNotApplicableWhenOptionalPointwiseOperandI
     EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, CustomOpThrows)
+TEST(TestGpuReferenceGraphExecutorDevice, CustomOpThrows)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -899,7 +899,7 @@ TEST(TestGpuReferenceGraphExecutor, CustomOpThrows)
                  std::runtime_error);
 }
 
-TEST(TestGpuReferenceGraphExecutor, UnsupportedNodeTypeThrows)
+TEST(TestGpuReferenceGraphExecutorDevice, UnsupportedNodeTypeThrows)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -913,7 +913,7 @@ TEST(TestGpuReferenceGraphExecutor, UnsupportedNodeTypeThrows)
                  hipdnn_integration_tests::ReferenceCapabilityError);
 }
 
-TEST(TestGpuReferenceGraphExecutor, ResampleFwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, ResampleFwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -931,7 +931,7 @@ TEST(TestGpuReferenceGraphExecutor, ResampleFwdIsApplicable)
                                        avgPoolWithIndexBuilder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, ResampleBwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, ResampleBwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -949,21 +949,21 @@ TEST(TestGpuReferenceGraphExecutor, ResampleBwdIsApplicable)
                                        avgPoolWithIndexBuilder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, ResampleFwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDevice, ResampleFwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
     runResampleFwdExecutorVsCpu();
 }
 
-TEST(TestGpuReferenceGraphExecutor, ResampleBwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDevice, ResampleBwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
     runResampleBwdExecutorVsCpu();
 }
 
-TEST(TestGpuReferenceGraphExecutor, MissingVariantPackEntryThrows)
+TEST(TestGpuReferenceGraphExecutorDevice, MissingVariantPackEntryThrows)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -992,7 +992,7 @@ TEST(TestGpuReferenceGraphExecutor, MissingVariantPackEntryThrows)
                  std::out_of_range);
 }
 
-TEST(TestGpuReferenceGraphExecutor, PointwiseIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, PointwiseIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1003,7 +1003,7 @@ TEST(TestGpuReferenceGraphExecutor, PointwiseIsApplicable)
 }
 
 // Covers GpuPointwisePlan, which has no dedicated test file.
-TEST(TestGpuReferenceGraphExecutor, IsNotApplicableForRaggedGraph)
+TEST(TestGpuReferenceGraphExecutorDevice, IsNotApplicableForRaggedGraph)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1015,7 +1015,7 @@ TEST(TestGpuReferenceGraphExecutor, IsNotApplicableForRaggedGraph)
     EXPECT_FALSE(executor.isApplicable(ragged.data(), ragged.size()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, IsNotApplicableForRaggedBinaryGraph)
+TEST(TestGpuReferenceGraphExecutorDevice, IsNotApplicableForRaggedBinaryGraph)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1031,7 +1031,7 @@ TEST(TestGpuReferenceGraphExecutor, IsNotApplicableForRaggedBinaryGraph)
     EXPECT_FALSE(executor.isApplicable(ragged.data(), ragged.size()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvFwdBasicExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvFwdBasicExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1045,7 +1045,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvFwdBasicExecutes)
                                    1e-5);
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvFwdWithPaddingExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvFwdWithPaddingExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1059,7 +1059,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvFwdWithPaddingExecutes)
                                    1e-5);
 }
 
-TEST(TestGpuReferenceGraphExecutorFp16, ConvFwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp16, ConvFwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1073,7 +1073,7 @@ TEST(TestGpuReferenceGraphExecutorFp16, ConvFwdExecutes)
                                                           0.01);
 }
 
-TEST(TestGpuReferenceGraphExecutorBfp16, ConvFwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceBfp16, ConvFwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1087,7 +1087,7 @@ TEST(TestGpuReferenceGraphExecutorBfp16, ConvFwdExecutes)
                                                               0.1);
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdBasicExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvBwdBasicExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1095,7 +1095,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdBasicExecutes)
         {1, 1, 2, 2}, {1, 1, 3, 3}, {1, 1, 4, 4}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdWithPaddingExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvBwdWithPaddingExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1103,7 +1103,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdWithPaddingExecutes)
         {1, 1, 4, 4}, {1, 1, 3, 3}, {1, 1, 4, 4}, {1, 1}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdStride2Executes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvBwdStride2Executes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1111,7 +1111,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdStride2Executes)
         {1, 2, 3, 3}, {2, 1, 3, 3}, {1, 1, 8, 8}, {0, 0}, {2, 2}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdDilationExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvBwdDilationExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1119,7 +1119,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdDilationExecutes)
         {1, 3, 4, 4}, {3, 2, 3, 3}, {1, 2, 6, 6}, {1, 1}, {1, 1}, {2, 2});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdAsymmetricPaddingExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvBwdAsymmetricPaddingExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1127,7 +1127,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvBwdAsymmetricPaddingExecutes)
         {1, 3, 6, 5}, {3, 2, 3, 3}, {1, 2, 6, 6}, {2, 0}, {1, 1}, {1, 1}, {0, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp16, ConvBwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp16, ConvBwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1135,7 +1135,7 @@ TEST(TestGpuReferenceGraphExecutorFp16, ConvBwdExecutes)
         {1, 1, 2, 2}, {1, 1, 3, 3}, {1, 1, 4, 4}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorBfp16, ConvBwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceBfp16, ConvBwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1143,7 +1143,7 @@ TEST(TestGpuReferenceGraphExecutorBfp16, ConvBwdExecutes)
         {1, 1, 2, 2}, {1, 1, 3, 3}, {1, 1, 4, 4}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwBasicExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvWrwBasicExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1151,7 +1151,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwBasicExecutes)
         {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwWithPaddingExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvWrwWithPaddingExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1159,7 +1159,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwWithPaddingExecutes)
         {1, 1, 4, 4}, {1, 1, 4, 4}, {1, 1, 3, 3}, {1, 1}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwStride2Executes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvWrwStride2Executes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1167,7 +1167,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwStride2Executes)
         {1, 1, 8, 8}, {1, 2, 3, 3}, {2, 1, 3, 3}, {0, 0}, {2, 2}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwDilationExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvWrwDilationExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1175,7 +1175,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwDilationExecutes)
         {1, 2, 6, 6}, {1, 3, 4, 4}, {3, 2, 3, 3}, {1, 1}, {1, 1}, {2, 2});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwAsymmetricPaddingExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ConvWrwAsymmetricPaddingExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1183,7 +1183,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ConvWrwAsymmetricPaddingExecutes)
         {1, 2, 6, 6}, {1, 3, 6, 5}, {3, 2, 3, 3}, {2, 0}, {1, 1}, {1, 1}, {0, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp16, ConvWrwExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp16, ConvWrwExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1191,7 +1191,7 @@ TEST(TestGpuReferenceGraphExecutorFp16, ConvWrwExecutes)
         {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorBfp16, ConvWrwExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceBfp16, ConvWrwExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1199,7 +1199,7 @@ TEST(TestGpuReferenceGraphExecutorBfp16, ConvWrwExecutes)
         {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, LayernormFwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, LayernormFwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1242,7 +1242,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, LayernormFwdIsApplicable)
     EXPECT_TRUE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, LayernormFwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, LayernormFwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1360,7 +1360,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, LayernormFwdExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, LayernormBwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, LayernormBwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1409,7 +1409,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, LayernormBwdIsApplicable)
     EXPECT_TRUE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, LayernormBwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, LayernormBwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1543,7 +1543,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, LayernormBwdExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, MatmulIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, MatmulIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1572,7 +1572,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, MatmulIsApplicable)
     EXPECT_TRUE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, MatmulExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, MatmulExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1632,7 +1632,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, MatmulExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, PointwiseUnaryExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, PointwiseUnaryExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1713,7 +1713,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, PointwiseUnaryExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, PointwiseBinaryExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, PointwiseBinaryExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1812,7 +1812,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, PointwiseBinaryExecutes)
 
 // A fused fp16 bias or residual add: the conv output is a virtual fp32 tensor and the
 // bias is fp16, so the ADD sees one fp32 and one fp16 operand.
-TEST(TestGpuReferenceGraphExecutor, PointwiseBinaryMixedOperandTypesExecutes)
+TEST(TestGpuReferenceGraphExecutorDevice, PointwiseBinaryMixedOperandTypesExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1890,7 +1890,7 @@ TEST(TestGpuReferenceGraphExecutor, PointwiseBinaryMixedOperandTypesExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, PointwiseMaxMinExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, PointwiseMaxMinExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1939,7 +1939,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, PointwiseMaxMinExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, PointwiseCmpGtExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, PointwiseCmpGtExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2018,7 +2018,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, PointwiseCmpGtExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, PointwiseBinarySelectExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, PointwiseBinarySelectExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2079,7 +2079,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, PointwiseBinarySelectExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutor, RMSNormFwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, RMSNormFwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2089,7 +2089,7 @@ TEST(TestGpuReferenceGraphExecutor, RMSNormFwdIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, RMSNormFwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, RMSNormFwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2139,7 +2139,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, RMSNormFwdExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutor, RMSNormBwdIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, RMSNormBwdIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2149,7 +2149,7 @@ TEST(TestGpuReferenceGraphExecutor, RMSNormBwdIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, RMSNormBwdExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, RMSNormBwdExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2237,7 +2237,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, RMSNormBwdExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutor, ReductionIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, ReductionIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2247,7 +2247,7 @@ TEST(TestGpuReferenceGraphExecutor, ReductionIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ReductionExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ReductionExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2256,7 +2256,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ReductionExecutes)
                                      hipdnn_flatbuffers_sdk::data_objects::ReductionMode::MAX_OP);
 }
 
-TEST(TestGpuReferenceGraphExecutorFp16, ReductionExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp16, ReductionExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2264,7 +2264,7 @@ TEST(TestGpuReferenceGraphExecutorFp16, ReductionExecutes)
         {4, 16, 28, 28}, {1, 1, 28, 28}, hipdnn_flatbuffers_sdk::data_objects::ReductionMode::MUL);
 }
 
-TEST(TestGpuReferenceGraphExecutorBfp16, ReductionExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceBfp16, ReductionExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2274,7 +2274,7 @@ TEST(TestGpuReferenceGraphExecutorBfp16, ReductionExecutes)
         hipdnn_flatbuffers_sdk::data_objects::ReductionMode::NORM2);
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, ReductionWithDoubleComputeTypeExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, ReductionWithDoubleComputeTypeExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2282,7 +2282,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, ReductionWithDoubleComputeTypeExecutes)
         {4, 16, 28, 28}, {4, 16, 1, 1}, hipdnn_flatbuffers_sdk::data_objects::ReductionMode::AVG);
 }
 
-TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, BatchnormFwdInfIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2292,7 +2292,7 @@ TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfWithActivationIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, BatchnormFwdInfWithActivationIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2302,7 +2302,7 @@ TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfWithActivationIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, BatchnormFwdInfExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, BatchnormFwdInfExecutes)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2362,7 +2362,7 @@ TEST(TestGpuReferenceGraphExecutorFp32, BatchnormFwdInfExecutes)
     }
 }
 
-TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfVarianceIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, BatchnormFwdInfVarianceIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2373,7 +2373,7 @@ TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfVarianceIsApplicable)
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfVarianceWithActivationIsApplicable)
+TEST(TestGpuReferenceGraphExecutorDevice, BatchnormFwdInfVarianceWithActivationIsApplicable)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2384,7 +2384,7 @@ TEST(TestGpuReferenceGraphExecutor, BatchnormFwdInfVarianceWithActivationIsAppli
     EXPECT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
 }
 
-TEST(TestGpuReferenceGraphExecutorFp32, BatchnormFwdInfVarianceExecutes)
+TEST(TestGpuReferenceGraphExecutorDeviceFp32, BatchnormFwdInfVarianceExecutes)
 {
     SKIP_IF_NO_DEVICES();
 

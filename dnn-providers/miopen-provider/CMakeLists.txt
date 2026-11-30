@@ -220,6 +220,9 @@ add_library(
     engines/plans/MiopenReductionChecks.cpp
     engines/plans/MiopenReductionPlan.cpp
     engines/plans/MiopenReductionPlanBuilder.cpp
+    engines/plans/MiopenResampleFwdChecks.cpp
+    engines/plans/MiopenResampleFwdPlan.cpp
+    engines/plans/MiopenResampleFwdPlanBuilder.cpp
     engines/plans/MiopenUnaryActivationChecks.cpp
     engines/plans/MiopenUnaryActivationPlan.cpp
     engines/plans/MiopenUnaryActivationPlanBuilder.cpp
@@ -228,6 +231,7 @@ add_library(
     MiopenContainer.cpp
     MiopenConvDescriptor.cpp
     MiopenPluginPublic.cpp
+    MiopenPoolingDescriptor.cpp
     MiopenReduceTensorDescriptor.cpp
     MiopenTensor.cpp
     MiopenUtils.cpp
