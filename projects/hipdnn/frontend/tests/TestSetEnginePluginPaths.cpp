@@ -244,7 +244,7 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsSuccess)
             return HIPDNN_STATUS_SUCCESS;
         }));
 
-    std::vector<std::filesystem::path> resultPaths;
+    std::vector<std::filesystem::path> resultPaths = {"stale/one", "stale/two"};
     auto error = getLoadedEnginePluginPaths(handle, resultPaths);
     EXPECT_TRUE(error.is_good());
     ASSERT_EQ(resultPaths.size(), numPlugins);
@@ -262,10 +262,29 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsBackendFailure)
     EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, nullptr, _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
-    std::vector<std::filesystem::path> resultPaths;
+    std::vector<std::filesystem::path> resultPaths = {"stale/one", "stale/two"};
     auto error = getLoadedEnginePluginPaths(handle, resultPaths);
     EXPECT_TRUE(error.is_bad());
     EXPECT_EQ(error.get_code(), ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_TRUE(resultPaths.empty());
+}
+
+TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsRetrievalFailure)
+{
+    auto handle = reinterpret_cast<hipdnnHandle_t>(1);
+
+    EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, nullptr, _))
+        .WillOnce(DoAll(SetArgPointee<1>(size_t{2}),
+                        SetArgPointee<3>(size_t{64}),
+                        Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, Ne(nullptr), _))
+        .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
+
+    std::vector<std::filesystem::path> resultPaths = {"stale/one", "stale/two"};
+    auto error = getLoadedEnginePluginPaths(handle, resultPaths);
+    EXPECT_TRUE(error.is_bad());
+    EXPECT_EQ(error.get_code(), ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_TRUE(resultPaths.empty());
 }
 
 TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsEmptyPlugins)
@@ -278,7 +297,7 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsEmptyPlugins)
                         SetArgPointee<3>(size_t{0}),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    std::vector<std::filesystem::path> resultPaths;
+    std::vector<std::filesystem::path> resultPaths = {"stale/one", "stale/two"};
     auto error = getLoadedEnginePluginPaths(handle, resultPaths);
     EXPECT_TRUE(error.is_good());
     EXPECT_TRUE(resultPaths.empty());

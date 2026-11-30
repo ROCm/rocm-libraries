@@ -40,6 +40,16 @@ static bool containsPluginByFolder(const std::vector<fs::path>& loadedPaths,
         });
 }
 
+TEST(IntegrationFrontendSetPluginPathsExt, OutputIsClearedWhenTheQueryFails)
+{
+    std::vector<fs::path> paths = {"stale/one", "stale/two"};
+
+    auto error = getLoadedEnginePluginPaths(nullptr, paths);
+    EXPECT_TRUE(error.is_bad());
+    EXPECT_EQ(error.get_code(), ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_TRUE(paths.empty());
+}
+
 TEST(IntegrationFrontendSetPluginPathsExt, EmptyPathsAdditive)
 {
     // Reset plugin paths from any prior test to ensure clean state
