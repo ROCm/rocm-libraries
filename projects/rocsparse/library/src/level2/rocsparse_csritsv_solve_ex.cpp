@@ -224,20 +224,10 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
     dim3                      threads(BLOCKSIZE);
 
     //
-    // reinitialize zero pivot.
+    // reinitialize zero pivot; the non-unit solve detects structural and numerical pivots again.
     //
-    if(descr->diag_type == rocsparse_diag_type_unit)
-    {
-        rocsparse_int max = std::numeric_limits<rocsparse_int>::max();
-        RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(info->csritsv_info->get_position(),
-                                                     &max,
-                                                     sizeof(rocsparse_int),
-                                                     hipMemcpyHostToDevice,
-                                                     stream));
-
-        // Wait for device transfer to finish
-        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-    }
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_max_async(
+        1, info->csritsv_info->get_indextype(), info->csritsv_info->get_position(), stream));
 
     const rocsparse_fill_mode fill_mode = descr->fill_mode;
     const rocsparse_diag_type diag_type = descr->diag_type;
