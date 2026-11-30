@@ -811,6 +811,13 @@ def test_fold_mx_lone_scale_gl2(tmp_path):
     assert "// TailFolding: last scale K group = (K-1) / MatrixInstK(128)" in asm
     assert "// TailFolding: split start = start k-tile * DU / MatrixInstK" in asm
     assert re.search(r"^v_cmp_gt_u32 vcc_lo, v\[vgprGL2PrefetchAddrMXSA_0\], s\d+ +// TailFolding: past K\?", asm, re.M)
+    # the clamp's SGPRs are not the scale's perp stride (Size * mxUnit), which the address math reads after it
+    m = re.search(r"^s_mul_i32 (s\d+), s\[sgprSize[IJ]\], \d+ +// MX perp stride", asm, re.M)
+    sec = asm[m.end():asm.index("// perp *= stride", m.end())]
+    written = set(re.findall(r"^s_\w+ (s\d+), .*// TailFolding: ", sec, re.M))
+    assert written and m.group(1) not in written
+    assert re.search(r"^v_mul_hi_u32 v\[vgprGL2PrefetchAddrMXSA_0\+1\], v\[vgprGL2PrefetchAddrMXSA_0\], %s +// perp \*= stride" % m.group(1),
+                     asm, re.M)
 
 
 @pytest.mark.parametrize("side", ["AB", "A", "B"])
