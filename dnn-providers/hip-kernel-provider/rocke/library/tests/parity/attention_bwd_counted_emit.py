@@ -68,6 +68,14 @@ _SPECIAL = (
     ("gfx950", "f16", (16, 8, 64), 0, 8, "early", 4),
 )
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr. 80 and 81 issue one dQ atomic more than the
+# waits were counted for.
+_EXPECTED_REJECTIONS = {
+    80: r"counted q step failed - issued_atomics=9, expected n_atomics=8",
+    81: r"counted q step failed - issued_atomics=5, expected n_atomics=4",
+}
+
 
 def _configs():
     out = []
