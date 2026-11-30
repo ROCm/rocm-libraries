@@ -153,7 +153,7 @@ def _variant_axes(variant: AttentionGeometryVariant):
     return tuning_axes(variant.arch, variant.path)
 
 
-_CALLER_FIELDS = frozenset({"emit_lse", "lse_layout", "dropout"})
+_CALLER_FIELDS = frozenset({"emit_lse", "lse_layout", "dropout", "dropout_mask"})
 
 
 @lru_cache(maxsize=None)

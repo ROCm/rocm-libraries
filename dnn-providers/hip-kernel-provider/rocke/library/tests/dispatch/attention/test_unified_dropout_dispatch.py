@@ -55,20 +55,49 @@ def _prefill_request(arch, **overrides):
     return _decode_request(arch, batch=1, seqlen_q=256, seqlen_k=256, **overrides)
 
 
+# The two dropout forms: the Philox probability and the explicit mask.
+_FORMS = {
+    "dropout": {"dropout_p": 0.1},
+    "dropout_mask": {"dropout_mask": True},
+}
+_SUFFIX = {"dropout": "_do", "dropout_mask": "_dmask"}
+
+
 def _pinned(req, spec_id):
     return dataclasses.replace(req, algorithm=_TUNING_ALGORITHM, spec_id=spec_id)
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_unpinned_prefill_is_served_on_tiled_2d_with_dropout(arch):
-    on = dispatch_attention(_prefill_request(arch, dropout_p=0.1))
+@pytest.mark.parametrize("form", _FORMS)
+def test_unpinned_prefill_is_served_on_tiled_2d_with_dropout(arch, form):
+    on = dispatch_attention(_prefill_request(arch, **_FORMS[form]))
     off = dispatch_attention(_prefill_request(arch))
-    assert on.spec.path == "2d" and on.spec.dropout is True
+    assert on.spec.path == "2d" and getattr(on.spec, form) is True
     assert on.kernel_id.candidate == off.kernel_id.candidate
-    assert on.spec.kernel_name() == off.spec.kernel_name() + "_do"
+    assert on.spec.kernel_name() == off.spec.kernel_name() + _SUFFIX[form]
     assert on.kernel_id.spec_hash != off.kernel_id.spec_hash
     # Dropout off keeps the identity payload it had before the field existed.
-    assert "dropout" not in off.spec.identity()
+    assert form not in off.spec.identity()
+
+
+@pytest.mark.parametrize("form", _FORMS)
+def test_tuning_signature_carries_the_form_params(form):
+    from kernels.common._attention_dropout import (
+        DROPOUT_MASK_PARAMS,
+        DROPOUT_PARAMS,
+    )
+
+    params = {"dropout": DROPOUT_PARAMS, "dropout_mask": DROPOUT_MASK_PARAMS}
+    spec_id = _NARROW_2D_SPEC.format(arch="gfx950")
+    on = dispatch_attention(
+        _pinned(_prefill_request("gfx950", **_FORMS[form]), spec_id)
+    )
+    off = dispatch_attention(_pinned(_prefill_request("gfx950"), spec_id))
+    want = [n for n, _ in params[form]]
+    names = [a["name"] for a in on.signature]
+    # The form's params are one contiguous run (the mask form adds a scale after).
+    assert any(names[i : i + len(want)] == want for i in range(len(names)))
+    assert not set(want) & {a["name"] for a in off.signature}
 
 
 @pytest.mark.parametrize("bad", ["false", 0, 1, None])
@@ -79,6 +108,7 @@ def test_attention_spec_rejects_non_boolean_dropout(bad):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("form", _FORMS)
 @pytest.mark.parametrize(
     "request_fn",
     [
@@ -90,12 +120,12 @@ def test_attention_spec_rejects_non_boolean_dropout(bad):
     ],
     ids=["decode", "long_chunk"],
 )
-def test_row_auto_sends_to_split_kv_runs_tiled_2d(arch, request_fn):
+def test_row_auto_sends_to_split_kv_runs_tiled_2d(arch, form, request_fn):
     """Only tiled 2D has dropout, so a row ``auto`` would split over KV stays
     on tiled 2D when its gate admits it."""
     assert dispatch_attention(request_fn(arch)).spec.path == "3d"
-    result = dispatch_attention(request_fn(arch, dropout_p=0.1))
-    assert result.spec.path == "2d" and result.spec.dropout is True
+    result = dispatch_attention(request_fn(arch, **_FORMS[form]))
+    assert result.spec.path == "2d" and getattr(result.spec, form) is True
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
@@ -124,50 +154,54 @@ def test_row_tiled_2d_declines_is_refused():
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_fp8_dropout_is_refused(arch):
-    req = _decode_request(arch, use_fp8=True, fp8_fnuz=arch == "gfx942", dropout_p=0.1)
+@pytest.mark.parametrize("form", _FORMS)
+def test_fp8_dropout_is_refused(arch, form):
+    req = _decode_request(arch, use_fp8=True, fp8_fnuz=arch == "gfx942", **_FORMS[form])
     with pytest.raises(
         ValueError,
-        match="attention_unified_2d: dropout is not implemented with FP8 K/V",
+        match=f"attention_unified_2d: {form} is not implemented with FP8 K/V",
     ):
         dispatch_attention(req)
 
 
-def test_dropout_on_an_arch_without_it_is_refused():
+@pytest.mark.parametrize("form", _FORMS)
+def test_dropout_on_an_arch_without_it_is_refused(form):
     with pytest.raises(
-        ValueError, match="dropout is not implemented on gfx1250 tiled 2D attention"
+        ValueError, match=f"{form} is not implemented on gfx1250 tiled 2D attention"
     ):
-        dispatch_attention(_prefill_request("gfx1250", dropout_p=0.1))
+        dispatch_attention(_prefill_request("gfx1250", **_FORMS[form]))
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("form", _FORMS)
 @pytest.mark.parametrize("spec_id", ["narrow", "transposed"])
-def test_pinned_2d_spec_follows_the_request(arch, spec_id):
+def test_pinned_2d_spec_follows_the_request(arch, form, spec_id):
     spec_id = (
         _NARROW_2D_SPEC.format(arch=arch)
         if spec_id == "narrow"
         else _TRANSPOSED_2D_SPEC[arch]
     )
-    on = dispatch_attention(_pinned(_prefill_request(arch, dropout_p=0.1), spec_id))
+    on = dispatch_attention(_pinned(_prefill_request(arch, **_FORMS[form]), spec_id))
     off = dispatch_attention(_pinned(_prefill_request(arch), spec_id))
-    assert on.spec.kernel_spec.dropout is True
-    assert off.spec.kernel_spec.dropout is False
+    assert getattr(on.spec.kernel_spec, form) is True
+    assert getattr(off.spec.kernel_spec, form) is False
     # Same configuration (dropout is the caller's, not a knob), distinct binary.
     assert on.spec.config_key == off.spec.config_key
     assert on.spec.tuning_id == off.spec.tuning_id
     assert on.spec.cache_key() != off.spec.cache_key()
-    assert ("dropout", "False") not in off.spec.cache_key()[4]
+    assert (form, "False") not in off.spec.cache_key()[4]
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("form", _FORMS)
 @pytest.mark.parametrize(
     "spec_id",
     [lambda a: _WIDE_2D_SPEC[a], lambda a: _SPLIT_KV_SPEC.format(arch=a)],
     ids=["wide32", "split_kv"],
 )
-def test_pinned_spec_without_dropout_is_refused(arch, spec_id):
-    req = _pinned(_decode_request(arch, dropout_p=0.1), spec_id(arch))
-    with pytest.raises(ValueError, match=r"cannot serve features \['dropout'\]"):
+def test_pinned_spec_without_dropout_is_refused(arch, form, spec_id):
+    req = _pinned(_decode_request(arch, **_FORMS[form]), spec_id(arch))
+    with pytest.raises(ValueError, match=rf"cannot serve features \['{form}'\]"):
         dispatch_attention(req)
 
 
@@ -404,17 +438,18 @@ def test_binding_rejects_a_problem_that_disagrees_on_dropout(arch, monkeypatch):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_binding_rejects_a_2d_kernel_spec_that_disagrees_on_dropout(arch):
+@pytest.mark.parametrize("form", _FORMS)
+def test_binding_rejects_a_2d_kernel_spec_that_disagrees_on_dropout(arch, form):
     from dispatch.attention.bindings import validate_tuning_attention_contract
     from dispatch.attention.common import _tuning_problem
 
-    request = _prefill_request(arch, dropout_p=0.1)
+    request = _prefill_request(arch, **_FORMS[form])
     result = dispatch_attention(_pinned(request, _NARROW_2D_SPEC.format(arch=arch)))
     spec = dataclasses.replace(
         result.spec,
-        kernel_spec=dataclasses.replace(result.spec.kernel_spec, dropout=False),
+        kernel_spec=dataclasses.replace(result.spec.kernel_spec, **{form: False}),
     )
-    with pytest.raises(ValueError, match="kernel_spec.dropout=False disagrees"):
+    with pytest.raises(ValueError, match=f"kernel_spec.{form}=False disagrees"):
         validate_tuning_attention_contract(request, _tuning_problem(request), spec)
 
 
@@ -465,3 +500,110 @@ def test_every_dropout_carrier_is_listed():
     for carrier in found:
         with pytest.raises(ValueError, match=r"dropout=.*, expected a bool"):
             dataclasses.replace(carrier, dropout=1)
+
+
+# --- explicit dropout mask ----------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_unpinned_prefill_is_served_on_tiled_2d_with_a_mask(arch):
+    on = dispatch_attention(_prefill_request(arch, dropout_mask=True))
+    off = dispatch_attention(_prefill_request(arch))
+    assert on.spec.path == "2d" and on.spec.dropout_mask and not on.spec.dropout
+    assert on.spec.kernel_name() == off.spec.kernel_name() + "_dmask"
+    assert on.kernel_id.spec_hash != off.kernel_id.spec_hash
+    assert "dropout_mask" not in off.spec.identity()
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_mask_with_a_probability_is_declined(arch):
+    with pytest.raises(ValueError, match="dropout_p and dropout_mask are exclusive"):
+        dispatch_attention(_prefill_request(arch, dropout_p=0.1, dropout_mask=True))
+
+
+def test_explicit_split_kv_and_4warp_builders_refuse_a_mask():
+    from dispatch.attention.common import _tuning_problem
+    from dispatch.attention.tuning_specs import (
+        ExplicitAttention2DConfig,
+        ExplicitAttention3DConfig,
+        make_explicit_attention_2d_spec,
+        make_explicit_attention_3d_specs,
+    )
+
+    problem = _tuning_problem(_decode_request("gfx942", dropout_mask=True))
+    with pytest.raises(ValueError, match="split-KV attention path"):
+        make_explicit_attention_3d_specs(
+            problem, ExplicitAttention3DConfig(num_segments=16), arch="gfx942"
+        )
+    config = ExplicitAttention2DConfig(
+        num_warps=1,
+        block_m_per_warp=32,
+        tile_policy="64",
+        builder_kind="gfx942_4warp_gqa",
+    )
+    with pytest.raises(ValueError, match="gfx942 4-warp GQA builder"):
+        make_explicit_attention_2d_spec(problem, config, arch="gfx942")
+
+
+def test_tuning_knobs_cannot_toggle_the_mask():
+    from dispatch.attention.tuning_specs import _checked_knobs
+
+    with pytest.raises(
+        ValueError, match="cannot override semantic fields: dropout_mask"
+    ):
+        _checked_knobs({"dropout_mask": True})
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("mask", [False, True])
+def test_sweep_keeps_the_requested_mask(arch, mask):
+    results = dispatch_attention_all(
+        _prefill_request(arch, dropout_mask=mask), candidate_prefix="attention_"
+    )
+    unified = [
+        r for r in results if hasattr(r.spec, "kernel_spec") and r.spec.path != "dense"
+    ]
+    assert unified
+    assert {getattr(r.spec.kernel_spec, "dropout_mask", False) for r in unified} == {
+        mask
+    }
+    if mask:
+        assert {r.spec.path for r in unified} == {"2d"}
+
+
+def _bound_mask(arch, mask, **extra):
+    from dispatch.attention.common import _tuning_problem
+
+    request = _pinned(
+        _prefill_request(arch, dropout_mask=mask), _NARROW_2D_SPEC.format(arch=arch)
+    )
+    tensors = _paged_tensors(_tuning_problem(request), **extra)
+    return dispatch_attention(request).bind_torch(tensors)
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_binding_forwards_mask_and_scale_per_launch(arch, runner):
+    mask = object()
+    binding = _bound_mask(arch, True, dropout_mask=mask)
+    binding.launch(dropout_scale=1.5)
+    binding.launch(dropout_scale=2.0)
+    assert [c["dropout_scale"] for c in runner] == [1.5, 2.0]
+    assert runner[0]["dropout_mask"] is mask and runner[0]["problem"].dropout_mask
+    assert not {"dropout_seed", "dropout_offset", "dropout_p"} & runner[0].keys()
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_mask_binding_refusals(arch, runner):
+    with pytest.raises(ValueError, match="requires dropout_mask and dropout_scale"):
+        _bound_mask(arch, True, dropout_mask=object()).launch()
+    with pytest.raises(
+        ValueError, match="dropout_mask given but request.dropout_mask is off"
+    ):
+        _bound_mask(arch, False, dropout_mask=object())
+    with pytest.raises(ValueError, match="given but the request takes a dropout_mask"):
+        _bound_mask(arch, True, dropout_seed=1, dropout_offset=0)
+    with pytest.raises(
+        ValueError, match="rng_dump given but the request takes a dropout_mask"
+    ):
+        _bound_mask(arch, True, rng_dump=object())
+    assert not runner

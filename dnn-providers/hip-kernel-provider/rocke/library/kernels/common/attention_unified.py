@@ -69,7 +69,13 @@ from rocke.helpers.transforms import (
 )
 
 from ._attention_additive_bias import append_additive_bias_signature
-from ._attention_dropout import dropout_launch_args, dropout_signature
+from ._attention_dropout import (
+    dropout_form,
+    dropout_launch_args,
+    dropout_mask_launch_args,
+    dropout_mask_signature,
+    dropout_signature,
+)
 from ._lse_store import validate_unified_lse
 
 __all__ = [
@@ -198,9 +204,13 @@ class UnifiedAttentionProblem:
     # extents max_sq / max_sk: they place every row's counters, so the backward
     # must be given the same values.
     dropout: bool = False
+    # Dropout by a caller mask tensor [B|1, Hq|1, max_seqlen_q, max_seqlen_k]
+    # and scale instead of drawn bits.
+    dropout_mask: bool = False
 
     def __post_init__(self):
-        require_bool_fields(self, "emit_lse", "dropout")
+        require_bool_fields(self, "emit_lse", "dropout", "dropout_mask")
+        dropout_form(self)
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
@@ -633,17 +643,19 @@ _DROPOUT_ARCHES = ("gfx942", "gfx950")
 def _reject_dropout(
     problem: UnifiedAttentionProblem, arch: str, path: str
 ) -> Optional[Tuple[bool, str]]:
-    """Dropout exists in the tiled 2D kernel only: split-KV (decode, chunked
-    prefill) and the scalar kernel are refused rather than run without it."""
-    if not problem.dropout:
+    """Dropout (drawn or by mask) exists in the tiled 2D kernel only: split-KV
+    (decode, chunked prefill) and the scalar kernel are refused rather than
+    run without it."""
+    name = dropout_form(problem)
+    if name is None:
         return None
     if path != "tiled 2D":
-        return False, f"dropout is not implemented on the {path} attention path"
+        return False, f"{name} is not implemented on the {path} attention path"
     if arch not in _DROPOUT_ARCHES:
-        return False, f"dropout is not implemented on {arch} tiled 2D attention"
+        return False, f"{name} is not implemented on {arch} tiled 2D attention"
     # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
     if problem.use_fp8:
-        return False, "dropout is not implemented with FP8 K/V"
+        return False, f"{name} is not implemented with FP8 K/V"
     return None
 
 
@@ -872,8 +884,8 @@ def supports_native_unified_attention_coverage(
     The scalar kernel has neither, so the scalar gate refuses both. The path's
     own gate (:func:`unified_lse_path_gate`) rules on them; this one never does.
     """
-    if problem.emit_lse or problem.dropout:
-        problem = replace(problem, emit_lse=False, dropout=False)
+    if problem.emit_lse or problem.dropout or problem.dropout_mask:
+        problem = replace(problem, emit_lse=False, dropout=False, dropout_mask=False)
     return supports_native_unified_attention(problem, arch=arch)
 
 
@@ -1227,6 +1239,7 @@ def _gfx942_4warp_eligible(problem: "UnifiedAttentionProblem", arch: str) -> boo
         and not problem.emit_lse
         # Nor dropout: it follows LSE (training) onto the default builder.
         and not problem.dropout
+        and not problem.dropout_mask
     )
 
 
@@ -1993,6 +2006,8 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         key = key + ("lse",)
     if problem.dropout:
         key = key + ("do",)
+    if problem.dropout_mask:
+        key = key + ("dmask",)
     return key
 
 
@@ -3536,6 +3551,8 @@ def _tiled_spec_from_problem(
         _spec = replace(_spec, emit_lse=True)
     if problem.dropout:
         _spec = replace(_spec, dropout=True)
+    if problem.dropout_mask:
+        _spec = replace(_spec, dropout_mask=True)
     return _resolve_lds_budget(_spec, arch)
 
 
@@ -4453,6 +4470,7 @@ def tiled_2d_signature(
     include_additive_bias: bool = False,
     emit_lse: bool = False,
     dropout: bool = False,
+    dropout_mask: bool = False,
 ) -> list[dict]:
     """Launch signature of the tiled 2D kernels built for ``arch``."""
     spec_cls, _, _ = _tiled_2d_impl(arch)
@@ -4465,6 +4483,7 @@ def tiled_2d_signature(
         runtime_fields=_runtime_kernarg_fields(spec_cls),
         emit_lse=emit_lse,
         dropout=dropout,
+        dropout_mask=dropout_mask,
     )
 
 
@@ -4571,6 +4590,7 @@ def _attn_signature(
     runtime_fields: Sequence[str] = (),
     emit_lse: bool = False,
     dropout: bool = False,
+    dropout_mask: bool = False,
 ):
     from rocke.helpers.spec import SignatureBuilder
 
@@ -4614,6 +4634,8 @@ def _attn_signature(
     if dropout:
         dropout_signature(sb)
         sb.scalar("dropout_max_seqlen_q", "i32").scalar("dropout_max_seqlen_k", "i32")
+    if dropout_mask:
+        dropout_mask_signature(sb)
     return sb.build()
 
 
@@ -5428,7 +5450,7 @@ def select_auto_path(problem: UnifiedAttentionProblem, arch: str) -> str:
     Dropout always tries tiled 2D, the one path with it: a row ``select_path``
     sends to split-KV runs there if its gate admits it, else is declined.
     """
-    if problem.dropout:
+    if problem.dropout or problem.dropout_mask:
         return "2d"
     path = problem.select_path(arch)
     if (
@@ -6066,6 +6088,7 @@ def _get_2d_launcher(
             # The runner has already checked that an explicit spec agrees.
             emit_lse=problem.emit_lse,
             dropout=problem.dropout,
+            dropout_mask=problem.dropout_mask,
         ),
         cache_key=("2d",) + cache_key,
     )
@@ -6387,6 +6410,8 @@ def run_unified_attention_torch(
     dropout_seed=None,
     dropout_offset=None,
     dropout_p: Optional[float] = None,
+    dropout_mask=None,
+    dropout_scale=None,
 ):
     """Launch a CK DSL attention kernel on caller-owned device arrays.
 
@@ -6445,26 +6470,42 @@ def run_unified_attention_torch(
     or a device int64 array of one element, each) and ``dropout_p`` in (0, 1);
     see ``kernels.common._attention_dropout.dropout_launch_args``. Paths without
     dropout refuse it rather than run without the mask.
+
+    ``problem.dropout_mask`` takes ``dropout_mask`` ``[num_seqs|1, Hq|1,
+    max_seqlen_q, max_seqlen_k]``, indexed by sequence, query head and the
+    query and key positions within the sequence, and ``dropout_scale`` (a float
+    or a device float32 array of one element); see
+    ``kernels.common._attention_dropout.dropout_mask_launch_args``.
     """
     from rocke.runtime.device_array import array_info
 
     # Before any compile: the dropout inputs must agree with problem.dropout.
+    mask_shape = (
+        problem.num_seqs,
+        problem.num_query_heads,
+        problem.max_seqlen_q,
+        problem.max_seqlen_k,
+    )
     drop_vals = dropout_launch_args(
         problem.dropout,
         dropout_seed=dropout_seed,
         dropout_offset=dropout_offset,
         dropout_p=dropout_p,
         q=q,
-        mask_shape=(
-            problem.num_seqs,
-            problem.num_query_heads,
-            problem.max_seqlen_q,
-            problem.max_seqlen_k,
-        ),
+        mask_shape=mask_shape,
     )
     if problem.dropout:
         drop_vals["dropout_max_seqlen_q"] = int(problem.max_seqlen_q)
         drop_vals["dropout_max_seqlen_k"] = int(problem.max_seqlen_k)
+    drop_vals.update(
+        dropout_mask_launch_args(
+            problem.dropout_mask,
+            dropout_mask=dropout_mask,
+            dropout_scale=dropout_scale,
+            q=q,
+            mask_shape=mask_shape,
+        )
+    )
     if kv_layout == "strided" and problem.emit_lse:
         raise NotImplementedError("LSE output is not implemented for strided-KV decode")
     # Caller-owned LSE output ([total_q, Hq, 1] FP32, ``problem.emit_lse``):
@@ -6697,10 +6738,10 @@ def run_unified_attention_torch(
         if bool(getattr(lse_owner, "emit_lse", False)) != problem.emit_lse:
             raise ValueError("tuning_spec LSE output disagrees with problem.emit_lse")
         # Dropout changes the ABI; a 3D spec is refused by the path gate.
-        if tuning_spec.path != "3d" and (
-            bool(getattr(tuning_spec.kernel_spec, "dropout", False)) != problem.dropout
-        ):
-            raise ValueError("tuning_spec dropout disagrees with problem.dropout")
+        for name in ("dropout", "dropout_mask"):
+            spec_has = bool(getattr(tuning_spec.kernel_spec, name, False))
+            if tuning_spec.path != "3d" and spec_has != getattr(problem, name):
+                raise ValueError(f"tuning_spec {name} disagrees with problem.{name}")
 
     # Auto path selection. Historically we *always* preferred 3D when
     # supported because split-KV produces a huge grid that beats Triton
@@ -6797,6 +6838,7 @@ def run_unified_attention_torch(
             tuning_spec is None
             and not problem.emit_lse
             and not problem.dropout
+            and not problem.dropout_mask
             and is_torch_tensor(q)
             and _enable_2d_graph_replay(problem, _launch_arch)
             and not _torch_stream_capturing()
@@ -6891,7 +6933,7 @@ def run_unified_attention_torch(
         if backend == "tiled":
             raise NotImplementedError(reason_t)
 
-    if problem.dropout and backend == "auto":
+    if (problem.dropout or problem.dropout_mask) and backend == "auto":
         # The scalar fallback below has no dropout (its gate refuses it).
         raise NotImplementedError(
             f"dropout needs the tiled 2D attention path, which declined this "

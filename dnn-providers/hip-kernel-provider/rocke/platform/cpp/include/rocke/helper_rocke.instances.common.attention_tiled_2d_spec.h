@@ -153,6 +153,10 @@ typedef struct rocke_attention_tiled_2d_spec
      * dropout_max_seqlen_q / _k become the last kernargs, and the kernel name
      * gains "do". */
     bool dropout; /* False (Python kw_only) */
+    /* Dropout by a caller mask tensor and scale (exclusive with
+     * dropout): the mask params become the last kernargs, and the kernel name
+     * gains "dmask". */
+    bool dropout_mask; /* False (Python kw_only) */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required

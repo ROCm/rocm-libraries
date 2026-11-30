@@ -102,12 +102,22 @@ def test_dropout_feature_and_request_identity():
     assert _request("gfx950", dropout_p=0).dropout_p == 0.0
 
 
+# The two dropout forms: the Philox probability and the explicit mask.
+_FORMS = {
+    "dropout": {"dropout_p": 0.1},
+    "dropout_mask": {"dropout_mask": True},
+}
+
+
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_pinned_dense_spec_follows_the_request(arch, spec_id):
-    on = dispatch_attention(_pinned(_request(arch, dropout_p=0.1), spec_id))
+@pytest.mark.parametrize("form", _FORMS)
+def test_pinned_dense_spec_follows_the_request(arch, spec_id, form):
+    on = dispatch_attention(_pinned(_request(arch, **_FORMS[form]), spec_id))
     off = dispatch_attention(_pinned(_request(arch), spec_id))
-    assert on.spec.kernel_spec.dropout is True
-    assert off.spec.kernel_spec.dropout is False
+    assert getattr(on.spec.kernel_spec, form) is True
+    assert getattr(off.spec.kernel_spec, form) is False
+    other = "dropout_mask" if form == "dropout" else "dropout"
+    assert not getattr(on.spec.kernel_spec, other)
     # Distinct binaries: the dropout kernel takes the dropout arguments.
     assert on.spec.kernel_spec.kernel_name() != off.spec.kernel_spec.kernel_name()
     # Same configuration: dropout is the caller's, not a knob, so a stored pin
@@ -124,43 +134,46 @@ def test_dense_layout_request_is_served_by_dense_with_dropout(arch):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_dropout_keeps_one_kv_segment(arch):
+@pytest.mark.parametrize("form", _FORMS)
+def test_dropout_keeps_one_kv_segment(arch, form):
     off = dispatch_attention(_chunk_request(arch))
-    on = dispatch_attention(_chunk_request(arch, dropout_p=0.1))
+    on = dispatch_attention(_chunk_request(arch, **_FORMS[form]))
     assert off.spec.kernel_spec.kv_segments > 1
     assert on.spec.kernel_spec.kv_segments == 1
-    assert on.spec.kernel_spec.dropout is True
+    assert getattr(on.spec.kernel_spec, form) is True
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_dropout_takes_the_kv_split_out_of_the_knob_space(arch):
-    spec = dispatch_attention(_chunk_request(arch, dropout_p=0.1)).spec.kernel_spec
+@pytest.mark.parametrize("form", _FORMS)
+def test_dropout_takes_the_kv_split_out_of_the_knob_space(arch, form):
+    spec = dispatch_attention(_chunk_request(arch, **_FORMS[form])).spec.kernel_spec
     assert "kv_segments" not in {a.name for a in dense_axes_for(spec, arch)}
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-@pytest.mark.parametrize("dropout_p", [0.0, 0.2])
-def test_dense_sweep_keeps_the_requested_dropout(arch, dropout_p):
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("on", [False, True])
+def test_dense_sweep_keeps_the_requested_dropout(arch, form, on):
     """A tuning sweep varies performance knobs only; it must never add or drop
     dropout, nor reach a KV split with it."""
     results = [
         r
         for r in dispatch_attention_all(
-            _chunk_request(arch, dropout_p=dropout_p), candidate_prefix="attention_"
+            _chunk_request(arch, **(_FORMS[form] if on else {})),
+            candidate_prefix="attention_",
         )
         if hasattr(r.spec, "kernel_spec") and r.spec.path == "dense"
     ]
     assert results, "no dense configuration was enumerated"
-    assert {r.spec.kernel_spec.dropout for r in results} == {dropout_p > 0}
-    if dropout_p:
+    assert {getattr(r.spec.kernel_spec, form) for r in results} == {on}
+    if on:
         assert {r.spec.kernel_spec.kv_segments for r in results} == {1}
 
 
-def test_fp8_dropout_is_refused_on_the_gfx950_grid():
-    req = _pinned(_request("gfx950", use_fp8=True, dropout_p=0.1), "gfx950_dense_grid")
-    with pytest.raises(
-        ValueError, match="dropout is not supported with fp8 KV storage"
-    ):
+@pytest.mark.parametrize("form", _FORMS)
+def test_fp8_dropout_is_refused_on_the_gfx950_grid(form):
+    req = _pinned(_request("gfx950", use_fp8=True, **_FORMS[form]), "gfx950_dense_grid")
+    with pytest.raises(ValueError, match=f"{form} is not supported with fp8 KV"):
         dispatch_attention(req)
 
 
@@ -328,11 +341,65 @@ def test_rng_dump_with_dropout_off_is_refused(arch, runner):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_binding_refuses_a_spec_that_disagrees_on_dropout(arch):
-    req = _pinned(_request(arch, dropout_p=0.25), _DENSE_SPEC_IDS[arch][0])
+@pytest.mark.parametrize("form", _FORMS)
+def test_binding_refuses_a_spec_that_disagrees_on_dropout(arch, form):
+    req = _pinned(_request(arch, **_FORMS[form]), _DENSE_SPEC_IDS[arch][0])
     spec = dispatch_attention(req).spec
     off = dataclasses.replace(
-        spec, kernel_spec=dataclasses.replace(spec.kernel_spec, dropout=False)
+        spec, kernel_spec=dataclasses.replace(spec.kernel_spec, **{form: False})
     )
-    with pytest.raises(ValueError, match="kernel_spec.dropout=False disagrees"):
+    with pytest.raises(ValueError, match=f"kernel_spec.{form}=False disagrees"):
         bindings.bind_dense_attention_torch(req, off, _tensors())
+
+
+# --- explicit dropout mask ----------------------------------------------------
+
+
+def test_mask_feature_and_request_identity():
+    off, on = _request("gfx950"), _request("gfx950", dropout_mask=True)
+    assert "dropout_mask" not in off.features() and "dropout_mask" in on.features()
+    assert "dropout_mask" not in off.normalized()
+    assert on.normalized()["dropout_mask"] is True
+    with pytest.raises(ValueError, match="dropout_mask=1, expected a bool"):
+        _request("gfx950", dropout_mask=1)
+
+
+@pytest.mark.parametrize("arch,spec_id", _CASES)
+def test_mask_with_a_probability_is_declined_by_every_dense_candidate(arch, spec_id):
+    req = _pinned(_request(arch, dropout_p=0.1, dropout_mask=True), spec_id)
+    with pytest.raises(ValueError, match="dropout_p and dropout_mask are exclusive"):
+        dispatch_attention(req)
+
+
+def _bound_mask(arch, mask, tensors, **kwargs):
+    req = _pinned(_request(arch, dropout_mask=mask), _DENSE_SPEC_IDS[arch][0])
+    return dispatch_attention(req).bind_torch(tensors, **kwargs)
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_binding_forwards_mask_and_scale_per_launch(arch, runner):
+    mask, scale = object(), object()
+    binding = _bound_mask(arch, True, _tensors(dropout_mask=mask))
+    binding.launch(dropout_scale=scale)
+    binding.launch(dropout_scale=2.0)
+    first, second = runner
+    assert first["dropout_mask"] is mask and first["dropout_scale"] is scale
+    assert second["dropout_scale"] == 2.0 and first["spec"].dropout_mask
+    assert not {"dropout_seed", "dropout_offset", "dropout_p"} & first.keys()
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_mask_binding_refusals(arch, runner):
+    with pytest.raises(ValueError, match="requires dropout_mask and dropout_scale"):
+        _bound_mask(arch, True, _tensors(dropout_scale=1.0)).launch()
+    with pytest.raises(
+        ValueError, match="dropout_scale given but request.dropout_mask is off"
+    ):
+        _bound_mask(arch, False, _tensors(dropout_scale=1.0))
+    with pytest.raises(ValueError, match="given but the request takes a dropout_mask"):
+        _bound_mask(arch, True, _tensors(dropout_seed=1))
+    with pytest.raises(
+        ValueError, match="rng_dump given but the request takes a dropout_mask"
+    ):
+        _bound_mask(arch, True, _tensors(rng_dump=object()))
+    assert not runner

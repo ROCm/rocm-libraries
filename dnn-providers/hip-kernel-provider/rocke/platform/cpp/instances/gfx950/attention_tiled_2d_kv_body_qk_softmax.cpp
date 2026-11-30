@@ -891,6 +891,22 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                                          slot_key,
                                          32);
         }
+        if(ctx->spec->dropout_mask)
+        {
+            /* As the dropout above. Keys past the sequence's KV length hold
+             * P = 0 and are not read. */
+            rocke_dropout_slot_key_t slot_key = {transposed_c_row_key, ctx};
+            for(int group_idx = 0; group_idx < n_groups; ++group_idx)
+                rocke_apply_dropout_mask_tile(b,
+                                              ctx->dmask_rows[0],
+                                              (group_idx == 0) ? pt32_g0 : pt32_g1,
+                                              QK_N_TILES,
+                                              16,
+                                              (group_idx == 0) ? tile_off : tile_off_g1,
+                                              slot_key,
+                                              32,
+                                              ctx->seq_len);
+        }
         rocke_value_t* st_l_remote = rocke_b_warp_shuffle_xor(b, st_l_local, 32);
         rocke_value_t* st_l_sum = rocke_b_fadd(b, st_l_local, st_l_remote);
 
@@ -1171,6 +1187,24 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             rocke_gfx950_attn2d_issue_k(ctx, safe_next_tile, nxt_buf);
         }
 
+        /* Explicit dropout mask values of this tile, dmask_m[n * REGS_PER_LANE
+         * + reg]: slot reg of N tile n holds key tile_off + n * 16 + lane_col
+         * of the slot's row. */
+        rocke_value_t* dmask_m[ROCKE_DROPOUT_MASK_MAX_VALS];
+        if(ctx->spec->dropout_mask)
+        {
+            if(!rocke_load_dropout_mask_slots(b,
+                                              ctx->dmask_rows,
+                                              REGS_PER_LANE,
+                                              QK_N_TILES,
+                                              tile_off,
+                                              lane_col,
+                                              16,
+                                              ctx->seq_len,
+                                              dmask_m))
+                return;
+        }
+
         /* mask / scale / softcap / alibi / qq-bias. */
         rocke_value_t* masked[ROCKE_GFX950_ATTN2D_MAX_N_TILES]
                              [ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE]; /* [n][reg] */
@@ -1266,6 +1300,10 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             for(int n = 0; n < QK_N_TILES; ++n)
             {
                 rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p_sum = p;
+                /* The row sum stays pre-dropout. */
+                if(ctx->spec->dropout_mask)
+                    p = rocke_dropout_mask_mul(b, p, dmask_m[n * REGS_PER_LANE + reg]);
                 if(ctx->REGISTER_PV)
                     p_regs_f32_buf[reg * QK_N_TILES + n] = p;
                 if(!ctx->REGISTER_PV)
@@ -1289,7 +1327,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                         rocke_b_smem_store_vN(b, ctx->P_lds, idx, 2, p_d, 1);
                     }
                 }
-                sum_p = rocke_b_fadd(b, sum_p, p);
+                sum_p = rocke_b_fadd(b, sum_p, p_sum);
             }
             l_local[reg] = fh_warp_xor_reduce_sum(ctx, sum_p);
         }

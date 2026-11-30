@@ -35,7 +35,13 @@ from tests.sdpa.binding_harness import (
     write_values,
 )
 from tests.sdpa.request_bridge import request_from_case
-from tests.sdpa.request_cases import bhsd, make_request, packed, seeded_dropout
+from tests.sdpa.request_cases import (
+    bhsd,
+    explicit_dropout,
+    make_request,
+    packed,
+    seeded_dropout,
+)
 
 # The arch the requests are admitted for; the copies run on any GPU.
 ARCH = "gfx950"
@@ -287,3 +293,20 @@ def test_device_dropout_offset_of_another_dtype_is_refused_at_bind(
     )
     with pytest.raises(ValueError, match="dropout_offset must be i64"):
         _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
+def test_explicit_mask_reaches_the_spec_and_each_launch(monkeypatch, current_stream):
+    req = make_request(d=64, dropout=explicit_dropout((2, 1, 8, 8), by_value=False))
+    mask = DeviceArray(np.ones((2, 1, 8, 8), np.float32))
+    scale = DeviceArray(np.array([1.25], np.float32))
+    tensors = _dropout_tensors(req, dropout_mask=mask, dropout_scale=scale)
+    binding, probes, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    probe, spec, kernel_tensors = probes[0]
+    assert probe.dropout_mask and probe.dropout_p == 0.0
+    assert spec.kernel_spec.dropout_mask and not spec.kernel_spec.dropout
+    # Read per launch, so they are not bound into the kernel tensors.
+    assert not {"dropout_mask", "dropout_scale"} & set(kernel_tensors)
+    binding.launch()
+    (call,) = calls
+    assert call["dropout_mask"] is mask and call["dropout_scale"] is scale
+    assert not {"dropout_seed", "dropout_offset"} & set(call)

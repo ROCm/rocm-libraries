@@ -22,6 +22,7 @@ from rocke.dispatch.tuning import make_tuned_candidate
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_FEATURES,
+    DROPOUT_FEATURES,
     FAMILY,
     UNIFIED_BLOCK_SIZES,
     UNIFIED_DTYPES,
@@ -62,7 +63,7 @@ def _tuning_precheck(variant: AttentionGeometryVariant):
     def precheck(req):
         problem = _tuning_problem(req)
         ok, why = supports_native_unified_attention_coverage(problem, arch=variant.arch)
-        if ok and (problem.emit_lse or problem.dropout):
+        if ok and (problem.emit_lse or problem.dropout or problem.dropout_mask):
             return path_gate(problem, arch=variant.arch)
         return ok, why
 
@@ -85,7 +86,7 @@ def _tuning_features(variant: AttentionGeometryVariant) -> frozenset:
         and variant.arch in ("gfx942", "gfx950")
         and (variant.arch, variant.codepath) not in _NO_DROPOUT_CODEPATHS
     ):
-        features |= {"dropout"}
+        features |= DROPOUT_FEATURES
     return features
 
 
@@ -118,6 +119,8 @@ def make_tuning_candidate(variant: AttentionGeometryVariant) -> KernelCandidate:
             spec.kernel_spec.dtype,
             kv_dtype=spec.kernel_spec.kv_storage_dtype,
             emit_lse=bool(getattr(spec.kernel_spec, "emit_lse", False)),
+            dropout=bool(getattr(spec.kernel_spec, "dropout", False)),
+            dropout_mask=bool(getattr(spec.kernel_spec, "dropout_mask", False)),
         )
 
     def bind_torch(request, spec, tensors, **kwargs):

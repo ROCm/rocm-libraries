@@ -62,6 +62,7 @@ def kv_split_admits(spec) -> bool:
         or spec.use_sinks
         or spec.emit_lse
         or spec.dropout
+        or spec.dropout_mask
         or spec.ragged
         or spec.varlen
         or spec.paged

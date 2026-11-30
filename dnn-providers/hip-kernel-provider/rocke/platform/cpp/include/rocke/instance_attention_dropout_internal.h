@@ -10,15 +10,27 @@
  *   DropoutState            -> rocke_dropout_state_t
  *   _value_or_load          -> rocke_dropout_value_or_load
  *   declare_dropout_params  -> rocke_declare_dropout_params
+ *   dropout_row_coords      -> rocke_dropout_row_coords
  *   dropout_query_counter   -> rocke_dropout_query_counter
  *   dropout_tile_counter    -> rocke_dropout_tile_counter
  *   _run_counter            -> rocke_dropout_run_counter
  *   dropout_keep_run        -> rocke_dropout_keep_run
  *   apply_dropout_tile      -> rocke_apply_dropout_tile (in place)
+ *   DROPOUT_MASK_DTYPE      -> ROCKE_DROPOUT_MASK_DTYPE
+ *   DropoutMaskState        -> rocke_dropout_mask_state_t
+ *   declare_dropout_mask_params -> rocke_declare_dropout_mask_params
+ *   dropout_mask_row_offset / dropout_mask_row -> rocke_dropout_mask_row
+ *   load_dropout_mask_tile  -> rocke_load_dropout_mask_tile
+ *   load_dropout_mask_slots -> rocke_load_dropout_mask_slots
+ *   dropout_mask_mul        -> rocke_dropout_mask_mul
+ *   apply_dropout_mask_tile -> rocke_apply_dropout_mask_tile (in place)
  * A Python slot_key callable is a rocke_dropout_slot_key_t (function + user
  * pointer); it emits IR on every call, as the Python closures do.
- * Not ported: dropout_signature, _seed_or_offset and dropout_launch_args
- * (host-side launch packing, no C caller). */
+ * Not ported: _seed_or_offset, dropout_launch_args and its mask form
+ * (host-side launch packing, no C caller), dropout_signature and
+ * dropout_mask_signature (the gfx950 dense host spec mirror,
+ * instances/gfx950/attention_dense_spec.cpp, restates both param lists by hand
+ * and must change with DROPOUT_PARAMS / DROPOUT_MASK_PARAMS). */
 #ifndef ROCKE_INSTANCE_ATTENTION_DROPOUT_INTERNAL_H
 #define ROCKE_INSTANCE_ATTENTION_DROPOUT_INTERNAL_H
 
@@ -28,6 +40,7 @@
 #include "rocke/helper_rocke.helpers.attention_dropout.h"
 #include "rocke/helper_rocke.helpers.rng.h"
 #include "rocke/ir.h"
+#include "rocke/ir_internal.h"
 
 /* KEYS_PER_CALL: the four words of one Philox call serve four consecutive keys. */
 #define ROCKE_DROPOUT_KEYS_PER_CALL 4
@@ -53,25 +66,34 @@ typedef struct rocke_dropout_slot_key
 } rocke_dropout_slot_key_t;
 
 /* _value_or_load: the load sits behind the null check. */
-static inline rocke_value_t*
-    rocke_dropout_value_or_load(rocke_ir_builder_t* b, rocke_value_t* ptr, rocke_value_t* value)
+static inline rocke_value_t* rocke_dropout_value_or_load_typed(rocke_ir_builder_t* b,
+                                                               rocke_value_t* ptr,
+                                                               rocke_value_t* value,
+                                                               const rocke_type_t* ty,
+                                                               int align)
 {
     rocke_value_t* addr = rocke_b_global_ptr_to_i64(b, ptr);
     rocke_value_t* null64 = rocke_b_const_i64(b, 0);
     rocke_value_t* from_memory = rocke_b_cmp_ne(b, addr, null64);
-    const rocke_type_t* result_types[1] = {rocke_i64()};
+    const rocke_type_t* result_types[1] = {ty};
     rocke_if_else_t branch = rocke_b_scf_if_else_results(b, from_memory, result_types, 1);
     if(branch.op == NULL || branch.then_region == NULL || branch.else_region == NULL)
         return NULL;
     rocke_b_region_enter(b, branch.then_region);
     rocke_value_t* idx0 = rocke_b_const_i32(b, 0);
-    rocke_value_t* loaded = rocke_b_global_load(b, ptr, idx0, rocke_i64(), 8);
+    rocke_value_t* loaded = rocke_b_global_load(b, ptr, idx0, ty, align);
     rocke_b_scf_yield(b, &loaded, 1);
     rocke_b_region_leave(b);
     rocke_b_region_enter(b, branch.else_region);
     rocke_b_scf_yield(b, &value, 1);
     rocke_b_region_leave(b);
     return branch.op->results[0];
+}
+
+static inline rocke_value_t*
+    rocke_dropout_value_or_load(rocke_ir_builder_t* b, rocke_value_t* ptr, rocke_value_t* value)
+{
+    return rocke_dropout_value_or_load_typed(b, ptr, value, rocke_i64(), 8);
 }
 
 /* declare_dropout_params: the params of DROPOUT_PARAMS in ABI order, then seed
@@ -114,6 +136,26 @@ static inline void rocke_declare_dropout_params(rocke_ir_builder_t* b,
     st->scale = scale;
     st->xor3 = xor3;
     st->mad64 = mad64;
+}
+
+/* dropout_row_coords: head and query of a tiled 2D row (rows pack the nqk
+ * query heads of one KV head per query position). */
+static inline void rocke_dropout_row_coords(rocke_ir_builder_t* b,
+                                            rocke_value_t* row,
+                                            int nqk,
+                                            rocke_value_t* kv_head_idx,
+                                            rocke_value_t* qb_start_pos,
+                                            rocke_value_t** head,
+                                            rocke_value_t** query)
+{
+    rocke_value_t* n = rocke_b_const_i32(b, nqk);
+    rocke_value_t* head_base = rocke_b_mul(b, kv_head_idx, n);
+    n = rocke_b_const_i32(b, nqk);
+    rocke_value_t* head_in = rocke_b_mod(b, row, n);
+    *head = rocke_b_add(b, head_base, head_in);
+    n = rocke_b_const_i32(b, nqk);
+    rocke_value_t* q_in = rocke_b_div(b, row, n);
+    *query = rocke_b_add(b, qb_start_pos, q_in);
 }
 
 /* dropout_query_counter: counter words of key 0 of row (batch, head, query),
@@ -227,6 +269,257 @@ static inline void rocke_apply_dropout_tile(rocke_ir_builder_t* b,
             }
         }
     }
+}
+
+/* ----- Explicit mask ------------------------------------------------------ */
+
+/* DROPOUT_MASK_DTYPE: the mask's element type; loads, alignment and byte
+ * offsets derive from it. The scale stays f32. */
+#define ROCKE_DROPOUT_MASK_DTYPE "fp32"
+/* Most values one tile helper yields (nsub * slots). */
+#define ROCKE_DROPOUT_MASK_MAX_VALS 256
+
+static inline const rocke_type_t* rocke_dropout_mask_type(void)
+{
+    return rocke_dtype_to_ir_type(ROCKE_DROPOUT_MASK_DTYPE);
+}
+
+static inline int rocke_dropout_mask_bytes(void)
+{
+    return rocke_i_type_bytes(rocke_dropout_mask_type());
+}
+
+/* DropoutMaskState: the explicit-mask state a body reads once per CTA. */
+typedef struct rocke_dropout_mask_state
+{
+    rocke_value_t* mask;
+    rocke_value_t* stride_b;
+    rocke_value_t* stride_h;
+    rocke_value_t* stride_q;
+    rocke_value_t* scale;
+} rocke_dropout_mask_state_t;
+
+/* declare_dropout_mask_params: the params of DROPOUT_MASK_PARAMS in ABI order,
+ * then the scale resolved (by value or from device memory). */
+static inline void rocke_declare_dropout_mask_params(rocke_ir_builder_t* b,
+                                                     rocke_dropout_mask_state_t* st)
+{
+    const rocke_type_t* mask_ty = rocke_dropout_mask_type();
+    rocke_param_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.noalias = true;
+    o.noalias_set = true;
+    o.readonly = true;
+    o.readonly_set = true;
+    o.align = rocke_dropout_mask_bytes();
+    o.align_set = true;
+    st->mask = rocke_b_param(b, "dropout_mask", rocke_ptr_type(b, mask_ty, "global"), &o);
+    st->stride_b = rocke_b_param(b, "dropout_mask_stride_b", rocke_i64(), NULL);
+    st->stride_h = rocke_b_param(b, "dropout_mask_stride_h", rocke_i64(), NULL);
+    st->stride_q = rocke_b_param(b, "dropout_mask_stride_q", rocke_i64(), NULL);
+    o.align = 4;
+    rocke_value_t* scale_ptr
+        = rocke_b_param(b, "dropout_scale_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &o);
+    rocke_value_t* scale_val = rocke_b_param(b, "dropout_scale", rocke_f32(), NULL);
+    st->scale = rocke_dropout_value_or_load_typed(b, scale_ptr, scale_val, rocke_f32(), 4);
+}
+
+/* dropout_mask_row_offset + dropout_mask_row: pointer to key 0 of mask row
+ * (batch, head, query), the query clamped to seqlen_q - 1. */
+static inline rocke_value_t* rocke_dropout_mask_row(rocke_ir_builder_t* b,
+                                                    const rocke_dropout_mask_state_t* st,
+                                                    rocke_value_t* batch,
+                                                    rocke_value_t* head,
+                                                    rocke_value_t* query,
+                                                    rocke_value_t* seqlen_q)
+{
+    rocke_value_t* one = rocke_b_const_i32(b, 1);
+    rocke_value_t* last = rocke_b_sub(b, seqlen_q, one);
+    query = rocke_b_smin(b, query, last);
+    rocke_value_t* t = rocke_b_zext(b, batch, rocke_i64());
+    rocke_value_t* off = rocke_b_mul(b, t, st->stride_b);
+    t = rocke_b_zext(b, head, rocke_i64());
+    t = rocke_b_mul(b, t, st->stride_h);
+    off = rocke_b_add(b, off, t);
+    t = rocke_b_zext(b, query, rocke_i64());
+    t = rocke_b_mul(b, t, st->stride_q);
+    off = rocke_b_add(b, off, t);
+    rocke_value_t* bytes = rocke_b_const_i64(b, rocke_dropout_mask_bytes());
+    rocke_value_t* byte_off = rocke_b_mul(b, off, bytes);
+    return rocke_b_global_ptr_add(b, st->mask, byte_off);
+}
+
+/* load_dropout_mask_tile: one KV tile's mask values as f32, out[nsub * slots +
+ * slot]: a tile inside seqlen_kv takes one vector load per four-key run, the
+ * tile crossing it loads key by key, past it 0. False (and the builder's
+ * sticky error) when the tile has more values than the helper holds. */
+static inline bool rocke_load_dropout_mask_tile(rocke_ir_builder_t* b,
+                                                rocke_value_t* row,
+                                                int nsub,
+                                                int slots,
+                                                rocke_value_t* tile_key0,
+                                                rocke_dropout_slot_key_t slot_key,
+                                                int sub_keys,
+                                                rocke_value_t* seqlen_kv,
+                                                rocke_value_t** out)
+{
+    const int runs = slots / ROCKE_DROPOUT_KEYS_PER_CALL;
+    const int count = nsub * slots;
+    if(count > ROCKE_DROPOUT_MASK_MAX_VALS)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "dropout mask tile of %d values is too large", count);
+        return false;
+    }
+    const rocke_type_t* mask_ty = rocke_dropout_mask_type();
+    const int mask_bytes = rocke_dropout_mask_bytes();
+    rocke_value_t* run_keys[ROCKE_DROPOUT_MASK_MAX_VALS / ROCKE_DROPOUT_KEYS_PER_CALL];
+    for(int n = 0; n < nsub; ++n)
+        for(int g = 0; g < runs; ++g)
+        {
+            rocke_value_t* c = rocke_b_const_i32(b, (int64_t)n * sub_keys);
+            rocke_value_t* sub0 = rocke_b_add(b, tile_key0, c);
+            rocke_value_t* k = slot_key.fn(slot_key.user, ROCKE_DROPOUT_KEYS_PER_CALL * g);
+            run_keys[n * runs + g] = rocke_b_add(b, sub0, k);
+        }
+    rocke_value_t* tile_keys = rocke_b_const_i32(b, (int64_t)nsub * sub_keys);
+    rocke_value_t* tile_end = rocke_b_add(b, tile_key0, tile_keys);
+    rocke_value_t* inside = rocke_b_cmp_le(b, tile_end, seqlen_kv);
+    const rocke_type_t* types[ROCKE_DROPOUT_MASK_MAX_VALS];
+    for(int i = 0; i < count; ++i)
+        types[i] = rocke_f32();
+    rocke_if_else_t branch = rocke_b_scf_if_else_results(b, inside, types, count);
+    if(branch.op == NULL || branch.then_region == NULL || branch.else_region == NULL)
+        return false;
+    rocke_value_t* vals[ROCKE_DROPOUT_MASK_MAX_VALS];
+    rocke_b_region_enter(b, branch.then_region);
+    for(int r = 0; r < nsub * runs; ++r)
+    {
+        rocke_value_t* run = rocke_b_global_load_vN(
+            b, row, run_keys[r], mask_ty, ROCKE_DROPOUT_KEYS_PER_CALL, mask_bytes);
+        for(int w = 0; w < ROCKE_DROPOUT_KEYS_PER_CALL; ++w)
+        {
+            rocke_value_t* e = rocke_b_vec_extract(b, run, w);
+            vals[r * ROCKE_DROPOUT_KEYS_PER_CALL + w] = rocke_b_cast_to_f32(b, e);
+        }
+    }
+    rocke_b_scf_yield(b, vals, count);
+    rocke_b_region_leave(b);
+    rocke_b_region_enter(b, branch.else_region);
+    rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
+    rocke_value_t* key_zero = rocke_b_const_i32(b, 0);
+    for(int r = 0; r < nsub * runs; ++r)
+        for(int w = 0; w < ROCKE_DROPOUT_KEYS_PER_CALL; ++w)
+        {
+            rocke_value_t* cw = rocke_b_const_i32(b, w);
+            rocke_value_t* key = rocke_b_add(b, run_keys[r], cw);
+            rocke_value_t* inside_key = rocke_b_cmp_lt(b, key, seqlen_kv);
+            rocke_value_t* safe = rocke_b_select(b, inside_key, key, key_zero);
+            rocke_value_t* m = rocke_b_global_load(b, row, safe, mask_ty, mask_bytes);
+            rocke_value_t* mf = rocke_b_cast_to_f32(b, m);
+            vals[r * ROCKE_DROPOUT_KEYS_PER_CALL + w] = rocke_b_select(b, inside_key, mf, zero);
+        }
+    rocke_b_scf_yield(b, vals, count);
+    rocke_b_region_leave(b);
+    for(int i = 0; i < count; ++i)
+        out[i] = branch.op->results[i];
+    return true;
+}
+
+/* load_dropout_mask_slots: one KV tile's mask values as f32 for a layout whose
+ * slots hold one key of different rows, out[n * num_rows + s]: slot s of
+ * sub-tile n is key tile_key0 + n * sub_keys + lane_key of rows[s]. Each slot
+ * is one load; the tile guard is rocke_load_dropout_mask_tile's. */
+static inline bool rocke_load_dropout_mask_slots(rocke_ir_builder_t* b,
+                                                 rocke_value_t* const* rows,
+                                                 int num_rows,
+                                                 int nsub,
+                                                 rocke_value_t* tile_key0,
+                                                 rocke_value_t* lane_key,
+                                                 int sub_keys,
+                                                 rocke_value_t* seqlen_kv,
+                                                 rocke_value_t** out)
+{
+    const int count = nsub * num_rows;
+    if(count > ROCKE_DROPOUT_MASK_MAX_VALS)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "dropout mask tile of %d values is too large", count);
+        return false;
+    }
+    const rocke_type_t* mask_ty = rocke_dropout_mask_type();
+    const int mask_bytes = rocke_dropout_mask_bytes();
+    rocke_value_t* keys[ROCKE_DROPOUT_MASK_MAX_VALS];
+    for(int n = 0; n < nsub; ++n)
+    {
+        rocke_value_t* c = rocke_b_const_i32(b, (int64_t)n * sub_keys);
+        rocke_value_t* sub0 = rocke_b_add(b, tile_key0, c);
+        keys[n] = rocke_b_add(b, sub0, lane_key);
+    }
+    rocke_value_t* tile_keys = rocke_b_const_i32(b, (int64_t)nsub * sub_keys);
+    rocke_value_t* tile_end = rocke_b_add(b, tile_key0, tile_keys);
+    rocke_value_t* inside = rocke_b_cmp_le(b, tile_end, seqlen_kv);
+    const rocke_type_t* types[ROCKE_DROPOUT_MASK_MAX_VALS];
+    for(int i = 0; i < count; ++i)
+        types[i] = rocke_f32();
+    rocke_if_else_t branch = rocke_b_scf_if_else_results(b, inside, types, count);
+    if(branch.op == NULL || branch.then_region == NULL || branch.else_region == NULL)
+        return false;
+    rocke_value_t* vals[ROCKE_DROPOUT_MASK_MAX_VALS];
+    rocke_b_region_enter(b, branch.then_region);
+    for(int n = 0; n < nsub; ++n)
+        for(int s = 0; s < num_rows; ++s)
+        {
+            rocke_value_t* m = rocke_b_global_load(b, rows[s], keys[n], mask_ty, mask_bytes);
+            vals[n * num_rows + s] = rocke_b_cast_to_f32(b, m);
+        }
+    rocke_b_scf_yield(b, vals, count);
+    rocke_b_region_leave(b);
+    rocke_b_region_enter(b, branch.else_region);
+    rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
+    rocke_value_t* key_zero = rocke_b_const_i32(b, 0);
+    for(int n = 0; n < nsub; ++n)
+    {
+        rocke_value_t* inside_key = rocke_b_cmp_lt(b, keys[n], seqlen_kv);
+        rocke_value_t* safe = rocke_b_select(b, inside_key, keys[n], key_zero);
+        for(int s = 0; s < num_rows; ++s)
+        {
+            rocke_value_t* m = rocke_b_global_load(b, rows[s], safe, mask_ty, mask_bytes);
+            rocke_value_t* mf = rocke_b_cast_to_f32(b, m);
+            vals[n * num_rows + s] = rocke_b_select(b, inside_key, mf, zero);
+        }
+    }
+    rocke_b_scf_yield(b, vals, count);
+    rocke_b_region_leave(b);
+    for(int i = 0; i < count; ++i)
+        out[i] = branch.op->results[i];
+    return true;
+}
+
+/* dropout_mask_mul: every kernel's one product of P and its mask value. */
+static inline rocke_value_t*
+    rocke_dropout_mask_mul(rocke_ir_builder_t* b, rocke_value_t* p, rocke_value_t* m)
+{
+    return rocke_b_fmul(b, p, m);
+}
+
+/* apply_dropout_mask_tile: multiply one KV tile's P by the mask, in place. p
+ * is flat [nsub * slots_per_sub + slot]; the scale stays out (folded into
+ * 1 / l). */
+static inline void rocke_apply_dropout_mask_tile(rocke_ir_builder_t* b,
+                                                 rocke_value_t* row,
+                                                 rocke_value_t** p,
+                                                 int nsubs,
+                                                 int slots_per_sub,
+                                                 rocke_value_t* tile_key0,
+                                                 rocke_dropout_slot_key_t slot_key,
+                                                 int sub_keys,
+                                                 rocke_value_t* seqlen_kv)
+{
+    rocke_value_t* m[ROCKE_DROPOUT_MASK_MAX_VALS];
+    if(!rocke_load_dropout_mask_tile(
+           b, row, nsubs, slots_per_sub, tile_key0, slot_key, sub_keys, seqlen_kv, m))
+        return;
+    for(int i = 0; i < nsubs * slots_per_sub; ++i)
+        p[i] = rocke_dropout_mask_mul(b, p[i], m[i]);
 }
 
 #endif /* ROCKE_INSTANCE_ATTENTION_DROPOUT_INTERNAL_H */

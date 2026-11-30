@@ -114,6 +114,8 @@ SDPA_UNIFIED_FEATURES = frozenset(
         "ragged",
         "lse",
         "dropout",
+        "dropout_mask",
+        "dropout_scale",
         "rng_dump",
         "mma_core_mode",
         "implementation_hint",
@@ -134,8 +136,6 @@ _DECLINED = declined_table(
         "bias_broadcast",
         "alibi",
         "sinks",
-        "dropout_mask",
-        "dropout_scale",
         "paged",
         "block_mask",
         "fp8",
@@ -520,8 +520,8 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     gfx942/gfx950, so the launch defers to the kernel's own path selection
     rather than re-deciding it here.
 
-    A dropout request also takes ``dropout_seed`` and ``dropout_offset``, read
-    at every launch (see
+    A dropout request also takes ``dropout_seed`` and ``dropout_offset``, or
+    ``dropout_mask`` and ``dropout_scale``, read at every launch (see
     :func:`~dispatch.sdpa.bind_shared.dropout_launch_inputs`). Lengths and
     offsets are read once, here; rebind after changing them.
     Raises ``ValueError`` with the admission reason for a declined request.
@@ -535,7 +535,6 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     from dispatch.attention.bindings import validate_tuning_attention_tensors
     from kernels.common.attention_unified import run_unified_attention_torch
 
-    # Refuses missing or malformed seed/offset before anything is allocated.
     dropout_launch_inputs(req, tensors)
     rng_dump = dropout_dump_input(req, tensors)
     plan = _LaunchPlan(req, tensors)
@@ -564,7 +563,7 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
         """Pack, launch and unpack, all on the current stream."""
         launch_on = launch_stream(stream, device, "unified")
         dropout = dropout_launch_inputs(req, tensors)
-        if dropout:
+        if "dropout_seed" in dropout:
             dropout["dropout_p"] = req.dropout.probability
         plan.pack(launch_on)
         if plan.problem.total_q:

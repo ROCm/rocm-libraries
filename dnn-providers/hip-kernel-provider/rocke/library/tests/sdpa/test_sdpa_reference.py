@@ -36,8 +36,6 @@ from tests.sdpa.request_cases import (
 
 NOT_IMPLEMENTED = {
     "alibi": "alibi",
-    "dropout_mask": "dropout_mask",
-    "dropout_scale": "dropout_scale",
     "paged": "paged",
     "block_mask": "block_mask",
     "sinks": "sinks",
@@ -126,7 +124,11 @@ def loop_reference(req, tensors):
     )
     bias = None if req.bias is None else np.asarray(tensors["bias"], np.float64)
     drop = req.dropout
-    if drop is not None:
+    explicit = drop is not None and drop.mask is not None
+    if explicit:
+        mask = np.asarray(tensors["dropout_mask"], np.float64)
+        drop_scale = float(np.asarray(tensors["dropout_scale"]).reshape(-1)[0])
+    elif drop is not None:
         rng = {
             "h_q": h_q,
             "s_q": s_q,
@@ -171,7 +173,11 @@ def loop_reference(req, tensors):
                 p = [math.exp(s - m) for s in scores]
                 total = sum(p)
                 lse[b, h, i, 0] = m + math.log(total)
-                if drop is not None:
+                if explicit:
+                    # hipDNN's dropoutKeep: a batch or head dim of 1 broadcasts.
+                    mb, mh = (0 if n == 1 else x for n, x in zip(mask.shape, (b, h)))
+                    p = [x * mask[mb, mh, i, j] * drop_scale for j, x in enumerate(p)]
+                elif drop is not None:
                     # Declared extents and in-sequence positions, also for a
                     # padded or ragged batch.
                     p = [
@@ -555,10 +561,13 @@ def test_philox_matches_the_random123_known_answer():
     assert philox_words(0, 0) == [0x6627E8D5, 0xE169C58D, 0xBC57AC4C, 0x9B00DBD8]
 
 
-@pytest.mark.parametrize("name", ["dropout", "dropout_by_value", "dropout_ragged"])
+@pytest.mark.parametrize(
+    "name",
+    ["dropout", "dropout_by_value", "dropout_ragged", "dropout_mask", "dropout_scale"],
+)
 def test_dropout_keeps_lse_and_drops_some_probabilities(name):
-    """O moves, LSE stays the pre-dropout one, and the case drops something (a
-    keep-all mask would pass the oracle comparison too)."""
+    """Seeded or explicit mask: O moves, LSE stays the pre-dropout one, and the
+    case drops something (a keep-all mask would pass the oracle comparison too)."""
     req = CASES[name]
     tensors = make_tensors(req, seed=5)
     got = _check(req, tensors)
@@ -642,4 +651,43 @@ def test_device_seed_and_offset_arrays_are_read_like_ints():
 def test_dropout_without_a_drawable_mask_is_rejected(group):
     req = replace(CASES["dense_bshd"], dropout=group)
     with pytest.raises(ValueError, match="dropout needs"):
+        sdpa_reference_from_request(req, make_tensors(req))
+
+
+# --- explicit mask ---------------------------------------------------------------
+
+
+def test_explicit_mask_is_scaled_p_times_the_mask():
+    """A mask of ones times scale s is O * s; a broadcast mask equals its
+    expanded form."""
+    req = CASES["dropout_scale"]
+    tensors = make_tensors(req, seed=4)
+    off = sdpa_reference_from_request(replace(req, dropout=None), tensors)
+    ones = dict(tensors, dropout_mask=np.ones(req.dropout.mask.dims, np.float32))
+    np.testing.assert_allclose(
+        sdpa_reference_from_request(req, ones)["o"], off["o"] * 1.25, rtol=1e-6
+    )
+    full = replace(req, dropout=replace(req.dropout, mask=packed((2, 4, 8, 8))))
+    expanded = dict(
+        tensors, dropout_mask=np.broadcast_to(tensors["dropout_mask"], (2, 4, 8, 8))
+    )
+    np.testing.assert_array_equal(
+        sdpa_reference_from_request(full, expanded)["o"],
+        sdpa_reference_from_request(req, tensors)["o"],
+    )
+
+
+def test_explicit_mask_on_a_padded_batch_is_indexed_in_sequence():
+    """Rows and keys past a batch's lengths do not read the mask; the rest
+    read it at in-sequence positions of the declared extents."""
+    seq = packed((2, 1, 1, 1), "int32")
+    req = replace(CASES["dropout_mask"], seq_len_q=seq, seq_len_kv=seq)
+    _check(req, make_tensors(req, seed=7))
+
+
+def test_scale_without_a_mask_is_rejected():
+    req = replace(
+        CASES["dropout"], dropout=replace(CASES["dropout"].dropout, scale=packed((1,)))
+    )
+    with pytest.raises(ValueError, match="goes with an explicit mask"):
         sdpa_reference_from_request(req, make_tensors(req))

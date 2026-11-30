@@ -6,6 +6,7 @@
 #include "../common/attention_dense_spec_internal.h"
 #include "rocke/arch_target.h"
 #include "rocke/float_format.h"
+#include "rocke/instance_attention_dropout_internal.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include "rocke/intexpr.h"
 #include "rocke/sha256.h"
@@ -36,8 +37,8 @@ void clear_reason(char* reason, size_t cap)
 }
 
 /* Only the gfx950-owned part of __post_init__, for shared preflight's callback.
- * The C field types already establish the bools of emit_lse and dropout and spec's
- * concrete type. */
+ * The C field types already establish the bools of emit_lse, dropout and dropout_mask
+ * and spec's concrete type. */
 bool validate_arch(const void* ctx, char* reason, size_t cap)
 {
     const auto* s = static_cast<const rocke_gfx950_attention_dense_spec_t*>(ctx);
@@ -49,12 +50,15 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
-    if(s->dropout)
+    if(s->dropout && s->dropout_mask)
+        ROCKE_SPEC_FAIL(reason, cap, "dropout and dropout_mask are exclusive");
+    const char* dropout_form = s->dropout ? "dropout" : s->dropout_mask ? "dropout_mask" : NULL;
+    if(dropout_form != NULL)
     {
         if(s->kv_segments > 1)
-            ROCKE_SPEC_FAIL(reason, cap, "dropout is not supported with kv_segments > 1");
+            ROCKE_SPEC_FAIL(reason, cap, "%s is not supported with kv_segments > 1", dropout_form);
         if(s->kv_storage_dtype != NULL)
-            ROCKE_SPEC_FAIL(reason, cap, "dropout is not supported with fp8 KV storage");
+            ROCKE_SPEC_FAIL(reason, cap, "%s is not supported with fp8 KV storage", dropout_form);
     }
     if(s->lds_v_row_pad < 0 || s->lds_v_row_pad % 8 != 0)
         ROCKE_SPEC_FAIL(
@@ -517,6 +521,8 @@ rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attent
         return ROCKE_ERR_VALUE;
     if(s->dropout && !append_literal(out->algorithm, out->num_algorithm, "do"))
         return ROCKE_ERR_VALUE;
+    if(s->dropout_mask && !append_literal(out->algorithm, out->num_algorithm, "dmask"))
+        return ROCKE_ERR_VALUE;
     if(s->kv_segments != 1
        && !append_part(out->algorithm, out->num_algorithm, "kvs", s->kv_segments))
         return ROCKE_ERR_VALUE;
@@ -762,6 +768,16 @@ rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,
         rocke_signature_builder_scalar(&sig, "dropout_seed", "i64");
         rocke_signature_builder_scalar(&sig, "dropout_offset", "i64");
         rocke_signature_builder_scalar(&sig, "dropout_threshold", "i32");
+        rocke_signature_builder_scalar(&sig, "dropout_scale", "f32");
+    }
+    if(s->dropout_mask)
+    {
+        rocke_signature_builder_ptr(
+            &sig, "dropout_mask", rocke_dropout_mask_type()->name, "global");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_b", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_h", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_q", "i64");
+        rocke_signature_builder_ptr(&sig, "dropout_scale_ptr", "f32", "global");
         rocke_signature_builder_scalar(&sig, "dropout_scale", "f32");
     }
     return rocke_signature_builder_build(&sig, items, count);

@@ -383,19 +383,22 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
 bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
 {
-    if(spec->dropout)
+    if(spec->dropout && spec->dropout_mask)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "dropout and dropout_mask are exclusive");
+    if(spec->dropout || spec->dropout_mask)
     {
-        /* The mask follows the PV A operand of the 16x16 body and the
-         * transposed 32x32 body's S^T; these paths hold P otherwise. */
+        const char* name = spec->dropout ? "dropout" : "dropout_mask";
+        /* The mask follows the 16x16 body's P (PV A operand or C slots) and
+         * the transposed 32x32 body's S^T; these paths hold P otherwise. */
         if(spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32)
             ROCKE_SPEC_FAIL(
-                reason, reason_cap, "dropout is not supported with the non-transposed 32x32 body");
+                reason, reason_cap, "%s is not supported with the non-transposed 32x32 body", name);
         if(spec->use_grouped_kv2_softmax)
             ROCKE_SPEC_FAIL(
-                reason, reason_cap, "dropout is not supported with use_grouped_kv2_softmax");
+                reason, reason_cap, "%s is not supported with use_grouped_kv2_softmax", name);
         /* SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling. */
         if(spec->kv_storage_dtype != NULL)
-            ROCKE_SPEC_FAIL(reason, reason_cap, "dropout is not supported with fp8 KV storage");
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s is not supported with fp8 KV storage", name);
     }
     if(spec->use_mfma_32x32)
     {
@@ -847,6 +850,8 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
             ctx->drop_max_sq = rocke_b_param(b, "dropout_max_seqlen_q", rocke_i32(), NULL);
             ctx->drop_max_sk = rocke_b_param(b, "dropout_max_seqlen_k", rocke_i32(), NULL);
         }
+        if(spec->dropout_mask)
+            rocke_declare_dropout_mask_params(b, &ctx->dmask);
     }
 
     /* ---- grid ids + wave decomposition (Py891-904) ---- */
@@ -1242,6 +1247,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_qblock_reverse ? "qrev" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
             s->dropout ? "do" : "",
+            s->dropout_mask ? "dmask" : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(

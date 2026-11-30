@@ -396,6 +396,20 @@ GFX942_ATTENTION_TILED_2D += [
         "dropout": True,
     }
 ]
+# idx31-38: explicit dropout mask, each an existing config plus dropout_mask:
+# transposed 32x32x8 (5; 18 with cfvst and two sub-tiles), 16x16 register-PV
+# (7; 7 + block_m_per_warp=32; 30's D256 geometry with LSE), 16x16 P_lds fp16
+# (1), and a sliding window on both layouts (3; 5 + window).
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[i], "dropout_mask": True} for i in (5, 18, 7)
+]
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[7], "block_m_per_warp": 32, "dropout_mask": True},
+    {**GFX942_ATTENTION_TILED_2D[30], "dropout": False, "dropout_mask": True},
+    {**GFX942_ATTENTION_TILED_2D[1], "dropout_mask": True},
+    {**GFX942_ATTENTION_TILED_2D[3], "dropout_mask": True},
+    {**GFX942_ATTENTION_TILED_2D[5], "sliding_window": 1024, "dropout_mask": True},
+]
 
 GFX950_ATTENTION_TILED_2D = [
     {
@@ -1528,6 +1542,18 @@ GFX950_ATTENTION_TILED_2D += [
 ]
 GFX950_ATTENTION_TILED_2D += [
     {**GFX950_ATTENTION_TILED_2D[5], "block_m_per_warp": 32, "dropout": True}
+]
+# idx85-92: explicit dropout mask, each an existing config plus dropout_mask:
+# transposed32 (68; 64 with LSE and two sub-tiles), 16x16 register-PV (29),
+# P_lds fp16 with eight N tiles (23), PV_K_STEP=16 GQA 16 (3), two M atoms per
+# warp (5 + block_m_per_warp=32), and a sliding window on both layouts (62, 6).
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[i], "dropout_mask": True} for i in (68, 64, 29, 23, 3)
+]
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[5], "block_m_per_warp": 32, "dropout_mask": True},
+    {**GFX950_ATTENTION_TILED_2D[62], "dropout_mask": True},
+    {**GFX950_ATTENTION_TILED_2D[6], "dropout_mask": True},
 ]
 
 GFX942_ATTENTION_TILED_3D = [

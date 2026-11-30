@@ -22,10 +22,10 @@ from dispatch.sdpa.bind_dense import (
     sdpa_dense_admits,
     sdpa_dense_candidates,
 )
+from dispatch.sdpa.bind_shared import to_attention_request
 from dispatch.sdpa.common import (
     SDPA_FEATURES,
     SdpaBias,
-    SdpaDropout,
     SdpaFp8,
 )
 from tests.sdpa.request_cases import (
@@ -37,6 +37,8 @@ from tests.sdpa.request_cases import (
     paged,
     ragged_offset,
     dropout_dump_refusals,
+    dropout_mask_refusals,
+    explicit_dropout,
     seeded_dropout,
 )
 
@@ -113,15 +115,6 @@ _DECLINED_CASES = {
         v=_ragged(_BASE.v),
         o=_ragged(_BASE.o),
     ),
-    "dropout_mask": replace(
-        _BASE,
-        dropout=SdpaDropout(
-            0.1, mask=packed((2, 4, S, S), "uint8"), scale=packed((1,))
-        ),
-    ),
-    "dropout_scale": replace(
-        _BASE, dropout=replace(seeded_dropout(), scale=packed((1,)))
-    ),
     "paged": paged(_BASE),
     "block_mask": replace(_BASE, block_mask=packed((2, 4, 1, 1), "uint8")),
     "fp8": _dense_request(dtype="fp8_e4m3", fp8=SdpaFp8(descale_q=packed((1,)))),
@@ -157,8 +150,6 @@ _NOT_YET_IMPLEMENTED_FEATURES = {
     "bias_broadcast",
     "alibi",
     "sinks",
-    "dropout_mask",
-    "dropout_scale",
     "paged",
     "block_mask",
     "fp8",
@@ -371,9 +362,16 @@ def test_seeded_dropout_is_served_by_a_dropout_spec(arch, by_value):
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-def test_seeded_dropout_with_lse_is_served(arch):
+@pytest.mark.parametrize(
+    "group",
+    [
+        pytest.param(seeded_dropout(), id="seeded"),
+        pytest.param(explicit_dropout((2, 4, S, S)), id="mask"),
+    ],
+)
+def test_dropout_with_lse_and_causal_is_served(arch, group):
     req = replace(
-        _BASE, arch=arch, stats=packed((2, 4, S, 1)), dropout=seeded_dropout()
+        _BASE, arch=arch, right_bound=0, stats=packed((2, 4, S, 1)), dropout=group
     )
     _admitted(req)
 
@@ -413,6 +411,41 @@ def test_varlen_dropout_is_left_to_unified(length_mode):
     and the unified gate serves it (test_unified_sdpa_wiring.py)."""
     req = replace(_DECLINED_CASES[length_mode], dropout=seeded_dropout())
     assert _declined(req).startswith(f"{length_mode}: ")
+
+
+# --- explicit dropout mask ----------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize(
+    "mask_dims", [(2, 4, S, S), (1, 4, S, S), (2, 1, S, S), (1, 1, S, S)]
+)
+@pytest.mark.parametrize("by_value", [False, True], ids=["device", "by_value"])
+def test_explicit_mask_is_served_by_a_mask_spec(arch, mask_dims, by_value):
+    req = replace(
+        _BASE, arch=arch, dropout=explicit_dropout(mask_dims, by_value=by_value)
+    )
+    _admitted(req)
+    served, _ = _dense_served(req)
+    for _, probe, spec in served:
+        assert probe.dropout_mask and probe.dropout_p == 0.0
+        assert spec.kernel_spec.dropout_mask and not spec.kernel_spec.dropout
+
+
+def test_explicit_mask_with_a_zero_probability_stays_a_mask_request():
+    """hipDNN's p = 0 rule reads a mask as a dropout request still."""
+    req = replace(
+        _BASE, dropout=replace(explicit_dropout((2, 4, S, S)), probability=0.0)
+    )
+    _admitted(req)
+    assert to_attention_request(req).dropout_mask
+
+
+@pytest.mark.parametrize("why", sorted(dropout_mask_refusals(_BASE)))
+def test_explicit_mask_the_kernels_cannot_take_is_declined(why):
+    group, feature, fragment = dropout_mask_refusals(_BASE)[why]
+    reason = _declined(replace(_BASE, dropout=group))
+    assert reason.startswith(f"{feature}: ") and fragment in reason, reason
 
 
 def test_rng_dump_array_without_its_descriptor_is_refused():

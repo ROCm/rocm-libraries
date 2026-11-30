@@ -98,6 +98,8 @@ SDPA_DENSE_FEATURES = frozenset(
         "noncausal_window",
         "lse",
         "dropout",
+        "dropout_mask",
+        "dropout_scale",
         "rng_dump",
         "mma_core_mode",
         "implementation_hint",
@@ -123,8 +125,6 @@ _DECLINED = declined_table(
         "sinks",
         "padded",
         "ragged",
-        "dropout_mask",
-        "dropout_scale",
         "paged",
         "block_mask",
         "fp8",
@@ -344,7 +344,8 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     spec, on the current stream (Torch's, or HIP's null stream without
     torch), with the request's scale. Every array's element type must be the
     one its request descriptor names. A dropout request also takes
-    ``dropout_seed`` and ``dropout_offset``, read at every launch (see
+    ``dropout_seed`` and ``dropout_offset``, or ``dropout_mask`` and
+    ``dropout_scale``, read at every launch (see
     :func:`~dispatch.sdpa.bind_shared.dropout_launch_inputs`). Raises
     ``ValueError`` with the admission reason for a declined request.
     ``launch(stream=...)`` accepts only the current stream; see :func:`~dispatch.sdpa.bind_shared.launch_stream`.
@@ -356,7 +357,6 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     from dispatch.attention.bindings import bind_dense_attention_torch
 
     _, probe, spec = served[0]
-    # Refuses missing or malformed seed/offset before anything is allocated.
     dropout_launch_inputs(req, tensors)
     rng_dump = dropout_dump_input(req, tensors)
     plan = _DensePlan(req, tensors)

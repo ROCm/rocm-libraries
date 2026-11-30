@@ -83,7 +83,7 @@ Dtype: TypeAlias = Literal[
 
 # Every hipDNN ``DataType`` except UNSET, so an operand of any dtype the schema
 # can carry is representable (seq-len and page tables are int32, block masks
-# and dropout masks may be bool or uint8).
+# may be bool or uint8).
 SDPA_DTYPES: tuple[str, ...] = Dtype.__args__
 
 _FP8_DTYPES = frozenset(d for d in SDPA_DTYPES if d.startswith("fp8"))

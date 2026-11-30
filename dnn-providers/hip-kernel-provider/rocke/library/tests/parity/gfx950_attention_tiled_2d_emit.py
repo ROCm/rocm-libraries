@@ -1204,6 +1204,16 @@ _CONFIGS[82] = {**_CONFIGS[3], "dropout": True}
 _CONFIGS[83] = {**_CONFIGS[66], "dropout": True}
 _CONFIGS[84] = {**_CONFIGS[5], "block_m_per_warp": 32, "dropout": True}
 
+# --- idx85-92: explicit dropout mask, each an existing config plus dropout_mask.
+_CONFIGS[85] = {**_CONFIGS[68], "dropout_mask": True}
+_CONFIGS[86] = {**_CONFIGS[64], "dropout_mask": True}
+_CONFIGS[87] = {**_CONFIGS[29], "dropout_mask": True}
+_CONFIGS[88] = {**_CONFIGS[23], "dropout_mask": True}
+_CONFIGS[89] = {**_CONFIGS[3], "dropout_mask": True}
+_CONFIGS[90] = {**_CONFIGS[5], "block_m_per_warp": 32, "dropout_mask": True}
+_CONFIGS[91] = {**_CONFIGS[62], "dropout_mask": True}
+_CONFIGS[92] = {**_CONFIGS[6], "dropout_mask": True}
+
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:
     if idx not in _CONFIGS:
