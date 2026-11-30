@@ -151,13 +151,14 @@ struct FmhaFwdSplitKVKernel
                   "cluster combine: merged-head batch mode on the gfx1250 TDM pipelines");
     // splits one cluster combines; a cluster holds at most 16 workgroups
     static constexpr index_t kMaxClusterSplits = 16;
-    // the combine of the splits of a tile by the workgroups of its cluster(s)
+    // the combine of the splits of a tile by the workgroups of its cluster(s); kBlockSize is the
+    // device's thread count (the host's BlockSize() halves its wave64 value for wave32)
     template <typename FinalO = FinalODataType_>
     using ClusterCombiner = BlockFmhaSplitKVClusterCombine<OaccDataType,
                                                            FinalO,
                                                            LSEDataType,
                                                            FmhaPipeline::kM0,
-                                                           kBlockSize / 2>;
+                                                           kBlockSize>;
     static_assert(kMaxClusterSplits == ClusterCombiner<int>::kMaxShares);
 
     // clang-format off
