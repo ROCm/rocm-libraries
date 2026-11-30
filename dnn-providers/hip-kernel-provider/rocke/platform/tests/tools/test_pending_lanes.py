@@ -416,11 +416,11 @@ def test_the_registry_accounts_for_a_case_by_its_lane_quarantine_or_runner():
     assert waiting_entry(path, "test_any", "needs a gfx950 GPU") is None
     assert waiting_entry(path, "test_any", None) is None
     everywhere = next(entry for entry in QUARANTINED if not entry.arches)
-    assert waiting_entry(everywhere.path, everywhere.node_name, "any") is everywhere
+    assert waiting_entry(everywhere.path, everywhere.test_nodes[0], "any") is everywhere
     on_gfx950 = next(entry for entry in QUARANTINED if entry.arches)
     reason = f"quarantined: {on_gfx950.issue} on gfx950"
-    assert waiting_entry(on_gfx950.path, on_gfx950.node_name, reason) is on_gfx950
-    assert waiting_entry(on_gfx950.path, on_gfx950.node_name, "why") is None
+    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], reason) is on_gfx950
+    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], "why") is None
     runner = next(entry for entry in QUARANTINED if entry.runs_files)
     child = runner.runs_files[0]
     assert waiting_entry(child, "TestAny::test_any", None) is runner
@@ -1160,6 +1160,30 @@ def test_a_quarantine_narrowed_by_params_covers_the_cases_with_all_of_them():
         _quarantined("platform/tests/test_x.py::test_y[a]", params=("a",))
 
 
+def test_a_quarantine_of_a_class_covers_the_tests_it_names_only():
+    """One record for one defect across several tests of one class: each test
+    ``tests`` names, with all its cases, and no other test of the class."""
+    path = "library/tests/test_x.py"
+    named = _quarantined(f"{path}::TestX", tests=("test_a", "test_b"))
+    assert named.test_nodes == ("TestX::test_a", "TestX::test_b")
+    assert named.covers(path, "TestX::test_a")
+    assert named.covers(path, "TestX::test_b[gfx950]")
+    assert not named.covers(path, "TestX::test_c")
+    assert not named.covers(path, "TestXFull::test_a")
+    assert not named.covers(path, "test_a")
+    narrowed = _quarantined(f"{path}::TestX", tests=("test_a",), params=("bf16",))
+    assert narrowed.covers(path, "TestX::test_a[bf16-mha]")
+    assert not narrowed.covers(path, "TestX::test_a[fp16-mha]")
+    with pytest.raises(ValueError, match="expected a class whose tests they name"):
+        _quarantined(f"{path}::TestX::test_a", tests=("test_b",))
+    with pytest.raises(ValueError, match="expected a tuple of test function names"):
+        _quarantined(f"{path}::TestX", tests=("helper",))
+    with pytest.raises(ValueError, match="expected a tuple of test function names"):
+        _quarantined(f"{path}::TestX", tests="test_a")
+    with pytest.raises(ValueError, match="expected each test named once"):
+        _quarantined(f"{path}::TestX", tests=("test_a", "test_a"))
+
+
 def test_only_a_quarantine_tree_skips_quarantined_tests(request):
     with pytest.raises(
         ValueError, match="skip_quarantined_items failed .* expected one of"
@@ -1573,15 +1597,30 @@ def test_a_registered_quarantine_skips_its_collected_cases_in_its_scope(
 
 
 def _defines_test(test_file: Path, node_name: str) -> bool:
-    """Whether ``test_file`` defines the test function, or the test class,
-    ``node_name`` names last."""
-    name = node_name.split("::")[-1].partition("[")[0]
+    """Whether ``test_file`` defines every name of ``node_name``: the test
+    function or class it names last, and each class before it (a test a class
+    inherits may be defined on another class of the file)."""
+    names = {part.partition("[")[0] for part in node_name.split("::")}
     tree = ast.parse(test_file.read_text(encoding="utf-8"))
-    return any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        and node.name == name
+    defined = {
+        node.name
         for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    return names <= defined
+
+
+def test_a_named_test_needs_its_class_and_function_in_the_file(tmp_path):
+    test_file = tmp_path / "test_x.py"
+    test_file.write_text(
+        "class TestBase:\n    def test_a(self): ...\n\n"
+        "class TestSample(TestBase): ...\n",
+        encoding="utf-8",
     )
+    assert _defines_test(test_file, "TestSample::test_a")
+    assert _defines_test(test_file, "TestBase::test_a[case]")
+    assert not _defines_test(test_file, "TestSampel::test_a")
+    assert not _defines_test(test_file, "TestSample::test_b")
 
 
 def quarantine_breaches(entries: Iterable[QuarantinedTest]) -> list[str]:
@@ -1632,6 +1671,10 @@ def test_a_quarantine_fails_when_listed_twice_or_over_the_cap():
             _quarantined(method, arches=("gfx942",)),
             _quarantined(method, arches=("gfx950",)),
         ),
+        (
+            _quarantined(method),
+            _quarantined("library/tests/test_x.py::TestX", tests=("test_y",)),
+        ),
     ):
         assert quarantine_breaches([first, second]) == [
             (
@@ -1642,6 +1685,15 @@ def test_a_quarantine_fails_when_listed_twice_or_over_the_cap():
     assert (
         quarantine_breaches(
             [_quarantined(f"{method}[a]"), _quarantined(f"{method}[b]")]
+        )
+        == []
+    )
+    assert (
+        quarantine_breaches(
+            [
+                _quarantined(method),
+                _quarantined("library/tests/test_x.py::TestX", tests=("test_z",)),
+            ]
         )
         == []
     )
@@ -1928,7 +1980,7 @@ def test_every_quarantined_test_is_current(request):
         entry.test_id
         for entry in QUARANTINED
         if not (ROCKE / entry.path).is_file()
-        or not _defines_test(ROCKE / entry.path, entry.node_name)
+        or not all(_defines_test(ROCKE / entry.path, node) for node in entry.test_nodes)
         or not all((ROCKE / child).is_file() for child in entry.runs_files)
     ]
     assert not gone, f"quarantined but gone: {gone}"

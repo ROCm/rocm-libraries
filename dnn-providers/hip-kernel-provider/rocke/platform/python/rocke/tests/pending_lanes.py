@@ -543,8 +543,11 @@ class QuarantinedTest:
     ``test_id`` is the test file relative to the rocke directory, ``::`` and the
     pytest node name of a test function: ``...::test_x[gfx942]`` names one
     parameter of ``test_x``, ``...::test_x`` (or ``...::TestX::test_x``) all of
-    them. A whole class is refused: one entry would hold out every test in it,
-    and ``QUARANTINE_CAP`` counts entries. One entry holds out each test (see
+    them. A class alone is refused: one entry would hold out every test in it,
+    and ``QUARANTINE_CAP`` counts entries. ``tests`` names test functions of a
+    class ``test_id`` names: ``("test_a", "test_b")`` on ``...::TestX`` holds
+    out ``TestX::test_a`` and ``TestX::test_b``, one record for one defect
+    across several tests of one class. One entry holds out each test (see
     :meth:`overlaps`), so it names every arch and compiler the test fails on.
     ``arches`` names the GPU arches it fails on, where it is held out; empty
     (the default) holds it out everywhere. ``runs_files`` names the test
@@ -569,6 +572,7 @@ class QuarantinedTest:
     runs_files: tuple[str, ...] = ()
     compilers: Compilers | None = None
     params: tuple[str, ...] = ()
+    tests: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         path, separator, node_name = self.test_id.partition("::")
@@ -578,11 +582,33 @@ class QuarantinedTest:
                 "<test file>::<pytest node name>"
             )
         _require_test_path("QuarantinedTest", path)
-        if not node_name.rpartition("::")[2].startswith("test_"):
+        names_a_test = node_name.rpartition("::")[2].startswith("test_")
+        if not isinstance(self.tests, tuple) or any(
+            not isinstance(test, str)
+            or not test.startswith("test_")
+            or not test.isidentifier()
+            for test in self.tests
+        ):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected a tuple of test function names"
+            )
+        if self.tests and (names_a_test or "[" in node_name):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected a class whose tests they name"
+            )
+        if not self.tests and not names_a_test:
             raise ValueError(
                 f"QuarantinedTest failed - test_id={self.test_id!r}, expected a "
-                "test function or one of its cases; a class would hold out every "
-                "test in it as one entry of QUARANTINE_CAP"
+                "test function or one of its cases, or a class with the tests it "
+                "holds out; a class alone would hold out every test in it as one "
+                "entry of QUARANTINE_CAP"
+            )
+        if len(set(self.tests)) != len(self.tests):
+            raise ValueError(
+                f"QuarantinedTest failed - test_id={self.test_id!r}, "
+                f"tests={self.tests!r}, expected each test named once"
             )
         if not path.startswith(tuple(f"{tree}/" for tree in QUARANTINE_TREES)):
             raise ValueError(
@@ -640,8 +666,17 @@ class QuarantinedTest:
 
     @property
     def node_name(self) -> str:
-        """The pytest node name after the file: ``[Class::]test[params]``."""
+        """The pytest node name after the file: ``[Class::]test[params]``, or
+        the class ``tests`` names tests of."""
         return self.test_id.partition("::")[2]
+
+    @property
+    def test_nodes(self) -> tuple[str, ...]:
+        """The pytest node names of the tests or cases this entry names:
+        ``node_name``, or each of ``tests`` below it."""
+        if not self.tests:
+            return (self.node_name,)
+        return tuple(f"{self.node_name}::{test}" for test in self.tests)
 
     @property
     def expiry_date(self) -> datetime.date:
@@ -664,14 +699,17 @@ class QuarantinedTest:
         ``params``, ``arches`` and ``compilers``. Each item is held out by at
         most one entry, so the one that covers it decides where and with which
         compilers: a test that fails on two arches names both in one entry."""
-        return self.path == other.path and (
-            _names_case(self.node_name, other.node_name)
-            or _names_case(other.node_name, self.node_name)
+        return self.path == other.path and any(
+            _names_case(mine, theirs) or _names_case(theirs, mine)
+            for mine in self.test_nodes
+            for theirs in other.test_nodes
         )
 
     def covers(self, path: str, node_name: str) -> bool:
         """Whether this entry quarantines the item ``node_name`` of ``path``."""
-        if path != self.path or not _names_case(self.node_name, node_name):
+        if path != self.path or not any(
+            _names_case(test, node_name) for test in self.test_nodes
+        ):
             return False
         if not self.params:
             return True
