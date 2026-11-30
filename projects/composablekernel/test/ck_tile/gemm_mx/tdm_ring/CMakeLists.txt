@@ -1,0 +1,27 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# comp_tdm_ring (the gfx1250 FP6 ring MX GEMM pipeline). Included from ../CMakeLists.txt under its
+# gfx125 block, so TEST_MX_GEMM_COMPILE_OPTIONS is set.
+# Host-only: the rules, the LDS layout and the walk.
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_host test_mx_gemm_tdm_ring_host.cpp)
+# On a gfx1250 device, bitwise against the reference on the sparse check inputs: a few small
+# problems in the smoke test, the rest a regression test (test/CMakeLists.txt).
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_smoke test_mx_gemm_tdm_ring_smoke.cpp)
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring test_mx_gemm_tdm_ring.cpp)
+# Operands past 2^31 bytes, checked on sampled rows (a regression test too).
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_large_cases test_mx_gemm_tdm_ring_large_cases.cpp)
+# The scheduling options of example 56, which builds the ring's instances too: expert scheduling
+# mode, no post-RA machine scheduler, and register class priority over globalness in the greedy
+# allocator.
+set(MX_TDM_RING_SCHED_OPTIONS "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                              "SHELL:-mllvm -enable-post-misched=false"
+                              "SHELL:-mllvm -greedy-regclass-priority-trumps-globalness")
+foreach(test_target test_ck_tile_mx_gemm_tdm_ring_host test_ck_tile_mx_gemm_tdm_ring_smoke
+                    test_ck_tile_mx_gemm_tdm_ring test_ck_tile_mx_gemm_tdm_ring_large_cases)
+    if(TARGET ${test_target})
+        target_compile_options(${test_target} PRIVATE ${TEST_MX_GEMM_COMPILE_OPTIONS}
+                                                      ${MX_TDM_RING_SCHED_OPTIONS})
+        ck_tile_restrict_archs(${test_target} "^gfx125")
+    endif()
+endforeach()

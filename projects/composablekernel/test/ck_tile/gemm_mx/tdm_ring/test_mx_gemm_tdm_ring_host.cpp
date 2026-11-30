@@ -1,0 +1,219 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+// comp_tdm_ring on the host: the problems the ring rejects (one case per run-time reason), the
+// instances its policy rejects (one per compile-time reason), the LDS layout and the walk of a
+// period (refills, TDM waits, cluster signals, the lanes' reads). No device work.
+
+#include <string>
+
+#include "test_mx_gemm_tdm_ring_util.hpp"
+
+namespace {
+
+using namespace mx_tdm_ring_test;
+using ck_tile::bf16_t;
+using ck_tile::fp8_t;
+using ck_tile::half_t;
+using ck_tile::index_t;
+using R      = ck_tile::MxTdmRingReason;
+using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<>;
+
+template <typename P>
+std::string why(index_t M, index_t N, index_t K)
+{
+    const char* reason = P::GetUnsupportedReason(M, N, K);
+    return reason ? reason : "";
+}
+std::string message(R r) { return ck_tile::mx_tdm_ring_reason_message(r); }
+
+TEST(MxGemmTdmRingHost, Runs)
+{
+    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(3072, 4096, 65536)), "");
+    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(4096, 4096, 65536)), "");
+    EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(2048, 2048, 65536)), "");
+    EXPECT_EQ((why<RingPipeline<bf16_t, 1, 1>>(256, 256, 2048)), "");
+}
+
+TEST(MxGemmTdmRingHost, Rejects)
+{
+    using P = RingPipeline<bf16_t, 1, 1>;
+    EXPECT_EQ((why<P>(0, 256, 2048)), message(R::ShapePositive));
+    EXPECT_EQ((why<P>(256, 256, -2048)), message(R::ShapePositive));
+    EXPECT_EQ((why<P>(250, 256, 2048)), message(R::MTile));
+    EXPECT_EQ((why<P>(256, 384, 2048)), message(R::NTile));
+    EXPECT_EQ((why<P>(256, 256, 2048 + 128)), message(R::KPeriod));
+    EXPECT_EQ((why<P>(256, 256, 1024)), message(R::KPeriod));
+    EXPECT_EQ((why<P>(256, 256, 16)), message(R::KPeriod));
+    // A 4x4 cluster on 2 x 2 tiles, and on 4 M tiles by 2 N tiles.
+    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(512, 512, 2048)), message(R::ClusterGrid));
+    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(1024, 512, 2048)), message(R::ClusterGrid));
+    // A of 11008 rows: just under 2^31 bytes at K = 127 periods, past it at 128.
+    EXPECT_EQ((why<P>(11008, 256, 2048 * 127)), "");
+    EXPECT_EQ((why<P>(11008, 256, 2048 * 128)), message(R::WideA));
+    EXPECT_EQ((why<P>(256, 11008, 2048 * 128)), message(R::WideB));
+    // E: 32768 x 33024 bf16 is past 2^31 bytes, with A and B under it.
+    EXPECT_EQ((why<P>(32768, 33024, 2048)), message(R::WideD));
+    EXPECT_EQ((why<RingPipeline<fp8_t, 1, 1>>(32768, 33024, 2048)), "");
+}
+
+template <typename A,
+          typename B,
+          typename O,
+          index_t TileM,
+          index_t TileN,
+          index_t TileK,
+          index_t WarpM,
+          index_t WarpN,
+          index_t AtomM,
+          index_t AtomN,
+          typename Traits = ck_tile::MxTdmScheduledGemmTraits<>>
+using Problem = ck_tile::MxGemmTdmScheduledProblem<
+    A,
+    B,
+    O,
+    ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
+                                  ck_tile::sequence<TileM, TileN, TileK>,
+                                  ck_tile::sequence<WarpM, WarpN, 1>,
+                                  ck_tile::sequence<AtomM, AtomN, 128>>,
+    Traits>;
+
+TEST(MxGemmTdmRingHost, PolicyRules)
+{
+    using ck_tile::pk_fp4_t;
+    using ck_tile::pk_fp6x16_t;
+    using Fp6 = pk_fp6x16_t;
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16>>()), R::Ok);
+    EXPECT_EQ((Policy::GetReason<Problem<fp8_t, fp8_t, bf16_t, 256, 256, 256, 2, 2, 16, 16>>()),
+              R::DataType);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, pk_fp4_t, bf16_t, 256, 256, 256, 2, 2, 16, 16>>()),
+              R::DataType);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, float, 256, 256, 256, 2, 2, 16, 16>>()),
+              R::OutType);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 128, 256, 2, 2, 16, 16>>()), R::Ok);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 128, 128, 256, 2, 2, 16, 16>>()), R::Ok);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 64, 256, 2, 2, 16, 16>>()),
+              R::Tile);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 512, 2, 2, 16, 16>>()),
+              R::Tile);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 4, 1, 16, 16>>()),
+              R::WaveGroup);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 32, 16>>()),
+              R::Mma);
+    using Edge  = ck_tile::MxTdmScheduledGemmTraits<true, false, false, false, false, 0>;
+    using Tail  = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 1>;
+    using Tail2 = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 2>;
+    using Wide  = ck_tile::MxTdmScheduledGemmTraits<false, false, true, true, true, 0>;
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Edge>>()),
+              R::Traits);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Tail2>>()),
+              R::Traits);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Tail>>()),
+              R::Ok);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Wide>>()),
+              R::Ok);
+}
+
+// The traits lift rules: a K tail instance takes any K that is a multiple of 16, wide instances
+// operands past 2^31 bytes (the scales' offsets stay 32-bit).
+TEST(MxGemmTdmRingHost, TraitsRun)
+{
+    using Tail = RingPipeline<bf16_t, 1, 1, 4, RingTraits<true>>;
+    EXPECT_EQ((why<Tail>(256, 256, 16)), "");
+    EXPECT_EQ((why<Tail>(256, 256, 2048 + 16)), "");
+    EXPECT_EQ((why<Tail>(256, 256, 4096)), "");
+    EXPECT_EQ((why<Tail>(256, 256, 2048 + 8)), message(R::KMultiple));
+    using WideA = RingPipeline<bf16_t, 1, 1, 4, RingTraits<false, true>>;
+    EXPECT_EQ((why<WideA>(11008, 256, 2048 * 128)), "");
+    EXPECT_EQ((why<WideA>(256, 11008, 2048 * 128)), message(R::WideB));
+    using WideD = RingPipeline<bf16_t, 1, 1, 4, RingTraits<false, false, true>>;
+    EXPECT_EQ((why<WideD>(32768, 33024, 2048)), "");
+    // 12 GiB of A (scales 512 MiB) runs; past 48 GiB of A its scales pass 2^31 bytes.
+    EXPECT_EQ((why<WideA>(65536, 256, 2048 * 64 * 2)), "");
+    EXPECT_EQ((why<WideA>(262144, 256, 2048 * 140)), message(R::ScaleSpan));
+}
+
+TEST(MxGemmTdmRingHost, Layout)
+{
+    EXPECT_EQ(Policy::kPeriod, 16);
+    EXPECT_EQ(Policy::kPeriodLines, 6);
+    EXPECT_EQ(Policy::kPeriodK, 2048);
+    // 256x256: 128-row parts of 16 groups of 8 rows; the four scale rings, then the four parts.
+    constexpr auto big = Policy::MakeLayout<256, 256>();
+    EXPECT_EQ(big.group_bytes[0], 8 * 512 + 16);
+    EXPECT_EQ(big.scale_step_bytes[1], 544);
+    EXPECT_EQ(big.scale_base(false, 1), 3 * 2 * 8 * 544);
+    EXPECT_EQ(big.data_base(true, 0), 4 * 2 * 8 * 544);
+    EXPECT_EQ(big.data_base(false, 1), 4 * 2 * 8 * 544 + 3 * 16 * (8 * 512 + 16));
+    EXPECT_EQ(big.lds_bytes, 297984);
+    EXPECT_LE(big.lds_bytes, Policy::kLdsCapacityBytes);
+    EXPECT_EQ(big.scale_reads(true), 2);
+    // 256x128: B's 64-row parts of 16 groups of 4 rows, one 16-byte scale read.
+    constexpr auto wide = Policy::MakeLayout<256, 128>();
+    EXPECT_EQ(wide.group_bytes[1], 4 * 512 + 16);
+    EXPECT_EQ(wide.scale_step_bytes[1], 272);
+    EXPECT_EQ(wide.scale_base(false, 0), 2 * 2 * 8 * 544);
+    EXPECT_EQ(wide.data_base(false, 0), 2 * 2 * 8 * (544 + 272) + 2 * 16 * (8 * 512 + 16));
+    EXPECT_EQ(wide.scale_reads(false), 1);
+    // 128x128 fits twice in the workgroup's LDS.
+    EXPECT_LE((2 * Policy::MakeLayout<128, 128>().lds_bytes), Policy::kLdsCapacityBytes);
+    // Row 64 of a part: past the first 256 bytes of a scale step, after its 16-byte pad.
+    EXPECT_EQ(Policy::GetScaleRowOffset(64), 64 * 4 + 16);
+    EXPECT_EQ(Policy::GetScaleStepOffset(9, 544), 9 * 544);
+    EXPECT_EQ(Policy::GetScaleStepOffset(17, 272), 1 * 272);
+}
+
+TEST(MxGemmTdmRingHost, Walk)
+{
+    // K step q reads bytes 96 q .. 96 q + 95 of each row: lines 0 .. 5 in a period.
+    const index_t refill_line[16] = {-1, -1, 2, -1, -1, 3, -1, 4, -1, -1, 5, -1, -1, 6, -1, 7};
+    const index_t refill_tile[16] = {-1, -1, -1, -1, -1, -1, -1, 2, -1, -1, -1, -1, -1, -1, -1, 3};
+    const bool signal[16]         = {false,
+                                     true,
+                                     false,
+                                     false,
+                                     true,
+                                     false,
+                                     true,
+                                     false,
+                                     false,
+                                     true,
+                                     false,
+                                     false,
+                                     true,
+                                     false,
+                                     true,
+                                     false};
+    const index_t wait[16]        = {-1, 1, -1, -1, 0, -1, -1, 0, -1, 1, -1, -1, 0, -1, -1, 0};
+    constexpr auto waits          = Policy::GetTdmWaits();
+    EXPECT_EQ(waits.prologue, 2);
+    for(index_t q = 0; q < 16; ++q)
+    {
+        SCOPED_TRACE("K step " + std::to_string(q));
+        EXPECT_EQ(Policy::GetRefillLine(q), refill_line[q]);
+        EXPECT_EQ(Policy::GetRefillScales(q), refill_tile[q]);
+        EXPECT_EQ(Policy::HasSignal(q), signal[q]);
+        EXPECT_EQ(waits.step[q], wait[q]);
+    }
+}
+
+TEST(MxGemmTdmRingHost, LaneReads)
+{
+    // K step 5 starts at byte 480 of the row's 512: lane group 1 (48 bytes on) wraps for reads 0
+    // and 1, both lane groups for read 2.
+    EXPECT_TRUE(Policy::GetLaneRead(5, 0).split);
+    EXPECT_EQ(Policy::GetLaneRead(5, 0).offset, 480);
+    EXPECT_TRUE(Policy::GetLaneRead(5, 1).split);
+    EXPECT_FALSE(Policy::GetLaneRead(5, 2).split);
+    EXPECT_EQ(Policy::GetLaneRead(5, 2).offset, 0);
+    // K step 10 starts at byte 448: read 0 stays, reads 1 and 2 wrap for lane group 1.
+    EXPECT_FALSE(Policy::GetLaneRead(10, 0).split);
+    EXPECT_TRUE(Policy::GetLaneRead(10, 1).split);
+    EXPECT_TRUE(Policy::GetLaneRead(10, 2).split);
+    // K step 15 ends at the row's 512th byte: nothing wraps.
+    for(index_t j = 0; j < 3; ++j)
+        EXPECT_FALSE(Policy::GetLaneRead(15, j).split);
+    EXPECT_EQ(Policy::GetScaleSwapSelector(), 0x03010200u);
+}
+
+} // namespace
