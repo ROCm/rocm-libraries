@@ -1859,6 +1859,9 @@ _RECORDER_REFUSES_IF_ELSE = (
     "three conv_direct_*_mfma kernels use, so recording and replaying every "
     "production kernel fails"
 )
+# The recorder gap's records expire together, QUARANTINE_MAX_DAYS after they
+# were last decided.
+_RECORDER_REFUSES_IF_ELSE_EXPIRES = "2026-12-30"
 
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
@@ -1890,7 +1893,7 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "AICK-2863",
         _RECORDER_REFUSES_IF_ELSE,
         _PLATFORM,
-        "2026-12-18",
+        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
         runs_files=(
             "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
         ),
@@ -1899,7 +1902,7 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "AICK-2863",
         _RECORDER_REFUSES_IF_ELSE,
         _PLATFORM,
-        "2026-12-18",
+        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
         "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
         "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
     ),
