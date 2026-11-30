@@ -3671,6 +3671,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZrotgStridedBatched_64(hipblasHandle_t   h
     @param[in]
     param   device vector or host vector of five elements defining the rotation.
             param can be stored in either the host or device memory. The location is specified by calling hipblasSetPointerMode.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -3681,6 +3682,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZrotgStridedBatched_64(hipblasHandle_t   h
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
 
 
             ********************************************************************/
@@ -3737,6 +3739,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotm_64(hipblasHandle_t handle,
     @param[in]
     param   device array of device vectors of five elements defining the rotation.
             param can ONLY be stored on the device for the batched version of this function.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -3747,6 +3750,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotm_64(hipblasHandle_t handle,
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
     @param[in]
     batchCount [int]
                 the number of x and y arrays, that is, the number of batches.
@@ -3825,6 +3829,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmBatched_64(hipblasHandle_t     handle
     @param[in]
     param   device pointer pointing to first array of five elements defining the rotation (param_1).
             param can ONLY be stored on the device for the strided_batched version of this function.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -3835,6 +3840,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmBatched_64(hipblasHandle_t     handle
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
     @param[in]
     strideParam [hipblasStride]
                  specifies the increment between the beginning of param_i and param_(i + 1).
@@ -3920,6 +3926,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmStridedBatched_64(hipblasHandle_t han
     @param[out]
     param   device vector or host vector of five elements defining the rotation.
             param can be stored in either host or device memory. The location is specified by calling hipblasSetPointerMode.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -3930,6 +3937,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmStridedBatched_64(hipblasHandle_t han
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
 
             ********************************************************************/
 
@@ -3973,6 +3981,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmg_64(
     @param[out]
     param   device batched array or host batched array of vectors of five elements defining the rotation.
             param can be stored in either host or device memory. The location is specified by calling hipblasSetPointerMode.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -3983,6 +3992,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmg_64(
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
     @param[in]
     batchCount [int]
                 the number of instances in the batch.
@@ -4061,6 +4071,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmgBatched_64(hipblasHandle_t     handl
     @param[out]
     param   device stridedBatched array or host stridedBatched array of vectors of five elements defining the rotation.
             param can be stored in either host or device memory. The location is specified by calling hipblasSetPointerMode.
+            @verbatim
             - param[0] = flag
             - param[1] = H11
             - param[2] = H21
@@ -4071,6 +4082,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDrotmgBatched_64(hipblasHandle_t     handl
             - flag =  0 => H = ( 1.0 H12 H21 1.0 )
             - flag =  1 => H = ( H11 1.0 -1.0 H22 )
             - flag = -2 => H = ( 1.0 0.0 0.0 1.0 )
+            @endverbatim
     @param[in]
     strideParam [hipblasStride]
                  specifies the increment between the beginning of param_i and param_(i + 1).
@@ -4783,6 +4795,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZswapStridedBatched_64(hipblasHandle_t   h
               the first super-diagonal above on the RHS of row ku. The first sub-diagonal
               resides below on the LHS of row ku + 2. This propagates up and down across
               sub/super-diagonals.
+                @verbatim
                 Ex: (m = n = 7; ku = 2, kl = 2)
                 1 2 3 0 0 0 0    ->    0 0 3 3 3 3 3
                 4 1 2 3 0 0 0    ->    0 2 2 2 2 2 2
@@ -4791,6 +4804,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZswapStridedBatched_64(hipblasHandle_t   h
                 0 0 5 4 1 2 0    ->    5 5 5 5 5 0 0
                 0 0 0 5 4 1 2    ->    0 0 0 0 0 0 0
                 0 0 0 0 5 4 1    ->     0 0 0 0 0 0 0
+                @endverbatim
               Note that empty elements that don't correspond to data will not
               be referenced.
     @param[in]
@@ -4978,6 +4992,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgbmv_64(hipblasHandle_t         handle,
               the first super-diagonal above on the RHS of row ku. The first sub-diagonal
               resides below on the LHS of row ku + 2. This propagates up and down across
               sub/super-diagonals.
+                @verbatim
                 Ex: (m = n = 7; ku = 2, kl = 2)
                 1 2 3 0 0 0 0    ->    0 0 3 3 3 3 3
                 4 1 2 3 0 0 0    ->    0 2 2 2 2 2 2
@@ -4986,6 +5001,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgbmv_64(hipblasHandle_t         handle,
                 0 0 5 4 1 2 0    ->    5 5 5 5 5 0 0
                 0 0 0 5 4 1 2    ->    0 0 0 0 0 0 0
                 0 0 0 0 5 4 1    ->    0 0 0 0 0 0 0
+                @endverbatim
               Note that empty elements that don't correspond to data will not
               be referenced.
     @param[in]
@@ -5184,6 +5200,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgbmvBatched_64(hipblasHandle_t           
               the first super-diagonal above on the RHS of row ku. The first sub-diagonal
               resides below on the LHS of row ku + 2. This propagates up and down across
               sub/super-diagonals.
+                @verbatim
                 Ex: (m = n = 7; ku = 2, kl = 2)
                 1 2 3 0 0 0 0    ->   0 0 3 3 3 3 3
                 4 1 2 3 0 0 0    ->   0 2 2 2 2 2 2
@@ -5192,6 +5209,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgbmvBatched_64(hipblasHandle_t           
                 0 0 5 4 1 2 0    ->   5 5 5 5 5 0 0
                 0 0 0 5 4 1 2    ->   0 0 0 0 0 0 0
                 0 0 0 0 5 4 1    ->   0 0 0 0 0 0 0
+                @endverbatim
               Note that empty elements that don't correspond to data will not
               be referenced.
     @param[in]
@@ -7966,10 +7984,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZher2StridedBatched_64(hipblasHandle_t    
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (3, 2)
                         (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,1), (4,0), (3,2), (5,-1), (6,0)]
                         (3,-2) (5, 1) (6, 0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of the Hermitian matrix A is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -7977,10 +7997,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZher2StridedBatched_64(hipblasHandle_t    
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (3, 2)
                         (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,-1), (3,-2), (4,0), (5,1), (6,0)]
                         (3,-2) (5, 1) (6, 0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
               to be 0.
     @param[in]
@@ -8081,10 +8103,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmv_64(hipblasHandle_t         handle,
             AP(0) = A(0,0)
             AP(1) = A(0,1)
             AP(2) = A(1,1), and so forth.
+                @verbatim
                 Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                     (1, 0) (2, 1) (3, 2)
                     (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,1), (4,0), (3,2), (5,-1), (6,0)]
                     (3,-2) (5, 1) (6, 0)
+                @endverbatim
             - if uplo == HIPBLAS_FILL_MODE_LOWER:
             The lower triangular portion of each Hermitian matrix A_i is supplied.
             The matrix is compacted so that each AP_i contains the triangular portion column-by-column
@@ -8092,10 +8116,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmv_64(hipblasHandle_t         handle,
             AP(0) = A(0,0)
             AP(1) = A(1,0)
             AP(2) = A(2,1), and so forth.
+                @verbatim
                 Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                     (1, 0) (2, 1) (3, 2)
                     (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,-1), (3,-2), (4,0), (5,1), (6,0)]
                     (3,-2) (5, 1) (6, 0)
+                @endverbatim
             - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
               to be 0.
     @param[in]
@@ -8204,10 +8230,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmvBatched_64(hipblasHandle_t           
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (3, 2)
                         (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,1), (4,0), (3,2), (5,-1), (6,0)]
                         (3,-2) (5, 1) (6, 0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each Hermitian matrix A_i is supplied.
                 The matrix is compacted so that each AP_i contains the triangular portion column-by-column
@@ -8215,10 +8243,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmvBatched_64(hipblasHandle_t           
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (3, 2)
                         (2,-1) (4, 0) (5,-1)    -> [(1,0), (2,-1), (3,-2), (4,0), (5,1), (6,0)]
                         (3,-2) (5, 1) (6, 0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
                 to be 0.
     @param[in]
@@ -8353,10 +8383,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmvStridedBatched_64(hipblasHandle_t    
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of the Hermitian matrix A is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8364,10 +8396,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpmvStridedBatched_64(hipblasHandle_t    
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
                 to be 0.
     ********************************************************************/
@@ -8450,10 +8484,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each Hermitian matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8461,10 +8497,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary part of the diagonal elements are not accessed and are assumed
               to be 0.
     @param[in]
@@ -8556,10 +8594,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhprBatched_64(hipblasHandle_t            
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each Hermitian matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8567,10 +8607,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhprBatched_64(hipblasHandle_t            
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
                 to be 0.
     @param[in]
@@ -8675,10 +8717,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhprStridedBatched_64(hipblasHandle_t     
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of the Hermitian matrix A is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8686,10 +8730,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhprStridedBatched_64(hipblasHandle_t     
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
                 to be 0.
     ********************************************************************/
@@ -8784,10 +8830,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr2_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each Hermitian matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8795,10 +8843,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr2_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary parts of the diagonal elements are not accessed and are assumed
                 to be 0.
     @param[in]
@@ -8906,10 +8956,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr2Batched_64(hipblasHandle_t           
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,1), (3,0), (4,9), (5,3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each Hermitian matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -8917,10 +8969,12 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZhpr2Batched_64(hipblasHandle_t           
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 3)
                         (1, 0) (2, 1) (4,9)
                         (2,-1) (3, 0) (5,3)  -> [(1,0), (2,-1), (4,-9), (3,0), (5,-3), (6,0)]
                         (4,-9) (5,-3) (6,0)
+                    @endverbatim
               - Note that the imaginary part of the diagonal elements are not accessed and are assumed
                 to be 0.
     @param[in]
@@ -9711,11 +9765,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspmvStridedBatched_64(hipblasHandle_t   h
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of the symmetric matrix A is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -9723,11 +9779,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspmvStridedBatched_64(hipblasHandle_t   h
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     ********************************************************************/
 
 HIPBLAS_EXPORT hipblasStatus_t hipblasSspr(hipblasHandle_t   handle,
@@ -9839,11 +9897,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZspr_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each symmetric matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -9851,11 +9911,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZspr_64(hipblasHandle_t         handle,
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     @param[in]
     batchCount [int]
                 number of instances in the batch.
@@ -9981,11 +10043,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZsprBatched_64(hipblasHandle_t            
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each symmetric matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -9993,11 +10057,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZsprBatched_64(hipblasHandle_t            
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(2) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     @param[in]
     strideA    [hipblasStride]
                 stride from the start of one (A_i) to the next (A_i+1).
@@ -10144,11 +10210,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZsprStridedBatched_64(hipblasHandle_t     
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of the symmetric matrix A is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -10156,11 +10224,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZsprStridedBatched_64(hipblasHandle_t     
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(n) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     ********************************************************************/
 
 HIPBLAS_EXPORT hipblasStatus_t hipblasSspr2(hipblasHandle_t   handle,
@@ -10253,11 +10323,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspr2_64(hipblasHandle_t   handle,
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each symmetric matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -10265,11 +10337,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspr2_64(hipblasHandle_t   handle,
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(n) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     @param[in]
     batchCount [int]
                 number of instances in the batch.
@@ -10375,11 +10449,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspr2Batched_64(hipblasHandle_t     handle
                 AP(0) = A(0,0)
                 AP(1) = A(0,1)
                 AP(2) = A(1,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_UPPER; n = 4)
                         1 2 4 7
                         2 3 5 8   -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         4 5 6 9
                         7 8 9 0
+                    @endverbatim
               - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The lower triangular portion of each symmetric matrix A_i is supplied.
                 The matrix is compacted so that AP contains the triangular portion column-by-column
@@ -10387,11 +10463,13 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasDspr2Batched_64(hipblasHandle_t     handle
                 AP(0) = A(0,0)
                 AP(1) = A(1,0)
                 AP(n) = A(2,1), and so forth.
+                    @verbatim
                     Ex: (HIPBLAS_FILL_MODE_LOWER; n = 4)
                         1 2 3 4
                         2 5 6 7    -> [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                         3 6 8 9
                         4 7 9 0
+                    @endverbatim
     @param[in]
     strideA   [hipblasStride]
                 stride from the start of one (A_i) to the next (A_i+1).
@@ -11866,24 +11944,28 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZsyr2StridedBatched_64(hipblasHandle_t    
                 The matrix is compacted so that the main diagonal resides on the k'th
                 row, the first super diagonal resides on the RHS of the k-1'th row, and so forth,
                 with the k'th diagonal on the RHS of the 0'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_UPPER; n = 5; k = 2)
                       1 6 9 0 0     ->       0 0 9 8 7
                       0 2 7 8 0     ->       0 6 7 8 9
                       0 0 3 8 7     ->       1 2 3 4 5
                       0 0 0 4 9     ->       0 0 0 0 0
                       0 0 0 0 5     ->       0 0 0 0 0
+                   @endverbatim
                - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The matrix represnted is a lower banded triangular matrix
                 with the main diagonal and k sub-diagonals. Everything else can be
                 assumed to be 0.
                 The matrix is compacted so that the main diagonal resides on the 0'th row,
                 working up to the k'th diagonal residing on the LHS of the k'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_LOWER; n = 5; k = 2)
                       1 0 0 0 0     ->      1 2 3 4 5
                       6 2 0 0 0     ->      6 7 8 9 0
                       9 7 3 0 0     ->      9 8 7 0 0
                       0 8 8 4 0     ->      0 0 0 0 0
                       0 0 7 9 5     ->      0 0 0 0 0
+                   @endverbatim
     @param[in]
     lda       [int]
               specifies the leading dimension of A. lda must satisfy lda > k.
@@ -12036,24 +12118,28 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZtbmv_64(hipblasHandle_t         handle,
                 The matrix is compacted so that the main diagonal resides on the k'th
                 row, the first super diagonal resides on the RHS of the k-1'th row, and so forth,
                 with the k'th diagonal on the RHS of the 0'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_UPPER; n = 5; k = 2)
                       1 6 9 0 0        ->      0 0 9 8 7
                       0 2 7 8 0        ->      0 6 7 8 9
                       0 0 3 8 7        ->      1 2 3 4 5
                       0 0 0 4 9        ->      0 0 0 0 0
                       0 0 0 0 5        ->      0 0 0 0 0
+                   @endverbatim
                - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The matrix represnted is a lower banded triangular matrix
                 with the main diagonal and k sub-diagonals. Everything else can be
                 assumed to be 0.
                 The matrix is compacted so that the main diagonal resides on the 0'th row,
                 working up to the k'th diagonal residing on the LHS of the k'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_LOWER; n = 5; k = 2)
                       1 0 0 0 0        ->      1 2 3 4 5
                       6 2 0 0 0        ->      6 7 8 9 0
                       9 7 3 0 0        ->      9 8 7 0 0
                       0 8 8 4 0        ->      0 0 0 0 0
                       0 0 7 9 5        ->      0 0 0 0 0
+                   @endverbatim
     @param[in]
     lda       [int]
               specifies the leading dimension of each A_i. lda must satisfy lda > k.
@@ -12217,24 +12303,28 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZtbmvBatched_64(hipblasHandle_t           
                 The matrix is compacted so that the main diagonal resides on the k'th
                 row, the first super diagonal resides on the RHS of the k-1'th row, and so forth,
                 with the k'th diagonal on the RHS of the 0'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_UPPER; n = 5; k = 2)
                       1 6 9 0 0     ->         0 0 9 8 7
                       0 2 7 8 0     ->         0 6 7 8 9
                       0 0 3 8 7     ->         1 2 3 4 5
                       0 0 0 4 9     ->         0 0 0 0 0
                       0 0 0 0 5     ->         0 0 0 0 0
+                   @endverbatim
                - if uplo == HIPBLAS_FILL_MODE_LOWER:
                 The matrix represnted is a lower banded triangular matrix
                 with the main diagonal and k sub-diagonals. Everything else can be
                 assumed to be 0.
                 The matrix is compacted so that the main diagonal resides on the 0'th row,
                 working up to the k'th diagonal residing on the LHS of the k'th row.
+                   @verbatim
                    Ex: (HIPBLAS_FILL_MODE_LOWER; n = 5; k = 2)
                       1 0 0 0 0     ->         1 2 3 4 5
                       6 2 0 0 0     ->         6 7 8 9 0
                       9 7 3 0 0     ->         9 8 7 0 0
                       0 8 8 4 0     ->         0 0 0 0 0
                       0 0 7 9 5     ->         0 0 0 0 0
+                   @endverbatim
     @param[in]
     lda       [int]
               specifies the leading dimension of each A_i. lda must satisfy lda > k.
