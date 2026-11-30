@@ -1247,12 +1247,11 @@ class Runtime:
         ``stream`` is a stream of :meth:`create_stream`; the null stream cannot
         be captured and is refused with ``ValueError`` before HIP is called.
         While ``enqueue`` runs, ``stream`` records instead of executing:
-        ``enqueue`` may queue kernel launches (:meth:`prepare_launch` callables,
-        :meth:`launch`) and asynchronous copies and fills there, and must not
-        wait on the device. HIP refuses a wait (``hipStreamSynchronize``,
-        ``hipMalloc``, a blocking ``hipMemcpy``) from any thread during the
-        capture, which then raises :class:`HipError`; a launch of a kernel with
-        a GPU-check word raises :class:`GpuCheckCaptureRefused`.
+        ``enqueue`` queues its kernel launches there (:meth:`prepare_launch`
+        callables) and must not wait on the device. HIP refuses a wait
+        (``hipStreamSynchronize``, ``hipMalloc``, a blocking ``hipMemcpy``)
+        from any thread during the capture, which then raises
+        :class:`HipError`.
 
         When ``enqueue`` raises, the capture is ended, what it recorded is
         discarded, and the exception propagates; ``stream`` executes again,
@@ -1293,8 +1292,13 @@ class Runtime:
         # The executable graph is independent of the recording it was made from.
         released = _hipGraphDestroy(recorded)
         _check(instantiated, "hipGraphInstantiateWithFlags")
-        _check(released, "hipGraphDestroy")
-        return Graph(int(executable.value), enqueue)
+        # Own the executable before the last check, so a failed release of the
+        # recording cannot leak it.
+        graph = Graph(int(executable.value), enqueue)
+        if released != HIP_SUCCESS:
+            graph.destroy()
+            _check(released, "hipGraphDestroy")
+        return graph
 
     @staticmethod
     def _enqueue(
