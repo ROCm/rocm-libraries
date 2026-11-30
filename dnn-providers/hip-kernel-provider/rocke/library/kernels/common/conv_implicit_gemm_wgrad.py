@@ -133,6 +133,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _mfma_issues_per_mma,
     _tf32_conv_spec_reason,
     addr64_dy_origin_bytes,
+    addr64_elem_bytes,
     addr64_x_origin_bytes,
     emit_param_block,
     make_a_descriptor,
@@ -444,11 +445,6 @@ def make_dw_descriptor_dynamic(
 # Default scratch replica count for the two-stage path. See the ``ws_replicas``
 # field docs on :class:`WgradConvSpec` for why more than one slab is needed.
 _DEFAULT_WS_REPLICAS = 8
-
-# Element byte width for the addr64 tile-origin byte-offset math (mirrors
-# conv_implicit_gemm.py's identical fwd addr64 table).
-_ADDR64_ELEM_BYTES = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}
-
 
 @dataclass(frozen=True)
 class WgradConvSpec:
@@ -3189,8 +3185,8 @@ def build_implicit_gemm_conv_wgrad(
             addr64_x_desc_capture[0] = make_x_wgrad_descriptor_addr64(
                 b, params, origin_coords=_origin_coords, grouped=grouped
             )
-            _dy_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_a, 2)
-            _x_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_b, 2)
+            _dy_elem_bytes = addr64_elem_bytes(spec.data.dtype_a)
+            _x_elem_bytes = addr64_elem_bytes(spec.data.dtype_b)
             addr64_dy_rsrc_capture[0] = make_tile_buffer_resource(
                 b,
                 dY,

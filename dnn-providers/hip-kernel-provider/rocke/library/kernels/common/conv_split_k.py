@@ -129,35 +129,42 @@ MAX_WGRAD_WS_BYTES = (1 << 31) - 4
 _INT32_MAX = (1 << 31) - 1
 
 
-def _wgrad_activation_bytes_exceed_i32(p: ConvProblem, dtype_a: str, dtype_b: str) -> bool:
-    """Whether ``p``'s dY or X operand needs more than an i32 byte offset.
+def _activation_bytes_exceed_i32(p: ConvProblem, dtype_a: str, dtype_b: str) -> bool:
+    """Whether ``p``'s dY (``N*Ho*Wo*K``) or activation (``N*Hi*Wi*C`` --
+    wgrad's X, dgrad's dX) operand needs more than an i32 byte offset. Both
+    scale with the ``M = N*Hi*Wi`` axis (dY through ``N*Ho*Wo``); W stays
+    i32-bounded regardless (bounded by the filter, never by ``M``), so it is
+    not checked here.
 
-    Mirrors ``benchmarks.common.benchmark_implicit_gemm_conv._activation_bytes_exceed_i32``
+    Shared by :func:`_wgrad_activation_bytes_exceed_i32` and
+    :func:`_dgrad_activation_bytes_exceed_i32` -- wgrad's dY/X and dgrad's
+    dY/dX are the same two tensor shapes, just with wgrad allowing distinct
+    dtypes per operand and dgrad using one dtype for both. Mirrors
+    ``benchmarks.common.benchmark_implicit_gemm_conv._activation_bytes_exceed_i32``
     (kernels may not import benchmarks -- see the layering rule in CLAUDE.md --
     so this is the independent, split-K-resolver-local copy of that check).
     """
     dY_elems = p.N * p.Ho * (p.Do if p.is_3d else 1) * p.Wo * p.K
-    X_elems = p.N * p.Hi * (p.Di if p.is_3d else 1) * p.Wi * p.C
+    activation_elems = p.N * p.Hi * (p.Di if p.is_3d else 1) * p.Wi * p.C
     dY_bytes = dY_elems * _operand_bytes(dtype_a)
-    X_bytes = X_elems * _operand_bytes(dtype_b)
-    return max(dY_bytes, X_bytes) > _INT32_MAX
+    activation_bytes = activation_elems * _operand_bytes(dtype_b)
+    return max(dY_bytes, activation_bytes) > _INT32_MAX
+
+
+def _wgrad_activation_bytes_exceed_i32(p: ConvProblem, dtype_a: str, dtype_b: str) -> bool:
+    """Whether ``p``'s dY or X operand needs more than an i32 byte offset."""
+    return _activation_bytes_exceed_i32(p, dtype_a, dtype_b)
 
 
 def _dgrad_activation_bytes_exceed_i32(p: ConvProblem, dtype: str) -> bool:
     """Whether ``p``'s dY or dX operand needs more than an i32 byte offset.
 
-    dgrad's overflow-prone operands are dY (``N*Ho*Wo*K``) and dX
-    (``N*Hi*Wi*C``) -- both scale with the ``M = N*Hi*Wi`` axis (dY through
-    ``N*Ho*Wo``); W stays i32-bounded regardless (bounded by the filter,
-    never by ``M``), so it is not checked here. See
+    dgrad uses the same ``dtype`` for both operands, unlike wgrad which
+    allows distinct dtypes per operand -- see
     :func:`_wgrad_activation_bytes_exceed_i32` for why no split-K degree
     narrows this.
     """
-    dY_elems = p.N * p.Ho * (p.Do if p.is_3d else 1) * p.Wo * p.K
-    dX_elems = p.N * p.Hi * (p.Di if p.is_3d else 1) * p.Wi * p.C
-    dY_bytes = dY_elems * _operand_bytes(dtype)
-    dX_bytes = dX_elems * _operand_bytes(dtype)
-    return max(dY_bytes, dX_bytes) > _INT32_MAX
+    return _activation_bytes_exceed_i32(p, dtype, dtype)
 
 # Targets the split-K forward kernel is built and validated for (the AOT cache
 # builds it for these only). Elsewhere an auto forward request resolves to 1.

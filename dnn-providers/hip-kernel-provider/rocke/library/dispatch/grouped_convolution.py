@@ -631,7 +631,10 @@ def _signature(spec: ConvInstanceSpec) -> tuple[dict, ...]:
     if not spec.is_direct:
         return tuple(
             conv_args_signature(
-                spec.dtype, direction=spec.direction, is_3d=spec.identity.is_3d
+                spec.dtype,
+                direction=spec.direction,
+                is_3d=spec.identity.is_3d,
+                addr64=spec.identity.addr64,
             )
         )
     # The MFMA dgrad's own kernel, and the FPROP_SINGLE dgrad variants
@@ -719,6 +722,11 @@ class ConvLaunchStep:
     signature: tuple[dict, ...]
     buffers: tuple[str, str | None, str]
     args: object = None
+    # Large-tensor addressing: threaded separately from ``identity.addr64``
+    # so ``values()`` doesn't need the identity to build ``to_launch_values``'s
+    # kwargs (and so a kernel/Winograd step with no identity still defaults
+    # correctly). Mirrors the identity's own field; see KernelIdentity.addr64.
+    addr64: bool = False
     scalars: tuple[tuple[str, int], ...] = ()
     kernel: object = None
     kernargs: tuple = ()
@@ -774,6 +782,8 @@ class ConvLaunchPlan:
                 "sub_gemm_buf": ptrs["sub_gemms"],
                 "num_sub_gemms": self.num_sub_gemms,
             }
+        if step.addr64:
+            extras["addr64"] = True
         return step.args.to_launch_values(
             ptrs[a], ptrs[b], ptrs[d], sizes[a], sizes[b], sizes[d], **extras
         )
@@ -799,6 +809,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         spec.block,
         _signature(spec),
         _OPERANDS[spec.direction],
+        addr64=ident.addr64,
     )
     if not ident.is_direct:
         args = ConvArgs.from_problem(
