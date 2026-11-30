@@ -1839,6 +1839,33 @@ def tf32_global_presplit_groups(
     )
 
 
+# Fewest filter taps per input element (Z*Y*X over the stride volume) at which
+# a wgrad binary on TF32 global pre-split operands is offered. The kernel
+# splits an X element once per tap that reads it (and per M tile), the
+# pre-pass once per launch at the cost of one more pass over the tensor:
+# 3x3x3 stride 1 (27) pays; 3x3 stride 1 (9), any stride-2 filter and the
+# 1x1 layers do not.
+WGRAD_GPS_MIN_TAPS_PER_ELEMENT = 16
+
+
+def wgrad_tf32_global_presplit_problem_reason(problem) -> Optional[str]:
+    """Why a wgrad binary on TF32 global pre-split operands is not offered
+    for ``problem``, or ``None``: too few filter taps read each input element
+    (:data:`WGRAD_GPS_MIN_TAPS_PER_ELEMENT`)."""
+    taps = problem.Y * problem.X
+    stride = problem.sH * problem.sW
+    if problem.is_3d:
+        taps *= problem.Z
+        stride *= problem.sD
+    if taps < WGRAD_GPS_MIN_TAPS_PER_ELEMENT * stride:
+        return (
+            f"tf32_global_presplit wgrad needs >= "
+            f"{WGRAD_GPS_MIN_TAPS_PER_ELEMENT} filter taps per input element; "
+            f"problem has {taps}/{stride}"
+        )
+    return None
+
+
 def tf32_global_presplit_identity_groups(ident) -> Tuple[Optional[int], Optional[int]]:
     """:func:`tf32_global_presplit_groups` of an AOT wgrad identity: its load
     widths are the recorded ``vector_size_a`` / ``_b`` caps, narrowed to what

@@ -745,6 +745,23 @@ def identity_supports_problem(
                 f"tile_k={identity.tile_k}"
             )
 
+    # A wgrad binary on TF32 global pre-split operands pays for its pre-pass
+    # (one more pass over each activation) only where the kernel would re-split
+    # every element many times.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and (identity.tf32_global_presplit_a or identity.tf32_global_presplit_b)
+        and hasattr(problem, "Y")
+    ):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_tf32_global_presplit_problem_reason,
+        )
+
+        why = wgrad_tf32_global_presplit_problem_reason(problem)
+        if why is not None:
+            return False, why
+
     # An unsplit wgrad CTA accumulates the whole reduction (N*[Do*]Ho*Wo) per
     # dW element in fp32; past the compute dtype's accumulation limit (TF32 on
     # gfx950) that chain misses the verify bound, so only a split-K binary,
@@ -844,6 +861,9 @@ IDENTITY_CAPABILITY_FIELDS = (
     "uniform_k_decode",
     "dy_halo",
     "halo_max_wo",
+    # wgrad TF32 global pre-split binaries are offered by filter reuse.
+    "tf32_global_presplit_a",
+    "tf32_global_presplit_b",
 )
 
 #: Problem attributes the predicate reads when the identity is a *direct* one.

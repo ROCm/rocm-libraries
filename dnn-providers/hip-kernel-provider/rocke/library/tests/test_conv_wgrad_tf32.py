@@ -551,3 +551,38 @@ class TestTf32GlobalPresplit(unittest.TestCase):
         self.assertTrue(any(i.uniform_k_decode for i in three))
         for i in three[:4]:
             self.assertEqual(aj.job_for_identity(i).identity, i)
+
+    def test_offered_only_where_taps_reuse_each_element(self):
+        """identity_supports_problem offers a wgrad gps binary to 3x3x3
+        stride-1 problems only: strided, 2-D and 1x1 problems re-split each
+        input element too few times for the pre-pass to pay."""
+        from kernels.conv.kernel_identity import identity_supports_problem
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        geo = [
+            g
+            for g in aj._geometry_list(target, "tf32", "wgrad")
+            if g[:3] == (32, 256, 32)
+        ]
+        ident = next(
+            j.identity
+            for j in aj._spatial_jobs(
+                "wgrad", "gfx950", "tf32", target, (4,), 64,
+                spatial_dim=3, geometries=geo[:1],
+            )
+            if j.identity.tf32_global_presplit_b and not j.identity.uniform_k_decode
+        )  # fmt: skip
+        d3 = dict(N=1, Di=24, Hi=24, Wi=24, C=32, K=32, Z=3, Y=3, X=3, pD=1, dD=1)
+        ok, why = identity_supports_problem(
+            ident, ConvProblem(**d3, sD=1, pH=1, pW=1), ident.llvm_flavor
+        )
+        self.assertTrue(ok, why)
+        for prob in (
+            ConvProblem(**d3, sD=2, sH=2, sW=2, pH=1, pW=1),
+            ConvProblem(**dict(d3, Z=2, Y=2, X=2, pD=0), sD=2, sH=2, sW=2),
+        ):
+            ok, why = identity_supports_problem(ident, prob, ident.llvm_flavor)
+            self.assertFalse(ok)
+            self.assertIn("filter taps per input element", why)
