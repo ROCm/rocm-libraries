@@ -388,7 +388,7 @@ def test_custom_kernel_config_keeps_host_pre_swizzle_128x4(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["e2m3", "e3m2"])
-def test_page24_kernel_takes_the_aid_placement_bit_last(fmt):
+def test_near_die_kernel_takes_the_die_bit_last(fmt):
     """The kernel's die bit, the int32 at byte 40, is a CustomArgSemantic the host knows."""
     name = (
         f"rocke_gemm_mx_{fmt}_{fmt}_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3"

@@ -174,7 +174,7 @@ namespace
 
 // amdgpu 6.19 and newer, whatever follows the minor version, have the rule; there the
 // bit is xgmi_physical_id & 1, and an unreadable id gives none.
-TEST(HostUnitAidPlacement, smoke_DriverRuleAcceptsAmdgpu619AndNewer)
+TEST(HostUnitDieBit, smoke_DriverRuleAcceptsAmdgpu619AndNewer)
 {
     for(auto const& v : kRejected)
     {
@@ -196,7 +196,7 @@ TEST(HostUnitAidPlacement, smoke_DriverRuleAcceptsAmdgpu619AndNewer)
 // Selection skips a kernel that takes the bit on a driver without the rule, and on a device
 // whose xgmi_physical_id is unknown, so the GEMM finds no solution rather than one it would
 // launch with an invented bit. The same kernel without the argument is selected on any driver.
-TEST(HostUnitAidPlacement, smoke_SelectionRejectsTheKernelOnOtherDrivers)
+TEST(HostUnitDieBit, smoke_SelectionRejectsTheKernelOnOtherDrivers)
 {
     auto const aid   = page24Library(true);
     auto const plain = page24Library(false);

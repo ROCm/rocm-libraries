@@ -25,6 +25,6 @@ def test_swizzle_layout_ids_match_cpp():
     assert {name: int(value) for name, value in entries} == SWIZZLE_LAYOUT_IDS
 
 
-def test_aid_placement_bit_is_a_custom_arg_semantic():
+def test_die_bit_is_a_custom_arg_semantic():
     header = (_INCLUDE / "CustomArgSemantic.hpp").read_text(encoding="utf-8")
     assert "X_MACRO(AIDPlacementBit)" in header
