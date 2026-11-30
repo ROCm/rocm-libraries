@@ -26,7 +26,7 @@ kernel's own ``supports_attention_dense``.
 
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+from typing import Mapping
 
 from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 
@@ -36,8 +36,8 @@ from .common import (
     Alignment,
     AttentionMaskType,
     AttentionRequest,
-    _implied_alignment,
     _parse_attention_mask_type,
+    requested_alignment,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -141,36 +141,20 @@ def _narrow_window_geometry(head_size, dtype):
     return 128, _DENSE_BLOCK_N, False
 
 
-def _paged_varlen(
-    batch: int,
-    sq: int,
-    sk: int,
-    block_m: int,
-    block_n: int,
-    *,
-    bottom_right: bool = False,
-) -> bool:
-    """Whether a paged problem takes the varlen body on this tile."""
-    # No ragged body on gfx942: the paged varlen body bounds a partial Q tile. Only
-    # the varlen body shifts the diagonal of a paged cache.
-    return bottom_right or dense_paged_varlen(batch, sk, block_n) or sq % block_m != 0
-
-
 def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
-    """Paged ``varlen`` for the tile the knobs choose."""
+    """Paged ``varlen`` for the tile the knobs choose. No ragged body on gfx942:
+    the paged varlen body bounds a partial Q tile."""
     if not base.paged:
         return {}
     block_m = int(knobs.get("block_m", base.block_m))
     block_n = int(knobs.get("block_n", base.block_n))
-    sq, sk = int(base.seqlen_q), int(base.seqlen_kv)
     return {
-        "varlen": _paged_varlen(
+        "varlen": dense_paged_varlen(
             int(base.batch),
-            sq,
-            sk,
-            block_m,
+            int(base.seqlen_kv),
             block_n,
             bottom_right=bool(base.causal_bottom_right),
+            ragged_tail=int(base.seqlen_q) % block_m != 0,
         )
     }
 
@@ -288,7 +272,7 @@ def tuned_base_spec(req: AttentionRequest):
     head_size = int(req.hdim_q)
     # The persistent grid measured ahead at D128 for every batch and mask; at
     # D64 the non-persistent grid did. Paged K/V: see _paged_persistent.
-    paged = dense_paged_fields(req, _DENSE_BLOCK_N)
+    paged = dense_paged_fields(req)
     block_m = _default_block_m(req)
     spec = None
     if paged and _paged_persistent(req):
@@ -415,7 +399,7 @@ def _make_spec(
     # not a block_m/block_n multiple). Cross-attention ragged is left to the
     # validator. Paged varlen handles each sequence's tails itself; its lengths
     # are maxima.
-    paged = dense_paged_fields(req, bn)
+    paged = dense_paged_fields(req)
     # Bottom-right causal with seqlen_q != seqlen_k: the same predicate the router
     # matches against ``features`` below, so a band this body cannot shift (a
     # bottom-right window) reaches ``supports_attention_dense`` and is rejected
@@ -425,14 +409,9 @@ def _make_spec(
         # Several sequences: the lengths are maxima, and equal ones do not make
         # each q_len == kv_len, so the requested alignment stands; the varlen body
         # shifts each sequence's diagonal at run time.
-        alignment = (
-            _implied_alignment(mask_type)
-            if req.diagonal_alignment is None
-            else Alignment(int(req.diagonal_alignment))
-        )
-        bottom_right = alignment is Alignment.BOTTOM_RIGHT
-    if paged and _paged_varlen(
-        int(req.batch), sq, sk, bm, bn, bottom_right=bottom_right
+        bottom_right = requested_alignment(req) is Alignment.BOTTOM_RIGHT
+    if paged and dense_paged_varlen(
+        int(req.batch), sk, bn, bottom_right=bottom_right, ragged_tail=sq % bm != 0
     ):
         paged["varlen"] = True
     ragged = (
@@ -496,18 +475,6 @@ def _paged_persistent(req: AttentionRequest) -> bool:
     if window:
         return window > _NARROW_WINDOW
     return req.dtype.lower() == "bf16"
-
-
-def dense_paged_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """Candidate names for an unpinned paged request; a request the candidate
-    refuses goes to unified.
-
-    One candidate, as for contiguous requests: its default spec picks the body
-    (grid or persistent). Unified serves top-left with its bottom-right body
-    (wrong for any sequence with q_len != kv_len) or, for unequal maxima, its
-    scalar kernel, so dense keeps every paged request it supports.
-    """
-    return (CANDIDATE_NAME,)
 
 
 def _supports(spec, *, arch):

@@ -19,6 +19,7 @@ from operator import index
 from typing import Callable, Iterable, Mapping, Optional, Tuple
 
 from kernels.common.attention_dense_kv_split import kv_split_admits
+from kernels.common._attention_dense_paged import page_bytes_of, paged_tile_check
 from kernels.common._spec_checks import kv_cache_needs_i64_addr
 from rocke.dispatch.tuning import WavesPerEuSpace
 from rocke.dispatch.tuning.walk import one_knob_at_a_time
@@ -250,25 +251,28 @@ def resolve_dense_num_persistent(
         ) from None
 
 
-def dense_paged_varlen(batch: int, seqlen_kv: int, block_n: int) -> bool:
+def dense_paged_varlen(
+    batch: int, seqlen_kv: int, block_n: int, *, bottom_right: bool, ragged_tail: bool
+) -> bool:
     """Whether a paged problem needs the packed varlen body on KV tile ``block_n``.
 
     Several sequences need it for their own lengths and page rows. So does one
     sequence whose keys end inside a KV tile: the single-sequence body would read
     that tile's padded keys from stale page rows, the varlen body zeroes them.
+    Only the varlen body shifts the diagonal of a paged cache (``bottom_right``).
+    ``ragged_tail`` is a ragged tile that the arch's other bodies cannot take.
     """
-    return batch > 1 or seqlen_kv % block_n != 0
+    return bottom_right or batch > 1 or seqlen_kv % block_n != 0 or ragged_tail
 
 
-def dense_paged_fields(req, block_n: int) -> dict:
-    """Paged-KV spec fields of a ``layout="paged"`` request on a candidate with KV
-    tile ``block_n``; empty for any other request.
+def dense_paged_fields(req) -> dict:
+    """Paged-KV spec fields of a ``layout="paged"`` request; empty for any other
+    request. ``varlen`` depends on the tile: :func:`dense_paged_varlen`.
 
     The block count is known only from the cache tensor, so this is the smallest
     cache that holds the request; binding retargets it from ``k.shape[0]``
     (:meth:`AttentionTuningSpec.with_num_kv_blocks`). When even that cache is past
-    the i32 K/V buffer range, the spec takes ``use_i64_kv_addr``. A varlen
-    problem's lengths are maxima (:func:`dense_paged_varlen`).
+    the i32 K/V buffer range, the spec takes ``use_i64_kv_addr``.
     """
     if req.layout.strip().lower() != "paged":
         return {}
@@ -286,21 +290,16 @@ def dense_paged_fields(req, block_n: int) -> dict:
         "block_size": block_size,
         "num_kv_blocks": int(req.batch) * pages_per_seq,
     }
-    kv_elem_bytes = 1 if getattr(req, "use_fp8", False) else 2
-    page_bytes = block_size * int(req.nhead_k) * int(req.hdim_q) * kv_elem_bytes
+    page_bytes = page_bytes_of(block_size, int(req.nhead_k), int(req.hdim_q))
     if kv_cache_needs_i64_addr(fields["num_kv_blocks"], page_bytes):
         fields["use_i64_kv_addr"] = True
-    if dense_paged_varlen(int(req.batch), int(req.seqlen_k), int(block_n)):
-        fields["varlen"] = True
     return fields
 
 
 def dense_paged_tile_fits(req, block_m: int, block_n: int) -> bool:
     """Whether the request's pages fit a ``block_m`` x ``block_n`` tile; True when the
     request is not paged. A smaller tile that fails this keeps the default tile."""
-    from kernels.common._attention_dense_paged import paged_tile_check
-
-    paged = dense_paged_fields(req, block_n)
+    paged = dense_paged_fields(req)
     return not paged or paged_tile_check(paged["block_size"], block_m, block_n)[0]
 
 

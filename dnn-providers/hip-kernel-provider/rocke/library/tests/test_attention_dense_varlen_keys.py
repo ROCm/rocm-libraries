@@ -108,8 +108,11 @@ def test_bottom_right_accepts_queries_up_to_their_keys():
     _check(spec, (256, 256), (512, 256))
 
 
-def test_bottom_right_rejects_a_query_longer_than_its_keys():
-    spec = _spec(seqlen_q=256, seqlen_kv=512, causal_bottom_right=True)
+@pytest.mark.parametrize("use_sinks", [False, True])
+def test_bottom_right_rejects_a_query_longer_than_its_keys(use_sinks):
+    spec = _spec(
+        seqlen_q=256, seqlen_kv=512, causal_bottom_right=True, use_sinks=use_sinks
+    )
     with pytest.raises(ValueError, match="sequence 1: q_len=256 > kv_len=128"):
         _check(spec, (256, 256), (512, 128))
 
@@ -154,12 +157,6 @@ def test_sinks_accept_keyless_rows(over, q_lengths, kv_lengths):
     """The sink seeds each row's softmax, so a keyless row comes out as 0."""
     spec = _spec(use_sinks=True, **over)
     _check(spec, q_lengths, kv_lengths)
-
-
-def test_sinks_keep_the_bottom_right_length_rule():
-    spec = _spec(seqlen_q=256, seqlen_kv=512, causal_bottom_right=True, use_sinks=True)
-    with pytest.raises(ValueError, match="sequence 1: q_len=256 > kv_len=128"):
-        _check(spec, (256, 256), (512, 128))
 
 
 def test_window_rejects_a_sequence_that_leaves_rows_without_a_key():

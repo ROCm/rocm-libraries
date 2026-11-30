@@ -18,7 +18,6 @@ from rocke.core.ir import BF16, F16
 from rocke.helpers.spec import kernel_name_join
 
 from kernels.common._attention_dense_paged import (
-    paged_cache_bytes,
     paged_page_bytes,
     paged_tile_check,
 )
@@ -324,8 +323,9 @@ class AttentionDenseSpec:
                 kv_cache_needs_i64_addr(self.num_kv_blocks, paged_page_bytes(self))
                 and not self.use_i64_kv_addr
             ):
+                cache_bytes = self.num_kv_blocks * paged_page_bytes(self)
                 raise ValueError(
-                    f"paged cache {paged_cache_bytes(self)} B is past the i32 K/V "
+                    f"paged cache {cache_bytes} B is past the i32 K/V "
                     f"buffer range ({I32_KV_BUFFER_BYTES:#x} B): set use_i64_kv_addr"
                 )
             if not self.varlen and self.batch != 1:
@@ -488,6 +488,13 @@ class AttentionDenseSpec:
         and per-batch specialization, where the symbol IS the identity.
         """
         return ()
+
+    def _runtime_shape_fields(self) -> tuple[str, ...]:
+        """:attr:`runtime_param_fields` of an arch's runtime-shape body: the shape,
+        and with paged K/V the cache size ``num_kv_blocks``, whose ``nb`` name
+        token the shared name drops with the shape tokens."""
+        fields = ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
+        return fields + ("num_kv_blocks",) if self.paged else fields
 
     @property
     def runtime_shape(self) -> bool:

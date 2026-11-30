@@ -692,9 +692,7 @@ covers the whole cache (§7.2 for caches past that range).
     stale page row is still NaN. Their DMA offset is pushed past the buffer bound,
     so the copy writes zeros into LDS.
 
-  Dispatch also sends one sequence here when the one-sequence form cannot bound
-  it: keys ending inside a KV tile, or a partial query tile with a sliding window
-  (the ragged path takes no window). Packed sequences take `hq_minor_swz`
+  Packed sequences take `hq_minor_swz`
   (`qb_minor` when the query heads do not split evenly over the XCDs): with the
   sequence as the fastest grid digit, each sequence would run on one XCD.
 

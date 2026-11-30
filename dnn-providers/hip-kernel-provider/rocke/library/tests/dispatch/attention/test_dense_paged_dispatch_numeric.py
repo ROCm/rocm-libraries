@@ -34,34 +34,19 @@ def _check_paged_varlen_dispatch_on_gpu(
     bottom_right = q_lens is not None
     q_lens = q_lens if bottom_right else lens
     window, seqlen = (0 if bottom_right else 1024), max(lens)
+    from ..._dense_paged_varlen_inputs import paged_varlen_inputs
+
     torch.manual_seed(0)
-    total = sum(q_lens)
-    cu = torch.tensor([0, *torch.tensor(q_lens).cumsum(0).tolist()], dtype=torch.int32)
-    q = torch.randn(total, _HQ, _D, device="cuda", dtype=torch.float16)
-    pages = [-(-n // _BS) for n in lens]
-    width = -(-seqlen // _BS)
-    num_blocks = 2 * sum(pages)
-    phys = torch.randperm(num_blocks, device="cuda")[: sum(pages)]
-    k_cache = torch.full(
-        (num_blocks, _BS, _HKV, _D), float("nan"), device="cuda", dtype=torch.float16
+    q, ks, vs, k_cache, v_cache, table, kv_lens, cu = paged_varlen_inputs(
+        lens,
+        _BS,
+        _D,
+        "fp16",
+        hq=_HQ,
+        hkv=_HKV,
+        q_lens=q_lens if bottom_right else None,
     )
-    v_cache = torch.full_like(k_cache, float("nan"))
-    table = torch.full(
-        (len(lens), width), 0x7FFF_FFFF, device="cuda", dtype=torch.int32
-    )
-    ks, vs, first = [], [], 0
-    for b, n in enumerate(lens):
-        ids = phys[first : first + pages[b]]
-        first += pages[b]
-        table[b, : pages[b]] = ids.to(torch.int32)
-        k = torch.randn(n, _HKV, _D, device="cuda", dtype=torch.float16)
-        v = torch.randn(n, _HKV, _D, device="cuda", dtype=torch.float16)
-        for p in range(pages[b]):
-            rows = slice(p * _BS, min(n, (p + 1) * _BS))
-            k_cache[ids[p], : rows.stop - rows.start] = k[rows]
-            v_cache[ids[p], : rows.stop - rows.start] = v[rows]
-        ks.append(k)
-        vs.append(v)
+    total = q.shape[0]
     # Rows past the packed output catch a tail store the kernel's guard missed.
     out_buf = torch.full(
         (total + 256, _HQ, _D), float("nan"), device="cuda", dtype=torch.float16
@@ -73,8 +58,8 @@ def _check_paged_varlen_dispatch_on_gpu(
         "v": v_cache,
         "out": out,
         "block_tables": table,
-        "kv_lens": torch.tensor(lens, device="cuda", dtype=torch.int32),
-        "cu_seqlens_q": cu.to("cuda"),
+        "kv_lens": kv_lens,
+        "cu_seqlens_q": cu,
     }
     if one_seq_4d:
         tensors["q"], tensors["out"] = q.unsqueeze(0), out.unsqueeze(0)
@@ -113,22 +98,6 @@ def _check_paged_varlen_dispatch_on_gpu(
         ).transpose(0, 1)
         assert torch.isfinite(out[rows]).all(), f"sequence {b}"
         assert (out[rows].float() - ref).abs().max().item() < 2e-2, f"sequence {b}"
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_multi_seq_paged_dispatch_matches_the_reference_on_gpu(arch, spec_id):
-    _check_paged_varlen_dispatch_on_gpu(arch, spec_id, [_SQ, 1000, 17])
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_bottom_right_paged_dispatch_matches_the_reference_on_gpu(arch, spec_id):
-    """Prefix-cache style sequences: queries shorter than their keys (shift 0, mid
-    tile and large), and an empty query over cached keys."""
-    _check_paged_varlen_dispatch_on_gpu(
-        arch, spec_id, [_SQ, 1000, 300, 17], q_lens=[300, 1000, 0, 17]
-    )
 
 
 @pytest.mark.gpu

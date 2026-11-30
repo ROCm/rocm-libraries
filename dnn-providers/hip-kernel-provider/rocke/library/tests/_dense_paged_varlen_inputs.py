@@ -317,3 +317,328 @@ def check_bad_block_id_reads_the_last_block(run, make_spec, lens, seq, column, b
     out_bad = _run_packed(run, spec, *args, bad, kv_lens, cu, validate_paged=False)
     out_clamped = _run_packed(run, spec, *args, clamped, kv_lens, cu)
     assert torch.equal(out_bad, out_clamped)
+
+
+class PagedVarlenNumeric:
+    """The packed paged varlen cases both arches run. An arch test class subclasses
+    it, sets ``pytestmark`` (GPU gate) and the hooks (wrap functions in
+    ``staticmethod``): ``run``, ``tolerance``, ``varlen_spec`` (the shipped spec
+    factory of ``check_paged_varlen``), ``lse_reference(q, k, v, scale, causal=,
+    window=, sinks=)``, ``plain_reference(q, k, v, scale, window)``,
+    ``single_spec(n, num_kv_blocks, block_size, d)``, ``whole_tile_lens`` and
+    ``launcher_cache_and_key()``."""
+
+    @pytest.mark.parametrize(
+        "lengths,block_size,d",
+        [
+            pytest.param("edges", 16, 128, id="128-16-edges"),
+            pytest.param("edges", 16, 64, id="64-16-edges"),
+            pytest.param("edges", 32, 128, id="128-32-edges"),
+            pytest.param("edges", 32, 64, id="64-32-edges"),
+            pytest.param("edges", 64, 128, id="128-64-edges"),
+            pytest.param("edges", 64, 64, id="64-64-edges"),
+            pytest.param("single", 16, 128, id="128-16-single"),
+            pytest.param("single", 16, 64, id="64-16-single"),
+            pytest.param("random3", 16, 128, id="128-16-random3"),
+            pytest.param("random3", 16, 64, id="64-16-random3"),
+        ],
+    )
+    def test_paged_varlen_matches_reference(self, lengths, block_size, d):
+        self._check(paged_varlen_lengths(lengths), block_size, d, "fp16", 0)
+
+    @pytest.mark.parametrize(
+        "dtype,window,d",
+        [("fp16", 256, 128), ("fp16", 256, 64), ("bf16", 0, 128), ("bf16", 256, 64)],
+    )
+    def test_paged_varlen_window_and_bf16(self, dtype, window, d):
+        self._check(list(PAGED_VARLEN_EDGES), 16, d, dtype, window)
+
+    @pytest.mark.parametrize("dtype,window,d", [("fp16", 256, 128), ("bf16", 0, 64)])
+    def test_paged_varlen_sinks_matches_reference(self, dtype, window, d):
+        def reference(q, k, v, scale, window, sinks):
+            return self.lse_reference(
+                q, k, v, scale, causal=True, window=window, sinks=sinks
+            )[0]
+
+        check_paged_varlen(
+            self.run,
+            self.varlen_spec,
+            reference,
+            self.tolerance,
+            list(PAGED_VARLEN_EDGES),
+            16,
+            d,
+            dtype,
+            window,
+            sinks=True,
+        )
+
+    @pytest.mark.parametrize("case", list(PAGED_VARLEN_TOP_LEFT_CROSS))
+    @pytest.mark.parametrize(
+        "dtype,window,d,sinks",
+        [
+            ("fp16", 0, 128, False),
+            ("bf16", 128, 64, False),
+            ("fp16", 256, 128, False),
+            ("fp16", 128, 128, True),
+        ],
+    )
+    def test_paged_varlen_top_left_cross_length(self, case, dtype, window, d, sinks):
+        """Top-left starts each sequence's diagonal at its first key whatever its
+        lengths; rows without keys output zeros (SEM-010)."""
+
+        def reference(q, k, v, scale, window, **kw):
+            return self.lse_reference(q, k, v, scale, causal=True, window=window, **kw)[
+                0
+            ]
+
+        check_top_left_cross_length(
+            self.run,
+            self.varlen_spec,
+            reference,
+            self.tolerance,
+            case,
+            16,
+            d,
+            dtype,
+            window,
+            sinks,
+        )
+
+    def _check(self, lens, block_size, d, dtype, window):
+        check_paged_varlen(
+            self.run,
+            self.varlen_spec,
+            self.plain_reference,
+            self.tolerance,
+            lens,
+            block_size,
+            d,
+            dtype,
+            window,
+        )
+
+    def test_one_kernel_serves_two_cache_sizes_and_batches(self):
+        cache, key = self.launcher_cache_and_key()
+        check_one_kernel_serves_two_caches(
+            self.run,
+            self.varlen_spec,
+            self.plain_reference,
+            self.tolerance,
+            cache,
+            key,
+        )
+
+    @pytest.mark.parametrize("d", [128, 64])
+    def test_whole_tile_sequences_match_the_single_sequence_kernel(self, d):
+        """Sequences of whole KV tiles take the same path as the single-sequence
+        paged kernel, so each must give the same bits."""
+        block_size = 16
+        check_whole_tile_sequences(
+            self.run,
+            self.varlen_spec,
+            lambda n, num_kv_blocks: self.single_spec(n, num_kv_blocks, block_size, d),
+            self.whole_tile_lens,
+            block_size,
+            d,
+        )
+
+
+class PagedI64Numeric:
+    """Paged K/V with ``use_i64_kv_addr``: per-page buffer resources with a 64-bit
+    page base, on small caches (forced) and on caches past the i32 range. Arch
+    hooks, besides those of ``PagedVarlenNumeric`` (``run``, ``tolerance``,
+    ``varlen_spec``): ``paged_spec(dtype, d, sq, window, block_size,
+    num_kv_blocks, **fields)`` and ``dense_spec(d, sq)``, the fp16 contiguous
+    twin."""
+
+    _HQ, _HKV, _D, _BS = 16, 4, 128, 16
+    _PAGE_BYTES = _BS * _HKV * _D * 2
+
+    @pytest.mark.parametrize(
+        "dtype,d,window,block_size",
+        [
+            pytest.param("fp16", 128, 256, 16, id="fp16-128-256-16"),
+            pytest.param("bf16", 64, 0, 64, id="bf16-64-0-64"),
+            pytest.param("fp16", 128, 0, 64, id="fp16-128-0-64"),
+            pytest.param("bf16", 64, 256, 16, id="bf16-64-256-16"),
+            pytest.param("fp16", 64, 256, 64, id="fp16-64-256-64"),
+            pytest.param("bf16", 128, 0, 16, id="bf16-128-0-16"),
+        ],
+    )
+    def test_forced_i64_matches_i32_bit_exact(self, dtype, block_size, window, d):
+        """The same small permuted cache (unused pages NaN) through the i64 and
+        the i32 form: an in-page offset or page base off by anything reads a NaN
+        page or wrong keys, so the bits differ."""
+        self._check_forced_i64(dtype, block_size, window, d)
+
+    @pytest.mark.parametrize("d", [128, 64])
+    @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+    def test_forced_i64_persistent_matches_i32_bit_exact(self, dtype, d):
+        """The same check on the persistent body, whose page lookup is its own."""
+        self._check_forced_i64(dtype, 16, 256, d, persistent=True)
+
+    def _check_forced_i64(self, dtype, block_size, window, d, **fields):
+        sq, hq, hkv = 1024, self._HQ, self._HKV
+        tdt = _TORCH_DT[dtype]
+        torch.manual_seed(0)
+        q = torch.randn(1, sq, hq, d, device="cuda", dtype=tdt)
+        npages = sq // block_size
+        num_kv_blocks = 2 * npages
+        phys = torch.randperm(num_kv_blocks, device="cuda")[:npages]
+        k_cache = torch.full(
+            (num_kv_blocks, block_size, hkv, d), float("nan"), device="cuda", dtype=tdt
+        )
+        v_cache = torch.full_like(k_cache, float("nan"))
+        k_cache[phys] = torch.randn(
+            npages, block_size, hkv, d, device="cuda", dtype=tdt
+        )
+        v_cache[phys] = torch.randn(
+            npages, block_size, hkv, d, device="cuda", dtype=tdt
+        )
+        block_tables = phys.to(torch.int32).view(1, npages).contiguous()
+
+        spec = self.paged_spec(
+            dtype, d, sq, window, block_size, num_kv_blocks, **fields
+        )
+        outs = [
+            self._run_paged(
+                dataclasses.replace(spec, use_i64_kv_addr=i64),
+                q,
+                k_cache,
+                v_cache,
+                block_tables,
+            )
+            for i64 in (False, True)
+        ]
+        assert torch.isfinite(outs[1]).all(), "i64 read a NaN (unused) page"
+        assert torch.equal(outs[0], outs[1]), "i64 != i32 bits"
+
+    def test_reads_the_top_pages_past_the_i32_buffer_range(self):
+        """A cache one page past 0x7FFF0000 bytes with the sequence in its top
+        pages: the last page starts at that offset, which an i32 resource bounded
+        there would read as zeros."""
+        num_kv_blocks = 0x7FFF_0000 // self._PAGE_BYTES + 1
+        self._check_large_cache(num_kv_blocks, first_block=num_kv_blocks - 64)
+
+    def test_reads_pages_straddling_2gib(self):
+        """Pages on both sides of 2^31 bytes: a sign-extended or wrapped i32 page
+        offset reads the wrong half."""
+        first_past = 2**31 // self._PAGE_BYTES
+        self._check_large_cache(first_past + 64, first_block=first_past - 32)
+
+    @pytest.mark.parametrize("bad_id", [64, -1, 0x7FFF_FFFF], ids=["nb", "neg", "max"])
+    def test_out_of_range_block_id_reads_the_last_block(self, bad_id):
+        """With ``validate_paged=False`` a corrupt block id is clamped to the last
+        block (no fault): the output equals that of a table naming it."""
+        sq, hq, hkv, d = 512, self._HQ, self._HKV, self._D
+        num_kv_blocks = 64
+        tdt = torch.float16
+        torch.manual_seed(0)
+        q = torch.randn(1, sq, hq, d, device="cuda", dtype=tdt)
+        k_cache = torch.randn(num_kv_blocks, self._BS, hkv, d, device="cuda", dtype=tdt)
+        v_cache = torch.randn_like(k_cache)
+        npages = sq // self._BS
+        table = torch.arange(npages, dtype=torch.int32, device="cuda").view(1, npages)
+        spec = self.paged_spec(
+            "fp16", d, sq, 0, self._BS, num_kv_blocks, use_i64_kv_addr=True
+        )
+        bad, clamped = table.clone(), table.clone()
+        bad[0, 3] = bad_id
+        clamped[0, 3] = num_kv_blocks - 1
+        out_bad = self._run_paged(spec, q, k_cache, v_cache, bad, validate_paged=False)
+        out_clamped = self._run_paged(spec, q, k_cache, v_cache, clamped)
+        assert torch.equal(out_bad, out_clamped)
+
+    @pytest.mark.parametrize("window", [256, 0])
+    @pytest.mark.parametrize("d", [128, 64])
+    @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+    def test_paged_varlen_forced_i64_matches_i32_bit_exact(self, dtype, d, window):
+        check_i64_matches_i32(
+            self.run,
+            self.varlen_spec,
+            PAGED_VARLEN_RAGGED,
+            16,
+            d,
+            dtype,
+            window,
+        )
+
+    @pytest.mark.parametrize(
+        "bad_id", ["nb", -1, 0x7FFF_FFFF], ids=["nb", "neg", "max"]
+    )
+    def test_paged_varlen_out_of_range_block_id_reads_the_last_block(self, bad_id):
+        """The bad id sits in the sixth page of the last sequence, so the clamp
+        must hold past the first sequence's table row."""
+        check_bad_block_id_reads_the_last_block(
+            self.run,
+            self.varlen_spec,
+            PAGED_VARLEN_RAGGED,
+            seq=3,
+            column=5,
+            bad_id=bad_id,
+        )
+
+    def _check_large_cache(self, num_kv_blocks, first_block):
+        """The sequence's pages at permuted ids in ``[first_block, +npages)`` of a
+        cache of ``num_kv_blocks`` pages; only those pages are written. V holds
+        each page's logical index, so a read of the wrong page shows up in the
+        output rather than averaging out as random V would. Compared bit-exact
+        against the contiguous kernel on the same K/V."""
+        sq, hq, hkv, d, bs = 1024, self._HQ, self._HKV, self._D, self._BS
+        npages = sq // bs
+        cache_bytes = num_kv_blocks * self._PAGE_BYTES
+        free, _ = torch.cuda.mem_get_info()
+        if free < 2 * cache_bytes + (1 << 30):
+            pytest.skip(f"needs {2 * cache_bytes + (1 << 30)} B free, have {free}")
+        tdt = torch.float16
+        torch.manual_seed(0)
+        q = torch.randn(1, sq, hq, d, device="cuda", dtype=tdt)
+        k = torch.randn(1, sq, hkv, d, device="cuda", dtype=tdt)
+        page_of_key = torch.arange(sq, device="cuda") // bs
+        v = (page_of_key.to(tdt) / npages).view(1, sq, 1, 1).expand(1, sq, hkv, d)
+        v = v.contiguous()
+
+        phys = first_block + torch.randperm(npages, device="cuda")
+        k_cache = torch.empty((num_kv_blocks, bs, hkv, d), device="cuda", dtype=tdt)
+        v_cache = torch.empty_like(k_cache)
+        k_cache[phys] = k[0].view(npages, bs, hkv, d)
+        v_cache[phys] = v[0].view(npages, bs, hkv, d)
+        block_tables = phys.to(torch.int32).view(1, npages).contiguous()
+
+        dense_spec = self.dense_spec(d, sq)
+        dense_out = torch.empty_like(q)
+        self.run(
+            spec=dense_spec,
+            q=q,
+            k=k,
+            v=v,
+            out=dense_out,
+            scale=1.0 / math.sqrt(d),
+        )
+        spec = dataclasses.replace(
+            dense_spec,
+            paged=True,
+            block_size=bs,
+            num_kv_blocks=num_kv_blocks,
+            use_i64_kv_addr=True,
+        )
+        paged_out = self._run_paged(spec, q, k_cache, v_cache, block_tables)
+        del k_cache, v_cache
+        assert torch.equal(paged_out, dense_out), "paged i64 != dense bits"
+
+    def _run_paged(self, spec, q, k_cache, v_cache, block_tables, validate_paged=True):
+        out = torch.empty_like(q)
+        self.run(
+            spec=spec,
+            q=q,
+            k=k_cache,
+            v=v_cache,
+            out=out,
+            scale=1.0 / math.sqrt(spec.head_size),
+            block_tables=block_tables,
+            kv_lens=torch.tensor([spec.seqlen_kv], device="cuda", dtype=torch.int32),
+            validate_paged=validate_paged,
+        )
+        torch.cuda.synchronize()
+        return out

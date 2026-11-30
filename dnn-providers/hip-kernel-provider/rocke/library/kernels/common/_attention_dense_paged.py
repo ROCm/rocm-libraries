@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from rocke.core.ir import I32, I64, PtrType
 
+from kernels.common._lse_store import check_bottom_right_lengths, packed_lengths
+
 
 def declare_paged_params(b):
     """Declare ``block_tables``, ``kv_lens``, ``block_table_stride``, in ABI order."""
@@ -31,17 +33,16 @@ _TORCH_CACHE_DTYPES = {"fp16": "torch.float16", "bf16": "torch.bfloat16"}
 
 def paged_page_bytes(spec) -> int:
     """Bytes of one cache page (``block_size`` rows of all kv heads)."""
-    return spec.block_size * spec.num_kv_heads * spec.head_size * spec.kv_elem_bytes
+    return page_bytes_of(
+        spec.block_size, spec.num_kv_heads, spec.head_size, spec.kv_elem_bytes
+    )
 
 
-def paged_cache_bytes(spec) -> int:
-    """Byte extent of one paged K (or V) cache: the i32 buffer-resource bound.
-
-    The whole cache, not one sequence's logical length: any page id the table can
-    name must be in range, and loads past ``num_records`` silently return 0. The
-    spec's 2 GiB check uses it too.
-    """
-    return spec.num_kv_blocks * paged_page_bytes(spec)
+def page_bytes_of(
+    block_size: int, num_kv_heads: int, head_size: int, kv_elem_bytes: int = 2
+) -> int:
+    """:func:`paged_page_bytes` from plain ints, before a spec exists."""
+    return block_size * num_kv_heads * head_size * kv_elem_bytes
 
 
 def paged_tile_check(block_size: int, block_m: int, block_n: int) -> tuple[bool, str]:
@@ -97,10 +98,10 @@ def paged_wave_block_id(b, block_tables, seq_base, n_pages, wave_key0, block_siz
 def paged_wave_row_base(b, block_tables, seq_base, n_pages, wave_key0, block_size: int):
     """Physical row of the page holding key ``wave_key0`` (``block_id * block_size``).
 
-    The K/V buffer resource spans the whole cache (:func:`paged_cache_bytes`), so
-    an id slightly past it reads 0, but a large one wraps in the i32 offset and can
-    land on another page: only the launcher's ``validate_paged`` content check
-    catches a corrupt table.
+    The K/V buffer resource spans the whole cache (``num_kv_blocks`` pages of
+    :func:`paged_page_bytes`), so an id slightly past it reads 0, but a large one wraps
+    in the i32 offset and can land on another page: only the launcher's
+    ``validate_paged`` content check catches a corrupt table.
     """
     block_id = paged_wave_block_id(
         b, block_tables, seq_base, n_pages, wave_key0, block_size
@@ -114,13 +115,21 @@ def paged_page_bytes_ir(b, block_size: int, kv_row_bytes):
     return b.mul(kv_row_bytes, b.const_i32(block_size))
 
 
-def paged_cache_bytes_ir(b, num_kv_blocks, page_bytes):
-    """:func:`paged_cache_bytes` as an IR value, from the ``num_kv_blocks`` kernarg.
+def paged_kv_rsrcs(b, k, v, num_kv_blocks, page_bytes, use_i64: bool):
+    """``(k_rsrc, v_rsrc, page_bounds)`` of the paged K/V caches; ``num_kv_blocks``
+    and ``page_bytes`` are i32 IR values.
 
-    Only for the i32 form: the spec admits it only while the whole cache fits the i32
-    buffer range, so the product cannot wrap.
+    The i32 form bounds both caches by the whole cache (``num_kv_blocks`` pages of
+    :func:`paged_page_bytes`): any page id the table can name is in range, and the spec
+    admits it only while the cache fits the i32 buffer range, so the product cannot
+    wrap. Its ``page_bounds`` is None. The i64 form has no whole-cache resource, since
+    the cache is past what an i32 ``num_records`` and voffset can address: one resource
+    per page is built per wave and tile (:func:`paged_wave_view`) from ``page_bounds``.
     """
-    return b.mul(num_kv_blocks, page_bytes)
+    if use_i64:
+        return None, None, (num_kv_blocks, page_bytes)
+    cache_bytes = b.mul(num_kv_blocks, page_bytes)
+    return b.buffer_rsrc(k, cache_bytes), b.buffer_rsrc(v, cache_bytes), None
 
 
 def paged_page_rsrc(b, base_ptr, block_id, num_kv_blocks, page_bytes):
@@ -169,6 +178,48 @@ def paged_kv_row(b, row_base, key, block_size: int):
     return b.add(row_base, paged_in_page_row(b, key, block_size))
 
 
+def paged_wave_view(
+    b, src, rsrc, block_tables, seq_base, n_pages, wave_key0, block_size: int, bounds
+):
+    """``(rsrc, row_of)`` for keys in the page of ``wave_key0`` (a wave's or a tile's
+    rows, which the spec keeps in one page): the block-table lookup is emitted
+    here, ``row_of(key)`` emits the row of logical key ``key`` where it is called.
+
+    ``bounds`` is the ``page_bounds`` of :func:`paged_kv_rsrcs`. With it (i64) the
+    returned resource is the page's own and rows are within the page; without it
+    ``rsrc`` (the whole cache of ``src``) is returned and rows are cache rows.
+    """
+    if bounds is not None:
+        rsrc = paged_wave_page_rsrc(
+            b, src, block_tables, seq_base, n_pages, wave_key0, block_size, bounds
+        )
+        return rsrc, lambda key: paged_in_page_row(b, key, block_size)
+    row_base = paged_wave_row_base(
+        b, block_tables, seq_base, n_pages, wave_key0, block_size
+    )
+    return rsrc, lambda key: paged_kv_row(b, row_base, key, block_size)
+
+
+def paged_ceil_tiles(b, kv_len, block_n: int):
+    """KV tiles of a sequence of ``kv_len`` keys, the partial last one included: it
+    is visited, and the upper mask drops its keys past ``kv_len``
+    (:func:`paged_kv_tail_tile`)."""
+    return b.div(b.add(kv_len, b.const_i32(block_n - 1)), b.const_i32(block_n))
+
+
+def paged_kv_tail_tile(b, tile, kv_len, block_n: int):
+    """``tile`` capped at the first KV tile that holds a key past ``kv_len``.
+
+    Top-left paged varlen: a row past its sequence's ``kv_len`` reaches the partial
+    last KV tile, whose keys past ``kv_len`` causal no longer hides (it does only
+    for ``q_len <= kv_len``, so bottom-right rows never reach them). So the causal
+    bound is clamped to ``kv_len - 1`` and this cap keeps that tile out of the
+    phases without the causal mask.
+    """
+    full = b.div(kv_len, b.const_i32(block_n))
+    return b.select(b.cmp_lt(tile, full), tile, full)
+
+
 def paged_v_tail_offset(b, voff_bytes, key, kv_len):
     """V copy byte offset of logical key ``key``, out of range past ``kv_len``.
 
@@ -192,28 +243,29 @@ def validate_paged_launch(
     q=None,
     out=None,
     cu_seqlens_q=None,
+    cu_seqlens_kv=None,
 ):
     """Host checks of a paged dense launch, before compile/launch.
 
     Always (metadata only), as the unified binding checks its paged inputs:
     ``block_tables`` [batch, >= pages] and ``kv_lens`` [batch] are int32 tensors with
     unit inner stride on the K/V device, and the K/V caches are contiguous GPU tensors
-    on one device with the spec's shape. The kernel bakes the cache layout and takes
-    the cache extent ``num_kv_blocks`` from the spec (a kernel argument on the
-    runtime-shape bodies): the i32 form bounds its loads by the whole cache
-    (:func:`paged_cache_bytes`), the i64 form clamps the page id to ``num_kv_blocks``
+    on one device with the spec's shape. The kernel bakes the cache layout and takes the
+    cache extent ``num_kv_blocks`` from the spec (a kernel argument on the runtime-shape
+    bodies): the i32 form bounds its loads by the whole cache (``num_kv_blocks`` pages
+    of :func:`paged_page_bytes`), the i64 form clamps the page id to ``num_kv_blocks``
     and bounds each page (:func:`paged_page_rsrc`). Either way a strided view or a
-    smaller cache would be read at the wrong addresses or past the allocation. Paged varlen also needs
-    packed contiguous ``q``/``out`` [total_q, Hq, D] and an int32 ``cu_seqlens_q``
-    [batch + 1] there. With ``validate_paged`` the contents are checked too
-    (device->host copies; pass False on the hot path): every block id the kernel
-    dereferences must be in ``[0, num_kv_blocks)``. A single sequence needs
-    ``kv_lens[0] == seqlen_kv``, since the kernel visits all ``seqlen_kv`` keys;
-    paged varlen needs ``cu_seqlens_q`` to span the packed Q in order, and each
-    sequence's lengths within the spec maxima (``q_len <= kv_len`` under
-    ``causal_bottom_right``, where a negative shift would hide keys).
-    Without ``validate_paged`` nothing checks the contents: the caller guarantees
-    them, and a violation reads wrong pages without a fault.
+    smaller cache would be read at the wrong addresses or past the allocation. Paged
+    varlen also needs packed contiguous ``q``/``out`` [total_q, Hq, D] and an int32
+    ``cu_seqlens_q`` [batch + 1] there, and no ``cu_seqlens_kv``: its KV lengths come
+    from ``kv_lens``. With ``validate_paged`` the contents are checked too (device->host
+    copies; pass False on the hot path): every block id the kernel dereferences must be
+    in ``[0, num_kv_blocks)``. A single sequence needs ``kv_lens[0] == seqlen_kv``,
+    since the kernel visits all ``seqlen_kv`` keys; paged varlen needs ``cu_seqlens_q``
+    to span the packed Q in order, and each sequence's lengths within the spec maxima
+    (``q_len <= kv_len`` under ``causal_bottom_right``, where a negative shift would
+    hide keys). Without ``validate_paged`` nothing checks the contents: the caller
+    guarantees them, and a violation reads wrong pages without a fault.
     """
     if type(validate_paged) is not bool:
         raise ValueError(
@@ -227,6 +279,11 @@ def validate_paged_launch(
         return
     if spec.varlen and cu_seqlens_q is None:
         raise ValueError("paged varlen requires cu_seqlens_q (int32 [batch+1])")
+    if spec.varlen and cu_seqlens_kv is not None:
+        raise ValueError(
+            "paged varlen takes the KV lengths from kv_lens; cu_seqlens_kv "
+            "must not be provided"
+        )
     n_pages = -(-spec.seqlen_kv // spec.block_size)
     bt_shape = tuple(block_tables.shape)
     if len(bt_shape) != 2 or bt_shape[0] != spec.batch or bt_shape[1] < n_pages:
@@ -285,7 +342,9 @@ def validate_paged_launch(
     used_rows = block_tables[:, :n_pages].tolist()
     kv_values = [int(kv_len) for kv_len in kv_lens.tolist()]
     if spec.varlen:
-        q_lens = _packed_query_lengths(spec, cu_seqlens_q.tolist(), int(q.shape[0]))
+        q_lens = packed_lengths(
+            "cu_seqlens_q", cu_seqlens_q.tolist(), int(q.shape[0]), spec.seqlen_q
+        )
     for i, (kv_len, used) in enumerate(zip(kv_values, used_rows)):
         if not spec.varlen:
             if kv_len != spec.seqlen_kv:
@@ -301,12 +360,6 @@ def validate_paged_launch(
                     f"paged kv_lens[{i}]={kv_len} outside [0, seqlen_kv="
                     f"{spec.seqlen_kv}]: the table holds only that many keys"
                 )
-            if spec.causal_bottom_right and q_lens[i] > kv_len:
-                raise ValueError(
-                    f"paged varlen sequence {i}: q_len={q_lens[i]} > "
-                    f"kv_lens[{i}]={kv_len}; bottom-right causal needs "
-                    "q_len <= kv_len per sequence"
-                )
             # Columns past the sequence's own pages are never read: any value.
             live_pages = -(-kv_len // spec.block_size)
         for block_id in used[:live_pages]:
@@ -316,6 +369,8 @@ def validate_paged_launch(
                     f"outside [0, num_kv_blocks={spec.num_kv_blocks}); a "
                     "malformed entry reads a wrong page -> silently wrong output"
                 )
+    if spec.varlen and spec.causal_bottom_right:
+        check_bottom_right_lengths(q_lens, kv_values)
 
 
 def check_paged_metadata(name: str, t, device) -> None:
@@ -361,25 +416,6 @@ def _check_packed_queries(spec, q, out, device) -> None:
                 f"paged varlen {name} must be on the K/V device {device}, "
                 f"got {t.device}"
             )
-
-
-def _packed_query_lengths(spec, offsets, total_q: int) -> list:
-    """Per-sequence query lengths of ``cu_seqlens_q``; rejects offsets that do not
-    span the packed Q in order or exceed ``seqlen_q``."""
-    offsets = [int(x) for x in offsets]
-    if offsets[0] != 0 or offsets[-1] != total_q:
-        raise ValueError(
-            f"paged cu_seqlens_q must start at 0 and end at total_q={total_q}, "
-            f"got {offsets[0]} .. {offsets[-1]}"
-        )
-    lengths = [stop - start for start, stop in zip(offsets, offsets[1:])]
-    for i, length in enumerate(lengths):
-        if not 0 <= length <= spec.seqlen_q:
-            raise ValueError(
-                f"paged cu_seqlens_q sequence {i} length {length} outside "
-                f"[0, seqlen_q={spec.seqlen_q}] (offsets must be monotone)"
-            )
-    return lengths
 
 
 def paged_launch_args(block_tables, kv_lens) -> dict:

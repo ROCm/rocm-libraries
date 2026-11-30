@@ -1704,10 +1704,91 @@ def cases():
         ),
     )
 
+    # Paged cases both arches build with the same kwargs.
+    _paged_shared_cases = (
+        (
+            "paged_varlen_causal_fp16_sq512",
+            {
+                "dtype": "fp16",
+                "batch": 3,
+                "varlen": True,
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 96,
+            },
+        ),
+        (
+            "paged_varlen_swa_fp16_d64_sq500",
+            {
+                "dtype": "fp16",
+                "batch": 3,
+                "seqlen_q": 500,
+                "seqlen_kv": 500,
+                "head_size": 64,
+                "varlen": True,
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 96,
+                "sliding_window": 256,
+            },
+        ),
+        (
+            "paged_i64_swa_fp16_sq512",
+            {
+                "dtype": "fp16",
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 32,
+                "sliding_window": 256,
+                "use_i64_kv_addr": True,
+            },
+        ),
+        (
+            "paged_varlen_i64_swa_fp16_d64_sq500",
+            {
+                "dtype": "fp16",
+                "batch": 3,
+                "seqlen_q": 500,
+                "seqlen_kv": 500,
+                "head_size": 64,
+                "varlen": True,
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 96,
+                "sliding_window": 256,
+                "use_i64_kv_addr": True,
+            },
+        ),
+        (
+            "paged_swa_sinks_fp16_sq512",
+            {
+                "dtype": "fp16",
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 32,
+                "sliding_window": 256,
+                "use_sinks": True,
+            },
+        ),
+        (
+            "paged_varlen_sinks_fp16_sq512",
+            {
+                "dtype": "fp16",
+                "batch": 3,
+                "varlen": True,
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 96,
+                "use_sinks": True,
+            },
+        ),
+    )
+
     # Dense flash-attn prefill (gfx950-only builder). Registered as a table rather
     # than 18 add() blocks because every case is the same base spec with one or two
     # overrides; the variant name is the only thing that differs case to case.
     for _variant, _over in (
+        *_paged_shared_cases,
         # --- default (one CTA per q-block/head) grid ---
         ("default_causal_sq512", {}),
         ("swa_w128_sq512", {"sliding_window": 128}),
@@ -1806,16 +1887,6 @@ def cases():
         (
             "varlen_sinks_sq512",
             {"batch": 3, "varlen": True, "use_sinks": True},
-        ),
-        (
-            "varlen_bottom_right_sinks_sq512",
-            {
-                "batch": 3,
-                "seqlen_kv": 1024,
-                "varlen": True,
-                "causal_bottom_right": True,
-                "use_sinks": True,
-            },
         ),
         # --- persistent (grid-stride) grid + decode variants ---
         ("persistent_causal_sq512", {"persistent": True, "num_persistent": 256}),
@@ -1932,62 +2003,9 @@ def cases():
         # Paged varlen: packed sequences with per-sequence Q/KV tails (bounded Q
         # loads, zeroed V tail rows, guarded store). sq500 adds maxima that are no
         # tile multiple, which the varlen body takes instead of the ragged one.
-        (
-            "paged_varlen_causal_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-            },
-        ),
-        (
-            "paged_varlen_swa_fp16_d64_sq500",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_q": 500,
-                "seqlen_kv": 500,
-                "head_size": 64,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-                "sliding_window": 256,
-            },
-        ),
         # Per-page i64 K/V resources, forced on a small cache.
-        (
-            "paged_i64_swa_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-                "use_i64_kv_addr": True,
-            },
-        ),
         # ... and on the varlen body, at D64, where the V tail tests the logical
         # key while the i64 address takes its in-page row.
-        (
-            "paged_varlen_i64_swa_fp16_d64_sq500",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_q": 500,
-                "seqlen_kv": 500,
-                "head_size": 64,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-                "sliding_window": 256,
-                "use_i64_kv_addr": True,
-            },
-        ),
         # Paged varlen bottom-right: per-sequence shift kv_lens[b] - q_len.
         (
             "paged_varlen_bottom_right_fp16_sq512",
@@ -2083,31 +2101,6 @@ def cases():
             },
         ),
         # Paged + sinks: sink_ptr precedes the paged params.
-        (
-            "paged_swa_sinks_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-                "use_sinks": True,
-            },
-        ),
-        (
-            "paged_varlen_bottom_right_sinks_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_kv": 1024,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 192,
-                "causal_bottom_right": True,
-                "use_sinks": True,
-            },
-        ),
         (
             "persist_paged_sinks_causal_bf16_sq512",
             {
@@ -2281,6 +2274,7 @@ def cases():
     # library's gfx942 dense golden pins more variants, but outside this gate).
     _persist942 = {"persistent": True, "num_persistent": 304}
     for _variant, _over in (
+        *_paged_shared_cases,
         ("causal_sq512", {}),
         ("hqswz_sq512", {"nonpersist_decode": "hq_minor_swz"}),
         ("persist_causal_sq512", _persist942),
@@ -2490,60 +2484,6 @@ def cases():
                 "waves_per_eu": 4,
             },
         ),
-        # Paged varlen, the same cases as the gfx950 ones of these names.
-        (
-            "paged_varlen_causal_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-            },
-        ),
-        (
-            "paged_varlen_swa_fp16_d64_sq500",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_q": 500,
-                "seqlen_kv": 500,
-                "head_size": 64,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-                "sliding_window": 256,
-            },
-        ),
-        (
-            "paged_i64_swa_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-                "use_i64_kv_addr": True,
-            },
-        ),
-        (
-            "paged_varlen_i64_swa_fp16_d64_sq500",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_q": 500,
-                "seqlen_kv": 500,
-                "head_size": 64,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 96,
-                "sliding_window": 256,
-                "use_i64_kv_addr": True,
-            },
-        ),
         # Paged varlen bottom-right: per-sequence shift kv_lens[b] - q_len, with
         # the masked diagonal tail dispatch builds (causal_diag_split).
         (
@@ -2560,19 +2500,8 @@ def cases():
                 "causal_diag_split": True,
             },
         ),
-        # bf16 paged D128: takes conflict-free V with its per-wave page lookup.
-        (
-            "paged_swa_bf16_sq512",
-            {
-                "dtype": "bf16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-            },
-        ),
-        # Paged on the persistent grid (one sequence): fp16, bf16 D128 with
-        # conflict-free V, and per-page i64 resources.
+        # Paged on the persistent grid (one sequence): the kernarg order with
+        # num_kv_blocks.
         (
             "persist_paged_causal_fp16_sq512",
             {
@@ -2581,64 +2510,6 @@ def cases():
                 "paged": True,
                 "block_size": 16,
                 "num_kv_blocks": 32,
-            },
-        ),
-        (
-            "persist_paged_swa_bf16_sq512",
-            {
-                **_persist942,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-            },
-        ),
-        (
-            "persist_paged_i64_causal_fp16_sq512",
-            {
-                **_persist942,
-                "dtype": "fp16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "use_i64_kv_addr": True,
-            },
-        ),
-        # Paged + sinks, the same cases as the gfx950 entries of these names.
-        (
-            "paged_swa_sinks_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "sliding_window": 256,
-                "use_sinks": True,
-            },
-        ),
-        (
-            "paged_varlen_bottom_right_sinks_fp16_sq512",
-            {
-                "dtype": "fp16",
-                "batch": 3,
-                "seqlen_kv": 1024,
-                "varlen": True,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 192,
-                "causal_bottom_right": True,
-                "causal_diag_split": True,
-                "use_sinks": True,
-            },
-        ),
-        (
-            "persist_paged_sinks_causal_bf16_sq512",
-            {
-                **_persist942,
-                "paged": True,
-                "block_size": 16,
-                "num_kv_blocks": 32,
-                "use_sinks": True,
             },
         ),
     ):

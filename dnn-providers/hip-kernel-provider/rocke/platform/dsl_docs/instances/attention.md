@@ -586,7 +586,7 @@ logical token/block
 
 The transform DAG uses `indirect(...)` and `unmerge(...)` so page-table lookup is part of the descriptor rather than scattered through the kernel.
 
-A cache past the i32 K/V buffer range (`kv_cache_needs_i64_addr`, one threshold for the unified and dense kernels) needs `use_i64_kv_addr`, which moves the physical block into a 64-bit base and keeps only the in-block offset 32-bit. Binding sets it from the cache size, since the request does not carry one; it changes the kernel identity, not `tuning_id`. The gfx942/gfx950 dense prefill kernels build one resource per wave and K/V tile over its page and clamp the page id to the last block, so a corrupt table cannot turn into an arbitrary address.
+A cache past the i32 K/V buffer range (`kv_cache_needs_i64_addr`, one threshold for the unified and dense kernels) needs `use_i64_kv_addr`, which dispatch sets at binding from the cache size and which changes the kernel identity, not `tuning_id`. The mechanism is in the gfx950 attention `ALGORITHM.md` §7.2 and §8.4.
 
 ## Online Softmax
 

@@ -384,11 +384,13 @@ _DENSE_AUTO_ORDER = {
     "gfx950": gfx950_dense.dense_auto_order,
 }
 
-# The same for unpinned paged requests; an empty order keeps unified. Each
-# body's admission (one sequence for the persistent bodies, pages of at least a
-# KV tile for wide DMA) leaves the rest to the grid.
+# The same for unpinned paged requests; an empty order keeps unified. A body's
+# spec admission leaves the requests it refuses to the grid.
 _DENSE_PAGED_AUTO_ORDER = {
-    "gfx942": gfx942_dense.dense_paged_auto_order,
+    # Dense keeps every paged request it supports: unified serves top-left with
+    # its bottom-right body (wrong for any sequence with q_len != kv_len) or, for
+    # unequal maxima, its scalar kernel.
+    "gfx942": _DENSE_AUTO_ORDER["gfx942"],
     "gfx950": gfx950_dense.dense_paged_auto_order,
 }
 

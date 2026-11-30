@@ -10,6 +10,8 @@ from unittest import mock
 
 import pytest
 
+from kernels.common._lse_store import check_bottom_right_lengths, packed_lengths
+
 from ._dense_paged_stand_ins import CacheStandIn, I32DeviceTensor
 
 _ARCHES = ("gfx942", "gfx950")
@@ -87,7 +89,8 @@ def _assert_reaches_compile(arch, **kw):
     assert err.value is _SENTINEL
 
 
-# The host rules do not depend on the K/V addressing width.
+# The structural and value rules are one code path for both addressing widths; only
+# the launch that reaches compile builds the width-specific resources.
 _I64 = pytest.mark.parametrize("i64", [False, True], ids=["i32", "i64"])
 
 
@@ -150,15 +153,14 @@ _STRUCTURAL = [
 ]
 
 
-@_I64
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize(
     "overrides,error",
     [pytest.param(o, e, id=i) for i, o, e in _STRUCTURAL],
 )
-def test_structural_rules_hold_without_value_validation(arch, overrides, error, i64):
+def test_structural_rules_hold_without_value_validation(arch, overrides, error):
     with pytest.raises(ValueError, match=error):
-        _launch(arch, i64=i64, **_inputs(**overrides), validate_paged=False)
+        _launch(arch, **_inputs(**overrides), validate_paged=False)
 
 
 def _bad_table():
@@ -194,17 +196,16 @@ _VALUES = [
 ]
 
 
-@_I64
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize(
     "overrides,error",
     [pytest.param(o, e, id=i) for i, o, e in _VALUES],
 )
-def test_value_rules_are_checked_and_skippable(arch, overrides, error, i64):
+def test_value_rules_are_checked_and_skippable(arch, overrides, error):
     with pytest.raises(ValueError, match=error):
-        _launch(arch, i64=i64, **_inputs(**overrides))
+        _launch(arch, **_inputs(**overrides))
     # validate_paged=False skips the synchronized content checks only.
-    _assert_reaches_compile(arch, i64=i64, **_inputs(**overrides), validate_paged=False)
+    _assert_reaches_compile(arch, **_inputs(**overrides), validate_paged=False)
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
@@ -260,7 +261,7 @@ def test_bottom_right_allows_shorter_queries(arch):
 def test_bottom_right_refuses_a_query_longer_than_its_keys(arch):
     spec = dataclasses.replace(_spec(arch), causal_bottom_right=True)
     bad = _packed_inputs(kv_lens=I32DeviceTensor([1000, 16, 0]))
-    with pytest.raises(ValueError, match=r"q_len=17 > kv_lens\[1\]=16"):
+    with pytest.raises(ValueError, match="sequence 1: q_len=17 > kv_len=16"):
         _launch(arch, spec=spec, **bad)
     _assert_reaches_compile(arch, spec=spec, **bad, validate_paged=False)
 
@@ -279,3 +280,33 @@ def test_top_left_allows_unequal_lengths(arch, cu, kv_lens):
     _assert_reaches_compile(
         arch, **_packed_inputs(cu, kv_lens=I32DeviceTensor(kv_lens))
     )
+
+
+def test_packed_lengths_of_offsets_that_span_the_tensor():
+    assert packed_lengths("cu_seqlens_q", [0, 64, 64, 192], 192, 128, 64) == [
+        64,
+        0,
+        128,
+    ]
+
+
+@pytest.mark.parametrize(
+    "offsets,match",
+    [
+        ([1, 64, 192], "start at 0 and end at 192, got 1 .. 192"),
+        ([0, 64, 128], "start at 0 and end at 192, got 0 .. 128"),
+        ([0, 128, 64, 192], "sequence 1 length -64 outside"),
+        ([0, 192], r"sequence 0 length 192 outside \[0, seqlen_q=128\]"),
+        ([0, 32, 192], "sequence 0 length 32 not a multiple of 64"),
+    ],
+    ids=["start", "end", "decreasing", "past_maximum", "partial_tile"],
+)
+def test_packed_lengths_refusals(offsets, match):
+    with pytest.raises(ValueError, match=match):
+        packed_lengths("cu_seqlens_q", offsets, 192, 128, 64)
+
+
+def test_bottom_right_lengths_refuse_only_a_negative_shift():
+    check_bottom_right_lengths([16, 0, 32], [16, 8, 64])
+    with pytest.raises(ValueError, match="sequence 2: q_len=33 > kv_len=32"):
+        check_bottom_right_lengths([16, 0, 33], [16, 8, 32])

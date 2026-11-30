@@ -43,10 +43,8 @@ same per-wave block-table lookup as gfx950. Paged V takes conflict-free V at D12
 contiguous does: each wave loads the rows of its async K copy, so one lookup per wave
 serves its V loads too (the K/V double-buffer and V-prefetch pipeline stays
 contiguous-only). A cache past the i32 K/V buffer range takes the same `use_i64_kv_addr`
-path as gfx950, paged varlen included (one resource per wave and K/V tile over its page;
-see the gfx950 prefill README). Paged varlen (packed Q + `cu_seqlens_q`, each sequence's
-KV length from `kv_lens`) bounds each sequence's tails in the kernel, so dispatch also
-uses it for one paged sequence with a partial Q or KV tile: there is no ragged body.
+path as gfx950, paged varlen included (see the gfx950 prefill README). Paged varlen (packed Q + `cu_seqlens_q`, each sequence's
+KV length from `kv_lens`) bounds each sequence's tails in the kernel; there is no ragged body.
 Tail Q rows re-read the sequence's last row and their stores are dropped (a bounded
 buffer load as on gfx950 spills at fp16 D128), and V rows past `kv_len` are zeroed,
 since P = 0 times a stale NaN row is still NaN. Sinks seed the online-softmax state once

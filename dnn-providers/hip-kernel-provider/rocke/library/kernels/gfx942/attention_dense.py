@@ -232,15 +232,14 @@ from kernels.common.attention_dense_spec import (
 from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
-    paged_cache_bytes_ir,
+    paged_ceil_tiles,
+    paged_kv_rsrcs,
+    paged_kv_tail_tile,
     paged_page_bytes_ir,
-    paged_kv_row,
-    paged_in_page_row,
     paged_launch_args,
     paged_seq_setup,
     paged_v_tail_offset,
-    paged_wave_page_rsrc,
-    paged_wave_row_base,
+    paged_wave_view,
     validate_paged_launch,
 )
 from kernels.common.attention_dense_kv_split import (
@@ -709,12 +708,10 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         which drops ``sq``/``sk`` (via :meth:`_shape_name_parts`), ``hq``/``kv`` (via
         :meth:`_head_name_parts`) and ``b{batch}`` for exactly this tuple. A field
         declared here but still baked anywhere would be a cache collision serving one
-        shape's binary to another. Paged adds ``num_kv_blocks``, the cache size, whose
-        ``nb`` name token the shared name drops with the shape tokens."""
+        shape's binary to another."""
         if not self.runtime_shape:
             return ()
-        fields = ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
-        return fields + ("num_kv_blocks",) if self.paged else fields
+        return self._runtime_shape_fields()
 
     def _shape_name_parts(self) -> tuple[str, ...]:
         return () if self.runtime_shape else super()._shape_name_parts()
@@ -1860,10 +1857,8 @@ def _build_attention_dense_single_buffer(
     # own kv_len - q_len is read at run time instead (BR_RUNTIME).
     BR = causal and spec.causal_bottom_right
     BR_RUNTIME = BR and spec.varlen
-    # Top-left paged varlen: a row past its sequence's kv_len reaches the partial
-    # last KV tile, whose keys past kv_len causal no longer hides (it does only for
-    # q_len <= kv_len). The causal bound is clamped to kv_len - 1 and that tile kept
-    # out of the phases without the causal mask.
+    # Top-left paged varlen clamps the causal bound to kv_len - 1 and keeps the
+    # partial last KV tile out of the mask-free phases (paged_kv_tail_tile).
     KV_CLAMP = causal and spec.varlen and not BR
 
     def _diag_off():
@@ -1909,16 +1904,9 @@ def _build_attention_dense_single_buffer(
         page_bytes = paged_page_bytes_ir(
             b, spec.block_size, b.mul(hkv_p, b.const_i32(D * 2))
         )
-    if PAGED_I64:
-        # One resource per page, built per wave and tile in _async_load: the whole
-        # cache is past what an i32 num_records and voffset can address.
-        k_rsrc = v_rsrc = None
-        page_bounds = (num_kv_blocks_p, page_bytes)
-    elif spec.paged:
-        # The whole cache: any page id the table can name is in range.
-        cache_bytes = paged_cache_bytes_ir(b, num_kv_blocks_p, page_bytes)
-        k_rsrc = b.buffer_rsrc(k, cache_bytes)
-        v_rsrc = b.buffer_rsrc(v, cache_bytes)
+        k_rsrc, v_rsrc, page_bounds = paged_kv_rsrcs(
+            b, k, v, num_kv_blocks_p, page_bytes, PAGED_I64
+        )
     elif spec.runtime_shape:
         kv_bytes = b.mul(b.mul(b.mul(batch_p, seqlen_kv_p), hkv_p), b.const_i32(D * 2))
         k_rsrc = b.buffer_rsrc(k, kv_bytes)
@@ -2139,27 +2127,20 @@ def _build_attention_dense_single_buffer(
                 if kbuf is not None
                 else None
             )
-            if PAGED_I64:
-                rsrc = paged_wave_page_rsrc(
+            row_of = None
+            if spec.paged:
+                # A wave's rows of the tile sit in one page (spec paged
+                # validation): one block-table lookup per wave.
+                rsrc, row_of = paged_wave_view(
                     b,
                     src,
+                    rsrc,
                     block_tables,
                     _pg_seq_base,
                     _pg_n_pages,
                     b.add(tile_key0, b.mul(wave, b.const_i32(ROWS_PER_WAVE))),
                     spec.block_size,
                     page_bounds,
-                )
-            elif spec.paged:
-                # A wave's rows of the tile sit in one page (spec paged
-                # validation): one block-table lookup per wave.
-                _wphys_base = paged_wave_row_base(
-                    b,
-                    block_tables,
-                    _pg_seq_base,
-                    _pg_n_pages,
-                    b.add(tile_key0, b.mul(wave, b.const_i32(ROWS_PER_WAVE))),
-                    spec.block_size,
                 )
             if ROWS_PER_INSTR == 1:
                 for r in range(ROWS_PER_WAVE):
@@ -2170,12 +2151,7 @@ def _build_attention_dense_single_buffer(
                     row_base = b.smem_ptr_add(lds_base, row_lds_off)
                     gkey = b.add(tile_key0, row)
                     gcol = b.mul(lane, b.const_i32(2))
-                    if PAGED_I64:
-                        kv_row = paged_in_page_row(b, gkey, spec.block_size)
-                    elif spec.paged:
-                        kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
-                    else:
-                        kv_row = gkey
+                    kv_row = row_of(gkey) if row_of else gkey
                     voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
                     voff_bytes = b.mul(voff, b.const_i32(2))
                     if tail_len is not None:
@@ -2214,11 +2190,7 @@ def _build_attention_dense_single_buffer(
                         )
                     row_base = b.smem_ptr_add(lds_base, row_lds_off)
                     key = b.add(b.add(tile_key0, row0), sub_row)
-                    gkey = key
-                    if PAGED_I64:
-                        gkey = paged_in_page_row(b, gkey, spec.block_size)
-                    elif spec.paged:
-                        gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    gkey = row_of(key) if row_of else key
                     voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
                     voff_bytes = b.mul(voff, b.const_i32(2))
                     if tail_len is not None:
@@ -2295,27 +2267,17 @@ def _build_attention_dense_single_buffer(
                 raise ValueError("paged cfvst V needs one dim pair per lane (D=128)")
             w_row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
             wave_key0 = b.add(tile_tok0, w_row0)
-            rsrc = v_rsrc
-            if PAGED_I64:
-                rsrc = paged_wave_page_rsrc(
-                    b,
-                    v,
-                    block_tables,
-                    _pg_seq_base,
-                    _pg_n_pages,
-                    wave_key0,
-                    spec.block_size,
-                    page_bounds,
-                )
-            else:
-                row_base = paged_wave_row_base(
-                    b,
-                    block_tables,
-                    _pg_seq_base,
-                    _pg_n_pages,
-                    wave_key0,
-                    spec.block_size,
-                )
+            rsrc, row_of = paged_wave_view(
+                b,
+                v,
+                v_rsrc,
+                block_tables,
+                _pg_seq_base,
+                _pg_n_pages,
+                wave_key0,
+                spec.block_size,
+                page_bounds,
+            )
             d0 = b.mul(lane, b.const_i32(2))
             payload = []
             for it in range(V_ITEMS):
@@ -2324,11 +2286,7 @@ def _build_attention_dense_single_buffer(
                 gk0 = b.add(tile_tok0, t0)
                 gks = (gk0, b.add(gk0, b.const_i32(1)))
                 for gk in gks:
-                    if PAGED_I64:
-                        row = paged_in_page_row(b, gk, spec.block_size)
-                    else:
-                        row = paged_kv_row(b, row_base, gk, spec.block_size)
-                    eoff = b.add(b.add(k_base, b.mul(row, _stride_k())), d0)
+                    eoff = b.add(b.add(k_base, b.mul(row_of(gk), _stride_k())), d0)
                     off = b.mul(eoff, b.const_i32(2))
                     if varlen:
                         off = paged_v_tail_offset(b, off, gk, _pg_kv_len)
@@ -2457,9 +2415,7 @@ def _build_attention_dense_single_buffer(
         # clamp below needs no further edit -- it consumes n_ktiles_c, so converting
         # the trip count carries it.
         if varlen:
-            # Ceil: the partial last tile is visited; the upper mask drops its keys
-            # past kv_len (KV_CLAMP; bottom-right rows never reach them).
-            n_ktiles_c = b.div(b.add(seqlen_kv_b, b.const_i32(BN - 1)), b.const_i32(BN))
+            n_ktiles_c = paged_ceil_tiles(b, seqlen_kv_b, BN)
         else:
             n_ktiles_c = (
                 b.div(seqlen_kv_p, b.const_i32(BN))
@@ -2487,12 +2443,9 @@ def _build_attention_dense_single_buffer(
             n_up = n_ktiles_c
 
         def _below_kv_tail(tile):
-            """``tile`` capped at the first KV tile that holds a key past kv_len,
-            for the bounds of the phases without the causal mask."""
             if not KV_CLAMP:
                 return tile
-            full = b.div(seqlen_kv_b, b.const_i32(BN))
-            return b.select(b.cmp_lt(tile, full), tile, full)
+            return paged_kv_tail_tile(b, tile, seqlen_kv_b, BN)
 
         # start_tile: sliding-window lower bound on the KV loop. Tiles fully below
         # the window (< diag_start - Wt) are all -inf, so the loop skips them. Uses
@@ -3446,11 +3399,6 @@ def run_attention_dense_torch(
     if not ok:
         raise NotImplementedError(f"attention_dense unsupported for spec: {why}")
     check_dense_scale(scale)
-    if spec.varlen and cu_seqlens_kv is not None:
-        raise ValueError(
-            "paged varlen takes the KV lengths from kv_lens; cu_seqlens_kv "
-            "must not be provided"
-        )
     if not spec.varlen and (cu_seqlens_q is not None or cu_seqlens_kv is not None):
         raise ValueError("cu_seqlens_* provided but spec.varlen is False")
     validate_paged_launch(
@@ -3463,6 +3411,7 @@ def run_attention_dense_torch(
         q=q,
         out=out,
         cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
     )
     if not spec.use_sinks and sinks is not None:
         raise ValueError("sinks provided but spec.use_sinks is False")

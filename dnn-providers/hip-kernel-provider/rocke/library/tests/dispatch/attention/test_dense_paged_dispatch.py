@@ -16,6 +16,7 @@ from dispatch.attention import (
     dispatch_attention,
     tuning_spec_with_knobs,
 )
+from dispatch.attention.common import Alignment, requested_alignment
 
 _PAGED_SPEC_IDS = {
     "gfx942": ("gfx942_dense",),
@@ -135,13 +136,6 @@ def test_paged_outside_the_cohort_is_refused(arch, spec_id, overrides, error):
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_lse_is_refused_with_paged_varlen(arch, spec_id):
-    req = _request(arch, batch=3, emit_lse=True)
-    with pytest.raises(ValueError, match="emit_lse is not yet supported with paged"):
-        dispatch_attention(pinned(req, spec_id))
-
-
-@pytest.mark.parametrize("arch,spec_id", _CASES)
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -254,7 +248,7 @@ def test_gfx950_declines_equal_maxima_bottom_right_band(arch, spec_id, mask):
     """The body anchors a window or lookahead top-left; over several sequences
     equal maxima do not make that the bottom-right band."""
     req = _request(arch, batch=3, **mask)
-    with pytest.raises(ValueError, match="several paged sequences"):
+    with pytest.raises(ValueError, match="causal_bottom_right"):
         dispatch_attention(pinned(req, spec_id))
 
 
@@ -634,29 +628,15 @@ def test_forced_i64_survives_retargeting_to_a_small_cache(arch, spec_id):
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_binding_a_cache_past_the_i32_range(arch, spec_id):
-    """Binding switches the spec to i64 K/V addressing, which the arch's
-    runner accepts (it gets as far as the compile)."""
-    result = dispatch_attention(pinned(_request(arch), spec_id))
-    q = SimpleNamespace(shape=(1, _SQ, _HQ, _D))
-    cache = CacheStandIn((_I32_BLOCKS + 1, _BS, _HKV, _D))
-    tensors = {
-        "q": q,
-        "k": cache,
-        "v": cache,
-        "out": q,
-        "block_tables": I32DeviceTensor([list(range(_SQ // _BS))]),
-        "kv_lens": I32DeviceTensor([_SQ]),
-    }
-    seen = _bind_until_compile(arch, result, tensors)
-    assert seen["spec"].use_i64_kv_addr
-
-
-@pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_binding_packed_sequences_to_a_cache_past_the_i32_range(arch, spec_id):
-    lens = [1000, 17, 512]
-    cu = [0, lens[0], lens[0] + lens[1], sum(lens)]
-    req = _request(arch, batch=3, seqlen_q=max(lens), seqlen_k=max(lens))
+@pytest.mark.parametrize("packed_layout", [False, True], ids=["single", "packed"])
+def test_binding_a_cache_past_the_i32_range(arch, spec_id, packed_layout):
+    """Binding switches the spec to i64 K/V addressing, which the arch's runner
+    accepts (it gets as far as the compile), for one sequence and packed ones."""
+    lens = [1000, 17, 512] if packed_layout else [_SQ]
+    if packed_layout:
+        req = _request(arch, batch=3, seqlen_q=max(lens), seqlen_k=max(lens))
+    else:
+        req = _request(arch)
     result = dispatch_attention(pinned(req, spec_id))
     assert not result.spec.kernel_spec.use_i64_kv_addr
     num_kv_blocks = _I32_BLOCKS + 1
@@ -666,24 +646,32 @@ def test_binding_packed_sequences_to_a_cache_past_the_i32_range(arch, spec_id):
         pages = -(-n // _BS)
         table.append(list(range(top - pages, top)) + [0x7FFF_FFFF] * (width - pages))
         top -= pages
-    packed = CacheStandIn((sum(lens), _HQ, _D))
+    q = (
+        CacheStandIn((sum(lens), _HQ, _D))
+        if packed_layout
+        else SimpleNamespace(shape=(1, _SQ, _HQ, _D))
+    )
     cache = CacheStandIn((num_kv_blocks, _BS, _HKV, _D))
     tensors = {
-        "q": packed,
+        "q": q,
         "k": cache,
         "v": cache,
-        "out": packed,
+        "out": q,
         "block_tables": I32DeviceTensor(table),
         "kv_lens": I32DeviceTensor(lens),
-        "cu_seqlens_q": I32DeviceTensor(cu),
     }
+    if packed_layout:
+        cu = [0, lens[0], lens[0] + lens[1], sum(lens)]
+        tensors["cu_seqlens_q"] = I32DeviceTensor(cu)
     seen = _bind_until_compile(arch, result, tensors)
     bound = result.spec.with_num_kv_blocks(num_kv_blocks)
     assert seen["spec"] == bound.kernel_spec
-    assert seen["spec"].varlen and seen["spec"].use_i64_kv_addr
+    assert seen["spec"].use_i64_kv_addr
     assert seen["spec"].num_kv_blocks == num_kv_blocks
     assert bound.tuning_id == result.spec.tuning_id
-    assert seen["q"] is packed and seen["cu_seqlens_q"] is tensors["cu_seqlens_q"]
+    if packed_layout:
+        assert seen["spec"].varlen
+        assert seen["q"] is q and seen["cu_seqlens_q"] is tensors["cu_seqlens_q"]
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
@@ -716,3 +704,20 @@ def test_contiguous_dense_spec_ignores_the_block_count(arch):
     tuning = dispatch_attention(pinned(_request(arch, layout="auto"), spec_id)).spec
     assert not tuning.kernel_spec.paged
     assert tuning.with_num_kv_blocks(512) is tuning
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        (dict(mask_type=1), Alignment.TOP_LEFT),
+        (dict(mask_type=2), Alignment.BOTTOM_RIGHT),
+        (dict(mask_type=3), Alignment.TOP_LEFT),
+        (dict(mask_type=0, diagonal_alignment=1), Alignment.BOTTOM_RIGHT),
+        (dict(mask_type=2, diagonal_alignment=0), Alignment.TOP_LEFT),
+    ],
+    ids=["causal", "bottom_right", "window", "explicit_br", "explicit_tl"],
+)
+def test_requested_alignment_ignores_equal_lengths(overrides, expected):
+    """Equal lengths make both alignments the same band, which ``normalize_band``
+    folds; the per-sequence paths need the alignment the request names."""
+    assert requested_alignment(_request("gfx950", **overrides)) == expected

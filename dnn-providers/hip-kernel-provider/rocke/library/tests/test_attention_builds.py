@@ -2390,35 +2390,6 @@ class TestAttentionHelpers(unittest.TestCase):
                 )
             self.assertIs(ok.exception, sentinel)
 
-    def test_gfx950_dense_sinks_with_paged(self):
-        """Sinks combine with paged K/V: one sequence and packed varlen sequences."""
-        from kernels.gfx950.attention_dense import AttentionDenseSpec
-
-        base = dict(
-            batch=1,
-            seqlen_q=256,
-            seqlen_kv=256,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        self.assertTrue(AttentionDenseSpec(**base).use_sinks)
-        self.assertTrue(
-            AttentionDenseSpec(
-                paged=True, block_size=16, num_kv_blocks=512, sliding_window=128, **base
-            ).use_sinks
-        )
-        self.assertTrue(AttentionDenseSpec(varlen=True, **base).use_sinks)
-        self.assertTrue(
-            AttentionDenseSpec(
-                varlen=True, paged=True, block_size=16, num_kv_blocks=64, **base
-            ).use_sinks
-        )
-
     def test_attention_3d_workspace_size_matches_shapes(self):
         p = UnifiedAttentionProblem(
             total_q=3,

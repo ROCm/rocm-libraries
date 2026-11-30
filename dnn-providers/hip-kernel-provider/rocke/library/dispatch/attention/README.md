@@ -107,8 +107,9 @@ grid, persistent, or persistent with wide DMA -- comes from
 to `attention_strided_decode`, which reads the contiguous K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). A `layout="paged"`
 request with more than one query row takes the first dense body of
-`gfx942_dense.dense_paged_auto_order` / `gfx950_dense.dense_paged_auto_order`
-that admits it, else the unified route, as does an unspecified layout.
+`_DENSE_PAGED_AUTO_ORDER` in `__init__.py` (gfx950:
+`gfx950_dense.dense_paged_auto_order`) that admits it, else the unified route,
+as does an unspecified layout.
 
 ## Tuning knob space
 
@@ -154,8 +155,8 @@ ragged path, so where the 256×64 tile would be ragged its default starts at
 problem.
 
 A `layout="paged"` request reaches the non-persistent dense body on both arches
-(`layout_paged`: the gfx950 grid variants and the gfx942 candidate, which then
-starts on the default grid). One paged sequence also runs on the persistent body
+(`layout_paged`: the gfx950 grid variants and the gfx942 candidate, which picks
+its grid or persistent body at its default spec). One paged sequence also runs on the persistent body
 when pinned (`gfx950_dense_persist`, or the gfx942 `persistent` knob); the gfx950
 wide-DMA body (`gfx950_dense_persist_widedma`) takes it only with pages of at least
 one KV tile, and several sequences need the varlen body, which has no persistent
@@ -166,8 +167,8 @@ kernarg on the runtime-shape path) from `k.shape[0]`; `block_tables` and `kv_len
 in with the tensors. A cache past the i32 K/V buffer range (the unified
 threshold, `kv_cache_needs_i64_addr`) also switches the spec to
 `use_i64_kv_addr` there, keeping `tuning_id`. That lifts only the cache-pool
-limit: the request's own K/V extent from the spec maxima (`batch` × the longest
-length × Hkv × D × 2 B) must still stay below 2 GiB, as must its Q extent (below).
+limit: a paged K/V is bounded by its cache, not by its logical extent, but the
+request's Q extent must still stay below 2 GiB (below).
 
 `q`/`out` may be packed `[total_q, Hq, D]` with `cu_seqlens_q`, as for the
 unified path. A request with `batch > 1` builds a varlen spec: its lengths are

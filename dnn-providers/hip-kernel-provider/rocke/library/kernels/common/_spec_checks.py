@@ -16,8 +16,9 @@ def require_bool(name: str, value: object) -> None:
 
 
 # Largest paged KV cache, in bytes, that i32 addressing reads correctly on the
-# tiled and dense builders. They bound K/V buffer loads at num_records=0x7FFF0000,
-# so a load at or past that offset returns zero.
+# tiled and dense builders. The tiled builders bound K/V buffer loads at
+# num_records=0x7FFF0000, so a load at or past that offset returns zero; the dense
+# builders bound at the cache size, which must fit below it.
 I32_KV_BUFFER_BYTES = 0x7FFF_0000
 
 

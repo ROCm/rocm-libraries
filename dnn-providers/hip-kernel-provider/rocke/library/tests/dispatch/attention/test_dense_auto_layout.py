@@ -176,6 +176,8 @@ def test_gfx950_paged_layout_picks_default_body(overrides, candidate):
         ({"batch": 4}, False),
         ({"seqlen_q": 4000, "seqlen_k": 4000}, False),
         ({"batch": 4, "sliding_window": 1024, "hdim_q": 64, "hdim_v": 64}, False),
+        ({"batch": 4, "sliding_window": 1024}, False),
+        ({"batch": 4, "sliding_window": 1024, "use_sinks": True}, False),
     ],
 )
 def test_gfx942_paged_layout_picks_default_body(overrides, persistent):
@@ -189,16 +191,6 @@ def test_gfx942_paged_layout_picks_default_body(overrides, persistent):
         )
     )
     assert pinned.spec.kernel_spec == result.spec.kernel_spec
-
-
-@pytest.mark.parametrize("use_sinks", [False, True])
-def test_gfx942_paged_several_windowed_d128_sequences_take_dense(use_sinks):
-    result = dispatch_attention(
-        _request(
-            "gfx942", layout="paged", batch=4, sliding_window=1024, use_sinks=use_sinks
-        )
-    )
-    assert result.candidate.name == "attention_gfx942_dense"
 
 
 def test_gfx942_dense_layout_picks_dense():

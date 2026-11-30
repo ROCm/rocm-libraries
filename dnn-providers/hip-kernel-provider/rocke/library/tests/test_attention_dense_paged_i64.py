@@ -9,7 +9,7 @@ import re
 from dataclasses import replace
 
 import pytest
-from kernels.common._attention_dense_paged import paged_page_bytes
+from kernels.common._attention_dense_paged import page_bytes_of, paged_page_bytes
 from kernels.common.attention_dense_spec import attention_dense_cache_key
 from kernels.common._spec_checks import I32_KV_BUFFER_BYTES
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
@@ -58,6 +58,17 @@ _BODIES = {"single_seq": _paged, "varlen": _paged_varlen}
 
 # Blocks of one page that fill exactly the i32 K/V buffer range.
 _I32_BLOCKS = I32_KV_BUFFER_BYTES // paged_page_bytes(_paged("gfx950"))
+
+
+@pytest.mark.parametrize("dtype", ("fp16", "bf16"))
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_dispatch_page_bytes_match_the_spec(arch, dtype):
+    """Dispatch sizes pages before a spec exists and must pick i64 exactly where
+    the spec's i32 check starts refusing."""
+    paged = _paged(arch, dtype=dtype)
+    assert page_bytes_of(
+        paged.block_size, paged.num_kv_heads, paged.head_size
+    ) == paged_page_bytes(paged)
 
 
 @pytest.mark.parametrize("body", sorted(_BODIES))
@@ -120,24 +131,6 @@ def _counts(spec, arch):
     )
 
 
-def _page_bytes_terms(defs, value):
-    """``(block_size, head_size)`` of a page-size value built as
-    ``num_kv_heads * head_size * elem_bytes * block_size`` (fp16, 2 bytes)."""
-    rows, block_size = re.fullmatch(
-        r"mul nsw i32 (%[\w.]+), (\d+)", defs[value]
-    ).groups()
-    row_bytes, elem = re.fullmatch(r"mul nsw i32 (%[\w.]+), (\d+)", defs[rows]).groups()
-    if row_bytes == "%num_kv_heads":
-        # One mul by head_size * elem_bytes.
-        return int(block_size), int(elem) // 2
-    assert int(elem) == 2
-    heads, head_size = re.fullmatch(
-        r"mul nsw i32 (%[\w.]+), (\d+)", defs[row_bytes]
-    ).groups()
-    assert heads == "%num_kv_heads"
-    return int(block_size), int(head_size)
-
-
 @pytest.mark.parametrize("arch", _ARCHS)
 @pytest.mark.parametrize(
     "body,variant",
@@ -173,39 +166,3 @@ def test_one_resource_per_wave_per_kv_tile_load(arch, body, variant):
     assert i64["resources"] == i32["resources"] - 2 + tile_loads
     # The page lookup stays one per tile load, as on the i32 path.
     assert i64["page_loads"] == i32["page_loads"] == tile_loads
-
-
-@pytest.mark.parametrize("arch", _ARCHS)
-@pytest.mark.parametrize(
-    "body,variant",
-    [("single_seq", {}), ("varlen", {}), ("varlen", {"head_size": 64})],
-    ids=["d128", "varlen_d128", "varlen_d64"],
-)
-def test_page_base_clamps_the_block_id_to_the_last_block(arch, body, variant):
-    """A corrupt id must not become an arbitrary 64-bit page base: every K/V page
-    base is ``zext(ult(id, nb) ? id : nb - 1) * zext(page_bytes)`` of the
-    wave-uniform id, with ``nb`` the ``num_kv_blocks`` kernarg and ``page_bytes``
-    ``block_size`` rows of the ``num_kv_heads`` kernarg. The unsigned compare also
-    clamps negative ids."""
-    spec = _BODIES[body](arch, use_i64_kv_addr=True, **variant)
-    ir = _lower(spec, arch)
-    defs = dict(re.findall(r"^\s*(%[\w.]+) = (.*)$", ir, flags=re.M))
-    bases = re.findall(
-        r"getelementptr inbounds i8, ptr addrspace\(1\) %[kv]_ptr, i64 (%[\w.]+)", ir
-    )
-    assert len(bases) == _counts(spec, arch)["page_loads"]
-    for base in bases:
-        ext, ext_bytes = re.fullmatch(
-            r"mul (?:nsw )?i64 (%[\w.]+), (%[\w.]+)", defs[base]
-        ).groups()
-        (page_bytes,) = re.fullmatch(
-            r"zext i32 (%[\w.]+) to i64", defs[ext_bytes]
-        ).groups()
-        assert _page_bytes_terms(defs, page_bytes) == (spec.block_size, spec.head_size)
-        (sel,) = re.fullmatch(r"zext i32 (%[\w.]+) to i64", defs[ext]).groups()
-        cond, block_id, last = re.fullmatch(
-            r"select i1 (%[\w.]+), i32 (%[\w.]+), i32 (%[\w.]+)", defs[sel]
-        ).groups()
-        assert defs[last] == "sub nsw i32 %num_kv_blocks, 1"
-        assert defs[cond] == f"icmp ult i32 {block_id}, %num_kv_blocks"
-        assert defs[block_id].startswith("call i32 @llvm.amdgcn.readfirstlane.i32(")

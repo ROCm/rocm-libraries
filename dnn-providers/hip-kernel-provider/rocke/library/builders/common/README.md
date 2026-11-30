@@ -235,12 +235,10 @@ tuning bindings take the bias as `tensors["attn_bias"]`
 (0 on a size-1 dimension).  Numeric coverage:
 [test_attention_additive_bias_gfx950_numeric.py](../../tests/test_attention_additive_bias_gfx950_numeric.py).
 
-**`use_i64_kv_addr`** — Feature flag, not a perf lever.  Moves the paged
-K/V block offset into a 64-bit buffer base, so only the in-block offset stays in
-the 32-bit field; without it a load past the i32 K/V buffer range returns zero.
+**`use_i64_kv_addr`** — Feature flag, not a perf lever: 64-bit paged K/V
+addressing for caches past the i32 K/V buffer range.
 Set from the cache size by `kv_cache_needs_i64_addr` in
-[`_spec_checks.py`](../../kernels/common/_spec_checks.py): above
-`0x7FFF0000` bytes, the `num_records` the i32 path bounds its K/V resources at.
+[`_spec_checks.py`](../../kernels/common/_spec_checks.py).
 `num_kv_blocks == 0` (size unknown) keeps the i32 path.  The unified specs take
 it from `_enable_i64_kv_addr` / `_enable_i64_kv_addr_3d` (kernels with no i64
 path, such as the gfx942 tiled 3D, refuse it).  The gfx942/gfx950 dense

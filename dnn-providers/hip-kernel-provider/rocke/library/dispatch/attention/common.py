@@ -740,6 +740,14 @@ def _implied_alignment(mask_type) -> Alignment:
     )
 
 
+def requested_alignment(req: AttentionRequest) -> Alignment:
+    """The diagonal alignment ``req`` names, whatever its lengths."""
+    alignment = req.diagonal_alignment
+    if alignment is None:
+        return _implied_alignment(req.mask_type)
+    return Alignment(int(alignment))
+
+
 def normalize_band(
     req: AttentionRequest, *, uniform_lengths: bool = False
 ) -> AttentionBand:
@@ -801,7 +809,7 @@ def normalize_band(
             if right != 0:
                 raise ValueError(_BAND_GFX950_ONLY_ERROR)
         right_bound = None if right < 0 else right
-        align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
+        align = requested_alignment(req)
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.
         return AttentionBand(

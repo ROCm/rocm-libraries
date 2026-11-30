@@ -32,7 +32,7 @@ from .candidate import (
     DENSE_PERSIST_ALGORITHM,
     make_dense_candidate,
 )
-from .common import AttentionRequest, normalize_band
+from .common import Alignment, AttentionRequest, normalize_band, requested_alignment
 from .dense_rules import (
     dense_kv_segments,
     dense_paged_fields,
@@ -110,7 +110,6 @@ GFX950_DENSE_VARIANTS: Tuple[Gfx950DenseVariant, ...] = (
         DENSE_PERSIST_ALGORITHM,
         persistent=True,
         wide_lds_dma=False,
-        # One paged sequence runs on the persistent bodies when pinned.
         features=_FEATURES | {"layout_paged"},
     ),
     Gfx950DenseVariant(
@@ -118,21 +117,17 @@ GFX950_DENSE_VARIANTS: Tuple[Gfx950DenseVariant, ...] = (
         DENSE_PERSIST_ALGORITHM,
         persistent=True,
         wide_lds_dma=True,
-        # Paged only with whole KV tiles per page (the spec refuses smaller pages).
         features=_FEATURES | {"layout_paged"},
     ),
 )
 GFX950_DENSE_VARIANT_BY_NAME = {v.candidate_name: v for v in GFX950_DENSE_VARIANTS}
 GFX950_DENSE_VARIANT_BY_SPEC_ID = {v.spec_id: v for v in GFX950_DENSE_VARIANTS}
+_NAME_BY_VARIANT_ID = {v.variant_id: v.candidate_name for v in GFX950_DENSE_VARIANTS}
 
 
 _DENSE_BR_BAND_ERROR = (
     "dense: a window or lookahead with bottom-right alignment and "
     "seqlen_q != seqlen_k is not implemented"
-)
-_DENSE_PACKED_BR_BAND_ERROR = (
-    "dense: a window or lookahead with bottom-right alignment over several "
-    "paged sequences is not implemented"
 )
 
 
@@ -157,20 +152,21 @@ def _dense_band(
     ``per_sequence`` (several packed sequences) makes ``seqlen_q`` / ``seqlen_k``
     maxima: equal maxima then say nothing about each sequence's lengths, so plain
     causal keeps the requested alignment and the body shifts each diagonal at run
-    time, while a window or lookahead at bottom-right alignment is rejected
-    whatever the maxima (folding it top-left would be wrong for any sequence with
-    ``q_len < kv_len``).
+    time. A window or lookahead keeps it too, whatever the maxima (folding it
+    top-left would be wrong for any sequence with ``q_len < kv_len``), and the spec
+    refuses the shifted band.
     """
     band = normalize_band(req, uniform_lengths=True)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     window = int(req.sliding_window)
     causal = band.right_bound is not None
     right_bound = band.right_bound or 0
-    if per_sequence and not normalize_band(req).top_left:
-        if window > 0 or right_bound > 0:
-            raise ValueError(_DENSE_PACKED_BR_BAND_ERROR)
-        if causal:
-            return True, 0, True
+    if (
+        per_sequence
+        and (causal or window > 0)
+        and requested_alignment(req) is Alignment.BOTTOM_RIGHT
+    ):
+        return causal, right_bound, True
     if band.top_left or sq == sk:
         return causal, right_bound, False  # the diagonals coincide, or top-left
     # Bottom-right alignment with seqlen_q != seqlen_k.
@@ -203,26 +199,6 @@ def _default_block_m(req: AttentionRequest, variant: Gfx950DenseVariant) -> int:
     return bm // 2 if work <= _DEFAULT_NUM_PERSISTENT else bm
 
 
-def _paged_varlen(
-    batch: int,
-    sq: int,
-    sk: int,
-    window: int,
-    block_m: int,
-    block_n: int,
-    *,
-    bottom_right: bool = False,
-) -> bool:
-    """Whether a paged problem takes the varlen body on this tile."""
-    # Only the varlen body shifts the diagonal of a paged cache, and the ragged
-    # body refuses a sliding window; the paged varlen body takes both.
-    return (
-        bottom_right
-        or dense_paged_varlen(batch, sk, block_n)
-        or (window > 0 and _is_ragged(sq, sk, block_m, block_n))
-    )
-
-
 def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
     """``ragged`` and paged ``varlen`` for the tile the knobs choose: lengths that
     are not tile multiples take the on-chip ragged path, or the paged varlen body
@@ -230,18 +206,17 @@ def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
     block_m = int(knobs.get("block_m", base.block_m))
     block_n = int(knobs.get("block_n", base.block_n))
     sq, sk = int(base.seqlen_q), int(base.seqlen_kv)
+    ragged = _is_ragged(sq, sk, block_m, block_n)
     varlen = base.varlen
     if base.paged:
-        varlen = _paged_varlen(
+        # The ragged body refuses a sliding window; the paged varlen body takes it.
+        varlen = dense_paged_varlen(
             int(base.batch),
-            sq,
             sk,
-            int(base.sliding_window),
-            block_m,
             block_n,
             bottom_right=bool(base.causal_bottom_right),
+            ragged_tail=int(base.sliding_window) > 0 and ragged,
         )
-    ragged = _is_ragged(sq, sk, block_m, block_n)
     return {"ragged": ragged and not varlen, "varlen": varlen}
 
 
@@ -293,12 +268,16 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     # The sliding-window tile keeps its own geometry; otherwise the shared tile,
     # halved on an under-filled wide-DMA grid.
     bm = int(geometry["block_m"]) if window_tile else _default_block_m(req, variant)
-    paged = dense_paged_fields(req, bn)
+    paged = dense_paged_fields(req)
     causal, right_bound, moving_bottom_right = _dense_band(
         req, per_sequence=bool(paged) and int(req.batch) > 1
     )
-    if paged and _paged_varlen(
-        int(req.batch), sq, sk, window, bm, bn, bottom_right=moving_bottom_right
+    if paged and dense_paged_varlen(
+        int(req.batch),
+        sk,
+        bn,
+        bottom_right=moving_bottom_right,
+        ragged_tail=window > 0 and _is_ragged(sq, sk, bm, bn),
     ):
         paged["varlen"] = True
     # Paged varlen handles each sequence's tails itself; its lengths are maxima.
@@ -416,7 +395,6 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
         and sq % bm == 0
         and sk % bn == 0
     )
-    by_id = {v.variant_id: v.candidate_name for v in GFX950_DENSE_VARIANTS}
     if persistent:
         order = (
             ("persist_widedma", "persist", "grid") if wide_ok else ("persist", "grid")
@@ -425,7 +403,7 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
         order = ("persist_widedma", "grid")
     else:
         order = ("grid",)
-    return tuple(by_id[v] for v in order)
+    return tuple(_NAME_BY_VARIANT_ID[v] for v in order)
 
 
 def dense_paged_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
@@ -440,7 +418,7 @@ def dense_paged_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
         first = "persist_widedma"
     else:
         return order
-    name = {v.variant_id: v.candidate_name for v in GFX950_DENSE_VARIANTS}[first]
+    name = _NAME_BY_VARIANT_ID[first]
     return (name, *(n for n in order if n != name)) if order else order
 
 

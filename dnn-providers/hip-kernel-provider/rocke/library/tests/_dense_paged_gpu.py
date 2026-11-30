@@ -79,6 +79,114 @@ def run_dispatched_paged(
     return result, q, k, v, out
 
 
+def check_paged_matches_dense(
+    make_specs,
+    run,
+    reference,
+    lse_reference,
+    tolerance,
+    dtype,
+    block_size,
+    sq,
+    sk,
+    window,
+    d,
+    sinks=False,
+    emit_lse=False,
+    label="",
+):
+    """One single-sequence paged launch against the contiguous launch of the same
+    body (``make_specs(num_kv_blocks)`` returns the arch's ``(paged, dense)`` specs
+    on that tile and path): identical bits, no read of an unused (NaN) page, and a
+    match with the fp32 references, ``reference(q, k, v, scale, window)`` without
+    sinks or LSE and ``lse_reference(...)`` with them. Rows whose window holds no
+    key give O = 0 and, with LSE, the sink logit (or -inf). ``label`` names the
+    arch's knobs in a failure."""
+    import dataclasses
+    import math
+
+    import torch
+
+    hq, hkv, B = 16, 4, 1
+    tdt = {"fp16": torch.float16, "bf16": torch.bfloat16}[dtype]
+    scale = 1.0 / math.sqrt(d)
+    torch.manual_seed(0)
+    q = torch.randn(B, sq, hq, d, device="cuda", dtype=tdt)
+    k = torch.randn(B, sk, hkv, d, device="cuda", dtype=tdt)
+    v = torch.randn(B, sk, hkv, d, device="cuda", dtype=tdt)
+    k_cache, v_cache, block_tables, kv_lens = paged_cache(k, v, block_size)
+
+    paged_spec, dense_spec = make_specs(k_cache.shape[0])
+    knobs = dict(use_sinks=sinks, emit_lse=emit_lse)
+    paged_spec = dataclasses.replace(paged_spec, **knobs)
+    dense_spec = dataclasses.replace(dense_spec, **knobs)
+    # Large enough that a dropped sink moves every row.
+    sink = (2.0 * torch.randn(hq, device="cuda")).to(tdt) if sinks else None
+
+    def launch(spec, k, v, **paged_kw):
+        out = torch.empty_like(q)
+        lse = None
+        if emit_lse:
+            lse = torch.full(
+                (B, hq, sq, 1), float("nan"), device="cuda", dtype=torch.float32
+            )
+        run(
+            spec=spec,
+            q=q,
+            k=k,
+            v=v,
+            out=out,
+            scale=scale,
+            sinks=sink,
+            lse=lse,
+            **paged_kw,
+        )
+        return out, lse
+
+    dense_out, dense_lse = launch(dense_spec, k, v)
+    paged_out, paged_lse = launch(
+        paged_spec, k_cache, v_cache, block_tables=block_tables, kv_lens=kv_lens
+    )
+    torch.cuda.synchronize()
+
+    name = (
+        f"{dtype} D{d} pgd{block_size} sq{sq} sk{sk} swa{window} {label} "
+        f"{sinks=} {emit_lse=}"
+    )
+    assert torch.isfinite(paged_out).all(), f"{name}: read a NaN (unused) page"
+    assert torch.equal(paged_out, dense_out), f"{name}: paged != dense bits"
+    qi = torch.arange(sq, device="cuda").view(-1, 1)
+    ki = torch.arange(sk, device="cuda").view(1, -1)
+    keep = ki <= qi
+    if window:
+        keep &= ki > qi - window
+    live = keep.any(dim=1)
+    if sinks or emit_lse:
+        # The reference defines every row.
+        ref, ref_lse = lse_reference(
+            q, k, v, scale, causal=True, window=window, sinks=sink
+        )
+        max_abs = (ref - paged_out.float()).abs().max().item()
+        assert max_abs < tolerance(dtype), f"{name}: max_abs={max_abs:.3e}"
+        if not live.all():
+            worst = paged_out.float()[:, ~live].abs().max().item()
+            assert worst == 0.0, f"{name}: keyless rows: {worst}"
+        if emit_lse:
+            assert torch.equal(paged_lse, dense_lse), f"{name}: LSE bits differ"
+            mass = torch.isfinite(ref_lse)
+            assert torch.equal(paged_lse[~mass], ref_lse[~mass]), f"{name}: LSE"
+            lse_gap = (ref_lse - paged_lse)[mass].abs().max().item()
+            assert lse_gap < 1e-2, f"{name}: LSE max_abs={lse_gap:.3e}"
+        return
+    ref = reference(q, k, v, scale, window)
+    # A row whose window holds no key has no SDPA reference (NaN).
+    max_abs = (ref - paged_out.float())[:, live].abs().max().item()
+    assert max_abs < tolerance(dtype), f"{name}: max_abs={max_abs:.3e}"
+    if not live.all():
+        worst = paged_out.float()[:, ~live].abs().max().item()
+        assert worst == 0.0, f"{name}: {int((~live).sum())} keyless rows: {worst}"
+
+
 def check_one_single_sequence_kernel_serves_two_caches(
     make_spec, run, reference, tolerance, launcher_for
 ):

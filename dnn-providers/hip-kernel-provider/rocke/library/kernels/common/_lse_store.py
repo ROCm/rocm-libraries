@@ -77,6 +77,8 @@ __all__ = [
     "unified_lse_offset",
     "validate_dense_lse",
     "validate_dense_varlen_offsets",
+    "packed_lengths",
+    "check_bottom_right_lengths",
     "zero_keyless_row",
 ]
 
@@ -406,15 +408,7 @@ def validate_dense_varlen_offsets(
             raise ValueError(f"{name} must be int32 [batch+1]")
         if not tensor.is_contiguous():
             raise ValueError(f"{name} must be contiguous")
-        offsets = tensor.tolist()
-        if offsets[0] != 0 or offsets[-1] != extent:
-            raise ValueError(f"{name} endpoints must span its packed tensor")
-        lengths.append([stop - start for start, stop in zip(offsets, offsets[1:])])
-        for length in lengths[-1]:
-            if length < 0 or length > maximum or length % tile:
-                raise ValueError(
-                    f"{name} lengths must be monotone, tile-aligned, and within spec"
-                )
+        lengths.append(packed_lengths(name, tensor.tolist(), extent, maximum, tile))
 
     window = spec.sliding_window
     sinks_cover = spec.use_sinks and not spec.emit_lse
@@ -441,12 +435,45 @@ def validate_dense_varlen_offsets(
                 "use emit_lse"
             )
     if spec.causal_bottom_right:
-        for i, (q_len, kv_len) in enumerate(zip(*lengths)):
-            if q_len > kv_len:
-                raise ValueError(
-                    f"varlen sequence {i}: q_len={q_len} > kv_len={kv_len}; "
-                    "bottom-right causal needs q_len <= kv_len per sequence"
-                )
+        check_bottom_right_lengths(*lengths)
+
+
+def packed_lengths(name: str, offsets, extent: int, maximum: int, tile: int = 1):
+    """Per-sequence lengths of the host offsets ``name`` (``cu_seqlens_q`` or
+    ``cu_seqlens_kv``) of a packed tensor of ``extent`` rows: the offsets span it
+    in order, and each length is a multiple of ``tile`` within ``maximum`` (the
+    spec's ``seqlen_q`` or ``seqlen_kv``). ``ValueError`` otherwise."""
+    offsets = [int(x) for x in offsets]
+    if offsets[0] != 0 or offsets[-1] != extent:
+        raise ValueError(
+            f"{name} endpoints must span its packed tensor: start at 0 and end at "
+            f"{extent}, got {offsets[0]} .. {offsets[-1]}"
+        )
+    lengths = [stop - start for start, stop in zip(offsets, offsets[1:])]
+    bound = name.replace("cu_seqlens", "seqlen")
+    for i, length in enumerate(lengths):
+        if not 0 <= length <= maximum:
+            why = f"outside [0, {bound}={maximum}]"
+        elif length % tile:
+            why = f"not a multiple of {tile}"
+        else:
+            continue
+        raise ValueError(
+            f"{name} lengths must be monotone, tile-aligned, and within spec: "
+            f"sequence {i} length {length} {why}"
+        )
+    return lengths
+
+
+def check_bottom_right_lengths(q_lens, kv_lens) -> None:
+    """Bottom-right causal shifts each sequence's diagonal by its own
+    ``kv_len - q_len``, and the varlen bodies take only a non-negative shift."""
+    for i, (q_len, kv_len) in enumerate(zip(q_lens, kv_lens)):
+        if q_len > kv_len:
+            raise ValueError(
+                f"varlen sequence {i}: q_len={q_len} > kv_len={kv_len}; "
+                "bottom-right causal needs q_len <= kv_len per sequence"
+            )
 
 
 Stride = Union[int, Value]
