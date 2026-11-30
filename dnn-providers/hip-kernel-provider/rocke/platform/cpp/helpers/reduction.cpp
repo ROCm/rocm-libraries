@@ -626,7 +626,15 @@ int rocke_welford_block_reduce(rocke_ir_builder_t* b,
     inv_n = rocke_b_const_f32(b, 1.0 / n_total);
     mean = rocke_b_fmul(b, total_sum, inv_n);
     sq_mean = rocke_b_fmul(b, total_sumsq, inv_n);
-    var = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+    {
+        /* Split into sequential statements: C++ leaves the evaluation order of
+         * rocke_b_fmax's two call arguments unspecified, unlike Python's
+         * guaranteed left-to-right order, and an unlucky order here would
+         * assign SSA ids in a different sequence than the Python engine. */
+        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
+        var = rocke_b_fmax(b, var_raw, var_zero);
+    }
     *out_mean = mean;
     *out_var = var;
     return 1;
@@ -674,7 +682,15 @@ int rocke_welford_block_reduce_wave_prologue(rocke_ir_builder_t* b,
     inv_n = rocke_b_const_f32(b, 1.0 / n_total);
     mean = rocke_b_fmul(b, total_sum, inv_n);
     sq_mean = rocke_b_fmul(b, total_sumsq, inv_n);
-    var = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+    {
+        /* Split into sequential statements: C++ leaves the evaluation order of
+         * rocke_b_fmax's two call arguments unspecified, unlike Python's
+         * guaranteed left-to-right order, and an unlucky order here would
+         * assign SSA ids in a different sequence than the Python engine. */
+        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
+        var = rocke_b_fmax(b, var_raw, var_zero);
+    }
     *out_mean = mean;
     *out_var = var;
     return 1;

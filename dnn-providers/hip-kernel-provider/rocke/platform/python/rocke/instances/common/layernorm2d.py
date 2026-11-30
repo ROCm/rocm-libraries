@@ -602,7 +602,11 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
         inv_cols = b.fdiv(one_f32, cols_f32)
         mean = b.fmul(total_sum, inv_cols)
         sq_mean = b.fmul(total_sumsq, inv_cols)
-        var = b.fsub(sq_mean, b.fmul(mean, mean))
+        # E[X^2] - E[X]^2 can go slightly negative under f16 rounding
+        # (large mean, small true variance); clamp before rsqrt so that
+        # case reports var=0 instead of NaN.
+        var_raw = b.fsub(sq_mean, b.fmul(mean, mean))
+        var = b.fmax(var_raw, b.const_f32(0.0))
     else:
         main_per_thread = b.div(main_elems, b.const_i32(BS))
         count_p = b.fadd(b.sitofp_f32(main_per_thread), tail_count_p)

@@ -68,12 +68,12 @@ _FAST_REDUCE = (False, True)
 
 # ``cheap_reduce`` candidate axis (layernorm only, same shape as
 # ``_FAST_REDUCE``): False (default, numerically-stable Welford) and True
-# (MIOpen-style naive ``E[X^2] - E[X]^2`` two-pass reduction -- see
-# ``LayerNorm2DSpec``'s docstring for the stability trade-off). Mutually
-# exclusive with ``fast_reduce`` (``is_valid_spec`` rejects both set); the
-# candidate loop below skips that combination rather than registering an
-# always-invalid candidate. ``False`` is always the highest-priority value,
-# same default-OFF-lever contract as ``_FAST_REDUCE``.
+# (MIOpen-style naive ``E[X^2] - E[X]^2`` two-pass reduction, now clamped at
+# 0 before rsqrt -- see ``LayerNorm2DSpec``'s docstring for the stability
+# trade-off). Combines with ``fast_reduce`` (the wave-prologue pair
+# reduction); the candidate loop below registers all four combinations.
+# ``False`` is always the highest-priority value, same default-OFF-lever
+# contract as ``_FAST_REDUCE``.
 _CHEAP_REDUCE = (False, True)
 
 
@@ -275,7 +275,7 @@ def _make_candidate(
         # A dynamic candidate is opt_in: never selected under
         # algorithm='auto' unless a caller pins both its algorithm and its
         # spec_id, but visible to combos()/sweep_space().
-        opt_in=dynamic,
+        opt_in=dynamic or fast_reduce or cheap_reduce,
     )
     return candidate
 
