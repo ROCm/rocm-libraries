@@ -42,6 +42,8 @@
  *     the grid is sized with, which no kernel IR carries, against Python's
  *     counts, auto launch (rows_per_seg 0) included, and its refusal of a
  *     rows_per_seg that is not a multiple of the row unroll;
+ *   - the gfx950 tiled wgrad's eight refusals and the grouped gather's
+ *     groups < 2 / width refusals, each with Python's text;
  *   - a zero or negative extent (N, H, W, groups, cpg, kpg, KH, KW) given to
  *     the dw fwd and forward WMMA validators, which must refuse it first with
  *     conv_direct_grouped.problem_dims_reason's text.
@@ -1021,6 +1023,102 @@ static void test_wgrad_tiled_geometry(void)
           reason);
 }
 
+/* The gfx950 tiled-wgrad and grouped-gather refusals, one spec edit per rule,
+ * with Python's text (test_tiled_validator_refuses_each_bad_knob and
+ * test_grouped_gather_refuses_other_group_widths pin the same literals). */
+static rocke_direct_wgrad_tiled_spec_t tiled_refusal_base(void)
+{
+    rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+    s.problem = dense_problem(14, 14, 64, 64);
+    s.problem.dtype = "fp16";
+    return s;
+}
+
+static void test_wgrad_tiled_and_gather_refusal_texts(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_wgrad_tiled_spec_t ok = tiled_refusal_base();
+    reason[0] = '\0';
+    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&ok, "gfx950", reason, sizeof(reason)),
+          "tiled refusal base spec refused: %s",
+          reason);
+    struct
+    {
+        const char* what;
+        void (*edit)(rocke_direct_wgrad_tiled_spec_t*);
+        const char* expected;
+    } cases[] = {
+        {"unfold_n 8 with KW 3",
+         [](rocke_direct_wgrad_tiled_spec_t* s) { s->unfold_n = 8; },
+         "unfold_n above 4 needs KW == 1"},
+        {"pp_tight without the halves ping-pong",
+         [](rocke_direct_wgrad_tiled_spec_t* s) { s->pp_tight = true; },
+         "pp_tight needs the ping-pong in halves"},
+        {"kpg 18",
+         [](rocke_direct_wgrad_tiled_spec_t* s) { s->problem.kpg = 18; },
+         "cpg must be a multiple of 8 and kpg of 4"},
+        {"pk16 on bf16",
+         [](rocke_direct_wgrad_tiled_spec_t* s) {
+             s->pk16 = true;
+             s->problem.dtype = "bf16";
+         },
+         "pk16: bf16 pair atomics lose too much precision"},
+        {"gpack on a dense layer",
+         [](rocke_direct_wgrad_tiled_spec_t* s) { s->gpack = true; },
+         "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"},
+        {"pk16 split cap",
+         [](rocke_direct_wgrad_tiled_spec_t* s) {
+             s->pk16 = true;
+             s->target_blocks = 1 << 16;
+             s->problem.N = 64;
+             s->problem.H = 56;
+             s->problem.W = 56;
+         },
+         "pk16 sums its splits in fp16: at most 64"},
+        {"row_tail with rows_per_seg",
+         [](rocke_direct_wgrad_tiled_spec_t* s) { s->row_tail = true; },
+         "row_tail needs the auto launch (rows_per_seg 0)"},
+        {"l64 past the i32 range",
+         [](rocke_direct_wgrad_tiled_spec_t* s) {
+             s->l64 = true;
+             s->problem.H = 4096;
+             s->problem.W = 4096;
+         },
+         "l64: a segment's images exceed the i32 buffer range"},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_wgrad_tiled_spec_t s = tiled_refusal_base();
+        c.edit(&s);
+        reason[0] = '\0';
+        CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+              "wgrad_tiled accepted: %s",
+              c.what);
+        CHECK(strcmp(reason, c.expected) == 0, "wgrad_tiled %s reason: %s", c.what, reason);
+    }
+    /* A dense layer with grouped=true (groups < 2) is refused; so is a width
+     * outside {8, 16}. */
+    rocke_direct_wgrad_gather_spec_t g = rocke_direct_wgrad_gather_spec_default();
+    g.problem = dense_problem(28, 28, 8, 8);
+    g.problem.dtype = "fp16";
+    g.grouped = true;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_gather_is_valid_spec(&g, "gfx950", reason, sizeof(reason)),
+          "wgrad_gather accepted grouped with groups 1");
+    CHECK(strcmp(reason, "grouped needs groups > 1 and cpg == kpg in (8, 16)") == 0,
+          "wgrad_gather groups 1 reason: %s",
+          reason);
+    g.problem.groups = 8;
+    g.problem.cpg = 4;
+    g.problem.kpg = 4;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_gather_is_valid_spec(&g, "gfx950", reason, sizeof(reason)),
+          "wgrad_gather accepted grouped cpg 4");
+    CHECK(strcmp(reason, "grouped needs groups > 1 and cpg == kpg in (8, 16)") == 0,
+          "wgrad_gather cpg 4 reason: %s",
+          reason);
+}
+
 /* The launch geometry and LDS budget of the tiled wgrad's dW / tile knobs,
  * the slab fold and the grouped gather wgrad: the values Python computes for
  * the same specs (configs 371, 376, 387, 400, 406 and 409 of the
@@ -1296,6 +1394,7 @@ int main(void)
     test_channel_totals_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
+    test_wgrad_tiled_and_gather_refusal_texts();
     test_wgrad_knob_geometry();
     test_total_channels_past_i32();
     test_ceil_floor_div();

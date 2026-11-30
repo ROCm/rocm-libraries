@@ -423,6 +423,19 @@ def test_grouped_gather_refuses_other_group_widths():
         assert "cpg == kpg in (8, 16)" in why
 
 
+def test_grouped_gather_refuses_a_dense_layer():
+    # groups=1 passes the width rule (cpg == kpg == 8) but not groups > 1
+    spec = WgradGatherSpec(
+        problem=_problem(groups=1, cpg=8, kpg=8, stride=2),
+        wave_k16=1,
+        waves_k=4,
+        grouped=True,
+    )
+    ok, why = is_valid_wgrad_gather_spec(spec)
+    assert not ok
+    assert why == "grouped needs groups > 1 and cpg == kpg in (8, 16)"
+
+
 def test_grouped_cells_are_the_gather_cpg_set():
     caps = {
         j.caps["cpg"]
