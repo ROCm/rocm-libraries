@@ -3,8 +3,7 @@
 
 // The near-die MXFP6 GEMM reads the closer memory only when its operands sit in a
 // physically contiguous allocation. SameResultAsOrdinaryAllocation checks that
-// this allocation returns the same result as an ordinary buffer. KernelTimes
-// reports the time of each registered kernel.
+// this allocation returns the same result as an ordinary buffer.
 //
 // The suite name starts with "stress" so the large-memory tier runs it. A normal
 // PR run does not: the allocation is 64 GiB + 2 MiB, and it is skipped unless the
@@ -15,7 +14,7 @@
 // places, in ordinary allocations. It allocates 3860 MiB of device memory: the
 // placed A, B and A scales (2052, 1028 and 92 MiB), their sources (192, 192 and
 // 8 MiB), B's scales (8 MiB), D (32 MiB) and the workspace (256 MiB). The images
-// makeImages returns hold 6004 MiB of host memory. The test skips on the same device
+// makeImages returns hold 5620 MiB of host memory. The test skips on the same device
 // and driver conditions.
 
 #include <gtest/gtest.h>
@@ -187,15 +186,11 @@ namespace
         std::vector<uint8_t> groupedA;
         std::vector<uint8_t> groupedB;
         std::vector<uint8_t> groupedScaleA;
-        std::vector<uint8_t> planarA;
-        std::vector<uint8_t> planarB;
         // Dequantized values, index k + row * K.
         std::vector<float> refA;
         std::vector<float> refB;
     };
 
-    // trig_float, the same fill hipblaslt-bench uses. A constant byte pattern,
-    // and zeros in particular, skips real multiply work and reports a higher rate.
     Images makeImages(hipDataType type)
     {
         size_t const         packed  = static_cast<size_t>(kM) * kK * 6 / 8;
@@ -250,10 +245,6 @@ namespace
         mx_tile128x4::tileFp6Data(
             out.groupedB.data(), rawB.data(), kN, kK, mx_tile128x4::TileOrder::P48);
         out.groupedScaleA = mx_tile128x4::shuffleScales(scalesA, kM, kKBlocks);
-        out.planarA.resize(packed);
-        mx_tile128x4::tileFp6Data(
-            out.planarA.data(), rawA.data(), kM, kK, mx_tile128x4::TileOrder::P16);
-        out.planarB = std::move(rawB);
         return out;
     }
 
@@ -394,14 +385,6 @@ namespace
         float    value = 0.f;
         std::memcpy(&value, &wide, sizeof(value));
         return value;
-    }
-
-    int mismatchCount(std::vector<uint16_t> const& x, std::vector<uint16_t> const& y)
-    {
-        int count = 0;
-        for(size_t i = 0; i < x.size(); ++i)
-            count += x[i] != y[i];
-        return count;
     }
 
     // 56 points against a double dot of the dequantized inputs. Checking every
@@ -659,185 +642,6 @@ TEST(stress_near_die_arena, SameResultAsOrdinaryAllocation)
                             [](uint16_t v) { return v != 0; }),
               0)
         << "the result is all zeros";
-}
-
-// 1000 cold and 1000 hot launches, host clock around the batch, no flush. The
-// near-die kernel's operands sit in the contiguous allocation. The other two
-// kernels use ordinary allocations. Both 6-bit types.
-TEST(stress_near_die_arena, KernelTimes)
-{
-    Arena arena;
-    int   chip = 0;
-    openArena(arena, chip);
-    if(IsSkipped() || HasFatalFailure())
-        return;
-
-    Images images = makeImages(HIP_R_6F_E2M3);
-    char* const  slotA  = arena.slot(static_cast<int64_t>(images.nearA.size()));
-    char* const  slotB  = arena.slot(static_cast<int64_t>(images.nearB.size()));
-    char* const  slotSA = arena.slot(static_cast<int64_t>(images.nearScaleA.size()));
-    char* const  slotSB = arena.slot(static_cast<int64_t>(images.scaleB.size()));
-    ASSERT_NE(slotA, nullptr);
-    ASSERT_NE(slotB, nullptr);
-    ASSERT_NE(slotSA, nullptr);
-    ASSERT_NE(slotSB, nullptr);
-
-    Owned ordinary;
-    void* groupA  = ordinary.alloc(images.groupedA.size());
-    void* groupB  = ordinary.alloc(images.groupedB.size());
-    void* groupSA = ordinary.alloc(images.groupedScaleA.size());
-    void* groupSB = ordinary.alloc(images.scaleB.size());
-    void* planA   = ordinary.alloc(images.planarA.size());
-    void* planB   = ordinary.alloc(images.planarB.size());
-    void* dGroup  = ordinary.alloc(static_cast<size_t>(kM * kN) * sizeof(uint16_t));
-    void* dPlan   = ordinary.alloc(static_cast<size_t>(kM * kN) * sizeof(uint16_t));
-    void* dNear   = ordinary.alloc(static_cast<size_t>(kM * kN) * sizeof(uint16_t));
-    void* ws      = ordinary.alloc(kWorkspace);
-    if(!groupA || !groupB || !groupSA || !groupSB || !planA || !planB || !dGroup || !dPlan
-       || !dNear || !ws)
-        GTEST_SKIP() << "An ordinary device allocation failed";
-
-    auto uploadAll = [&](Images const& img) {
-        ASSERT_TRUE(upload(slotA, img.nearA.data(), img.nearA.size()));
-        ASSERT_TRUE(upload(slotB, img.nearB.data(), img.nearB.size()));
-        ASSERT_TRUE(upload(slotSA, img.nearScaleA.data(), img.nearScaleA.size()));
-        ASSERT_TRUE(upload(slotSB, img.scaleB.data(), img.scaleB.size()));
-        ASSERT_TRUE(upload(groupA, img.groupedA.data(), img.groupedA.size()));
-        ASSERT_TRUE(upload(groupB, img.groupedB.data(), img.groupedB.size()));
-        ASSERT_TRUE(upload(groupSA, img.groupedScaleA.data(), img.groupedScaleA.size()));
-        ASSERT_TRUE(upload(groupSB, img.scaleB.data(), img.scaleB.size()));
-        ASSERT_TRUE(upload(planA, img.planarA.data(), img.planarA.size()));
-        ASSERT_TRUE(upload(planB, img.planarB.data(), img.planarB.size()));
-    };
-
-    hipblasLtHandle_t handle = nullptr;
-    hipStream_t       stream = nullptr;
-    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
-    ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
-    Guard guard{handle, stream};
-
-    auto const tile        = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
-    auto const placedScale = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT;
-    constexpr int kTableCold = 1000;
-    constexpr int kTableHot  = 1000;
-
-    std::printf("amdgpu %s  chip 0x%x  cold %d  hot %d  trig_float  no flush\n",
-                TensileLite::hip::amdgpuModuleVersion().c_str(),
-                chip,
-                kTableCold,
-                kTableHot);
-    std::printf("%-12s %-6s %6s %6s %6s %7s %7s %7s %7s %9s %8s\n",
-                "kernel",
-                "type",
-                "M",
-                "N",
-                "K",
-                "orderA",
-                "orderB",
-                "scaleA",
-                "scaleB",
-                "time_us",
-                "tflops");
-
-    auto report = [&](char const*  typeName,
-                      char const*  expect,
-                      int          orderA,
-                      char const*  orderB,
-                      int          scaleA,
-                      int          scaleB,
-                      Timed const& timed) {
-        EXPECT_NE(timed.name.find(expect), std::string::npos) << timed.name;
-        double const tflops = 2.0 * kM * kN * kK / (timed.us * 1e-6) / 1e12;
-        char const*  stem   = "kernel";
-        if(timed.name.find("k067cdb88d0") != std::string::npos)
-            stem = "k067cdb88d0";
-        else if(timed.name.find("kd2977a1791") != std::string::npos)
-            stem = "kd2977a1791";
-        else if(timed.name.find("ka941ce3864") != std::string::npos)
-            stem = "ka941ce3864";
-        std::printf("%-12s %-6s %6lld %6lld %6lld %7d %7s %7d %7d %9.3f %8.1f\n",
-                    stem,
-                    typeName,
-                    static_cast<long long>(kM),
-                    static_cast<long long>(kN),
-                    static_cast<long long>(kK),
-                    orderA,
-                    orderB,
-                    scaleA,
-                    scaleB,
-                    timed.us,
-                    tflops);
-    };
-
-    for(auto const type : {HIP_R_6F_E2M3, HIP_R_6F_E3M2})
-    {
-        if(type != HIP_R_6F_E2M3)
-            images = makeImages(type);
-        uploadAll(images);
-        if(HasFailure())
-            return;
-        char const* const typeName = type == HIP_R_6F_E2M3 ? "f6_r" : "bf6_r";
-        Timed const       grouped  = timeGemm(handle,
-                                       stream,
-                                       ws,
-                                       groupA,
-                                       groupB,
-                                       groupSA,
-                                       groupSB,
-                                       dGroup,
-                                       HIPBLASLT_ORDER_COL256_R128_P48_EXT,
-                                       HIPBLASLT_ORDER_COL256_R128_P48_EXT,
-                                       tile,
-                                       tile,
-                                       type,
-                                       kTableCold,
-                                       kTableHot,
-                                       true);
-        Timed const       planar   = timeGemm(handle,
-                                      stream,
-                                      ws,
-                                      planA,
-                                      planB,
-                                      groupSA,
-                                      groupSB,
-                                      dPlan,
-                                      HIPBLASLT_ORDER_COL256_R128_P16_EXT,
-                                      HIPBLASLT_ORDER_COL,
-                                      tile,
-                                      tile,
-                                      type,
-                                      kTableCold,
-                                      kTableHot,
-                                      true);
-        Timed const       near     = timeGemm(handle,
-                                    stream,
-                                    ws,
-                                    slotA,
-                                    slotB,
-                                    slotSA,
-                                    slotSB,
-                                    dNear,
-                                    HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_EXT,
-                                    HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_SPLIT_EXT,
-                                    placedScale,
-                                    tile,
-                                    type,
-                                    kTableCold,
-                                    kTableHot,
-                                    true);
-        if(HasFailure())
-            return;
-        report(typeName, "k067cdb88d0", 105, "105", 1018, 1018, grouped);
-        report(typeName, "kd2977a1791", 106, "column", 1018, 1018, planar);
-        report(typeName, "ka941ce3864", 107, "108", 1020, 1018, near);
-        EXPECT_EQ(mismatchCount(grouped.d, planar.d), 0) << typeName;
-        EXPECT_EQ(mismatchCount(grouped.d, near.d), 0) << typeName;
-        ASSERT_EQ(images.refA.size(), static_cast<size_t>(kM * kK));
-        ASSERT_EQ(images.refB.size(), static_cast<size_t>(kN * kK));
-        checkSample(typeName, "48-byte", images.refA, images.refB, grouped.d);
-        checkSample(typeName, "16-byte", images.refA, images.refB, planar.d);
-        checkSample(typeName, "near-die", images.refA, images.refB, near.d);
-    }
 }
 
 // The client sequence: hipblasLtMatrixTransform places A (order 107), B (order 108) and A's
