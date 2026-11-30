@@ -22,7 +22,7 @@ struct FmhaTdmAffineKRead
     template <index_t Stage, index_t IAccess, index_t KPhysicalStride, typename TileWindow>
     CK_TILE_HOST_DEVICE static constexpr bool ValidateStageDelta()
     {
-        static_assert(Stage >= 0 && Stage < 4);
+        static_assert(Stage >= 0 && Stage < 8);
         using Base         = typename TileWindow::Base;
         using SFCYs        = typename Base::Traits::SFC_Ys;
         using Distribution = typename Base::TileDstr;
@@ -51,10 +51,10 @@ struct FmhaTdmAffineKRead
                     container_concat(partition,
                                      to_array<index_t, input_index.size()>(input_index)));
                 // Only next_offset - zero_offset is checked: the affine descriptor
-                // cancels the shared origin. This representative four-stage origin
-                // proves the same access delta for N64's two-stage windows; it does
-                // not select the production stage or its absolute read address.
-                const auto origin = make_multi_index(((Stage + 1) % 4) * 32, 0);
+                // cancels the shared origin. This representative eight-stage origin
+                // proves the same access delta across N64, N128, and N256 windows; it
+                // does not select the production stage or its absolute read address.
+                const auto origin = make_multi_index(((Stage + 1) % 8) * 32, 0);
                 const auto zero_offset =
                     descriptor.calculate_offset(origin + zero.get_bottom_index());
                 const auto next_offset =

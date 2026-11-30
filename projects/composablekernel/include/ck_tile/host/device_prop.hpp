@@ -4,8 +4,12 @@
 #pragma once
 
 #ifndef __HIPCC_RTC__
+#include <atomic>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <hip/hip_runtime.h>
 
 namespace ck_tile {
@@ -137,6 +141,117 @@ inline size_t get_num_xccs()
     }
     return 1;
 }
+
+inline std::pair<std::uint32_t, std::uint32_t> get_num_cus_and_xccs()
+{
+    int dev = 0;
+    if(hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64)
+        return {static_cast<std::uint32_t>(get_num_cus()),
+                static_cast<std::uint32_t>(get_num_xccs())};
+    static std::atomic<std::uint64_t> cache[64]{};
+    std::uint64_t packed = cache[dev].load(std::memory_order_relaxed);
+    if((packed >> 63u) == 0u)
+    {
+        int cus = 0;
+        if(hipDeviceGetAttribute(&cus, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
+           cus <= 0)
+            return {0u, 1u};
+        int xccs = 1;
+        if(hipDeviceGetAttribute(&xccs, hipDeviceAttributeNumberOfXccs, dev) != hipSuccess ||
+           xccs <= 0)
+            xccs = 1;
+        packed = (std::uint64_t{1} << 63u) |
+                 ((static_cast<std::uint64_t>(cus) & 0x7fffffffULL) << 32u) |
+                 static_cast<std::uint64_t>(xccs);
+        cache[dev].store(packed, std::memory_order_relaxed);
+    }
+    return {static_cast<std::uint32_t>((packed >> 32u) & 0x7fffffffULL),
+            static_cast<std::uint32_t>(packed & 0xffffffffULL)};
+}
+
+namespace detail {
+inline std::atomic<std::uint64_t>& fmha_fwd_test_topology_override_slot()
+{
+    static std::atomic<std::uint64_t> slot{0ull};
+    return slot;
+}
+} // namespace detail
+
+inline void ClearFmhaFwdTestTopologyOverride()
+{
+    detail::fmha_fwd_test_topology_override_slot().store(0ull, std::memory_order_release);
+}
+
+inline bool HasFmhaFwdTestTopologyOverride()
+{
+    return (detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire) >>
+            63u) != 0u;
+}
+
+// Bits [0..31]: num_xccs, bits [32..60]: num_cus, bits [61..62]: optional gfx125 arch override
+// (00 = query real is_gfx125_supported(), 10 = force false, 11 = force true), bit 63: active.
+inline void SetFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
+                                           std::uint32_t num_xccs,
+                                           std::optional<bool> gfx125_override = std::nullopt)
+{
+    if(num_cus == 0u || num_xccs == 0u)
+    {
+        ClearFmhaFwdTestTopologyOverride();
+        return;
+    }
+    const std::uint64_t arch_bits =
+        gfx125_override.has_value() ? (std::uint64_t{2u} | (*gfx125_override ? 1u : 0u)) : 0ull;
+    const std::uint64_t packed = (std::uint64_t{1} << 63u) | (arch_bits << 61u) |
+                                 ((static_cast<std::uint64_t>(num_cus) & 0x1fffffffULL) << 32u) |
+                                 static_cast<std::uint64_t>(num_xccs);
+    detail::fmha_fwd_test_topology_override_slot().store(packed, std::memory_order_release);
+}
+
+inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology()
+{
+    const std::uint64_t packed =
+        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    if((packed >> 63u) != 0u)
+    {
+        return {static_cast<std::uint32_t>((packed >> 32u) & 0x1fffffffULL),
+                static_cast<std::uint32_t>(packed & 0xffffffffULL)};
+    }
+    return get_num_cus_and_xccs();
+}
+
+inline bool IsFmhaFwdGfx125Supported()
+{
+    const std::uint64_t packed =
+        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    if((packed >> 63u) != 0u)
+    {
+        const std::uint64_t arch_bits = (packed >> 61u) & 0x3ull;
+        if((arch_bits & 0x2ull) != 0u)
+            return (arch_bits & 0x1ull) != 0u;
+    }
+    return is_gfx125_supported();
+}
+
+class ScopedFmhaFwdTestTopologyOverride
+{
+    public:
+    ScopedFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
+                                      std::uint32_t num_xccs,
+                                      std::optional<bool> gfx125_override = std::nullopt)
+        : prev_(detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire))
+    {
+        SetFmhaFwdTestTopologyOverride(num_cus, num_xccs, gfx125_override);
+    }
+    ~ScopedFmhaFwdTestTopologyOverride()
+    {
+        detail::fmha_fwd_test_topology_override_slot().store(prev_, std::memory_order_release);
+    }
+    ScopedFmhaFwdTestTopologyOverride(const ScopedFmhaFwdTestTopologyOverride&)            = delete;
+    ScopedFmhaFwdTestTopologyOverride& operator=(const ScopedFmhaFwdTestTopologyOverride&) = delete;
+
+    private:
+    std::uint64_t prev_;
+};
 
 } // namespace ck_tile
 

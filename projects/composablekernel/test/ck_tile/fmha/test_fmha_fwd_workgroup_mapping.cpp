@@ -543,4 +543,206 @@ TEST(FmhaFwdWorkgroupMapping, GlobalCausalAssumeSingleQTileBypassesThresholds)
     EXPECT_TRUE(any_diff);
 }
 
+template <FmhaFwdGroupWgpL2MultiWaveKind MultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None>
+void ExpectGroupWgpL2Bijection(index_t batch, index_t heads, index_t kv_heads, index_t q_tiles)
+{
+    FmhaFwdWorkgroupFeatures features{};
+    features.enable_256cu_wgp_l2 = true;
+    features.unrestricted_causal = true;
+    const index_t ratio          = heads / kv_heads;
+    const FmhaFwdWorkgroupGrid grid{heads, q_tiles, batch, 1, false};
+    ASSERT_TRUE((CanMapFmhaFwdGroupWgpL2<MultiWave>(features, grid, ratio)));
+
+    const index_t total = batch * heads * q_tiles;
+    std::vector<int> seen(static_cast<std::size_t>(total), 0);
+    for(index_t l = 0; l < total; ++l)
+    {
+        const auto block = PhysicalBlock(l, grid);
+        const auto out =
+            MapFmhaFwdWorkgroup<true, false, false, false, false, false, false, true, MultiWave>(
+                features, grid, block, 8, ratio);
+        ASSERT_GE(out.q_tile, 0);
+        ASSERT_LT(out.q_tile, q_tiles);
+        ASSERT_EQ(out.v_tile, 0);
+        ASSERT_GE(out.head, 0);
+        ASSERT_LT(out.head, heads);
+        ASSERT_GE(out.batch, 0);
+        ASSERT_LT(out.batch, batch);
+        const index_t flat = (out.batch * heads + out.head) * q_tiles + out.q_tile;
+        ++seen[static_cast<std::size_t>(flat)];
+    }
+    for(int count : seen)
+        EXPECT_EQ(count, 1);
+
+    if(total == 512)
+    {
+        // Co-resident WGP slots L and L + 256 must share the same (batch, kv_head) stream
+        // and pair complementary Q tiles (T >= 2) or complementary GQA halves (T == 1).
+        for(index_t l = 0; l < 256; ++l)
+        {
+            const auto first =
+                MapFmhaFwdWorkgroup<true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    true,
+                                    MultiWave>(features, grid, PhysicalBlock(l, grid), 8, ratio);
+            const auto second = MapFmhaFwdWorkgroup<true,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    true,
+                                                    MultiWave>(
+                features, grid, PhysicalBlock(l + 256, grid), 8, ratio);
+            EXPECT_EQ(first.batch, second.batch);
+            EXPECT_EQ(first.head / ratio, second.head / ratio);
+            if(q_tiles >= 2)
+            {
+                EXPECT_EQ(first.head, second.head);
+                EXPECT_EQ(first.q_tile + second.q_tile, q_tiles - 1);
+            }
+            else
+            {
+                EXPECT_EQ(second.head - first.head, ratio / 2);
+            }
+        }
+    }
+}
+
+TEST(FmhaFwdWorkgroupMapping, GroupWgpL2SingleAndMultiWaveBijectionsAndFallbacks)
+{
+    ExpectGroupWgpL2Bijection(1, 16, 2, 32);
+    ExpectGroupWgpL2Bijection(1, 16, 16, 32);
+    ExpectGroupWgpL2Bijection(4, 8, 2, 16);
+    ExpectGroupWgpL2Bijection(32, 16, 2, 1);
+    ExpectGroupWgpL2Bijection<FmhaFwdGroupWgpL2MultiWaveKind::D128SingleTileGqa>(64, 16, 2, 1);
+    ExpectGroupWgpL2Bijection<FmhaFwdGroupWgpL2MultiWaveKind::D192M128MultiTile>(4, 16, 16, 16);
+
+    // Non-256-CU topologies (e.g. 96-CU / 3-XCC) and finite windows must fall back to Path::Grid.
+    const FmhaFwdWorkgroupGrid grid{16, 32, 1, 1, false};
+    FmhaFwdWorkgroupFeatures disabled{};
+    disabled.enable_256cu_wgp_l2 = false;
+    disabled.unrestricted_causal = true;
+    FmhaFwdWorkgroupFeatures windowed{};
+    windowed.enable_256cu_wgp_l2 = true;
+    windowed.unrestricted_causal = false;
+    for(index_t l : {0, 1, 8, 255, 256, 511})
+    {
+        const auto block    = PhysicalBlock(l, grid);
+        const auto grid_ref = GridMapping<true>(grid, block);
+        const auto out_96cu =
+            MapFmhaFwdWorkgroup<true, false, false, false, false, false, false, true>(
+                disabled, grid, block, 3, 8);
+        const auto out_win =
+            MapFmhaFwdWorkgroup<true, false, false, false, false, false, false, true>(
+                windowed, grid, block, 8, 8);
+        EXPECT_EQ(out_96cu.q_tile, grid_ref.q_tile);
+        EXPECT_EQ(out_96cu.head, grid_ref.head);
+        EXPECT_EQ(out_96cu.batch, grid_ref.batch);
+        EXPECT_EQ(out_win.q_tile, grid_ref.q_tile);
+        EXPECT_EQ(out_win.head, grid_ref.head);
+        EXPECT_EQ(out_win.batch, grid_ref.batch);
+    }
+}
+
+TEST(FmhaFwdWorkgroupMapping, PersistentDoubleQHostAndDeviceMappingGridSweep)
+{
+    // Regression check for B=1, H=HKV=512 (R=1), q_tiles=2 (max_seqlen_q=256): compressed T=1
+    // with R=1 cannot pair in MapFmhaFwdGroupWgpL2Workgroup and must be rejected on host too.
+    EXPECT_FALSE(CanUseFmhaFwdPersistentDoubleQ(
+        true, 1, 512, 512, 256, 256, 128, 1, false, false, false, false, -1, 0));
+    // Group-mode per-sequence logical Q pointer (has_seqlen_q_ptr == true) must also reject
+    // persistent dual-Q compression, matching has_cu_seqlen_q_ptr == true.
+    EXPECT_TRUE(CanUseFmhaFwdPersistentDoubleQ(
+        true, 1, 64, 1, 2048, 2304, 128, 1, false, false, false, false, -1, 0));
+    EXPECT_FALSE(CanUseFmhaFwdPersistentDoubleQ(
+        true, 1, 64, 1, 2048, 2304, 128, 1, true, false, false, false, -1, 0));
+
+    const std::array<index_t, 11> values{{1, 2, 3, 4, 8, 16, 32, 64, 128, 256, 512}};
+    int admitted = 0;
+    for(index_t batch : values)
+        for(index_t hkv : values)
+            for(index_t r : values)
+            {
+                if(static_cast<long long>(hkv) * r > 1024)
+                    continue;
+                const index_t heads = hkv * r;
+                for(index_t q_tiles : values)
+                {
+                    const index_t max_q = q_tiles * 128;
+                    const index_t seq_k = max_q * batch;
+                    const bool ok       = CanUseFmhaFwdPersistentDoubleQ(true,
+                                                                   batch,
+                                                                   heads,
+                                                                   hkv,
+                                                                   max_q,
+                                                                   seq_k,
+                                                                   128,
+                                                                   1,
+                                                                   false,
+                                                                   false,
+                                                                   false,
+                                                                   false,
+                                                                   -1,
+                                                                   0);
+                    if(!ok)
+                        continue;
+                    ++admitted;
+                    EXPECT_FALSE(CanUseFmhaFwdPersistentDoubleQ(true,
+                                                                batch,
+                                                                heads,
+                                                                hkv,
+                                                                max_q,
+                                                                seq_k,
+                                                                128,
+                                                                1,
+                                                                true,
+                                                                false,
+                                                                false,
+                                                                false,
+                                                                -1,
+                                                                0));
+                    const index_t half_q = q_tiles / 2;
+                    FmhaFwdWorkgroupFeatures features{};
+                    features.enable_256cu_wgp_l2 = true;
+                    features.unrestricted_causal = true;
+                    const FmhaFwdWorkgroupGrid grid{heads, half_q, batch, 1, false};
+                    ASSERT_TRUE(CanMapFmhaFwdGroupWgpL2(features, grid, r));
+
+                    std::vector<int> full_seen(static_cast<std::size_t>(batch * heads * q_tiles),
+                                               0);
+                    for(index_t l = 0; l < 512; ++l)
+                    {
+                        const auto mapped =
+                            MapFmhaFwdWorkgroup<true,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                true>(features, grid, PhysicalBlock(l, grid), 8, r);
+                        const index_t q_hi = 2 * half_q - 1 - mapped.q_tile;
+                        const index_t q_lo = mapped.q_tile;
+                        ASSERT_LT(q_lo, half_q);
+                        ASSERT_GE(q_hi, half_q);
+                        ASSERT_LT(q_hi, q_tiles);
+                        ++full_seen[static_cast<std::size_t>(
+                            (mapped.batch * heads + mapped.head) * q_tiles + q_hi)];
+                        ++full_seen[static_cast<std::size_t>(
+                            (mapped.batch * heads + mapped.head) * q_tiles + q_lo)];
+                    }
+                    for(int count : full_seen)
+                        EXPECT_EQ(count, 1);
+                }
+            }
+    EXPECT_GT(admitted, 0);
+}
+
 } // namespace
