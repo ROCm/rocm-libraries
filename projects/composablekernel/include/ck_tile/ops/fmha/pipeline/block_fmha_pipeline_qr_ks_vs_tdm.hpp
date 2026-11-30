@@ -960,6 +960,37 @@ struct BlockFmhaPipelineQRKSVSTdm
         }
     }
 
+    // fp32 P -> PDataType. The PK8 fp8 cast lives here, not in cast_tile: cast_tile is shared
+    // (e.g. mx gemm fp8 C) and its numerics must not change.
+    template <typename Tile>
+    CK_TILE_DEVICE static auto CastPToFp8(const Tile& in)
+    {
+#if defined(__gfx1250__) && !defined(__gfx1250_strict__) && CK_TILE_USE_OCP_FP8
+        if constexpr((std::is_same_v<PDataType, fp8_t> || std::is_same_v<PDataType, bf8_t>) &&
+                     std::is_same_v<typename Tile::DataType, float> &&
+                     Tile::get_thread_buffer_size() % 8 == 0)
+        {
+            // One V_CVT_SCALEF32_PK8_*_F32 per 8 elements, against two V_CVT_PK_*_F32 per 4.
+            // The instruction scales by exponent(S1), so 1.0f is the plain cast.
+            using vec_t = array<PDataType, 8>;
+            auto out    = make_static_distributed_tensor<PDataType>(Tile::get_tile_distribution());
+            static_for<0, Tile::get_thread_buffer_size() / 8, 1>{}([&](auto i) {
+                const auto src = in.get_thread_buffer().template get_as<fp32x8_t>(number<i>{});
+                out.get_thread_buffer().template set_as<vec_t>(
+                    number<i>{},
+                    bit_cast<vec_t>(
+                        ck_tile::impl::cast_to_f8x8_scaled<numeric_traits<PDataType>::f8_interpret>(
+                            src, 1.0f)));
+            });
+            return out;
+        }
+        else
+#endif
+        {
+            return cast_tile<PDataType>(in);
+        }
+    }
+
     // Re-pack gemm_0 C into gemm_1 A: C is M-outer (MIter,KIter), A is K-outer.
     // Lanes already align (NWarp==1), so this is an in-thread block reorder;
     // identity when MIterPerWarp==1.
@@ -987,7 +1018,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         }
         else
         {
-            const auto p_src        = cast_tile<PDataType>(p_compute);
+            const auto p_src        = CastPToFp8(p_compute);
             constexpr index_t kPBuf = decltype(p_src)::get_thread_buffer_size();
             constexpr index_t kPSub = kPBuf / (kPMI * kPKI);
             using p_bulk_t          = array<PDataType, kPSub>;
@@ -1062,7 +1093,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             static_assert(decltype(p_band)::get_thread_buffer_size() * kPMI ==
                           PComputeTensor::get_thread_buffer_size());
 
-            const auto p_src        = cast_tile<PDataType>(p_band);
+            const auto p_src        = CastPToFp8(p_band);
             constexpr index_t kPSub = decltype(p_src)::get_thread_buffer_size() / kPKI;
             using p_bulk_t          = array<PDataType, kPSub>;
             static_for<0, kPKI, 1>{}([&](auto ki) {
