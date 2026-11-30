@@ -413,14 +413,15 @@ void check_validator()
                   "gfx950",
                   "prefetch_global_regs is not supported with async_dma: the direct "
                   "global->LDS ping-pong has its own K loop"));
+    /* Together with unroll_k it builds the overlapped two-buffer K loop, so
+     * the pair is accepted (Python is_valid_wgrad_spec gives (True, "ok")). */
     s = spec(dense());
     s.streamk = "off";
     s.unroll_k = true;
     s.prefetch_global_regs = true;
-    CHECK(rejects(s,
-                  "gfx950",
-                  "prefetch_global_regs is not supported with unroll_k: the "
-                  "double-buffered K loop has its own prefetch"));
+    if(!valid(s, "gfx950"))
+        fprintf(stderr, "  unexpected reject: %s\n", why);
+    CHECK(valid(s, "gfx950"));
     s = spec(dense());
     s.streamk = "off";
     s.prefetch_addr = true;
