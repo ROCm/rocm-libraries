@@ -18,10 +18,25 @@
 // --gtest_filter=*smoke* (test/therock/test_hipblaslt.py). The test names
 // below carry the `smoke` token so this fast, host-only guard runs on the PR
 // gate, not only in the full/nightly lane.
+//
+// The ROCM-34389 Monitor* cases drive the real monitor on GPU 0. This file
+// overrides two AMD-SMI calls for the whole binary; they forward to AMD-SMI
+// unless a death-test child sets g_injectApuAnswers.
 
 #include "efficiency_monitor.hpp"
 
 #include <gtest/gtest.h>
+#include <hip/hip_runtime.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <thread>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 // isAmdsmiTelemetryUnavailable()/decideBdfMatch() and the AMD-SMI status enum
 // they classify are only declared under !_WIN32 (efficiency_monitor.hpp
@@ -174,6 +189,109 @@ namespace
         uint64_t hz = 0;
         EXPECT_FALSE(currentClockHz(makeFrequencies(/*numSupported=*/3, /*current=*/3), hz));
         EXPECT_EQ(hz, 0u);
+    }
+
+    // AMD-SMI answers an APU gives, injected into the death-test child only.
+    enum ApuAnswer : int
+    {
+        kZeroXcds        = 1, // amdsmi_get_gpu_xcd_counter(): success, 0
+        kPowerGatedClock = 2, // amdsmi_get_clk_freq(): success, current == (uint32_t)-1
+    };
+    std::atomic<int> g_injectApuAnswers{0};
+
+    template <typename Fn>
+    Fn realAmdsmi(const char* name)
+    {
+        return reinterpret_cast<Fn>(dlsym(RTLD_NEXT, name));
+    }
+} // namespace
+
+extern "C" amdsmi_status_t amdsmi_get_gpu_xcd_counter(amdsmi_processor_handle processor_handle,
+                                                      uint16_t*               xcd_count)
+{
+    static auto real
+        = realAmdsmi<decltype(&amdsmi_get_gpu_xcd_counter)>("amdsmi_get_gpu_xcd_counter");
+    if(g_injectApuAnswers & kZeroXcds)
+    {
+        *xcd_count = 0;
+        return AMDSMI_STATUS_SUCCESS;
+    }
+    return real(processor_handle, xcd_count);
+}
+
+extern "C" amdsmi_status_t amdsmi_get_clk_freq(amdsmi_processor_handle processor_handle,
+                                               amdsmi_clk_type_t       clk_type,
+                                               amdsmi_frequencies_t*   f)
+{
+    static auto     real   = realAmdsmi<decltype(&amdsmi_get_clk_freq)>("amdsmi_get_clk_freq");
+    amdsmi_status_t status = real(processor_handle, clk_type, f);
+    if(status == AMDSMI_STATUS_SUCCESS && (g_injectApuAnswers & kPowerGatedClock))
+        f->current = UINT32_MAX;
+    return status;
+}
+
+namespace
+{
+    constexpr int kChildPassed      = 0;
+    constexpr int kChildNoAmdsmi    = 2;
+    constexpr int kChildNotEnabled  = 3;
+    constexpr int kChildNoSysclkXcd = 4;
+
+    // Samples clocks around a short sleep on GPU 0 and reads every report
+    // value, as hipblaslt-bench does with HIPBLASLT_BENCH_FREQ and
+    // HIPBLASLT_BENCH_FREQ_ALL. Before the ROCM-34389 fix, kZeroXcds crashed
+    // in getLowestAverageSYSCLK() and kPowerGatedClock crashed in collect().
+    [[noreturn]] void runMonitorChild(int answers)
+    {
+        setenv("HIPBLASLT_BENCH_FREQ", "1", 1);
+        g_injectApuAnswers = answers;
+        auto monitor       = EfficiencyMonitor::create();
+        if(!monitor->enabled())
+            std::_Exit(kChildNotEnabled);
+        try
+        {
+            monitor->setDeviceId(0);
+        }
+        catch(const std::exception&)
+        {
+            std::_Exit(kChildNoAmdsmi);
+        }
+        monitor->start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        monitor->stop();
+        if(monitor->getAllAverageSYSCLK().empty() || monitor->getAllMedianSYSCLK().empty())
+            std::_Exit(kChildNoSysclkXcd);
+        volatile double sink = monitor->getLowestAverageSYSCLK() + monitor->getLowestMedianSYSCLK()
+                               + monitor->getAverageMEMCLK() + monitor->getMedianMEMCLK();
+        (void)sink;
+        std::_Exit(kChildPassed);
+    }
+
+    void expectMonitorSurvives(int answers)
+    {
+        int count = 0;
+        if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
+            GTEST_SKIP() << "No GPU available";
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+        bool noAmdsmi   = false;
+        auto passOrSkip = [&noAmdsmi](int status) {
+            noAmdsmi = ::testing::ExitedWithCode(kChildNoAmdsmi)(status);
+            return noAmdsmi || ::testing::ExitedWithCode(kChildPassed)(status);
+        };
+        EXPECT_EXIT(runMonitorChild(answers), passOrSkip, "");
+        if(noAmdsmi)
+            GTEST_SKIP() << "AMD-SMI or HIP could not open GPU 0 for clock monitoring";
+    }
+
+    TEST(EfficiencyMonitorSmoke, smoke_MonitorSurvivesZeroXcds)
+    {
+        expectMonitorSurvives(kZeroXcds);
+    }
+
+    TEST(EfficiencyMonitorSmoke, smoke_MonitorSurvivesPowerGatedClocks)
+    {
+        expectMonitorSurvives(kPowerGatedClock);
     }
 } // namespace
 #endif // !_WIN32
