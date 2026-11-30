@@ -8,15 +8,18 @@ workspace stores it emits."""
 import re
 
 import pytest
+from rocisa.enum import CacheScope
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import validParameters
-from tensilelite.Components.TDMStoreInst import TDM_TILE_DIM_MAX, storesWorkspace, tdmStoreBlocks, tdmStoreLdsBytes, \
-  tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreWorkspaceRejectReason, tdmStoreWorkspaceVectorRejectReason
+from tensilelite.Components.TDMStoreInst import TDM_TILE_DIM_MAX, storesWorkspace, tdmStoreBlocks, \
+  tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreRejectReason, tdmStoreSinglePath, \
+  tdmStoreWorkspaceRejectReason, tdmStoreWorkspaceVectorRejectReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
-from test_TDMStoreInst import _ADAPTIVE, _FLUSH_BARRIER, _MT128, _VECTOR_WIDTHS, _emit_asm, _kernel, _state, _stores
+from test_TDMStoreInst import _ADAPTIVE, _FLUSH_BARRIER, _MT128, _VECTOR_WIDTHS, _code, _emit_asm, _kernel, _state, \
+  _stores
 
 pytestmark = pytest.mark.unit
 
@@ -92,6 +95,9 @@ _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
   ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, _DATA_PARALLEL),
   (dict(_STREAMK, GlobalSplitUAlgorithm="MultipleBufferSingleKernel"), _STREAMK_COPY),
   (dict(_STREAMK, AdaptiveGemmGSUA=1), _STREAMK_COPY),
+  (dict(_STREAMK, CompactLoopStore=True),
+   "TDMStoreWorkspace does not support CompactLoopStore in a StreamK kernel, which stores its partial tiles in a "
+   "runtime loop"),
   ({"GlobalSplitU": 1}, _GSU),
   ({"GlobalSplitU": 0}, _GSU),
   ({"GlobalSplitUAlgorithm": "SingleBuffer"}, _ATOMIC % "SingleBuffer"),
@@ -129,7 +135,8 @@ def test_rejects_what_it_does_not_cover(overrides, reason):
 ], ids=["mb_dynamic", "mb_static", "streamk"])
 def test_accepts_adaptive_gemm(overrides):
   """The workspace stores do not depend on AdaptiveGemm, which only shapes the store-width cascade: the MultipleBuffer
-  store and the StreamK copy are one TDM block either way. So TDMStoreWorkspace takes AdaptiveGemm=1."""
+  store and the StreamK copy are one TDM block either way, and the StreamK partial tiles have emitters of their own.
+  So TDMStoreWorkspace takes AdaptiveGemm=1."""
   assert tdmStoreWorkspaceRejectReason(_workspaceState(AdaptiveGemm=1, **overrides)) is None
 
 
@@ -255,10 +262,11 @@ def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, ca
 def test_streamk_parallel_reduction_copy_stores_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys,
                                                                      tdmInst, fenced):
   """StreamK 3 with TDMStoreWorkspace alone: the parallel-reduction copy, MB, is one TDM block in place of its cascade,
-  with no buffer_store to SrdD left in it, and no other store goes through the TDM block. The next tile reuses the
-  staged LDS, so the copy's flush waits for its store, and it fences the staged tile as the persistent tile handoff
-  needs: with TDM loads the handoff ends with a barrier and the flush adds none; without them a StaticGrid handoff has
-  none, and the flush keeps its own after the wait."""
+  with no buffer_store to SrdD left in it, and no other store block goes through the TDM block; the partial tiles,
+  which store through TDM as well, lie under label_GW_Partials outside every block. The next tile reuses the staged
+  LDS, so the copy's flush waits for its store, and it fences the staged tile as the persistent tile handoff needs:
+  with TDM loads the handoff ends with a barrier and the flush adds none; without them a StaticGrid handoff has none,
+  and the flush keeps its own after the wait."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreWorkspace=True, TDMInst=tdmInst, StreamK=3)
   assert sol.get("Valid"), capsys.readouterr().out
   stores = _stores(asm)
@@ -276,6 +284,36 @@ def test_streamk_parallel_reduction_copy_stores_through_the_tdm_block(gp_gfx1250
 
 
 _STORE_WAIT = re.compile(r"^\s*s_wait_tensorcnt\b[^\n]*//\s*wait for the TDM store\s*$", re.M)
+
+
+def test_partial_tile_store_takes_device_scope():
+  """A workgroup on another CU reads the partial tile, so its TDM store takes device scope at least, as the
+  buffer_store it replaces does through forceCoherentNonTemporal."""
+  mods = tdmStoreCoherentModifiers({"HasTHModifier": True}, {"NonTemporalWS": 0}, "WS")
+  assert mods.isStore and mods.scope == CacheScope.SCOPE_DEV
+
+
+_PARTIAL_STORE = r"^\s*buffer_store\S* [^\n]*sgprSrdWS"
+
+
+def test_streamk_partial_tiles_store_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """StreamK 3 with TDMStoreWorkspace: each wave stages its part of a partial tile in LDS and stores it with one
+  tensor_store_from_lds, so no buffer_store to SrdWS is left, and the store's wait comes before the release fence and
+  the barrier that publish the tile. The flag store goes through its own SRD, not SrdWS."""
+  off, offAsm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMInst=0, StreamK=3)
+  assert off.get("Valid") and re.search(_PARTIAL_STORE, offAsm, re.M), capsys.readouterr().out
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreWorkspace=True, TDMInst=0, StreamK=3)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert not re.search(_PARTIAL_STORE, asm, re.M)
+  raw = asm.splitlines()
+  lines = list(map(_code, raw))
+  publishes = [i for i, line in enumerate(raw) if "store all data before setting flag" in line]
+  assert publishes
+  for publish in publishes:
+    store = max(i for i in range(publish) if lines[i].startswith("tensor_store_from_lds"))
+    wait = next(i for i in range(store, publish) if lines[i].startswith("s_wait_tensorcnt"))
+    release = next((i for i in range(wait, publish) if lines[i].startswith("global_wb")), publish)
+    assert store < wait < release <= publish, (raw[store], raw[wait], raw[publish])
 
 
 def test_adaptive_gemm_keeps_the_workspace_store_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):

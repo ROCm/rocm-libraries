@@ -536,13 +536,17 @@ def _emit_asm(gfx1250_iim, assembler, mi=None, **overrides):
 # The store blocks of a GlobalSplitU=1 kernel are labelled by write path: GSU1 stores D directly,
 # MB copies the GSU>1 partials to the workspace and OptNLL_MB is the store of the optimized NLL.
 _LABEL = re.compile(r"^label_GW_B(\d)_FD0_VW(\d+)_(\w+?)_(Then|NonEdge):")
+# The partial tiles of a StreamK kernel and the end of the global write follow the last store block.
+_CLOSE = re.compile(r"^label_GW_(Partials|End)\w*:")
 _STORE = re.compile(r"^\s*buffer_store\S* ")
 _STORE_D = re.compile(r"^\s*buffer_store\S* [^\n]*s\[sgprSrdD:")
 
 
 def _stores(asm):
   """{(path, beta): Then vector widths, slots of the TDM stores of the Then blocks, NonEdge label, TDM stores
-  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}."""
+  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}. A block ends at the next one
+  or at a label_GW_Partials* or label_GW_End* label, so the stores after those, such as a partial tile's, count in
+  no block."""
   paths = defaultdict(lambda: {"then": [], "tdm": [], "nonEdge": False, "nonEdgeTdm": 0, "nonEdgeBuffer": 0,
                                "buffer": 0, "stores": 0})
   block = part = None
@@ -554,6 +558,8 @@ def _stores(asm):
         block["then"].append(slot)
       else:
         block["nonEdge"] = True
+    elif _CLOSE.match(line):
+      block = part = None
     elif block is not None and "tensor_store_from_lds " in line:
       if part == "Then":
         block["tdm"].append(slot)

@@ -1336,9 +1336,10 @@ validParameters = { # we need to make sure this matches develop
     # Off by default.
     "TDMStoreInst": [False, True],
     # Store the fp32 GSU slices of the MultipleBuffer workspace, which the PostGSU kernel reduces,
-    # through the TDM block of TDMStoreInst in place of buffer_store (Components/TDMStoreInst.py).
-    # gfx1250 only. Independent of TDMStoreInst. The other workspace writes keep buffer_store, and a
-    # solution without a MultipleBuffer workspace write is rejected. Off by default.
+    # through the TDM block of TDMStoreInst in place of buffer_store (Components/TDMStoreInst.py),
+    # and the StreamK partial tiles with one tensor_store_from_lds per wave. gfx1250 only.
+    # Independent of TDMStoreInst. The other workspace writes keep buffer_store, and a solution
+    # without one of these writes is rejected. Off by default.
     "TDMStoreWorkspace": [False, True],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name
