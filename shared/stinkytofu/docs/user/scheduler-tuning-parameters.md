@@ -73,6 +73,11 @@ the longest run of back-to-back ds_loads exceeds what a full queue hides,
 shorten the run, is not changed. Barriers, prefetches and `tensor_load_to_lds` keep their own
 schedule, and the loop-head deferral wins.
 
+The wait of a before barrier whose exclusive-overlap placement was resolved (`gap` or
+`proportional`) is not a queue reset: no stall in front of it is long enough to drain the queue,
+so it keeps the queue and starts no fill. The wait of an after barrier still resets, because its
+drain was dropped and the stall in front of it is expected.
+
 ```
 cover = cycles until the pipe has run everything queued
 if cover >= N, or the queue is full:   issue the next ds_load / filler / tensor_load

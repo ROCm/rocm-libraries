@@ -748,6 +748,12 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // before stages; it can keep the last ds_load's issue floor, but cannot also
     // promise this barrier's drain.
     std::unordered_set<const StinkyInstruction*> barrierDrainDropped_;
+    // Before barriers whose exclusive-overlap placement was resolved (gap or proportional).
+    // A before barrier wait is not preceded by the long stall the queue-reset model assumes
+    // (the tensor_load it fences was issued an iteration earlier), so issuing it keeps the WMMA
+    // queue instead of resetting and refilling it. After barriers are not listed: their drain
+    // is dropped, so the stall in front of them is expected and the reset stays.
+    std::unordered_set<const StinkyInstruction*> beforeOverlapBarriers_;
     // The drain the pacer keeps in front of `barrier`: its planned B, or the ds credit lifetime in
     // WMMA windows for a barrier with no after threshold.
     int barrierDrain(const StinkyInstruction& barrier) const {
@@ -2926,7 +2932,10 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
         }
         if (barrier) {
             modelInstIssue(*barrier->inst);
-            const bool queueReset = isBarrierWait(*barrier->inst);
+            // A before barrier whose overlap placement was resolved keeps the queue: nothing in
+            // front of it stalls long enough to drain it.
+            const bool queueReset =
+                isBarrierWait(*barrier->inst) && beforeOverlapBarriers_.count(barrier->inst) == 0;
             // The stall in front of a barrier wait (s_wait_dscnt / s_wait_tensorcnt, not simulated)
             // lets the queued WMMAs finish: take the WMMA queue as empty.
             if (queueReset) resetActiveWindow();
@@ -3328,6 +3337,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     barrierDsLoadCounts_.clear();
     barrierDrainWmmas_.clear();
     barrierDrainDropped_.clear();
+    beforeOverlapBarriers_.clear();
     if (hasWMMAInRegion_) {
         // Layer 1/3 (base merge):
         // Build one threshold map from two independent estimators:
@@ -3706,6 +3716,11 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                             requireOverlapOrdering(tensorLoad, dsLoad);
                     }
                     layer2BarrierOverlapCandidates_.push_back(std::move(overlapCandidate));
+
+                    // Gap and proportional both resolve the overlap: the before barrier keeps
+                    // the WMMA queue when its wait issues (see beforeOverlapBarriers_).
+                    for (StinkyInstruction* barrierBefore : beforeGroup.barriers)
+                        beforeOverlapBarriers_.insert(barrierBefore);
 
                     const bool demandFits =
                         totalNeeded + separationSlack < totalWmma &&
