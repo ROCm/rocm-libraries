@@ -60,10 +60,11 @@ engine:
   # AICK-2545: the trained gfx942 kernel ranker (L2), installed by `uhd_gen promote` (other arches
   # keep native). It ranks this catalog, so retrain it when the catalog's kernels change. The engine
   # predictor (L1, `predict_engine`, dca6eadf) estimates the engine under the L2's pick, and its
-  # selector revision digests the L2 and the pack-time rocKE code objects: retrain it (`uhd_gen
-  # generate --role predict_engine`, then `uhd_gen promote --role predict_engine`; uhd_gen README
-  # "Regenerating a shipped model") whenever the L2, the catalog, rocKE's code objects or the
-  # compiler change.
+  # selector revision digests the L2 and the code identity of the pack-time rocKE kernels:
+  # retrain it (`uhd_gen generate --role predict_engine`, then `uhd_gen promote --role
+  # predict_engine`; uhd_gen README "Regenerating a shipped model") whenever the L2, the catalog
+  # or the kernels' code change. A compiler bump within one LLVM flavor moves only its codegen
+  # revision, which the runtime accepts with a warning.
   heuristics:
     sort_kernel_catalog:
       gfx942: [ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8]

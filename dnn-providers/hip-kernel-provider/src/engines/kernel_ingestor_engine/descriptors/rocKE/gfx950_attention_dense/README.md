@@ -50,15 +50,17 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   (`heuristic.uhd.json` in git, `model.bin` in DVC). It estimates the engine's TFLOPS on a
   graph, measured under the L2's pick, so engine selection can compare this engine with the
   others. It records the selector revision of the build it was trained on, and that
-  revision digests the rankers and the rocKE code objects compiled at pack time: whenever
-  the L2, the KDP, rocKE's code objects or the compiler (COMGR) that packs them changes,
-  retrain the L1 on a build of the new source with hipDNN's UHD tooling: `python -m uhd_gen
+  revision digests the rankers and the code identity of every rocKE kernel packed at build
+  time: whenever the L2, the KDP or the kernels' code changes, retrain the L1 on a build of
+  the new source, after the L2, with hipDNN's UHD tooling: `python -m uhd_gen
   generate` with `--role predict_engine --arch gfx950`, then `python -m uhd_gen promote
   --role predict_engine --arch gfx950` into this bundle
   (`projects/hipdnn/tools/uhd_gen/README.md`, "Regenerating a shipped model"; the
   `hipdnn-uhd` skill under `projects/hipdnn/tools/ai/skills` walks the same steps). Until
   then the runtime refuses it (the engine reports no estimate) and the
-  `TestShippedEnginePredictors` census fails.
+  `TestShippedEnginePredictors` census fails. A compiler bump within one LLVM flavor only
+  rebuilds the code objects, which moves the L1's codegen revision instead: the runtime still
+  binds it and logs a warning.
 - **The native symbol reads the problem.** `preferredTile()` picks a tile from head size,
   mask and `seqlen_q`, and candidates are ranked by closeness to it, with the historical
   ascending `(block_m, block_n)` order as the tie-break. It is no longer a fixed
