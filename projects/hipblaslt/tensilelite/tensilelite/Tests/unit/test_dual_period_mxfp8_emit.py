@@ -932,6 +932,44 @@ def drain_6x6_src():
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2))
 
 
+# Library sols 30 (MIWT 4x14 MIWG 2x2) and 58 (MIWT 8x6 MIWG 1x4): one
+# partition has no reads of its own, which once left another partition's B
+# loads with no barrier. They still build half-disjoint on the current path.
+@pytest.fixture(scope="module", params=[(16, 16, 128, 1, 1, 4, 14, 2, 2),
+                                        (16, 16, 128, 1, 1, 8, 6, 1, 4)],
+                ids=["sol30", "sol58"])
+def idle_partition_src(request):
+    return _emit_dual_period_kernel(mi=request.param)
+
+
+def test_idle_partition_b_loads_follow_a_drain_and_barrier_after_their_reads(
+        idle_partition_src):
+    """Each B MT=n+2 load comes after lgkmcnt(0) and s_barrier, in that order,
+    behind every read in its body of the MT n tile it overwrites."""
+    bodies = _mainloop_lines(idle_partition_src)
+    checked = 0
+    for cell in ("C0", "C1"):
+        start = next(i for i, ln in enumerate(bodies) if f"MAINLOOP_{cell} start" in ln)
+        end = next(i for i, ln in enumerate(bodies) if f"MAINLOOP_{cell} end" in ln)
+        lastRead, drained, synced = {}, set(), set()
+        for ln in bodies[start:end]:
+            code = ln.split("//")[0].strip()
+            read = re.search(r"// B MT=n tile=(\d+) ", ln)
+            load = re.search(r"// B MT=n\+2 tile=(\d+) ", ln)
+            if code.startswith("ds_read") and read:
+                lastRead[read.group(1)] = True
+                drained.discard(read.group(1))
+                synced.discard(read.group(1))
+            elif code.startswith("s_waitcnt lgkmcnt(0)"):
+                drained |= set(lastRead)
+            elif code.startswith("s_barrier"):
+                synced |= drained
+            elif code.startswith("buffer_load") and load and load.group(1) in lastRead:
+                assert load.group(1) in synced, f"{cell}: {ln.strip()}"
+                checked += 1
+    assert checked
+
+
 @pytest.fixture(scope="module", params=["8x4", "8x10", "6x4"])
 def exit_src(request, dual_src, balanced_8x10, spill_6x4_src):
     return {"8x4": dual_src, "8x10": balanced_8x10[0], "6x4": spill_6x4_src}[request.param]
