@@ -155,11 +155,9 @@ static int cluster_splits(const fmha_fwd_splitkv_args& a)
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)
         return a.num_splits;
-    // the split counters are per head group, so the group's rows must be one tile
     return a.split_counters_ptr != nullptr && max_cluster == k_::kMaxClusterSplits &&
                    a.num_splits % max_cluster == 0 &&
-                   a.num_splits / max_cluster <= k_::kMaxClusterSplits &&
-                   a.nhead_q / a.nhead_k <= k_::FmhaPipeline::kM0
+                   a.num_splits / max_cluster <= k_::kMaxClusterSplits
                ? max_cluster
                : 0;
 #else
@@ -1188,8 +1186,8 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
             # 128-key tile is the only one generated, e.g. through the instance filter.
             return {
                 #                      bm0, bn0, bk0, bn1, bk1,
-                "128": [FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(f"{num_rows} <= 16"), "qr_tdm_pingpong"),
-                        FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(f"{num_rows} <= 16"), "qr_tdm_pingpong")],
+                "128": [FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_pingpong"),
+                        FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(), "qr_tdm_pingpong")],
             }  # fmt: skip
         else:
             return None

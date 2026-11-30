@@ -347,9 +347,10 @@ struct FmhaFwdSplitKVKernel
         // Splits of a cluster when the tile has several of them (the SeveralClusters entry):
         // kMaxClusterSplits, and num_splits is a multiple of it. 0: one cluster.
         ck_tile::index_t group_splits = 0;
-        // Several clusters only. counters_ptr: one int32 per (batch, grid y, split of a cluster),
-        // zero before the launch, which leaves them zero; launches that share them must not
-        // overlap. counter_heads: the grid's y.
+        // Several clusters only. counters_ptr: one int32 per (batch, grid y, m tile, split of a
+        // cluster), which fits in batch * nhead_q * kMaxClusterSplits; zero before the launch,
+        // which leaves them zero; launches that share them must not overlap. counter_heads: the
+        // grid's y.
         int32_t* counters_ptr          = nullptr;
         ck_tile::index_t counter_heads = 0;
     };
@@ -1560,8 +1561,10 @@ struct FmhaFwdSplitKVKernel
                         kargs.nhead_ratio_qk,
                         kargs.hdim_v,
                         kargs.combine.counters_ptr +
-                            (static_cast<long_index_t>(i_batch) * kargs.combine.counter_heads +
-                             i_nhead) *
+                            ((static_cast<long_index_t>(i_batch) * kargs.combine.counter_heads +
+                              i_nhead) *
+                                 (gridDim.x / kargs.num_splits) +
+                             i_tile_m) *
                                 kMaxClusterSplits,
                         smem_ptr);
                 else

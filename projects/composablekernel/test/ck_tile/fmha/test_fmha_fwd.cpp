@@ -3841,6 +3841,7 @@ struct VectorizedKVCase
     int pack_gqa = 1;
     bool lse     = true;
     int rerun    = 0; // reruns on NaN outputs and workspace, each bitwise equal to the first
+    int nhead    = 16;
 };
 
 static VectorizedKVCase VectorizedKV(std::string name,
@@ -3922,6 +3923,17 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         With(VectorizedKV("diff_ctx129_ns3", 1, 1, {129}, 3, no_mask), diff_linear),
         With(VectorizedKV("diff_b4_ns8_swa", 4, 1, b4, 8, swa), diff_linear),
         With(VectorizedKV("diff_hk2_ns3", 2, 2, {2049, 3000}, 3, no_mask), diff_linear),
+        // head groups over one 16-row tile: several m tiles a kv head, the last one partial
+        // for 34 and 40 heads; 32 splits of 20000 keys take two clusters a tile
+        With(VectorizedKV("gqa32_ns3", 2, 1, {65, 3000}, 3, no_mask),
+             [](auto& c) { c.nhead = 32; }),
+        With(VectorizedKV("gqa48_ns16_swa", 3, 1, {1000, 77, 3}, 16, swa),
+             [](auto& c) { c.nhead = 48; }),
+        With(VectorizedKV("gqa40_ns1", 2, 1, {65, 200}, 1, no_mask), [](auto& c) { c.nhead = 40; }),
+        With(VectorizedKV("gqa64_hk2_ns32", 1, 2, {20000}, 32, no_mask),
+             [](auto& c) { c.nhead = 128; }),
+        With(VectorizedKV("gqa34_hk2_ns0_swa", 2, 2, {5000, 9000}, 0, swa),
+             [](auto& c) { c.nhead = 68; }),
     };
 }
 
@@ -3949,7 +3961,7 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
     const auto result = fmha_fwd_run<DataTypeConfig>(
         mode_enum::batch,
         c.batch,
-        16, // nhead
+        c.nhead,
         c.nhead_k,
         {1},
         c.seqlen_k,
@@ -4191,7 +4203,6 @@ static std::vector<VectorizedKVRejectCase> VectorizedKVRejectCases()
         {"R12_bias", [](auto& traits, auto&) { traits.bias_type = bias_enum::elementwise_bias; }},
         {"R12_squant", [](auto& traits, auto&) { traits.do_fp8_static_quant = true; }},
         {"R12_col_v", [](auto& traits, auto&) { traits.is_v_rowmajor = false; }},
-        {"R12_32_rows", [](auto&, auto& args) { args.nhead_q = 32; }},
         // a linear request on a page-64 table finds no vectorized kernel either
         {"R13_linear",
          [](auto& traits, auto&) { traits.kv_memory_layout = Layout::LINEAR_LAYOUT; }},

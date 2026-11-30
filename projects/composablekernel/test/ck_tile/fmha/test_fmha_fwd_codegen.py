@@ -3402,12 +3402,20 @@ class SplitKVDecodeDispatch(unittest.TestCase):
                     kernel.F_pipeline.F_sink,
                     kernel.F_pipeline.F_bias,
                     kernel.F_pipeline.F_logits,
-                    kernel.F_pipeline.F_pagedkv,
                 ),
-                ("f", "no", "f", "f"),
+                ("f", "no", "f"),
                 kernel.filename,
             )
-            self.assertIn("<= 16", str(kernel.F_tile.F_constraint), kernel.filename)
+            if kernel.F_dtype == "fp8bf16":
+                # fp8bf16 has no other d128 split-KV tile: larger head groups take
+                # several 16-row tiles, and the paged instances read the vectorized
+                # layout.
+                self.assertNotIn(
+                    "<= 16", str(kernel.F_tile.F_constraint), kernel.filename
+                )
+            else:
+                self.assertEqual(kernel.F_pipeline.F_pagedkv, "f", kernel.filename)
+                self.assertIn("<= 16", str(kernel.F_tile.F_constraint), kernel.filename)
         # Dispatch takes the first hit in emission order: rows 17 and up fall
         # through to the b64 qr_tdm entries behind the 16-row ones.
         for dtype in ("fp16", "bf16"):
