@@ -131,6 +131,8 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     errors: list[str] = []
     if req.op != "batchnorm":
         errors.append(f"unsupported op {req.op!r}")
+    if not isinstance(req.training, bool):
+        errors.append(f"training must be a bool, got {type(req.training).__name__}")
     for field in ("n", "c", "h", "w"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
@@ -162,7 +164,7 @@ def _make_spec(
         block_size=block_size,
         vec=vec,
         dtype=dtype,
-        training=bool(req.training),
+        training=req.training,
         channels_per_block=channels_per_block,
         n_groups=n_groups,
         fast_reduce=fast_reduce,
@@ -434,7 +436,7 @@ def _make_dynamic_candidate(
             block_size=block_size,
             vec=vec,
             dtype=dtype,
-            training=bool(req.training),
+            training=req.training,
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,

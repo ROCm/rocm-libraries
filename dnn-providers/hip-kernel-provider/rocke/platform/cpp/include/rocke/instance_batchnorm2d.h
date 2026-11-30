@@ -110,7 +110,9 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
 rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
                                                 const rocke_batchnorm2d_spec_t* spec);
 
-/* batchnorm2d_grid(c, spec) -> (x, y, z). Returns (c, 1, 1). */
+/* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
+ * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
+ * channels (1, the default, is one CTA per channel). */
 rocke_status_t
     rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
 
