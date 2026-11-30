@@ -1816,6 +1816,30 @@ def make_d_descriptor_addr64(
     ).transform(*transforms)
 
 
+#: Element byte width for addr64's i64 tile-origin byte-offset math, shared
+#: by fwd/wgrad/dgrad (previously three independent copies of this literal
+#: dict, one per direction -- see :func:`addr64_elem_bytes`).
+_ADDR64_ELEM_BYTES = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}
+
+
+def addr64_elem_bytes(dtype: str) -> int:
+    """Element byte width addr64's tile-origin byte-offset math uses for
+    ``dtype``.
+
+    Raises rather than silently defaulting to a width for a dtype addr64
+    has no entry for (e.g. an int8/fp8 dtype, if ever supported) -- a wrong
+    default would mis-size the addr64 tile buffer resource instead of
+    failing fast.
+    """
+    try:
+        return _ADDR64_ELEM_BYTES[dtype]
+    except KeyError:
+        raise ValueError(
+            f"addr64 has no known element byte width for dtype {dtype!r} "
+            f"(supported: {sorted(_ADDR64_ELEM_BYTES)})"
+        ) from None
+
+
 def addr64_a_origin_bytes(
     b: IRBuilder,
     params: Dict[str, Value],
@@ -2070,10 +2094,12 @@ def addr64_dgrad_dy_origin_bytes(
     :func:`addr64_dgrad_dx_origin_bytes` for dgrad's dY kernargs; decoded
     once per workgroup, from the same M-tile origin as the dX store (dgrad's
     overflow axis is CTA-level for both operands, unlike wgrad's K-tile
-    origin which differs per operand call).
+    origin which differs per operand call). Same ``n0 * p_dY_stride_n``
+    formula as :func:`addr64_dy_origin_bytes` (wgrad's dY shares the same
+    kernarg name), just called once per workgroup instead of once per
+    K-loop iteration.
     """
-    origin_elems = b.mul(n0_i64, params["p_dY_stride_n"])
-    return b.mul(origin_elems, b.const_i64(elem_bytes))
+    return addr64_dy_origin_bytes(b, params, n0_i64=n0_i64, elem_bytes=elem_bytes)
 
 
 def emit_direct_epilogue_wmma(

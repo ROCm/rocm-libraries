@@ -100,6 +100,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _choose_load_vec_for,
     addr64_dgrad_dx_origin_bytes,
     addr64_dgrad_dy_origin_bytes,
+    addr64_elem_bytes,
     coalesced_load_reason,
     vector_width_reason,
     _emit_frag_smem_load,
@@ -499,7 +500,13 @@ def sub_gemm_magic_pairs(sg: SubGemmParams) -> List[int]:
 
 
 def pack_sub_gemm_buffer(
-    sub_gemms: List[SubGemmParams], tile_m: int, tile_n: int, *, addr64: bool = False
+    sub_gemms: List[SubGemmParams],
+    tile_m: int,
+    tile_n: int,
+    *,
+    addr64: bool = False,
+    dy_image_bytes: Optional[int] = None,
+    dx_image_bytes: Optional[int] = None,
 ) -> List[int]:
     """Pack all sub-GEMM records into a flat i32 buffer for the kernel.
 
@@ -512,7 +519,18 @@ def pack_sub_gemm_buffer(
     against it -- is unchanged; the kernel finds it at ``num_sub_gemms``
     records in (``num_sub_gemms * record_fields``, record_fields itself
     widening under addr64).
+
+    Under ``addr64`` this is a launch-time re-check of the same two
+    invariants :meth:`DgradConvSpec.validate` enforces at build time (a spec
+    built for one geometry can otherwise be packed against a different,
+    invalid one -- see ``DgradConvSpec.addr64``'s docstring): every record's
+    ``h_tilde_slice*w_tilde_slice`` must be a multiple of ``tile_m``, and
+    (when the caller can supply them) a single image's dY/dX extent must
+    still fit an i32 byte offset.
     """
+    if addr64:
+        _check_addr64_tile_m_alignment(sub_gemms, tile_m)
+        _check_addr64_image_bytes(dy_image_bytes, dx_image_bytes)
     buf: List[int] = []
     for sg in sub_gemms:
         record = sg.pack_i32(addr64=addr64)
@@ -722,9 +740,57 @@ def _acc_regs_per_lane(spec: DgradConvSpec) -> int:
     )
 
 
-# Element byte width for the addr64 tile-origin byte-offset math (mirrors
-# conv_implicit_gemm.py's / conv_implicit_gemm_wgrad.py's identical tables).
-_ADDR64_ELEM_BYTES = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}
+# addr64's per-CTA tile origin widens only the image-batch (n) term (see
+# addr64_dgrad_dy_origin_bytes / addr64_dgrad_dx_origin_bytes); the per-lane
+# hi/wi (or ho/wo) offset *within* one image stays plain i32 math, so a
+# single image whose dY or dX extent alone exceeds an i32 byte offset still
+# silently wraps even under addr64.
+_ADDR64_INT32_MAX = (1 << 31) - 1
+
+
+def _check_addr64_image_bytes(
+    dy_image_bytes: Optional[int], dx_image_bytes: Optional[int]
+) -> None:
+    """Raise if a single image's dY or dX extent exceeds an i32 byte offset.
+
+    Callers with no :class:`ConvProblem` in scope (e.g. a launch-time packer
+    handed only sub-GEMM records) pass ``None`` and skip the check;
+    :meth:`DgradConvSpec.validate` always supplies both.
+    """
+    for _label, _nbytes in (("dY", dy_image_bytes), ("dX", dx_image_bytes)):
+        if _nbytes is not None and _nbytes > _ADDR64_INT32_MAX:
+            raise ValueError(
+                f"dgrad addr64 cannot address a single image's {_label} extent "
+                f"of {_nbytes} bytes (exceeds the i32 byte offset addr64's "
+                "per-lane in-image math still uses -- addr64 only widens the "
+                "image-batch term, not the in-image offset)"
+            )
+
+
+def _check_addr64_tile_m_alignment(
+    sub_gemms: "Sequence[SubGemmParams]", tile_m: int
+) -> None:
+    """Raise if any tilde sub-GEMM record's ``h_tilde_slice*w_tilde_slice``
+    is not a multiple of ``tile_m``.
+
+    The addr64 dX/dY descriptors compute (hi, wi) absolutely (within a
+    sub-GEMM record's own tilde-local coordinates) against a tile origin
+    that only carries n0's contribution, so every lane's M-tile must decode
+    to the same image (n) as the tile origin -- i.e. a tile_m-wide run of M
+    can never cross an image boundary. See
+    :meth:`DgradConvSpec.validate` and ``make_dgrad_dx_descriptor_addr64``'s
+    docstring for the identical fwd/wgrad precondition.
+    """
+    for sg in sub_gemms:
+        if (sg.h_tilde_slice * sg.w_tilde_slice) % tile_m != 0:
+            raise ValueError(
+                "dgrad addr64 requires every tilde sub-GEMM record's "
+                "h_tilde_slice*w_tilde_slice to be a multiple of tile_m "
+                f"(record i_ytilde={sg.i_ytilde}, i_xtilde={sg.i_xtilde}: "
+                f"h_tilde_slice={sg.h_tilde_slice}, "
+                f"w_tilde_slice={sg.w_tilde_slice}, tile_m={tile_m}) "
+                "so no M-tile crosses an image boundary"
+            )
 
 
 @dataclass(frozen=True)
@@ -1244,6 +1310,13 @@ class DgradConvSpec:
                 raise ValueError("dgrad addr64 does not yet support pipeline='wavelet'")
             if self.split_k != 1:
                 raise ValueError("dgrad addr64 does not yet support split_k")
+            # addr64 only widens the image-batch (n) term of the dY/dX tile
+            # origin; a single image's own extent still has to fit in an i32
+            # byte offset, or the per-lane in-image math silently wraps.
+            _check_addr64_image_bytes(
+                p.Ho * p.Wo * p.K * addr64_elem_bytes(self.data.dtype_a),
+                p.Hi * p.Wi * p.C * addr64_elem_bytes(self.data.dtype_d),
+            )
             # The addr64 dX/dY descriptors compute (hi, wi) absolutely
             # (within a sub-GEMM record's own tilde-local coordinates)
             # against a tile origin that only carries n0's contribution, so
@@ -1256,16 +1329,7 @@ class DgradConvSpec:
             # boundary) h_tilde_slice/w_tilde_slice, so every record must be
             # checked individually. See make_dgrad_dx_descriptor_addr64's
             # docstring for the identical fwd/wgrad precondition.
-            for sg in self.compute_sub_gemms():
-                if (sg.h_tilde_slice * sg.w_tilde_slice) % self.tile_m != 0:
-                    raise ValueError(
-                        "dgrad addr64 requires every tilde sub-GEMM record's "
-                        "h_tilde_slice*w_tilde_slice to be a multiple of tile_m "
-                        f"(record i_ytilde={sg.i_ytilde}, i_xtilde={sg.i_xtilde}: "
-                        f"h_tilde_slice={sg.h_tilde_slice}, "
-                        f"w_tilde_slice={sg.w_tilde_slice}, tile_m={self.tile_m}) "
-                        "so no M-tile crosses an image boundary"
-                    )
+            _check_addr64_tile_m_alignment(self.compute_sub_gemms(), self.tile_m)
         _dtype_why = _mma_dtype_conflict(self)
         if _dtype_why:
             raise ValueError(_dtype_why)
@@ -2725,8 +2789,8 @@ def _build_tilde_dgrad(
     # them -- even to a semantically equivalent order -- would shift every
     # existing non-addr64 dgrad kernel's emitted bytes.
     if spec.addr64:
-        _dy_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_a, 2)
-        _dx_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_d, 2)
+        _dy_elem_bytes = addr64_elem_bytes(spec.data.dtype_a)
+        _dx_elem_bytes = addr64_elem_bytes(spec.data.dtype_d)
         dy_rsrc = make_tile_buffer_resource(
             b,
             dY,
@@ -4284,6 +4348,73 @@ def _tilde_dx_addr_fn(
     return offset, hw_ok
 
 
+def _dgrad_tilde_dx_addr(
+    b: IRBuilder,
+    spec: DgradConvSpec,
+    hw_tilde: _MagicDiv,
+    w_tilde_slice: _MagicDiv,
+    d_h_stride: Value,
+    d_h_offset: Value,
+    d_w_stride: Value,
+    d_w_offset: Value,
+    c_Hi: Value,
+    c_Wi: Value,
+    c_C: Value,
+    c_group_base: Optional[Value] = None,
+    patch_cols: Optional[Tuple[Value, Value]] = None,
+    origin_coords: Optional[Sequence[Value]] = None,
+    dims_i32: Optional[Sequence[Value]] = None,
+    params: Optional[Dict[str, Value]] = None,
+):
+    """Return the ``dx_addr`` closure shared by
+    :func:`_emit_dgrad_tilde_direct_epilogue` and
+    :func:`_emit_dgrad_tilde_cshuffle_epilogue` (the tilde/strided path's
+    counterpart of :func:`_dgrad_stride1_dx_addr`'s stride-1 one).
+
+    ``spec.addr64`` (``origin_coords``/``dims_i32``/``params`` then
+    required) uses the generalized :func:`make_dgrad_dx_descriptor_addr64`
+    instead of :func:`_tilde_dx_addr_fn`.
+    """
+    if spec.addr64:
+        dX_desc = make_dgrad_dx_descriptor_addr64(
+            b,
+            params,
+            origin_coords=origin_coords,
+            dims_i32=dims_i32,
+            d_h_stride=d_h_stride,
+            d_h_offset=d_h_offset,
+            d_w_stride=d_w_stride,
+            d_w_offset=d_w_offset,
+        )
+
+        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
+            c = b_.add(n_val, c_group_base) if c_group_base is not None else n_val
+            return dX_desc.offset(b_, m=m_val, c=c)
+
+        return dx_addr
+
+    def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
+        offset, hw_ok = _tilde_dx_addr_fn(
+            b_,
+            m_val,
+            n_val,
+            hw_tilde,
+            w_tilde_slice,
+            d_h_stride,
+            d_h_offset,
+            d_w_stride,
+            d_w_offset,
+            c_Hi,
+            c_Wi,
+            c_C,
+            c_group_base,
+            patch_cols,
+        )
+        return offset, hw_ok
+
+    return dx_addr
+
+
 def _emit_dgrad_tilde_direct_epilogue(
     b: IRBuilder,
     spec: DgradConvSpec,
@@ -4321,42 +4452,24 @@ def _emit_dgrad_tilde_direct_epilogue(
     and ``bounds_m`` is this record's own ``gemm_m``, i64-combined under
     addr64 (see ``_build_tilde_dgrad``).
     """
-    if spec.addr64:
-        dX_desc = make_dgrad_dx_descriptor_addr64(
-            b,
-            params,
-            origin_coords=origin_coords,
-            dims_i32=dims_i32,
-            d_h_stride=d_h_stride,
-            d_h_offset=d_h_offset,
-            d_w_stride=d_w_stride,
-            d_w_offset=d_w_offset,
-        )
-
-        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
-            c = b_.add(n_val, c_group_base) if c_group_base is not None else n_val
-            return dX_desc.offset(b_, m=m_val, c=c)
-
-    else:
-
-        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
-            offset, hw_ok = _tilde_dx_addr_fn(
-                b_,
-                m_val,
-                n_val,
-                hw_tilde,
-                w_tilde_slice,
-                d_h_stride,
-                d_h_offset,
-                d_w_stride,
-                d_w_offset,
-                c_Hi,
-                c_Wi,
-                c_C,
-                c_group_base,
-                patch_cols,
-            )
-            return offset, hw_ok
+    dx_addr = _dgrad_tilde_dx_addr(
+        b,
+        spec,
+        hw_tilde,
+        w_tilde_slice,
+        d_h_stride,
+        d_h_offset,
+        d_w_stride,
+        d_w_offset,
+        c_Hi,
+        c_Wi,
+        c_C,
+        c_group_base,
+        patch_cols,
+        origin_coords,
+        dims_i32,
+        params,
+    )
 
     DirectEpilogue(atom=atom, grid=grid, out_dtype=spec.data.dtype_d).store(
         b,
@@ -4406,42 +4519,24 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     instead of :func:`_tilde_dx_addr_fn`; see
     :func:`_emit_dgrad_tilde_direct_epilogue`'s docstring for the shape.
     """
-    if spec.addr64:
-        dX_desc = make_dgrad_dx_descriptor_addr64(
-            b,
-            params,
-            origin_coords=origin_coords,
-            dims_i32=dims_i32,
-            d_h_stride=d_h_stride,
-            d_h_offset=d_h_offset,
-            d_w_stride=d_w_stride,
-            d_w_offset=d_w_offset,
-        )
-
-        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
-            c = b_.add(n_val, c_group_base) if c_group_base is not None else n_val
-            return dX_desc.offset(b_, m=m_val, c=c)
-
-    else:
-
-        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
-            offset, hw_ok = _tilde_dx_addr_fn(
-                b_,
-                m_val,
-                n_val,
-                hw_tilde,
-                w_tilde_slice,
-                d_h_stride,
-                d_h_offset,
-                d_w_stride,
-                d_w_offset,
-                c_Hi,
-                c_Wi,
-                c_C,
-                c_group_base,
-                patch_cols,
-            )
-            return offset, hw_ok
+    dx_addr = _dgrad_tilde_dx_addr(
+        b,
+        spec,
+        hw_tilde,
+        w_tilde_slice,
+        d_h_stride,
+        d_h_offset,
+        d_w_stride,
+        d_w_offset,
+        c_Hi,
+        c_Wi,
+        c_C,
+        c_group_base,
+        patch_cols,
+        origin_coords,
+        dims_i32,
+        params,
+    )
 
     _war_barriers = 2 if spec.pipeline == "wavelet" else 1
     _no_alias = spec.cshuffle_no_alias or spec.pipeline == "wavelet"

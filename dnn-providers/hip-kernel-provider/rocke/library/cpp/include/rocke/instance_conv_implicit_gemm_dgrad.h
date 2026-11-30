@@ -45,6 +45,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "rocke/helper_rocke.instances.common.conv_implicit_gemm.h" /* rocke_conv_problem_t */
 #include "rocke/instance_conv_implicit_gemm.h" /* rocke_conv_acc_epilogue_t */
@@ -194,6 +195,18 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* addr64: large-tensor (64-bit) dgrad addressing -- mirrors
+     * DgradConvSpec.addr64. The host-side record width/packing
+     * (rocke_sub_gemm_params_t.gemm_m, rocke_pack_sub_gemm_buffer) mirrors
+     * the Python ABI, but the kernel-body IR builder
+     * (rocke_build_implicit_gemm_conv_dgrad) has no addr64 code path yet
+     * (same KNOWN GAP as DgradConvSpec.addr64's own docstring), so
+     * rocke_dgrad_conv_is_valid_spec refuses any spec with addr64 set
+     * rather than silently building a plain (i32, 22-word-record) kernel
+     * for it. Appended last so existing aggregate initialisers keep their
+     * layout. Default false: every existing config is byte-identical. */
+    bool addr64; /* default false */
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -280,9 +293,20 @@ typedef struct rocke_tilde_decomposition
 
 /* Number of i32 fields packed per sub-GEMM record in the parameter buffer. */
 #define ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS 22
+/* Record width under addr64: field 3 (gemm_m) holds only the low 32 bits,
+ * and an appended field 22 holds the high 32 bits (so every other field
+ * index is unchanged) -- mirrors SubGemmParams.pack_i32(addr64=True). */
+#define ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_ADDR64 23
 /* i32 fields per magic-division table entry; the table follows the records,
  * one entry per record (Python _MAGIC_FIELDS / sub_gemm_magic_pairs). */
 #define ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS 8
+
+/* Record width in i32 fields: 22, or 23 under addr64. Mirrors Python
+ * _record_fields(addr64). */
+static inline int rocke_dgrad_sub_gemm_record_fields(bool addr64)
+{
+    return addr64 ? ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_ADDR64 : ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS;
+}
 
 typedef struct rocke_sub_gemm_params
 {
@@ -294,7 +318,12 @@ typedef struct rocke_sub_gemm_params
     int h_tilde_slice;
     int w_tilde_slice_begin;
     int w_tilde_slice;
-    int gemm_m; /* N * HTildeSlice * WTildeSlice */
+    /* N * HTildeSlice * WTildeSlice: the one field that scales with N, so it
+     * can exceed i32 for a large enough problem -- int64_t so host-side
+     * computation/packing doesn't overflow before rocke_pack_sub_gemm_buffer
+     * decides whether to narrow it (addr64 off) or lo/hi-split it (addr64
+     * on). Mirrors Python's unbounded-int SubGemmParams.gemm_m. */
+    int64_t gemm_m;
     int gemm_n; /* C per group */
     int gemm_k; /* YDotSlice * XDotSlice * K per group */
     int block_start; /* cumulative tile offset */
@@ -331,12 +360,21 @@ int rocke_enumerate_sub_gemms(const rocke_conv_problem_t* p,
 
 /* Pack sub-GEMM records into a flat i32 buffer for the kernel: the records,
  * then one magic-division table entry per record. Writes
- * (ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS) *
- * count i32s into out_buf. Returns the total number of i32s written. */
+ * (rocke_dgrad_sub_gemm_record_fields(addr64) + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS)
+ * * count i32s into out_buf. Under addr64, record field 3 (gemm_m) holds only
+ * the low 32 bits and an appended field 22 holds the high 32 bits -- mirrors
+ * Python's pack_sub_gemm_buffer(addr64=True)/SubGemmParams.pack_i32. This is
+ * the host-side packer only: rocke_build_implicit_gemm_conv_dgrad's
+ * kernel-body IR has no addr64 path yet (see rocke_dgrad_conv_spec_t.addr64),
+ * so a spec with addr64 set still fails rocke_dgrad_conv_is_valid_spec even
+ * though this packer alone can produce the wider buffer layout. Returns the
+ * total number of i32s written, or 0 on a corrupt record / insufficient
+ * out_cap. */
 int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
                                int count,
                                int tile_m,
                                int tile_n,
+                               bool addr64,
                                int* out_buf,
                                int out_cap);
 

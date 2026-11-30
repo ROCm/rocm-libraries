@@ -49,6 +49,13 @@ static int _ceil_div(int a, int b)
 {
     return (a + b - 1) / b;
 }
+/* 64-bit numerator variant: gemm_m (N * h_tilde_slice * w_tilde_slice) can
+ * exceed i32 for a large enough problem; the resulting tile count stays
+ * within i32 range for any realistic tile_m. */
+static int _ceil_div64(int64_t a, int b)
+{
+    return (int)((a + b - 1) / b);
+}
 static int _floor_div(int a, int b)
 {
     return a / b;
@@ -527,6 +534,22 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(p->is_3d)
     {
         snprintf(reason, reason_cap, "dgrad only supports 2-D convolution currently");
+        return false;
+    }
+    /* addr64's kernel-body IR has no C++ mirror yet (rocke_build_implicit_gemm_conv_dgrad
+     * has no addr64 code path at all): refuse here rather than silently
+     * building a plain (i32, 22-word-record) kernel for a spec that asked
+     * for 64-bit addressing. The host-side record width/packer
+     * (rocke_sub_gemm_params_t.gemm_m, rocke_pack_sub_gemm_buffer) do
+     * already mirror the Python ABI and can be exercised independently of
+     * this gate. */
+    if(s->addr64)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "dgrad addr64 is not yet implemented in the C++ engine "
+                 "(kernel-body IR mirror pending -- Python-only for now, see "
+                 "DgradConvSpec.addr64's docstring)");
         return false;
     }
     if(_dgrad_mma_dtype_conflict(s, arch, reason, reason_cap))
@@ -1158,10 +1181,10 @@ int rocke_enumerate_sub_gemms(const rocke_conv_problem_t* p,
             if(h_ts <= 0 || w_ts <= 0)
                 continue;
 
-            int gemm_m = p->N * h_ts * w_ts;
+            int64_t gemm_m = (int64_t)p->N * h_ts * w_ts;
             int gemm_n = cpg;
             int gemm_k = y_dot_slice * x_dot_slice * kpg;
-            int num_m_tiles = _ceil_div(gemm_m, tile_m);
+            int num_m_tiles = _ceil_div64(gemm_m, tile_m);
             int num_n_tiles = _ceil_div(gemm_n, tile_n);
             int num_tiles = num_m_tiles * num_n_tiles;
             int block_start = cumulative_tiles;
@@ -1211,20 +1234,22 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
                                int count,
                                int tile_m,
                                int tile_n,
+                               bool addr64,
                                int* out_buf,
                                int out_cap)
 {
-    int total = count * (ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS);
+    int record_fields = rocke_dgrad_sub_gemm_record_fields(addr64);
+    int total = count * (record_fields + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS);
     if(total > out_cap)
         return 0;
     for(int i = 0; i < count; i++)
     {
         const rocke_sub_gemm_params_t* sg = &sgs[i];
-        int* rec = &out_buf[i * ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS];
+        int* rec = &out_buf[i * record_fields];
         rec[0] = sg->block_start;
-        rec[1] = _ceil_div(sg->gemm_m, tile_m);
+        rec[1] = _ceil_div64(sg->gemm_m, tile_m);
         rec[2] = _ceil_div(sg->gemm_n, tile_n);
-        rec[3] = sg->gemm_m;
+        rec[3] = (int)(uint32_t)(uint64_t)sg->gemm_m;
         rec[4] = sg->gemm_k;
         rec[5] = sg->h_tilde_slice;
         rec[6] = sg->w_tilde_slice;
@@ -1243,6 +1268,13 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
         rec[19] = sg->d_w_stride;
         rec[20] = sg->d_w_offset;
         rec[21] = sg->gemm_k_padded;
+        /* Under addr64, field 3 above holds only gemm_m's low 32 bits; the
+         * appended field 22 holds the high 32 bits (mirrors
+         * SubGemmParams.pack_i32(addr64=True)). Not addr64: rec[3] narrows
+         * gemm_m to i32 byte-for-byte as before (callers already guarantee
+         * it fits, via rocke_dgrad_conv_is_valid_spec's enumeration probe). */
+        if(addr64)
+            rec[22] = (int)(uint32_t)((uint64_t)sg->gemm_m >> 32);
     }
     /* Magic-division table after the records (Python sub_gemm_magic_pairs):
      * one (mult, shift) pair per divisor -- kpg, x_dot_slice,
@@ -1255,8 +1287,7 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
         const rocke_sub_gemm_params_t* sg = &sgs[i];
         if(sg->y_dot_slice <= 0 || sg->x_dot_slice <= 0)
             return 0;
-        int* mag = &out_buf[count * ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS
-                            + i * ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS];
+        int* mag = &out_buf[count * record_fields + i * ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS];
         int divisors[4] = {sg->gemm_k / (sg->y_dot_slice * sg->x_dot_slice),
                            sg->x_dot_slice,
                            sg->h_tilde_slice * sg->w_tilde_slice,

@@ -274,9 +274,10 @@ void wgrad_arg_names(
  * dgrad's overflow-prone axis (both dY -- through N*Ho*Wo -- and dX --
  * through N*Hi*Wi -- scale with it), so dY_bytes/dX_bytes and their leading
  * strides (p_dY_stride_n[_do], p_dX_stride_n[_di]) widen to i64, and the m_
- * magic pair (m -> (n, [di,] hi, wi)) drops since addr64 decodes it by exact
- * i64 division instead (DgradConvSpec.addr64 is scoped to stride 1, where
- * this decode is uniform and not record-dependent). W stays i32-bounded
+ * magic pair (m -> (n, [di,] hi, wi)) drops since addr64 decodes it through
+ * the runtime tilde sub-GEMM record fields instead (general stride/dilation
+ * is supported, not just the stride-1 fast path -- see DgradConvSpec.addr64's
+ * docstring). W stays i32-bounded
  * regardless (bounded by the filter, never by M). Callers reject addr64
  * combined with is_3d before reaching here (see rocke_conv_arg_names_ex).
  * Not leading(): W_bytes stays i32 under addr64, unlike fwd where all three
@@ -316,8 +317,9 @@ void dgrad_arg_names(rocke_conv_arg_list_t* out, bool is_3d, bool addr64)
     }
     grid(out);
     /* The tilde decomposition record buffer is always present, even under
-     * addr64 (scoped to stride 1, which still passes through a one-record
-     * buffer). */
+     * addr64: general stride/dilation decodes through per-record
+     * h_tilde_slice/w_tilde_slice fields, and the stride-1 fast path still
+     * passes through a one-record buffer. */
     push(out, "sub_gemm_buf", ROCKE_CONV_ARG_I32_PTR);
     push_i32(out, "num_sub_gemms");
 }
@@ -383,9 +385,9 @@ bool rocke_conv_arg_names_ex(const char* direction,
         /* fwd, wgrad or dgrad, 2D-only -- same rejections as the Python
          * conv_arg_names(addr64=True). fwd has no split-K builder for addr64
          * yet (_fwd_arg_names raises on addr64+split_k); wgrad freely
-         * combines addr64 with two_stage/split-K; dgrad's addr64 (stride 1
-         * only, see DgradConvSpec.addr64) has no two_stage/streamk variant
-         * either. */
+         * combines addr64 with two_stage/split-K; dgrad's addr64 (any
+         * stride/dilation, see DgradConvSpec.addr64) has no two_stage/streamk
+         * variant either. */
         const bool is_fwd = strcmp(direction, "fwd") == 0;
         const bool is_wgrad = strcmp(direction, "wgrad") == 0;
         const bool is_dgrad = strcmp(direction, "dgrad") == 0;

@@ -316,10 +316,10 @@ def _dgrad_arg_names(*, is_3d: bool = False, addr64: bool = False) -> List[ArgSp
     (``p_dY_stride_n``/``_do``, ``p_dX_stride_n``/``_di``) widen to ``"i64"``.
     ``W`` is ``kpg*[Z*]Y*X*cpg`` sized -- bounded by the filter, never by
     ``M`` -- so ``W_bytes``/``p_W_stride_*`` stay ``"i32"``. The ``m_`` magic
-    pair (``m -> (n, [di,] hi, wi)``) is dropped since addr64 decodes it by
-    exact i64 division instead (``DgradConvSpec.addr64`` is scoped to
-    stride 1, where this decode is uniform and not record-dependent -- see
-    its docstring).
+    pair (``m -> (n, [di,] hi, wi)``) is dropped since addr64 decodes it
+    through the runtime tilde sub-GEMM record fields instead (general
+    stride/dilation is supported -- ``DgradConvSpec.addr64``'s docstring --
+    not just the stride-1 fast path).
     """
     byte_kind = "i64" if addr64 else "i32"
     out: List[ArgSpec] = [
@@ -355,8 +355,9 @@ def _dgrad_arg_names(*, is_3d: bool = False, addr64: bool = False) -> List[ArgSp
         out += _magic("m_", (["Di"] if is_3d else []) + ["Hi", "Wi"])
     out += _grid()
     # The tilde decomposition record buffer is always present, even under
-    # addr64 (scoped to stride 1, which still passes through a one-record
-    # buffer -- see DgradConvSpec.folds_sub_gemm_record).
+    # addr64: general stride/dilation decodes through per-record
+    # h_tilde_slice/w_tilde_slice fields, and the stride-1 fast path still
+    # passes through a one-record buffer (DgradConvSpec.folds_sub_gemm_record).
     out += [("sub_gemm_buf", "i32*"), ("num_sub_gemms", "i32")]
     return out
 
@@ -389,9 +390,9 @@ def conv_arg_names(
 
     ``addr64`` is the large-tensor addressing variant: ``fwd`` (2D only),
     ``wgrad`` (2D only, any of plain / grouped / split-K / two-stage), or
-    ``dgrad`` (2D only, stride 1 only -- see ``DgradConvSpec.addr64``'s
-    docstring) -- see :func:`_fwd_arg_names` / :func:`_wgrad_arg_names` /
-    :func:`_dgrad_arg_names`.
+    ``dgrad`` (2D only, any stride/dilation via the per-record tilde decode
+    -- see ``DgradConvSpec.addr64``'s docstring) -- see
+    :func:`_fwd_arg_names` / :func:`_wgrad_arg_names` / :func:`_dgrad_arg_names`.
     """
     if two_stage and direction not in ("wgrad", "fwd"):
         raise ValueError(
