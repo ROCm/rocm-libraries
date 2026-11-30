@@ -392,6 +392,55 @@ _GEMM_AXES = {
 # tile past that extent, so the bound keeps a bit of headroom below 2**24.
 MUL24_REDUCTION_LIMIT = 1 << 23
 
+# A non-addr64 kernel's A/B/D byte sizes are i32 kernargs; an addr64 kernel
+# widens them to i64 (see conv_abi.py), but the resource it builds from an
+# i64 tile *origin* still has an i32 size field, so even addr64 cannot
+# address a single image whose own footprint exceeds this.
+_INT32_MAX = (1 << 31) - 1
+
+
+def wgrad_addr64_requires_aligned_tile_k(Ho: int, Wo: int, tile_k: int) -> None:
+    """Raise unless ``Ho*Wo`` is a multiple of ``tile_k``.
+
+    wgrad addr64's K-tile descriptor computes hi/wi absolutely against a
+    tile origin that only carries the ``n0`` contribution, so every K-tile
+    (``tile_k``-wide run of ``K_wg = N*Ho*Wo``) must decode to a single
+    image -- see ``conv_implicit_gemm_wgrad.WgradConvSpec.addr64``'s
+    docstring. Called both by ``WgradConvSpec.validate()`` (against the
+    synthetic AOT probe problem) and by :meth:`ConvArgs.to_launch_values`
+    (against the real launch problem) -- the two can disagree, since an AOT
+    kernel is built once against a probe shape chosen to satisfy every tile_k
+    in the catalog.
+    """
+    if (Ho * Wo) % tile_k != 0:
+        raise ValueError(
+            f"wgrad addr64 requires Ho*Wo to be a multiple of tile_k "
+            f"(got Ho*Wo={Ho * Wo}, tile_k={tile_k}) so no K-tile crosses "
+            f"an image boundary"
+        )
+
+
+def wgrad_addr64_requires_image_bytes_in_range(
+    dy_bytes_per_image: int, x_bytes_per_image: int
+) -> None:
+    """Raise if a single image's dY or X footprint exceeds i32 addressing.
+
+    wgrad addr64 widens the K-tile's byte *origin* to i64, but the tile
+    buffer resource built from that origin still has an i32 size field, and
+    the in-image ``hi``/``wi``/``k_out`` offsets added to it stay i32 (they
+    are bounded by ``Hi``/``Wi``/``K``, never by ``N`` -- see
+    ``make_dy_descriptor_addr64``/``make_x_wgrad_descriptor_addr64``'s
+    docstrings) -- so even one correctly addressed image silently wraps if
+    its own footprint alone exceeds ``2**31 - 1`` bytes. Called both by
+    ``WgradConvSpec.validate()`` and by :meth:`ConvArgs.to_launch_values`.
+    """
+    if dy_bytes_per_image > _INT32_MAX or x_bytes_per_image > _INT32_MAX:
+        raise ValueError(
+            f"wgrad addr64 requires one image's dY and X footprint to each "
+            f"fit in i32 addressing (<= {_INT32_MAX} bytes); got "
+            f"dY={dy_bytes_per_image}, X={x_bytes_per_image} bytes per image"
+        )
+
 
 @dataclass
 class ConvArgs:
@@ -770,6 +819,34 @@ class ConvArgs:
             and (split_k != 1 or ws_ptr is not None)
         ):
             raise ValueError("fwd addr64 does not yet support split-K")
+        if addr64 and self.direction == "wgrad":
+            # Re-check against the *real* launch problem: an AOT kernel is
+            # built once against a synthetic probe problem (see
+            # WgradConvSpec.validate()), so a cached binary that validated
+            # fine at build time can still be launched against a problem
+            # that violates these preconditions.
+            wgrad_addr64_requires_aligned_tile_k(
+                self.geom.Ho, self.geom.Wo, self.tile_k
+            )
+            if self.geom.N > 0:
+                wgrad_addr64_requires_image_bytes_in_range(
+                    a_bytes // self.geom.N, b_bytes // self.geom.N
+                )
+        if not addr64:
+            # A non-addr64 kernel's A/B/D byte sizes are i32 kernargs; past
+            # the i32 range they would wrap silently on the GPU instead of
+            # failing here.
+            for _label, _nbytes in (
+                ("a_bytes", a_bytes),
+                ("b_bytes", b_bytes),
+                ("d_bytes", d_bytes),
+            ):
+                if _nbytes > _INT32_MAX:
+                    raise ValueError(
+                        f"{_label}={_nbytes} exceeds the i32 kernarg range "
+                        f"(2**31 - 1); pass addr64=True for an operand this "
+                        f"large"
+                    )
         abi = self.arg_names(
             two_stage=ws_ptr is not None and streamk is None,
             streamk=streamk.reduction if streamk is not None else None,
