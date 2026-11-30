@@ -25252,6 +25252,17 @@ class KernelWriterAssembly(KernelWriter):
       elif isinstance(item, _LogicalFlipInstruction):
         module.setItem(idx, maybe_logical_leaf(item))
 
+  def _activationAssignGpr(self, activation, actModule, tmpVgpr, tmpSgpr):
+    """gfx1250 logical-IR (Phase 4, HolderToGpr port): on the activation logicalize
+    path (same gate as _logicalizeActivationMath), defer Holder -> physical GPR
+    resolution to the C++ converter -- deferAssignGpr stamps the temp base onto each
+    Holder and the base+idx add is done in toStinkyRegister. Off the logicalize path
+    (native / subtile / non-trial), resolve here as before via assignGpr/HolderToGpr.
+    Either way the emitted register is the same number, so A/B byte-identical."""
+    if activation_logicalizes() and not self.states.kernel["UseSubtileImpl"]:
+      return activation.deferAssignGpr(actModule, tmpVgpr, tmpSgpr)
+    return activation.assignGpr(actModule, tmpVgpr, tmpSgpr)
+
   def getActivationDestDataType(self, kernel, activation, activationTypeStr: str, gwvw, \
   elementSumIdxIn, elementSumIdxOut, tmpVgpr, tmpSgpr):
     # gfx1250 logical-IR (stage-2): if this stream will flip to LogicalLeaf (same
@@ -25295,7 +25306,7 @@ class KernelWriterAssembly(KernelWriter):
         raise RuntimeError("Unsupported data type %s for activation vgpr index."%str(self.states.kernel["ProblemType"]["DestDataType"]))
       # Here we still use DestDataType cause the data is ready to be written to global
       actModule = activation.getModule(self.states.kernel["ProblemType"]["DestDataType"], activationTypeStr, vgprIn, vgprOut)
-      module.add(activation.assignGpr(actModule, tmpVgpr, tmpSgpr))
+      module.add(self._activationAssignGpr(activation, actModule, tmpVgpr, tmpSgpr))
       activation.setUsePK(True)
     return self._logicalizeActivationMath(module)
 
@@ -25314,7 +25325,7 @@ class KernelWriterAssembly(KernelWriter):
       vgprIn  = elementSumIdxIn + vi
       vgprOut = elementSumIdxOut + vi
       actModule = activation.getModule(kernel["ProblemType"]["ActivationComputeDataType"], activationTypeStr, vgprIn, vgprOut)
-      module.add(activation.assignGpr(actModule, tmpVgpr, tmpSgpr))
+      module.add(self._activationAssignGpr(activation, actModule, tmpVgpr, tmpSgpr))
     activation.setSaturationForInt8(False)
     activation.setVgprPrefixFormat("")
     return self._logicalizeActivationMath(module)
