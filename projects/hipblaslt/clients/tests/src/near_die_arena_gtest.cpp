@@ -27,7 +27,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -47,14 +46,6 @@ namespace
 
     float       kAlpha = 1.f;
     float       kBeta  = 0.f;
-
-    bool driverSelectsNearDie()
-    {
-        std::ifstream in("/sys/module/amdgpu/version");
-        std::string   version;
-        std::getline(in, version);
-        return TensileLite::hip::page24RuleHolds(version);
-    }
 
     // Bytes of device memory in use, or -1 when the file cannot be read.
     int64_t vramUsed(hipDeviceProp_t const& prop)
@@ -122,6 +113,55 @@ namespace
     {
         return hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice) == hipSuccess;
     }
+
+    // Skips unless this device and driver select the near-die kernels and the contiguous
+    // allocation succeeds. GTEST_SKIP and ASSERT_* return from here only, so the caller must
+    // return when IsSkipped() or HasFatalFailure().
+    void openArena(Arena& arena, int& chip)
+    {
+        int count = 0;
+        if(hipGetDeviceCount(&count) != hipSuccess || count < 1)
+            GTEST_SKIP() << "No GPU available";
+        int device = 0;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        hipDeviceProp_t prop{};
+        ASSERT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
+        if(std::string(prop.gcnArchName).rfind("gfx950", 0) != 0)
+            GTEST_SKIP() << "The near-die kernels are registered for gfx950 only";
+        ASSERT_EQ(hipDeviceGetAttribute(&chip, hipDeviceAttributePciChipId, device), hipSuccess);
+        if(chip != 0x75a0 && chip != 0x75a3)
+            GTEST_SKIP() << "The near-die kernels are registered for chips 0x75a0 and 0x75a3 only";
+        if(!TensileLite::hip::page24RuleHolds(TensileLite::hip::amdgpuModuleVersion()))
+            GTEST_SKIP() << "The near-die kernels are selected on amdgpu 6.19 and newer";
+        int64_t const used = vramUsed(prop);
+        if(used < 0)
+            GTEST_SKIP() << "Could not read device memory in use";
+        if(used >= kCleanBelow)
+            GTEST_SKIP() << "Device memory in use is " << (used >> 20)
+                         << " MiB; the contiguous allocation needs under 2 GiB";
+
+        if(hipExtMallocWithFlags(
+               &arena.raw, static_cast<size_t>(kArenaBytes), hipDeviceMallocContiguous)
+               != hipSuccess
+           || !arena.raw)
+            GTEST_SKIP() << "The contiguous allocation failed";
+        if(reinterpret_cast<uintptr_t>(arena.raw) % (2u << 20) != 0)
+            GTEST_SKIP() << "The contiguous allocation is not aligned to 2 MiB";
+        arena.base = static_cast<char*>(arena.raw);
+    }
+
+    struct Guard
+    {
+        hipblasLtHandle_t handle;
+        hipStream_t       stream;
+        ~Guard()
+        {
+            if(stream)
+                static_cast<void>(hipStreamDestroy(stream));
+            if(handle)
+                hipblasLtDestroy(handle);
+        }
+    };
 
     struct Images
     {
@@ -384,38 +424,11 @@ namespace
 // ordinary buffer return the same result and select the expected kernels.
 TEST(stress_near_die_arena, SameResultAsOrdinaryAllocation)
 {
-    int count = 0;
-    if(hipGetDeviceCount(&count) != hipSuccess || count < 1)
-        GTEST_SKIP() << "No GPU available";
-    int device = 0;
-    ASSERT_EQ(hipGetDevice(&device), hipSuccess);
-    hipDeviceProp_t prop{};
-    ASSERT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
-    if(std::string(prop.gcnArchName).rfind("gfx950", 0) != 0)
-        GTEST_SKIP() << "The near-die kernels are registered for gfx950 only";
-    int chip = 0;
-    ASSERT_EQ(hipDeviceGetAttribute(&chip, hipDeviceAttributePciChipId, device), hipSuccess);
-    if(chip != 0x75a0 && chip != 0x75a3)
-        GTEST_SKIP() << "The near-die kernels are registered for chips 0x75a0 and 0x75a3 only";
-    if(!driverSelectsNearDie())
-        GTEST_SKIP() << "The near-die kernels are selected on amdgpu 6.19 and newer";
-    int64_t const used = vramUsed(prop);
-    if(used < 0)
-        GTEST_SKIP() << "Could not read device memory in use";
-    if(used >= kCleanBelow)
-        GTEST_SKIP() << "Device memory in use is " << (used >> 20)
-                     << " MiB; the contiguous allocation needs under 2 GiB";
-
     Arena arena;
-    if(hipExtMallocWithFlags(&arena.raw, static_cast<size_t>(kArenaBytes), hipDeviceMallocContiguous)
-           != hipSuccess
-       || !arena.raw)
-        GTEST_SKIP() << "The contiguous allocation failed";
-    if(reinterpret_cast<uintptr_t>(arena.raw) % (2u << 20) != 0)
-    {
-        GTEST_SKIP() << "The contiguous allocation is not aligned to 2 MiB";
-    }
-    arena.base = static_cast<char*>(arena.raw);
+    int   chip = 0;
+    openArena(arena, chip);
+    if(IsSkipped() || HasFatalFailure())
+        return;
 
     Images const images = makeImages(HIP_R_6F_E2M3);
     char* const  slotA  = arena.slot(static_cast<int64_t>(images.nearA.size()));
@@ -461,18 +474,7 @@ TEST(stress_near_die_arena, SameResultAsOrdinaryAllocation)
     hipStream_t       stream = nullptr;
     ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
-    struct Guard
-    {
-        hipblasLtHandle_t handle;
-        hipStream_t       stream;
-        ~Guard()
-        {
-            if(stream)
-                static_cast<void>(hipStreamDestroy(stream));
-            if(handle)
-                hipblasLtDestroy(handle);
-        }
-    } guard{handle, stream};
+    Guard guard{handle, stream};
 
     auto const tile = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
     auto const placedScale = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT;
@@ -544,36 +546,11 @@ TEST(stress_near_die_arena, SameResultAsOrdinaryAllocation)
 // kernels use ordinary allocations. Both 6-bit types.
 TEST(stress_near_die_arena, KernelTimes)
 {
-    int count = 0;
-    if(hipGetDeviceCount(&count) != hipSuccess || count < 1)
-        GTEST_SKIP() << "No GPU available";
-    int device = 0;
-    ASSERT_EQ(hipGetDevice(&device), hipSuccess);
-    hipDeviceProp_t prop{};
-    ASSERT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
-    if(std::string(prop.gcnArchName).rfind("gfx950", 0) != 0)
-        GTEST_SKIP() << "The near-die kernels are registered for gfx950 only";
-    int chip = 0;
-    ASSERT_EQ(hipDeviceGetAttribute(&chip, hipDeviceAttributePciChipId, device), hipSuccess);
-    if(chip != 0x75a0 && chip != 0x75a3)
-        GTEST_SKIP() << "The near-die kernels are registered for chips 0x75a0 and 0x75a3 only";
-    if(!driverSelectsNearDie())
-        GTEST_SKIP() << "The near-die kernels are selected on amdgpu 6.19 and newer";
-    int64_t const used = vramUsed(prop);
-    if(used < 0)
-        GTEST_SKIP() << "Could not read device memory in use";
-    if(used >= kCleanBelow)
-        GTEST_SKIP() << "Device memory in use is " << (used >> 20)
-                     << " MiB; the contiguous allocation needs under 2 GiB";
-
     Arena arena;
-    if(hipExtMallocWithFlags(&arena.raw, static_cast<size_t>(kArenaBytes), hipDeviceMallocContiguous)
-           != hipSuccess
-       || !arena.raw)
-        GTEST_SKIP() << "The contiguous allocation failed";
-    if(reinterpret_cast<uintptr_t>(arena.raw) % (2u << 20) != 0)
-        GTEST_SKIP() << "The contiguous allocation is not aligned to 2 MiB";
-    arena.base = static_cast<char*>(arena.raw);
+    int   chip = 0;
+    openArena(arena, chip);
+    if(IsSkipped() || HasFatalFailure())
+        return;
 
     Images images = makeImages(HIP_R_6F_E2M3);
     char* const  slotA  = arena.slot(static_cast<int64_t>(images.nearA.size()));
@@ -617,31 +594,15 @@ TEST(stress_near_die_arena, KernelTimes)
     hipStream_t       stream = nullptr;
     ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
-    struct Guard
-    {
-        hipblasLtHandle_t handle;
-        hipStream_t       stream;
-        ~Guard()
-        {
-            if(stream)
-                static_cast<void>(hipStreamDestroy(stream));
-            if(handle)
-                hipblasLtDestroy(handle);
-        }
-    } guard{handle, stream};
+    Guard guard{handle, stream};
 
     auto const tile        = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
     auto const placedScale = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT;
     constexpr int kTableCold = 1000;
     constexpr int kTableHot  = 1000;
 
-    std::string driver = "unknown";
-    {
-        std::ifstream in("/sys/module/amdgpu/version");
-        std::getline(in, driver);
-    }
     std::printf("amdgpu %s  chip 0x%x  cold %d  hot %d  trig_float  no flush\n",
-                driver.c_str(),
+                TensileLite::hip::amdgpuModuleVersion().c_str(),
                 chip,
                 kTableCold,
                 kTableHot);
