@@ -1306,11 +1306,32 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
                                               &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A sizeInBytes smaller than the attribute's type is INVALID_VALUE for set and get.
+    // The buffer is a full uint64_t so the calls stay in bounds even without the check.
+    uint64_t wide = 1024;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceSetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t)),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(
+                              pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t), &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1, &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+
     // Test with correct size (should be SUCCESS)
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data, sizeof(uint64_t), &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
+    // The rejected set above left the default (0) in place.
+    EXPECT_EQ(data, 0u);
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
