@@ -11,10 +11,10 @@ import struct
 
 import pytest
 from rocke.analysis import parse_kernel_arguments
-from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
+from rocke.core.ir import F32, F64, I32, I64, IRBuilder, PtrType
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.spec import sig_param, sig_scalar
-from rocke.runtime.packing import compile_packer, pack_args
+from rocke.runtime.packing import compile_packer, pack_args, pack_args_kernelparams
 from rocke.tests.comgr import require_comgr_target
 from rocke.tests.llc import code_object_notes
 
@@ -46,6 +46,26 @@ def test_compile_packer_agrees_with_pack_args_at_every_boundary():
         packer({"x": 1 << 32})
 
 
+_F64_SIG = [{"name": "x", "type": "f64"}]
+
+
+@pytest.mark.parametrize("value", [0.0, 1.5, -0.25, 1e300, -1e-300])
+def test_f64_pack_args_matches_struct_pack(value):
+    assert pack_args(_F64_SIG, {"x": value}) == struct.pack("<d", value)
+
+
+@pytest.mark.parametrize("value", [0.0, 1.5, -0.25, 1e300, -1e-300])
+def test_f64_compile_packer_agrees_with_pack_args(value):
+    packer = compile_packer(_F64_SIG)
+    assert packer({"x": value}) == pack_args(_F64_SIG, {"x": value})
+
+
+@pytest.mark.parametrize("value", [0.0, 1.5, -0.25, 1e300, -1e-300])
+def test_f64_pack_args_kernelparams_matches_struct_pack(value):
+    (param,) = pack_args_kernelparams(_F64_SIG, {"x": value})
+    assert struct.pack("<d", param.value) == struct.pack("<d", value)
+
+
 # A signature that needs padding: an i64 and a pointer after an odd number of
 # 4-byte arguments, an f32 between two 8-byte ones.
 _MIXED = [
@@ -57,10 +77,11 @@ _MIXED = [
     ("M", "i32", 123456),
     ("beta", "f32", -0.25),
     ("Count", "i64", -(2**40)),
+    ("gamma", "f64", 3.5),
     ("Z", "ptr", 0x0000_7FFF_0000_1000),
 ]
-_IR_TYPES = {"i32": I32, "i64": I64, "f32": F32}
-_STRUCT_FORMAT = {"ptr": "<Q", "i32": "<i", "i64": "<q", "f32": "<f"}
+_IR_TYPES = {"i32": I32, "i64": I64, "f32": F32, "f64": F64}
+_STRUCT_FORMAT = {"ptr": "<Q", "i32": "<i", "i64": "<q", "f32": "<f", "f64": "<d"}
 
 
 def _mixed_kernel():
