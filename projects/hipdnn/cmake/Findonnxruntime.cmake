@@ -13,7 +13,8 @@
 # package does not set the matching target properties.
 #
 # No minimum version is checked here. The headers decide the API version the adapter is built
-# against, and the dynamic loader refuses a library older than the one linked.
+# against. A runtime of a different release than the one linked may be refused by the dynamic
+# loader (an older one was seen refused, for a missing version node).
 
 find_package(onnxruntime CONFIG QUIET)
 if(TARGET onnxruntime::onnxruntime)

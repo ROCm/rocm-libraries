@@ -250,6 +250,23 @@ TEST(TestOnnxAdapter, RefusesAnEmptyFile)
         << recorder.getRecordedLogsAsString();
 }
 
+// A directory opens for reading on Linux and reports a huge size. It must be refused for what
+// it is, not as a model past the size limit. The read-failure log line ("cannot read") sits
+// after these checks and has no deterministic trigger without root or timing tricks, so it
+// has no test.
+TEST(TestOnnxAdapter, RefusesADirectoryAsNotAFile)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_directory"));
+
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    EXPECT_EQ(OnnxAdapter::load(dir.path().string(), SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "is not a regular file"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "larger than the limit"))
+        << recorder.getRecordedLogsAsString();
+}
+
 // The padded model is a valid model, so a refusal one byte past the limit can only come from
 // a size check. A model exactly at the limit loads, which also shows the padding is valid.
 // load() checks the size before it reads the file and loadFromBuffer() checks it again, so the

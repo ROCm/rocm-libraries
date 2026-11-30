@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -204,6 +205,15 @@ inline std::unique_ptr<OnnxAdapter> OnnxAdapter::load(const std::string& modelPa
     if(!file)
     {
         HIPDNN_SDK_LOG_ERROR("OnnxAdapter: cannot open '" << modelPath << "'");
+        return nullptr;
+    }
+
+    // A directory opens for reading on Linux and reports a huge size, so it is refused by
+    // name here rather than by the size check below. A pipe or a device has no size to check.
+    std::error_code statusError;
+    if(!std::filesystem::is_regular_file(modelPath, statusError))
+    {
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is not a regular file");
         return nullptr;
     }
 
