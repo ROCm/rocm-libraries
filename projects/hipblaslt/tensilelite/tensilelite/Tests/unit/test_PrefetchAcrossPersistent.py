@@ -856,7 +856,8 @@ def test_solution_validation_rejects_pap_streamk_hybrid_with_tdm(capsys):
             id="rejects_pgr_above_two",
         ),
         pytest.param(
-            {"PrefetchGlobalRead": 2, "PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2},
+            # TDMFuse 1: a divergent pair is rejected at TDMFuse 0 before any persistent rule.
+            {"PrefetchGlobalRead": 2, "PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2, "TDMFuse": 1},
             "PrefetchGlobalReadA/B: PrefetchAcrossPersistent is not",
             id="rejects_decoupled_pgr",
         ),

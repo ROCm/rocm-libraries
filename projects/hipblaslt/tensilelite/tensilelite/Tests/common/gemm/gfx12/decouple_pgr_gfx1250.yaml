@@ -6,7 +6,7 @@ GlobalParameters:
   NumElementsToValidate: -1
   KernelTime: False
   BoundsCheck: 0
-  PrintSolutionRejectionReason: False  # with the HalfPLR fork, printed reasons push this test's output toward pytest-xdist's 2 GiB report limit
+  PrintSolutionRejectionReason: False
   ValidationMaxToPrint: 4
   ValidationPrintValids: False
   PruneSparseMode: 0
@@ -26,7 +26,7 @@ GlobalParameters:
 
 BenchmarkProblems:
   #######################################
-  # TN - MXF8F4SS Block32, E8, divergent and auto PrefetchGlobalReadA/B pairs
+  # TN - MXF8F4SS Block32, E8 scales on both tensors, divergent PrefetchGlobalReadA/B pairs
   #######################################
   -
     - # ProblemType, TN
@@ -34,6 +34,10 @@ BenchmarkProblems:
       MacDataTypeA: F8
       MacDataTypeB: F4
       DataType: F8
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
       DestDataType: s
       ComputeDataType: s
       HighPrecisionAccumulate: True
@@ -44,320 +48,789 @@ BenchmarkProblems:
       Activation: False
       SupportUserArgs: True
       UseBias: 0
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, the riding scale on either set (TDMFuse 2, 3) and none (1)
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1, 2, 3]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 1152]
+          - Exact: [512, 4096, 1, 1024]
+          - Exact: [192, 1536, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered, TDMFuse 1, 2, 3
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 16, 2, 2, 2]   # MT512x64, waves [2,2]: B single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1, 2, 3]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 512, 1, 1152]
+          - Exact: [4096, 512, 1, 1024]
+          - Exact: [1536, 192, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered with HalfPLR
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [1, 2, 3]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 1152]
+          - Exact: [512, 4096, 1, 1024]
+          - Exact: [192, 1536, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered with HalfPLR
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 16, 2, 2, 2]   # MT512x64, waves [2,2]: B single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1]
+        - HalfPLR: [1, 2]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 512, 1, 1152]
+          - Exact: [4096, 512, 1, 1024]
+          - Exact: [1536, 192, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, PrefetchLocalRead 3: the refill in a later sub-iteration
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [3]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 2560]
+          - Exact: [512, 4096, 1, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, PrefetchLocalRead 2 with InitCIterWmma 0
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [0]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 2560]
+          - Exact: [512, 4096, 1, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, InnerUnroll 2
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - InnerUnroll: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 2560]
+          - Exact: [512, 4096, 1, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered on two waves, TDMFuse 1 and the two-wave stash at TDMFuse 3
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 1, 2]    # MT128x64, waves [1,2]: B single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1, 3]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 1152]
+          - Exact: [256, 128, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered on two waves, PrefetchLocalRead 2 with InitCIterWmma 0
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 1, 2]    # MT128x64, waves [1,2]: B single-buffered
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [0]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 512, 1, 2560]
+          - Exact: [4096, 512, 1, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered on two waves, InnerUnroll 2
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 1, 2]    # MT128x64, waves [1,2]: B single-buffered
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - InnerUnroll: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 512, 1, 2560]
+          - Exact: [4096, 512, 1, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered on two waves, the two-wave stash at TDMFuse 2
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 4, 2, 1]    # MT64x128, waves [2,1]: A single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [2]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 1024, 1, 1152]
+          - Exact: [128, 256, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - A single-buffered across four waves along M, segment interleave
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 32, 4, 1]   # MT64x512, waves [4,1]: A single-buffered, spans the four waves
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 1152]
+          - Exact: [512, 4096, 1, 1024]
+          - Exact: [192, 1536, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+  #######################################
+  # TN - MXF8F8SS Block32, an E8 scale on A only, divergent PrefetchGlobalReadA/B pairs
+  #######################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
       MXBlockA: 32
+      MXBlockB: 0
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, scale on A only
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 16, 2, 2]   # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 1152]
+          - Exact: [512, 4096, 1, 1024]
+          - Exact: [192, 1536, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+  #######################################
+  # TN - MXF8F4SS Block32, an E8 scale on B only, divergent PrefetchGlobalReadA/B pairs
+  #######################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      MXBlockA: 0
       MXBlockB: 32
       DataTypeMXSA: E8
       DataTypeMXSB: E8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
 
-    - # BenchmarkProblemSizeGroup - divergent pair, A single-buffered, at [1,1] and under ClusterDim [Cs,1], NumWaves=4
+    - # BenchmarkProblemSizeGroup - B single-buffered, scale on B only
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  2,  4,  2, 2]   # 64x128, waves [2,2]
-          - [16, 16, 128, 1,  1,  1, 32,  4, 1]   # 64x512, waves [4,1]: A spans the four waves, so it takes segment interleave
+          - [16, 16, 128, 1, 1, 16, 2, 2, 2]   # MT512x64, waves [2,2]: B single-buffered
         - DepthU: [256]
         - TDMInst: [3]
         - TDMSplit: [False]
-        # A divergent pair pins scalar PrefetchGlobalRead to 1.
         - PrefetchGlobalRead: [1]
-        - PrefetchGlobalReadA: [1]
-        - PrefetchGlobalReadB: [2]
-        # At TDMFuse 0 A and B share one descriptor set per wave, so a divergent pair is rejected there.
-        - TDMFuse: [1, 2, 3]
-        # HalfPLR may halve only the double-buffered B (2), and only at ClusterDim [1, 1].
-        - HalfPLR: [0, 2]
-        - ScheduleIterAlg: [4]
-        - StaggerU: [0]
-        - InitCIterWmma: [1]
-        - TransposeLDS: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsPadMetadata: [0]
-        - LDSTrInst: [False]
-        - PrefetchLocalRead: [1]
-        - StoreRemapVectorWidth: [0]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - LocalReadVectorWidth: [-1]
-        - 1LDSBuffer: [0]
-        - SourceSwap: [False]
-        - DirectToVgprSparseMetadata: [False]
-        - WorkGroupMapping: [1]
-        - StoreVectorWidth: [-1]
-        - DirectToVgprA: [False]
-        - DirectToVgprB: [False]
-        - WavefrontSize: [32]
-        - ExpandPointerSwap: [False]
-        # 1-D clusters along the double-buffered B axis; the thin-first groups below cover the other axis and 2-D.
-        - ClusterDim: [[1, 1], [2, 1], [4, 1]]
-        - LDSSegmentInterleave: [0, 1]
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1024, 512, 1, 128]
-          - Exact: [1024, 512, 1, 640]
-          - Exact: [512, 1024, 1, 1024]
-          - Exact: [512, 1024, 1, 1152]
-        - ActivationArgs:
-          - [Enum: none]
-
-    - # BenchmarkProblemSizeGroup - divergent pair, B single-buffered, at [1,1] and under ClusterDim [1,Ck], NumWaves=4
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  2,  4,  2, 2]   # 64x128, waves [2,2]
-          - [16, 16, 128, 1,  1,  4,  4,  1, 4]   # 64x256, waves [1,4]: B spans the four waves, so it takes segment interleave
-        - DepthU: [256]
-        - TDMInst: [3]
-        - TDMSplit: [False]
-        # A divergent pair pins scalar PrefetchGlobalRead to 1.
-        - PrefetchGlobalRead: [1]
-        - PrefetchGlobalReadA: [2]
-        - PrefetchGlobalReadB: [1]
-        # At TDMFuse 0 A and B share one descriptor set per wave, so a divergent pair is rejected there.
-        - TDMFuse: [1, 2, 3]
-        # HalfPLR may halve only the double-buffered A (1), and only at ClusterDim [1, 1].
-        - HalfPLR: [0, 1]
-        - ScheduleIterAlg: [4]
-        - StaggerU: [0]
-        - InitCIterWmma: [1]
-        - TransposeLDS: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsPadMetadata: [0]
-        - LDSTrInst: [False]
-        - PrefetchLocalRead: [1]
-        - StoreRemapVectorWidth: [0]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - LocalReadVectorWidth: [-1]
-        - 1LDSBuffer: [0]
-        - SourceSwap: [False]
-        - DirectToVgprSparseMetadata: [False]
-        - WorkGroupMapping: [1]
-        - StoreVectorWidth: [-1]
-        - DirectToVgprA: [False]
-        - DirectToVgprB: [False]
-        - WavefrontSize: [32]
-        - ExpandPointerSwap: [False]
-        # 1-D clusters along the double-buffered A axis; the thin-first groups below cover the other axis and 2-D.
-        - ClusterDim: [[1, 1], [1, 2], [1, 4]]
-        - LDSSegmentInterleave: [0, 1]
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1024, 512, 1, 128]
-          - Exact: [1024, 512, 1, 640]
-          - Exact: [512, 1024, 1, 1024]
-          - Exact: [512, 1024, 1, 1152]
-        - ActivationArgs:
-          - [Enum: none]
-
-    - # BenchmarkProblemSizeGroup - auto PrefetchGlobalReadA/B under 1-D and 2-D clusters, NumWaves=4
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  4,  4,  1, 4]   # 64x256, waves [1,4]
-          - [16, 16, 128, 1,  1,  1, 32,  4, 1]   # 64x512, waves [4,1]
-        - DepthU: [256]
-        - TDMInst: [3]
-        - TDMSplit: [False]
-        # PrefetchGlobalReadA/B=-1 selects auto; scalar PrefetchGlobalRead stays concrete. Auto keeps a pair whose
-        # single-buffered tensor has cluster peers too.
-        - PrefetchGlobalRead: [2]
-        - PrefetchGlobalReadA: [-1]
-        - PrefetchGlobalReadB: [-1]
-        - TDMFuse: [0, 1, 2, 3]
-        - HalfPLR: [0]
-        - ScheduleIterAlg: [4]
-        - StaggerU: [0]
-        - InitCIterWmma: [0]
-        - TransposeLDS: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsPadMetadata: [0]
-        - LDSTrInst: [False]
-        - PrefetchLocalRead: [1]
-        - StoreRemapVectorWidth: [0]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - LocalReadVectorWidth: [-1]
-        - 1LDSBuffer: [0]
-        - SourceSwap: [False]
-        - DirectToVgprSparseMetadata: [False]
-        - WorkGroupMapping: [1]
-        - StoreVectorWidth: [-1]
-        - DirectToVgprA: [False]
-        - DirectToVgprB: [False]
-        - WavefrontSize: [32]
-        - ExpandPointerSwap: [False]
-        - ClusterDim: [[2, 1], [1, 2], [2, 4]]
-        - LDSSegmentInterleave: [-1]
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1024, 512, 1, 640]
-          - Exact: [512, 1024, 1, 1152]
-        - ActivationArgs:
-          - [Enum: none]
-
-    - # BenchmarkProblemSizeGroup - equal pair with MX scales on both tensors on 2 waves at TDMFuse 2/3 under a 1-D cluster
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  2,  4,  2, 1]   # 64x64, waves [2,1]
-          - [16, 16, 128, 1,  1,  2,  4,  1, 2]   # 32x128, waves [1,2]
-        - DepthU: [256]
-        - TDMInst: [3]
-        - TDMSplit: [False]
-        # An equal pair is legacy PrefetchGlobalRead; pinning it keeps auto from picking a divergent pair.
-        - PrefetchGlobalRead: [2]
-        - PrefetchGlobalReadA: [2]
-        - PrefetchGlobalReadB: [2]
-        # The riding scale's multicast mask is traded around its set's load; the prologue keeps those mask SGPRs.
-        - TDMFuse: [2, 3]
-        - HalfPLR: [0]
-        - ScheduleIterAlg: [4]
-        - StaggerU: [0]
-        - InitCIterWmma: [0]
-        - TransposeLDS: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsPadMetadata: [0]
-        - LDSTrInst: [False]
-        - PrefetchLocalRead: [1]
-        - StoreRemapVectorWidth: [0]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - LocalReadVectorWidth: [-1]
-        - 1LDSBuffer: [0]
-        - SourceSwap: [False]
-        - DirectToVgprSparseMetadata: [False]
-        - WorkGroupMapping: [1]
-        - StoreVectorWidth: [-1]
-        - DirectToVgprA: [False]
-        - DirectToVgprB: [False]
-        - WavefrontSize: [32]
-        - ExpandPointerSwap: [False]
-        - ClusterDim: [[2, 1], [1, 2]]
-        - LDSSegmentInterleave: [0]
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1024, 512, 1, 640]
-          - Exact: [512, 1024, 1, 1152]
-        - ActivationArgs:
-          - [Enum: none]
-
-    - # BenchmarkProblemSizeGroup - thin-first schedule, A single-buffered (MT64x512), NumWaves=4
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  2, 16,  2, 2]   # 64x512, waves [2,2]
-        - DepthU: [256]
-        - TDMInst: [3]
-        - TDMSplit: [False]
-        - PrefetchGlobalRead: [2]
-        - PrefetchGlobalReadA: [1]
-        - PrefetchGlobalReadB: [2]
-        - TDMFuse: [1]
-        - HalfPLR: [0]
-        - ScheduleIterAlg: [4]
-        - StaggerU: [0]
-        - InitCIterWmma: [1]
-        - TransposeLDS: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsPadMetadata: [0]
-        - LDSTrInst: [False]
-        - PrefetchLocalRead: [1]
-        - StoreRemapVectorWidth: [0]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - LocalReadVectorWidth: [-1]
-        - 1LDSBuffer: [0]
-        - SourceSwap: [False]
-        - DirectToVgprSparseMetadata: [False]
-        - WorkGroupMapping: [1]
-        - StoreVectorWidth: [-1]
-        - DirectToVgprA: [False]
-        - DirectToVgprB: [False]
-        - WavefrontSize: [32]
-        - ExpandPointerSwap: [False]
-        - ClusterDim: [[1, 1], [2, 4], [4, 4], [2, 1], [1, 2]]
-        - LDSSegmentInterleave: [0]
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [512, 4096, 1, 128]
-          - Exact: [512, 4096, 1, 256]
-          - Exact: [512, 4096, 1, 1152]
-          - Exact: [512, 4096, 1, 4096]
-          - Exact: [192, 1536, 1, 1024]
-        - ActivationArgs:
-          - [Enum: none]
-
-    - # BenchmarkProblemSizeGroup - thin-first schedule, B single-buffered (MT512x64), NumWaves=4
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1,  1, 16,  2,  2, 2]   # 512x64, waves [2,2]
-        - DepthU: [256]
-        - TDMInst: [3]
-        - TDMSplit: [False]
-        - PrefetchGlobalRead: [2]
         - PrefetchGlobalReadA: [2]
         - PrefetchGlobalReadB: [1]
         - TDMFuse: [1]
@@ -390,17 +863,145 @@ BenchmarkProblems:
         - DirectToVgprB: [False]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
-        - ClusterDim: [[1, 1], [2, 4], [4, 4], [2, 1], [1, 2]]
+        - ClusterDim: [[1, 1]]
         - LDSSegmentInterleave: [0]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [4096, 512, 1, 128]
-          - Exact: [4096, 512, 1, 256]
           - Exact: [4096, 512, 1, 1152]
-          - Exact: [4096, 512, 1, 4096]
-          - Exact: [1536, 192, 1, 1024]
+          - Exact: [4096, 512, 1, 1024]
+          - Exact: [1536, 192, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+  #######################################
+  # TN - BF16, no MX scales, divergent PrefetchGlobalReadA/B pairs
+  #######################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      DataType: B
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup - A single-buffered, no scales
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 16, 2, 2]    # MT64x512, waves [2,2]: A single-buffered
+        - DepthU: [64]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 4096, 1, 1152]
+          - Exact: [512, 4096, 1, 1024]
+          - Exact: [192, 1536, 1, 256]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup - B single-buffered, no scales
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 16, 2, 2, 2]    # MT512x64, waves [2,2]: B single-buffered
+        - DepthU: [64]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - TDMFuse: [1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [1]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 512, 1, 1152]
+          - Exact: [4096, 512, 1, 1024]
+          - Exact: [1536, 192, 1, 256]
         - ActivationArgs:
           - [Enum: none]
