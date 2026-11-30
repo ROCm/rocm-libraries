@@ -391,7 +391,8 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
      *     f"{pipeline}_{epilogue}",
      *     self.acc_epilogue.tag(),   -- always "" (omitted) in this port
      *     flags={"async": async_dma, "kouter": lds_k_outer, "pad{N}": ...,
-     *            "spk": split_k>1, "spkauto": split_k==-1, "twostage": ...,
+     *            "spk": split_k>1, "spkauto": split_k==-1, "gm{G}": ...,
+     *            "twostage": ...,
      *            "wsr{N}": ..., "unroll": unroll_k, "pfa": prefetch_addr},
      *   )
      */
@@ -420,13 +421,13 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     /* acc_epilogue.tag() is always "" in this port (field omitted from struct). */
     const char* parts[5] = {short_buf, t_buf, w_buf, a_buf, pe_buf};
 
-    /* flags: async, kouter, pad{N}, spk/spkauto, twostage, wsr{N}, unroll, pfa,
+    /* flags: async, kouter, pad{N}, spk/spkauto, gm{G}, twostage, wsr{N}, unroll, pfa,
      * rpf, pgr, ukd, xcd, sk, skpers, skr{reduction}, tf32 -- at most WGRAD_NAME_MAX_FLAGS
      * when every conditional tag is present. The name is built before
      * validation, so an invalid spec can reach the maximum too. */
     enum
     {
-        WGRAD_NAME_MAX_FLAGS = 16
+        WGRAD_NAME_MAX_FLAGS = 17
     };
     char pad_flag[32] = {0};
     const char* flag_names[WGRAD_NAME_MAX_FLAGS];
@@ -464,6 +465,18 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     else if(s->split_k == -1)
     {
         flag_names[n_flags] = "spkauto";
+        flag_on[n_flags] = 1;
+        n_flags++;
+    }
+
+    /* gm<G>: group_merge changes the emitted code but nothing else in the
+     * name reflects it, so a Gm sweep would collide on one symbol. Only tagged
+     * when > 1, so the default keeps its name. Mirrors Python. */
+    char gm_buf[24];
+    if(s->group_merge > 1)
+    {
+        snprintf(gm_buf, sizeof(gm_buf), "gm%d", s->group_merge);
+        flag_names[n_flags] = gm_buf;
         flag_on[n_flags] = 1;
         n_flags++;
     }
