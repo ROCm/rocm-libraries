@@ -677,7 +677,8 @@ constexpr int64_t NUM_XCDS = 8;
 
 /// kernels.common.conv_split_k.ATOMIC_16BIT_MAX_SPLIT_K: the packed 16-bit atomic's accuracy
 /// cap (every partial rounds into the output, so the error grows with the degree).
-constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 128;
+/// Lowered from 128 to 64 (experiment) -- keep in sync with the Python constant.
+constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 64;
 
 /// kernels.conv.split_k_planner.SplitKReduction, narrowed to the one reduction a call site
 /// here ever offers (see the section comment above: never "auto").
