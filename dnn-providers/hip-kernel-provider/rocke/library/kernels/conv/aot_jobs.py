@@ -1354,11 +1354,11 @@ def _wgrad_addr64_jobs(
     :func:`_fwd_addr64_jobs`'s scope choice, but swept over
     ``(grouped, split_k, two_stage)`` (:data:`_GROUPED` x
     :data:`CACHE_WGRAD_SPLIT_KS` x :func:`_wgrad_two_stages`) since
-    ``WgradConvSpec.addr64``'s ``validate()`` accepts all three (its GPU
-    numeric coverage already exercises them -- see
-    ``test_conv_wgrad_addr64_guard.py``'s module docstring). Stream-K addr64
-    stays uncached (``validate()`` itself rejects it). Nothing is built for a
-    geometry :func:`_wgrad_addr64_geometry` excludes.
+    ``WgradConvSpec.addr64``'s ``validate()`` accepts all three -- CPU-only
+    coverage of that acceptance lives in ``test_conv_wgrad_addr64_guard.py``;
+    there is no GPU numeric coverage of the built cross-product yet. Stream-K
+    addr64 stays uncached (``validate()`` itself rejects it). Nothing is
+    built for a geometry :func:`_wgrad_addr64_geometry` excludes.
     """
     from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
 

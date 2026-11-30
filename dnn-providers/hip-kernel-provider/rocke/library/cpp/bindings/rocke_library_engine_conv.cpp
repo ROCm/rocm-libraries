@@ -1934,6 +1934,16 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
         return store.back().c_str();
     };
     rocke_implicit_gemm_conv_wgrad_spec_t s = rocke_implicit_gemm_conv_wgrad_spec_default();
+    /* rocke_implicit_gemm_conv_wgrad_spec_t has no addr64 field: the large-
+     * tensor i64-addressing variant (kernels.common.conv_implicit_gemm_wgrad.
+     * WgradConvSpec.addr64) has no C++ mirror yet. Without this check a
+     * truthy addr64 in the dict would be silently dropped and this would
+     * build the plain i32 kernel instead -- refuse instead of mis-building. */
+    if(dict_bool(d, "addr64", false))
+        throw py::value_error(
+            "conv_wgrad_build_spec: addr64 has no C++ mirror yet; build this "
+            "kernel through the Python engine (kernels.common."
+            "conv_implicit_gemm_wgrad) instead");
     if(d.contains("problem") && py::isinstance<py::dict>(d["problem"]))
         fill_conv_problem(&s.problem, d["problem"].cast<py::dict>());
 

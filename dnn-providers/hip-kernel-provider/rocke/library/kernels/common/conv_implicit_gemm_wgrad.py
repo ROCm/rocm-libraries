@@ -133,6 +133,7 @@ from kernels.common._conv_implicit_gemm_common import (
     _mfma_issues_per_mma,
     _tf32_conv_spec_reason,
     addr64_dy_origin_bytes,
+    addr64_elem_bytes,
     addr64_x_origin_bytes,
     emit_param_block,
     make_a_descriptor,
@@ -445,11 +446,6 @@ def make_dw_descriptor_dynamic(
 # field docs on :class:`WgradConvSpec` for why more than one slab is needed.
 _DEFAULT_WS_REPLICAS = 8
 
-# Element byte width for the addr64 tile-origin byte-offset math (mirrors
-# conv_implicit_gemm.py's identical fwd addr64 table).
-_ADDR64_ELEM_BYTES = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}
-
-
 @dataclass(frozen=True)
 class WgradConvSpec:
     """One concrete implicit-GEMM backward-weight convolution configuration.
@@ -682,11 +678,16 @@ class WgradConvSpec:
     streamk_ctas: int = -1
     # Large-tensor (addr64) wgrad addressing: widens the byte offsets along
     # K_wg = N*[Do*]Ho*Wo (the reduction axis dY/X scale with) from i32 to
-    # i64, so a K_wg large enough to overflow a 32-bit byte offset no longer
-    # silently corrupts memory. Unlike fwd's addr64 (which widens the M-origin,
-    # decoded once per CTA), this widens the K-tile base the reduction loop
-    # advances -- see conv_abi.py's _wgrad_arg_names docstring for the exact
-    # ABI shape. dW stays i32 (bounded by the filter, never by K_wg).
+    # i64, so a K_wg large enough to overflow a 32-bit byte offset is refused
+    # by validate() / ConvArgs.to_launch_values instead of silently
+    # corrupting memory -- the in-image hi/wi/k_out offsets that a per-image
+    # overflow would still wrap stay i32 regardless of addr64 (see
+    # wgrad_addr64_requires_image_bytes_in_range), so addr64 alone does not
+    # make every image size safe, only the ones it validates. Unlike fwd's
+    # addr64 (which widens the M-origin, decoded once per CTA), this widens
+    # the K-tile base the reduction loop advances -- see conv_abi.py's
+    # _wgrad_arg_names docstring for the exact ABI shape. dW stays i32
+    # (bounded by the filter, never by K_wg).
     #
     # The K-tile origin (n0, ho0, wo0) is decoded once per K-loop iteration
     # (tile_origin_decode_i64, i64 exact division -- cheap: scalar/uniform,
@@ -698,9 +699,11 @@ class WgradConvSpec:
     # K-loop) and the Ho*Wo % tile_k precondition this relies on.
     #
     # KNOWN GAP: no C++ mirror yet (platform/AGENTS.md's byte-identity rule
-    # is not satisfied), same as fwd's addr64. Direct-conv wgrad and the
-    # split-K resolver's overflow-safety floor are also not covered by this
-    # flag -- see the plan this was built from for what's still open.
+    # is not satisfied), same as fwd's addr64 -- the C++ wgrad builder
+    # (rocke_library_engine_conv.cpp's conv_wgrad_build_spec) refuses a
+    # truthy addr64 rather than silently emitting a plain kernel for it.
+    # Direct-conv wgrad and the split-K resolver's overflow-safety floor
+    # (conv_split_k.py) are also not covered by this flag.
     addr64: bool = False
 
     @property
@@ -903,13 +906,38 @@ class WgradConvSpec:
             # an (Ho*Wo)-aligned image boundary. See
             # _conv_implicit_gemm_common.make_a_descriptor_addr64's
             # docstring for the identical fwd precondition on block_m.
-            if (self.problem.Ho * self.problem.Wo) % self.tile_k != 0:
-                raise ValueError(
-                    "wgrad addr64 requires Ho*Wo to be a multiple of tile_k "
-                    f"(got Ho*Wo={self.problem.Ho * self.problem.Wo}, "
-                    f"tile_k={self.tile_k}) so no K-tile crosses an image "
-                    "boundary"
-                )
+            #
+            # This only ever runs against the synthetic AOT probe problem a
+            # cached kernel is built with -- ConvArgs.to_launch_values runs
+            # the same two checks again against the real launch problem (see
+            # conv_args.wgrad_addr64_requires_aligned_tile_k /
+            # wgrad_addr64_requires_image_bytes_in_range), since a probe
+            # shape chosen to satisfy every catalog tile_k says nothing about
+            # what a cached binary is later launched against.
+            from kernels.common.conv_args import (
+                wgrad_addr64_requires_aligned_tile_k,
+                wgrad_addr64_requires_image_bytes_in_range,
+            )
+
+            wgrad_addr64_requires_aligned_tile_k(
+                self.problem.Ho, self.problem.Wo, self.tile_k
+            )
+            # The i64 K-tile origin only widens the "n" term; the in-image
+            # hi/wi/k_out offsets stay i32 (bounded by Hi/Wi/K, never by N --
+            # see make_dy_descriptor_addr64/make_x_wgrad_descriptor_addr64's
+            # docstrings), so a single image whose own dY or X footprint
+            # already exceeds i32 addressing silently wraps regardless of
+            # how the origin is computed.
+            wgrad_addr64_requires_image_bytes_in_range(
+                self.problem.Ho
+                * self.problem.Wo
+                * self.problem.K
+                * addr64_elem_bytes(self.data.dtype_a),
+                self.problem.Hi
+                * self.problem.Wi
+                * self.problem.C
+                * addr64_elem_bytes(self.data.dtype_b),
+            )
         _tf32_why = _wgrad_tf32_reason(self)
         if _tf32_why:
             raise ValueError(_tf32_why)
@@ -3189,8 +3217,8 @@ def build_implicit_gemm_conv_wgrad(
             addr64_x_desc_capture[0] = make_x_wgrad_descriptor_addr64(
                 b, params, origin_coords=_origin_coords, grouped=grouped
             )
-            _dy_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_a, 2)
-            _x_elem_bytes = _ADDR64_ELEM_BYTES.get(spec.data.dtype_b, 2)
+            _dy_elem_bytes = addr64_elem_bytes(spec.data.dtype_a)
+            _x_elem_bytes = addr64_elem_bytes(spec.data.dtype_b)
             addr64_dy_rsrc_capture[0] = make_tile_buffer_resource(
                 b,
                 dY,

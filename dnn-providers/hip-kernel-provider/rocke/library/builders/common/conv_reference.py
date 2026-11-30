@@ -201,57 +201,77 @@ def _sawtooth_cycle_sum(n: int, period: int) -> float:
     return rem * (rem - 1) / 2.0 - rem * (period - 1) / 2.0
 
 
-def wgrad_ramp_reference(p, period: int = 16) -> list:
+def _sawtooth_value(v: int, period: int) -> float:
+    """Zero-mean-over-a-period value ``(v % period) - (period-1)/2``."""
+    return (v % period) - (period - 1) / 2.0
+
+
+def wgrad_ramp_reference(p, period: int = 17) -> list:
     """Expected ``dW[:, y, x, :]`` under the "sawtooth" pattern, with no torch
     call and no full-tensor reference computation.
 
-    Pair with :func:`wgrad_ramp_operands`: ``dY`` is all ones and ``X[n]`` is
-    a zero-mean sawtooth of ``n`` (``(n % period) - (period-1)/2``) broadcast
-    over every channel/spatial position. Every image then contributes
-    identically regardless of its spatial content, so the
-    ``K_wg = N*Ho*Wo`` reduction collapses to one closed-form sum per
-    ``(y, x)`` tap, shared by every ``(k, c)`` -- a cheap, dependency-free
-    check that the addr64 K-loop's N-axis decode is sound at genuinely
-    overflowing N, independent of whatever ``torch.nn.grad.conv2d_weight``
-    does at that scale (it has been observed to be wrong at large channel
-    counts; see the session notes for ``wgrad_reference``).
+    Pair with :func:`wgrad_ramp_operands`: ``X[n]`` is a zero-mean sawtooth of
+    ``n`` (:func:`_sawtooth_value`, summed in closed form via
+    :func:`_sawtooth_cycle_sum`) broadcast over every channel/spatial
+    position, and ``dY[ho, wo]`` is ``1`` plus a zero-mean sawtooth of ``ho``
+    and of ``wo``, broadcast over every image/output-channel. Summing ``X``
+    over the full ``N`` reduction collapses to one closed-form sum
+    independent of how large ``N`` is -- a cheap, dependency-free check that
+    the addr64 K-loop's per-iteration ``(n0, ho0, wo0)`` tile-origin decode is
+    sound at genuinely overflowing ``N``, independent of whatever
+    ``torch.nn.grad.conv2d_weight`` does at that scale (it has been observed
+    to be wrong at large channel counts). ``dY``'s ``(ho, wo)`` term is what
+    makes this sensitive to the *in-image* half of that decode too: a pattern
+    constant across ``(ho, wo)`` would give the same expected sum whether the
+    tile origin's ``ho0``/``wo0`` decoded correctly or not, as long as ``n0``
+    was right.
 
-    The sawtooth's zero mean (:func:`_sawtooth_cycle_sum`) keeps the expected
-    value bounded by ``O(period**2) * Ho * Wo`` regardless of ``N`` -- unlike
-    a plain ``n % period`` ramp, whose sum grows with ``N`` and overflows a
-    fp16 output at the N this check targets. ``period`` must stay small
-    enough that ``(period-1)/2`` (a half-integer) and the bounded sum both
-    stay exact in fp16 -- the default of 16 keeps every magnitude well under
-    fp16's 2**11 exact-integer range even for large Ho*Wo.
+    The sawtooth's zero mean (:func:`_sawtooth_cycle_sum`) keeps ``X``'s
+    contribution bounded by ``O(period**2)`` regardless of ``N`` -- unlike a
+    plain ``n % period`` ramp, whose sum grows with ``N`` and overflows a
+    fp16 output at the ``N`` this check targets; ``dY``'s position term is
+    bounded by ``O(period) * Ho * Wo`` regardless of ``N`` for the same
+    reason (it is never summed over ``N``). ``period`` must stay small enough
+    that ``(period-1)/2`` (a half-integer) and both bounded sums stay exact
+    in fp16 -- 17 (odd, so it cannot alias with any even tile/stride extent)
+    keeps every magnitude well under fp16's 2**11 exact-integer range even
+    for large ``Ho*Wo``.
 
     Returns a ``(Y, X)`` nested list of the expected float value per tap.
     """
     n_sum = _sawtooth_cycle_sum(p.N, period)
 
-    def _valid_count(out_extent, stride, pad, dil, in_extent, tap):
-        return sum(
-            1
-            for o in range(out_extent)
-            if 0 <= o * stride - pad + tap * dil < in_extent
-        )
+    def _valid(out_extent, stride, pad, dil, in_extent, tap):
+        count = 0
+        pos_sum = 0.0
+        for o in range(out_extent):
+            coord = o * stride - pad + tap * dil
+            if 0 <= coord < in_extent:
+                count += 1
+                pos_sum += _sawtooth_value(o, period)
+        return count, pos_sum
 
     expected = []
     for y in range(p.Y):
-        n_ho = _valid_count(p.Ho, p.sH, p.pH, p.dH, p.Hi, y)
+        n_ho, pos_ho_sum = _valid(p.Ho, p.sH, p.pH, p.dH, p.Hi, y)
         row = []
         for x in range(p.X):
-            n_wo = _valid_count(p.Wo, p.sW, p.pW, p.dW, p.Wi, x)
-            row.append(float(n_sum * n_ho * n_wo))
+            n_wo, pos_wo_sum = _valid(p.Wo, p.sW, p.pW, p.dW, p.Wi, x)
+            total = n_sum * (n_ho * n_wo + pos_ho_sum * n_wo + n_ho * pos_wo_sum)
+            row.append(float(total))
         expected.append(row)
     return expected
 
 
-def wgrad_ramp_operands(p, torch_dtype=None, period: int = 16):
-    """``(X, dY)`` for :func:`wgrad_ramp_reference`'s pattern.
+def wgrad_ramp_operands(p, torch_dtype=None, period: int = 17):
+    """``(dY, X)`` for :func:`wgrad_ramp_reference`'s pattern.
 
-    ``X`` is ``NHWC``, value ``(n % period) - (period-1)/2`` broadcast over
-    ``(Hi, Wi, C)``; ``dY`` is ``NHWK``, all ones. Shapes/layout match
-    ``wgrad_reference``'s inputs.
+    ``dY`` is ``NHWK``, value ``1 + sawtooth(ho) + sawtooth(wo)`` broadcast
+    over ``(N, K)`` -- the position term is what lets a wrong K-tile-origin
+    ``ho0``/``wo0`` decode change the expected sum, not just a wrong ``n0``.
+    ``X`` is ``NHWC``, a zero-mean sawtooth of ``n`` broadcast over
+    ``(Hi, Wi, C)``. Shapes/layout match ``wgrad_reference``'s inputs, and
+    the return order matches the wgrad ABI's ``(A, B) = (dY, X)`` binding.
     """
     kw = {} if torch_dtype is None else {"dtype": torch_dtype}
     n_vals = (torch.arange(p.N, dtype=torch.float32) % period) - (period - 1) / 2.0
@@ -261,11 +281,14 @@ def wgrad_ramp_operands(p, torch_dtype=None, period: int = 16):
         .to(**kw)
         .contiguous()
     )
-    dY = torch.ones((p.N, p.Ho, p.Wo, p.K), **kw)
-    return X, dY
+    ho_vals = (torch.arange(p.Ho, dtype=torch.float32) % period) - (period - 1) / 2.0
+    wo_vals = (torch.arange(p.Wo, dtype=torch.float32) % period) - (period - 1) / 2.0
+    dY_pos = 1.0 + ho_vals.view(1, p.Ho, 1, 1) + wo_vals.view(1, 1, p.Wo, 1)
+    dY = dY_pos.expand(p.N, p.Ho, p.Wo, p.K).to(**kw).contiguous()
+    return dY, X
 
 
-def wgrad_ramp_reference_tensor(p, period: int = 16) -> torch.Tensor:
+def wgrad_ramp_reference_tensor(p, period: int = 17) -> torch.Tensor:
     """Full ``(K, Y, X, Cg)`` reference for the sawtooth pattern.
 
     Broadcasts :func:`wgrad_ramp_reference`'s per-tap closed form over every
@@ -283,7 +306,7 @@ def wgrad_ramp_reference_tensor(p, period: int = 16) -> torch.Tensor:
 
 
 def wgrad_ramp_check(
-    dW: torch.Tensor, p, period: int = 16, tol: float = 1e-2
+    dW: torch.Tensor, p, period: int = 17, tol: float = 1e-2
 ) -> tuple:
     """Compare a ``KYXC`` wgrad output against :func:`wgrad_ramp_reference`.
 

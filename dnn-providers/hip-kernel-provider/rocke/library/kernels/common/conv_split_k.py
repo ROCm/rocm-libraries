@@ -101,6 +101,7 @@ __all__ = [
     "WGRAD_ASSUMED_WAVES_PER_CU",
     "WGRAD_TARGET_WAVES_PER_CU",
     "ConvSplitK",
+    "activation_bytes_exceed_i32",
     "parse_split_k_override",
     "resolve_conv_split_k",
     "select_split_k_wgrad",
@@ -129,12 +130,16 @@ MAX_WGRAD_WS_BYTES = (1 << 31) - 4
 _INT32_MAX = (1 << 31) - 1
 
 
-def _wgrad_activation_bytes_exceed_i32(p: ConvProblem, dtype_a: str, dtype_b: str) -> bool:
-    """Whether ``p``'s dY or X operand needs more than an i32 byte offset.
+def activation_bytes_exceed_i32(p: ConvProblem, dtype_a: str, dtype_b: str) -> bool:
+    """Whether ``p``'s two activation operands need more than an i32 byte
+    offset.
 
-    Mirrors ``benchmarks.common.benchmark_implicit_gemm_conv._activation_bytes_exceed_i32``
-    (kernels may not import benchmarks -- see the layering rule in CLAUDE.md --
-    so this is the independent, split-K-resolver-local copy of that check).
+    ``dtype_a``/``dtype_b`` are the two activations' storage dtypes (wgrad's
+    dY/X; the same shapes also describe fwd's D/A and dgrad's dY/W, which the
+    benchmark harness also uses this for, passing the same dtype twice when
+    both operands share one). The kernels layer may not import benchmarks
+    (see the layering rule in CLAUDE.md), so this is the one place both
+    sides import from.
     """
     dY_elems = p.N * p.Ho * (p.Do if p.is_3d else 1) * p.Wo * p.K
     X_elems = p.N * p.Hi * (p.Di if p.is_3d else 1) * p.Wi * p.C
@@ -652,7 +657,7 @@ def _resolve_wgrad(
     dtype_a: str | None = None,
     dtype_b: str | None = None,
 ) -> ConvSplitK:
-    if not addr64 and _wgrad_activation_bytes_exceed_i32(
+    if not addr64 and activation_bytes_exceed_i32(
         p, dtype_a or dtype, dtype_b or dtype
     ):
         # No split-K degree narrows this: see _INT32_MAX's docstring. A
@@ -1042,7 +1047,7 @@ def resolve_conv_split_k(
             direction) rejects a problem whose dY/X extent exceeds i32 byte
             addressing: splitting K does not narrow the absolute byte range
             a single launch's CTAs reach (see
-            :func:`_wgrad_activation_bytes_exceed_i32`), so no degree can
+            :func:`activation_bytes_exceed_i32`), so no degree can
             rescue a plain kernel there -- the caller must build/select an
             addr64 spec instead.
         dtype_a, dtype_b: wgrad only, and only load-bearing when ``addr64``
