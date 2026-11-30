@@ -26,11 +26,17 @@ SPDX-License-Identifier: MIT
 >     `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` and run the build-tree entries (the
 >     native unit programs and the Python checks) on runners without a GPU. The
 >     superbuild's own nightly run does the same.
+> - **The hipkernelprovider test shards gate merging** where they run: they are
+>   jobs of `therock-multi-arch-ci.yml`, whose `Multi-Arch CI Summary` is a
+>   required check of develop (the repository ruleset), and TheRock does not
+>   mark them as allowed to fail, so a failed shard fails that check.
 > - **No nightly or ASAN TheRock job builds rocKE**
 >   ([G13](#72-platform-quality-gaps-question-b)): the nightly workflow and
->   both ASAN workflows (the pull-request presubmit and its nightly) leave the
->   flag off, so the comprehensive tier runs in no CI job and no pull request
->   gets an ASAN build of rocKE.
+>   both ASAN workflows (the pull-request presubmit and its nightly) pass no
+>   `extra_cmake_options`, so the flag stays off. Everything moved to the
+>   comprehensive tier, and the `exhaustive` cohort, runs in no CI job
+>   (AICK-3471; building rocKE nightly is AICK-2925), and no pull request gets an
+>   ASAN build of rocKE.
 > - **The pull-request job tests GPUs on gfx942 (Linux) and gfx110X (Windows)
 >   only**, at the pinned TheRock revision
 >   ([§5.0.2, Which GPUs run tests](#502-ci-shards-and-rocke-item-sharding)).
@@ -1002,7 +1008,7 @@ any other diff. The rows below follow the TheRock commit that
 |---|---|---|---|---|
 | `therock-multi-arch-ci.yml` | a pull request or push that changes any path outside TheRock CI plumbing (rocKE, the provider, any other source), and a manual dispatch, which has no diff | standard: the pull-request gate | 4 | yes |
 | `therock-multi-arch-ci.yml` | a pull request or push whose every changed path, docs aside, is TheRock CI plumbing: the `.github/workflows/therock*` workflows, `.github/actions/ci-env/`, the project-discovery and shared CI scripts under `.github/scripts/`, `.github/repos-config.json` or `shared/ctest/` (`EXTERNAL_REPO_CI_PATTERNS` in TheRock's `configure_ci_path_filters.py`) | quick | 1 | yes |
-| `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no |
+| `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no: it passes no `extra_cmake_options`, so the comprehensive tier runs nowhere (AICK-3471) |
 | `hipdnn-superbuild-ci.yml` | a pull request that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | yes |
 
 A `test_filter:<tier>` label on the pull request, or in a manual dispatch's
@@ -1019,14 +1025,26 @@ The "Builds rocKE" column follows the workflow files. TheRock keeps its flag
 of its `external_repo` input. The nightly workflow,
 `therock-multi-arch-ci-nightly.yml`, and both ASAN workflows, the pull-request
 presubmit `therock-multi-arch-ci-asan.yml` and
-`therock-multi-arch-ci-asan-nightly.yml`, do not, so neither the nightly run nor
-an ASAN run builds rocKE ([G13](#72-platform-quality-gaps-question-b)). Both
+`therock-multi-arch-ci-asan-nightly.yml`, pass no `extra_cmake_options`, so
+neither the nightly run nor an ASAN run builds rocKE
+([G13](#72-platform-quality-gaps-question-b)), and no CI job runs the
+comprehensive tier or the `exhaustive` cohort (AICK-3471). Both
 jobs of `hipdnn-superbuild-ci.yml` configure with
 `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` (the provider's default is off,
 `dnn-providers/hip-kernel-provider/CMakeLists.txt`). TheRock jobs run the
 installed entries of their tier, and the superbuild runs the build-tree entries
 (the test binaries and Python checks that `platform/tests/cmake/` and
-`library/cpp/tests/` register) on runners without a GPU. The source-tree checks
+`library/cpp/tests/` register) on runners without a GPU.
+
+The hipkernelprovider test shards of `therock-multi-arch-ci.yml` gate merging.
+The repository ruleset of develop requires the workflow's `Multi-Arch CI
+Summary` check; that job waits for the Linux and Windows build-and-test jobs
+and fails when any of their jobs fails unless the job may fail
+(`workflow_summary.py` in TheRock), and TheRock's test configuration does not
+let hipkernelprovider fail (no `expect_failure` entry in its
+`fetch_test_configurations.py`). So a failed shard on gfx94X or gfx110X fails a
+required check. The superbuild's jobs are not required checks; the `pre-commit`
+workflow, which runs the `rocke-*` hooks below, is. The source-tree checks
 of a pull request run instead as pre-commit hooks of the
 repository root `.pre-commit-config.yaml`, which the `pre-commit.yml` workflow
 runs on each pull request to develop that changes rocKE:
@@ -1080,13 +1098,13 @@ families; TheRock's family matrix (`amdgpu_family_matrix.py` at the pinned
 commit) decides on which triggers each one's tests run. A family's tests
 include rocKE's entries only in a job that builds rocKE.
 
-| Family (targets) | Platform | Pull-request job | Nightly job | Tests run in rocm-libraries CI |
+| Family (targets) | Platform | Pull-request job | Nightly job | rocKE entries run in rocm-libraries CI |
 |---|---|---|---|---|
-| gfx94X (gfx942) | Linux | yes | yes | pull requests, pushes, nightly |
+| gfx94X (gfx942) | Linux | yes | yes | pull requests and pushes; the nightly job tests the family without rocKE, which it does not build |
 | gfx950 | Linux | yes | yes | none of rocKE's: TheRock tests gfx950 only on its own submodule-bump runs (a temporary hipBLASLt and hipSPARSELt trial tests only their labels on pull requests) |
 | gfx125X (gfx1250) | Linux | build only | build only | none, for three reasons: TheRock leaves hipkernelprovider out on gfx125X for a hang (`exclude_family` in its `fetch_test_configurations.py`); the nightly job empties the gfx125X test runner and narrows its test labels to `hip-tests` and `rocrtst`; and TheRock tests the family on nightly runs only, always at the quick tier (`test_type_for_family`) |
 | gfx110X (gfx1100-gfx1103) | Windows | yes | no | pull requests, pushes |
-| gfx1151 | Windows | no | yes | nightly |
+| gfx1151 | Windows | no | yes | none: only the nightly job tests it, and that job does not build rocKE |
 | gfx90a | Linux | build only | no | none: TheRock tests gfx90a on nightly runs only |
 
 Even with all three gfx125X obstacles removed, no rocKE device test would run
@@ -2000,7 +2018,7 @@ Read coverage from the emitter configs ([`platform/tests/README.md`](platform/te
 | G7 | **Orphaned `platform/python` pytest** (heuristics, benchmark) | `platform/python/rocke/tests/in_tree_suites.py` lists the in-package directories `platform/tests/in_tree` runs; every test file that is assigned to no CI entry is in `platform/python/rocke/tests/pending_lanes.py` with its reason and the lane it waits for | Enrol each listed file as its lane lands |
 | G9 | **Legacy discovered pytest contains resource-bound work** | The affordable runner now excludes the largest marked matrices from execution and isolates selected files, but collection still imports and parameterizes every discovered module; additional unmarked structural/compiler cohorts remain in the default lane | Move each remaining resource-bound cohort behind a named structural/compiler CTest, then remove its transitional `exhaustive` marker |
 | G10 | **No CI job runs the byte-identity gate** ([§4.3](#43-do-the-two-implementations-agree-the-migration-gate)) | Only `tests/run_all.py` runs `tools/check_byte_identity.py`; no CTest entry or workflow does. Where the build made no engine modules (see G6), the C++-engine cases of the installed IR tests skip. A pull request whose author skipped the developer gate can merge with the two engines emitting different IR | Run the gate in pull-request CI (tracked in AICK-2301) and on each merge to develop (tracked in AICK-2929) |
-| G13 | **No nightly or ASAN TheRock job builds rocKE** ([§5.0.2](#502-ci-shards-and-rocke-item-sharding)) | The nightly TheRock workflow and both ASAN workflows (the pull-request presubmit and its nightly) leave `THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE` off, so no comprehensive or full entry runs in CI, a regression that only the scheduled tier catches waits for a developer run, and no pull request gets an ASAN build of rocKE | Build rocKE in the nightly TheRock job once the comprehensive tier's shard projection fits its step (the scheduled job tracked in AICK-2925), and in the ASAN jobs |
+| G13 | **No nightly or ASAN TheRock job builds rocKE** ([§5.0.2](#502-ci-shards-and-rocke-item-sharding)) | The nightly TheRock workflow and both ASAN workflows (the pull-request presubmit and its nightly) pass no `extra_cmake_options`, so `THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE` stays off and no comprehensive or full entry runs in CI (AICK-3471), a regression that only the scheduled tier catches waits for a developer run, and no pull request gets an ASAN build of rocKE | Build rocKE in the nightly TheRock job once the comprehensive tier's shard projection fits its step (the scheduled job tracked in AICK-2925), and in the ASAN jobs |
 
 ### 7.3 What "green" does and does not mean today
 
