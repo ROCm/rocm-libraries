@@ -332,7 +332,7 @@ class WorkspaceSpec:
 # would still share the singleton.
 _HIP_RUNTIME: Optional[Runtime] = None
 # The runtime use_runtime routes this module's calls to, in its scope.
-_runtime_override: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar(
+_runtime_override: contextvars.ContextVar[Runtime | None] = contextvars.ContextVar(
     "rocke_launcher_runtime_override", default=None
 )
 
@@ -348,14 +348,18 @@ def _runtime() -> Runtime:
 
 
 @contextmanager
-def use_runtime(runtime: Any) -> "Iterator[None]":
+def use_runtime(runtime: Runtime) -> Iterator[None]:
     """Context: every launch, allocation and stream call of this module inside
     goes to ``runtime`` instead of the process's HIP :class:`Runtime`.
 
-    ``runtime`` provides the :class:`Runtime` methods those calls use (for
-    example a recorder that captures launches without a GPU). The previous
-    runtime is back on exit, also when the body raises; scopes nest, and
-    each thread or task sees only its own (a context variable)."""
+    ``runtime`` is a :class:`Runtime`, or an object with the :class:`Runtime`
+    methods the calls inside the scope make (a recorder that captures launches
+    without a GPU implements ``load_module``, ``launch``, ``launch_blocking``
+    and ``retain_for_stream``). The previous runtime is back on exit, also when
+    the body raises; scopes nest, and each thread or task sees only its own (a
+    context variable). An object built inside the scope keeps what ``runtime``
+    gave it: a :class:`KernelLauncher` keeps the module ``load_module``
+    returned, so drop launchers built under a recorder with the scope."""
     token = _runtime_override.set(runtime)
     try:
         yield
