@@ -663,7 +663,7 @@ def test_contiguous_a_waves_preserve_data_writer_and_choose_native_stores(derive
     assert baseline["VectorWidthMXSA"] == width
     interleaved, out = derive(1, **overrides)
     assert interleaved["Valid"], out
-    assert interleaved["WaveTileContiguousA"]
+    assert interleaved["_WaveTileContiguousA"]
     assert baseline["VectorWidthA"] == interleaved["VectorWidthA"] == width
     assert interleaved["VectorWidthMXSA"] == width
     assert interleaved["VectorWidthB"] == baseline["VectorWidthB"] == width_b
@@ -699,7 +699,7 @@ def test_mxsa_split_preserves_128_byte_m_boundary(
                                "MXBlockA": 32, "MXBlockB": 32})
     sol, out = derive(1, **params)
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"] and sol["LDSSegmentInterleave"] == 1
+    assert sol["_WaveTileContiguousA"] and sol["LDSSegmentInterleave"] == 1
     assert sol["LDSSegmentBRotate"] == 1
     offsets = sol["LDSSegInterleaveOffsets"]
     assert bool(offsets.get("mxsSplitA")) is split
@@ -797,11 +797,11 @@ def test_equal_auto_width_preserves_original_iterate_and_width_fallback(derive, 
                   VectorWidthA=-1, VectorWidthB=1, DepthU=1024, HalfPLR=0,
                   SourceSwap=False, TDMIterateMode=iterate_mode,
                   ProblemType={"MXBlockA": 32, "MXBlockB": 32})
-    original, out = derive(0, WaveTileContiguousA=False, **params)
+    original, out = derive(0, _WaveTileContiguousA=False, **params)
     assert original["Valid"], out
-    enabled, out = derive(0, WaveTileContiguousA=True, **params)
+    enabled, out = derive(0, _WaveTileContiguousA=True, **params)
     assert enabled["Valid"], out
-    assert enabled["WaveTileContiguousA"] is False
+    assert enabled["_WaveTileContiguousA"] is False
     assert enabled["VectorWidthA"] == (1 if iterate_mode == 0 else 2)
     assert enabled._state == original._state
     assert getSolutionNameFull(enabled, False) == getSolutionNameFull(original, False)
@@ -817,12 +817,12 @@ def test_equal_wave_tile_width_uses_original_solution(derive, tile, width, sourc
                   ProblemType={"DataType": dtype, "DestDataType": "S",
                                "MXBlockA": mx, "MXBlockB": mx,
                                "DataTypeMXSA": "E8", "DataTypeMXSB": "E8"})
-    original, out = derive(1, WaveTileContiguousA=False, **params)
+    original, out = derive(1, _WaveTileContiguousA=False, **params)
     assert original["Valid"], out
-    enabled, out = derive(1, WaveTileContiguousA=True, **params)
+    enabled, out = derive(1, _WaveTileContiguousA=True, **params)
     assert enabled["Valid"], out
     assert enabled["VectorWidthA"] == tile
-    assert enabled["WaveTileContiguousA"] is False
+    assert enabled["_WaveTileContiguousA"] is False
     # Covers padding, scale grouping, TDM, store width, LDS placement and naming.
     assert enabled._state == original._state
     assert getSolutionNameFull(enabled, False) == getSolutionNameFull(original, False)
@@ -840,7 +840,7 @@ def test_equal_auto_width_emits_original_assembly(derive, assembler, source_swap
     for enabled in (False, True):
         sol, out = derive(0, mi=[16, 16, 128, 1, 1, 2, 2, 2, 2],
                           VectorWidthA=-1, VectorWidthB=1, HalfPLR=0,
-                          SourceSwap=source_swap, WaveTileContiguousA=enabled,
+                          SourceSwap=source_swap, _WaveTileContiguousA=enabled,
                           ProblemType={"MXBlockA": mx, "MXBlockB": mx})
         assert sol["Valid"], out
         kernel, = generateKernelObjectsFromSolutions([sol])
@@ -867,7 +867,7 @@ def test_contiguous_a_retains_legal_widths(derive, tile, width, source_swap, dty
                                "MXBlockA": mx, "MXBlockB": mx})
     sol, out = derive(1, VectorWidthA=width, **params)
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"] is True
+    assert sol["_WaveTileContiguousA"] is True
     expected_width = (2 if tile == 6 else 1) if width == -1 else width
     assert sol["VectorWidthA"] == expected_width
     assert sol["StoreVectorWidth"] == (1 if source_swap else 8)
@@ -898,7 +898,7 @@ def test_contiguous_a_scale_padding_checks_effective_scale_groups(derive, tile, 
     assert not padded["Valid"]
     if block == 256:
         # The reader advances two scale tiles (128 B), regardless of raw VW.
-        assert "WaveTileContiguousA" in out and "padding phase" in out
+        assert "_WaveTileContiguousA" in out and "padding phase" in out
     else:
         assert "is not a pair the MX scale layout offers" in out
 
@@ -1137,7 +1137,7 @@ def test_contiguous_a_scale_padding_phase_must_match_component_writer(derive):
     assert baseline["Valid"], out
     contiguous_a, out = derive(1, **overrides)
     assert not contiguous_a["Valid"]
-    assert "WaveTileContiguousA" in out and "padding phase" in out
+    assert "_WaveTileContiguousA" in out and "padding phase" in out
 
 
 @pytest.mark.parametrize("tile,width,half_plr", [(6, 1, 1), (6, 2, 1), (7, 1, 2)])
@@ -1176,7 +1176,7 @@ def test_contiguous_a_store_width_is_explicit_and_lane_local(derive, source_swap
     assert bool(sol["Valid"]) == valid, out
     assert sol["StoreVectorWidth"] == store_width
     if not valid:
-        assert "WaveTileContiguousA requires StoreVectorWidth" in out
+        assert "_WaveTileContiguousA requires StoreVectorWidth" in out
         assert "for direct stores" in out
 
 
@@ -1198,7 +1198,7 @@ def test_contiguous_a_preserves_supported_execution_paths(
     params.update(TileProcessingStrategy=strategy, WorkAssignment="StaticGrid")
     sol = Solution(params, False, True, False, assembler, gfx1250_iim)
     assert sol["Valid"], capsys.readouterr().out
-    assert sol["WaveTileContiguousA"] is not integer
+    assert sol["_WaveTileContiguousA"] is not integer
     assert sol["TileProcessingStrategy"] == strategy
     assert sol["CompactLoopStore"] == (case == "compact")
     assert sol["ProblemType"]["ComputeDataType"].isInt32() == integer
@@ -1373,7 +1373,7 @@ def test_contiguous_a_rectangular_mxf4_derivation(derive, source_swap, tile, wid
         assert "exceeds MaxLDS" in out or "bytes of LDS" in out
         return
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"] == bool(mode)
+    assert sol["_WaveTileContiguousA"] == bool(mode)
     assert sol["LDSSegmentInterleave"] == mode
     assert sol["StoreVectorWidth"] == (1 if source_swap else 8) * (1 if mode else sol["VectorWidthA"])
     assert (sol["MacroTile0"], sol["MacroTile1"]) == mt

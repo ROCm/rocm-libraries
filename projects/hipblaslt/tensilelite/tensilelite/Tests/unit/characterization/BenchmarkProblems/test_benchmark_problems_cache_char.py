@@ -66,6 +66,7 @@ def test_internal_contiguous_a_is_not_a_benchmark_parameter():
         False, gfxName="gfx1250",
     )[0]
     assert "WaveTileContiguousA" not in step.constantParams
+    assert "_WaveTileContiguousA" not in step.constantParams
     assert M._cacheDataMatches(_cache_dict(step), step) is True
 
 

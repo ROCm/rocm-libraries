@@ -20,7 +20,7 @@ The ordinary order in one buffer is [A0][A1][B0][B1]. Interleaving uses:
   [4,1]        VWA == WaveTileA        [A0][B whole][A1]
   [1,4]        VWB == WaveTileB        [B0][A whole][B1]
 
-* WaveTileContiguousA assigns one M half per wave, with consecutive A rows
+* _WaveTileContiguousA assigns one M half per wave, with consecutive A rows
   across lanes. Solution derives it for gfx1250 non-TDMSplit [2,2] interleave when
   final VWA < WaveTileA; it is not a tuning input.
 
@@ -34,7 +34,7 @@ The component sizes and LDS base determine which of two layouts applies:
 
   Needs a gap to reach another segment ("aligned"):
     Insert a gap before component 1 to reach a 64 KiB boundary. Buffers are
-    paired with WaveTileContiguousA; otherwise ping/pong remain separate.
+    paired with _WaveTileContiguousA; otherwise ping/pong remain separate.
 
   Packed order already reaches another segment ("tight"):
     Place each group's ping/pong copies together:
@@ -173,7 +173,7 @@ def _mxsa_half_layout(state, paired=False):
             or state.get("MXScaleFormat") != "InMemorySwizzle"
             or state.get("TDMFuse") or state.get("TDMSplit")
             or state.get("DirectToVgprMXSA")
-            or not (state.get("WaveTileContiguousA") or _coarse(state, "A"))):
+            or not (state.get("_WaveTileContiguousA") or _coarse(state, "A"))):
         return None
     # The TDM component IDs must map directly to the two reserved M-half slots.
     if tdmWaveComponents(state, "MXSA")[0] != 2:
@@ -446,7 +446,7 @@ def evaluate(state):
 
     # [2,2]: A uses adjacent rows, coarse tiles, or TDMSplit port-split tiles.
     _portSplit = _port_split_a(state)
-    if not (_coarse(state, "A") or _portSplit or state.get("WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
+    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
     # Swizzle-B: either B spans its whole LDS component (the read's wtid0*strideWaveN term is a pure
     # REPLACE by wtid0*writeStrideBytes), or the vIdx groups split evenly over the components (the read
     # adds the component jump per vIdx, like the normal reader). portSplit needs TDMSplit; defer.

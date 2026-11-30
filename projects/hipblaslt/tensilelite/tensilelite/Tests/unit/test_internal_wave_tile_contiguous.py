@@ -5,6 +5,7 @@
 import pytest
 
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
+from tensilelite.SolutionStructs import Naming
 from tensilelite.SolutionStructs.Solution import Solution
 from test_halfplr_streamk_rejects import _gp_gfx1250, _make_params  # noqa: F401
 
@@ -26,9 +27,10 @@ def derive(_gp_gfx1250, gfx1250_iim, assembler, capsys):
 
 
 @pytest.mark.parametrize("value", [False, True])
-def test_contiguous_a_is_not_a_yaml_tuning_parameter(value):
-    with pytest.raises(Exception, match="Invalid parameter name: WaveTileContiguousA"):
-        checkParametersAreValid(("WaveTileContiguousA", [value]), validParameters)
+@pytest.mark.parametrize("key", ["WaveTileContiguousA", "_WaveTileContiguousA"])
+def test_contiguous_a_is_not_a_yaml_tuning_parameter(value, key):
+    with pytest.raises(Exception, match=f"Invalid parameter name: {key}"):
+        checkParametersAreValid((key, [value]), validParameters)
 
 
 @pytest.mark.parametrize("isa,cap_fixture", [
@@ -60,10 +62,10 @@ def test_other_isas_keep_original_interleave_path(
     params["LDSSegmentInterleave"] = mode
     sol = Solution(params, False, True, False, assembler, iim)
     out = capsys.readouterr().out
-    assert sol["WaveTileContiguousA"] is False
+    assert sol["_WaveTileContiguousA"] is False
     if mode == 1:
         assert "not applicable: not gfx1250" in out
-        assert "WaveTileContiguousA:" not in out
+        assert "_WaveTileContiguousA:" not in out
         if depthu != -1:
             assert not sol["Valid"]
             return
@@ -80,10 +82,28 @@ def test_interleave_derives_contiguous_a_without_user_knob(derive, width, source
     assert off["Valid"], out
     on, out = derive(1, VectorWidthA=width, SourceSwap=source_swap)
     assert on["Valid"], out
-    assert off["WaveTileContiguousA"] is False
-    assert on["WaveTileContiguousA"] is True
+    assert off["_WaveTileContiguousA"] is False
+    assert on["_WaveTileContiguousA"] is True
     assert on["VectorWidthA"] == off["VectorWidthA"]
     assert on["LDSSegInterleaveOffsets"]["pairedBuffers"]
+
+
+@pytest.mark.parametrize("split_gsu", [False, True])
+@pytest.mark.parametrize("naming", [
+    Naming.getKernelNameMin, Naming.getSolutionNameMin, Naming.getSolutionNameFull,
+    Naming.getKeyNoInternalArgs, Naming.getKernelCompileKey,
+])
+def test_interleave_and_width_distinguish_layouts_without_wtca_token(derive, naming, split_gsu):
+    names = []
+    for mode in (0, 1):
+        for width in (1, 2):
+            sol, out = derive(mode, VectorWidthA=width)
+            assert sol["Valid"], out
+            assert sol["_WaveTileContiguousA"] == bool(mode)
+            name = naming(sol._state, split_gsu)
+            assert "WTCA" not in name
+            names.append(name)
+    assert len(set(names)) == len(names)
 
 
 @pytest.mark.parametrize("mode", [0, -1, 1])
@@ -91,7 +111,7 @@ def test_full_wave_width_does_not_need_contiguous_a(derive, mode):
     sol, out = derive(mode, VectorWidthA=2, VectorWidthB=1,
                       mi=[16, 16, 128, 1, 1, 2, 2, 2, 2])
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"] is False
+    assert sol["_WaveTileContiguousA"] is False
 
 
 @pytest.mark.parametrize("iterate", [-1, 0, 2])
@@ -114,7 +134,7 @@ def test_explicit_a_iterate_is_not_overridden_by_internal_layout(derive, iterate
         params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
     forced, out = derive(1, **params)
     assert forced["Valid"], out
-    assert forced["WaveTileContiguousA"]
+    assert forced["_WaveTileContiguousA"]
     assert forced["TDMIterateMode"] == iterate
     assert forced["_TDMIterateModeA"]
     assert forced["LdsBlockSizePerPadA"] == 2048
@@ -130,7 +150,7 @@ def test_contiguous_auto_iterate_uses_recomputed_padding_block(derive, block, ex
     sol, out = derive(1, TDMIterateMode=-1,
                       LdsBlockSizePerPadA=block, LdsPadA=16)
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"]
+    assert sol["_WaveTileContiguousA"]
     assert sol["TDMIterateMode"] == expected
     assert bool(sol.get("_TDMIterateModeA")) == bool(expected)
     assert sol["VectorWidthA"] == 1
@@ -159,7 +179,7 @@ def test_contiguous_a_emits_iterate_descriptor(derive, assembler, iterate, sourc
         params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
     sol, out = derive(1, **params)
     assert sol["Valid"], out
-    assert sol["WaveTileContiguousA"] and sol["_TDMIterateModeA"]
+    assert sol["_WaveTileContiguousA"] and sol["_TDMIterateModeA"]
     kernel, = generateKernelObjectsFromSolutions([sol])
     name, source, error = emit_one_kernel(KernelWriterAssembly(assembler, DebugConfig()),
                                          kernel, canonical=False)
@@ -207,7 +227,7 @@ def test_auto_width_reduction_precedes_contiguous_selection(derive):
     on, out = derive(1, **params)
     assert on["Valid"], out
     assert off["VectorWidthA"] == on["VectorWidthA"] == 1
-    assert on["WaveTileContiguousA"] is True
+    assert on["_WaveTileContiguousA"] is True
     assert not on.get("_TDMIterateModeA")
     assert on["LDSSegInterleaveOffsets"]["pairedBuffers"]
 
@@ -280,7 +300,7 @@ def test_tight_auto_keeps_paired_or_discards_the_whole_pap_trial(derive, mx, pap
         forced, out = derive(1, **params)
         assert forced["Valid"], out
         assert auto._state == forced._state
-        assert auto["WaveTileContiguousA"]
+        assert auto["_WaveTileContiguousA"]
         assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
         assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
 
@@ -293,7 +313,7 @@ def test_tight_auto_discards_unsupported_scale_padding(derive):
     assert off["Valid"], out
     forced, out = derive(1, **params)
     assert not forced["Valid"]
-    assert forced["WaveTileContiguousA"]
+    assert forced["_WaveTileContiguousA"]
     assert "unsupported read/store layout or padding phase" in out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
@@ -301,14 +321,27 @@ def test_tight_auto_discards_unsupported_scale_padding(derive):
 
 
 @pytest.mark.parametrize("mode", [0, 1])
-def test_derived_library_metadata_preserves_contiguous_layout(derive, assembler, gfx1250_iim, mode):
+def test_derived_library_metadata_preserves_contiguous_layout(derive, assembler, gfx1250_iim, tmp_path, mode):
+    from copy import deepcopy
+    from tensilelite import LibraryIO
+
     original, out = derive(mode)
     assert original["Valid"], out
     restored = Solution(original._state, False, True, False, assembler, gfx1250_iim)
     assert restored["Valid"]
-    assert restored["WaveTileContiguousA"] == original["WaveTileContiguousA"] == bool(mode)
+    assert restored["_WaveTileContiguousA"] == original["_WaveTileContiguousA"] == bool(mode)
     for key in ("LDSSegInterleaveOffsets", "StoreVectorWidth", "VectorWidthA", "LdsNumBytes"):
         assert restored[key] == original[key]
+
+    path = tmp_path / "solutions.yaml"
+    LibraryIO.writeSolutions(str(path), None, None, None, [deepcopy(original)])
+    saved = LibraryIO.readYAML(path)[-1]
+    assert "WaveTileContiguousA" not in saved
+    assert saved["_WaveTileContiguousA"] == bool(mode)
+    reloaded = Solution(saved, False, True, False, assembler, gfx1250_iim)
+    assert reloaded["Valid"]
+    assert reloaded["_WaveTileContiguousA"] == bool(mode)
+    assert Naming.getKernelNameMin(reloaded._state, False) == Naming.getKernelNameMin(original._state, False)
 
 
 def test_auto_budget_checks_buffer_growth_hidden_by_occupancy_floor(derive):
