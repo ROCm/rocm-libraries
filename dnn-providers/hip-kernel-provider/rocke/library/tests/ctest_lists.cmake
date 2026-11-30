@@ -1008,6 +1008,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "test_attention_dense_gfx942_numeric.py"
     "test_attention_dense_bias_gfx942_gpu.py"
+    "test_attention_bias_convert.py"
     "test_attention_dense_bias_gfx950_gpu.py"
     "test_attention_dense_strict_numeric.py"
     "test_sdpa_declines_gpu.py"
