@@ -1539,11 +1539,12 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                              * variance, matching PyTorch/MIOpen training
                              * semantics; `var` itself stays the biased Welford
                              * variance used for normalization (inv_std below). */
-                            rocke_value_t* count_sub1 = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
+                            rocke_value_t* count_sub1
+                                = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
                             rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
                             rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                            rocke_value_t* var_unbiased =
-                                rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
+                            rocke_value_t* var_unbiased
+                                = rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
                             rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
                             rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                             new_running_var = rocke_b_fadd(b, term_a, term_b);
@@ -1850,11 +1851,12 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                              * variance, matching PyTorch/MIOpen training
                              * semantics; `var` itself stays the biased Welford
                              * variance used for normalization (inv_std below). */
-                            rocke_value_t* count_sub1 = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
+                            rocke_value_t* count_sub1
+                                = rocke_b_fsub(b, count_val, rocke_b_const_f32(b, 1.0));
                             rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
                             rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                            rocke_value_t* var_unbiased =
-                                rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
+                            rocke_value_t* var_unbiased
+                                = rocke_b_fmul(b, var, rocke_b_fdiv(b, count_val, count_minus_1));
                             rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
                             rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                             new_running_var = rocke_b_fadd(b, term_a, term_b);
@@ -2917,8 +2919,8 @@ rocke_kernel_def_t*
                 rocke_value_t* count_sub1 = rocke_b_fsub(b, full_count, rocke_b_const_f32(b, 1.0));
                 rocke_value_t* one_const = rocke_b_const_f32(b, 1.0);
                 rocke_value_t* count_minus_1 = rocke_b_fmax(b, count_sub1, one_const);
-                rocke_value_t* var_unbiased =
-                    rocke_b_fmul(b, var, rocke_b_fdiv(b, full_count, count_minus_1));
+                rocke_value_t* var_unbiased
+                    = rocke_b_fmul(b, var, rocke_b_fdiv(b, full_count, count_minus_1));
                 rocke_value_t* term_a = rocke_b_fmul(b, one_minus_mom, old_var);
                 rocke_value_t* term_b = rocke_b_fmul(b, momentum, var_unbiased);
                 new_running_var = rocke_b_fadd(b, term_a, term_b);

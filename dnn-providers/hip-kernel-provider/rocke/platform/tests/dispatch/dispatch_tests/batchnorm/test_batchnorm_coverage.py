@@ -703,7 +703,9 @@ class TestI32IndexGuards(unittest.TestCase):
         refused = bn.flat_infer_admits(spec, 1, 1, 1, self.LIMIT - margin)
         self.assertFalse(refused[0])
         self.assertIn("i32", refused[1])
-        self.assertEqual(bn.flat_infer_admits(spec, 1, 1, 1, self.LIMIT - 1 - margin), (True, ""))
+        self.assertEqual(
+            bn.flat_infer_admits(spec, 1, 1, 1, self.LIMIT - 1 - margin), (True, "")
+        )
 
     def test_nhwc(self):
         spec = bn.BatchNorm2DNhwcSpec(vec=1, tx=1, unroll=1)
@@ -711,7 +713,9 @@ class TestI32IndexGuards(unittest.TestCase):
         refused = bn.nhwc_admits(spec, self.LIMIT - margin, 1, 1, 1)
         self.assertFalse(refused[0])
         self.assertIn("i32", refused[1])
-        self.assertEqual(bn.nhwc_admits(spec, self.LIMIT - 1 - margin, 1, 1, 1), (True, ""))
+        self.assertEqual(
+            bn.nhwc_admits(spec, self.LIMIT - 1 - margin, 1, 1, 1), (True, "")
+        )
 
     def test_mcw(self):
         def admit(total):
@@ -731,7 +735,9 @@ class TestI32IndexGuards(unittest.TestCase):
         spec = ro.BatchNorm2DRoSpec(vec=1)
 
         def plan(c):
-            return ro.batchnorm2d_ro_plan(spec, 1, c, 1, 1, sn_req=1, sh_req=1, max_resident=256)
+            return ro.batchnorm2d_ro_plan(
+                spec, 1, c, 1, 1, sn_req=1, sh_req=1, max_resident=256
+            )
 
         self.assertIsNone(plan(self.LIMIT))
         self.assertIsNotNone(plan(self.LIMIT - 1))

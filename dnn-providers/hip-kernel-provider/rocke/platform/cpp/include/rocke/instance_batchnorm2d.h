@@ -112,8 +112,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
 /* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
  * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
  * channels (1, the default, is one CTA per channel). */
-rocke_status_t
-    rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
+rocke_status_t rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
 
 /* batchnorm2d_signature(spec): build the {name,type} manifest into the
  * caller-provided `sb` (already rocke_signature_builder_init'd). Returns the

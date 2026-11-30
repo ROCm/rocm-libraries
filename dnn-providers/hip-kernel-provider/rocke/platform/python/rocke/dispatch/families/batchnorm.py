@@ -139,7 +139,9 @@ def _request_errors(req: OperatorRequest) -> list[str]:
         errors.append(f"unsupported op {req.op!r}")
     for flag in ("training", "backward"):
         if not isinstance(getattr(req, flag), bool):
-            errors.append(f"{flag} must be a bool, got {type(getattr(req, flag)).__name__}")
+            errors.append(
+                f"{flag} must be a bool, got {type(getattr(req, flag)).__name__}"
+            )
     for field in ("n", "c", "h", "w"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
