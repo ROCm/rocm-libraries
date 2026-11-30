@@ -21,7 +21,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE and hip bundles below
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 | `hip/conv_rdna/` | `hipkernel:hip_conv_fwd_fma_igemm_rdna` | `packs/HipConvFwdFmaIgemmRdnaNative.cpp` (shares `packs/ConvRdnaCommon.cpp`) |
 | `hip/conv_dgrad_fma_2d_rdna/` | `hipkernel:hip_conv_dgrad_fma_2d_rdna` | `packs/HipConvDgradFma2dRdnaNative.cpp` (shares `packs/ConvRdnaCommon.cpp`, `packs/ConvRdnaDgradFma.cpp`) |
-| `hip/conv_dgrad_fma_3d_rdna/` | `hipkernel:hip_conv_dgrad_fma_3d_rdna` | `packs/HipConvDgradFma3dRdnaNative.cpp` (shares `packs/ConvRdnaCommon.cpp`) |
+| `hip/conv_dgrad_fma_3d_rdna/` | `hipkernel:hip_conv_dgrad_fma_3d_rdna` | `packs/HipConvDgradFma3dRdnaNative.cpp` (shares `packs/ConvRdnaCommon.cpp`, `packs/ConvRdnaDgradFma.cpp`) |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
