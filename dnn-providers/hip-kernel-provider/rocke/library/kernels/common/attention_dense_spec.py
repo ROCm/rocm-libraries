@@ -146,16 +146,17 @@ class AttentionDenseSpec:
 
     @classmethod
     def persist_decode_registry(cls) -> dict:
-        """``persist_decode`` name -> decode object, for every lookup the spec and
-        the body make. The shared :data:`PERSIST_DECODES`; an arch with a decode of
-        its own extends it."""
+        """``persist_decode`` name -> decode object for the decodes the concrete
+        kernel type can emit, in search order; every lookup the spec and the body
+        make goes through it. The shared spec has every shared
+        :data:`PERSIST_DECODES`; each arch's spec lists its own."""
         return PERSIST_DECODES
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
-        """``persist_decode`` values the concrete kernel type can emit. The shared
-        spec accepts every known decode; each arch's spec lists its own."""
-        return frozenset({"auto", *PERSIST_DECODES})
+        """``persist_decode`` values the spec accepts: ``auto`` plus its
+        :meth:`persist_decode_registry`. Derived; an arch overrides the registry."""
+        return frozenset({"auto", *cls.persist_decode_registry()})
 
     @classmethod
     def supported_nonpersist_decodes(cls) -> frozenset[str]:

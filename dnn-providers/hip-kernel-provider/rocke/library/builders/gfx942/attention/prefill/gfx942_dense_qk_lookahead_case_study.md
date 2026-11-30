@@ -203,7 +203,7 @@ their SALU) counts against the chunk's share, so its VALU gets what is left. No
 two MFMAs are emitted back to back. The estimate decides only where work goes,
 not what work is done.
 
-A deadline-first scheduler (`_DeadlinePacer`) places the units:
+A deadline-first scheduler (`DeadlinePacer` in `rocke/helpers/schedule.py`) places the units:
 
 - every `v_exp` goes right after an MFMA, at most one per chunk, in the order
   MFMA → memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the

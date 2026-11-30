@@ -194,7 +194,15 @@ from rocke.core.ir import (
     I64,
 )
 from rocke.helpers.attention import mfma_32x32x8_for_dtype
-from rocke.helpers.schedule import DS, MFMA, SALU, TRANS, VALU, VMEM
+from rocke.helpers.schedule import (
+    DS,
+    MFMA,
+    SALU,
+    TRANS,
+    VALU,
+    VMEM,
+    DeadlinePacer,
+)
 
 # Shared problem/geometry fields live in an architecture-neutral module.
 from kernels.common.attention_dense_decode import (
@@ -364,7 +372,21 @@ class PersistXcdLocal(PersistDecode):
         return Decoded(qb, hq, bt, hkv)
 
 
-_GFX942_PERSIST_DECODES = {**PERSIST_DECODES, PersistXcdLocal.name: PersistXcdLocal()}
+# The decodes the gfx942 persistent body emits. It takes the shape at runtime, so
+# only decodes with a runtime-operand form (no gqa_pair*, whose NP equals the baked
+# work count), plus gfx942's own xcd_local.
+_GFX942_PERSIST_DECODES = {
+    **{
+        n: PERSIST_DECODES[n]
+        for n in (
+            PersistQbMajor.name,
+            PersistHkvMajor.name,
+            PersistBtHkvMinor.name,
+            PersistHqMinorSwz.name,
+        )
+    },
+    PersistXcdLocal.name: PersistXcdLocal(),
+}
 
 
 @dataclass(frozen=True)
@@ -610,23 +632,7 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
 
     @classmethod
     def persist_decode_registry(cls) -> dict:
-        # The shared decodes plus gfx942's own xcd_local.
         return _GFX942_PERSIST_DECODES
-
-    @classmethod
-    def supported_persist_decodes(cls) -> frozenset[str]:
-        # The persistent body takes the shape at runtime, so only decodes with a
-        # runtime-operand form (no gqa_pair*, whose NP equals the baked work count).
-        return frozenset(
-            {
-                "auto",
-                PersistQbMajor.name,
-                PersistHkvMajor.name,
-                PersistBtHkvMinor.name,
-                PersistHqMinorSwz.name,
-                PersistXcdLocal.name,
-            }
-        )
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -1639,129 +1645,6 @@ def _emit_o_store(
                 if row_has_key is not None:
                     packed = zero_keyless_row(b, packed, row_has_key, dtype, width)
                 b.global_store_vN(o, addr, packed, width, align=2 * width)
-
-
-class _DeadlinePacer:
-    """qk_lookahead's deadline-first placement of VALU work over a run of MFMA
-    chunks (PV(j)'s tail of the softmax, the row sum and S(j+1)'s scale).
-
-    A unit is ``(cost, dead, deps, fn)``: estimated issue cycles, the last chunk
-    it may go in, the units whose results it reads, and the function that emits
-    it; ``lo`` is the first chunk it may go in, and a ``trans`` unit (a
-    transcendental) is placed only by :meth:`fill_trans`. ``fixed`` holds the
-    issue cycles each chunk already carries (memory, SALU, placed trans units),
-    and counts against the chunk's share. :meth:`fill` places the other units in
-    chunk ``si``: the ready ones (every dependency placed in an earlier chunk, so
-    no result is read right after it issues), earliest deadline first, while the
-    chunk holds less than (remaining cost) / (remaining chunks) and at least half
-    of the next unit still fits; plus every ready unit at its deadline, and at
-    least one unit. :meth:`drain` emits what is left after the last chunk, in
-    dependency order."""
-
-    def __init__(self, n_chunks, fixed=None):
-        self.n_chunks = n_chunks
-        # Estimated issue cycles each chunk already holds (memory, SALU).
-        self.fixed = list(fixed) if fixed is not None else [0] * n_chunks
-        self._units = []  # dict(cost, dead, deps, fn, slot, lo)
-
-    def add(self, cost, dead, deps, fn, lo=0, trans=False):
-        """Adds a unit and returns its id, for later units' ``deps``. ``lo`` is
-        the first chunk it may go in. A ``trans`` unit (a transcendental) goes
-        only in a chunk's MFMA region, right after the MFMA, one per chunk
-        (:meth:`fill_trans`)."""
-        self._units.append(
-            {
-                "cost": cost,
-                "dead": dead,
-                "deps": deps,
-                "fn": fn,
-                "slot": None,
-                "lo": lo,
-                "trans": trans,
-            }
-        )
-        return len(self._units) - 1
-
-    def fill_trans(self, si, allowed=None, only_if_due=False):
-        """Emits at most one ready trans unit for chunk ``si`` (earliest deadline
-        first) when the chunk has room for it (never if ``only_if_due``), or when
-        it is due: for some deadline D, more unplaced trans units are due by D
-        than later chunks up to D that ``allowed`` lets take one. Returns its
-        cost, or 0."""
-        U = self._units
-        if allowed is None:
-            allowed = lambda k: True
-        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
-        cap = rem / (self.n_chunks - si) - self.fixed[si]
-        ready = [
-            i
-            for i, u in enumerate(U)
-            if u["trans"]
-            and u["slot"] is None
-            and u["lo"] <= si
-            and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
-        ]
-        if not ready:
-            return 0
-        i = min(ready, key=lambda i: (U[i]["dead"], i))
-        dls = sorted({u["dead"] for u in U if u["trans"] and u["slot"] is None})
-        must = U[i]["dead"] <= si or any(
-            sum(1 for u in U if u["trans"] and u["slot"] is None and u["dead"] <= d)
-            > sum(1 for k in range(si + 1, min(d, self.n_chunks - 1) + 1) if allowed(k))
-            for d in dls
-        )
-        if not must and (only_if_due or cap < U[i]["cost"] / 2):
-            return 0
-        U[i]["fn"]()
-        U[i]["slot"] = si
-        self.fixed[si] += U[i]["cost"]
-        return U[i]["cost"]
-
-    def trans_left(self):
-        return sum(1 for u in self._units if u["trans"] and u["slot"] is None)
-
-    def fill(self, si):
-        """Emits chunk ``si``'s units; returns their ids in emission order."""
-        U = self._units
-        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
-        cap = rem / (self.n_chunks - si) - self.fixed[si]
-        ready = [
-            i
-            for i, u in enumerate(U)
-            if u["slot"] is None
-            and not u["trans"]
-            and u["lo"] <= si
-            and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
-        ]
-        ready.sort(key=lambda i: (U[i]["dead"], i))
-        took = 0
-        placed = []
-        for i in ready:
-            u = U[i]
-            must = u["dead"] <= si
-            if must or (took < cap and took + u["cost"] / 2 <= cap) or took == 0:
-                u["fn"]()
-                u["slot"] = si
-                took += u["cost"]
-                placed.append(i)
-        return placed
-
-    def drain(self, what):
-        """Emits the units no chunk took, once their dependencies are placed;
-        raises if a dependency cycle leaves any (``what`` names them)."""
-        U = self._units
-        left = [i for i, u in enumerate(U) if u["slot"] is None]
-        guard = 0
-        while left and guard < 8:
-            for i in left:
-                u = U[i]
-                if all(U[d]["slot"] is not None for d in u["deps"]):
-                    u["fn"]()
-                    u["slot"] = self.n_chunks
-            left = [i for i, u in enumerate(U) if u["slot"] is None]
-            guard += 1
-        if left:
-            raise AssertionError(f"qk_lookahead: unscheduled {what}")
 
 
 class _VtSlot:
@@ -2795,7 +2678,11 @@ def _build_attention_dense_single_buffer(
         # qk_lookahead chunk sizing: estimated VALU issue cycles per unit of work.
         # They only decide how much work goes after each MFMA; the work is the same.
         C_MX, C_MSK, C_ALPHA, C_RS = 2, 4, 28, 4  # max, mask, alpha, O rescale (each)
-        C_EXP, C_PACK = 24, 40  # per P exp, per P pack (as costed in Region B)
+        # Per P element: subtract, exp, row-sum add, bf16 round; per P pack half: the
+        # bf16 pair word (the units add_pack_units adds).
+        C_P_SUB, C_P_EXP, C_P_ADD, C_P_RND, C_P_WORD = 4, 16, 4, 8, 4
+        C_EXP = C_P_SUB + C_P_EXP + C_P_ADD  # per P exp
+        C_PACK = 4 * C_P_RND + 2 * C_P_WORD  # per P pack
         # Per V(j+1) store item and per V(j+1) load item: issue-cycle estimates of the
         # item's instructions, read from the compiled ISA.
         C_VST_B, C_VLD_B = 32, 16
@@ -2871,6 +2758,62 @@ def _build_attention_dense_single_buffer(
             v_steps = make_v_steps(vals)
             k_steps = make_k_steps()
 
+            def add_pack_units(add_u, val, kk, elem_dl, word_dl, word_lo=0, packs=None):
+                """Adds P pack ``kk``'s units through ``add_u`` (a pacer's add): per
+                element j2 a subtract, its exp (a trans unit), the row-sum add and
+                the bf16 round, then one word per pack half. ``elem_dl(j2)`` gives
+                element j2's (subtract, exp, add, round) deadlines and the round's
+                first chunk. With ``packs``, the second word builds ``packs[kk]``;
+                otherwise the words stay in ``val``."""
+                sv = st["s"]
+                rid = []
+                for j2 in range(4):
+                    key = (kk, j2)
+                    d_sub, d_exp, d_add, d_rnd, lo_rnd = elem_dl(j2)
+
+                    def f_sub(key=key):
+                        k_, j_ = key
+                        val[("d",) + key] = b.optimization_barrier(
+                            b.fsub(sv[k_ // 4][(k_ % 4) * 4 + j_], st["m"])
+                        )
+
+                    def f_exp(key=key):
+                        val[("p",) + key] = b.optimization_barrier(
+                            exp2(val[("d",) + key])
+                        )
+
+                    def f_add(key=key):
+                        l_acc[0] = b.fadd(l_acc[0], val[("p",) + key])
+
+                    def f_rnd(key=key):
+                        val[("r",) + key] = b.optimization_barrier(
+                            _bf16_round_bits(b, val[("p",) + key])
+                        )
+
+                    u_sub = add_u(C_P_SUB, d_sub, [], f_sub)
+                    u_exp = add_u(C_P_EXP, d_exp, [u_sub], f_exp, trans=True)
+                    add_u(C_P_ADD, d_add, [u_exp], f_add)
+                    rid.append(add_u(C_P_RND, d_rnd, [u_exp], f_rnd, lo=lo_rnd))
+                for h2 in range(2):
+
+                    def f_word(h2=h2):
+                        val[("w", kk, h2)] = _bf16_pair_word(
+                            b, val[("r", kk, 2 * h2)], val[("r", kk, 2 * h2 + 1)]
+                        )
+                        if packs is not None and ("w", kk, 1 - h2) in val:
+                            ws = [val[("w", kk, 0)], val[("w", kk, 1)]]
+                            packs[kk] = b.bitcast(
+                                b.vec_pack(ws, I32), VectorType(BF16, 4)
+                            )
+
+                    add_u(
+                        C_P_WORD,
+                        word_dl,
+                        [rid[2 * h2], rid[2 * h2 + 1]],
+                        f_word,
+                        lo=word_lo,
+                    )
+
             def head():
                 """Tile j's head as units of work; yields each unit's estimated cost.
                 A -1 ends the current chunk."""
@@ -2910,10 +2853,9 @@ def _build_attention_dense_single_buffer(
                 """The head after m_new as units over the last ``n_rem`` QK(j+1)
                 chunks: alpha's exp, the O rescale and P packs 0..PA. Every exp is a
                 trans unit (right after a chunk's MFMA, one per chunk)."""
-                bp = _DeadlinePacer(n_rem, fixed)
+                bp = DeadlinePacer(n_rem, fixed)
                 add_u = bp.add
                 last = n_rem - 1
-                sv = st["s"]
 
                 def f_alpha():
                     st["alpha"] = exp2(st["d_alpha"])
@@ -2938,45 +2880,15 @@ def _build_attention_dense_single_buffer(
                 # and word; each subtract is due one chunk before its exp.
                 n_exp = 4 * (PA + 1)
                 for kk in range(PA + 1):
-                    rid = []
-                    for j2 in range(4):
-                        key = (kk, j2)
+
+                    def elem_dl(j2, kk=kk):
                         e_dl = last - (n_exp - (4 * kk + j2))
+                        return e_dl - 1, e_dl, last, last, 0
 
-                        def f_sub(key=key):
-                            k_, j_ = key
-                            val[("d",) + key] = b.optimization_barrier(
-                                b.fsub(sv[k_ // 4][(k_ % 4) * 4 + j_], st["m"])
-                            )
-
-                        def f_exp(key=key):
-                            val[("p",) + key] = b.optimization_barrier(
-                                exp2(val[("d",) + key])
-                            )
-
-                        def f_add(key=key):
-                            l_acc[0] = b.fadd(l_acc[0], val[("p",) + key])
-
-                        def f_rnd(key=key):
-                            val[("r",) + key] = b.optimization_barrier(
-                                _bf16_round_bits(b, val[("p",) + key])
-                            )
-
-                        u_sub = add_u(4, e_dl - 1, [], f_sub)
-                        u_exp = add_u(16, e_dl, [u_sub], f_exp, trans=True)
-                        add_u(4, last, [u_exp], f_add)
-                        rid.append(add_u(8, last, [u_exp], f_rnd))
-                    for h2 in range(2):
-
-                        def f_word(kk=kk, h2=h2):
-                            val[("w", kk, h2)] = _bf16_pair_word(
-                                b, val[("r", kk, 2 * h2)], val[("r", kk, 2 * h2 + 1)]
-                            )
-
-                        add_u(4, last, [rid[2 * h2], rid[2 * h2 + 1]], f_word)
+                    add_pack_units(add_u, val, kk, elem_dl, last)
 
                 def finish():
-                    bp.drain("Region B head units")
+                    bp.drain("qk_lookahead Region B head units")
                     st["o"] = [b.vec_pack(o_el[dt], F32) for dt in range(D_TILES)]
                     st["packs"] = [
                         b.bitcast(
@@ -3005,7 +2917,6 @@ def _build_attention_dense_single_buffer(
                 vr = {0: st.pop("vr0")}
                 next(qk_next, None)  # flush: QK(j+1) finished above
                 s_raw = list(s_out)
-                sv = st["s"]
                 s_flat = [None] * (N_SUB * 16)
                 # K(j+2) DMA rows right after PV MFMAs 2, 4, .., 2 * N_KDMA.
                 dma_slots = {2 * r + 2 for r in range(N_KDMA)}
@@ -3025,55 +2936,19 @@ def _build_attention_dense_single_buffer(
                     + (C_PV_KSALU if si + 1 in dma_slots else 0)
                     for si in range(n_s)
                 ]
-                pacer = _DeadlinePacer(n_s, fixed)
+                pacer = DeadlinePacer(n_s, fixed)
                 add_u = pacer.add
 
                 val = {}
                 for pk in range(PA + 1, KK_STEPS):
                     dl = D_TILES * pk - 1
-                    rid = []
-                    for j2 in range(4):
-                        key = (pk, j2)
 
-                        def f_sub(key=key):
-                            pk_, j_ = key
-                            val[("d",) + key] = b.optimization_barrier(
-                                b.fsub(sv[pk_ // 4][(pk_ % 4) * 4 + j_], st["m"])
-                            )
-
-                        def f_exp(key=key):
-                            val[("p",) + key] = b.optimization_barrier(
-                                exp2(val[("d",) + key])
-                            )
-
-                        def f_add(key=key):
-                            l_acc[0] = b.fadd(l_acc[0], val[("p",) + key])
-
-                        def f_rnd(key=key):
-                            val[("r",) + key] = b.optimization_barrier(
-                                _bf16_round_bits(b, val[("p",) + key])
-                            )
-
-                        u_sub = add_u(4, dl - 3, [], f_sub)
-                        u_exp = add_u(16, dl - 2, [u_sub], f_exp, trans=True)
-                        add_u(4, n_s - 1, [u_exp], f_add)
-                        r_deps = [u_exp]
+                    def elem_dl(j2, dl=dl):
                         # 3-source (bf16 round, v_perm word): as late as the pack
                         # allows.
-                        rid.append(add_u(8, dl - 1, r_deps, f_rnd, lo=dl - 3))
-                    for h2 in range(2):
+                        return dl - 3, dl - 2, n_s - 1, dl - 1, dl - 3
 
-                        def f_word(pk=pk, h2=h2):
-                            val[("w", pk, h2)] = _bf16_pair_word(
-                                b, val[("r", pk, 2 * h2)], val[("r", pk, 2 * h2 + 1)]
-                            )
-                            if ("w", pk, 1 - h2) in val:
-                                ws = [val[("w", pk, 0)], val[("w", pk, 1)]]
-                                packs[pk] = b.bitcast(
-                                    b.vec_pack(ws, I32), VectorType(BF16, 4)
-                                )
-
-                        add_u(4, dl, [rid[2 * h2], rid[2 * h2 + 1]], f_word, lo=dl - 1)
+                    add_pack_units(add_u, val, pk, elem_dl, dl, dl - 1, packs)
                 for e in range(N_SUB * 16):
 
                     def f_ssc(e=e):
@@ -3119,7 +2994,7 @@ def _build_attention_dense_single_buffer(
                     fence()
                 if pacer.trans_left():
                     raise AssertionError("qk_lookahead: a PV(j) exp missed its MFMA")
-                pacer.drain("PV(j) units")
+                pacer.drain("qk_lookahead PV(j) units")
                 for _ in k_steps:
                     pass
                 s_next = [

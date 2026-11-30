@@ -79,31 +79,6 @@ from dataclasses import replace
 from pathlib import Path
 
 SPEC_ID = "gfx942_dense_persist_aot"
-FENCES = [
-    None,
-    0,
-    0x1,
-    0x2,
-    0x4,
-    0x8,
-    0x10,
-    0x20,
-    0x40,
-    0x80,
-    0x100,
-    0x108,
-    0x200,
-    0x400,
-]
-QK = {
-    "qk_lookahead": True,
-    "block_m": 256,
-    "lds_num_buffers": 2,
-    "v_reg_prefetch": True,
-    "causal_diag_split": True,
-    "lds_row_pad": 0,
-    "persist_decode": "xcd_local",
-}
 
 
 # ------------------------------------------------------------------- direct launch
@@ -363,8 +338,12 @@ def block_L() -> list[dict]:
 
 
 def block_S1() -> list[dict]:
+    from dispatch.attention.axes import _SCHED_BARRIER_MASKS
+
+    # Unset, then the sched_barrier masks the tuning space searches.
+    fences = [None, *sorted(_SCHED_BARRIER_MASKS)]
     out = []
-    for ig, fm in itertools.product(("off", "m0", "m1"), FENCES):
+    for ig, fm in itertools.product(("off", "m0", "m1"), fences):
         out.append(
             {
                 "iglp": None if ig == "off" else True,
@@ -1077,6 +1056,9 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 def cmd_compare(args: argparse.Namespace) -> int:
     import torch
+    from benchmarks.gfx942.attention.prefill.bench_dense_qkla_vs_aiter import (
+        QKLA_KNOBS,
+    )
     from benchmarks.common.attention_combo_sweep import _dense_tensors, _reference
     from dispatch.attention import (
         ATTENTION_EXECUTION_REGISTRY,
@@ -1117,7 +1099,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         for name, sid, knobs in (
             ("default", "gfx942_dense", {}),
             ("step0", "gfx942_dense_persist_aot", o["winner_knobs"]),
-            ("qk_lookahead", "gfx942_dense", QK),
+            ("qk_lookahead", "gfx942_dense", QKLA_KNOBS),
         ):
             res = dispatch_attention(
                 replace(
