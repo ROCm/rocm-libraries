@@ -68,12 +68,12 @@ __forceinline__ __device__ __host__ auto
 
 template <typename ComputeReadVecType>
 __forceinline__ __host__ __device__ ComputeReadVecType
-    vectorizedBwdActivationOp(ComputeReadVecType const& dy,
-                              ComputeReadVecType const& xnorm,
-                              ComputeType const& scale,
-                              ComputeType const& bias,
-                              ComputeType const& alpha,
-                              ComputeType const& beta)
+    vectorizedBwdActivationOp(const ComputeReadVecType& dy,
+                              const ComputeReadVecType& xnorm,
+                              const ComputeType& scale,
+                              const ComputeType& bias,
+                              const ComputeType& alpha,
+                              const ComputeType& beta)
 {
     auto constexpr size = hip_kernel_provider::mapped_vector_info<ComputeReadVecType>::size;
     if constexpr(size == 4)
@@ -421,7 +421,6 @@ struct BatchNormBwdSpatialImpl<1>
                      && hip_plugin_bn_config::spatial_size >= 4096)
         {
             ComputeReadVecType read4;
-            // Intentional divergence from MIOpen, see ALMIOPEN-3141
             for(unsigned int k = lid * read_size; k < less4; k += grprd)
             {
                 read4 = hip_kernel_provider::cast<ComputeReadVecType>(

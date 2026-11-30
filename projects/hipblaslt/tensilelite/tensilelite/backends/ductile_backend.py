@@ -25,6 +25,7 @@ from ..Common.GlobalParameters import globalParameters
 from ..Common.TimingInstrumentation import record_timing, timing_context
 from ..SolutionStructs.Naming import getKernelFileBase, getSolutionNameMin
 from ..KernelWriterAssembly import KernelWriterAssembly
+from ..Components.TDMFuse import tdmABShareOneLoad
 from .base import OptimizationBackend
 
 
@@ -54,8 +55,22 @@ def _generate_single_solution_with_groups(perm, problemType, constantParams, ass
     return _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, silent=silent)
 
 
+def _repeats_equal_hint_kernel(solution) -> bool:
+    """True when the solution builds the TemporalHintA=TemporalHintB=0 code under another name.
+
+    Where one TDM load moves both A and B (tdmABShareOneLoad), a TemporalHint is
+    emitted only when TemporalHintA and TemporalHintB agree, so a disagreeing pair
+    issues the same instructions as both hints at 0. Its kernel name differs, so
+    the GA would build and time it as a separate kernel.
+    """
+    return tdmABShareOneLoad(solution) and solution["TemporalHintA"] != solution["TemporalHintB"]
+
+
 def _validate_solution(problemType, constantParams, assembler, debugConfig, isaInfoMap, perm, get_kernel_src=False, rocIsaData=None):
     """Validate a solution candidate for GA SearchSpace constraint checking.
+
+    Besides TensileLite's own rejection, a candidate that only renames another
+    kernel (_repeats_equal_hint_kernel) is invalid here, so the GA redraws it.
     """
     if rocIsaData is not None:
         rocisa.rocIsa.getInstance().setData(rocIsaData)
@@ -63,7 +78,7 @@ def _validate_solution(problemType, constantParams, assembler, debugConfig, isaI
     solution_object = _generate_single_solution_with_groups(
         perm, problemType, constantParams, assembler, debugConfig, isaInfoMap, silent=True
     )
-    if solution_object is None:
+    if solution_object is None or _repeats_equal_hint_kernel(solution_object):
         return False
 
     kernelWriterAssembly = KernelWriterAssembly(assembler, debugConfig)
@@ -310,10 +325,19 @@ class DuctileBackend(OptimizationBackend):
                 scores = scores[None, ...]
             
             # Build multi-dimensional fitness array: (n_sizes, len(individuals))
-            # nGFlops[i, j] = performance of solution j at problem size i
-            nGFlops = np.zeros((n_sizes, len(individuals)), dtype=np.float32)
+            # nGFlops[i, j] = performance of solution j at problem size i.
+            # Candidates that never produced a solution (duplicates/invalid params) keep
+            # the -1.0 sentinel below, distinguishing "never built" from "built but
+            # nan/inf/negative", which the guard below coalesces to 0.
+            nGFlops = np.full((n_sizes, len(individuals)), -1.0, dtype=np.float32)
             idxs = [si.solIdx for si in solutions]
             nGFlops[:, idxs] = scores
+
+            # Guard against non-finite fitness values (e.g. inf from a zero-time benchmark
+            # measurement) in addition to negative/failed scores, so a single bad sample
+            # can't poison best.F for the rest of the run.
+            nGFlops[~np.isfinite(nGFlops) | np.isnan(nGFlops)] = 0
+            nGFlops[nGFlops < 0] = -1.0
             
             return nGFlops
         
@@ -420,7 +444,7 @@ class DuctileBackend(OptimizationBackend):
                     res = res[None, ...]
                 
                 # Find solutions that passed validation
-                keep = (res > 0).all(axis=0)
+                keep = (res >= 0).all(axis=0)
                 
                 if keep.sum() == 0:
                     printExit(f"DuctileBackend:No solutions passed the verification stage")
