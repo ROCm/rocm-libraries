@@ -6490,6 +6490,87 @@ class TestC1ScaleShadowReads:
         assert where == [(13, "SA v17")]
 
 
+class TestSpillC0ScaleRefreshesSwap:
+    """spillC0ScaleRefreshes keeps a spilled refresh ahead of the LR address
+    swap (VXorB32) that overwrites the read's address VGPR, and ignores swaps
+    of unrelated registers."""
+
+    @pytest.fixture(autouse=True)
+    def _gfx950(self):
+        import shutil
+        from rocisa import rocIsa
+        ri = rocIsa.getInstance()
+        ri.init((9, 5, 0), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.setKernel((9, 5, 0), 64)
+
+    @staticmethod
+    def _mfma():
+        from rocisa.container import vgpr
+        from rocisa.enum import InstType
+        from rocisa.instruction import MXMFMAInstruction
+        return MXMFMAInstruction(
+            instType=InstType.INST_F32, accType=InstType.INST_F32,
+            variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(84, 8),
+            b=vgpr(180, 8), mxsa=vgpr(17), mxsb=vgpr(246))
+
+    def _schedule(self, swap_register):
+        """C0 schedule: entry drain, eight MFMAs, and -- when swap_register is
+        not None -- an LR address swap of that VGPR in the shadow of MFMA 2."""
+        from rocisa.code import Module
+        from rocisa.container import vgpr
+        from rocisa.instruction import SNop, SWaitCnt, VXorB32
+        module = Module("C0")
+        module.add(SWaitCnt(dscnt=0, comment="C0 entry drain"))
+        for index in range(8):
+            module.add(self._mfma())
+            module.add(SNop(waitState=0, comment=f"gap{index}"))
+            if index == 2 and swap_register is not None:
+                module.add(VXorB32(dst=vgpr(swap_register), src0=vgpr(swap_register),
+                                   src1=1, comment="LR address swap"))
+        return module
+
+    @staticmethod
+    def _entry():
+        # The read's address VGPR is v12; its first C0 use is MFMA 6, and its
+        # only placement slot sits in the shadow of MFMA 2, where the swap is.
+        from rocisa.container import DSModifiers, vgpr
+        from rocisa.instruction import DSLoadB32
+        return {"canonicalVgpr": 17, "tensor": "SA",
+                "readTemplate": DSLoadB32(dst=vgpr(17), src=vgpr(12),
+                                          ds=DSModifiers(offset=0), comment="SA v17"),
+                "firstC0Mfma": 6, "lastC1Mfma": 5}
+
+    @staticmethod
+    def _spill(schedule):
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            spillC0ScaleRefreshes)
+        return spillC0ScaleRefreshes(
+            schedule, [TestSpillC0ScaleRefreshesSwap._entry()], 8)
+
+    @staticmethod
+    def _has_refresh(schedule):
+        return any("refresh next C0 entry scale" in (getattr(inst, "comment", "") or "")
+                   for inst in schedule.flatitems())
+
+    def test_a_swap_of_the_read_address_blocks_a_later_placement(self):
+        # The only slot for this entry is past the swap of its address VGPR,
+        # so the spill refuses rather than place the read after the swap.
+        schedule = self._schedule(12)
+        assert self._spill(schedule) is False
+        assert not self._has_refresh(schedule)
+
+    def test_a_swap_of_another_register_does_not_block_placement(self):
+        # A VXorB32 of an unrelated VGPR is not the read's address swap.
+        schedule = self._schedule(99)
+        assert self._spill(schedule) is True
+        assert self._has_refresh(schedule)
+
+    def test_no_swap_places_the_refresh(self):
+        schedule = self._schedule(None)
+        assert self._spill(schedule) is True
+        assert self._has_refresh(schedule)
+
+
 class TestHalfDisjointCell:
     """Placement inside one partition cell of a half-disjoint MXFP8 body."""
 
