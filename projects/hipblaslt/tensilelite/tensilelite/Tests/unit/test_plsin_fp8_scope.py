@@ -26,6 +26,7 @@ from tensilelite.Common.Utilities import (
     plsinFp8Operand,
     plsinStoreDataTypes,
     plsinStoreScope,
+    storeCachelineAlignEnabled,
 )
 
 pytestmark = pytest.mark.unit
@@ -284,6 +285,58 @@ class TestStoreScope:
             elif plsinStoreScope(kernel):
                 assert isPlsinSubtilePath(kernel) and plsin, \
                     f"store scope opened outside PLSIN: {kernel}"
+
+
+class TestStoreCachelineAlignHold:
+    """The store cacheline align is held off wherever an operand is fp8.
+
+    The align only ever reaches fp8 because this change moves fp8 onto the
+    permlane16 paired store, and on that store it is a measured cost: the align
+    spends a per-store address add and a blend to turn two half-line stores into
+    full-line ones, and the fp8 fused store does not get the write-combining back.
+    """
+
+    @staticmethod
+    def _k(**kw):
+        kernel = kern(**kw)
+        kernel["StoreCachelineAlign"] = True
+        kernel["MIWaveTile"] = [8, 8]
+        return kernel
+
+    @pytest.mark.parametrize("dtA,dtB", [(FP8, FP8), (FP4, FP8), (FP8, FP4)])
+    def test_an_fp8_operand_holds_it_off(self, dtA, dtB):
+        assert storeCachelineAlignEnabled(self._k(dtA=dtA, dtB=dtB)) is False
+
+    def test_fp4_keeps_it(self):
+        """The type it was written for and measured on is untouched."""
+        assert storeCachelineAlignEnabled(self._k(dtA=FP4, dtB=FP4)) is True
+
+    def test_types_outside_the_store_scope_keep_it(self):
+        """The hold is not "everything but fp4".
+
+        A bf16 subtile kernel never reaches the align -- it is behind
+        ``plsinStorePermlane16Active``, which ``plsinStoreScope`` closes for it --
+        but the predicate is shared, and answering False here would be a claim
+        about kernels this change does not move.
+        """
+        assert storeCachelineAlignEnabled(self._k(dtA=BF16, dtB=BF16)) is True
+
+    def test_the_hold_does_not_read_plsin_or_the_tile(self):
+        """Keyed on the operand type alone, because the name cannot carry it.
+
+        ``StoreCachelineAlign`` is only added to the required parameters on the
+        MXF4 path, so two fp8 kernels differing in it would share a name. Scoping
+        the hold to the tiles that regress most, or to PLSIN kernels only, would
+        reintroduce exactly that collision.
+        """
+        for plsin in (True, False):
+            for mt0, mt1 in ((256, 256), (128, 64), (64, 64)):
+                assert storeCachelineAlignEnabled(
+                    self._k(plsin=plsin, mt0=mt0, mt1=mt1)) is False
+
+    def test_the_parameter_still_dominates(self):
+        assert storeCachelineAlignEnabled(
+            dict(self._k(dtA=FP4, dtB=FP4), StoreCachelineAlign=False)) is False
 
 
 @pytest.mark.parametrize("kernel", [

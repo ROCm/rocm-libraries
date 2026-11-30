@@ -86,8 +86,18 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     line, so nothing can be aligned there. Those kernels are treated as off: same code
     and same name as without the parameter, instead of carrying its bookkeeping (the
     address temp, a per-store address add) for no aligned store.
+
+    Held off when an operand is fp8. The align was measured on the MXF4 store it
+    was written for; on the fp8 fused store it is a cost rather than a win, and it
+    grows as the store's share of the kernel grows -- at MT256x256 it is worth
+    about 0.4% of the kernel on average and over 2% once K is short enough that
+    the store stops being hidden behind the mainloop. The hold is on the operand
+    type rather than the tile because the parameter is not part of the fp8 kernel
+    name, so an fp8 kernel cannot express both settings.
     """
     if not kernel.get("StoreCachelineAlign", False):
+        return False
+    if plsinFp8Operand(kernel):
         return False
     miWaveTile = kernel.get("MIWaveTile")
     return miWaveTile is None or miWaveTile[0] >= 4
