@@ -17,8 +17,10 @@ run only in a rocKE-enabled build, where a missing requirement (the rocKE source
 PyYAML and Jinja2, clang-format) fails rather than skips.
 """
 
+import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -504,24 +506,6 @@ def test_corpus_plans_select_one_kernel_per_slot(hydrated, arch):
 # The main slot's int knobs restate the KMD's bool and string choices (a slot knob must be
 # an int). The engine plans from the string fields while a ranker and a knob pin read the
 # ints, so the shipped kernels must keep the two in step.
-_CLASS_FIELDS = (
-    "dtype",
-    "head_size",
-    "seq_mode",
-    "stage_vec",
-    "dkv_mode",
-    "mask_class",
-    "dq_mode",
-)
-_KNOB_TUPLE = (
-    "main_block_n",
-    "tuning_key_id",
-    "head_pack_on",
-    "lb_mirror_on",
-    "lb_interleave_on",
-    "worklist_on",
-    "static_scale_id",
-)
 
 
 def _knob_mismatches(metadata, tuning_ids, static_scales):
@@ -580,8 +564,8 @@ def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
             kernel["name"],
             _knob_mismatches(meta, ids, scales),
         )
-        tuple_ = tuple(meta[k] for k in _KNOB_TUPLE)
-        cls = (pack, *(meta[f] for f in _CLASS_FIELDS))
+        tuple_ = tuple(meta[k] for k in knob_sources.H.MAIN_KNOBS)
+        cls = (pack, *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS))
         assert (cls, tuple_) not in seen, (kernel["name"], seen[(cls, tuple_)])
         seen[(cls, tuple_)] = kernel["name"]
 
@@ -609,6 +593,50 @@ def test_knob_check_fires_on_a_disagreeing_int(knob_sources, field):
     meta[field] = meta[field] + 1
     problems = _knob_mismatches(meta, ids, scales)
     assert len(problems) == 1 and problems[0].startswith(field), problems
+
+
+def _generated_strings(name):
+    """The strings of one `std::array<std::string_view, N> NAME` the engine reads."""
+    text = (PACKS / "AttentionGeneralBwdConstants.generated.hpp").read_text(
+        encoding="utf-8"
+    )
+    body = re.search(rf"\b{name} = \{{\{{(.*?)\}}\}};", text, re.S)
+    assert body, f"{name} is not in the generated header"
+    return tuple(re.findall(r'"([^"]*)"', body.group(1)))
+
+
+def _import_tool(module):
+    sys.path.insert(0, str(TOOLS))
+    try:
+        return importlib.import_module(module)
+    finally:
+        sys.path.remove(str(TOOLS))
+
+
+def test_the_pinned_class_and_knobs_have_one_source(knob_sources, rocke_sources):
+    """rocKE's hipDNN adapter owns the pinned fields and the knob list; the generated
+    header the engine compiles, the alternates tool and the catalog all read them, so a
+    field added to the class cannot reach one home and miss another."""
+    H = knob_sources.H
+    assert _generated_strings("MAIN_TOKENS") == H.MAIN_TOKENS
+    assert _generated_strings("MAIN_PINNED_FIELDS") == H.MAIN_PINNED_FIELDS
+    assert _generated_strings("MAIN_KNOBS") == H.MAIN_KNOBS
+    assert _import_tool("general_bwd_alternates").PINNED is H.MAIN_PINNED_FIELDS
+    catalog = _import_tool("general_bwd_catalog")
+    assert catalog.MAIN_KNOBS is H.MAIN_KNOBS
+    assert tuple(name for name, _kind, _spec in catalog.MAIN_FIELDS) == H.MAIN_TOKENS
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_every_shipped_main_kernel_states_each_token_and_knob(knob_sources, arch):
+    """The KMD of every shipped main kernel carries every token and knob the engine and
+    the rankers read, so a field added to the generated lists cannot ship unstated."""
+    H = knob_sources.H
+    for pack, kernel in _shipped_main_kernels(arch):
+        missing = [
+            k for k in (*H.MAIN_TOKENS, *H.MAIN_KNOBS) if k not in kernel["metadata"]
+        ]
+        assert not missing, (pack, kernel["name"], missing)
 
 
 @pytest.mark.parametrize(

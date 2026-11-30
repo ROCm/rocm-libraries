@@ -74,15 +74,7 @@ GENERATOR = "general_bwd_alternates.py"
 # build under the forced policy); any other ValueError is a defect, not a decline.
 _DECLINE = re.compile(r"[A-Z][A-Z0-9_]*: ")
 # The class the graph pins; the engine admits only main kernels that agree on all of it.
-PINNED = (
-    "dtype",
-    "head_size",
-    "seq_mode",
-    "stage_vec",
-    "dkv_mode",
-    "mask_class",
-    "dq_mode",
-)
+PINNED = H.MAIN_PINNED_FIELDS
 # Positions in the performance class (arch, route, d, dtype, mask kind, head mode, length
 # relation, length mode, stage vec) a tuned entry must share with the graph.
 CLASS_SERVED_BY_ENTRY = (0, 2, 3, 4, 8)

@@ -120,20 +120,12 @@ MAIN_FIELDS = (
     ("main_static_scale", "string", None),
 )
 
-# Main-slot knobs (RFC 0021 section 4): the int KMD fields a slot ranker reads as
-# `$kernel.*` and the bench keys a candidate by. A slot knob must be int-typed, so the
-# bool and string choices of MAIN_FIELDS are restated as ints here; the matcher ignores
-# these fields. Together with main_block_n, (tuning_key_id, head_pack_on) tells apart
-# every main kernel of one class, which the bench requires of a graph's candidates.
-KNOB_FIELDS = (
-    "tuning_key_id",
-    "head_pack_on",
-    "lb_mirror_on",
-    "lb_interleave_on",
-    "worklist_on",
-    "static_scale_id",
-)
-MAIN_KNOBS = ("main_block_n",) + KNOB_FIELDS
+# Main-slot knobs (RFC 0021 section 4), owned by rocKE's hipDNN adapter beside MAIN_TOKENS:
+# the int KMD fields a slot ranker reads as `$kernel.*`. KNOB_FIELDS are the ones that
+# restate a bool or string choice of MAIN_FIELDS; the matcher ignores them.
+MAIN_KNOBS = H.MAIN_KNOBS
+assert MAIN_KNOBS[0] == "main_block_n"
+KNOB_FIELDS = MAIN_KNOBS[1:]
 
 
 def knob_values(row: C.CatalogRow, metadata: dict) -> dict:

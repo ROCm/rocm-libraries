@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -591,6 +592,79 @@ TEST(TestAttentionGeneralBwdMatch, KernelMatchPinsTheClassAndTheExactPrepKernel)
         auto missingField = main;
         missingField.metadata.erase("main_static_scale");
         EXPECT_FALSE(kernelMatcher(context, bound, missingField)) << arch;
+    }
+}
+
+// The value a field takes in another kernel of the same engine: a spelling swapped for its
+// counterpart, an int moved by one, a bool flipped.
+hipdnn_plugin_sdk::ingestor::MetadataValue
+    otherValueOf(const std::string& field, const hipdnn_plugin_sdk::ingestor::MetadataValue& value)
+{
+    if(const auto* flag = std::get_if<bool>(&value))
+    {
+        return !*flag;
+    }
+    if(const auto* number = std::get_if<int64_t>(&value))
+    {
+        return *number + 1;
+    }
+    const auto& text = std::get<std::string>(value);
+    const std::map<std::string, std::pair<std::string, std::string>> spellings = {
+        {"dtype", {"FP16", "BF16"}},
+        {"seq_mode", {"batched", "thd"}},
+        {"dkv_mode", {"direct", "atomic"}},
+        {"mask_class", {"none", "band"}},
+        {"dq_mode", {"atomic", "split"}},
+    };
+    const auto pair = spellings.find(field);
+    if(pair == spellings.end())
+    {
+        ADD_FAILURE() << "no counterpart spelling for the string field " << field;
+        return text;
+    }
+    return text == pair->second.first ? pair->second.second : pair->second.first;
+}
+
+TEST(TestAttentionGeneralBwdMatch, KernelMatchPinsExactlyTheGeneratedPinnedFields)
+{
+    registerNativeIngestorSymbols();
+    const auto kernelMatcher = hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(
+        std::string(KERNEL_MATCHER_SYMBOL));
+    for(const auto arch : {GFX942, GFX950})
+    {
+        const GraphFixture fixture(graphWith({}), arch, fullComputeUnits(arch));
+        const auto context = fixture.context();
+        const auto verdict = general_bwd::evaluate(context);
+        ASSERT_TRUE(std::holds_alternative<general_bwd::Plan>(verdict)) << arch;
+        const auto& plan = std::get<general_bwd::Plan>(verdict);
+        const auto bound = general_bwd::tokensFor(plan);
+        const auto main = mainKernelOf(*plan.row);
+
+        // The test support states every token and every knob the generated lists name.
+        for(const auto name : generated::MAIN_TOKENS)
+        {
+            EXPECT_EQ(main.metadata.count(std::string(name)), 1u) << name;
+        }
+        for(const auto name : generated::MAIN_KNOBS)
+        {
+            EXPECT_EQ(main.metadata.count(std::string(name)), 1u) << name;
+        }
+
+        // A kernel off in a pinned field is not a candidate; a kernel off in a free bool or int
+        // field is (the candidate filter then judges its plan).
+        for(const auto name : generated::MAIN_TOKENS)
+        {
+            const std::string field(name);
+            const auto& value = main.metadata.at(field);
+            const bool pinned = general_bwd::isPinnedMainField(name);
+            if(!pinned && std::holds_alternative<std::string>(value))
+            {
+                continue;
+            }
+            auto other = main;
+            other.metadata[field] = otherValueOf(field, value);
+            EXPECT_EQ(kernelMatcher(context, bound, other), !pinned) << arch << " " << field;
+        }
     }
 }
 

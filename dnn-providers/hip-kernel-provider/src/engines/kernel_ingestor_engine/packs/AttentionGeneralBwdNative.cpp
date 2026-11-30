@@ -388,16 +388,6 @@ bool isMainKernel(const KernelDefinition& kernel)
     return kernel.metadata.count(std::string(MAIN_ONLY_FIELD)) != 0;
 }
 
-/// The main fields the graph pins: what the main kernel computes, and so what the other slot
-/// and the shared workspace were built for. The remaining fields choose among kernels that
-/// compute the same result (tile, load-balance order, head packing, scale placement, work-list
-/// use); the candidate filter admits those by plan.
-constexpr bool isPinnedMainField(std::string_view name)
-{
-    return name == "dtype" || name == "head_size" || name == "seq_mode" || name == "stage_vec"
-           || name == "dkv_mode" || name == "mask_class" || name == "dq_mode";
-}
-
 /// Every main field encodes, and the pinned ones equal the tokens the graph match bound.
 bool mainClassMatches(const BoundTokens& bound,
                       const KernelDefinition& kernel,
@@ -411,7 +401,7 @@ bool mainClassMatches(const BoundTokens& bound,
             logUnencodableOnce(kernel, field.name);
             return false;
         }
-        if(!isPinnedMainField(field.name))
+        if(!general_bwd::isPinnedMainField(field.name))
         {
             continue;
         }

@@ -1578,6 +1578,82 @@ inline bool sameWorkspace(const WorkspaceLayout& a, const WorkspaceLayout& b)
 
 } // namespace detail
 
+/// How one main token reads from a catalog row, in the encoding the kernel matcher binds.
+struct MainTokenSource
+{
+    std::string_view name;
+    int64_t (*value)(const generated::CatalogRow&);
+};
+
+inline constexpr std::array<MainTokenSource, generated::MAIN_TOKENS.size()> MAIN_TOKEN_SOURCES = {{
+    {"dtype", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.dtype); }},
+    {"head_size", [](const generated::CatalogRow& r) { return r.headSize; }},
+    {"seq_mode", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.seq); }},
+    {"stage_vec", [](const generated::CatalogRow& r) { return r.stageVec; }},
+    {"dkv_mode", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.dkv); }},
+    {"mask_class", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.mask); }},
+    {"dq_mode", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.dq); }},
+    {"head_pack", [](const generated::CatalogRow& r) { return int64_t{r.headPack ? 1 : 0}; }},
+    {"lb_mirror", [](const generated::CatalogRow& r) { return int64_t{r.lbMirror ? 1 : 0}; }},
+    {"lb_interleave",
+     [](const generated::CatalogRow& r) { return int64_t{r.lbInterleave ? 1 : 0}; }},
+    {"tuning_key", [](const generated::CatalogRow& r) { return r.tuningKeyId; }},
+    {"main_block_n", [](const generated::CatalogRow& r) { return r.mainBlockN; }},
+    {"main_worklist",
+     [](const generated::CatalogRow& r) { return int64_t{r.mainWorklist ? 1 : 0}; }},
+    {"main_static_scale", [](const generated::CatalogRow& r) { return r.mainStaticScale; }},
+}};
+
+constexpr bool mainTokenSourcesFollowTokens()
+{
+    for(std::size_t i = 0; i < generated::MAIN_TOKENS.size(); ++i)
+    {
+        if(MAIN_TOKEN_SOURCES[i].name != generated::MAIN_TOKENS[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(mainTokenSourcesFollowTokens(),
+              "the main token sources drifted from the generated token list");
+
+/// The main fields the graph pins (generated::MAIN_PINNED_FIELDS): what the main kernel
+/// computes, and so what the other slot and the shared workspace were built for. The remaining
+/// fields choose among kernels that compute the same result (tile, load-balance order, head
+/// packing, scale placement, work-list use); the candidate filter admits those by plan.
+constexpr bool isPinnedMainField(std::string_view name)
+{
+    for(const auto pinned : generated::MAIN_PINNED_FIELDS)
+    {
+        if(pinned == name)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr bool pinnedFieldsAreMainTokens()
+{
+    for(const auto pinned : generated::MAIN_PINNED_FIELDS)
+    {
+        bool found = false;
+        for(const auto token : generated::MAIN_TOKENS)
+        {
+            found = found || token == pinned;
+        }
+        if(!found)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(pinnedFieldsAreMainTokens(), "a pinned main field is not a generated main token");
+
 /**
  * @brief The plan of @p selection as an alternative to @p policy, the engine's own pick for the
  *        same request, or why it cannot run in its place.
@@ -1629,11 +1705,12 @@ inline std::variant<Plan, Decline> resolveCandidate(const PlanInput& in,
     }
     const auto& row = *plan.row;
     const auto& pick = *policy.row;
-    if(row.dtype != pick.dtype || row.headSize != pick.headSize || row.seq != pick.seq
-       || row.stageVec != pick.stageVec || row.dkv != pick.dkv || row.mask != pick.mask
-       || row.dq != pick.dq)
+    for(const auto& token : MAIN_TOKEN_SOURCES)
     {
-        return unavailable("the candidate computes another class than the policy pick");
+        if(isPinnedMainField(token.name) && token.value(row) != token.value(pick))
+        {
+            return unavailable("the candidate computes another class than the policy pick");
+        }
     }
     const auto* prep = detail::prepLaunchOf(plan);
     const auto* pickPrep = detail::prepLaunchOf(policy);
@@ -1673,23 +1750,11 @@ inline BoundTokens tokensFor(const Plan& plan)
     prep("rows_per_cta", row.prepRowsPerCta);
     prep("narrow_vec", row.prepNarrowVec);
 
-    const auto main = [&bound](std::string_view field, int64_t value) {
-        bound[std::string(generated::MAIN_TOKEN_PREFIX) + std::string(field)] = value;
-    };
-    main("dtype", static_cast<int64_t>(row.dtype));
-    main("head_size", row.headSize);
-    main("seq_mode", static_cast<int64_t>(row.seq));
-    main("stage_vec", row.stageVec);
-    main("dkv_mode", static_cast<int64_t>(row.dkv));
-    main("mask_class", static_cast<int64_t>(row.mask));
-    main("dq_mode", static_cast<int64_t>(row.dq));
-    main("head_pack", row.headPack ? 1 : 0);
-    main("lb_mirror", row.lbMirror ? 1 : 0);
-    main("lb_interleave", row.lbInterleave ? 1 : 0);
-    main("tuning_key", row.tuningKeyId);
-    main("main_block_n", row.mainBlockN);
-    main("main_worklist", row.mainWorklist ? 1 : 0);
-    main("main_static_scale", row.mainStaticScale);
+    for(const auto& token : MAIN_TOKEN_SOURCES)
+    {
+        bound[std::string(generated::MAIN_TOKEN_PREFIX) + std::string(token.name)]
+            = token.value(row);
+    }
     return bound;
 }
 
