@@ -510,7 +510,10 @@ def test_dense_plan_launches_and_kernargs(arch, layout):
     assert plan.launches[2] == general.launches[2]
 
 
-_NOT_A_DENSE_ARCH = r"arch='gfx1201' not in \('gfx942', 'gfx950'\)"
+_NOT_A_DENSE_ARCH = (
+    r"dense attention backward failed - arch='gfx1201', expected one of "
+    r"\('gfx942', 'gfx950'\)"
+)
 
 
 def test_dense_spec_class_refuses_a_target_outside_the_family():
