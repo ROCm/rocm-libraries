@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -38,6 +39,7 @@ from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from builders.common.conv_reference import conv_dgrad_reference, conv_fwd_reference
+from builders.common.convolution_backward_data import dgrad_needs_dx_zero
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_implicit_gemm import (
     ImplicitGemmConvSpec,
@@ -48,7 +50,6 @@ from kernels.common.conv_implicit_gemm import (
 from kernels.common.conv_implicit_gemm_dgrad import (
     DgradConvSpec,
     build_implicit_gemm_conv_dgrad,
-    dgrad_fuses_dx_zero_fill,
     is_valid_dgrad_spec,
     pack_sub_gemm_buffer,
 )
@@ -241,7 +242,7 @@ _DGRAD_ROWS = [
         ("patch", "spk2"),
     ),
     (
-        "k96_peel_zero_fill",
+        "k96_peel_1x1_s2",
         _DG_1X1_S2,
         dict(tile_m=64, tile_n=64, patch=False),
         ("ukd",),
@@ -458,21 +459,6 @@ def test_dgrad_refusals():
     for row, kw in ((patch, dict(dtl=False, tile_k=128)), (patch, dict(lds_k_pad=16))):
         ok, reason = is_valid_dgrad_spec(_dgrad_spec(row, "fp16", **kw), _ARCH)
         assert ok, reason
-
-
-def test_zero_residue_fill_plan():
-    """The host plan: which dgrad shapes the kernel itself zero-fills (so the plan
-    needs no memset of dX), and which it does not."""
-    p = ConvProblem(**_DG_1X1_S2)
-    assert dgrad_fuses_dx_zero_fill(p, dtype_d="fp16")
-    assert dgrad_fuses_dx_zero_fill(p, dtype_d="bf16")
-    assert not dgrad_fuses_dx_zero_fill(p, dtype_d="fp32")
-    assert not dgrad_fuses_dx_zero_fill(p, dtype_d="fp16", split_k=2)
-    assert not dgrad_fuses_dx_zero_fill(p, dtype_d="fp16", pipeline="wavelet")
-    assert not dgrad_fuses_dx_zero_fill(replace(p, sH=1, sW=1), dtype_d="fp16")
-    assert not dgrad_fuses_dx_zero_fill(replace(p, pH=1, pW=1), dtype_d="fp16")
-    assert not dgrad_fuses_dx_zero_fill(replace(p, C=60), dtype_d="fp16")
-    assert not dgrad_fuses_dx_zero_fill(ConvProblem(**_DG_S1), dtype_d="fp16")
 
 
 def test_binary_abi_covers_the_variant_specs():
@@ -847,7 +833,8 @@ def test_fwd_matches_the_reference(row, dtype):
 
 def _dgrad_run(spec, dtype, seed=0):
     """dX of one dgrad kernel on U(-1, 1) ``dY`` and ``W`` of ``seed``, with dX
-    poisoned when the kernel stores it (an atomic split-K starts from zeros)."""
+    poisoned when the kernel stores it (an atomic split-K, or a plan memset,
+    starts from zeros)."""
     from rocke import compile_kernel
 
     from kernels.common.conv_abi import conv_args_signature
@@ -861,13 +848,16 @@ def _dgrad_run(spec, dtype, seed=0):
     dy = stored_uniform(rng, (p.N, p.Ho, p.Wo, p.K), dtype)
     w = stored_uniform(rng, (p.K, p.Y, p.X, p.cpg), dtype)
     shape = (p.N, p.Hi, p.Wi, p.C)
+    sub_gemms = spec.compute_sub_gemms()
+    # The product plan memsets dX when the sub-GEMMs leave residues unwritten
+    # (a 1x1 filter at stride 2); every other dX element is poisoned.
+    zeroed = spec.needs_atomic or dgrad_needs_dx_zero(
+        p, sub_gemms, SimpleNamespace(patch=spec.patch)
+    )
     dx_init = (
-        np.zeros(shape, dtype=dy.dtype)
-        if spec.needs_atomic
-        else poisoned(shape, dtype, 0xFF)
+        np.zeros(shape, dtype=dy.dtype) if zeroed else poisoned(shape, dtype, 0xFF)
     )
     dy_dev, w_dev, dx_dev = (DeviceArray(a, dtype) for a in (dy, w, dx_init))
-    sub_gemms = spec.compute_sub_gemms()
     records = np.array(pack_sub_gemm_buffer(sub_gemms, spec.tile_m, spec.tile_n))
     records_dev = DeviceArray(records.astype(np.int32), "i32")
     values = ConvArgs.from_problem(
@@ -903,11 +893,3 @@ def test_dgrad_matches_the_reference(row, dtype):
     dx, ref = _dgrad_run(spec, dtype)
     assert not np.isnan(dx).any(), "the kernel left a dX element unwritten"
     assert peak_relative_error(dx, ref, floor=1.0) < _tol(dtype)
-    if row[0] == "k96_peel_zero_fill":
-        # A 1x1 stride-2 filter writes the even pixels only; the kernel itself
-        # zeroes the other three residues of each 2 x 2 (the poisoned dX has no
-        # separate memset), and K = 96 is a peeled tail of the 64-wide K loop.
-        assert dgrad_fuses_dx_zero_fill(spec.problem, dtype_d=dtype)
-        odd = np.ones(dx.shape[:3], dtype=bool)
-        odd[:, ::2, ::2] = False
-        assert odd.any() and not dx[odd].any()
