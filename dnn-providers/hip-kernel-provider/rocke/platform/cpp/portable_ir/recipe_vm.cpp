@@ -1428,6 +1428,19 @@ static rocke_status_t rv_run_root(jd_val_t* root,
                 else
                     rocke_attr_set_int(out_builder, &k->attrs, key, value);
             }
+            else if(t && v && strcmp(t, "f") == 0 && rocke_jnum(v, &d))
+                rocke_attr_set_float(out_builder, &k->attrs, key, d);
+            else if(t && v && strcmp(t, "b") == 0 && v->kind == JD_BOOL)
+                rocke_attr_set_bool(out_builder, &k->attrs, key, v->b);
+            else if(t && v && strcmp(t, "s") == 0 && v->kind == JD_STR)
+                rocke_attr_set_str(out_builder, &k->attrs, key, v->str);
+            /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
+             * scope switch, a wave hint) builds a different kernel. */
+            else
+                rv_fail(&vm,
+                        "kernel attr '%s': tag \"%s\" with this value is not readable",
+                        key,
+                        t ? t : "(none)");
         }
     }
 

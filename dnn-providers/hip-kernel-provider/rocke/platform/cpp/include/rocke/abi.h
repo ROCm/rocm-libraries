@@ -174,8 +174,11 @@ extern "C" {
  *    lowerer ignores it and sizes the kernel for max_workgroup_size instead.
  *    And the integer facts on a param instruction (ge, gt, le, lt, eq,
  *    multiple_of); an older reader drops a param attr it does not know, so it
- *    would replay the kernel and plan a launch that checks none of them. */
-#define ROCKE_RECIPE_ABI 4
+ *    would replay the kernel and plan a launch that checks none of them.
+ * 5: bool-, float- and string-tagged ("b", "f", "s") kernel attrs such as
+ *    lds_alias_scopes; older engines drop them, so the kernel loses its LDS
+ *    alias scopes. */
+#define ROCKE_RECIPE_ABI 5
 
 /* The values the LOADED library was compiled with. A caller compares these
  * against the ROCKE_* macros it was itself compiled with; they differ exactly

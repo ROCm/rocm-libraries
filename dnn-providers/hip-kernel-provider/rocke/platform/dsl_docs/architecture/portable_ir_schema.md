@@ -129,6 +129,9 @@ paths while staying byte-identical after lowering.
 
 A recipe has a `spec` (the inputs it specializes on), a `kernel_name_fmt`
 interpolated with those inputs, kernel `attrs`, and a `program` of instructions.
+Kernel attrs are typed as in portable IR (`i`, `f`, `b`, `s`, `l`); the VM
+refuses one whose value does not match its tag rather than drop it. Bool, float
+and string kernel attrs need recipe ABI level 5.
 
 ```json
 {

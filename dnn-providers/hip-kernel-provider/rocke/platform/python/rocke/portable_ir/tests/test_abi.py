@@ -192,14 +192,24 @@ class TestMinReaderDerivation(unittest.TestCase):
         self.assertEqual(abi.recipe_min_reader(r), 2)
         self.assertEqual(abi.stamp(r, engine="test")["abi"]["min_reader"], 2)
 
-    def test_scalar_kernel_attrs_stay_level_one(self):
+    def test_integer_kernel_attrs_stay_level_one(self):
         r = recipe_toy.make_recipe()
-        r["attrs"] = dict(
-            r.get("attrs") or {},
-            agpr_alloc={"t": "s", "v": "0,0"},
-            uniform_wg={"t": "b", "v": True},
-        )
+        r["attrs"] = dict(r.get("attrs") or {}, waves_per_eu={"t": "i", "v": 2})
         self.assertEqual(abi.recipe_min_reader(r), 1)
+
+    def test_bool_float_and_string_kernel_attrs_need_level_five(self):
+        """An engine below level 5 drops a bool-, float- or string-tagged
+        kernel attr without complaint, so a kernel with lds_alias_scopes would
+        replay without its LDS alias scopes there."""
+        for name, value in (
+            ("lds_alias_scopes", {"t": "b", "v": True}),
+            ("denormal_scale", {"t": "f", "v": 0.5}),
+            ("agpr_alloc", {"t": "s", "v": "0,0"}),
+        ):
+            with self.subTest(attr=name):
+                r = recipe_toy.make_recipe()
+                r["attrs"] = dict(r.get("attrs") or {}, **{name: value})
+                self.assertEqual(abi.recipe_min_reader(r), 5)
 
     def test_exact_workgroup_size_needs_level_four(self):
         """A lowerer older than workgroup_size ignores it and sizes the kernel
@@ -393,6 +403,21 @@ class TestCEngineAgrees(unittest.TestCase):
                 cbor_encode(future), ints={"D": 4}, strs={"dtype": "f32"}
             )
         self.assertIn("recipe reader >=", str(cm.exception))
+
+    def test_c_vm_refuses_a_kernel_attr_it_cannot_read(self):
+        """A kernel attr whose value does not match its tag is refused, not
+        dropped: a dropped attr builds a different kernel."""
+        r = recipe_toy.make_recipe()
+        r["attrs"] = dict(r.get("attrs") or {}, lds_alias_scopes={"t": "b", "v": 3})
+        with self.assertRaises(RuntimeError) as cm:
+            self.online.recipe_cbor_to_llvm(
+                cbor_encode(r), ints={"D": 4}, strs={"dtype": "f32"}
+            )
+        self.assertIn(
+            "kernel attr 'lds_alias_scopes': tag \"b\" with this value is not "
+            "readable",
+            str(cm.exception),
+        )
 
     def test_c_vm_accepts_a_stamped_current_recipe(self):
         """Stamping must be free: the block is metadata, so an artifact that

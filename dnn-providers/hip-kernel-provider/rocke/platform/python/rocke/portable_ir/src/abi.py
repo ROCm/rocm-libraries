@@ -75,7 +75,7 @@ from rocke.core.param_facts import FACT_WORDS
 #: cpp/include/rocke/abi.h; a test pins the two together against the built
 #: engine, because a Python generator that believed it was newer than the C
 #: engine would stamp artifacts that engine then refuses.
-RECIPE_ABI = 4
+RECIPE_ABI = 5
 
 
 class AbiError(RuntimeError):
@@ -127,9 +127,14 @@ INTEXPR_NODES: Dict[str, int] = {
 }
 
 # Kernel-attr value tags above level 1. A level-1 engine silently drops a
-# list-tagged kernel attr, so a cluster_dims kernel would launch unclustered.
+# list-tagged kernel attr, so a cluster_dims kernel would launch unclustered;
+# an engine below level 5 drops bool, float and string kernel attrs, so a
+# kernel with lds_alias_scopes loses its LDS alias scopes.
 KERNEL_ATTR_TAGS: Dict[str, int] = {
     "l": 2,
+    "b": 5,
+    "f": 5,
+    "s": 5,
 }
 
 # Kernel attrs above level 1, by name. A reader passes kernel attrs to its
