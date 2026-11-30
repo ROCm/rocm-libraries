@@ -1213,7 +1213,7 @@ private:
  * given. Form 2 gives both lengths and K, V and Q, O at origins {30, 0} and {20, 3}; form 3
  * gives seq_len_kv alone, K at {30, 0} and Q end to end.
  */
-void expectGappedOriginsLaunchCorrectly(bool bothLengths)
+void expectGappedOriginsLaunchCorrectly(bool bothLengths, bool shadowedTable = false)
 {
     constexpr int64_t B = 2;
     constexpr int64_t H = 2;
@@ -1283,6 +1283,13 @@ void expectGappedOriginsLaunchCorrectly(bool bothLengths)
     if(bothLengths)
     {
         device.push_back({FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID, lengthsQ.data()});
+    }
+    // A caller buffer at the first compact table's uid, as a uid-to-pointer map shared across
+    // graphs carries.
+    std::vector<uint8_t> shadow(16, 0);
+    if(shadowedTable)
+    {
+        device.push_back({plan.tables[0].uid, shadow.data()});
     }
 
     CopyModel model;
@@ -1488,7 +1495,8 @@ void expectGappedOriginsLaunchCorrectly(bool bothLengths)
         }
         return nullptr;
     };
-    EXPECT_EQ(inner.buffersCopy.size(), device.size() + plan.tables.size());
+    EXPECT_EQ(inner.buffersCopy.size(),
+              device.size() + plan.tables.size() - (shadowedTable ? 1 : 0));
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_Q_UID), static_cast<void*>(ws + plan.inputs[0].offset));
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_K_UID), static_cast<void*>(ws + plan.inputs[1].offset));
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_V_UID), static_cast<void*>(ws + plan.inputs[2].offset));
@@ -1512,6 +1520,11 @@ TEST(TestFlydslSdpaHeadPad, FormTwoWithOriginsPastTheTokenCountLaunchesInsideIts
 TEST(TestFlydslSdpaHeadPad, FormThreeWithKeyOriginsPastTheTokenCountLaunchesInsideItsWorkspace)
 {
     expectGappedOriginsLaunchCorrectly(false);
+}
+
+TEST(TestFlydslSdpaHeadPad, GivesTheInnerLaunchItsCompactTableOverACallerBufferAtItsUid)
+{
+    expectGappedOriginsLaunchCorrectly(true, true);
 }
 
 /// @p spec's graph with Q, K, V and O packed head-major: each `[B, H, S, D]` at strides

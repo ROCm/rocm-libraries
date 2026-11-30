@@ -1191,6 +1191,19 @@ public:
             statsCopy = base + plan.stats->offset;
             redirect(plan.stats->uid, statsCopy);
         }
+        // The compact tables win over any extra caller buffer with the same uid: table uids sit
+        // above every graph uid, so such an entry is no tensor of the graph, and the buffer
+        // lookup takes the first match.
+        buffers.erase(std::remove_if(buffers.begin(),
+                                     buffers.end(),
+                                     [&](const hipdnnPluginDeviceBuffer_t& buffer) {
+                                         return std::any_of(plan.tables.begin(),
+                                                            plan.tables.end(),
+                                                            [&](const auto& table) {
+                                                                return table.uid == buffer.uid;
+                                                            });
+                                     }),
+                      buffers.end());
         // The compact tables the rebased operands of the inner graph go through.
         for(const auto& table : plan.tables)
         {
