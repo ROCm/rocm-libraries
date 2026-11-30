@@ -5623,6 +5623,8 @@ def _fast_rank_candidates(
             for key in ("ws_ptr", "sub_gemm_buf"):
                 if key in extras:
                     rt.free(extras[key])
+            for buf in extras.get("gps_bufs", ()):
+                rt.free(buf)
 
     def make_run(i):
         ident, hsaco_path, meta, split_k = items[i]
