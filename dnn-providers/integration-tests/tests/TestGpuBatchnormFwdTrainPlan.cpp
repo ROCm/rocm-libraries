@@ -7,13 +7,13 @@
 #include <unordered_map>
 
 #include "BatchnormFwdTrainGraphTestUtils.hpp"
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuBatchnormFwdTrainPlan.hpp"
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_integration_tests::gpu_graph_executor::detail;
@@ -513,7 +513,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims, const TensorLayout
     cpuVariantPack[nodeAttributes->next_running_variance_tensor_uid().value()]
         = cpuNextRunningVariance.rawHostData();
 
-    CpuReferenceGraphExecutor cpuExecutor;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
     cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
     cpuOutput.markHostModified();
     cpuMean.markHostModified();
@@ -578,42 +578,42 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& dims, const TensorLayout
 
 } // namespace
 
-TEST(TestGpuBatchnormFwdTrainPlanFp32, ExecutePlanNchw)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp32, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float>({1, 64, 56, 56}, TensorLayout::NCHW);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanFp32, ExecutePlanNhwc)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp32, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<float>({1, 64, 56, 56}, TensorLayout::NHWC);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanFp16, ExecutePlanNchw)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<half>({1, 64, 56, 56}, TensorLayout::NCHW);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanFp16, ExecutePlanNhwc)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceFp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<half>({1, 64, 56, 56}, TensorLayout::NHWC);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBfp16, ExecutePlanNchw)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceBfp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
     runPlanExecuteVsCpuRef<bfloat16>({1, 64, 56, 56}, TensorLayout::NCHW);
 }
 
-TEST(TestGpuBatchnormFwdTrainPlanBfp16, ExecutePlanNhwc)
+TEST(TestGpuBatchnormFwdTrainPlanDeviceBfp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
