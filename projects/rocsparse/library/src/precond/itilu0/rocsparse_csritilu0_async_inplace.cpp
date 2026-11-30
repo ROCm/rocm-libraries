@@ -566,7 +566,8 @@ namespace rocsparse
             const bool  stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
-                = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
+                = (options_ & rocsparse_itilu0_option_convergence_history) > 0
+                  && (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool use_coo_format = (options_ & rocsparse_itilu0_option_coo_format) > 0;
 
             const I nmaxiter = nmaxiter_[0];
@@ -1608,8 +1609,10 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             // Compute expert routine.
             //
 
-            const bool compute_residual
-                = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
+            const bool compute_residual = (options_
+                                           & (rocsparse_itilu0_option_compute_nrm_residual
+                                              | rocsparse_itilu0_option_stopping_criteria))
+                                          > 0;
 
             if(compute_residual)
             {

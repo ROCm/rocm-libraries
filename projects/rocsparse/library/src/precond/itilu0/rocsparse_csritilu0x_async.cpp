@@ -638,12 +638,14 @@ public:
         {
             hipStream_t stream  = handle_->stream;
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
-            const bool  compute_nrm_residual
+            const bool  log_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
                 = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
+            // The stopping criteria are evaluated on the residual.
+            const bool compute_nrm_residual = log_nrm_residual || stopping_criteria;
 
             const I nmaxiter = nmaxiter_[0];
 
@@ -663,7 +665,7 @@ public:
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
             J*                  p_iter = setup.info.iter;
             floating_data_t<T>* log_mxresidual
-                = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
+                = (log_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             if(compute_nrm_residual)
             {
@@ -748,7 +750,7 @@ public:
                         p_nrm_residual,
                         p_nrm_matrix);
 
-                    if(convergence_history)
+                    if(convergence_history && log_nrm_residual)
                     {
                         //
                         // Log convergence of residual.
