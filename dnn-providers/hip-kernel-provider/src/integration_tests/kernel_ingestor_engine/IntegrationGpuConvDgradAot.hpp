@@ -778,7 +778,12 @@ protected:
             = std::find_if(guard.begin(), guard.end(), [](unsigned char b) { return b != 0xFF; });
         EXPECT_EQ(written, guard.end())
             << "the plan wrote " << (written - guard.begin()) << " byte(s) past the end of dX";
+        expectDxMatchesReference(dtype, reference);
+    }
 
+    /// Compares the device dX of @p reference with its CPU result.
+    static void expectDxMatchesReference(DataType dtype, Reference& reference)
+    {
         // FP32 accumulation followed by a low-precision store; inputs bounded to [-1,1].
         const float relativeTolerance = dtype == DataType::HALF ? 0.002F : 0.016F;
         const auto validator
@@ -1106,6 +1111,60 @@ protected:
                                      << hipGetErrorString(ended);
     }
 
+    /// An implicit-GEMM execution captured into a HIP graph must restore its record tables
+    /// in the caller's workspace on every replay: the caller may reuse the workspace between
+    /// replays. The captured execution is instantiated and replayed twice while the plan
+    /// stays alive, with the workspace and dX poisoned to 0xFF (NaN in fp16) before each
+    /// replay, and each replay's dX is checked against the reference. Stride 6 with a 6x6
+    /// filter makes 36 tilde sub-GEMMs, whose 1080 table words take more than one
+    /// table-upload launch; padding 1 keeps the width from folding into the channels.
+    void aCapturedPlanRestoresItsTablesOnEveryReplay()
+    {
+        const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
+        const DgradProblem problem{2, 32, 32, 36, 36, 6, 6, 6, 6, 1, 1, 1, 1, 1};
+        const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                             benchmarkingKnob(false)};
+        auto reference = makeReference(variant, problem, 43);
+        const auto graph = buildGraph(variant.dtype, problem);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+
+        int64_t workspaceSize = -1;
+        const auto sized = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(sized.code, ErrorCode::OK) << sized.err_msg;
+        ASSERT_GE(workspaceSize, int64_t{36 * (22 + 8) * 4}) << "the plan has no record tables";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        auto& dx = reference.gpu->getTensor(DX_UID);
+        const auto dxBytes = dx.elementSpace() * dx.elementSize();
+        auto buffers = reference.gpu->toDeviceVariantPack();
+
+        hipGraph_t captured = nullptr;
+        ASSERT_EQ(hipStreamBeginCapture(_stream, hipStreamCaptureModeThreadLocal), hipSuccess);
+        const auto executed = graph->execute(_handle, buffers, workspace);
+        const auto ended = hipStreamEndCapture(_stream, &captured);
+        const std::unique_ptr<std::remove_pointer_t<hipGraph_t>, hipError_t (*)(hipGraph_t)>
+            capturedOwner(captured, hipGraphDestroy);
+        ASSERT_EQ(executed.code, ErrorCode::OK) << executed.err_msg;
+        ASSERT_EQ(ended, hipSuccess) << hipGetErrorString(ended);
+        hipGraphExec_t instance = nullptr;
+        ASSERT_EQ(hipGraphInstantiate(&instance, captured, nullptr, nullptr, 0), hipSuccess);
+        const std::unique_ptr<std::remove_pointer_t<hipGraphExec_t>, hipError_t (*)(hipGraphExec_t)>
+            instanceOwner(instance, hipGraphExecDestroy);
+
+        for(int replay = 0; replay < 2; ++replay)
+        {
+            SCOPED_TRACE("replay " + std::to_string(replay));
+            ASSERT_EQ(hipMemsetAsync(workspace, 0xFF, static_cast<size_t>(workspaceSize), _stream),
+                      hipSuccess);
+            ASSERT_EQ(hipMemsetAsync(buffers.at(DX_UID), 0xFF, dxBytes, _stream), hipSuccess);
+            ASSERT_EQ(hipGraphLaunch(instance, _stream), hipSuccess);
+            ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+            dx.markDeviceModified();
+            expectDxMatchesReference(variant.dtype, reference);
+        }
+    }
+
     /// A graph whose tensors declare 32- or 64-byte alignment needs graph schema 1.3.0. The
     /// engine's graph matcher gates alignment (multiples of 16 bytes) and ragged tensors,
     /// and its UED claims 1.3.0, so neither the provider's schema guard
@@ -1142,7 +1201,12 @@ protected:
             }
             if(kernel.family == HELPER_FAMILY)
             {
-                ++helpers;
+                // The table-upload kernel copies int32 words whatever the dtype; its fp16
+                // tag only fills the KMD field, so it is not one of the dtype's helpers.
+                if(kernel.variant != "table_upload")
+                {
+                    ++helpers;
+                }
                 continue;
             }
             selectable.push_back(&kernel);

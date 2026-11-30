@@ -234,6 +234,61 @@ inline KernelDefinition
     return kernel;
 }
 
+/// @p target's table-upload kernel, in pack @p pack, with the metadata its bundle's
+/// <arch>_conv_dgrad_aot_table_upload.kdp.json gives it (omitted fields completed from the
+/// KMD defaults, as the descriptor loader completes them).
+inline KernelDefinition tableUploadKernelOf(const conv_dgrad_aot::Target& target, uint8_t pack)
+{
+    KernelDefinition kernel;
+    kernel.kernelId = idOf(0xFFFFFFFFU, pack);
+    kernel.packId = idOf(1, pack);
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.name = std::string(target.arch) + "_conv_dgrad_aot_table_upload";
+    for(const auto* field : {"tile_m",
+                             "tile_n",
+                             "tile_k",
+                             "warp_m",
+                             "warp_n",
+                             "warp_tile_m",
+                             "warp_tile_n",
+                             "warp_tile_k",
+                             "vector_size_a",
+                             "vector_size_b",
+                             "vector_size_c",
+                             "lds_k_outer",
+                             "max_sub_gemms",
+                             "grouped",
+                             "dy_halo",
+                             "dy_halo_setprio",
+                             "dy_halo_kouter_pad",
+                             "halo_max_wo",
+                             "patch",
+                             "tap_outer_k",
+                             "uniform_k_decode",
+                             "filter_h",
+                             "filter_w",
+                             "stride_h",
+                             "stride_w",
+                             "pad_h",
+                             "pad_w",
+                             "dilation_h",
+                             "dilation_w",
+                             "cpg",
+                             "kpg"})
+    {
+        kernel.metadata[field] = int64_t{0};
+    }
+    kernel.metadata["dtype"] = std::string("fp16");
+    kernel.metadata["wave_size"] = target.waveSize;
+    kernel.metadata["pipeline"] = std::string("direct");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["instance_id"] = std::string("table_upload");
+    kernel.metadata["layout"] = std::string("NHWC");
+    kernel.metadata["kernel_family"] = int64_t{2};
+    kernel.metadata["direct_variant"] = std::string("table_upload");
+    return kernel;
+}
+
 /// Runs the KernelPrepareFn registered as @p kernelMatcher over @p kernels as the engine's
 /// shared state does at load: each carries its prepared payload (and a gfx950 helper is
 /// filed for the MFMA pipelines of its own pack).

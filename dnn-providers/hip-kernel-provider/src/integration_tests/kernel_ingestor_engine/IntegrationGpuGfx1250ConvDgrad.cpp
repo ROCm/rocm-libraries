@@ -136,6 +136,11 @@ TEST_F(IntegrationGpuGfx1250ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptur
     buildingAPlanKeepsAnotherThreadsCaptureValid();
 }
 
+TEST_F(IntegrationGpuGfx1250ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
+{
+    aCapturedPlanRestoresItsTablesOnEveryReplay();
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx1250ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx1250Traits>

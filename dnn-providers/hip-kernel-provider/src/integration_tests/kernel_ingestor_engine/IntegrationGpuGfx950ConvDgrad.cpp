@@ -166,6 +166,11 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCapture
     buildingAPlanKeepsAnotherThreadsCaptureValid();
 }
 
+TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
+{
+    aCapturedPlanRestoresItsTablesOnEveryReplay();
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx950ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx950Traits>
