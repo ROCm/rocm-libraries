@@ -31,12 +31,29 @@
 // Backward data at stride 1 is the same kernel: dx = conv(dy, w') with w' the filter rotated by
 // 180 degrees and C/K swapped (done by k2FormatWeights), and padding F - 1 - p.
 //
-// Envelope: stride 1, dilation 1, groups 1, any padding, filter compile-time, per-image input
-// < 2 GiB (32-bit buffer offsets).
+// Envelope: stride 1, dilation 1, groups 1, any padding, filter compile-time. Images of any size:
+// the input buffer of a load starts at a 64-bit window base (the halo's first row of the plane it
+// stages), and the offsets within the window are 32-bit; the planner keeps each window within the
+// 31-bit buffer range (k2Window).
 #pragma once
 
 #include "ConvDirectArgs.h"
 #include "ConvIgemmCore.h"
+
+/// The buffer of a window of a tensor: from element @p from of @p base (64-bit, wave-uniform; it
+/// may lie before the tensor, at a halo row in the padding), the full 31-bit range, so the loads'
+/// 32-bit offsets address the window while the per-image and per-plane bases are 64-bit. Every
+/// load masks its own lanes outside the tensor to K1_OUT_OF_RANGE (past the range), and the
+/// planner keeps the in-window offsets of the tensor's elements below 2^31 (inputWindowBytes), so
+/// the range needs no per-window clamp: a scalar 64-bit add, no compares. The base is integer
+/// arithmetic, so a window starting before the tensor forms no out-of-bounds pointer.
+template <class T>
+__device__ inline __amdgpu_buffer_rsrc_t k2Window(const T* base, long long from)
+{
+    const unsigned long long p = reinterpret_cast<unsigned long long>(base)
+                                 + static_cast<unsigned long long>(from) * sizeof(T);
+    return k1Rsrc(reinterpret_cast<const void*>(p), 0x7fffffffLL);
+}
 
 // Weight fragments by buffer load, the lane's column as the vector offset and the step's
 // wave-uniform offset as the scalar offset, where that measured faster than flat loads: the
@@ -428,8 +445,11 @@ struct K2HaloLoad
     static constexpr int PASSES = (HALO + PPP - 1) / PPP;
     static_assert(BC % VEC == 0 && THREADS % PT == 0, "halo load");
 
-    __amdgpu_buffer_rsrc_t rsrc;
-    int kv, prow, hp, planeElems, cIn;
+    // The image and the window of a load: element `from0` of the image plus `step` per plane
+    // (input plane id for load, depth tap t for loadRun), 64-bit. hOff is relative to it.
+    const T* img;
+    long long from0, step;
+    int kv, prow, hp, cIn;
     int hOff[PASSES];
     Raw r[PASSES];
 
@@ -439,11 +459,11 @@ struct K2HaloLoad
         prow = tid / PT;
         hp = b.hp;
         cIn = a.c;
-        planeElems = a.hi * a.wi * a.c;
-        const T* img
-            = static_cast<const T*>(a.x) + static_cast<long long>(b.img) * a.di * planeElems;
-        rsrc = k1Rsrc(
-            img, static_cast<long long>(a.di) * planeElems * static_cast<long long>(sizeof(T)));
+        // The window: from the halo's first row (it may lie in the padding) of the plane, so its
+        // offsets stay 32-bit whatever the image's size.
+        step = static_cast<long long>(a.hi) * a.wi * a.c;
+        img = static_cast<const T*>(a.x) + b.img * (a.di * step);
+        from0 = static_cast<long long>(b.oh0 - a.ph) * a.wi * a.c;
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
@@ -453,15 +473,15 @@ struct K2HaloLoad
             const int ih = b.oh0 - a.ph + hh, iw = b.ow0 - a.pw + ww;
             hOff[p] = pix < b.hp && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
                               && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
-                          ? (ih * a.wi + iw) * a.c
+                          ? (hh * a.wi + iw) * a.c
                           : -1;
         }
     }
     // Run tiles (K2Block::initRun): pass pixel p is pixel (p / hw, p % hw) of the staged rows,
     // virtual row r0 + p / hw (output plane d) and column sx + p % hw - pw. hOff is its input
-    // element offset at depth tap 0 (plane d - pd, the tap's planes adding whole planes), and bit
-    // t of taps whether depth tap t reaches an input plane (none outside the input's rows and
-    // columns, or past the stage).
+    // element offset at depth tap 0 from the window of the tile's first plane (plane dF - pd, the
+    // tap's planes moving the window by whole planes), and bit t of taps whether depth tap t
+    // reaches an input plane (none outside the input's rows and columns, or past the stage).
     unsigned taps[PASSES];
     template <int KD>
     __device__ void initRun(const K2Args& a, const K2Block& b, int tid)
@@ -470,11 +490,9 @@ struct K2HaloLoad
         prow = tid / PT;
         hp = b.hp;
         cIn = a.c;
-        planeElems = a.hi * a.wi * a.c;
-        const T* img
-            = static_cast<const T*>(a.x) + static_cast<long long>(b.img) * a.di * planeElems;
-        rsrc = k1Rsrc(
-            img, static_cast<long long>(a.di) * planeElems * static_cast<long long>(sizeof(T)));
+        step = static_cast<long long>(a.hi) * a.wi * a.c;
+        img = static_cast<const T*>(a.x) + b.img * (a.di * step);
+        from0 = (b.dF - a.pd) * step;
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
@@ -492,21 +510,20 @@ struct K2HaloLoad
                             in && static_cast<unsigned>(d + t - a.pd) < static_cast<unsigned>(a.di))
                         << t;
             taps[p] = bits;
-            hOff[p] = in ? ((d - a.pd) * a.hi + ih) * a.wi * a.c + iw * a.c : 0;
+            hOff[p] = in ? ((d - b.dF) * a.hi + ih) * a.wi * a.c + iw * a.c : 0;
         }
     }
     // Run tiles, depth tap t, channel chunk c0: pass p reads input plane d + t - pd.
     __device__ void loadRun(int t, int c0)
     {
+        const __amdgpu_buffer_rsrc_t rsrc = k2Window(img, from0 + t * step);
         const int c = c0 + kv;
         const unsigned live = 0u - static_cast<unsigned>(c < cIn);
-        const int base = t * planeElems + c;
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
             const unsigned m = live & (0u - ((taps[p] >> t) & 1u));
-            const unsigned in
-                = static_cast<unsigned>((base + hOff[p]) * static_cast<int>(sizeof(T)));
+            const unsigned in = static_cast<unsigned>((c + hOff[p]) * static_cast<int>(sizeof(T)));
             r[p] = k1BufferLoad<Raw>(rsrc, (in & m) | (K1_OUT_OF_RANGE & ~m));
         }
         asm volatile("" ::: "memory");
@@ -516,15 +533,14 @@ struct K2HaloLoad
     // wait for them merges to vmcnt(0).
     __device__ void load(int id, int c0)
     {
+        const __amdgpu_buffer_rsrc_t rsrc = k2Window(img, from0 + id * step);
         const int c = c0 + kv;
         const unsigned live = 0u - static_cast<unsigned>(c < cIn);
-        const int base = id * planeElems + c;
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
             const unsigned m = live & ~static_cast<unsigned>(hOff[p] >> 31);
-            const unsigned in
-                = static_cast<unsigned>((base + hOff[p]) * static_cast<int>(sizeof(T)));
+            const unsigned in = static_cast<unsigned>((c + hOff[p]) * static_cast<int>(sizeof(T)));
             r[p] = k1BufferLoad<Raw>(rsrc, (in & m) | (K1_OUT_OF_RANGE & ~m));
         }
         // Keeps the loads where they are issued: branch-free loads are otherwise sunk into the
@@ -594,8 +610,11 @@ struct K2HaloLoadCf
     static constexpr int DW = RW / 2; // dwords per channel-row run
     typedef typename K1Raw<RW * 2>::type Raw;
 
-    __amdgpu_buffer_rsrc_t rsrc;
-    int hw, cIn, chanElems, planeElems;
+    // The image and the window of a load: channel c0's plane id from the halo's first row (it may
+    // lie in the padding), 64-bit; sOff is relative to the window's row, so a chunk's BC channel
+    // rows stay within 32-bit offsets (the planner bounds BC channels of the image).
+    const T* img;
+    int hw, cIn, chanElems, planeElems, rowFrom;
     int sOff[PASSES]; // run's first element within its channel plane, -1 outside the input
     int lpix[PASSES]; // halo pixel of the run's first column (may be left of the halo)
     int x0[PASSES]; // halo column of the run's first column
@@ -608,9 +627,8 @@ struct K2HaloLoadCf
         cIn = a.c;
         planeElems = a.hi * a.wi;
         chanElems = a.di * planeElems;
-        const T* img = static_cast<const T*>(a.x) + static_cast<long long>(b.img) * a.c * chanElems;
-        rsrc = k1Rsrc(img,
-                      static_cast<long long>(a.c) * chanElems * static_cast<long long>(sizeof(T)));
+        img = static_cast<const T*>(a.x) + b.img * (static_cast<long long>(a.c) * chanElems);
+        rowFrom = (b.oh0 - a.ph) * a.wi;
         const int iw0 = b.ow0 - a.pw;
         const int xoff = (iw0 % RW + RW) % RW;
         const int runs = (xoff + b.hw + RW - 1) / RW;
@@ -631,22 +649,33 @@ struct K2HaloLoadCf
             lpix[p] = h * b.hw + x0[p];
             sOff[p] = live && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
                               && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
-                          ? ih * a.wi + iw
+                          ? h * a.wi + iw
                           : -1;
         }
     }
     __device__ void load(int id, int c0)
     {
+        const __amdgpu_buffer_rsrc_t rsrc
+            = k2Window(img,
+                       static_cast<long long>(c0) * chanElems
+                           + static_cast<long long>(id) * planeElems + rowFrom);
+        // The tests are evaluated whole (&, not &&): the task's part is lane-invariant across
+        // the main loop, and as a short-circuit branch condition it splits every pass's loads
+        // into paths. The lane offsets are loop-invariant too, now that the window carries the
+        // chunk and plane: an opaque per-load zero keeps them computed per load from the pass's
+        // base, instead of held in 8 PASSES VGPRs across the main loop.
+        int zero = 0;
+        asm volatile("" : "+s"(zero));
 #pragma unroll
         for(int p = 0; p < PASSES; ++p)
         {
             const int c = c0 + cg8[p];
-            const int base
-                = (c * chanElems + id * planeElems + sOff[p]) * static_cast<int>(sizeof(T));
+            const bool task = (cg8[p] >= 0) & (sOff[p] >= 0);
+            const int base = (cg8[p] * chanElems + sOff[p] + zero) * static_cast<int>(sizeof(T));
 #pragma unroll
             for(int i = 0; i < 8; ++i)
             {
-                const bool ok = cg8[p] >= 0 && sOff[p] >= 0 && c + i < cIn;
+                const bool ok = task & (c + i < cIn);
                 r[p][i] = k1BufferLoad<Raw>(
                     rsrc,
                     ok ? static_cast<unsigned>(base + i * chanElems * static_cast<int>(sizeof(T)))

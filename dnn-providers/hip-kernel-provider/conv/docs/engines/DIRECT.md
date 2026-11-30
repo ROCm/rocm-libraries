@@ -11,7 +11,7 @@ SPDX-License-Identifier:  MIT
 - **What:** direct convolution with every filter tap run as a small GEMM over an LDS-staged input window. Three kernel kinds: the halo tile (`mma`, `fma`); `rows`, hipconv's filter-row-reuse form with LDS DMA and a persistent tile walk; and the 3-D `zring` tile (forward and backward data), which keeps the filter depth's output planes in its accumulators and stages each input plane once per workgroup range.
 - **Covers:** forward and backward data. fp32, fp16 and bf16; a three-bf16 fp32 form in the `CONV_DIRECT_FWD/BWD_TF32` sibling engines. Any activation layout: channels-last is native; packed channels-first 16-bit 2-D graphs run in place on gfx950 (`rows` `cf`) and are staged elsewhere; other layouts are staged. 2-D and 3-D; 1-D graphs (and 2-D ones of one row) under 1 x S filters on the `rows` line configs.
 - **Geometry limits:** filters 3x3, 5x5, 7x7, 1x7, 7x1, 3x3x3 and 5x5x5, and 1x3, 1x5, 1x7 and 1x11 on one-row images, fixed at compile time. Groups 1, stride 1. Dilation 1, or the dilation a `rows` config fixes: 2 and 4 for 2-D 3x3, 3 and 5 for one-row 1 x S (an axis the filter does not span takes any dilation). Any padding, asymmetric included, and both convolution modes.
-- **Large tensors:** served past 2 GiB as long as one forward-form input image stays under 2 GiB (32-bit offsets inside an image, 64-bit image bases).
+- **Large tensors:** images of any size. Each load addresses a window of the input from a 64-bit base (the halo's first row of the plane it stages; z-ring stores, one output plane), and its offsets within the window are 32-bit. A config declines only where its window would reach 2 GiB: 2 GiB of halo rows (halo and `rows` tiles), of a plane (`zring`, input and output), of a chunk's channel rows (`cf`), or of the planes a run tile spans; line tiles and batch unfold keep one window per image (or per `un` images).
 - **Arches:** MFMA on gfx908 to gfx950 and WMMA on gfx11/gfx12, both on the implicit-GEMM core's atoms. FMA micro-tiles everywhere, gfx906 included, as the floor and the exact-fp32 path on RDNA. `rows` runs on gfx950 (16-byte LDS DMA) and on gfx908, gfx90a and gfx942 (dword LDS DMA); its channels-first form `cf` on gfx950 only.
 - **Wins when:** dense stride-1 3x3 and 3x3x3 layers with 16-bit channels-last data (diffusion VAEs and UNets, video VAEs). On RDNA it also wins exact-fp32 3-D layers, where MIOpen falls back to naive or GEMM kernels.
 - **Loses when:**
@@ -194,7 +194,7 @@ Measured with autotune (fresh cache), our engines only, against MIOpen in search
   - gfx90a/gfx942 384-channel 3x3x3 forward against CK (1.09-1.16x);
   - gfx908 bf16, which runs on the half-rate 16x16x8 atom: `rows` reaches 60-66 TFLOP/s (65-72% of the atom's peak) against CK's 72-78%, so CK keeps most large bf16 layers. gfx908 fp32 is mixed.
   - On gfx942, the 16-bit `rows` tiles (no ping-pong) take most 2-D 3x3 layers from the halo tile in a kernel-only sweep, but for only about 7% of the weighted time. Two 3x3x3 `rows` tiles (16 x 16 x 256 and 16 x 32 x 128) ship for gfx942: they take 256- and 512-channel layers on mid-size 3-D outputs on MI325X (1.2-1.3x) and are neutral on MI300A, where the `xpf` halo tiles take those layers.
-- **Coverage gaps:** 1-D only under 1 x 3/5/7/11 filters (line tiles), dilation only where a `rows` config fixes it, no generic tier for other filter sizes, and images past 2 GiB are declined. `CONV_IGEMM` is the floor for all of these; it reads 1-D channels-first (N C L) graphs in place on its `cfx` configs.
+- **Coverage gaps:** 1-D only under 1 x 3/5/7/11 filters (line tiles), dilation only where a `rows` config fixes it, no generic tier for other filter sizes, and one-row images past 2 GiB. `CONV_IGEMM` is the floor for all of these; it reads 1-D channels-first (N C L) graphs in place on its `cfx` configs.
 
 ## Numerical precision
 - Every config accumulates in fp32. 16-bit products are exact in the atoms, and fp32 runs exact on the fp32 MFMA atoms (CDNA) or FMA (everywhere). The output is rounded once to its type. Split-C writes fp32 partials and rounds once in an in-order reduce.
@@ -222,14 +222,15 @@ No code was copied.
 2. **gfx950's largest VAE maps vs `ConvHipConv`** (1.01-1.03x behind on 384²-1024² layers). Measured and not adopted: a row-fastest tile walk (no gain) and hipconv's DMA spread over every step with the drain after the last step's MMAs (0.2-0.3% faster, within run-to-run spread). csplit and dynamic XCD claiming remain unported.
 3. **3x3x3 on gfx90a/gfx942 against CK at 384 channels.** On gfx90a, rows3d measured 1.07-1.14x over the halo tile on 96-channel Wan VAE layers and 1.08x on one 384-channel layer. Wider rows3d tiles, or K-fill tiles for 384, are the candidates. Dense 3x3x3 is the largest single block of our CDNA time.
 4. **Generic tier** (runtime filter for other sizes, 1-D): low priority, because `CONV_IGEMM` already serves those graphs.
-5. **Images past 2 GiB:** a block-based-buffer variant on the generic tier only, so normal graphs gain no candidates. `CONV_IGEMM` serves these today.
+5. **One-row images past 2 GiB** (1-D graphs): a line tile's window is its image; a window from the tile's first column would serve them.
 6. **`cf` beyond gfx950**: gfx90a/gfx942 have dword LDS DMA but no transpose read; the transpose would need `ds_read_u16` gathers. The `cf` epilogue stores 2-byte elements; an LDS-staged channels-first epilogue is untried.
 7. **RDNA `rows`**: needs a wave32 lane map and a register-staged fill (no LDS DMA). Low payoff: RDNA losses in this class are Winograd-served NCHW shapes.
 
 ## Tests
 - `src/tests/engines/kernel_ingestor_engine/packs/TestConvDirectProblem.cpp` (host, no device):
   - **Gates:** each gated field refused one at a time; the buffer-range and LDS declines; ship lists and arch families; malformed metadata; cuDNN compute types.
-  - **Planner:** tile versus halo bound, split and unfold rules, the small-tile decline, the rows one-block-per-unit grid, the `zring` tile, grid and declines (units per unit, stage channels, 4-channel stores, output image size), its edge plan (narrow tiles of 2 and 3 columns) and its LDS at each read period.
+  - **Planner:** tile versus halo bound, split and unfold rules, the small-tile decline, the rows one-block-per-unit grid, the `zring` tile, grid and declines (units per unit, stage channels, 4-channel stores, input and output plane size), its edge plan (narrow tiles of 2 and 3 columns) and its LDS at each read period.
+  - **Large images:** images past 2^33 bytes parse, 2-D and 3-D, both layouts and directions; every kind plans an image past 4 GiB and declines at the exact byte where its input window reaches 2 GiB (halo, FMA and three-bf16 rows tiles, run tiles, channels-first halo and rows tiles, line tiles; z-ring input and output planes).
   - **TF32:** three-bf16 admitted only for fp32 graphs.
 - `TestGpuConvDirect.cpp` (device):
   - every admitted config on fp32/fp16/bf16, forward and backward data;
@@ -237,6 +238,6 @@ No code was copied.
   - the three-bf16 forms under the switch, and planted infinities (native and three-bf16);
   - the determinism relaunch;
   - `zring` on a case whose depth is sized from the device's units (so the planner admits it), forward and backward data: fp16, bf16, bf16 with planted infinities between NaN guards (in dy for backward data), and a fused bias + relu (forward); edge tiles (a partial tile row and two columns past the whole strip), partial channel blocks, asymmetric depth padding, ranges crossing tiles;
-  - every config parses, and every filter/dtype has a config on every architecture.
+  - every config parses, and every filter/dtype has a config on every architecture;
+  - `TestGpuConvDirectLargeImage`: one image past 2^32 bytes (2-D and 3-D, NHWC and staged or in-place channels-first, one 3-D case of two images), forward and backward data, fp32/fp16/bf16, on one config of each kernel variant (every admitted config with `HKP_CONV_DIRECT_LARGE_ALL` set). Inputs and weights in {-1, 0, 1} keep every sum an exact integer, so sampled outputs must equal the int64 reference rounded once: those at and fed by byte and element offsets 2^31, 2^32 and 2^33, each plane's ends, the tensor's ends and random positions. Each config also relaunches and must reproduce the whole output.
 - `TestConvDescriptorShards.cpp` checks the shipped shards' numerical notes (exact engines none, TF32 siblings `TENSOR_CORE`; all deterministic) and that only the TF32 siblings list three-bf16 configs.
-- No in-repo device test goes past 2 GiB. The large-tensor runs use sampled fp64 checks outside the unit suites.

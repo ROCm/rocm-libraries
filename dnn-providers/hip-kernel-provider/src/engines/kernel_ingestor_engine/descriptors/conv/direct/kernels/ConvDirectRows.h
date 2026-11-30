@@ -51,8 +51,9 @@
 // stage, so the step loop is the one above.
 //
 // Envelope: stride 1, dilation 1, groups 1, KD 1 (2-D) or KD x R x S (3-D), any padding;
-// reduction channels a multiple of 16 / sizeof(T); per-image input < 2 GiB (UN images < 2 GiB
-// unfolded); formatted weights < 2 GiB.
+// reduction channels a multiple of 16 / sizeof(T); images of any size, each load's window (the
+// halo rows of one plane; a chunk's channel rows channels-first; the image for line tiles, UN
+// images unfolded) < 2 GiB; formatted weights < 2 GiB.
 #pragma once
 
 // 16-byte LDS DMA (buffer_load_dwordx4 ... lds) is a CDNA4 feature; gfx950 is CDNA4's only
@@ -516,6 +517,18 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     // Epilogue element: fp32 partials (SPLIT 1) or the output type; one partial is the output.
     typedef typename K1If<SPLIT != 0, float, TO>::type TS;
     const long long outCount = static_cast<long long>(a.n) * a.ho * a.wo * a.k;
+    // UN 1: a tile's loads address the window of its image from the halo's first row rb (it may
+    // lie in the padding), 64-bit; their offsets, from row rb on, stay 32-bit whatever the image's
+    // size (the planner keeps the halo rows within 2 GiB).
+    auto rowBase = [&](const Tile& tc) __attribute__((always_inline))
+    {
+        return tc.oh0 - a.ph;
+    };
+    auto window = [&](const Tile& tc, int rb) __attribute__((always_inline))
+    {
+        return k2Window(static_cast<const T*>(a.x),
+                        (static_cast<long long>(tc.img) * a.hi + rb) * (a.wi * a.c));
+    };
 
     // This wave's DMA instructions [i0, i1) of chunk cc of tile tc into stage st. Lane l takes
     // column x = XPI xg + l / G and slot l % G, so its granule g = (l % G - x) mod G is the same
@@ -542,8 +555,8 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     {
         if(wave >= XG)
             return;
-        const __amdgpu_buffer_rsrc_t xr
-            = k1Rsrc(static_cast<const T*>(a.x) + tc.img * imgElems, imgBytes);
+        // Halo row h is the window's row h.
+        const __amdgpu_buffer_rsrc_t xr = window(tc, rowBase(tc));
         const int rowBytes = a.wi * a.c * static_cast<int>(sizeof(T));
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const bool lok = HW % XPI == 0 || wave * XPI + olane() / G < HW;
@@ -560,7 +573,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
                     (__attribute__((address_space(3))) void*)(st + h * ROWG + wave * WAVE),
                     16,
                     hok ? voff : K1_OUT_OF_RANGE,
-                    (hok ? ih * rowBytes : 0) + cbytes,
+                    (hok ? h * rowBytes : 0) + cbytes,
                     0,
                     0);
         }
@@ -582,11 +595,13 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
             dmaRows(st, tc, cc, dmaPrep(tc, cc), i0, i1);
             return;
         }
-        const T* xi = static_cast<const T*>(a.x) + tc.img * imgElems;
         // UN > 1: the tile's images in one buffer (the planner keeps UN images under 2 GiB);
-        // the last group's missing images read as zero.
+        // the last group's missing images read as zero. UN 1: the tile's window (rowBase).
         const int imgs = UN == 1 ? 1 : (a.n - tc.img < UN ? a.n - tc.img : UN);
-        const __amdgpu_buffer_rsrc_t xr = k1Rsrc(xi, UN == 1 ? imgBytes : imgBytes * imgs);
+        const int rb = UN == 1 ? rowBase(tc) : 0;
+        const __amdgpu_buffer_rsrc_t xr
+            = UN == 1 ? window(tc, rb)
+                      : k1Rsrc(static_cast<const T*>(a.x) + tc.img * imgElems, imgBytes * imgs);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int lx = ln / G;
@@ -611,7 +626,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
                 const int iw = iwl + xg * XPI;
                 const bool ok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi))
                                 & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cok;
-                off = ok ? static_cast<unsigned>(((ih * a.wi + iw) * a.c + gofs)
+                off = ok ? static_cast<unsigned>((((ih - rb) * a.wi + iw) * a.c + gofs)
                                                  * static_cast<int>(sizeof(T)))
                          : K1_OUT_OF_RANGE;
             }
@@ -650,10 +665,12 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     {
         constexpr int SUB = K2R_DMA_SUB;
         constexpr int SPAN = WAVE / SUB; // granules per instruction
-        const T* xi = static_cast<const T*>(a.x) + tc.img * imgElems;
-        // UN > 1: the tile's images in one buffer, as the 16-byte path.
+        // UN > 1: the tile's images in one buffer, as the 16-byte path; UN 1: the tile's window.
         const int imgs = UN == 1 ? 1 : (a.n - tc.img < UN ? a.n - tc.img : UN);
-        const __amdgpu_buffer_rsrc_t xr = k1Rsrc(xi, UN == 1 ? imgBytes : imgBytes * imgs);
+        const int rb = UN == 1 ? rowBase(tc) : 0;
+        const __amdgpu_buffer_rsrc_t xr
+            = UN == 1 ? window(tc, rb)
+                      : k1Rsrc(static_cast<const T*>(a.x) + tc.img * imgElems, imgBytes * imgs);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int dword = (ln % SUB) * (4 / static_cast<int>(sizeof(T)));
@@ -717,10 +734,10 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
                 continue;
             }
             const int col0 = tc.ow0 - a.pw + xg * XPI; // the run's first column
-            // The run's first pixel in bytes, uniform: into soffset when it is in the image (a
-            // run left of the image keeps the negative part in the lane offset; a row outside
-            // the image adds nothing, so its out-of-range lanes stay out of range).
-            const int base = (ih * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
+            // The run's first pixel in bytes from the window, uniform: into soffset when it is in
+            // the image (a run left of the image keeps the negative part in the lane offset; a row
+            // outside the image adds nothing, so its out-of-range lanes stay out of range).
+            const int base = ((ih - rb) * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
             const int sbase = hok && base > 0 ? base : 0;
             const int vbase = hok ? base - sbase : 0;
 #pragma unroll
@@ -1256,10 +1273,6 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         c.ow0 = tq * BQ;
         return c;
     };
-    const long long imgElems = KD > 1 ? static_cast<long long>(a.di) * a.hi * a.wi * a.c
-                                      : static_cast<long long>(a.hi) * a.wi * a.c;
-    const long long imgBytes = imgElems * static_cast<long long>(sizeof(T));
-
     // Chunk v of tile tc: its channel chunk and (3-D) its input plane.
     auto chunkOf = [&](const Tile& tc, int v, int& cc, int& plane) __attribute__((always_inline))
     {
@@ -1275,6 +1288,21 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
             plane = 0;
         }
     };
+    // A chunk's loads address the window of its image from row rb (the halo's first row; it may
+    // lie in the padding) of its input plane, 64-bit; their offsets, from that row on, stay 32-bit
+    // whatever the image's size (the planner keeps the halo rows within 2 GiB). A plane outside
+    // the input reads nothing (pok), so it takes plane 0's window.
+    auto rowBase = [&](const Tile& tc) __attribute__((always_inline))
+    {
+        return tc.oh0 - a.ph;
+    };
+    auto window = [&](const Tile& tc, int plane, bool pok, int rb) __attribute__((always_inline))
+    {
+        const long long row
+            = (static_cast<long long>(tc.img) * (KD > 1 ? a.di : 1) + (pok ? plane : 0)) * a.hi
+              + rb;
+        return k2Window(static_cast<const T*>(a.x), row * (a.wi * a.c));
+    };
 
     // This wave's DMA instructions [i0, i1) of chunk cc of tile tc into stage st. Lane l takes
     // column x = XPI xg + l / G and slot l % G, so its granule g = (l % G - x) mod G is the same
@@ -1285,9 +1313,8 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         int cc, plane;
         chunkOf(tc, v, cc, plane);
         const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
-        const int prow = KD > 1 ? plane * a.hi : 0; // the plane's first row in the image
-        const T* xi = static_cast<const T*>(a.x) + tc.img * imgElems;
-        const __amdgpu_buffer_rsrc_t xr = k1Rsrc(xi, imgBytes);
+        const int rb = rowBase(tc);
+        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int lx = ln / G;
@@ -1309,7 +1336,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
             const int iw = iwl + xg * XPI;
             const bool ok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi))
                             & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cok & pok;
-            const unsigned off = ok ? static_cast<unsigned>((((prow + ih) * a.wi + iw) * a.c + gofs)
+            const unsigned off = ok ? static_cast<unsigned>((((ih - rb) * a.wi + iw) * a.c + gofs)
                                                             * static_cast<int>(sizeof(T)))
                                     : K1_OUT_OF_RANGE;
             if(HW % XPI == 0 || xg * XPI + lx < HW)
@@ -1332,11 +1359,10 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         int cc, plane;
         chunkOf(tc, v, cc, plane);
         const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
-        const int prow = KD > 1 ? plane * a.hi : 0; // the plane's first row in the image
         constexpr int SUB = K2R_DMA_SUB;
         constexpr int SPAN = WAVE / SUB; // granules per instruction
-        const T* xi = static_cast<const T*>(a.x) + tc.img * imgElems;
-        const __amdgpu_buffer_rsrc_t xr = k1Rsrc(xi, imgBytes);
+        const int rb = rowBase(tc);
+        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
         const int cbytes = cc * BC * static_cast<int>(sizeof(T));
         const int ln = olane();
         const int dword = (ln % SUB) * (4 / static_cast<int>(sizeof(T)));
@@ -1372,7 +1398,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
             // The run's first pixel in bytes, uniform: into soffset when it is in the image (a
             // run left of the image keeps the negative part in the lane offset; a row outside
             // the image adds nothing, so its out-of-range lanes stay out of range).
-            const int base = ((prow + ih) * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
+            const int base = ((ih - rb) * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
             const int sbase = hok && base > 0 ? base : 0;
             const int vbase = hok ? base - sbase : 0;
 #pragma unroll
@@ -1803,16 +1829,20 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf(const K2Args& a CONV
     };
     const int xoff = (GE - a.pw % GE) % GE;
     const long long plane = static_cast<long long>(a.hi) * a.wi;
-    const long long imgBytes = plane * a.c * static_cast<long long>(sizeof(T));
     const int nCh = (a.c + BC - 1) / BC;
     const unsigned planeBytes = static_cast<unsigned>(plane) * static_cast<unsigned>(sizeof(T));
 
     // This wave's DMA issue slots [i0, i1) of chunk cc of tile tc. Raw slot u = (h BC + c) RUNS +
-    // xr: run xr of channel row c of halo row h.
+    // xr: run xr of channel row c of halo row h. The loads address the window of the image from
+    // the chunk's first channel at row rb (the halo's first row; it may lie in the padding),
+    // 64-bit; the chunk's BC channel rows from there stay 32-bit (the planner bounds them).
     auto dma = [&](const Tile& tc, int cc, int i0, int i1) __attribute__((always_inline))
     {
+        const int rb = tc.oh0 - a.ph;
         const __amdgpu_buffer_rsrc_t xr
-            = k1Rsrc(static_cast<const T*>(a.x) + tc.img * plane * a.c, imgBytes);
+            = k2Window(static_cast<const T*>(a.x),
+                       (static_cast<long long>(tc.img) * a.c + cc * BC) * plane
+                           + static_cast<long long>(rb) * a.wi);
         const int ln = olane();
         const int xal = tc.ow0 - a.pw - xoff;
         int wv = wave;
@@ -1834,11 +1864,12 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf(const K2Args& a CONV
             const bool ok = u < NSLOT && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
                             && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
                             && cc * BC + c < a.c;
-            const unsigned off = ok ? static_cast<unsigned>(cc * BC + c) * planeBytes
-                                          + (static_cast<unsigned>(ih) * static_cast<unsigned>(a.wi)
-                                             + static_cast<unsigned>(iw))
-                                                * static_cast<unsigned>(sizeof(T))
-                                    : K1_OUT_OF_RANGE;
+            const unsigned off
+                = ok ? static_cast<unsigned>(c) * planeBytes
+                           + (static_cast<unsigned>(ih - rb) * static_cast<unsigned>(a.wi)
+                              + static_cast<unsigned>(iw))
+                                 * static_cast<unsigned>(sizeof(T))
+                     : K1_OUT_OF_RANGE;
 #if K2R_DMA16
             __builtin_amdgcn_raw_ptr_buffer_load_lds(
                 xr, (__attribute__((address_space(3))) void*)(raw + i * WAVE), 16, off, 0, 0, 0);
@@ -1863,8 +1894,8 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf(const K2Args& a CONV
                                  && static_cast<unsigned>(iwd) < static_cast<unsigned>(a.wi)
                                  && cc * BC + cj < a.c;
                 const unsigned offj
-                    = okj ? static_cast<unsigned>(cc * BC + cj) * planeBytes
-                                + (static_cast<unsigned>(ihj) * static_cast<unsigned>(a.wi)
+                    = okj ? static_cast<unsigned>(cj) * planeBytes
+                                + (static_cast<unsigned>(ihj - rb) * static_cast<unsigned>(a.wi)
                                    + static_cast<unsigned>(iwj))
                                       * static_cast<unsigned>(sizeof(T))
                                 + static_cast<unsigned>(ln % K2R_DMA_SUB) * 4u
@@ -2228,7 +2259,6 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
     const long long plane = static_cast<long long>(a.hi) * a.wi;
     const int dI = KD > 1 ? a.di : 1; // input planes
     const int dO = KD > 1 ? a.dout : 1; // output planes
-    const long long imgBytes = plane * dI * a.c * static_cast<long long>(sizeof(T));
     const unsigned planeBytes = static_cast<unsigned>(plane) * static_cast<unsigned>(sizeof(T));
     // A channel's bytes (its input planes); chunk v's channel chunk and input plane.
     const unsigned chanBytes = planeBytes * static_cast<unsigned>(dI);
@@ -2248,15 +2278,21 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
     };
 
     // This wave's DMA issue slots [i0, i1) of chunk cc of tile tc. Raw slot u = (h BC + c) RUNS +
-    // xr: run xr of channel row c of halo row h.
+    // xr: run xr of channel row c of halo row h. The loads address the window of the image from
+    // the chunk's first channel, at its input plane's row rb (the halo's first row; it may lie in
+    // the padding), 64-bit; the chunk's BC channel rows from there stay 32-bit (the planner
+    // bounds them). A plane outside the input reads nothing (pok) and takes plane 0's window.
     auto dma = [&](const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
     {
         int cc, pl;
         chunkOf(tc, v, cc, pl);
         const bool pok = KD > 1 ? static_cast<unsigned>(pl) < static_cast<unsigned>(a.di) : true;
-        const unsigned plOff = KD > 1 && pok ? static_cast<unsigned>(pl) * planeBytes : 0u;
-        const __amdgpu_buffer_rsrc_t xr
-            = k1Rsrc(static_cast<const T*>(a.x) + tc.img * plane * dI * a.c, imgBytes);
+        const int rb = tc.oh0 - a.ph;
+        const __amdgpu_buffer_rsrc_t xr = k2Window(
+            static_cast<const T*>(a.x),
+            ((static_cast<long long>(tc.img) * a.c + cc * BC) * dI + (KD > 1 && pok ? pl : 0))
+                    * plane
+                + static_cast<long long>(rb) * a.wi);
         const int ln = olane();
         const int xal = tc.ow0 - a.pw - xoff;
         int wv = wave;
@@ -2278,11 +2314,12 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
             const bool ok = u < NSLOT && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
                             && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
                             && cc * BC + c < a.c && pok;
-            const unsigned off = ok ? static_cast<unsigned>(cc * BC + c) * chanBytes + plOff
-                                          + (static_cast<unsigned>(ih) * static_cast<unsigned>(a.wi)
-                                             + static_cast<unsigned>(iw))
-                                                * static_cast<unsigned>(sizeof(T))
-                                    : K1_OUT_OF_RANGE;
+            const unsigned off
+                = ok ? static_cast<unsigned>(c) * chanBytes
+                           + (static_cast<unsigned>(ih - rb) * static_cast<unsigned>(a.wi)
+                              + static_cast<unsigned>(iw))
+                                 * static_cast<unsigned>(sizeof(T))
+                     : K1_OUT_OF_RANGE;
 #if K2R_DMA16
             __builtin_amdgcn_raw_ptr_buffer_load_lds(
                 xr, (__attribute__((address_space(3))) void*)(raw + i * WAVE), 16, off, 0, 0, 0);
@@ -2307,8 +2344,8 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
                                  && static_cast<unsigned>(iwd) < static_cast<unsigned>(a.wi)
                                  && cc * BC + cj < a.c && pok;
                 const unsigned offj
-                    = okj ? static_cast<unsigned>(cc * BC + cj) * chanBytes + plOff
-                                + (static_cast<unsigned>(ihj) * static_cast<unsigned>(a.wi)
+                    = okj ? static_cast<unsigned>(cj) * chanBytes
+                                + (static_cast<unsigned>(ihj - rb) * static_cast<unsigned>(a.wi)
                                    + static_cast<unsigned>(iwj))
                                       * static_cast<unsigned>(sizeof(T))
                                 + static_cast<unsigned>(ln % K2R_DMA_SUB) * 4u

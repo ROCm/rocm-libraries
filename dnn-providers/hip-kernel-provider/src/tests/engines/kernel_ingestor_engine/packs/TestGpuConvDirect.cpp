@@ -6,13 +6,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1297,6 +1302,591 @@ TEST(TestGpuConvDirectFusedTiming, BareAgainstFused)
     conv_epilogue_timing::timeFusedAgainstBare(
         packFor(ConvDirection::FORWARD), catalog(ConvDirection::FORWARD), "K2_EPI_TIMING");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Images past 4 GiB: the kernels address each load's window from a 64-bit base (k2Window).
+//
+// The tensors are too large for host copies and a full CPU reference, so every element is a
+// function of its memory offset (valueAt), filled on the device in chunks, and the reference
+// recomputes sampled outputs from those offsets in 64-bit integers. Inputs and weights are in
+// {-1, 0, 1}: every product and partial sum is a small integer, exact in the kernels' fp32
+// accumulators, so a correct kernel writes the exact sum rounded once to the output type, and a
+// load from a wrong address changes an integer sum. The samples cover the outputs at, and the
+// outputs fed by the inputs at, byte and element offsets 2^31, 2^32 and 2^33, every plane's first
+// and last pixel, the tensor's ends, and random positions.
+
+/// splitmix64's finalizer.
+uint64_t mix64(uint64_t z)
+{
+    z += 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+/// The value at memory offset @p offset of the tensor seeded @p seed: -1, 0 or 1.
+int valueAt(uint64_t seed, int64_t offset)
+{
+    return static_cast<int>(mix64(seed ^ static_cast<uint64_t>(offset)) % 3) - 1;
+}
+
+constexpr uint64_t LARGE_SEED_IN = 0x6b326c61726765ULL;
+constexpr uint64_t LARGE_SEED_W = 0x6b32776569676874ULL;
+
+/// A device allocation that frees itself.
+class DeviceBytes
+{
+public:
+    explicit DeviceBytes(size_t bytes)
+    {
+        if(bytes > 0 && hipMalloc(&_data, bytes) != hipSuccess)
+        {
+            _data = nullptr;
+        }
+    }
+    DeviceBytes(const DeviceBytes&) = delete;
+    DeviceBytes& operator=(const DeviceBytes&) = delete;
+    ~DeviceBytes()
+    {
+        if(_data != nullptr)
+        {
+            (void)hipFree(_data);
+        }
+    }
+    void* get() const
+    {
+        return _data;
+    }
+
+private:
+    void* _data = nullptr;
+};
+
+/// Fills @p elements elements of type T at @p device with valueAt(seed, offset), through a host
+/// buffer of 2^24 elements filled by several threads.
+template <typename T>
+bool fillLarge(void* device, int64_t elements, uint64_t seed)
+{
+    constexpr int64_t CHUNK = int64_t{1} << 24;
+    std::vector<T> host(static_cast<size_t>(std::min(CHUNK, elements)));
+    const int threads
+        = static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 16));
+    for(int64_t first = 0; first < elements; first += CHUNK)
+    {
+        const int64_t count = std::min(CHUNK, elements - first);
+        std::vector<std::thread> workers;
+        for(int t = 0; t < threads; ++t)
+        {
+            workers.emplace_back([&, t] {
+                for(int64_t i = t; i < count; i += threads)
+                {
+                    host[static_cast<size_t>(i)]
+                        = static_cast<T>(static_cast<float>(valueAt(seed, first + i)));
+                }
+            });
+        }
+        for(auto& worker : workers)
+        {
+            worker.join();
+        }
+        if(hipMemcpy(static_cast<char*>(device) + first * static_cast<int64_t>(sizeof(T)),
+                     host.data(),
+                     static_cast<size_t>(count) * sizeof(T),
+                     hipMemcpyHostToDevice)
+           != hipSuccess)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+int64_t elementsOf(const std::vector<int64_t>& dims)
+{
+    int64_t count = 1;
+    for(const auto extent : dims)
+    {
+        count *= extent;
+    }
+    return count;
+}
+
+/// The logical index of memory offset @p offset of a packed tensor (any axis order).
+std::vector<int64_t>
+    logicalAt(int64_t offset, const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+{
+    std::vector<size_t> order(dims.size());
+    for(size_t i = 0; i < order.size(); ++i)
+    {
+        order[i] = i;
+    }
+    std::sort(
+        order.begin(), order.end(), [&](size_t a, size_t b) { return strides[a] > strides[b]; });
+    std::vector<int64_t> index(dims.size(), 0);
+    for(const auto axis : order)
+    {
+        index[axis] = offset / strides[axis];
+        offset -= index[axis] * strides[axis];
+    }
+    return index;
+}
+
+/// The output elements a large case checks (logical indices of the written tensor).
+std::vector<std::vector<int64_t>>
+    largeSamples(const ConvGraphSpec& spec, ConvDirection direction, int elementBytes)
+{
+    const bool forward = direction == ConvDirection::FORWARD;
+    const TensorSpec& out = forward ? spec.y : spec.x;
+    const TensorSpec& in = forward ? spec.x : spec.y;
+    const size_t rank = out.dims.size() - 2;
+    std::vector<std::vector<int64_t>> samples;
+    auto add = [&](std::vector<int64_t> index) {
+        for(size_t axis = 0; axis < index.size(); ++axis)
+        {
+            if(index[axis] < 0 || index[axis] >= out.dims[axis])
+            {
+                return;
+            }
+        }
+        samples.push_back(std::move(index));
+    };
+    // The 32-bit limits: byte and element offsets 2^31, 2^32 and 2^33 (+-2) of either tensor.
+    std::vector<int64_t> limits;
+    for(const int64_t bound : {int64_t{1} << 31, int64_t{1} << 32, int64_t{1} << 33})
+    {
+        for(const int64_t base : {bound / elementBytes, bound})
+        {
+            for(int64_t delta = -2; delta <= 2; ++delta)
+            {
+                limits.push_back(base + delta);
+            }
+        }
+    }
+    const int64_t outCount = elementsOf(out.dims);
+    const int64_t inCount = elementsOf(in.dims);
+    for(const auto offset : limits)
+    {
+        if(offset >= 0 && offset < outCount)
+        {
+            add(logicalAt(offset, out.dims, out.strides));
+        }
+        if(offset < 0 || offset >= inCount)
+        {
+            continue;
+        }
+        // Every output the input element feeds, for the first, a middle and the last channel:
+        // forward y[o] reads x[o + t - p]; backward data dx[i] reads dy[i + p - t].
+        const auto source = logicalAt(offset, in.dims, in.strides);
+        const auto& filter = spec.w.dims;
+        std::vector<int64_t> tap(rank, 0);
+        while(true)
+        {
+            for(const int64_t channel : {int64_t{0}, out.dims[1] / 2, out.dims[1] - 1})
+            {
+                std::vector<int64_t> target{source[0], channel};
+                for(size_t axis = 0; axis < rank; ++axis)
+                {
+                    const int64_t pad = spec.prePadding[axis];
+                    target.push_back(forward ? source[2 + axis] - tap[axis] + pad
+                                             : source[2 + axis] - pad + tap[axis]);
+                }
+                add(target);
+            }
+            size_t axis = rank;
+            while(axis > 0 && ++tap[axis - 1] == filter[2 + axis - 1])
+            {
+                tap[--axis] = 0;
+            }
+            if(axis == 0)
+            {
+                break;
+            }
+        }
+    }
+    // The tensor's first and last elements in memory, every plane's first and last pixel.
+    for(int64_t offset = 0; offset < std::min<int64_t>(64, outCount); ++offset)
+    {
+        add(logicalAt(offset, out.dims, out.strides));
+        add(logicalAt(outCount - 1 - offset, out.dims, out.strides));
+    }
+    if(rank == 3)
+    {
+        for(int64_t d = 0; d < out.dims[2]; ++d)
+        {
+            add({0, 0, d, 0, 0});
+            add({out.dims[0] - 1, out.dims[1] - 1, d, out.dims[3] - 1, out.dims[4] - 1});
+        }
+    }
+    std::mt19937_64 random(1234);
+    for(int i = 0; i < 2048; ++i)
+    {
+        std::vector<int64_t> index;
+        for(const auto extent : out.dims)
+        {
+            index.push_back(static_cast<int64_t>(random() % static_cast<uint64_t>(extent)));
+        }
+        add(index);
+    }
+    return samples;
+}
+
+/// The exact (integer) reference of one output element: forward y[n, k, o] = sum over c and taps
+/// t of x[n, c, o + t - p] w[k, c, t]; backward data dx[n, c, i] = sum over k and t of
+/// dy[n, k, i + p - t] w[k, c, t].
+int64_t largeReference(const ConvGraphSpec& spec,
+                       ConvDirection direction,
+                       const std::vector<int>& weights,
+                       const std::vector<int64_t>& at)
+{
+    const bool forward = direction == ConvDirection::FORWARD;
+    const TensorSpec& in = forward ? spec.x : spec.y;
+    const size_t rank = at.size() - 2;
+    const auto& filter = spec.w.dims;
+    const int64_t reduction = forward ? spec.x.dims[1] : spec.y.dims[1];
+    int64_t sum = 0;
+    std::vector<int64_t> tap(rank, 0);
+    while(true)
+    {
+        int64_t inOffset = at[0] * in.strides[0];
+        bool inside = true;
+        int64_t wTap = 0;
+        for(size_t axis = 0; axis < rank; ++axis)
+        {
+            const int64_t pad = spec.prePadding[axis];
+            const int64_t i
+                = forward ? at[2 + axis] + tap[axis] - pad : at[2 + axis] + pad - tap[axis];
+            inside = inside && i >= 0 && i < in.dims[2 + axis];
+            inOffset += i * in.strides[2 + axis];
+            wTap += tap[axis] * spec.w.strides[2 + axis];
+        }
+        if(inside)
+        {
+            for(int64_t r = 0; r < reduction; ++r)
+            {
+                const int64_t wOffset = forward ? at[1] * spec.w.strides[0] + r * spec.w.strides[1]
+                                                : r * spec.w.strides[0] + at[1] * spec.w.strides[1];
+                sum += static_cast<int64_t>(valueAt(LARGE_SEED_IN, inOffset + r * in.strides[1]))
+                       * weights[static_cast<size_t>(wOffset + wTap)];
+            }
+        }
+        size_t axis = rank;
+        while(axis > 0 && ++tap[axis - 1] == filter[2 + axis - 1])
+        {
+            tap[--axis] = 0;
+        }
+        if(axis == 0)
+        {
+            break;
+        }
+    }
+    return sum;
+}
+
+/// The largest integer of type T every smaller one is exact below, and its significand bits.
+template <typename T>
+std::pair<int64_t, int> exactRange()
+{
+    if constexpr(std::is_same_v<T, float>)
+    {
+        return {int64_t{1} << 24, 23};
+    }
+    else if constexpr(std::is_same_v<T, Half>)
+    {
+        return {2048, 10};
+    }
+    else
+    {
+        return {256, 7};
+    }
+}
+
+/// Whether @p got is @p exact rounded once to T: equal within the type's exact integers, within
+/// one unit in the last place past them.
+template <typename T>
+bool roundedOnce(float got, int64_t exact)
+{
+    if(std::isnan(got))
+    {
+        return false;
+    }
+    const auto [limit, bits] = exactRange<T>();
+    const double magnitude = std::fabs(static_cast<double>(exact));
+    if(magnitude <= static_cast<double>(limit))
+    {
+        return got == static_cast<float>(exact);
+    }
+    const double ulp = std::ldexp(1.0, static_cast<int>(std::floor(std::log2(magnitude))) - bits);
+    return std::fabs(static_cast<double>(got) - static_cast<double>(exact)) <= ulp;
+}
+
+/// The configs a large case runs: every admitted one with $HKP_CONV_DIRECT_LARGE_ALL set, else
+/// the first admitted config of each kernel variant (the addressing a config's loads and stores
+/// take is the variant's, whatever its tile sizes).
+std::string largeVariantOf(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    std::string key;
+    for(const char* field :
+        {"kind", "atom", "math", "kd", "cf", "xpf", "bl", "split", "ring", "pp", "epi", "line"})
+    {
+        const auto value = kernel.tryGetMetadata(field);
+        key += std::string(field) + "=";
+        if(value.has_value())
+        {
+            if(const auto* text = std::get_if<std::string>(&*value))
+            {
+                key += *text;
+            }
+            else if(const auto* number = std::get_if<int64_t>(&*value))
+            {
+                key += std::to_string(*number);
+            }
+        }
+        key += ";";
+    }
+    for(const char* field : {"un", "run", "dil"})
+    {
+        const auto value = kernel.tryGetMetadata(field);
+        const auto* number = value.has_value() ? std::get_if<int64_t>(&*value) : nullptr;
+        key += std::string(field) + (number != nullptr && *number > 1 ? ">1;" : "<=1;");
+    }
+    return key;
+}
+
+struct LargeCase
+{
+    std::string name;
+    ConvShape shape; ///< the 16-bit cases' shape
+    std::vector<int64_t> input32; ///< the fp32 cases' spatial extents (half the elements)
+};
+
+/// One image of the forward-form input past 2^32 bytes in every case; the forward-form output
+/// too where it has as many channels. Channels-first cases have 256 reduction channels, so the
+/// in-place channels-first configs' chunk windows stay within 2 GiB and they serve.
+std::vector<LargeCase> largeCases()
+{
+    std::vector<LargeCase> cases;
+    auto shapeOf = [](int64_t c, int64_t k, std::vector<int64_t> input, bool channelsLast) {
+        const bool threeD = input.size() == 3;
+        auto shape = dense(c,
+                           k,
+                           std::move(input),
+                           threeD ? std::vector<int64_t>{3, 3, 3} : std::vector<int64_t>{3, 3},
+                           threeD ? std::vector<int64_t>{1, 1, 1} : std::vector<int64_t>{1, 1},
+                           channelsLast);
+        shape.n = 1;
+        return shape;
+    };
+    cases.push_back({"Nhwc", shapeOf(32, 32, {8192, 8400}, true), {6000, 5800}});
+    cases.push_back({"Nchw", shapeOf(256, 32, {2944, 2944}, false), {2048, 2112}});
+    auto ndhwc = shapeOf(32, 32, {17, 1280, 3200}, true);
+    ndhwc.n = 2;
+    cases.push_back({"NdhwcTwoImages", ndhwc, {17, 1280, 1600}});
+    cases.push_back({"Ncdhw", shapeOf(256, 32, {9, 640, 1504}, false), {9, 640, 752}});
+    return cases;
+}
+
+template <typename T>
+void runLargeCase(LargeCase largeCase, ConvDirection direction)
+{
+    auto shape = largeCase.shape;
+    shape.dataType = dataTypeOf<T>();
+    if constexpr(std::is_same_v<T, float>)
+    {
+        shape.input = largeCase.input32;
+    }
+    if(direction == ConvDirection::BACKWARD_DATA)
+    {
+        // The forward-form input is dy: give it the case's reduction channels.
+        std::swap(shape.c, shape.k);
+    }
+    const auto spec = specFor(shape, direction);
+    const bool forward = direction == ConvDirection::FORWARD;
+    const TensorSpec& readSpec = forward ? spec.x : spec.y;
+    const TensorSpec& writtenSpec = forward ? spec.y : spec.x;
+    const int64_t readCount = elementsOf(readSpec.dims);
+    const int64_t writtenCount = elementsOf(writtenSpec.dims);
+    const size_t readBytes = static_cast<size_t>(readCount) * sizeof(T);
+    const size_t writtenBytes = static_cast<size_t>(writtenCount) * sizeof(T);
+    ASSERT_GT(readBytes / static_cast<size_t>(readSpec.dims[0]), size_t{1} << 32)
+        << "a large case's image must pass 2^32 bytes";
+
+    const GraphFixture fixture(buildGraph(spec), currentDeviceProperties());
+    const auto pack = packFor(direction);
+    const auto bound = matchesGraph(pack, fixture.context());
+    ASSERT_TRUE(bound.has_value()) << "the engine refused an image past 4 GiB";
+
+    // Configs: native ones, and for fp32 also the three-bf16 ones.
+    const auto& handler = dispatchHandler(pack);
+    const bool all = std::getenv("HKP_CONV_DIRECT_LARGE_ALL") != nullptr;
+    std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*> configs;
+    std::vector<std::string> variants;
+    size_t largestWorkspace = 0;
+    for(const auto& kernel : catalog(direction))
+    {
+        if(!matchesKernel(pack, fixture.context(), kernel, *bound))
+        {
+            continue;
+        }
+        const auto variant = largeVariantOf(kernel);
+        if(!all && std::find(variants.begin(), variants.end(), variant) != variants.end())
+        {
+            continue;
+        }
+        variants.push_back(variant);
+        configs.push_back(&kernel);
+        largestWorkspace
+            = std::max(largestWorkspace, handler.workspaceBytes(fixture.context(), *bound, kernel));
+    }
+    ASSERT_FALSE(configs.empty()) << "no catalog config serves an image past 4 GiB";
+
+    size_t freeBytes = 0;
+    size_t totalBytes = 0;
+    ASSERT_EQ(hipMemGetInfo(&freeBytes, &totalBytes), hipSuccess);
+    const size_t needed = readBytes + 2 * writtenBytes + largestWorkspace + (size_t{1} << 30);
+    if(freeBytes < needed)
+    {
+        GTEST_SKIP() << "the device has " << freeBytes << " bytes free; the case needs " << needed;
+    }
+
+    DeviceBytes read(readBytes);
+    DeviceBytes written(writtenBytes);
+    DeviceBytes firstRun(writtenBytes);
+    ASSERT_NE(read.get(), nullptr);
+    ASSERT_NE(written.get(), nullptr);
+    ASSERT_NE(firstRun.get(), nullptr);
+    ASSERT_TRUE(fillLarge<T>(read.get(), readCount, LARGE_SEED_IN));
+    const int64_t wCount = elementsOf(spec.w.dims);
+    std::vector<int> weights(static_cast<size_t>(wCount));
+    std::vector<T> wHost(static_cast<size_t>(wCount));
+    for(int64_t i = 0; i < wCount; ++i)
+    {
+        weights[static_cast<size_t>(i)] = valueAt(LARGE_SEED_W, i);
+        wHost[static_cast<size_t>(i)]
+            = static_cast<T>(static_cast<float>(weights[static_cast<size_t>(i)]));
+    }
+    DeviceBytes w(static_cast<size_t>(wCount) * sizeof(T));
+    ASSERT_NE(w.get(), nullptr);
+    ASSERT_EQ(hipMemcpy(w.get(), wHost.data(), wHost.size() * sizeof(T), hipMemcpyHostToDevice),
+              hipSuccess);
+
+    const auto samples = largeSamples(spec, direction, static_cast<int>(sizeof(T)));
+    std::vector<int64_t> expected;
+    expected.reserve(samples.size());
+    for(const auto& at : samples)
+    {
+        expected.push_back(largeReference(spec, direction, weights, at));
+    }
+
+    const std::array<hipdnnPluginDeviceBuffer_t, 3> buffers{
+        hipdnnPluginDeviceBuffer_t{X_UID, forward ? read.get() : written.get()},
+        hipdnnPluginDeviceBuffer_t{W_UID, w.get()},
+        hipdnnPluginDeviceBuffer_t{Y_UID, forward ? written.get() : read.get()}};
+    for(const auto* kernel : configs)
+    {
+        SCOPED_TRACE(kernel->name);
+        const auto prepared = handler.prepare(fixture.context(), *bound, *kernel);
+        ASSERT_NE(prepared, nullptr);
+        const size_t workspaceBytes = handler.workspaceBytes(fixture.context(), *bound, *kernel);
+        DeviceBytes workspace(workspaceBytes);
+        ASSERT_TRUE(workspaceBytes == 0 || workspace.get() != nullptr);
+        // NaN everywhere first: an output the kernel never writes fails its sample.
+        ASSERT_EQ(hipMemset(written.get(), 0xFF, writtenBytes), hipSuccess);
+        const Handle handle;
+        auto launch = [&] {
+            handler.launch(handle,
+                           *prepared,
+                           buffers.data(),
+                           static_cast<uint32_t>(buffers.size()),
+                           workspace.get());
+        };
+        launch();
+        ASSERT_EQ(hipStreamSynchronize(handle.getStream()), hipSuccess);
+        // Deterministic: a second launch over a scrambled workspace gives the same bits.
+        ASSERT_EQ(hipMemcpy(firstRun.get(), written.get(), writtenBytes, hipMemcpyDeviceToDevice),
+                  hipSuccess);
+        if(workspaceBytes > 0)
+        {
+            ASSERT_EQ(hipMemset(workspace.get(), 0x5a, workspaceBytes), hipSuccess);
+        }
+        launch();
+        ASSERT_EQ(hipStreamSynchronize(handle.getStream()), hipSuccess);
+        {
+            constexpr size_t CHUNK = size_t{1} << 28;
+            std::vector<unsigned char> a(std::min(CHUNK, writtenBytes));
+            std::vector<unsigned char> b(a.size());
+            size_t differing = 0;
+            for(size_t first = 0; first < writtenBytes; first += CHUNK)
+            {
+                const size_t count = std::min(CHUNK, writtenBytes - first);
+                ASSERT_EQ(hipMemcpy(a.data(),
+                                    static_cast<char*>(firstRun.get()) + first,
+                                    count,
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+                ASSERT_EQ(hipMemcpy(b.data(),
+                                    static_cast<char*>(written.get()) + first,
+                                    count,
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+                differing += std::memcmp(a.data(), b.data(), count) != 0 ? 1 : 0;
+            }
+            EXPECT_EQ(differing, size_t{0}) << "chunks of the output differ between two launches";
+        }
+        int64_t mismatches = 0;
+        for(size_t s = 0; s < samples.size(); ++s)
+        {
+            const int64_t offset = offsetOf(samples[s], writtenSpec.strides);
+            T value{};
+            ASSERT_EQ(hipMemcpy(&value,
+                                static_cast<const char*>(written.get())
+                                    + offset * static_cast<int64_t>(sizeof(T)),
+                                sizeof(T),
+                                hipMemcpyDeviceToHost),
+                      hipSuccess);
+            const auto got = static_cast<float>(value);
+            if(!roundedOnce<T>(got, expected[s]) && ++mismatches <= 5)
+            {
+                ADD_FAILURE() << "at memory offset " << offset << " (byte "
+                              << offset * static_cast<int64_t>(sizeof(T)) << "): got " << got
+                              << ", want " << expected[s];
+            }
+        }
+        EXPECT_EQ(mismatches, 0) << "of " << samples.size() << " samples";
+    }
+}
+
+class TestGpuConvDirectLargeImage
+    : public ::testing::TestWithParam<std::tuple<LargeCase, ConvDirection>>
+{
+};
+
+TEST_P(TestGpuConvDirectLargeImage, Float)
+{
+    SKIP_IF_NO_DEVICES();
+    runLargeCase<float>(std::get<0>(GetParam()), std::get<1>(GetParam()));
+}
+
+TEST_P(TestGpuConvDirectLargeImage, Half)
+{
+    SKIP_IF_NO_DEVICES();
+    runLargeCase<Half>(std::get<0>(GetParam()), std::get<1>(GetParam()));
+}
+
+TEST_P(TestGpuConvDirectLargeImage, BFloat16)
+{
+    SKIP_IF_NO_DEVICES();
+    runLargeCase<BFloat16>(std::get<0>(GetParam()), std::get<1>(GetParam()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    TestGpuConvDirectLargeImage,
+    ::testing::Combine(::testing::ValuesIn(largeCases()),
+                       ::testing::Values(ConvDirection::FORWARD, ConvDirection::BACKWARD_DATA)),
+    [](const auto& info) {
+        return std::get<0>(info.param).name
+               + (std::get<1>(info.param) == ConvDirection::FORWARD ? "Forward" : "BackwardData");
+    });
 
 } // namespace
 

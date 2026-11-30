@@ -98,10 +98,10 @@ struct DirectProblem
  *
  * Everything parseConvNaiveProblem gates, plus: two or three spatial axes (or one, as a one-row
  * 2-D image), groups 1, stride 1 on every axis, one dilation of the axes the filter spans (1 in
- * 3-D), a filter in FILTERS (or a 1 x S filter of LINE_FILTERS on a one-row image), every
- * extent, channel count and padding
- * within 32 bits, and one image of the forward-form input within 2^31 bytes (the kernels' 32-bit
- * buffer offsets). Any padding, asymmetric included (the output extent the graph declares is the
+ * 3-D), a filter in FILTERS (or a 1 x S filter of LINE_FILTERS on a one-row image), and every
+ * extent, channel count and padding within 32 bits. Images of any size: the kernels address their
+ * input through 64-bit window bases, and planFor bounds each config's windows. Any padding,
+ * asymmetric included (the output extent the graph declares is the
  * one computed), both convolution modes, fp32 / fp16 / bf16, and any operand layout (staged to
  * channels-last when it is not). With @p fusion EPILOGUE a forward graph may carry a pointwise
  * epilogue (base.epilogue), which the kernels apply before their single rounding.
@@ -228,8 +228,13 @@ struct Plan
 
 /**
  * @brief The plan @p config runs @p problem with on a device of @p computeUnits, or nullopt when
- *        the config cannot (its filter or channel vector, the LDS halo bound, launch or 32-bit
- *        buffer limits) or the device reports no units (@p computeUnits < 1).
+ *        the config cannot (its filter or channel vector, the LDS halo bound, launch limits, or an
+ *        input window, z-ring output plane or formatted weights of 2 GiB or more: the buffers'
+ *        31-bit offsets) or the device reports no units (@p computeUnits < 1).
+ *
+ * A load's window (its buffer from one 64-bit base) is the halo rows of one input plane (halo
+ * and rows tiles), the planes a run tile spans, one plane (z-ring), a chunk's channel rows of
+ * the image (channels-first), or the image itself (line tiles; un images under batch unfold).
  *
  * @p computeUnits counts the units workgroups are dispatched onto (device_units::dispatchUnits:
  * CUs on gfx9, WGPs on gfx10+); the per-unit block targets below are in that unit.

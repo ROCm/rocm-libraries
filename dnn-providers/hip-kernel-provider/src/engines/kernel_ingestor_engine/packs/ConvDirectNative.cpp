@@ -379,16 +379,17 @@ bool zringEdges(const K2Args& a, const Config& config)
 /// tilesH tile rows each, and the columns left over take tilesD narrow tiles: wave row 0's
 /// bm / 16 / wm fragments, each 16 / rem rows of the rem columns. Declines what the tile does not
 /// serve: reduction channels that are not whole stages, output channels not a multiple of the
-/// 4-channel store, an image's output past the 32-bit buffer offsets, or too few units.
+/// 4-channel store, an output plane past the 31-bit buffer window its stores address, or too few
+/// units.
 std::optional<Tile> zringTileFor(const DirectProblem& problem,
                                  const Config& config,
                                  long long columnBlocks,
                                  long long computeUnits)
 {
     const auto& a = problem.args;
-    const long long outImageBytes
-        = static_cast<long long>(a.dout) * a.ho * a.wo * a.k * problem.elementBytes;
-    if(a.c % config.bc != 0 || a.k % 4 != 0 || outImageBytes >= BUFFER_LIMIT)
+    const long long outPlaneBytes
+        = static_cast<long long>(a.ho) * a.wo * a.k * (config.math ? 4 : problem.elementBytes);
+    if(a.c % config.bc != 0 || a.k % 4 != 0 || outPlaneBytes >= BUFFER_LIMIT)
     {
         return std::nullopt;
     }
@@ -424,6 +425,44 @@ std::optional<Tile> zringTileFor(const DirectProblem& problem,
     }
     t.blocks = units;
     return t;
+}
+
+/// The bytes of the largest window a config's input loads address from one 64-bit base
+/// (k2Window): the halo rows of one plane (halo and rows tiles; rows from the halo's first row in
+/// the input), the planes a run tile's rows span, one plane (z-ring), a chunk's channel rows of
+/// the whole image (channels-first), and the whole image where the tile does not rebase: line
+/// tiles (a one-row image is one halo row) and batch unfold (un images share one buffer). The
+/// loads' offsets within a window are 32-bit, so the planner declines a window of 2 GiB or more.
+long long inputWindowBytes(
+    const K2Args& a, const Config& config, const Tile& tile, long long reduction, int operandBytes)
+{
+    const long long row = static_cast<long long>(a.wi) * reduction * operandBytes;
+    const long long plane = row * a.hi;
+    if(config.cf != 0)
+    {
+        return static_cast<long long>(config.bc) * a.di * a.hi * a.wi * operandBytes;
+    }
+    if(config.zring)
+    {
+        return plane;
+    }
+    if(config.rows)
+    {
+        if(config.line != 0 || config.un > 1)
+        {
+            return plane * a.di * config.un;
+        }
+        return (tile.th + static_cast<long long>(config.r - 1) * config.dil) * row;
+    }
+    if(config.run != 0)
+    {
+        // A tile covers at most (ws - 1 + bm + ws - 1) / ws rows of its strip (ws the narrowest
+        // strip's width), th virtual rows a plane.
+        const long long ws = a.wo % tile.tw != 0 ? a.wo % tile.tw : tile.tw;
+        const long long rows = (2 * ws - 2 + config.bm) / ws;
+        return (divUp(rows, tile.th) + 1) * plane;
+    }
+    return (tile.th + static_cast<long long>(config.r) - 1) * row;
 }
 
 } // namespace
@@ -573,9 +612,9 @@ std::optional<DirectProblem> parseDirectProblem(const MatchContext& context,
     k2.pw = static_cast<int>(pads[2]);
     k2.splits = 1;
 
-    // One image of the forward-form input within the kernels' 32-bit buffer offsets.
-    const long long imageBytes = inExt[0] * inExt[1] * inExt[2] * inC * elementBytes;
-    if(imageBytes >= BUFFER_LIMIT || static_cast<long long>(a.n) * k2.dout * k2.ho * k2.wo < 1)
+    // Images of any size: the kernels address their input through 64-bit window bases, and the
+    // planner bounds each config's windows (inputWindowBytes).
+    if(static_cast<long long>(a.n) * k2.dout * k2.ho * k2.wo < 1)
     {
         return std::nullopt;
     }
@@ -914,14 +953,11 @@ std::optional<Plan>
         t.tilesD = 1;
         t.blocks = static_cast<long long>(t.tilesW) * t.tilesH * divUp(a.n, config.un) * a.dout
                    * columnBlocks;
-        // The halo moves in 16-byte granules of whole channels; 32-bit offsets within one input
-        // image; the tile count fits an int.
+        // The halo moves in 16-byte granules of whole channels; the tile count fits an int (the
+        // input windows are bounded below, inputWindowBytes).
         const int operandBytes = config.math ? 2 : problem.elementBytes;
-        const long long imageBytes
-            = static_cast<long long>(a.di) * a.hi * a.wi * reduction * operandBytes;
-        // An unfold tile's images share one 32-bit-offset buffer.
         if(config.vec * operandBytes != 16 || (config.kd == 1 && (a.dout != 1 || a.di != 1))
-           || imageBytes * config.un >= BUFFER_LIMIT || t.blocks > INT_LIMIT)
+           || t.blocks > INT_LIMIT)
         {
             return std::nullopt;
         }
@@ -979,7 +1015,9 @@ std::optional<Plan>
                                    : tileFor(a, config, columnBlocks, computeUnits);
         }
     }
-    if(!tile.has_value())
+    if(!tile.has_value()
+       || inputWindowBytes(a, config, *tile, reduction, config.math ? 2 : problem.elementBytes)
+              >= BUFFER_LIMIT)
     {
         return std::nullopt;
     }
@@ -1095,11 +1133,6 @@ std::optional<Plan>
     if(config.math)
     {
         const long long pixels = static_cast<long long>(a.n) * a.di * a.hi * a.wi;
-        const long long imageBytes = static_cast<long long>(a.di) * a.hi * a.wi * reduction * 2;
-        if(imageBytes >= BUFFER_LIMIT)
-        {
-            return std::nullopt;
-        }
         plan.splitInputOffset = offset;
         plan.splitInputBytes = static_cast<size_t>(pixels * reduction * 2);
         offset = alignUp(offset + plan.splitInputBytes);

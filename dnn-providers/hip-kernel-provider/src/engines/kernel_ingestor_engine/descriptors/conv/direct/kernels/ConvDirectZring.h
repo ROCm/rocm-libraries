@@ -334,13 +334,10 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
             const int x0 = static_cast<int>(xt) * TX, y0 = static_cast<int>(yt) * TY;
             const int k0 = static_cast<int>(kt) * BN;
             const unsigned kofs = static_cast<unsigned>(k0 * CB * ES);
-            const __amdgpu_buffer_rsrc_t xRsrc
-                = k1Rsrc(static_cast<const T*>(a.x) + static_cast<long long>(img) * a.di * hwc,
-                         static_cast<long long>(a.di) * hwc * ES);
-            const long long yImage = static_cast<long long>(a.dout) * a.ho * a.wo * a.k;
-            TO* const yImg = static_cast<TO*>(a.y) + static_cast<long long>(img) * yImage;
-            const __amdgpu_buffer_rsrc_t yRsrc
-                = k1Rsrc(yImg, yImage * static_cast<long long>(sizeof(TO)));
+            // Each plane's loads and stores address a window of one plane of the image from its
+            // 64-bit base (k2Window), computed from the arguments where it is used, their offsets
+            // within it 32-bit (the planner keeps a plane within 2 GiB).
+            const int yPlane = a.ho * a.wo * a.k;
 
             // Narrow tile nq: rows yA .. yA + ROWS rf - 1 of the last strip (rem columns), staged from
             // row yA, pxr positions a row; lane (lr, lc) of every fragment. Its ROWS fragments are
@@ -392,7 +389,10 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
             }
             auto loadPlane = [&](int zin, int c0, Raw(&pl)[RC]) {
                 const bool zok = static_cast<unsigned>(zin) < static_cast<unsigned>(a.di);
-                const int so = ((zok ? zin : 0) * hwc + c0) * ES;
+                const __amdgpu_buffer_rsrc_t xRsrc
+                    = k2Window(static_cast<const T*>(a.x),
+                               (static_cast<long long>(img) * a.di + (zok ? zin : 0)) * hwc);
+                const int so = c0 * ES;
 #pragma unroll
                 for(int r = 0; r < RC; ++r)
                     pl[r] = k2BufferLoadS<Raw>(xRsrc, zok ? cpOff[r] : K1_OUT_OF_RANGE, so);
@@ -413,6 +413,10 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
                 const int wo = static_cast<int>(k2zOpaque(static_cast<unsigned>(a.wo)));
                 const int kk = static_cast<int>(k2zOpaque(static_cast<unsigned>(a.k)));
                 typedef typename K1Raw<4 * static_cast<int>(sizeof(TO))>::type Out;
+                // The plane's window: offsets below are from the plane's first element.
+                const long long planeFirst = (static_cast<long long>(img) * a.dout + zo) * yPlane;
+                const __amdgpu_buffer_rsrc_t yRsrc
+                    = k2Window(static_cast<const TO*>(a.y), planeFirst);
                 if constexpr(NARROW)
                 {
                     // Fragment i: row yA + (wm ROWS / WM + i) rf + lr, column x0 + lc.
@@ -422,7 +426,7 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
                     {
                         const int yy = yA + (wm * (ROWS / WM) + i) * rf + lr;
                         const bool posOk = laneOk && yy < ho;
-                        const int pixBase = ((zo * ho + yy) * wo + x0 + lc) * kk;
+                        const int pixBase = (yy * wo + x0 + lc) * kk;
 #pragma unroll
                         for(int j = 0; j < NBW; ++j)
                         {
@@ -432,12 +436,10 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
                             for(int e = 0; e < 4; ++e)
                             {
 #if defined(CONV_EPI) && CONV_EPI
-                                v[e] = k2zStore<TO>(
-                                    epi(acc[KD - 1][i][j][e],
-                                        epi.chan(kc + e, kc + e < kk),
-                                        static_cast<long long>(img) * a.dout * a.ho * a.wo * kk
-                                            + pixBase + kc + e,
-                                        posOk && kc + e < kk));
+                                v[e] = k2zStore<TO>(epi(acc[KD - 1][i][j][e],
+                                                        epi.chan(kc + e, kc + e < kk),
+                                                        planeFirst + pixBase + kc + e,
+                                                        posOk && kc + e < kk));
 #else
                                 v[e] = k2zStore<TO>(acc[KD - 1][i][j][e]);
 #endif
@@ -475,7 +477,7 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
                     if(yy >= ho)
                         break;
                     // The row's first output element (x0, k = 0).
-                    const int rowBase = ((zo * ho + yy) * wo + x0) * kk;
+                    const int rowBase = (yy * wo + x0) * kk;
 #pragma unroll
                     for(int j = 0; j < NBW; ++j)
                     {
@@ -486,12 +488,10 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
 #if defined(CONV_EPI) && CONV_EPI
                             // The channel's operands per element: no registers held across the rows.
                             const int kc = k0 + 16 * (wn * NBW + j) + 4 * lg + e;
-                            v[e] = k2zStore<TO>(
-                                epi(acc[KD - 1][i][j][e],
-                                    epi.chan(kc, kc < kk),
-                                    static_cast<long long>(img) * a.dout * a.ho * a.wo * kk
-                                        + rowBase + lm * kk + kc,
-                                    colOk && kc < kk));
+                            v[e] = k2zStore<TO>(epi(acc[KD - 1][i][j][e],
+                                                    epi.chan(kc, kc < kk),
+                                                    planeFirst + rowBase + lm * kk + kc,
+                                                    colOk && kc < kk));
 #else
                             v[e] = k2zStore<TO>(acc[KD - 1][i][j][e]);
 #endif
