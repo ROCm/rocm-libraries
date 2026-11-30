@@ -1505,50 +1505,42 @@ struct FmhaFwdSplitKVKernel
             {
                 using FinalODataType = FinalODataType_;
                 static_assert(sizeof(FinalODataType) <= sizeof(OaccDataType));
-                // One split is the result: it goes straight to the output. (With an LSE output
-                // the split takes the general path, which copies the LSE.)
-                if(kargs.num_splits == 1 && kargs.combine.lse_ptr == nullptr)
-                {
-                    FinalODataType* const o_ptr =
-                        reinterpret_cast<FinalODataType*>(kargs.combine.o_ptr) +
-                        static_cast<long_index_t>(i_nhead) * kargs.nhead_ratio_qk *
-                            kargs.combine.nhead_stride_o +
-                        static_cast<long_index_t>(i_batch) * kargs.combine.batch_stride_o;
-                    const auto o_dram = pad_tensor_view(
+                // Stores the tile in the output's type to the head group's rows at ptr, row_stride
+                // elements apart. seqlen_q is 1 here (see ClusterCombine), so a row is a Q head of
+                // the group and the view needs no merged-row transform.
+                const auto store_rows = [&](FinalODataType* ptr, index_t row_stride) {
+                    const auto rows_dram = pad_tensor_view(
                         make_naive_tensor_view<address_space_enum::global>(
-                            o_ptr,
+                            ptr,
                             make_tuple(kargs.nhead_ratio_qk, kargs.hdim_v),
-                            make_tuple(kargs.combine.nhead_stride_o, 1),
+                            make_tuple(row_stride, 1),
                             number<FmhaPipeline::kAlignmentOacc>{},
                             number<1>{}),
                         make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                         sequence<kPadSeqLenQ, kPadHeadDimV>{});
-                    auto o_dram_window = make_tile_window(
-                        o_dram,
+                    auto rows_dram_window = make_tile_window(
+                        rows_dram,
                         make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                         {i_m0, i_n1});
-                    store_tile(o_dram_window, cast_tile_pk<FinalODataType>(o_acc_tile));
+                    store_tile(rows_dram_window, cast_tile_pk<FinalODataType>(o_acc_tile));
+                };
+                // One split is the result: it goes straight to the output. (With an LSE output
+                // the split takes the general path, which copies the LSE.)
+                if(kargs.num_splits == 1 && kargs.combine.lse_ptr == nullptr)
+                {
+                    store_rows(reinterpret_cast<FinalODataType*>(kargs.combine.o_ptr) +
+                                   static_cast<long_index_t>(i_nhead) * kargs.nhead_ratio_qk *
+                                       kargs.combine.nhead_stride_o +
+                                   static_cast<long_index_t>(i_batch) *
+                                       kargs.combine.batch_stride_o,
+                               kargs.combine.nhead_stride_o);
                     return;
                 }
                 // The cluster combines the partials itself: they are stored in the output's
                 // type, in the leading bytes of the rows the workspace has for this split.
-                // seqlen_q is 1 here (see ClusterCombine), so a row is a Q head of the group and
-                // the view needs no merged-row transform
                 constexpr index_t kScale = sizeof(OaccDataType) / sizeof(FinalODataType);
-                const auto part_dram     = pad_tensor_view(
-                    make_naive_tensor_view<address_space_enum::global>(
-                        reinterpret_cast<FinalODataType*>(o_acc_ptr),
-                        make_tuple(kargs.nhead_ratio_qk, kargs.hdim_v),
-                        make_tuple(kargs.nhead_stride_o_acc * kScale, 1),
-                        number<FmhaPipeline::kAlignmentOacc>{},
-                        number<1>{}),
-                    make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
-                    sequence<kPadSeqLenQ, kPadHeadDimV>{});
-                auto part_dram_window = make_tile_window(
-                    part_dram,
-                    make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
-                    {i_m0, i_n1});
-                store_tile(part_dram_window, cast_tile_pk<FinalODataType>(o_acc_tile));
+                store_rows(reinterpret_cast<FinalODataType*>(o_acc_ptr),
+                           kargs.nhead_stride_o_acc * kScale);
 
                 // The workgroups of the tile's cluster combine the partials: launch with cluster
                 // x = the splits of one (<= kMaxClusterSplits).
