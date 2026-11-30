@@ -356,7 +356,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         if self.dropout:
             # Both are inference forms: the KV split serves chunked prefill, and
             # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
-            if self.kv_segments != 1:
+            if self.kv_segments > 1:
                 raise ValueError("dropout is not supported with kv_segments > 1")
             if self.kv_storage_dtype is not None:
                 raise ValueError("dropout is not supported with fp8 KV storage")
