@@ -58,7 +58,7 @@ def _listing(*tests: dict) -> dict:
 
 
 def _column(ceilings: dict | None = None, test_seconds: dict | None = None, **seconds):
-    column = {"source": "test data", "seconds": seconds}
+    column = {"sources": {"test data": sorted(seconds)}, "seconds": seconds}
     if test_seconds is not None:
         column["test_seconds"] = test_seconds
     if ceilings is not None:
@@ -85,6 +85,7 @@ def test_registered_entries_reads_labels_command_and_how_the_entry_runs() -> Non
                 ENVIRONMENT=["PYTHONPATH=."],
                 WORKING_DIRECTORY="/installed/ctest",
                 SKIP_RETURN_CODE=77,
+                TIMEOUT=900.0,
             ),
             _test("rocke_golden_static", ["quick"], WHOLE_COMMAND),
             _test("rocke_golden_split", ["standard"], SPLIT_RUNNER_COMMAND),
@@ -106,6 +107,7 @@ def test_registered_entries_reads_labels_command_and_how_the_entry_runs() -> Non
     assert core.environment == ("PYTHONPATH=.",)
     assert core.working_directory == "/installed/ctest"
     assert (core.skip_return_code, golden.skip_return_code) == (77, None)
+    assert (core.timeout_seconds, golden.timeout_seconds) == (900.0, None)
 
 
 def test_the_plugin_without_the_gtest_flag_does_not_split() -> None:
@@ -533,7 +535,46 @@ def test_an_allowlisted_gpu_entry_needs_a_reason() -> None:
     assert check.gpu_allowlist_breaches({"rocke_device": "launches a kernel"}) == []
 
 
-def test_check_fails_a_gpu_entry_or_a_slow_item_in_quick(tmp_path, capsys) -> None:
+def test_a_timeout_over_the_cap_of_a_tier_that_runs_the_entry_is_refused() -> None:
+    """Each CI tier's cap is twice its budget. An entry is judged against the
+    cap of every tier that runs it; one CI does not select (the excluded label)
+    or one with no TIMEOUT is not judged."""
+    assert QUICK.timeout_cap_seconds == check.TIMEOUT_CAP_FACTOR * 30.0 == 60.0
+    assert STANDARD.timeout_cap_seconds == check.TIMEOUT_CAP_FACTOR * 540.0 == 1080.0
+    timed = [
+        ("rocke_at_quick_cap", ["quick", "standard"], 60.0),
+        ("rocke_over_quick_cap", ["quick", "standard"], 900.0),
+        ("rocke_at_standard_cap", ["standard"], 1080.0),
+        ("rocke_over_standard_cap", ["standard"], 1800.0),
+        ("rocke_scheduled", ["comprehensive"], 1800.0),
+        ("rocke_excluded", ["standard", check.EXCLUDED_LABEL], 1800.0),
+    ]
+    entries = check.registered_entries(
+        [
+            *(
+                _test(name, labels, WHOLE_COMMAND, TIMEOUT=seconds)
+                for name, labels, seconds in timed
+            ),
+            _test("rocke_untimed", ["quick", "standard"], WHOLE_COMMAND),
+        ]
+    )
+    over_quick = (
+        "quick: rocke_over_quick_cap has CTest TIMEOUT 900 s, over the tier's cap "
+        "of 60 s (2 x its 30 s budget); give it the limit of its class in "
+        "platform/tests/cmake/TestTimeouts.cmake"
+    )
+    over_standard = (
+        "standard: rocke_over_standard_cap has CTest TIMEOUT 1800 s, over the "
+        "tier's cap of 1080 s (2 x its 540 s budget); give it the limit of its "
+        "class in platform/tests/cmake/TestTimeouts.cmake"
+    )
+    assert check.timeout_cap_breaches(entries) == [over_quick, over_standard]
+    assert check.timeout_cap_breaches(entries, tiers=[STANDARD]) == [over_standard]
+
+
+def test_check_fails_a_gpu_entry_a_slow_item_or_a_timeout_over_the_cap(
+    tmp_path, capsys
+) -> None:
     listing = tmp_path / "listing.json"
     times = tmp_path / "entry_times.json"
     times.write_text(
@@ -549,6 +590,13 @@ def test_check_fails_a_gpu_entry_or_a_slow_item_in_quick(tmp_path, capsys) -> No
         (
             _test("rocke_binary", ["quick"], WHOLE_COMMAND),
             "FAIL linux quick: rocke_binary takes 3.0 s",
+        ),
+        (
+            _test("rocke_device", ["standard"], WHOLE_COMMAND, TIMEOUT=1800.0),
+            (
+                "FAIL standard: rocke_device has CTest TIMEOUT 1800 s, over the "
+                "tier's cap of 1080 s"
+            ),
         ),
     ]:
         listing.write_text(json.dumps(_listing(planted)), encoding="utf-8")
@@ -776,7 +824,9 @@ def test_record_marks_an_entry_measured_and_drops_its_stale_slow_tests(
     times.write_text(json.dumps(column), encoding="utf-8")
     log = tmp_path / "durations.log"
     log.write_text(_FAST_CONTRACTS_LOG, encoding="utf-8")
+    # The entry falls from 4.0 s to 1.5 s, which needs the flag.
     argv = ["--entry-times", str(times), "record", "--column", "linux"]
+    argv += ["--accept-drops"]
     assert check.main([*argv, "--source", "test log", str(log)]) == 0
     recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
     assert "test_seconds" not in recorded
@@ -816,6 +866,36 @@ def test_check_exits_nonzero_exactly_when_a_tier_is_over_budget(
     ]
     assert check.main(argv) == exit_code
     assert ("FAIL linux standard" in capsys.readouterr().out) == bool(exit_code)
+
+
+def test_check_projects_the_comprehensive_tier_without_failing_it(
+    tmp_path, capsys
+) -> None:
+    """A comprehensive shard runs every entry whose labels cascade to it; an
+    entry only that tier runs, with no time, is named and fails nothing."""
+    listing = tmp_path / "listing.json"
+    listing.write_text(
+        json.dumps(
+            _listing(
+                _test("rocke_std", ["standard", "comprehensive"], WHOLE_COMMAND),
+                _test("rocke_nightly", ["comprehensive"], WHOLE_COMMAND),
+                _test("rocke_nightly_timed", ["comprehensive"], WHOLE_COMMAND),
+            )
+        ),
+        encoding="utf-8",
+    )
+    times = tmp_path / "entry_times.json"
+    times.write_text(
+        json.dumps(_column(rocke_std=100.0, rocke_nightly_timed=2000.0)),
+        encoding="utf-8",
+    )
+    argv = [*_data_options(times), "check", "--column", "linux"]
+    assert check.main([*argv, "--listing", str(listing)]) == 0
+    assert (
+        "linux comprehensive (4 shard(s)), not checked (no budget yet): "
+        "2100 / 2100 / 2100 / 2100 s per shard, slowest 2100 s of the 1800 s step; "
+        "not counted, without a time: rocke_nightly"
+    ) in capsys.readouterr().out
 
 
 def test_check_fails_a_new_entry_until_its_time_is_recorded(tmp_path, capsys) -> None:
@@ -1178,7 +1258,7 @@ def test_record_fills_a_new_column_from_logs(tmp_path) -> None:
     recorded = json.loads(times.read_text(encoding="utf-8"))
     assert recorded["linux"]["seconds"] == {"rocke_golden_static": 250.0}
     assert recorded["windows"] == {
-        "source": "test logs",
+        "sources": {"test logs": ["rocke_golden_static", "rocke_pytest_core"]},
         "seconds": {"rocke_golden_static": 34.0, "rocke_pytest_core": 122.0},
     }
 
@@ -1197,6 +1277,8 @@ def test_record_updates_logged_entries_and_keeps_the_rest(tmp_path) -> None:
     durations_log.write_text(_DURATIONS_LOG, encoding="utf-8")
     argv = ["--entry-times", str(times), "record", "--column", "linux"]
     logs = [str(shard_log), str(durations_log)]
+    # rocke_golden_static falls from 250 s to 34 s, which needs the flag.
+    argv += ["--accept-drops"]
     assert check.main([*argv, "--source", "test logs", *logs]) == 0
     recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
     assert recorded["seconds"] == {
@@ -1211,6 +1293,16 @@ def test_record_updates_logged_entries_and_keeps_the_rest(tmp_path) -> None:
         },
         "rocke_not_in_logs": {"t.py::test": 9.0},
     }
+    # Each time keeps the source that recorded it.
+    assert recorded["sources"] == {
+        "test data": ["rocke_not_in_logs"],
+        "test logs": [
+            "rocke_golden_static",
+            "rocke_library_gpu_pytest",
+            "rocke_pytest_core",
+        ],
+    }
+    assert check.source_breaches("linux", recorded) == []
 
 
 def test_pruned_column_keeps_only_registered_entries() -> None:
@@ -1218,7 +1310,10 @@ def test_pruned_column_keeps_only_registered_entries() -> None:
         [_test("rocke_golden_static", ["quick"], WHOLE_COMMAND)]
     )
     column = {
-        "source": "test data",
+        "sources": {
+            "old run": ["rocke_golden_static", "rocke_gone"],
+            "removed run": ["rocke_gone_by_source_only"],
+        },
         "seconds": {"rocke_golden_static": 30.0, "rocke_gone": 5.0},
         "test_seconds": {
             "rocke_gone": {"t.py::test": 4.0},
@@ -1228,9 +1323,14 @@ def test_pruned_column_keeps_only_registered_entries() -> None:
         "ceilings": {"standard": 540.0},
     }
     kept, dropped = check.pruned_column(column, entries)
-    assert dropped == ["rocke_gone", "rocke_measured_only", "rocke_timed_by_test_only"]
+    assert dropped == [
+        "rocke_gone",
+        "rocke_gone_by_source_only",
+        "rocke_measured_only",
+        "rocke_timed_by_test_only",
+    ]
     assert kept == {
-        "source": "test data",
+        "sources": {"old run": ["rocke_golden_static"]},
         "seconds": {"rocke_golden_static": 30.0},
         "test_seconds": {},
         "tests_measured": ["rocke_golden_static"],
@@ -1368,8 +1468,11 @@ def test_check_judges_only_the_column_of_the_listed_registration(
     other's column; that column is judged on its own registration."""
     listing, times = _write_inputs(tmp_path, 20.0)
     both = {
-        "linux": {"source": "test data", "seconds": {"rocke_golden_static": 20.0}},
-        "windows": {"source": "test data", "seconds": {}},
+        "linux": {
+            "sources": {"test data": ["rocke_golden_static"]},
+            "seconds": {"rocke_golden_static": 20.0},
+        },
+        "windows": {"sources": {}, "seconds": {}},
     }
     times.write_text(json.dumps(both), encoding="utf-8")
     check_column = [*_data_options(times), "check", "--listing", str(listing)]
@@ -1450,6 +1553,86 @@ def test_prune_refuses_a_registration_without_rocke_entries(tmp_path) -> None:
         check.main(argv)
 
 
+def test_record_refuses_a_large_drop_unless_accepted(tmp_path) -> None:
+    """A log of a run that skipped most of an entry still passes, so a time far
+    below the previous one is refused and nothing is written."""
+    _, times = _write_inputs(tmp_path, 250.0)
+    before = times.read_text(encoding="utf-8")
+    log = tmp_path / "shard3.log"
+    log.write_text(_SHARD_LOG, encoding="utf-8")
+    argv = ["--entry-times", str(times), "record", "--column", "linux"]
+    argv += ["--source", "test logs", str(log)]
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "record failed - linux drops=1, expected no time below 0.5 of its "
+            "previous value: rocke_golden_static: 250.00 s -> 34.00 s; record"
+        ),
+    ):
+        check.main(argv)
+    assert times.read_text(encoding="utf-8") == before
+    assert check.main([*argv, "--accept-drops"]) == 0
+    recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]["seconds"]
+    assert recorded["rocke_golden_static"] == 34.0
+
+
+@pytest.mark.parametrize(
+    "previous, recorded, dropped",
+    [
+        (250.0, 124.9, True),
+        (250.0, 125.0, False),
+        (1.5, 0.4, True),
+        (1.2, 0.3, False),
+        (10.0, 30.0, False),
+    ],
+    ids=["below-half", "at-half", "past-the-floor", "within-the-floor", "rise"],
+)
+def test_large_drops_needs_half_and_the_floor(
+    previous: float, recorded: float, dropped: bool
+) -> None:
+    drops = check.large_drops({"rocke_x": previous}, {"rocke_x": recorded})
+    assert drops == ([f"rocke_x: {previous:.2f} s -> {recorded:.2f} s"] * dropped)
+
+
+def test_large_drops_ignores_a_new_entry() -> None:
+    assert check.large_drops({}, {"rocke_new": 0.1}) == []
+
+
+def test_recorded_sources_move_the_recorded_entries_to_their_source() -> None:
+    sources = {"old": ["rocke_a", "rocke_b"], "older": ["rocke_c"]}
+    assert check.recorded_sources(sources, "new", ["rocke_c", "rocke_d"]) == {
+        "old": ["rocke_a", "rocke_b"],
+        "new": ["rocke_c", "rocke_d"],
+    }
+    assert check.recorded_sources(sources, "old", ["rocke_c"]) == {
+        "old": ["rocke_a", "rocke_b", "rocke_c"]
+    }
+
+
+@pytest.mark.parametrize(
+    "sources, message",
+    [
+        ({"run": ["rocke_a"]}, "rocke_b has a time but no source; record it again"),
+        (
+            {"run": ["rocke_a", "rocke_b"], "other": ["rocke_b"]},
+            "rocke_b is under two sources, expected one",
+        ),
+        (
+            {"run": ["rocke_a", "rocke_b", "rocke_gone"]},
+            "rocke_gone has a source but no time; prune it",
+        ),
+        (
+            {"run": ["rocke_a", "rocke_b"], " ": []},
+            "' ' lists 0 entries, expected a description and at least one entry",
+        ),
+    ],
+    ids=["untraced", "twice", "untimed", "empty"],
+)
+def test_source_breaches_names_each_misdescribed_time(sources, message) -> None:
+    column = {"sources": sources, "seconds": {"rocke_a": 1.0, "rocke_b": 2.0}}
+    assert check.source_breaches("linux", column) == [f"linux sources: {message}"]
+
+
 def test_record_refuses_logs_without_rocke_entries(tmp_path) -> None:
     _, times = _write_inputs(tmp_path, 250.0)
     log = tmp_path / "other.log"
@@ -1463,8 +1646,8 @@ def test_committed_entry_times_have_a_source_and_seconds_per_column() -> None:
     entry_times = check.load_entry_times()
     assert set(entry_times) == {"linux", "windows"}
     tier_labels = {tier.label for tier in check.CI_TIERS}
-    for column in entry_times.values():
-        assert column["source"]
+    for name, column in entry_times.items():
+        assert check.source_breaches(name, column) == []
         assert column["seconds"]
         assert all(seconds >= 0 for seconds in column["seconds"].values())
         assert set(column.get("ceilings", {})) <= tier_labels
@@ -1473,17 +1656,38 @@ def test_committed_entry_times_have_a_source_and_seconds_per_column() -> None:
 
 
 def test_committed_ceilings_only_go_down() -> None:
-    """Ceilings are ratchets. This guard pins the committed values, so raising
-    one means editing this test as well, in plain view of review; lowering one
-    (``lower-ceiling``) only needs the bound here moved down with it."""
+    """Ceilings are ratchets. This guard pins the committed values, so adding
+    or raising one means editing this test as well, in plain view of review."""
     ceilings = {
         name: column.get("ceilings", {})
         for name, column in check.load_entry_times().items()
     }
-    # The Linux standard tier fits its budget, so it has no ceiling.
-    assert ceilings["linux"] == {}
-    assert ceilings["windows"].keys() == {"standard"}
-    assert ceilings["windows"]["standard"] <= 540.0
+    # No tier is held over its budget by a ceiling on either system.
+    assert ceilings == {"linux": {}, "windows": {}}
+    assert not check.ceiling_breaches(check.load_entry_times())
+
+
+@pytest.mark.parametrize("ceiling", [540.0, 500.0], ids=["at-budget", "below"])
+def test_a_ceiling_not_above_the_budget_fails(ceiling: float) -> None:
+    entry_times = _column({"standard": ceiling}, rocke_pytest_core=100.0)
+    assert check.ceiling_breaches(entry_times, [STANDARD]) == [
+        (
+            f"linux standard: ceiling {ceiling:.0f} s is not above the 540 s "
+            "budget, so it holds nothing; remove it from entry_times.json"
+        )
+    ]
+    entries = check.registered_entries(
+        [_test("rocke_pytest_core", ["standard"], WHOLE_COMMAND)]
+    )
+    verdicts = check.evaluate_tiers(entries, entry_times, tiers=[STANDARD])
+    assert check.tier_breaches(entries, entry_times, verdicts, tiers=[STANDARD]) == (
+        check.ceiling_breaches(entry_times, [STANDARD])
+    )
+
+
+def test_a_ceiling_above_the_budget_passes() -> None:
+    entry_times = _column({"standard": 541.0}, rocke_pytest_core=100.0)
+    assert check.ceiling_breaches(entry_times, [STANDARD]) == []
 
 
 def _standard_verdict(seconds: float, ceiling: float | None):

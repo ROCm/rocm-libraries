@@ -609,16 +609,27 @@ class TestCacheSelection(_CleanEnvironmentTest):
     ):
         """The installed tree names its manifest relative to the directory
         holding the rocke package; a process working in another directory
-        still reads it."""
+        still reads it.
+
+        The package's directory and the manifest share one temporary tree: a
+        relative path exists only between two paths on one drive, and on
+        Windows the temporary directory and the installed package can sit on
+        different drives."""
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as cwd:
-            manifest = Path(td) / "provenance.txt"
+            package_parent = Path(td) / "installed"
+            package_parent.mkdir()
+            manifest = Path(td) / "provenance" / "provenance.txt"
+            manifest.parent.mkdir()
             manifest.write_text("1.0.0 installed-build\n")
-            relative = os.path.relpath(manifest, assets.package_parent())
+            relative = os.path.relpath(manifest, package_parent)
             with (
                 mock.patch.dict(
                     "os.environ",
                     {engine_provenance.PROVENANCE_MANIFEST_ENV: relative},
                     clear=True,
+                ),
+                mock.patch.object(
+                    assets, "package_parent", return_value=package_parent
                 ),
                 contextlib.chdir(cwd),
             ):
