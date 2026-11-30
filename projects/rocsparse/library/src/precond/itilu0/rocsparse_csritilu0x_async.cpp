@@ -394,19 +394,22 @@ namespace rocsparse
             }
         }
 
-        rocsparse::wfreduce_max<WFSIZE>(&nrm);
-        if(lid == (WFSIZE - 1))
-            sdata[wid] = nrm;
-        __syncthreads();
-        rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
-        if(hipThreadIdx_x == 0 && nrm_ != nullptr)
+        if(nrm_ != nullptr)
         {
-            rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            rocsparse::wfreduce_max<WFSIZE>(&nrm);
+            if(lid == (WFSIZE - 1))
+                sdata[wid] = nrm;
+            __syncthreads();
+            rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
+            if(hipThreadIdx_x == 0)
+            {
+                rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            }
+            __syncthreads();
         }
 
         if(nrm_corr_ != nullptr)
         {
-            __syncthreads();
             rocsparse::wfreduce_max<WFSIZE>(&corr);
             if(lid == (WFSIZE - 1))
                 sdata[wid] = corr;

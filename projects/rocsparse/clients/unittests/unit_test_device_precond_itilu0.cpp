@@ -1635,3 +1635,84 @@ TEST_F(PrecondItilu0, async_split_correction_history)
         EXPECT_EQ(log[3], 77.0f);
     }
 }
+
+// The correction norm alone (no residual norm, no stopping criteria) over three sweeps:
+// the first sweep changes the factor by 0.75 / max|A|, the next ones leave it unchanged.
+TEST_F(PrecondItilu0, async_split_correction_history_without_residual)
+{
+    const auto                   alg     = rocsparse_itilu0_alg_async_split;
+    const rocsparse_int          opts    = nrm_correction | history_opt;
+    const rocsparse_int          nsweeps = 3;
+    const std::vector<float>     val{4.0f, 2.0f, 1.0f, 3.0f};
+    device_vector<rocsparse_int> drow{std::vector<rocsparse_int>{0, 2, 4}};
+    device_vector<rocsparse_int> dcol{std::vector<rocsparse_int>{0, 1, 0, 1}};
+    device_vector<float>         dval{val};
+    ASSERT_TRUE(drow.ptr && dcol.ptr && dval.ptr);
+
+    for(const int fill : {0xa7, 0x5a})
+    {
+        SCOPED_TRACE("fill " + std::to_string(fill));
+        device_vector<float> dilu{val};
+        size_t               buffer_size = 0;
+        ASSERT_EQ(rocsparse_csritilu0_buffer_size(handle,
+                                                  alg,
+                                                  opts,
+                                                  nsweeps,
+                                                  2,
+                                                  4,
+                                                  drow,
+                                                  dcol,
+                                                  rocsparse_index_base_zero,
+                                                  rocsparse_datatype_f32_r,
+                                                  &buffer_size),
+                  rocsparse_status_success);
+        device_vector<char> buffer{buffer_size};
+        ASSERT_EQ(hipMemset(buffer.ptr, fill, buffer_size), hipSuccess);
+        ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
+                                                 alg,
+                                                 opts,
+                                                 nsweeps,
+                                                 2,
+                                                 4,
+                                                 drow,
+                                                 dcol,
+                                                 rocsparse_index_base_zero,
+                                                 rocsparse_datatype_f32_r,
+                                                 buffer_size,
+                                                 buffer.ptr),
+                  rocsparse_status_success);
+        rocsparse_int count = nsweeps;
+        ASSERT_EQ(compute_ex<float>(handle,
+                                    alg,
+                                    opts,
+                                    &count,
+                                    0,
+                                    1.0e-7f,
+                                    2,
+                                    4,
+                                    drow,
+                                    dcol,
+                                    dval,
+                                    dilu,
+                                    rocsparse_index_base_zero,
+                                    buffer_size,
+                                    buffer.ptr),
+                  rocsparse_status_success);
+        EXPECT_EQ(count, nsweeps);
+
+        rocsparse_int      niter = -1;
+        std::vector<float> log(2 * nsweeps + 2, 77.0f);
+        ASSERT_EQ(history<float>(handle, alg, &niter, log.data(), buffer_size, buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(niter, nsweeps);
+        EXPECT_NEAR(log[0], 0.1875f, 1.0e-6f) << "correction 0";
+        EXPECT_EQ(log[1], 0.0f) << "correction 1";
+        EXPECT_EQ(log[2], 0.0f) << "correction 2";
+        // The residual slots and what follows are not written.
+        for(size_t i = nsweeps; i < log.size(); ++i)
+        {
+            EXPECT_EQ(log[i], 77.0f) << "history[" << i << "]";
+        }
+    }
+}
