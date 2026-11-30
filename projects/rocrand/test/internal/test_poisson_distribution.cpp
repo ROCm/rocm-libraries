@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2024 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -23,7 +23,12 @@
 #include <gtest/gtest.h>
 #include <stdio.h>
 
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <future>
 #include <random>
+#include <variant>
 #include <vector>
 
 #include <rng/distribution/poisson.hpp>
@@ -155,3 +160,94 @@ INSTANTIATE_TEST_SUITE_P(poisson_distribution_tests,
                          poisson_distribution_tests,
                          ::testing::ValuesIn(lambdas),
                          lambda_param_name);
+
+// A host-side system containing definitions of two fake streams,
+// one blocking and one non-blocking, used by the test below. It hands
+// each enqueued host function to on_launch (instead of running it),
+// to allow the test to control when and on which thread it runs.
+struct deferred_host_func_system
+{
+    static inline const hipStream_t blocking_stream
+        = reinterpret_cast<hipStream_t>(std::uintptr_t{1});
+    static inline const hipStream_t non_blocking_stream
+        = reinterpret_cast<hipStream_t>(std::uintptr_t{2});
+
+    static inline std::function<rocrand_status(hipHostFn_t, void*)> on_launch;
+
+    static constexpr bool is_device()
+    {
+        return false;
+    }
+
+    static rocrand_status launch_host_func(hipStream_t, hipHostFn_t fn, void* user_data)
+    {
+        return on_launch(fn, user_data);
+    }
+
+    static rocrand_status is_host_func_blocking(hipStream_t stream, bool& is_blocking)
+    {
+        is_blocking = stream == blocking_stream;
+        return ROCRAND_STATUS_SUCCESS;
+    }
+
+    static rocrand_status is_stream_capturing(hipStream_t, bool& is_capturing)
+    {
+        is_capturing = false;
+        return ROCRAND_STATUS_SUCCESS;
+    }
+};
+
+// A table update enqueued on a blocking stream must not take the manager's lock, even if
+// set_stream switches to a non-blocking stream before the update runs. Before the fix, the
+// update read the flag of the new (non-blocking) stream, so it waited for the lock that
+// get_distribution holds while it enqueues the next update. The test detects that wait as
+// a timeout.
+TEST(poisson_distribution_manager_tests, set_stream_keeps_locking_of_pending_update)
+{
+    using system_t  = deferred_host_func_system;
+    using manager_t = poisson_distribution_manager<DISCRETE_METHOD_ALIAS, system_t>;
+
+    manager_t manager;
+
+    hipHostFn_t first_fn   = nullptr;
+    void*       first_data = nullptr;
+    system_t::on_launch    = [&](hipHostFn_t fn, void* user_data)
+    {
+        first_fn   = fn;
+        first_data = user_data;
+        return ROCRAND_STATUS_SUCCESS;
+    };
+
+    ROCRAND_CHECK(manager.set_stream(system_t::blocking_stream));
+    ASSERT_TRUE(std::holds_alternative<manager_t::distribution_t>(manager.get_distribution(10.0)));
+    ASSERT_NE(first_fn, nullptr);
+
+    ROCRAND_CHECK(manager.set_stream(system_t::non_blocking_stream));
+
+    // Called by get_distribution while it holds the lock: run the first update on another
+    // thread and check that it finishes without waiting for the lock.
+    std::future<void> first_run;
+    bool              first_finished_while_locked = false;
+    hipHostFn_t       second_fn                   = nullptr;
+    void*             second_data                 = nullptr;
+
+    system_t::on_launch = [&](hipHostFn_t fn, void* user_data)
+    {
+        first_run = std::async(std::launch::async, first_fn, first_data);
+        first_finished_while_locked
+            = first_run.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        second_fn   = fn;
+        second_data = user_data;
+        return ROCRAND_STATUS_SUCCESS;
+    };
+
+    ASSERT_TRUE(std::holds_alternative<manager_t::distribution_t>(manager.get_distribution(20.0)));
+
+    // The lock is released now, so the first update finishes in either case.
+    first_run.wait();
+    ASSERT_NE(second_fn, nullptr);
+    second_fn(second_data);
+    system_t::on_launch = nullptr;
+
+    EXPECT_TRUE(first_finished_while_locked);
+}

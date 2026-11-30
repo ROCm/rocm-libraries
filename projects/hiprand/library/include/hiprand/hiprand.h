@@ -624,6 +624,14 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateSeeds(hiprandGenerator_t generator);
  * Sets the current stream for all kernel launches of the generator.
  * All functions will use this stream.
  *
+ * When switching from one stream to another, all work previously queued by the generator
+ * on the old stream, including hiprandGenerateSeeds(), must be completed with
+ * hipStreamSynchronize() on the old stream before setting the new stream, because that work
+ * uses the generator's internal state. This function does not order the new stream after
+ * the old one. Instead of synchronizing, the new stream can wait for the old one with
+ * hipEventRecord() on the old stream and hipStreamWaitEvent() on the new stream.
+ * Otherwise the output of work on both streams is undefined.
+ *
  * \param generator Generator to modify
  * \param stream Stream to use or NULL for default stream
  *

@@ -1002,6 +1002,9 @@ public:
     }
 
     /// \brief Sets the random number engine's \p hipStream for kernel launches.
+    ///
+    /// When switching from one stream to another, synchronize the old stream first;
+    /// see hiprandSetStream().
     /// \param value new \p hipStream to use
     void stream(hipStream_t value)
     {

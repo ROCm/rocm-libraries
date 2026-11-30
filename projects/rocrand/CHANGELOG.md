@@ -15,6 +15,7 @@ Documentation for rocRAND is available at
 
 * On Linux, `librocrand.so` now exports only its public API. Applications built against this version and run with an older rocRAND may print a non-fatal "no version information available" warning.
 * Replaced offset applied to scrambled Sobol direction vectors with Linear Matrix Scramble. The output of ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL32 and ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL64 is not bitwise compatible with previous releases.
+* Documented that `rocrand_set_stream` does not order the new stream after work the generator has already queued on the previous stream. When switching from one stream to another, that work must be completed with `hipStreamSynchronize` on the old stream before setting the new stream, or the new stream must wait for it with an event.
 
 ### Optimized
 
@@ -28,6 +29,7 @@ Documentation for rocRAND is available at
 * `rocrand_create_discrete_distribution` now returns `ROCRAND_STATUS_OUT_OF_RANGE` for a null `probabilities` pointer instead of crashing, and for negative, NaN, or infinite probabilities or a sum that is zero or not finite instead of producing an invalid distribution.
 * Fixed a memory fault or hang when a device Sobol generator is used on a second GPU.
 * Fixed a compilation error when calling `operator()(result_type* output, size_t size)` on the C++ wrapper engines in `rocrand.hpp`. An unused `template<class Generator>` parameter that could not be deduced from the arguments has been removed.
+* Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
 
 ### Added
 

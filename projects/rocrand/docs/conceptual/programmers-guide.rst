@@ -184,6 +184,45 @@ Distribution objects created with ``rocrand_create_poisson_distribution`` and
 ``rocrand_create_discrete_distribution`` are allocated on the current device in the same way,
 so create one of those per device as well.
 
+Changing a generator's stream
+=============================
+
+A generator queues all of its work, including ``rocrand_initialize_generator`` and every
+``rocrand_generate*`` call, on the stream set with ``rocrand_set_stream``.
+These calls return before the work has finished.
+
+When switching from one stream to another, you must complete all work previously queued by the
+generator on the old stream using the ``hipStreamSynchronize(old_stream)`` API before setting the new stream.
+
+.. code-block:: cpp
+
+    // Synchronize the old stream
+    if(hipStreamSynchronize(old_stream) != hipSuccess) return EXIT_FAILURE;
+
+    // Set the generator to use the new stream (must come after synchronization)
+    if(rocrand_set_stream(generator, new_stream) != ROCRAND_STATUS_SUCCESS) return EXIT_FAILURE;
+
+The call to ``hipStreamSynchronize`` above is necessary because the generator contains internal state,
+such as the engine states of a pseudo-random number generator and the Poisson distribution tables,
+that must not be used by multiple asynchronous streams at the same time. ``rocrand_set_stream``
+doesn't order the new stream after the old one. Without the synchronization, work on the two streams can
+run at the same time and give wrong results without returning an error. For example, a generate call on
+the new stream can repeat the values of the previous call, or return values that don't follow the
+requested distribution. Using a separate output buffer for each stream doesn't prevent this.
+
+If one of the streams is the default (``NULL``) stream and the other was created without the
+``hipStreamNonBlocking`` flag, HIP already orders them and the synchronization isn't needed.
+This doesn't apply to streams created with ``hipStreamNonBlocking``, or when the default stream is
+per-thread.
+
+.. note::
+
+   To avoid blocking the host, you can instead make the new stream wait for the work queued on the old
+   stream: call ``hipEventRecord(event, old_stream)`` and then ``hipStreamWaitEvent(new_stream, event, 0)``
+   before the next generator call on the new stream.
+
+The same applies to the ``stream()`` member function of the C++ wrapper engines in ``rocrand.hpp``.
+
 Using rocRAND in HIP Graphs
 ===========================
 
