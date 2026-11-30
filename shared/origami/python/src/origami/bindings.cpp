@@ -87,6 +87,7 @@ NB_MODULE(origami, m) {
       .value("Tree", origami::reduction_t::tree)
       .value("Parallel", origami::reduction_t::parallel)
       .value("Atomic", origami::reduction_t::atomic)
+      .value("none", origami::reduction_t::none)  // default of config_t::reduction_strategy
       .export_values();
 
   m.def("int_to_reduction_t", &origami::int_to_reduction_t, "Convert int to reduction_t.");
@@ -105,6 +106,14 @@ NB_MODULE(origami, m) {
       .value("estimation", origami::prediction_modes_t::estimation)
       .value("simulation", origami::prediction_modes_t::simulation)
       .export_values();
+
+  // Not exported at module level: names like "none" and "generic" would clash with other enums.
+  nanobind::enum_<origami::target_t>(m, "target_t")
+      .value("generic", origami::target_t::generic)
+      .value("tensilelite", origami::target_t::tensilelite)
+      .value("rocroller", origami::target_t::rocroller)
+      .value("triton", origami::target_t::triton)
+      .value("composable_kernel", origami::target_t::composable_kernel);
 
   nanobind::enum_<origami::model_t>(m, "model_t")
       .value("gemm", origami::model_t::gemm)
@@ -170,7 +179,9 @@ NB_MODULE(origami, m) {
       .def_rw("prefetch_local_read", &origami::tensile_params_t::prefetch_local_read)
       .def_rw("half_plr", &origami::tensile_params_t::half_plr)
       .def_rw("multicast", &origami::tensile_params_t::multicast)
-      .def_rw("adaptive_gemm", &origami::tensile_params_t::adaptive_gemm);
+      .def_rw("adaptive_gemm", &origami::tensile_params_t::adaptive_gemm)
+      .def_rw("buffer_load", &origami::tensile_params_t::buffer_load)
+      .def_rw("buffer_store", &origami::tensile_params_t::buffer_store);
 
   nanobind::class_<origami::config_t>(m, "config_t")
       .def(nanobind::init<>())
@@ -198,6 +209,7 @@ NB_MODULE(origami, m) {
       .def_rw("vector_width_a", &origami::config_t::vector_width_a)
       .def_rw("vector_width_b", &origami::config_t::vector_width_b)
       .def_rw("cluster_dim", &origami::config_t::cluster_dim)
+      .def_rw("target", &origami::config_t::target)
       // Tensile-specific parameters accessed via variant backend
       .def("tensile",
            static_cast<origami::tensile_params_t& (origami::config_t::*)()>(
@@ -318,6 +330,11 @@ NB_MODULE(origami, m) {
       .def_rw("mem_bw_per_wg_coefficients", &hardware_t::mem_bw_per_wg_coefficients)
       .def_rw("NUM_XCD", &hardware_t::NUM_XCD)
       .def_rw("pci_chip_id", &hardware_t::pci_chip_id)
+      .def_prop_ro("arch",
+                   [](const hardware_t& h) {
+                     return std::string(hardware_t::arch_enum_to_name(h.arch));
+                   },
+                   "Architecture name, e.g. 'gfx1250'.")
       .def("xcd_per_l2_domain", &hardware_t::xcd_per_l2_domain)
       .def("num_l2_domains", &hardware_t::num_l2_domains)
       .def("l2_domain_capacity", &hardware_t::l2_domain_capacity);
@@ -357,7 +374,24 @@ NB_MODULE(origami, m) {
         &origami::select_workgroup_mapping,
         "Select best workgroup mapping");
   m.def("select_staggerU", &origami::select_staggerU, "Select best staggerU parameters");
-  m.def("rank_configs", &origami::rank_configs, "Rank configurations by performance");
+  m.def("rank_configs",
+        &origami::rank_configs,
+        nanobind::arg("problem"),
+        nanobind::arg("hardware"),
+        nanobind::arg("configs"),
+        nanobind::arg("model") = origami::model_t::gemm,
+        "Rank configurations by performance (best first). Legality is not checked here.");
+  // Takes a copy and returns it: nanobind copies std::vector arguments, so an in-place update
+  // would not be visible to the caller's list.
+  m.def(
+      "memoize_non_temporal_availability",
+      [](std::vector<origami::config_t> configs) {
+        origami::memoize_non_temporal_availability(configs);
+        return configs;
+      },
+      nanobind::arg("configs"),
+      "Return a copy of configs with non_temporal_a/b_available set (same mt.m/n/k only). "
+      "Call once when the candidate list is built, as hipBLASLt does.");
   m.def("select_config_mnk",
         &origami::select_config_mnk,
         "Select best configuration for M,N,K dimensions");

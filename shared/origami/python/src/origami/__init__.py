@@ -19,6 +19,7 @@ try:
         hybrid_mode_t,
         prediction_modes_t,
         model_t,
+        target_t,
         # Data structures
         dim3_t,
         dim4_t,
@@ -41,6 +42,7 @@ try:
         # Configuration selection functions
         select_config,
         rank_configs,
+        memoize_non_temporal_availability,
         select_config_mnk,
         select_topk_configs,
         # Performance functions
@@ -108,6 +110,7 @@ __all__ = [
     "transpose_t",
     "grid_selection_t",
     "reduction_t",
+    "target_t",
     "hybrid_mode_t",
     "prediction_modes_t",
     "model_t",
@@ -132,6 +135,7 @@ __all__ = [
     # Configuration selection functions
     "select_config",
     "rank_configs",
+    "memoize_non_temporal_availability",
     "select_config_mnk",
     "select_topk_configs",
     # Performance functions
