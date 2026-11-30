@@ -289,14 +289,14 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         // last are issued here, K then V of each as in every trip, and the last in the first
         // trip. Their users stay behind the Q transfer.
         index_t page_ids[kStages];
-        for(index_t i = 0; i < kStages; ++i)
-            page_ids[i] = page_nav.page_id(i_page_start + i_warp + i * kNumWarps);
+        static_for<0, kStages, 1>{}(
+            [&](auto i) { page_ids[i] = page_nav.page_id(i_page_start + i_warp + i * kNumWarps); });
         __builtin_amdgcn_sched_barrier(0);
-        for(index_t i = 0; i < kStages; ++i)
-            page_ids[i] = PinToSgpr(page_ids[i]);
-        for(index_t i = 0; i + 1 < kStages; ++i)
+        static_for<0, kStages, 1>{}([&](auto i) { page_ids[i] = PinToSgpr(page_ids[i]); });
+        static_for<0, kStages - 1, 1>{}([&](auto i) {
             if(i < num_trips)
                 issue_tile(page_ids[i], i);
+        });
         index_t page_id_ahead = page_ids[kStages - 1];
 
         // Q arrives in the cooperative gemm's operand layout. A warp holds the whole tile there
@@ -418,12 +418,11 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 if(keep > 0)
                 {
                     uint32_t kept[kWords];
-                    for(index_t w = 0; w < kWords; ++w)
-                    {
+                    static_for<0, kWords, 1>{}([&](auto w) {
                         // bytes of word w that stay, 0 to 4
                         const index_t n = min(max(keep - w * 4, 0), 4);
                         kept[w]         = static_cast<uint32_t>((uint64_t{1} << (8 * n)) - 1);
-                    }
+                    });
                     v_lds_words_window.set_window_origin({i_chunk * Nav::kHeadDim, 0});
                     auto words = load_tile(v_lds_words_window);
                     static_for<0, decltype(words)::get_thread_buffer_size(), 1>{}(

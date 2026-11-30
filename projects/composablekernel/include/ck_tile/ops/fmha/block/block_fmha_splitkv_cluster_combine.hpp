@@ -111,9 +111,11 @@ struct BlockFmhaSplitKVClusterCombine
         CombineRows<kShares, kShares, false, false>(
             parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
 
-        // The rows go out and come back with device-scope coherence, and every wave's stores are
-        // acknowledged before the workgroup counts: the count needs no release / acquire, whose
-        // device-wide cache write-back and invalidation would cost more than the combine.
+        // Every store of the rows here and every load of them by the last cluster is device scope
+        // (SCOPE_DEV), and each wave's stores are acknowledged before the workgroup counts, so the
+        // count needs no release / acquire (their global_wb / global_inv cost more than the
+        // combine). This rests on the hardware memory model: an access of narrower scope here, or
+        // a dropped store fence, would read stale rows without failing any build.
         buffer_store_fence(0);
         int32_t* const is_last = static_cast<int32_t*>(smem);
         block_sync_lds();
@@ -203,25 +205,21 @@ struct BlockFmhaSplitKVClusterCombine
         // wait for the address register of the one before it would follow it only then.
         uint32_t lse_at[kRows][kParts];
         uint32_t o_at[kRows][kParts];
-        for(index_t j = 0; j < kRows; ++j)
-        {
+        static_for<0, kRows, 1>{}([&](auto j) {
             // rows past the share read its last row again and are not stored
             const index_t i_row = i_m0 + min(row0 + j * kRowSlots + i_slot, row_end - 1);
-            for(index_t s = 0; s < kParts; ++s)
-            {
-                const index_t i_s = min(s, num_parts - 1);
+            static_for<0, kParts, 1>{}([&](auto s) {
+                const index_t i_s = min(index_t{s}, num_parts - 1);
                 lse_at[j][s] =
                     (i_s * lse_step + i_row * parts.row_stride_lse) * sizeof(LSEDataType);
                 // the thread's dims in the row of partial i_s
                 o_at[j][s] = (i_s * o_step + i_row * parts.row_stride_o) * kOaccBytes +
                              i_d * sizeof(FinalODataType);
-            }
-        }
+            });
+        });
         __builtin_amdgcn_sched_barrier(0);
-        for(index_t j = 0; j < kRows; ++j)
-        {
-            for(index_t s = 0; s < kParts; ++s)
-            {
+        static_for<0, kRows, 1>{}([&](auto j) {
+            static_for<0, kParts, 1>{}([&](auto s) {
                 if constexpr(kDeviceScope)
                 {
                     constexpr auto kScope  = amd_buffer_coherence_enum::DEVICE;
@@ -241,38 +239,36 @@ struct BlockFmhaSplitKVClusterCombine
                                      reinterpret_cast<const char*>(o_acc) + o_at[j][s],
                                      sizeof(PartVec));
                 }
-            }
-        }
+            });
+        });
         __builtin_amdgcn_sched_barrier(0);
 
-        for(index_t j = 0; j < kRows; ++j)
-        {
+        static_for<0, kRows, 1>{}([&](auto j) {
             const index_t row = row0 + j * kRowSlots + i_slot;
             if(row >= row_end)
-                break;
+                return;
             const index_t i_row = i_m0 + row;
 
             LSEDataType lse_max = -numeric<LSEDataType>::infinity();
-            for(index_t s = 0; s < kParts; ++s)
-            {
+            static_for<0, kParts, 1>{}([&](auto s) {
                 lse[j][s] = s < num_parts ? lse[j][s] : -numeric<LSEDataType>::infinity();
                 lse_max   = max(lse_max, lse[j][s]);
-            }
+            });
             // a row without keys in any partial is all zeros
             const bool empty = lse_max == -numeric<LSEDataType>::infinity();
             LSEDataType sum  = 0;
             OaccVec acc      = {};
-            for(index_t s = 0; s < kParts; ++s)
-            {
+            static_for<0, kParts, 1>{}([&](auto s) {
                 const LSEDataType w =
                     empty ? LSEDataType(0)
                           : ck_tile::exp2((lse[j][s] - lse_max) * log2e_v<LSEDataType>);
                 sum += w;
                 OaccVec p = {};
-                for(index_t d = 0; d < kDims; ++d)
-                    p[d] = type_convert<OaccDataType>(part[j][s][d]);
+                static_for<0, kDims, 1>{}([&](auto d) {
+                    p[decltype(d)::value] = type_convert<OaccDataType>(part[j][s][d]);
+                });
                 acc += w * p;
-            }
+            });
             const LSEDataType rcp = empty ? LSEDataType(0) : LSEDataType(1) / sum;
             // taken only where the lse is stored
             const auto lse_row = [&]() { return empty ? lse_max : ck_tile::log(sum) + lse_max; };
@@ -280,8 +276,9 @@ struct BlockFmhaSplitKVClusterCombine
             if constexpr(kToOutput)
             {
                 FinalODataType o_row[kDims];
-                for(index_t d = 0; d < kDims; ++d)
-                    o_row[d] = type_convert<FinalODataType>(acc[d] * rcp);
+                static_for<0, kDims, 1>{}([&](auto d) {
+                    o_row[d] = type_convert<FinalODataType>(acc[decltype(d)::value] * rcp);
+                });
                 __builtin_memcpy(out.o + static_cast<long_index_t>(i_row) * out.row_stride_o + i_d,
                                  o_row,
                                  sizeof(o_row));
@@ -296,8 +293,9 @@ struct BlockFmhaSplitKVClusterCombine
                 const auto o_acc_res   = make_wave_buffer_resource(o_acc);
                 const auto lse_acc_res = make_wave_buffer_resource(lse_acc);
                 PartVec v;
-                for(index_t d = 0; d < kDims; ++d)
-                    v[d] = type_convert<FinalODataType>(acc[d] * rcp);
+                static_for<0, kDims, 1>{}([&](auto d) {
+                    v[d] = type_convert<FinalODataType>(acc[decltype(d)::value] * rcp);
+                });
                 amd_buffer_store_impl<FinalODataType, kDims, amd_buffer_coherence_enum::DEVICE>(
                     v,
                     o_acc_res,
@@ -311,7 +309,7 @@ struct BlockFmhaSplitKVClusterCombine
                         l, lse_acc_res, i_row * parts.row_stride_lse * sizeof(LSEDataType), 0);
                 }
             }
-        }
+        });
     }
 #endif
 };
