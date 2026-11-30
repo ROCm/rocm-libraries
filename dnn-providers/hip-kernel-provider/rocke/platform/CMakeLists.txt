@@ -477,6 +477,8 @@ set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
 # C++ test targets are orchestrated from tests/CMakeLists.txt and registered in
 # concern-owned tests/cmake/*.cmake fragments.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+  # Home of parity_stdio.h, which every native parity emitter includes.
+  set(ROCKE_PARITY_STDIO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/parity")
   add_subdirectory(tests)
 endif()
 

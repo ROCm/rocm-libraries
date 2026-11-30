@@ -28,9 +28,16 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
 # 66..85 of conv_implicit_gemm_emit, whose spec table it compiles in): the C++
 # verdicts and reasons against Python's. CI checks those configs with the
 # Python engine only, and the pybind engine-agreement tests skip there.
+if(NOT ROCKE_PARITY_STDIO_DIR)
+  message(FATAL_ERROR
+          "rocke_conv_implicit_gemm_spec_guards: ROCKE_PARITY_STDIO_DIR is empty, expected "
+          "the directory of parity_stdio.h, which platform/CMakeLists.txt sets when it "
+          "adds platform/tests")
+endif()
 add_executable(rocke_conv_implicit_gemm_spec_guards conv_implicit_gemm_spec_guards.cpp)
 target_include_directories(rocke_conv_implicit_gemm_spec_guards
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity")
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity"
+                                   "${ROCKE_PARITY_STDIO_DIR}")
 target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE rocke_library_core)
 if(UNIX)
   target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE m)

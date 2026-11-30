@@ -643,7 +643,7 @@ repos:
             tests/core/test_optimization_barrier_cli\.py|
             tests/instances/differential/(compare_refusals|golden_store|
               python_batch_worker|run_diff)\.py|
-            tests/instances/parity/(_emit_common\.py|
+            tests/instances/parity/(_emit_common\.py|parity_stdio\.h|
               (coalesced_loader_async|optimization_barrier)_emit\.(c|py))
           )$
         pass_filenames: false

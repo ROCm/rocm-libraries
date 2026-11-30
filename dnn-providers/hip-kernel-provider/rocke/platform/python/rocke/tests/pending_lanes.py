@@ -1083,6 +1083,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/instances/differential/test_gate_verdict.py",
         "platform/tests/instances/differential/test_gfx950_scaled_mfma_emit.py",
         "platform/tests/instances/differential/test_golden_store.py",
+        "platform/tests/instances/differential/test_native_emitter_stdio.py",
         "platform/tests/test_engine_linkage.py",
         "platform/tests/test_gpu_references.py",
         "platform/tests/tools/test_arch_domain_artifact.py",
