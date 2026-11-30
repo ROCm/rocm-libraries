@@ -10,6 +10,7 @@
 enable_language(C)
 add_executable(rocke_gfx950_dense_parity_emit ../../tests/parity/attention_dense_gfx950_emit.c)
 target_compile_features(rocke_gfx950_dense_parity_emit PRIVATE c_std_11)
+target_include_directories(rocke_gfx950_dense_parity_emit PRIVATE "${ROCKE_PARITY_STDIO_DIR}")
 target_link_libraries(rocke_gfx950_dense_parity_emit PRIVATE rocke_library_core)
 rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_dense_parity_emit)
 set_target_properties(rocke_gfx950_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
@@ -38,9 +39,16 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
 # 66..85 of conv_implicit_gemm_emit, whose spec table it compiles in): the C++
 # verdicts and reasons against Python's. CI checks those configs with the
 # Python engine only, and the pybind engine-agreement tests skip there.
+if(NOT ROCKE_PARITY_STDIO_DIR)
+  message(FATAL_ERROR
+          "rocke_conv_implicit_gemm_spec_guards: ROCKE_PARITY_STDIO_DIR is empty, expected "
+          "the directory of parity_stdio.h, which platform/CMakeLists.txt sets when it "
+          "adds platform/tests")
+endif()
 add_executable(rocke_conv_implicit_gemm_spec_guards conv_implicit_gemm_spec_guards.cpp)
 target_include_directories(rocke_conv_implicit_gemm_spec_guards
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity")
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity"
+                                   "${ROCKE_PARITY_STDIO_DIR}")
 target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE rocke_library_core)
 if(UNIX)
   target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE m)
@@ -172,7 +180,7 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_gfx950_attention_dense_builder_host)
 
 # YAML tier labels (ROCKE_ENGINE_test_categories_external.yaml lists every
-# test above) and the cpu timeout. Both reach only tests add_test()'d in the
+# test above) and the quick timeout. Both reach only tests add_test()'d in the
 # calling directory, so platform/tests' own calls do not cover them.
 include("${rocke_SOURCE_DIR}/tests/cmake/TestCategoryLabels.cmake")
-rocke_set_cpu_timeout_on_untimed_tests()
+rocke_set_quick_timeout_on_untimed_tests()

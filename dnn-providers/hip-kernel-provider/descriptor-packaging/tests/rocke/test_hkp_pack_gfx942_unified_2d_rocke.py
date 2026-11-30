@@ -31,6 +31,37 @@ SOURCE = "kernels/gfx942/attention_tiled_2d.py"
 BUILDER = "build_unified_attention_2d_tiled"
 PREDICATE = "supports_tiled_2d_spec"
 
+PROVIDER = Path(__file__).resolve().parents[3]
+# The native unified 2D packs' C++ (gfx942 and gfx950), and the function in it that
+# states their kernel ABI.
+NATIVE_2D_PACK = (
+    PROVIDER / "src/engines/kernel_ingestor_engine/packs/UnifiedAttention2DCommon.hpp"
+)
+NATIVE_2D_SIGNATURE = "unified2DKernelSignature"
+
+
+def native_2d_arguments(emit_lse):
+    """(name, kind) of each argument of the native unified 2D pack's ABI, in order, read
+    from `unified2DKernelSignature` in the pack's C++: the list prepare() holds a packaged
+    kernel's recorded signature to (requireSignatureMatch) and launch() passes its
+    arguments in. It is written in C++, not generated from rocKE, so it is the native
+    side's own account of the order. An LSE kernel (`emit_lse`) appends the
+    `if(emitLse)` entries."""
+    text = NATIVE_2D_PACK.read_text(encoding="utf-8")
+    function = re.search(
+        rf"\b{NATIVE_2D_SIGNATURE}\(bool emitLse[^)]*\)\s*\{{(?P<body>.*?)\n\}}",
+        text,
+        re.DOTALL,
+    )
+    assert function, f"{NATIVE_2D_PACK}: no {NATIVE_2D_SIGNATURE}(bool emitLse) body"
+    base, _, lse_branch = function["body"].partition("if(emitLse)")
+    entry = re.compile(r'KernelArgument\{"(\w+)",\s*\w+,\s*\d+,\s*"(\w+)"\}')
+    arguments = [(name, kind) for kind, name in entry.findall(base)]
+    if emit_lse:
+        arguments += [(name, kind) for kind, name in entry.findall(lse_branch)]
+    assert arguments, f"{NATIVE_2D_PACK}: {NATIVE_2D_SIGNATURE} lists no arguments"
+    return arguments
+
 
 def _selected_spec(spec_id, head_size):
     """The kernel spec the pinned tuning candidate selects for a bottom-right causal bf16
@@ -124,7 +155,6 @@ def test_a_shipped_geometry_packs_with_the_abi_the_native_pack_marshals(
     spec_id,
     head_size,
 ):
-    from kernels.common.attention_unified import tiled_2d_signature
     from kernels.gfx942.attention_tiled_2d import build_unified_attention_2d_tiled
 
     spec = _selected_spec(spec_id, head_size)
@@ -143,19 +173,17 @@ def test_a_shipped_geometry_packs_with_the_abi_the_native_pack_marshals(
     assert ks["symbol"] == spec.kernel_name()
 
     # The signature recorded off the compiled object is the builder's parameter list, and
-    # that list is the launch signature rocKE declares for the tiled 2D kernels: the one
-    # the native pack's own list is checked against (RockeKernelSignatures.hpp).
+    # the native pack's ABI, name for name and in order. The second comparison reads the
+    # native list from its C++, so a reorder of the builder (and of rocKE's declared
+    # signature with it) fails here until the pack follows.
     kernel = build_unified_attention_2d_tiled(spec, arch=ARCH)
     kpack, _comp = load_kpack(rocm_kpack_dir)
     archive = kpack.PackedKernelArchive.read(out / ARCH / ks["library"])
     blob = bytes(archive.get_kernel(ks["toc_key"], ARCH))
     assert ks["signature"] == kernel_signature(blob, ks["symbol"], "t")
-    assert [(a["name"], a["kind"]) for a in ks["signature"]] == marshalled_signature(
-        kernel
-    )
-    assert [p.name for p in kernel.params] == [
-        p["name"] for p in tiled_2d_signature(ARCH, spec.dtype)
-    ]
+    recorded = [(a["name"], a["kind"]) for a in ks["signature"]]
+    assert recorded == marshalled_signature(kernel)
+    assert recorded == native_2d_arguments(spec.emit_lse)
 
     result = _run_cli(str(kdp), "--kpack-python-dir", rocm_kpack_dir, mode="full")
     assert result.returncode == 0, result.stdout + result.stderr

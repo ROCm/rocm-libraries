@@ -5,11 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
-
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_attention_dense_builder.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_llvm.h"
@@ -155,10 +151,7 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
 
 int main(int argc, char** argv)
 {
-#ifdef _WIN32
-    /* The parity protocol compares engine bytes, not Windows CRLF text. */
-    _setmode(_fileno(stdout), _O_BINARY);
-#endif
+    rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

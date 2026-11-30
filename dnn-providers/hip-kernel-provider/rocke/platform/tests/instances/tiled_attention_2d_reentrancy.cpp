@@ -126,7 +126,8 @@ static int run_case(const tiled_reentrancy_case_t* cases, char** texts, size_t i
 
     memset(err, 0, sizeof(err));
     c->fill(&spec);
-    st = c->lower(&spec, c->arch, ROCKE_LLVM_FLAVOR_AUTO, &texts[index], err, sizeof(err));
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
+    st = c->lower(&spec, c->arch, ROCKE_LLVM_FLAVOR_LLVM20, &texts[index], err, sizeof(err));
     if(st != ROCKE_OK || texts[index] == NULL || texts[index][0] == '\0')
     {
         fprintf(stderr,

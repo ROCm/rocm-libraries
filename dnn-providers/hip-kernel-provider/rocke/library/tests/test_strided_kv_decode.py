@@ -19,7 +19,7 @@ from kernels.common.attention_kv_cache import KvTensorLayout, StridedKvCacheLayo
 from kernels.common.attention_unified import tiled_3d_signatures
 from rocke.core.golden_file import rerecord_hint, write_golden_json
 from rocke.core.verify import verify
-from rocke.tests.lanes import BUILD_VARIANT, TICKET, import_or_skip_until
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from ._tiled_3d_binding_ir import lower_like_tiled_3d_binding
 
@@ -450,58 +450,6 @@ def test_dense_decode_route_keeps_strided_limits(arch):
     assert not candidate.admits(replace(req, layout="auto"))[0]
 
 
-def _dense_decode_tensors(order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, dim=128):
-    torch = import_or_skip_until("torch", TICKET)
-
-    def make(heads, rows):
-        shape = (
-            (batch, rows, heads, dim) if order == "bshd" else (batch, heads, rows, dim)
-        )
-        return torch.zeros(shape, dtype=torch.bfloat16)
-
-    return {
-        "q": make(heads_q, 1),
-        "k": make(heads_k, seqlen),
-        "v": make(heads_k, seqlen),
-        "out": make(heads_q, 1),
-    }
-
-
-@pytest.mark.parametrize("order", ["bshd", "bhsd"])
-def test_dense_decode_binding_passes_strided_views(order, monkeypatch):
-    torch = import_or_skip_until("torch", TICKET)
-
-    from dispatch.attention import dispatch_attention
-    from kernels.common import attention_unified as au
-
-    req = _dense_decode_request("gfx950", tensor_layout=order)
-    result = dispatch_attention(req)
-    tensors = _dense_decode_tensors(order)
-    calls = []
-    monkeypatch.setattr(
-        au, "run_unified_attention_torch", lambda **kw: calls.append(kw)
-    )
-    binding = result.candidate.bind_torch(result.request, result.spec, tensors)
-    binding.launch()
-    (call,) = calls
-    assert call["kv_layout"] == "strided"
-    assert call["block_table"] is None
-    assert call["tuning_spec"] == result.spec
-    for name in ("q", "out"):
-        assert tuple(call[name].shape) == (3, 8, 128)
-        assert call[name].data_ptr() == tensors[name].data_ptr()
-    for name in ("k", "v"):
-        view = call[name]
-        assert tuple(view.shape) == (3, 2, 65, 128)
-        assert view.data_ptr() == tensors[name].data_ptr()
-        expected = tensors[name].transpose(1, 2) if order == "bshd" else tensors[name]
-        assert view.stride() == expected.stride()
-    assert call["cu_seqlens_q"].dtype == torch.int32
-    assert call["cu_seqlens_q"].tolist() == [0, 1, 2, 3]
-    assert call["seqused_k"].dtype == torch.int32
-    assert call["seqused_k"].tolist() == [65, 65, 65]
-
-
 def _dense_decode_stand_ins():
     """Host-only stand-ins for BSHD decode Q/K/V/O: the adapter's shape checks
     read only their descriptions."""
@@ -599,9 +547,13 @@ def test_dense_decode_binding_views_device_arrays(order, monkeypatch):
             )
         )
         assert view.stride() == expected
-    assert isinstance(call["cu_seqlens_q"], DeviceArray)
-    np.testing.assert_array_equal(host_values(call["cu_seqlens_q"]), [0, 1, 2, 3])
-    np.testing.assert_array_equal(host_values(call["seqused_k"]), [65, 65, 65])
+    assert call["kv_layout"] == "strided"
+    assert call["block_table"] is None
+    assert call["tuning_spec"] == result.spec
+    for name, values in (("cu_seqlens_q", [0, 1, 2, 3]), ("seqused_k", [65, 65, 65])):
+        assert isinstance(call[name], DeviceArray)
+        assert call[name].dtype == "i32"
+        np.testing.assert_array_equal(host_values(call[name]), values)
 
 
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1151", "gfx90a"])

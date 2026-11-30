@@ -9,8 +9,10 @@ CI does, and holds the quick tier to the rules of
 judged on each operating system's column of ``entry_times.json`` against that
 system's registration: every entry a CI tier runs has a recorded time, quick
 fits its budget and no item of a quick entry is over the item budget, so a new
-entry fails here until its time is recorded from a CI log. Neither the
-installed nor the build-tree entries of quick may be registered as GPU work
+entry fails here until its time is recorded from a CI log. No entry a CI tier
+runs, installed or build tree, may have a CTest ``TIMEOUT`` over the tier's
+cap. Neither the installed nor the build-tree entries of quick may be
+registered as GPU work
 unless ``GPU_ENTRY_ALLOWLIST`` names them, and no registration may carry the
 quick label itself: the provider categories' quick list is the one place that
 puts an entry in quick.
@@ -50,31 +52,11 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry: on Windows, the entries registered
-# since the Windows times were recorded, until a Windows CI log records them
-# (check_entry_times.py record --column windows), and rocke_ir_serialize_roundtrip,
-# recorded at 3.7 s there, over quick's 2 s item budget until it gets cheaper
-# there or moves to standard. A Windows rocke_entry_time_check fails on each of
-# these. Burn entries down, never add one: a new gap fails here, and so does a
-# listed one that no longer fails.
+# What each column fails today, by entry: nothing. Keep it that way: a new gap
+# fails here, and so does a listed one that no longer fails.
 _KNOWN_GAPS = {
     "linux": frozenset(),
-    "windows": frozenset(
-        {
-            "rocke_attention_dense_gfx950_spec",
-            "rocke_contracts_pytest",
-            "rocke_engine_modules_check",
-            "rocke_entry_time_check",
-            "rocke_ir_serialize_roundtrip",
-            "rocke_library_dsa_pytest",
-            "rocke_library_host_pytest",
-            "rocke_platform_gpu_pytest",
-            "rocke_sha256",
-            "rocke_spec_refusal_guards",
-            "rocke_tiling_backend_width_pytest",
-            "rocke_value_names",
-        }
-    ),
+    "windows": frozenset(),
 }
 
 
@@ -254,18 +236,32 @@ def test_the_installed_quick_entries_keep_to_the_tier_rules(
     assert not beyond, "\n".join([verdict.summary(), *beyond])
 
 
+def test_every_ci_tier_entry_keeps_its_timeout_within_the_tier_cap(
+    registrations, column: str
+) -> None:
+    """A hang ends its entry, named in the CI log, well inside the CI step: no
+    entry that quick or standard runs, installed or build tree, has a CTest
+    TIMEOUT over that tier's cap (check_entry_times.py, TIMEOUT_CAP_FACTOR)."""
+    registration = registrations[column]
+    entries = [*registration.installed, *registration.build_tree]
+    assert all(entry.timeout_seconds is not None for entry in entries)
+    breaches = check.timeout_cap_breaches(entries)
+    assert not breaches, "\n".join(breaches)
+
+
 def test_the_windows_registration_leaves_out_its_non_windows_entries(
     registrations,
 ) -> None:
     """The WIN32 configure lists the Windows registration: an entry the CMake
-    registers only outside Windows is not in it."""
+    registers only outside Windows is not in it, the engine-modules check
+    among them (a Windows provider build makes no C++ engine)."""
     if set(registrations) != set(_REGISTRATION_ARGUMENTS):
         pytest.skip("lists the Windows registration from another host")
     windows = {entry.name for entry in registrations["windows"].installed}
     linux = {entry.name for entry in registrations["linux"].installed}
-    not_on_windows = "rocke_library_gdn_pytest"
-    assert not_on_windows in linux
-    assert not_on_windows not in windows
+    for not_on_windows in ("rocke_library_gdn_pytest", "rocke_engine_modules_check"):
+        assert not_on_windows in linux
+        assert not_on_windows not in windows
 
 
 def test_a_new_untimed_entry_is_found_beyond_the_known_gaps(

@@ -539,7 +539,6 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
        "set(_rocke_counted_isa_environment\n"
        "    \"PYTHONPATH=${_ROCKE_LIBRARY_PYTHONPATH}\"\n"
-       "    \"ROCKE_COUNTED_ISA_OPTIONAL=0\"\n"
        "    \"PYTEST_ADDOPTS=\"\n"
        "    \"PYTEST_PLUGINS=\"\n"
        "    \"PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\"\n"
@@ -598,10 +597,14 @@ rocke_library_pytest_entry(rocke_library_mla_pytest
   TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
 
 # The builder-surface contract: every builder another project names still
-# imports, takes (spec, *, arch) and carries its required fields.
+# imports, takes (spec, *, arch) and carries its required fields. A standard
+# entry: on Windows it takes over quick's item budget as a whole (interpreter
+# start-up and collection). It prints every test's time, so
+# check_entry_times.py record can read them from a CI log, and the time check
+# can judge each test against quick's item budget.
 rocke_library_pytest_entry(rocke_contracts_pytest
   TESTS contracts/test_builder_surface.py
-  ARGUMENTS -v -rs --timeout=60
+  ARGUMENTS -v -rs --timeout=30 --durations=0 --durations-min=0
   LABELS ckc python host standard
   PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
@@ -649,6 +652,7 @@ endif()
 rocke_library_pytest_entry(rocke_library_sdpa_pytest WORKERS
   TESTS sdpa
   IGNORE sdpa/test_unified_sdpa_numeric.py sdpa/test_dense_sdpa_numeric.py
+         sdpa/test_unified_sdpa_binding.py sdpa/test_dense_sdpa_binding.py
   ARGUMENTS ${_ROCKE_SDPA_PYTEST_ARGS} -v -rs --timeout=30
   LABELS ckc python sdpa host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
@@ -706,9 +710,9 @@ else()
   # The scratch and resource checks compile through comgr and read the code
   # object with llvm-objdump, so the entry takes the compiler environment (as
   # rocke_library_mla_pytest does); with it a missing tool fails rather than
-  # skips. Two compile cases of test_gdn_decode_fused.py take about 30 s each
-  # with the tools on one host core, so the per-test limit is 120 s, keeping
-  # them under half of it.
+  # skips. Two compile cases of test_gdn_decode_fused.py are slow with the
+  # tools on one host core, so this entry's per-test limit is 120 s, which
+  # keeps them under half of it.
   rocke_library_pytest_entry(rocke_library_gdn_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
@@ -732,8 +736,8 @@ endif()
 #   with ROCKE_BUILD_PYBIND=ON provides these modules; otherwise the cases skip.
 #
 # Without its C++ engine a file's cases skip, and rocke_engine_modules_check
-# says why. The GDN/KDA decode case takes about 20 s on one host core (it lowers
-# 341 kernels at four LLVM flavors with each engine), so the per-test limit is
+# says why. The GDN/KDA decode case is slow on one host core (it lowers 341
+# kernels at four LLVM flavors with each engine), so the per-test limit is
 # 120 s. The selector's full grid (its exhaustive items) runs in the
 # comprehensive entry below, registered only where the build makes
 # rocke_engine: anywhere else it would run nothing.
@@ -794,7 +798,7 @@ rocke_library_pytest_entry(rocke_library_attention_biased_mixes_gpu_pytest GPU
   TESTS test_attention_tiled_2d_gfx950_biased_numeric.py::test_modifier_mixes
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # gfx950 additive-bias numeric lane. Its own entry (selected by name, like the
 # one above) so its runtime does not eat into that entry's timeout.
@@ -865,6 +869,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_fmha_mfma_free_stride_numeric.py"
     "sdpa/test_unified_sdpa_numeric.py"
     "sdpa/test_dense_sdpa_numeric.py"
+    "sdpa/test_unified_sdpa_binding.py"
+    "sdpa/test_dense_sdpa_binding.py"
     "test_attn_bf16_d128_ring.py"
     "test_dtype_dispatch.py"
     "test_gdn_decode_gfx950_numeric.py"
@@ -911,15 +917,15 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
   TESTS test_conv_dgrad_correctness.py
   ARGUMENTS -m exhaustive -v -rs
   LABELS ckc python conv gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of
 # test_conv_direct_nongrouped_tf32.py): it compiles and runs a sample of the
-# exact-fp32 sweep grid, 14 subtests (measured wall time on gfx942: about
-# 7 s). Scheduled CI only (the comprehensive tier); the entry above runs the
-# file's fixed cases and its one-binary check.
+# exact-fp32 sweep grid, 14 subtests, in a few seconds on gfx942. Scheduled CI
+# only (the comprehensive tier); the entry above runs the file's fixed cases
+# and its one-binary check.
 rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   TESTS test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_sweep_candidates
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})

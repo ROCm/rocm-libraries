@@ -65,7 +65,9 @@ pytest entry whose tests were all measured (``tests_measured``) and whose
 recorded test times (``test_seconds``) are all within it. A
 tier that runs no GPU entries (quick) fails on an entry registered as GPU work
 (the GPU resource lock or the GPU label), unless ``GPU_ENTRY_ALLOWLIST`` names
-it with its reason.
+it with its reason. Every tier fails on an entry whose CTest ``TIMEOUT`` is over
+``TIMEOUT_CAP_FACTOR`` times its budget, so a hang ends that entry, under its
+own name, well inside the CI step.
 
 ``check`` also prints the projection of each tier in ``SCHEDULED_TIERS``
 (comprehensive), which has no budget yet, and fails on nothing there. Its
@@ -169,6 +171,7 @@ __all__ = [
     "SCHEDULED_TIERS",
     "STEP_LIMIT_SECONDS",
     "TEST_SECONDS_FLOOR",
+    "TIMEOUT_CAP_FACTOR",
     "RegisteredEntry",
     "TierLayout",
     "TierVerdict",
@@ -193,6 +196,7 @@ __all__ = [
     "source_breaches",
     "split_entry_shard_seconds",
     "tier_breaches",
+    "timeout_cap_breaches",
     "untimed_entries",
 ]
 
@@ -203,6 +207,11 @@ ROCKE_ENTRY_PREFIX = "rocke_"
 # CI selects a tier with `-L '^<tier>$' -LE ex_gpu`.
 EXCLUDED_LABEL = "ex_gpu"
 STEP_LIMIT_SECONDS = 1800.0
+# The most CTest TIMEOUT an entry of a CI tier may have is this many times the
+# tier's budget: a hang then ends the entry, named in the CI log, well inside
+# the step, and the shard's other entries still run. The limits of
+# platform/tests/cmake/TestTimeouts.cmake keep to it.
+TIMEOUT_CAP_FACTOR = 2.0
 # A lowered ceiling is the projection rounded up to this many seconds.
 CEILING_STEP_SECONDS = 10
 # `record` keeps the test seconds of the tests at least this slow; the time of
@@ -242,6 +251,13 @@ class TierLayout:
     budget_seconds: float
     item_budget_seconds: float | None = None
     runs_gpu_entries: bool = True
+
+    @property
+    def timeout_cap_seconds(self) -> float:
+        """The most CTest ``TIMEOUT`` an entry of the tier may have:
+        ``TIMEOUT_CAP_FACTOR`` times its budget. Judged for ``CI_TIERS`` only;
+        the budget of a ``SCHEDULED_TIERS`` layout stands in for the step."""
+        return TIMEOUT_CAP_FACTOR * self.budget_seconds
 
     def __post_init__(self) -> None:
         if self.shards < 1 or self.budget_seconds <= 0:
@@ -310,6 +326,7 @@ class RegisteredEntry:
     working_directory: str | None = None
     skip_return_code: int | None = None
     resource_locks: frozenset[str] = frozenset()
+    timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.workers < 1:
@@ -480,6 +497,7 @@ def registered_entries(tests: Iterable[Mapping]) -> list[RegisteredEntry]:
                 working_directory=properties.get("WORKING_DIRECTORY"),
                 skip_return_code=properties.get("SKIP_RETURN_CODE"),
                 resource_locks=frozenset(properties.get("RESOURCE_LOCK", ())),
+                timeout_seconds=properties.get("TIMEOUT"),
             )
         )
     return entries
@@ -844,6 +862,29 @@ def gpu_entry_breaches(
     return found
 
 
+def timeout_cap_breaches(
+    entries: Iterable[RegisteredEntry], tiers: Sequence[TierLayout] = CI_TIERS
+) -> list[str]:
+    """One failure per tier and entry it runs whose CTest ``TIMEOUT`` is over
+    the tier's ``timeout_cap_seconds``. An entry without a ``TIMEOUT`` is not
+    judged here: the configure stops on an installed one (platform/CMakeLists.txt)."""
+    entries = list(entries)
+    found = []
+    for tier in tiers:
+        cap = tier.timeout_cap_seconds
+        found += [
+            f"{tier.label}: {entry.name} has CTest TIMEOUT "
+            f"{entry.timeout_seconds:g} s, over the tier's cap of {cap:g} s "
+            f"({TIMEOUT_CAP_FACTOR:g} x its {tier.budget_seconds:g} s budget); give "
+            "it the limit of its class in platform/tests/cmake/TestTimeouts.cmake"
+            for entry in entries
+            if entry.runs_in(tier)
+            and entry.timeout_seconds is not None
+            and entry.timeout_seconds > cap
+        ]
+    return found
+
+
 def tier_breaches(
     entries: Iterable[RegisteredEntry],
     entry_times: Mapping[str, Mapping],
@@ -852,7 +893,8 @@ def tier_breaches(
 ) -> list[str]:
     """Every failure of the tiers' rules, as ``check`` reports them: an entry a
     tier runs with no time (:func:`untimed_entries`), an item over its tier's
-    item budget (:func:`item_budget_breaches`), a GPU entry in a tier that runs
+    item budget (:func:`item_budget_breaches`), a CTest ``TIMEOUT`` over the
+    tier's cap (:func:`timeout_cap_breaches`), a GPU entry in a tier that runs
     none (:func:`gpu_entry_breaches`), an allowlist that is not one entry with
     a reason (:func:`gpu_allowlist_breaches`), a ceiling that holds nothing
     (:func:`ceiling_breaches`) and each shard over its limits
@@ -863,6 +905,7 @@ def tier_breaches(
         *untimed_entries(entries, entry_times, tiers),
         *ceiling_breaches(entry_times, tiers),
         *item_budget_breaches(entries, entry_times, tiers),
+        *timeout_cap_breaches(entries, tiers),
         *gpu_entry_breaches(entries, tiers),
         *gpu_allowlist_breaches(),
         *(breach for verdict in verdicts for breach in verdict.breaches()),

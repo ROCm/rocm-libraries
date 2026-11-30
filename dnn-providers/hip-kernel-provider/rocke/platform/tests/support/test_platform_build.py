@@ -91,18 +91,24 @@ def test_an_unconfigured_tree_has_no_cache_entries(tmp_path):
 @pytest.fixture
 def two_target_tree(tmp_path):
     """A configured project whose default target builds two stamp files, each
-    by its own target."""
-    source = tmp_path / "source"
-    source.mkdir()
+    by its own target.
+
+    The project sits in a directory whose name holds a ``$``, as the temporary
+    directory of a Windows service account does (``pytest-of-<host>$``): its
+    commands are VERBATIM, so CMake escapes the build path for the shell and
+    for Ninja, which reads an unescaped ``$`` as a variable or a syntax error."""
+    project = tmp_path / "account$"
+    source = project / "source"
+    source.mkdir(parents=True)
     (source / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.16)\n"
         "project(build_demo LANGUAGES NONE)\n"
         "foreach(name first second)\n"
         "  add_custom_target(${name} ALL COMMAND ${CMAKE_COMMAND} -E touch "
-        "${CMAKE_BINARY_DIR}/${name}.stamp)\n"
+        "${CMAKE_BINARY_DIR}/${name}.stamp VERBATIM)\n"
         "endforeach()\n"
     )
-    build = tmp_path / "build"
+    build = project / "build"
     generator = ninja_generator_or_skip(build)
     subprocess.run(
         ["cmake", "-S", str(source), "-B", str(build), *generator],

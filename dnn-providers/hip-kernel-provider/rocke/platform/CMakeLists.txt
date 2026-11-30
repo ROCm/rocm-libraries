@@ -196,10 +196,14 @@ set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-worker
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
 # filter leaves out the tests marked gpu, which launch GPU work;
-# rocke_platform_gpu_pytest runs them, with the same per-test limit.
+# rocke_platform_gpu_pytest runs them, with the same per-test limit. Like the
+# GPU entries, each part loads rocke.tests.item_time_limit, so a test that
+# declares its slowest measured CI time (the rocke_measured_seconds mark, e.g.
+# a host compile on Windows) raises its own limit and no other.
 set(_ROCKE_PLATFORM_PYTEST_MARKERS "not integration and not gpu")
 set(_ROCKE_PLATFORM_PYTEST_GPU_MARKERS "gpu and not integration")
 set(_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT "--timeout=60")
+set(_ROCKE_PLATFORM_PYTEST_ITEM_TIME_LIMIT_PLUGIN -p rocke.tests.item_time_limit)
 
 # Return the installed-CTestTestfile text that registers rocke_pytest_<part>,
 # one part of the platform pytest suite. The remaining arguments are the part's
@@ -217,6 +221,7 @@ function(rocke_platform_pytest_entry out_var part)
   rocke_installed_pytest_entry(_entry "rocke_pytest_${part}" WORKERS
     ARGUMENTS ${_pytest_argument_list}
               -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+              ${_ROCKE_PLATFORM_PYTEST_ITEM_TIME_LIMIT_PLUGIN}
     LABELS ckc python standard
     ENVIRONMENT "\${_rocke_platform_pytest_environment}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
@@ -477,6 +482,8 @@ set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
 # C++ test targets are orchestrated from tests/CMakeLists.txt and registered in
 # concern-owned tests/cmake/*.cmake fragments.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+  # Home of parity_stdio.h, which every native parity emitter includes.
+  set(ROCKE_PARITY_STDIO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/parity")
   add_subdirectory(tests)
 endif()
 
@@ -808,7 +815,7 @@ if(ROCKE_INSTALL_TESTS)
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(${_test_target} \"${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}\")\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+           "set_tests_properties(${_test_target} PROPERTIES LABELS \"ckc;unit;host;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
   endforeach()
 
   if(ROCKE_INSTALL_PYTHON_TESTS)
@@ -841,7 +848,7 @@ if(ROCKE_INSTALL_TESTS)
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_python_import_smoke python \"${ROCKE_TEST_CTEST_REL}rocke_installed_smoke.py\")\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "set_tests_properties(rocke_python_import_smoke PROPERTIES LABELS \"ckc;python;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+           "set_tests_properties(rocke_python_import_smoke PROPERTIES LABELS \"ckc;python;standard\" TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
 
     # The engine modules and the shared engine the build made load from the
     # installed tree, and lower_kernel_to_llvm lowers through the C++ engine:
@@ -849,14 +856,20 @@ if(ROCKE_INSTALL_TESTS)
     # skips and the run stays green. It skips (exit 77) with the marker's
     # reasons when the build made neither. Not a pytest entry, so it runs whole
     # on every CI shard; it costs about a second. With the import smoke it is
-    # the quick tier's packaging check (TESTING.md, section 5.0.3).
-    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_engine_modules_check python -m rocke.tests.engine_modules \"${ROCKE_TEST_CTEST_REL}tests/rocke_engine_modules.json\")\n"
-           "set_tests_properties(rocke_engine_modules_check PROPERTIES\n"
-           "  LABELS \"ckc;python;host;standard\"\n"
-           "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
-           "  SKIP_RETURN_CODE 77\n"
-           "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+    # the quick tier's packaging check (TESTING.md, section 5.0.3). Not
+    # registered on Windows: provider builds there make neither the shared
+    # engine nor the engine modules, so it could only skip.
+    if(WIN32)
+      message(STATUS "rocKE: rocke_engine_modules_check not registered on Windows (no C++ engine; see comment above)")
+    else()
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "add_test(rocke_engine_modules_check python -m rocke.tests.engine_modules \"${ROCKE_TEST_CTEST_REL}tests/rocke_engine_modules.json\")\n"
+             "set_tests_properties(rocke_engine_modules_check PROPERTIES\n"
+             "  LABELS \"ckc;python;host;standard\"\n"
+             "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
+             "  SKIP_RETURN_CODE 77\n"
+             "  TIMEOUT ${ROCKE_TEST_TIMEOUT_QUICK})\n")
+    endif()
 
     # Each CI shard compares the HIP emitter configurations it owns
     # (rocke.tests.ci_shard, imported from the installed package); without the
@@ -1212,7 +1225,7 @@ if(ROCKE_INSTALL_TESTS)
         ARGUMENTS ${_rocke_package_pytest_options} -m "not gpu"
         LABELS ckc python
         ENVIRONMENT "PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}"
-        TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
+        TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
       rocke_installed_pytest_entry(_rocke_pytest_entry rocke_tiling_gpu_pytest
         PYTEST_CONFIG "${_rocke_package_pytest_config}" GPU_OWN_TEST_LIMIT COMPILER_TOOLS

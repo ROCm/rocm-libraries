@@ -100,8 +100,9 @@ def topleft_scenarios() -> list[Scenario]:
         tl("sliding_window", [(300, 1024), (500, 200), (256, 256)], sliding_window=64),
         tl("alibi", mixed, use_alibi=True),
         tl("qq_bias", mixed, use_qq_bias=True, qq_bias_stride_0=1024),
-        # ALiBi + sliding window together is NOT covered: that combination already
-        # yields NaN/wrong rows at bottom-right on the unmodified 2D kernel.
+        # The window leaves the late rows of the (700, 200) sequence no key, so this
+        # also checks that ALiBi keeps those rows zero rather than NaN.
+        tl("alibi_sliding_window", mixed, sliding_window=64, use_alibi=True),
         tl("decode_q1", [(1, 1024), (1, 4096), (1, 33)]),
         # D256 bf16 decode cohort (``attention_d256_decode`` candidate).
         tl(

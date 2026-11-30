@@ -120,10 +120,25 @@ def test_a_cpu_quota_caps_the_count(tmp_path, files):
 )
 def test_a_fractional_quota_rounds_down(tmp_path, monkeypatch, files):
     """Two and a half CPUs allow two workers, as in the descriptor packer's pool:
-    a third would oversubscribe the quota."""
-    monkeypatch.setattr(host_cpus.os, "sched_getaffinity", lambda _pid: set(range(8)))
+    a third would oversubscribe the quota.
+
+    The quota files are read on every OS, so this runs on every OS; the
+    affinity is fixed wider than the quota, and created where the OS has none
+    (Windows), so only the quota decides."""
+    monkeypatch.setattr(
+        host_cpus.os, "sched_getaffinity", lambda _pid: set(range(8)), raising=False
+    )
     monkeypatch.setattr(host_cpus.os, "cpu_count", lambda: 64)
     assert host_cpus.available_cpus(*_cgroup_root(tmp_path, files)) == 2
+
+
+def test_a_quota_decides_where_the_os_reports_no_affinity(tmp_path, monkeypatch):
+    """Windows has no ``os.sched_getaffinity``: the quota and the CPU count
+    still decide, and the missing call is not an error."""
+    monkeypatch.delattr(host_cpus.os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(host_cpus.os, "cpu_count", lambda: 64)
+    root = _cgroup_root(tmp_path, {"cpu.max": "250000 100000"})
+    assert host_cpus.available_cpus(*root) == 2
 
 
 def test_a_fractional_quota_still_leaves_one_cpu(tmp_path):

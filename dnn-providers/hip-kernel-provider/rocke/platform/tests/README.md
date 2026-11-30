@@ -326,10 +326,10 @@ every row, naming the difference, as its `rocke.tests.pending_lanes` record says
 and the session ends with exit 77, which the installed entry reports as a skip; the
 source runner reports `INCOMPLETE`, never plain `GREEN`, or a failure when passed
 `--require-compiler-gate`. The two counted gates share the
-`rocke_counted_sync_gate` CTest resource lock. The installed compiler gate forces
-required mode for the rest: a toolchain query that fails, a reference comgr without
-a gate arch, or a missing `llvm-objdump` fails once at preflight. The source runner
-treats those as an optional skip unless passed `--require-compiler-gate`.
+`rocke_counted_sync_gate` CTest resource lock. A broken toolchain fails the gate
+once at preflight, in the installed entry and the source runner alike: a toolchain
+query that fails, a reference comgr without a gate arch, or a missing
+`llvm-objdump`.
 See [TESTING.md §5.0.1](../../TESTING.md#501-unit-discovery-versus-explicit-resource-gates)
 for the reusable placement contract.
 
