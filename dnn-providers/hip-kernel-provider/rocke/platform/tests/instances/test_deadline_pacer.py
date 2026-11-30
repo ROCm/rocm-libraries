@@ -4,6 +4,8 @@
 over a run of MFMA chunks (each chunk's share, deadlines, dependencies, the
 first chunk a unit may go in, and trans units)."""
 
+import pytest
+
 from rocke.helpers.schedule import DeadlinePacer
 
 
@@ -168,3 +170,20 @@ def test_deadline_pacer_drain_emits_unplaced_trans_units():
     pacer.drain("test units")
     assert pacer.trans_left() == 0
     assert log == ["exp_a", "exp_b"]
+
+
+def test_deadline_pacer_places_a_due_unit_after_a_placed_one():
+    """A unit at its deadline goes in even when the chunk already holds a unit and
+    its cost overflows the share (20 / 4 = 5 cycles here): both are due in chunk 0."""
+    pacer, log = _pacer(4, [("small", 4, 0, []), ("big", 16, 0, [])])
+    assert pacer.fill(0) == [0, 1]
+    assert log == ["small", "big"]
+
+
+def test_deadline_pacer_drain_raises_on_a_dependency_cycle():
+    """drain() raises, naming the units, when a dependency cycle leaves them unplaced."""
+    pacer = DeadlinePacer(1)
+    pacer.add(4, 0, [1], lambda: None)  # depends on the next unit
+    pacer.add(4, 0, [0], lambda: None)
+    with pytest.raises(AssertionError, match="unscheduled cycle units"):
+        pacer.drain("cycle units")

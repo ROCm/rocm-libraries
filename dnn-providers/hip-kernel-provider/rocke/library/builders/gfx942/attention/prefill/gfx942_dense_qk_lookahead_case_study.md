@@ -463,13 +463,17 @@ Harness:
 Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
+The runs used the sources of commit `e38bd566a6e`. The later refactor
+(`8a1f387fbb5`: the unit scheduler moved to `rocke.helpers.schedule`, one P-pack
+helper, one persist-decode hook) changes the kernel and spec source text but not
+the generated IR: the gfx942 dense golden passes unchanged.
 
 ### Benchmark environment and provenance
 
 | Component | Configuration |
 | :--- | :--- |
 | Hardware target | gfx942, 304 CUs |
-| Kernel source SHA-256 | `6b6c91eef0dd9c84c66f8fd07973e173aaaf3ab00cb9a0b2f023ce12feaffad2` |
+| Kernel source SHA-256 | `6b6c91eef0dd9c84c66f8fd07973e173aaaf3ab00cb9a0b2f023ce12feaffad2` (at `e38bd566a6e`; same IR at `8a1f387fbb5`) |
 | Benchmark harness SHA-256 | `0b1bdde3a98a91e8e022c2d940b2f3cf8698a22c4d5a98018ae65046d6dece05` |
 | ROCm stack | 10.0.0 |
 | HIP | `7.15.26333` |
