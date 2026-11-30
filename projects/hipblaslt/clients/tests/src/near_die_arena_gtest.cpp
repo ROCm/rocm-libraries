@@ -10,6 +10,13 @@
 // PR run does not: the allocation is 64 GiB + 2 MiB, and it is skipped unless the
 // GPU is gfx950 chip 0x75a0 or 0x75a3, the driver is amdgpu 6.19 or newer, and less
 // than 2 GiB of device memory is in use.
+//
+// NearDieTransform_pre_checkin feeds the GEMM the operands hipblasLtMatrixTransform
+// places, in ordinary allocations. It allocates 3860 MiB of device memory: the
+// placed A, B and A scales (2052, 1028 and 92 MiB), their sources (192, 192 and
+// 8 MiB), B's scales (8 MiB), D (32 MiB) and the workspace (256 MiB). The images
+// makeImages returns hold 6004 MiB of host memory. The test skips on the same device
+// and driver conditions.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -114,17 +121,16 @@ namespace
         return hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice) == hipSuccess;
     }
 
-    // Skips unless this device and driver select the near-die kernels and the contiguous
-    // allocation succeeds. GTEST_SKIP and ASSERT_* return from here only, so the caller must
-    // return when IsSkipped() or HasFatalFailure().
-    void openArena(Arena& arena, int& chip)
+    // Skips unless this device and driver select the near-die kernels. GTEST_SKIP and
+    // ASSERT_* return from here only, so the caller must return when IsSkipped() or
+    // HasFatalFailure().
+    void requireNearDie(hipDeviceProp_t& prop, int& chip)
     {
         int count = 0;
         if(hipGetDeviceCount(&count) != hipSuccess || count < 1)
             GTEST_SKIP() << "No GPU available";
         int device = 0;
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
-        hipDeviceProp_t prop{};
         ASSERT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
         if(std::string(prop.gcnArchName).rfind("gfx950", 0) != 0)
             GTEST_SKIP() << "The near-die kernels are registered for gfx950 only";
@@ -133,6 +139,15 @@ namespace
             GTEST_SKIP() << "The near-die kernels are registered for chips 0x75a0 and 0x75a3 only";
         if(!TensileLite::hip::page24RuleHolds(TensileLite::hip::amdgpuModuleVersion()))
             GTEST_SKIP() << "The near-die kernels are selected on amdgpu 6.19 and newer";
+    }
+
+    // Skips as requireNearDie does, and unless the contiguous allocation succeeds.
+    void openArena(Arena& arena, int& chip)
+    {
+        hipDeviceProp_t prop{};
+        requireNearDie(prop, chip);
+        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return;
         int64_t const used = vramUsed(prop);
         if(used < 0)
             GTEST_SKIP() << "Could not read device memory in use";
@@ -418,6 +433,111 @@ namespace
         // bf16 keeps about three decimal digits, so a long fp32 sum still fits.
         EXPECT_LT(maxRel, 1e-2) << typeName << " " << kernel << " max relative error " << maxRel;
     }
+
+    // One hipblasLtMatrixTransform from `src` in order `from` to `dst` in order `to`, both
+    // 4096 columns of `m` packed rows, and `expected`, the host image `dst` must then hold.
+    struct Placement
+    {
+        char const*                 what;
+        hipDataType                 type;
+        uint64_t                    m;
+        hipblasLtOrder_t            from;
+        hipblasLtOrder_t            to;
+        int32_t                     scaleMode;
+        void const*                 src;
+        void*                       dst;
+        std::vector<uint8_t> const* expected;
+    };
+
+    // The descriptor and the layouts a client passes to hipblasLtMatrixTransform for p.
+    struct TransformArgs
+    {
+        hipblasLtMatrixTransformDesc_t desc = nullptr;
+        hipblasLtMatrixLayout_t        from = nullptr;
+        hipblasLtMatrixLayout_t        to   = nullptr;
+
+        explicit TransformArgs(Placement const& p)
+        {
+            EXPECT_EQ(hipblasLtMatrixTransformDescCreate(&desc, HIP_R_32F), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixTransformDescSetAttribute(
+                          desc,
+                          HIPBLASLT_MATRIX_TRANSFORM_DESC_C_SCALE_MODE_EXT,
+                          &p.scaleMode,
+                          sizeof(p.scaleMode)),
+                      HIPBLAS_STATUS_SUCCESS);
+            from = layout(p, p.from);
+            to   = layout(p, p.to);
+        }
+
+        ~TransformArgs()
+        {
+            EXPECT_EQ(hipblasLtMatrixLayoutDestroy(from), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutDestroy(to), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixTransformDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
+        }
+
+        static hipblasLtMatrixLayout_t layout(Placement const& p, hipblasLtOrder_t order)
+        {
+            hipblasLtMatrixLayout_t l{};
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, p.type, p.m, kM, static_cast<int64_t>(p.m)),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                          l, HIPBLASLT_MATRIX_LAYOUT_ORDER, &order, sizeof(order)),
+                      HIPBLAS_STATUS_SUCCESS);
+            return l;
+        }
+    };
+
+    // The descriptor and the layouts a client passes to hipblasLtMatmul for the near-die
+    // GEMM: transposed A in order 107 with scale mode 1020, B in order 108 with scale mode
+    // 1018, bf16 D.
+    struct NearDieMatmulArgs
+    {
+        hipblasLtMatmulDesc_t   desc = nullptr;
+        hipblasLtMatrixLayout_t a    = nullptr;
+        hipblasLtMatrixLayout_t b    = nullptr;
+        hipblasLtMatrixLayout_t d    = nullptr;
+
+        NearDieMatmulArgs(void* scaleA, void* scaleB)
+        {
+            EXPECT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            auto set = [&](hipblasLtMatmulDescAttributes_t attr, auto const& value) {
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc, attr, &value, sizeof(value)),
+                          HIPBLAS_STATUS_SUCCESS);
+            };
+            set(HIPBLASLT_MATMUL_DESC_TRANSA, HIPBLAS_OP_T);
+            set(HIPBLASLT_MATMUL_DESC_TRANSB, HIPBLAS_OP_N);
+            set(HIPBLASLT_MATMUL_DESC_A_SCALE_MODE,
+                HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT);
+            set(HIPBLASLT_MATMUL_DESC_B_SCALE_MODE,
+                HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
+            set(HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, scaleA);
+            set(HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER, scaleB);
+            a = layout(HIP_R_6F_E2M3, kK, kM, HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_EXT);
+            b = layout(HIP_R_6F_E2M3, kK, kN, HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_SPLIT_EXT);
+            d = layout(HIP_R_16BF, kM, kN, HIPBLASLT_ORDER_COL);
+        }
+
+        ~NearDieMatmulArgs()
+        {
+            for(auto* l : {a, b, d})
+                EXPECT_EQ(hipblasLtMatrixLayoutDestroy(l), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatmulDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
+        }
+
+        static hipblasLtMatrixLayout_t
+            layout(hipDataType type, int64_t rows, int64_t cols, hipblasLtOrder_t order)
+        {
+            hipblasLtMatrixLayout_t l{};
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, type, rows, cols, rows),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                          l, HIPBLASLT_MATRIX_LAYOUT_ORDER, &order, sizeof(order)),
+                      HIPBLAS_STATUS_SUCCESS);
+            return l;
+        }
+    };
 } // namespace
 
 // One launch is enough: the check is that the contiguous allocation and an
@@ -718,4 +838,133 @@ TEST(stress_near_die_arena, KernelTimes)
         checkSample(typeName, "16-byte", images.refA, images.refB, planar.d);
         checkSample(typeName, "near-die", images.refA, images.refB, near.d);
     }
+}
+
+// The client sequence: hipblasLtMatrixTransform places A (order 107), B (order 108) and A's
+// scales (scale mode 1020) from the 48-byte tiles and the 128x4 scales, and hipblasLtMatmul
+// then multiplies the buffers it wrote. Each placed buffer must equal the mx_tile128x4 host
+// image byte for byte, and D must match the dot product of the unplaced values.
+TEST(NearDieTransform_pre_checkin, GemmReadsTheTransformOutput)
+{
+    hipDeviceProp_t prop{};
+    int             chip = 0;
+    requireNearDie(prop, chip);
+    if(IsSkipped() || HasFatalFailure())
+        return;
+
+    Images const images = makeImages(HIP_R_6F_E2M3);
+
+    Owned owned;
+    void* tiledA  = owned.alloc(images.groupedA.size());
+    void* tiledB  = owned.alloc(images.groupedB.size());
+    void* tiledSA = owned.alloc(images.groupedScaleA.size());
+    void* scaleB  = owned.alloc(images.scaleB.size());
+    void* nearA   = owned.alloc(images.nearA.size());
+    void* nearB   = owned.alloc(images.nearB.size());
+    void* nearSA  = owned.alloc(images.nearScaleA.size());
+    void* d       = owned.alloc(static_cast<size_t>(kM * kN) * sizeof(uint16_t));
+    void* ws      = owned.alloc(kWorkspace);
+    if(!tiledA || !tiledB || !tiledSA || !scaleB || !nearA || !nearB || !nearSA || !d || !ws)
+        GTEST_SKIP() << "A device allocation failed";
+    ASSERT_TRUE(upload(tiledA, images.groupedA.data(), images.groupedA.size()));
+    ASSERT_TRUE(upload(tiledB, images.groupedB.data(), images.groupedB.size()));
+    ASSERT_TRUE(upload(tiledSA, images.groupedScaleA.data(), images.groupedScaleA.size()));
+    ASSERT_TRUE(upload(scaleB, images.scaleB.data(), images.scaleB.size()));
+
+    hipblasLtHandle_t handle = nullptr;
+    hipStream_t       stream = nullptr;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+    Guard guard{handle, stream};
+
+    auto const      placedScale  = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT;
+    auto const      scalar       = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
+    auto const      p48          = HIPBLASLT_ORDER_COL256_R128_P48_EXT;
+    Placement const placements[] = {
+        {"A, order 107",
+         HIP_R_6F_E2M3,
+         kK,
+         p48,
+         HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_EXT,
+         scalar,
+         tiledA,
+         nearA,
+         &images.nearA},
+        {"B, order 108",
+         HIP_R_6F_E2M3,
+         kK,
+         p48,
+         HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_SPLIT_EXT,
+         scalar,
+         tiledB,
+         nearB,
+         &images.nearB},
+        {"A scales, scale mode 1020",
+         HIP_R_8F_UE8M0,
+         kKBlocks,
+         HIPBLASLT_ORDER_COL,
+         HIPBLASLT_ORDER_COL,
+         placedScale,
+         tiledSA,
+         nearSA,
+         &images.nearScaleA},
+    };
+    std::vector<uint8_t> placed;
+    for(Placement const& p : placements)
+    {
+        // The host image is zero where nothing is placed.
+        ASSERT_EQ(hipMemsetAsync(p.dst, 0, p.expected->size(), stream), hipSuccess);
+        // The client rearranges one ordinary MXFP6 operand, or A's scales, into the layout
+        // the near-die GEMM reads.
+        TransformArgs const   args(p);
+        hipblasStatus_t const status = hipblasLtMatrixTransform(handle,
+                                                                args.desc,
+                                                                nullptr,
+                                                                p.src,
+                                                                args.from,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                p.dst,
+                                                                args.to,
+                                                                stream);
+        ASSERT_EQ(status, HIPBLAS_STATUS_SUCCESS) << p.what;
+        ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+        placed.resize(p.expected->size());
+        ASSERT_EQ(hipMemcpy(placed.data(), p.dst, placed.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        auto const first = static_cast<size_t>(
+            std::mismatch(placed.begin(), placed.end(), p.expected->begin()).first
+            - placed.begin());
+        EXPECT_EQ(first, placed.size()) << p.what << ": first byte that differs from mx_tile128x4";
+    }
+    placed = {};
+
+    // The client multiplies the buffers the transform wrote: A, B and A's scales. With no
+    // algo, hipblasLtMatmul picks the kernel for beta 0 itself.
+    NearDieMatmulArgs const args(nearSA, scaleB);
+    float const             alpha = 1.f;
+    float const             beta  = 0.f;
+    ASSERT_EQ(hipblasLtMatmul(handle,
+                              args.desc,
+                              &alpha,
+                              nearA,
+                              args.a,
+                              nearB,
+                              args.b,
+                              &beta,
+                              d,
+                              args.d,
+                              d,
+                              args.d,
+                              nullptr,
+                              ws,
+                              kWorkspace,
+                              stream),
+              HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    std::vector<uint16_t> result(static_cast<size_t>(kM * kN));
+    ASSERT_EQ(hipMemcpy(result.data(), d, result.size() * sizeof(uint16_t), hipMemcpyDeviceToHost),
+              hipSuccess);
+    checkSample("f6_r", "near-die, transformed", images.refA, images.refB, result);
 }
