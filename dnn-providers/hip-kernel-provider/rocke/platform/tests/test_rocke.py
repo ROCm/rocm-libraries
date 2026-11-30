@@ -786,9 +786,8 @@ class TestHelpers(unittest.TestCase):
 
     def test_warp_grid_m_origin_i64_widens_the_same_block_id(self):
         """block_m_off_i64 is block_m_off's product, in i64, from the same
-        block-id read (plan section 3 item 1: addr64's tile origin must not
-        re-derive the M-axis block id via a second, possibly divergent
-        read)."""
+        block-id read: addr64's tile origin must not re-derive the M-axis
+        block id via a second, possibly divergent read."""
         b = IRBuilder("check_grid_addr64")
         grid = WarpGrid(
             tile_m=128,
@@ -8795,10 +8794,10 @@ class TestCShuffleEpilogueSmoke(unittest.TestCase):
 @arch_specific(("gfx950",), reason=_LABEL_ONLY)
 class TestEpilogueAddr64Origin(unittest.TestCase):
     """``m_origin_i64`` on ``DirectEpilogue.store`` / ``CShuffleEpilogue.store``:
-    the large-tensor (``addr64``) tile-origin path (plan section 3). Confirms
-    the default (``None``) path is untouched and the opt-in path emits the
-    expected i64 zext/add/icmp bounds check with no reference to
-    ``grid.block_m_off`` in the local delta.
+    the large-tensor (``addr64``) tile-origin path. Confirms the default
+    (``None``) path is untouched and the opt-in path emits the expected i64
+    zext/add/icmp bounds check with no reference to ``grid.block_m_off`` in
+    the local delta.
     """
 
     arch = "gfx950"

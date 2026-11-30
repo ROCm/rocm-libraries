@@ -364,9 +364,11 @@ class ImplicitGemmConvSpec:
     split_k_cluster: int = 0
 
     # Large-tensor forward addressing (64-bit tile origin + i32 per-lane
-    # delta, no magic division on the M decode). Phase 0 only --
-    # no builder reads this yet, so ``validate()`` refuses ``True`` rather
-    # than silently building the plain i32 kernel under a tagged name.
+    # delta, no magic division on the M decode). Fwd, 2D, MFMA,
+    # non-split, non-grouped, non-merged, non-pointwise, no chiplet
+    # swizzle only -- ``validate()`` refuses every other combination --
+    # and the Python engine only: no C++ mirror yet, so this is excluded
+    # from the byte-identity parity family until one lands.
     addr64: bool = False
 
     @property
@@ -498,19 +500,44 @@ class ImplicitGemmConvSpec:
             if self.problem.is_3d:
                 raise ValueError("addr64 does not yet support is_3d (Phase 1 slice A)")
             if self.split_k > 1 or self.split_k_cluster > 0:
-                raise ValueError("addr64 does not yet support split-K (Phase 1 slice A)")
+                raise ValueError(
+                    "addr64 does not yet support split-K (Phase 1 slice A)"
+                )
             if self.group_merge > 1:
-                raise ValueError("addr64 does not yet support group_merge (Phase 1 slice A)")
+                raise ValueError(
+                    "addr64 does not yet support group_merge (Phase 1 slice A)"
+                )
             if self.problem.groups > 1:
-                raise ValueError("addr64 does not yet support grouped conv (Phase 1 slice A)")
+                raise ValueError(
+                    "addr64 does not yet support grouped conv (Phase 1 slice A)"
+                )
             if self.problem.is_pointwise:
-                raise ValueError("addr64 does not yet support is_pointwise (Phase 1 slice A)")
+                raise ValueError(
+                    "addr64 does not yet support is_pointwise (Phase 1 slice A)"
+                )
             if self.chiplet_swizzle:
                 raise ValueError(
                     "addr64 does not yet support chiplet_swizzle (Phase 1 slice A)"
                 )
             if self.pipeline == "wavelet":
                 raise ValueError("addr64 does not yet support the wavelet pipeline")
+            # make_a_descriptor_addr64/make_d_descriptor_addr64 drop "n" and
+            # decode hi/wo absolutely against an i64 origin that only carries
+            # n0's contribution -- a tile whose M-range crosses from image n0
+            # into n0+1 would read/write through the wrong image for every
+            # lane past the crossing. With N==1 there is no n0+1 to cross
+            # into; otherwise every tile must land inside a single image, so
+            # Ho*Wo must be an exact multiple of tile_m.
+            if (
+                self.problem.N > 1
+                and (self.problem.Ho * self.problem.Wo) % self.tile_m != 0
+            ):
+                raise ValueError(
+                    f"addr64 tiles may not cross an image boundary: need N==1 "
+                    f"or Ho*Wo % tile_m == 0 (Phase 1 slice A); got N="
+                    f"{self.problem.N}, Ho*Wo={self.problem.Ho * self.problem.Wo}, "
+                    f"tile_m={self.tile_m}"
+                )
         # ``ImplicitGemmConvSpec.groups`` (the legacy P86 field) must not
         # contradict the authoritative ``problem.groups``. The kernel body reads
         # the problem's grouping; the spec field is kept for back-compat and, if
@@ -1442,7 +1469,7 @@ def _build_implicit_gemm_conv_impl(
         "D", PtrType(ir_dtype_d, "global"), noalias=True, writeonly=True, align=16
     )
     extra_context = extra_params(b) if extra_params is not None else None
-    # addr64 (large-tensor forward addressing, plan section 4): the byte
+    # addr64 (large-tensor forward addressing): the byte
     # triple widens to i64. Every other kernarg kind this builder declares
     # directly (as opposed to through emit_param_block below) stays i32.
     _bytes_kind = I64 if spec.addr64 else I32
@@ -1636,7 +1663,7 @@ def _build_implicit_gemm_conv_impl(
         block_m_off_v = grid.block_m_off
         block_n_off_v = grid.block_n_off
 
-    # addr64 (large-tensor forward addressing, plan section 3): decode the
+    # addr64 (large-tensor forward addressing): decode the
     # tile's i64 origin once per workgroup from grid.block_m_off_i64 (see
     # WarpGrid.bind(m_origin_i64=True) above). validate() keeps addr64 off
     # the chiplet_swizzle / split / grouped / 3-D / pointwise paths, so this
@@ -1772,7 +1799,7 @@ def _build_implicit_gemm_conv_impl(
         # p_B_stride_k is i64 under the addr64 ABI (the byte triple's
         # sibling strides widen together), but B's descriptor still does
         # i32 arithmetic (its footprint is bounded by the filter size,
-        # never by N -- plan section 3), so narrow it back for this call.
+        # never by N), so narrow it back for this call.
         _b_params = dict(params, p_B_stride_k=b.trunc(params["p_B_stride_k"], I32))
         B_desc = make_b_descriptor_dynamic(b, _b_params, is_3d=False)
         _c_M_ir = _c_C_ir = _c_K_ir = _always_valid = None
@@ -1799,8 +1826,8 @@ def _build_implicit_gemm_conv_impl(
     # addr64: A/D route through make_tile_buffer_resource instead, with an
     # i64 tile origin (n0 * stride_n -- see addr64_a_origin_bytes /
     # addr64_d_origin_bytes) folded into the pointer, since A_bytes/D_bytes
-    # and the strides are i64 under this ABI. B is unaffected (plan section
-    # 3: its footprint is bounded by the filter size, never by N).
+    # and the strides are i64 under this ABI. B is unaffected: its footprint
+    # is bounded by the filter size, never by N.
     if spec.addr64:
         _a_elem_bytes = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}.get(
             spec.data.dtype_a, 2
@@ -1815,8 +1842,8 @@ def _build_implicit_gemm_conv_impl(
         )
     else:
         a_buf_rsrc = make_buffer_resource(b, A, num_bytes=A_bytes)
-    # B's footprint is always small (bounded by the filter size, never by N
-    # -- plan section 3), so its buffer resource stays i32 even under
+    # B's footprint is always small (bounded by the filter size, never by N),
+    # so its buffer resource stays i32 even under
     # addr64, where B_bytes is an i64 kernarg (the ABI widens the whole
     # byte triple together, but only A/D route through an i64 origin).
     b_buf_rsrc = make_buffer_resource(
@@ -2409,7 +2436,9 @@ def _build_implicit_gemm_conv_impl(
             return b_.add(b_.mul(m_val, p_kpg), n_val), _always_valid_d
 
     elif spec.addr64:
-        D_desc = make_d_descriptor_addr64(b, params, origin_coords=_addr64_origin_coords)
+        D_desc = make_d_descriptor_addr64(
+            b, params, origin_coords=_addr64_origin_coords
+        )
         _k_out_grp_base = None
 
         def d_addr(b_: IRBuilder, m_val: Value, n_val: Value):

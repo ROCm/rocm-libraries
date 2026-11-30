@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 
-from rocke.core import GemmLowerResult, import_engine, lower_family, name_of
+from rocke.core import GemmLowerResult, import_engine, lower_family, name_of, resolve_backend
+from rocke.core.backend import BACKEND_PYTHON
 from rocke.core.codegen_policy import scheduler_strategy_reason
 
 #: The extension that binds the conv families' C++ mirrors.
@@ -657,6 +658,16 @@ def lower_conv_implicit_gemm(
     want_ir: bool = False,
 ) -> GemmLowerResult:
     """Lower an :class:`ImplicitGemmConvSpec`."""
+    if spec.addr64 and resolve_backend(backend) != BACKEND_PYTHON:
+        # ImplicitGemmConvSpec.validate()'s KNOWN GAP: the addr64 path has no
+        # C++ mirror yet, so conv_implicit_gemm_spec_to_dict() cannot describe
+        # it to the C++ engine. Silently building the plain i32 kernel there
+        # instead (as `cpp`/`both` would otherwise do, since the dict drops
+        # spec.addr64) would either report a false byte-identity diff or ship
+        # the wrong kernel, so refuse rather than guess.
+        raise NotImplementedError(
+            "addr64 has no C++ engine mirror yet; use backend='python'"
+        )
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv

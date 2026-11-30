@@ -171,7 +171,9 @@ def _fwd_arg_names(
     return out
 
 
-def conv_fwd_problem_block(*, is_3d: bool = False, addr64: bool = False) -> List[ArgSpec]:
+def conv_fwd_problem_block(
+    *, is_3d: bool = False, addr64: bool = False
+) -> List[ArgSpec]:
     """The forward AOT problem block on its own, without the leading pointers.
 
     A fused kernel that embeds the forward conv body (``deep_fused_conv_pool``)
@@ -375,7 +377,9 @@ def conv_arg_names(
     if addr64 and direction != "fwd":
         raise ValueError(f"addr64 is a fwd-only variant (got direction={direction!r})")
     if addr64 and is_3d:
-        raise ValueError("addr64 does not yet support is_3d (Phase 1 slice A is 2D only)")
+        raise ValueError(
+            "addr64 does not yet support is_3d (Phase 1 slice A is 2D only)"
+        )
     if direction == "fwd":
         return _fwd_arg_names(is_3d=is_3d, split_k=two_stage, addr64=addr64)
     if direction == "wgrad":

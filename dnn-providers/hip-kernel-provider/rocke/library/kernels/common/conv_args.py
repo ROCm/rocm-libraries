@@ -764,6 +764,23 @@ class ConvArgs:
             )
         if addr64 and (split_k != 1 or ws_ptr is not None or streamk is not None):
             raise ValueError("addr64 does not yet support split-K or stream-K")
+        if (
+            addr64
+            and self.geom.N > 1
+            and (self.geom.Ho * self.geom.Wo) % self.tile_m != 0
+        ):
+            # addr64's A/D descriptors exclude "n" and decode hi/wo absolutely
+            # against an i64 origin that only carries n0 -- a tile crossing
+            # from image n0 into n0+1 would read/write through the wrong
+            # image. A launch replays whatever shape the caller passes (e.g.
+            # from a cached identity), so this must be re-checked here even
+            # though ImplicitGemmConvSpec.validate() already checks it at
+            # build time.
+            raise ValueError(
+                f"addr64 tiles may not cross an image boundary: need N==1 or "
+                f"Ho*Wo % tile_m == 0; got N={self.geom.N}, "
+                f"Ho*Wo={self.geom.Ho * self.geom.Wo}, tile_m={self.tile_m}"
+            )
         abi = self.arg_names(
             two_stage=ws_ptr is not None and streamk is None,
             streamk=streamk.reduction if streamk is not None else None,
