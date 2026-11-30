@@ -94,7 +94,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .Components.DecouplePGR import dcpThickTensor, dcpThinFirst
+from .Components.DecouplePGR import dcpThickTensor, dcpThinFirst, dcpPersistentTailReset, dcpTailResetSecondCopy
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
@@ -17880,6 +17880,62 @@ class KernelWriterAssembly(KernelWriter):
       module.add(lblEnd)
     return module
 
+  def _tdmDecoupledResetArm(self, kernel, tc, ldsAddrSgprName, tmpSgprIdx) -> Module:
+    """Put a descriptor back on its tensor's first LDS copy, for the persistent tail of the thin-first schedule.
+
+    _tdmDecoupledSwapArm with the move below the second-copy base replaced by none, so a second application
+    leaves the address where the first put it. A single-buffered tensor has nothing to reset.
+    """
+    module = Module(f"TDM LDS tail reset {tc}")
+    plan = dcpTailResetSecondCopy(kernel, tc)
+    if plan is None:
+      module.addComment0(f"TDM decoupled tail reset {tc}: single-buffered, nothing to reset")
+      return module
+    secondCopyBase, stride = plan
+    numBlk, swapStride = self._tdmDecoupledBlocks(kernel, tc)
+    assert numBlk >= 2 and swapStride == stride and secondCopyBase == kernel[f"LdsOffset{tc}"] + stride, \
+      f"{tc}: the tail reset and the per-trip swap disagree on the second copy"
+    module.addComment0(f"TDM decoupled tail reset {tc}: stride={stride} secondCopyBase={secondCopyBase}")
+    module.add(SCmpLtU32(sgpr(ldsAddrSgprName), secondCopyBase,
+                         f"{tc}: below 2nd-copy base {secondCopyBase}?"))
+    module.add(SMovB32(sgpr(tmpSgprIdx), -stride, "Init as -blk"))
+    module.add(SCSelectB32(sgpr(tmpSgprIdx), 0, sgpr(tmpSgprIdx), "<: stay, >=: -blk"))
+    module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "back to the first copy"))
+    return module
+
+  def _tdmResetLdsOffsetDecoupled(self, kernel, ldsAddrSgprName, waveMember = None) -> Module:
+    """The persistent tail's LDS reset for a thin-first pair: the descriptor back on its first copy.
+
+    Resolves the set and its wave-parity members as _tdmSwapLdsOffsetDecoupled does. When the members are
+    wave-separated, the tail resets them in one region per member (waveMember), which only the waves holding
+    that member run, so each region gets that member's arm alone and the reset ahead of the tail's own loads
+    has nothing left to do. A set held whole by every wave is reset where it is called. A second application
+    leaves the address where the first put it.
+    """
+    assert ldsAddrSgprName.startswith("tdm") and "Group0" in ldsAddrSgprName, ldsAddrSgprName
+    tc = ldsAddrSgprName[len("tdm"):ldsAddrSgprName.index("Group0")]
+    owner = self.tdmDescriptorSetOwner(kernel, tc)
+    if owner != tc and tdmMemberIsLive(kernel, owner):
+      tc = owner
+    aliased = kernel["NumWaves"] > 1 and not kernel.get("UseSubtileImpl")
+    if tc in ("A", "B") and self.tdmSeparateABDescriptors(kernel) \
+       and not self.tdmFusePaired(kernel):
+      aliased = False
+    partner = self._tdmAliasPartner(kernel, tc) if (aliased and kernel["enableTDMB"]) else None
+    members = (tc,) if partner is None else self._tdmParityMembers(kernel, tc, partner)
+    module = Module("TDM reset tail LDS buffer %s (decoupled)" % "/".join(members))
+    if partner is not None and waveMember is None:
+      module.addComment0("TDM decoupled tail reset %s: done in the wave-separated tail regions" % "/".join(members))
+      return module
+    reset = tc if partner is None else waveMember
+    assert reset in members, (reset, members)
+    if dcpTailResetSecondCopy(kernel, reset) is None:
+      module.addComment0(f"TDM decoupled tail reset {reset}: single-buffered, nothing to reset")
+      return module
+    with self.allocTmpSgpr(1, tag="tdmResetTailDecoupled_tmpSgprRes") as tmpSgprRes:
+      module.add(self._tdmDecoupledResetArm(kernel, reset, ldsAddrSgprName, tmpSgprRes.idx))
+    return module
+
   def tdmSwapLdsOffset(self, kernel, tP, advanceSharedInc=None) -> Module:
     # The scaffold walk calls this with no advance and discards the module. The emit
     # call passes the advance the plan named, and that one has to emit the swap.
@@ -29901,7 +29957,7 @@ class KernelWriterAssembly(KernelWriter):
                    comment="set TDM tail write bank opposite PAP"))
     return mod
 
-  def tdmResetTailLdsBuffer(self, kernel: Mapping, ldsAddrSgprName: str) -> Module:
+  def tdmResetTailLdsBuffer(self, kernel: Mapping, ldsAddrSgprName: str, waveMember = None) -> Module:
     # This has to be idempotent: under StreamK both resetTDMDescriptorForTail and the
     # tail globalReadDo normalize the same descriptor, so it is applied twice. Note
     # that subtracting LDSBufferWriteInc is not idempotent -- the second application
@@ -29940,6 +29996,9 @@ class KernelWriterAssembly(KernelWriter):
     # common multiple of either, so normalizing everything by LdsOffsetA_Blk would
     # land the second group inside the first group's allocation. Refuse instead.
     if self._dcpDivergent(kernel):
+      if dcpPersistentTailReset(kernel):
+        # Every descriptor goes back to its own side's first copy, with that side's stride.
+        return self._tdmResetLdsOffsetDecoupled(kernel, ldsAddrSgprName, waveMember)
       self.setOverflowedResources(kernel, 12)
       return mod
     for blk in range(self.states.numLDSBlk - 1, 0, -1):
@@ -30638,7 +30697,7 @@ class KernelWriterAssembly(KernelWriter):
     return bool(tP["tlu"]) or mxKSplitting
 
   def resetTDMDescriptorForTail(self, kernel: Mapping, tP: Mapping, tmpSgprWaveOffset = None,
-                                descTc: str = None) -> Module:
+                                descTc: str = None, waveMember: str = None) -> Module:
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     tc: str = tP['tensorChar']
     tlu: int = tP["tlu"]
@@ -30693,7 +30752,7 @@ class KernelWriterAssembly(KernelWriter):
                     or self.states.numReadsIterCoalescedB > 1)
     if not kernel["1LDSBuffer"] and needLdsReset:
       mod.addComment("TDM tail: reset LDS write addr to buffer 0 (matches recalculated local-read ptr)")
-      mod.add(self.tdmResetTailLdsBuffer(kernel, comp.getLdsAddrSgprName(descSgprName(0))))
+      mod.add(self.tdmResetTailLdsBuffer(kernel, comp.getLdsAddrSgprName(descSgprName(0)), waveMember))
 
 
     if tP["tensorChar"] in tdmStashedMembers(kernel):
@@ -30987,7 +31046,8 @@ class KernelWriterAssembly(KernelWriter):
           mod.add(SMulI32(sgpr(waveOfstSgprIdx), sgpr(waveOfstSgprIdx),
                           int(du // numComp // _waveSplitDiv),
                           "wOffset = wOffset * du // numpComp"))
-        mod.add(self.resetTDMDescriptorForTail(kernel, tp, wOfstSgprId, descTc=sharedTc))
+        # The physical descriptor can be shared, but this arm resets the LDS copy of its own member.
+        mod.add(self.resetTDMDescriptorForTail(kernel, tp, wOfstSgprId, descTc=sharedTc, waveMember=names[i]))
 
       if ranges is None:
         assert len(tps) == 2, f"the parity reset takes exactly two members, got {names}"
