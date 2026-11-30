@@ -1,7 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Host-only regression test for ROCM-30983 (WSL2/DXG hipblaslt-bench crash).
+// Host-only regression tests for ROCM-30983 (WSL2/DXG hipblaslt-bench crash)
+// and ROCM-34389 (APU hipblaslt-bench crash with HIPBLASLT_BENCH_FREQ).
 //
 // GetAMDSMIIndex() itself needs a real AMD-SMI/HIP session, which this
 // client test binary can't fake. So the NOT_SUPPORTED-tolerance and
@@ -112,6 +113,67 @@ namespace
     TEST(EfficiencyMonitorSmoke, smoke_FallbackHandlesNegativeDeviceIndex)
     {
         EXPECT_EQ(selectFallbackAmdsmiIndex(/*hipDeviceIndex=*/-1, /*amdsmiDeviceCount=*/4), 0u);
+    }
+
+    // ROCM-34389: on APUs (gfx1150, gfx1170) amdsmi_get_gpu_xcd_counter()
+    // returns success with 0 XCDs. Sampling 0 clocks left the per-XCD vectors
+    // empty, and the HIPBLASLT_BENCH_FREQ report read element 0 of them.
+    TEST(EfficiencyMonitorSmoke, smoke_ZeroXcdsFallsBackToSysclk)
+    {
+        SysclkSource source = selectSysclkSource(AMDSMI_STATUS_SUCCESS, /*xcdCount=*/0);
+        EXPECT_FALSE(source.perXcdMetrics);
+        EXPECT_EQ(source.xcdCount, 1u);
+    }
+
+    TEST(EfficiencyMonitorSmoke, smoke_XcdCounterFailureFallsBackToSysclk)
+    {
+        SysclkSource source = selectSysclkSource(AMDSMI_STATUS_NOT_SUPPORTED, /*xcdCount=*/0);
+        EXPECT_FALSE(source.perXcdMetrics);
+        EXPECT_EQ(source.xcdCount, 1u);
+    }
+
+    TEST(EfficiencyMonitorSmoke, smoke_ReportedXcdsUsePerXcdMetrics)
+    {
+        SysclkSource source = selectSysclkSource(AMDSMI_STATUS_SUCCESS, /*xcdCount=*/8);
+        EXPECT_TRUE(source.perXcdMetrics);
+        EXPECT_EQ(source.xcdCount, 8u);
+    }
+
+    amdsmi_frequencies_t makeFrequencies(uint32_t numSupported, uint32_t current)
+    {
+        amdsmi_frequencies_t freq{};
+        freq.num_supported = numSupported;
+        freq.current       = current;
+        for(uint32_t i = 0; i < AMDSMI_MAX_NUM_FREQUENCIES; i++)
+            freq.frequency[i] = (i + 1) * 100000000ull;
+        return freq;
+    }
+
+    TEST(EfficiencyMonitorSmoke, smoke_CurrentClockReadsCurrentLevel)
+    {
+        uint64_t hz = 0;
+        EXPECT_TRUE(currentClockHz(makeFrequencies(/*numSupported=*/3, /*current=*/2), hz));
+        EXPECT_EQ(hz, 300000000ull);
+    }
+
+    // ROCM-34389: AMD-SMI returns success with current == (uint32_t)-1 for a
+    // power-gated clock domain (amdsmi.h, amdsmi_frequencies_t::current). The
+    // monitor's sampling thread used it as an index and crashed on Strix Point.
+    TEST(EfficiencyMonitorSmoke, smoke_PowerGatedClockHasNoCurrentLevel)
+    {
+        uint64_t hz = 0;
+        EXPECT_FALSE(currentClockHz(makeFrequencies(/*numSupported=*/3, UINT32_MAX), hz));
+        EXPECT_EQ(hz, 0u);
+    }
+
+    // A current level past num_supported but still inside frequency[] is
+    // also invalid; this case fails cleanly, without reading out of bounds,
+    // if the num_supported check is dropped.
+    TEST(EfficiencyMonitorSmoke, smoke_CurrentLevelPastNumSupportedIsRejected)
+    {
+        uint64_t hz = 0;
+        EXPECT_FALSE(currentClockHz(makeFrequencies(/*numSupported=*/3, /*current=*/3), hz));
+        EXPECT_EQ(hz, 0u);
     }
 } // namespace
 #endif // !_WIN32
