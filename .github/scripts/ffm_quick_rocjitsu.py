@@ -279,6 +279,35 @@ def source_quick_group(
             return None
         tests = [_quick_test("aqlprofile-legacy-tests", [str(script)])]
         return {"component": name, "directory": rocm_root, "tests": tests}
+    if name == "hipfile":
+        # hipFile's CTest tree discovers its GoogleTest cases at run time through
+        # an include()'d CMake script, so the line parser finds no tests. Run the
+        # tree through ctest with the "unit" label, as TheRock's test_hipfile.py
+        # does. The system and stress labels need a real GPU or gdb.
+        source = rocm_root / "share" / "hipfile" / "test"
+        if not (source / "CTestTestfile.cmake").is_file():
+            return None
+        command = [
+            "ctest",
+            "--test-dir",
+            str(source),
+            "--output-on-failure",
+            "-L",
+            "unit",
+        ]
+        tests = [_quick_test("hipfile-unit-ctest", command)]
+        return {"component": name, "directory": source, "tests": tests}
+    if name == "amdsmi":
+        # amd-smi ships a GoogleTest binary and no CTest tree. TheRock's
+        # test_amdsmi.py runs it with the quick filter (TEST_TYPE=quick) from the
+        # test directory, which holds the exclusion files the binary needs.
+        tests_dir = rocm_root / "share" / "amd_smi" / "tests"
+        binary = tests_dir / "amdsmitst"
+        if not binary.is_file():
+            return None
+        quick_filter = "--gtest_filter=AmdSmiDynamicMetricTest.*:*Unit*"
+        tests = [_quick_test("amdsmitst-quick", [str(binary), quick_filter])]
+        return {"component": name, "directory": tests_dir, "tests": tests}
     if name == "rocprofiler-systems":
         # Serial on purpose: the tests share one profiling backend and rely on
         # CTest fixtures, so the whole tree runs through one ctest process.
@@ -463,6 +492,12 @@ def component_env(rocm_root: Path, component: str, base: dict) -> dict:
     Only the three profiler components get extras, so other components (and
     the hipRAND sweep) keep the plain ROCM_PATH/PATH/LD_LIBRARY_PATH setup.
     """
+    if component == "amdsmi":
+        # test_amdsmi.py sets AMDSMI_NON_PRIVILEGED for unprivileged containers,
+        # which is what the CI container is. Keep an explicit caller setting.
+        env = dict(base)
+        env.setdefault("AMDSMI_NON_PRIVILEGED", "1")
+        return env
     if component not in PROFILER_COMPONENTS:
         return base
     env = dict(base)

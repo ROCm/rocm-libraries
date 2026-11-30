@@ -206,6 +206,46 @@ class ParseInstalledCTestTest(unittest.TestCase):
             command = found[0]["tests"][0]["command"]
             self.assertEqual(command[command.index("-L") + 1], "^standard$")
 
+    def test_named_hipfile_runs_unit_label_through_ctest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests = root / "share" / "hipfile" / "test"
+            tests.mkdir(parents=True)
+            # The real file only includes a discovery script, so it has no
+            # add_test lines for the parser to find.
+            (tests / "CTestTestfile.cmake").write_text(
+                "include(script/hipfile_discover.cmake)\n", encoding="utf-8"
+            )
+            found = sweep.discover(root, label="^quick$", components=["hipfile"])
+            self.assertEqual([item["component"] for item in found], ["hipfile"])
+            command = found[0]["tests"][0]["command"]
+            self.assertEqual(command[command.index("--test-dir") + 1], str(tests))
+            self.assertEqual(command[command.index("-L") + 1], "unit")
+
+    def test_named_amdsmi_runs_quick_gtest_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests = root / "share" / "amd_smi" / "tests"
+            tests.mkdir(parents=True)
+            binary = tests / "amdsmitst"
+            binary.write_text("", encoding="utf-8")
+            found = sweep.discover(root, label="^quick$", components=["amdsmi"])
+            self.assertEqual([item["component"] for item in found], ["amdsmi"])
+            self.assertEqual(found[0]["directory"], tests)
+            command = found[0]["tests"][0]["command"]
+            self.assertEqual(command[0], str(binary))
+            self.assertIn("AmdSmiDynamicMetricTest.*", command[1])
+            self.assertIn("*Unit*", command[1])
+            self.assertEqual(sweep.missing_components(root, "^quick$", ["amdsmi"]), [])
+
+    def test_amdsmi_defaults_to_unprivileged_tier_without_overriding(self):
+        env = sweep.component_env(Path("/rocm"), "amdsmi", {})
+        self.assertEqual(env["AMDSMI_NON_PRIVILEGED"], "1")
+        kept = sweep.component_env(
+            Path("/rocm"), "amdsmi", {"AMDSMI_NON_PRIVILEGED": "0"}
+        )
+        self.assertEqual(kept["AMDSMI_NON_PRIVILEGED"], "0")
+
     def test_rocprofiler_sdk_without_test_sources_is_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(
