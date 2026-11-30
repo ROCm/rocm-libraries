@@ -100,6 +100,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_build_signatures.py"
     "test_img2col_spec.py"
     "test_conv_aot_grid_limits.py"
+    "test_conv_wgrad_aot_probe.py"
     "test_dgrad_stem_wmma.py"
     "test_fwd_small_wmma.py"
     "test_fwd_small_mfma.py"

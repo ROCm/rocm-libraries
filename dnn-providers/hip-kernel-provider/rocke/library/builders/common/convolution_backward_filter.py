@@ -1173,10 +1173,20 @@ def _implicit_gemm_probe(spec: Gfx950ConvWgradAotSpec) -> ConvProblem:
     see :func:`build_gfx950_conv_wgrad_aot`). ``group_merge`` is depthwise-only
     and must divide groups, so the probe is tailored to it rather than
     "merely big enough".
+
+    The probe's ``groups`` is NOT free, though: the builder decides grouped vs
+    ungrouped IR from it (``groups > 1`` emits the ``z // ks_count`` group
+    decode and the per-group dY/X/dW/workspace offsets). A ``grouped=1``
+    instance built on an ungrouped probe compiles to an ungrouped binary that
+    the host still admits for grouped problems, and every group then reads and
+    writes group 0's slab -- so the probe must be grouped exactly when the
+    instance claims to be.
     """
     if spec.group_merge > 1:
         g = spec.group_merge
         return ConvProblem(N=1, Hi=16, Wi=16, C=g, K=g, Y=3, X=3, pH=1, pW=1, groups=g)
+    if spec.grouped:
+        return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1, groups=2)
     return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
 
 
