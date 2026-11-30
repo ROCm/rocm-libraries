@@ -975,7 +975,7 @@ inline GraphMatch parseGraphMatch(const nlohmann::json& object,
     requireKnownKeys(object, GRAPH_MATCH_KEYS, where);
     const auto nodes = object.find("nodes");
     const bool hasNodes = nodes != object.end();
-    const bool hasNative = object.find("native") != object.end();
+    const bool hasNative = object.contains("native");
     if(hasNodes && hasNative)
     {
         fail(where + " carries both 'nodes' and 'native'; name exactly one");

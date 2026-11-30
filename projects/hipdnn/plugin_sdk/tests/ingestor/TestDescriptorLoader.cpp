@@ -2633,7 +2633,7 @@ TEST(TestDescriptorLoader, MakeStateManagerStringOverloadRefusesAPatternEngine)
 /// `graph_match`, so a top-level-only check would miss it.
 TEST(TestDescriptorLoader, RejectsAKeyRepeatedAnywhereInTheDocument)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("duplicate_key"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));

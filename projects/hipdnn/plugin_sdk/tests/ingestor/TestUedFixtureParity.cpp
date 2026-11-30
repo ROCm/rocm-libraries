@@ -180,7 +180,7 @@ TEST_P(TestUedFixtureParity, RuntimeAgreesWithTheFixtureVerdict)
     const std::string expectedError = fixture.value("error", std::string());
     ASSERT_EQ(expectedError.empty(), expected) << GetParam().path;
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir
         = hipdnn_test_sdk::utilities::claimScratchDirectory("ued_fixture_parity");
