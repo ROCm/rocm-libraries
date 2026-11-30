@@ -144,7 +144,7 @@ def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
     module doc)."""
     pick_fields = H.main_fields(pick)
     pick_key = (H.tuning_key_id(arch, H.plan_table_key(pick)), pick_fields["head_pack"])
-    pick_record = H.plan_record(pick, req, arch)
+    pick_record = H.plan_record(pick, arch)
     pick_prep = _prep_launch(pick_record)
     out, declined = [], []
     for row in C.catalog_rows(arch):
@@ -167,7 +167,7 @@ def alternates_of(req, arch: str, pick) -> tuple[list[dict], list[dict]]:
             if name != "tuning_key"
         ):
             continue
-        record = H.plan_record(plan, req, arch)
+        record = H.plan_record(plan, arch)
         mains = _main_launches(record)
         if not mains or mains[0]["kernel"] != row.kernels["main"]:
             continue
@@ -207,7 +207,7 @@ def build(arch: str, corpus: Path) -> list[dict]:
         if entry["expect"]["code"] != "OK":
             continue
         accepted += 1
-        req = H.from_hipdnn_graph(entry["graph"], arch, num_cus=entry["num_cus"])
+        req = H.from_hipdnn_graph(entry["graph"], num_cus=entry["num_cus"])
         code, detail, plan = H.engine_verdict(req, arch)
         if plan is None:
             raise SystemExit(f"{entry['id']}: the corpus accepts it, rocKE says {code}")
