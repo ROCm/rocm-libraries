@@ -944,9 +944,9 @@ harness tests *that engine*. You do not recompile or change the bundles.
 version = 1
 
 [[tolerance_overrides]]
-filters = ["*_ConvolutionWrw_Default.8_16_16_16_16_bfp16_ndhwc_dil1x1x1_postpad0x0x0_prepad0x0x0"]
-atol = 1.19
-rtol = 0.2
+filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
+atol = 0.002
+rtol = 0.012
 
 [[validator_overrides]]
 filters       = ["*LayernormBackward*"]
