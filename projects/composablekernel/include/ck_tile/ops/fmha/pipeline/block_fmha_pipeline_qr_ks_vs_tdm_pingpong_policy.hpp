@@ -299,8 +299,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVS
     //   ahead of the trip that reads them, into the buffers of stage (tile % kStages).
     // - wave split: a block per warp, [K x kWaveStages][V x kWaveStages], which holds the
     //   warp's O for the merge at the end.
-    // Behind them S's region (P and the row partials) and Q, which both loops read once
-    // before they stage a tile over anything.
+    // Behind them S's region (P and the row partials). Q goes straight from global memory into
+    // registers and takes no LDS.
     template <typename Problem>
     struct DecodeLdsLayout
     {
@@ -310,7 +310,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVS
         static constexpr index_t kWaveStages = 2;
         static constexpr index_t kNumWarps   = Problem::kBlockSize / get_warp_size();
 
-        static constexpr index_t kQBytes = Base::kQBytes;
         static constexpr index_t kKBytes = Base::kKBytes;
         static constexpr index_t kVBytes = Base::kVBytes;
         static constexpr index_t kSBytes = Base::kSBytes;
@@ -327,10 +326,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVS
         static constexpr index_t kSOffset = integer_least_multiple(
             max(kV0Offset + kStages * kVStride, kWaveOffset + kNumWarps * kWaveBlockBytes),
             max(Base::kSAlignment, Base::kRegionAlignment));
-        static constexpr index_t kQOffset =
-            integer_least_multiple(kSOffset + kSBytes, Base::kRegionAlignment);
         static constexpr index_t kArenaBytes =
-            integer_least_multiple(kQOffset + kQBytes, Base::kArenaAlignment);
+            integer_least_multiple(kSOffset + kSBytes, Base::kArenaAlignment);
     };
 
     template <typename Problem>
