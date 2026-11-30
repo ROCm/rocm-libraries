@@ -97,6 +97,19 @@ def test_no_timeout_by_default_keeps_the_client_in_our_session(tmp_path, monkeyp
     proc.communicate.assert_called_once_with(timeout=None)
 
 
+def test_timeout_fails_even_if_run_sh_exits_zero_before_the_kill(tmp_path, monkeypatch):
+    _setParameters(monkeypatch, timeout=60)
+
+    def timesOut(timeout=None):
+        raise cw.subprocess.TimeoutExpired("run.sh", timeout)
+
+    run, _, proc = _mockRunClient(tmp_path, monkeypatch, timesOut)
+    monkeypatch.setattr(cw.os, "killpg", lambda pgid, sig: None)
+
+    assert run() != 0
+    assert proc.returncode == 0
+
+
 def test_interrupt_under_timeout_kills_the_client_group(tmp_path, monkeypatch):
     """In its own session the client misses a terminal Ctrl-C, so runClient kills the group before re-raising."""
     _setParameters(monkeypatch, timeout=60)

@@ -278,7 +278,8 @@ def _deviceScalarAlphaConfig(configPath, scalar, primary):
 def _killClientProcessGroup(process):
   """Kill ``process`` (run.sh, started as a session leader) and everything it started."""
   if os.name == "nt":
-    process.kill()
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
   else:
     try:
       os.killpg(process.pid, signal.SIGKILL)
@@ -356,9 +357,11 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
         # so that killing the group also kills the client, which would otherwise keep the GPU.
         process = subprocess.Popen(runScriptName, cwd=buildPath,
                                    start_new_session=clientTimeout is not None)
+        timedOut = False
         try:
           process.communicate(timeout=clientTimeout)
         except subprocess.TimeoutExpired:
+          timedOut = True
           printWarning(f"Client did not finish within ClientTimeout={clientTimeout} s; killing it")
           _killClientProcessGroup(process)
         except BaseException:
@@ -369,10 +372,14 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
         if timingEnabled and forBenchmark:
           print(f"TIMING_TS:py_communicate_end:{time.time_ns()}", file=sys.stderr, flush=True)
 
-  if process.returncode:
-    printWarning("ClientWriter Benchmark Process exited with code %u" % process.returncode)
+  returncode = process.returncode
+  if timedOut and not returncode:
+    # run.sh can exit 0 after the timeout fires but before the kill reaches it.
+    returncode = 1
+  if returncode:
+    printWarning("ClientWriter Benchmark Process exited with code %u" % returncode)
 
-  return process.returncode
+  return returncode
 
 
 def rebuildTargetGfx(gfxName, archNames):
