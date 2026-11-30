@@ -1657,9 +1657,30 @@ TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
         const auto ones  = run_with_filled_buffer<T>(handle, alg, a, options, 200, 0xff);
         ASSERT_EQ(zeros.status, rocsparse_status_success);
         ASSERT_EQ(ones.status, rocsparse_status_success);
-        EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
-        EXPECT_EQ(zeros.ilu, ones.ilu);
-        EXPECT_EQ(zeros.history, ones.history);
+        if(alg == rocsparse_itilu0_alg_sync_split)
+        {
+            EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
+            EXPECT_EQ(zeros.ilu, ones.ilu);
+            EXPECT_EQ(zeros.history, ones.history);
+            return;
+        }
+
+        // Asynchronous sweeps depend on the scheduling, so each run is checked on its own.
+        for(const auto* r : {&zeros, &ones})
+        {
+            EXPECT_GE(r->nmaxiter, 1);
+            EXPECT_LT(r->nmaxiter, 200);
+            expect_close(r->ilu, host_ilu0(a), iterative_tolerance<T>(true, max_row_length(a)));
+            ASSERT_EQ(r->history.size(), 2 * static_cast<size_t>(r->nmaxiter));
+            for(rocsparse_int i = 0; i < r->nmaxiter; ++i)
+            {
+                // The correction norm was not requested, so its slots are left untouched.
+                EXPECT_EQ(r->history[i], real_of<T>(-1)) << "correction " << i;
+                const real_of<T> residual = r->history[r->nmaxiter + i];
+                EXPECT_TRUE(std::isfinite(residual)) << "residual " << i;
+                EXPECT_GE(residual, real_of<T>(0)) << "residual " << i;
+            }
+        }
     };
     for(const auto alg : algorithms)
     {
