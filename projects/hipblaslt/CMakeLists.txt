@@ -47,12 +47,11 @@ set(hipblaslt_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
 set(hipblaslt_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
 set(hipblaslt_VERSION_TWEAK "${PROJECT_VERSION_TWEAK}")
 
-# rocm_set_soversion takes the SONAME from the major part, so "1.5" gives
-# libhipblaslt.so.1 and names the file libhipblaslt.so.1.5. Bump the major
-# only for an ABI break; binaries linked against libhipblaslt.so.1 stop
-# loading when it changes.
-set(HIPBLASLT_SOVERSION "1.5")
-set(hipblaslt_SOVERSION "${HIPBLASLT_SOVERSION}")
+# The ABI version: the SONAME is libhipblaslt.so.<this>, and the file is
+# libhipblaslt.so.<this>.<product version>, e.g. libhipblaslt.so.1.1.5.0.
+# Bump it only for an ABI break; binaries linked against libhipblaslt.so.1
+# stop loading when it changes.
+set(HIPBLASLT_SOVERSION "1")
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     if(WIN32)
@@ -571,7 +570,13 @@ if(HIPBLASLT_ENABLE_HOST)
     if(NOT HIPBLASLT_ENABLE_YAML)
         target_link_libraries(hipblaslt PRIVATE ${hipblaslt_msgpack_target})
     endif()
-    rocm_set_soversion(hipblaslt "${hipblaslt_SOVERSION}")
+    # Not rocm_set_soversion, which names the file after the SONAME's own
+    # version; this puts the product version in the file name.
+    if(NOT WIN32 AND NOT APPLE)
+        set_target_properties(hipblaslt PROPERTIES
+            SOVERSION "${HIPBLASLT_SOVERSION}"
+            VERSION "${HIPBLASLT_SOVERSION}.${PROJECT_VERSION}")
+    endif()
     add_library(roc::hipblaslt ALIAS hipblaslt)
 
     # roc::hipblaslt plus ROCM_ENABLE_EXPERIMENTAL_APIS=1, the ROCm-wide switch that makes
