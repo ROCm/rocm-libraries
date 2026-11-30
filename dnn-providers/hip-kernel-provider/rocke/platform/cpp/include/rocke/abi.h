@@ -177,7 +177,7 @@ extern "C" {
  *    would replay the kernel and plan a launch that checks none of them.
  * 5: bool-, float- and string-tagged ("b", "f", "s") kernel attrs such as
  *    lds_alias_scopes; older engines drop them, so the kernel loses its LDS
- *    alias scopes. */
+ *    alias scopes. And results on scf_if_else, which older engines reject. */
 #define ROCKE_RECIPE_ABI 5
 
 /* The values the LOADED library was compiled with. A caller compares these

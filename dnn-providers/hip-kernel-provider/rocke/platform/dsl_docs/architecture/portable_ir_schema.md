@@ -161,7 +161,7 @@ induction variables and spec-derived integers), and IR-value registers holding
 | `static_if` | `pred: <intexpr>`, `then`, `else?` | compile-time branch |
 | `scf_for` | `iv`, `lo`, `hi`, `step`, `iter`, `results`, `body` | runtime loop |
 | `scf_if` | `cond`, `then` | runtime branch |
-| `scf_if_else` | `cond`, `then`, `else` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3 |
+| `scf_if_else` | `cond`, `then`, `else`, `results?` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3. With `results` (`[{bind, type}]`) each arm ends in an `scf.yield` and the results are the values of the arm that ran; level 5 |
 | `ret` | — | `rocke_b_ret` |
 
 `static_for` and `static_if` are the compile-time layer: they run in the VM and

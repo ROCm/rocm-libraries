@@ -48,6 +48,8 @@ def _defs(instr: Dict[str, Any]) -> List[str]:
         return [instr.get("bind", instr["name"])]
     if op == "scf_for":
         return list(instr.get("results", []))
+    if op == "scf_if_else":
+        return [result["bind"] for result in instr.get("results", [])]
     return []
 
 
@@ -117,6 +119,8 @@ def _sig(instr: Dict[str, Any]) -> Tuple:
         )
     if op == "scf_for":
         return (op, len(instr.get("iter", [])), len(instr.get("results", [])))
+    if op == "scf_if_else":
+        return (op, len(instr.get("results", [])))
     return (op,)
 
 
@@ -565,6 +569,13 @@ def _merge_instr(
             if merged is None:
                 return None
             out[key] = merged
+        # Reconcile result TYPES as an emit's "outs" are.
+        for i, (ra, rb) in enumerate(zip(a.get("results", []), b.get("results", []))):
+            if ra.get("type") != rb.get("type"):
+                mt = _merge_type(ra["type"], rb["type"], axis, a0, a1)
+                if mt is None:
+                    return None
+                out["results"][i]["type"] = mt
         return out
     # param / ret / thread_id_x / const_* : must already be identical-by-sig
     return out

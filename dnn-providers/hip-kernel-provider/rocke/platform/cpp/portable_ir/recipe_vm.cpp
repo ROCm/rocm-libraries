@@ -25,7 +25,7 @@
  *   static_if    {pred:<intexpr>,then,else?}     -> compile-time branch
  *   scf_for      {iv,lo,hi,step,iter:[<iterarg>],results:[<reg>],body} -> runtime loop
  *   scf_if       {cond,then}                     -> runtime branch
- *   scf_if_else  {cond,then,else}                -> runtime if/else (scf.if_else)
+ *   scf_if_else  {cond,then,else,results?:[{bind,type}]} -> runtime if/else (scf.if_else)
  *   ret          {}                              -> rocke_b_ret
  *
  * Parametric (rolled) features:
@@ -1115,25 +1115,38 @@ static void rv_exec_instr(rvm_t* vm, const jd_val_t* instr)
     {
         /* Converging runtime if/else: both arms join at one block (barriers in
          * either arm survive simplifycfg). A distinct op from scf_if so that an
-         * engine predating it refuses the recipe instead of dropping "else". */
+         * engine predating it refuses the recipe instead of dropping "else".
+         * "results" ([{bind,type}]) makes it yield: each arm ends in an
+         * scf.yield, and the results are the values of the arm that ran. */
         rocke_value_t* cond = rv_reg_get(vm, rocke_jstr(rocke_jget(instr, "cond")));
         if(!cond)
         {
             rv_fail(vm, "scf_if_else needs cond");
             return;
         }
-        /* The recipe carries no result types for an if/else, so results would
-         * replay unbound; the Python recorder refuses with the same text
-         * (recording_builder.py IF_ELSE_RESULTS_UNSUPPORTED). */
         const jd_val_t* results = rocke_jget(instr, "results");
-        if(results && results->kind == JD_ARR && results->arr_len > 0)
+        if(results && results->kind != JD_ARR)
         {
-            rv_fail(vm,
-                    "portable IR does not support an scf.if_else with results; lower the "
-                    "kernel directly");
+            rv_fail(vm, "scf_if_else results not an array");
             return;
         }
-        rocke_if_else_t s = rocke_b_scf_if_else(vm->b, cond);
+        const int n_res = results ? results->arr_len : 0;
+        const rocke_type_t** rtypes
+            = n_res ? (const rocke_type_t**)calloc((size_t)n_res, sizeof *rtypes) : NULL;
+        if(n_res && !rtypes)
+        {
+            rv_fail(vm, "scf_if_else: oom result types");
+            return;
+        }
+        for(int i = 0; i < n_res && !vm->failed; i++)
+            rtypes[i] = rv_type(vm, rocke_jget(results->arr[i], "type"));
+        if(vm->failed)
+        {
+            free(rtypes);
+            return;
+        }
+        rocke_if_else_t s = rocke_b_scf_if_else_results(vm->b, cond, rtypes, n_res);
+        free(rtypes);
         if(!rocke_ir_builder_ok(vm->b))
         {
             rv_fail(vm, "scf_if_else build: %s", rocke_ir_builder_error(vm->b));
@@ -1152,6 +1165,17 @@ static void rv_exec_instr(rvm_t* vm, const jd_val_t* instr)
             rocke_b_region_enter(vm->b, s.else_region);
             rv_exec_list(vm, els);
             rocke_b_region_leave(vm->b);
+        }
+        for(int i = 0; i < n_res && i < s.op->num_results && !vm->failed; i++)
+        {
+            const char* bind = rv_bind_name(vm, results->arr[i], NULL);
+            if(!bind)
+            {
+                rv_fail(vm, "scf_if_else result %d has no bind", i);
+                return;
+            }
+            rv_name(vm, s.op->results[i], bind);
+            rv_reg_set(vm, bind, s.op->results[i]);
         }
         return;
     }

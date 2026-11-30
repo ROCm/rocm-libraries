@@ -1021,7 +1021,9 @@ static void import_scf_if(importer_t* im, const jval_t* op)
 }
 
 /* scf.if_else: always two regions (then, else) that converge at one join
- * block. Each arm is its own scope, like the scf.if then-region. */
+ * block. Each arm is its own scope, like the scf.if then-region. An if/else
+ * with results ends each arm in an scf.yield; the results are the values of
+ * the arm that ran, bound in the parent scope by their exported ids. */
 static void import_scf_if_else(importer_t* im, const jval_t* op)
 {
     const jval_t* operands = jobj_get(op, "operands");
@@ -1030,16 +1032,6 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
     if(!operands || operands->kind != J_ARR || operands->arr_len < 1)
     {
         imp_fail(im, "scf.if_else needs a condition operand");
-        return;
-    }
-    /* Portable IR refuses an if/else that yields values in every reader, with
-     * the Python recorder's text (recording_builder.py
-     * IF_ELSE_RESULTS_UNSUPPORTED). */
-    if(results && results->kind == J_ARR && results->arr_len > 0)
-    {
-        imp_fail(im,
-                 "portable IR does not support an scf.if_else with results; lower the kernel "
-                 "directly");
         return;
     }
     rocke_value_t* cond = vmap_get(im, jstr(operands->arr[0]));
@@ -1053,8 +1045,27 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
         imp_fail(im, "scf.if_else needs exactly two regions (then, else)");
         return;
     }
+    const int n_res = results && results->kind == J_ARR ? results->arr_len : 0;
+    const rocke_type_t** rtypes = NULL;
+    if(n_res > 0)
+    {
+        rtypes = (const rocke_type_t**)calloc((size_t)n_res, sizeof *rtypes);
+        if(!rtypes)
+        {
+            imp_fail(im, "oom scf.if_else result types");
+            return;
+        }
+        for(int i = 0; i < n_res && !im->failed; i++)
+            rtypes[i] = import_type(im, jobj_get(results->arr[i], "type"));
+        if(im->failed)
+        {
+            free(rtypes);
+            return;
+        }
+    }
     int mark = im->len;
-    rocke_if_else_t s = rocke_b_scf_if_else(im->b, cond);
+    rocke_if_else_t s = rocke_b_scf_if_else_results(im->b, cond, rtypes, n_res);
+    free(rtypes);
     if(!rocke_ir_builder_ok(im->b))
     {
         imp_fail(im, "scf.if_else build: %s", rocke_ir_builder_error(im->b));
@@ -1070,6 +1081,19 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
     import_region_ops(im, regions->arr[1]);
     rocke_b_region_leave(im->b);
     vmap_truncate(im, mark);
+    if(im->failed)
+        return;
+    for(int i = 0; i < n_res && i < s.op->num_results; i++)
+    {
+        const char* rid = jstr(jobj_get(results->arr[i], "id"));
+        if(!rid)
+        {
+            imp_fail(im, "scf.if_else result %d has no id", i);
+            return;
+        }
+        rename_value(im, s.op->results[i], rid);
+        vmap_put(im, rid, s.op->results[i]);
+    }
 }
 
 /* Resolve an opcode name, applying portable-IR aliases. The Python builder names

@@ -102,6 +102,8 @@ INSTR_OPS: Dict[str, int] = {
     # is self-policing; registering it above the old level just turns that into
     # "needs a newer engine". It is deliberately NOT spelled as scf_if + "else":
     # every older VM ignores unknown keys on scf_if and would drop the else arm.
+    # Its "results" (an if/else that yields values) need level 5; see
+    # recipe_min_reader.
     "scf_if_else": 3,
     "ret": 1,
 }
@@ -151,6 +153,11 @@ KERNEL_ATTR_NAMES: dict[str, int] = {
 # attr it does not know without an error, so it would replay the kernel and
 # plan a launch that checks none of the facts.
 PARAM_FACTS_LEVEL = 4
+
+# The level at which an scf_if_else may carry results. Older engines reject
+# one by name rather than misread it; the stamp turns that into "needs a newer
+# engine".
+IF_ELSE_RESULTS_LEVEL = 5
 
 # Nested instruction lists, by the key that holds them.
 _BODY_KEYS = ("body", "then", "else")
@@ -203,6 +210,8 @@ def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
                 f"it. Register it (and bump RECIPE_ABI if an older engine would "
                 f"MISREAD rather than reject it)."
             )
+        if op == "scf_if_else" and instr.get("results"):
+            level = max(level, IF_ELSE_RESULTS_LEVEL)
         attrs = instr.get("attrs")
         if op == "param" and isinstance(attrs, dict):
             if any(word in attrs for word in FACT_WORDS):

@@ -601,5 +601,47 @@ class TestRollDelegatesToRollNd(unittest.TestCase):
         self.assertIn("3 shapes", roll_report(r))
 
 
+class TestIfElseResultsInTheRoller(unittest.TestCase):
+    """The roller treats an if/else's results like an scf.for's: they are
+    definitions it renames, part of the structural signature, and their types
+    are reconciled across samples as an emit's results are."""
+
+    @staticmethod
+    def _if_else(binds, result_type):
+        return {
+            "op": "scf_if_else",
+            "cond": "c",
+            "then": [],
+            "else": [],
+            "results": [{"bind": bind, "type": result_type} for bind in binds],
+        }
+
+    def test_results_are_definitions_and_part_of_the_signature(self):
+        from rocke.portable_ir.src import roller
+
+        one = self._if_else(["if1"], "f32")
+        self.assertEqual(roller._defs(one), ["if1"])
+        self.assertNotEqual(
+            roller._sig(one), roller._sig(self._if_else(["if1", "if2"], "f32"))
+        )
+
+    def test_result_types_that_scale_are_merged(self):
+        from rocke.portable_ir.src import roller
+
+        a = self._if_else(["if1"], {"kind": "vector", "elem": "f16", "count": 4})
+        b = self._if_else(["if2"], {"kind": "vector", "elem": "f16", "count": 8})
+        merged = roller._merge_instr(a, b, "N", 1, 2, lambda x, y: [])
+        self.assertIsNotNone(merged)
+        # 4 lanes at N=1 and 8 at N=2: 4 * N.
+        self.assertEqual(
+            merged["results"][0]["type"]["count"], {"mul": [{"spec": "N"}, 4]}
+        )
+        self.assertIsNone(
+            roller._merge_instr(
+                a, self._if_else(["if2"], "f32"), "N", 1, 2, lambda x, y: []
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
