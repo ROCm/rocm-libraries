@@ -56,6 +56,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rocke.core.golden_file import rerecord_hint
 
 from kernels.common import _attention_dense_strides as ds
 from kernels.common._attention_dense_strides import (
@@ -97,6 +98,8 @@ VECTORS = next(
     _ROOT / "platform" / "tests" / "golden" / "attention_dense_stride_vectors.json",
 )
 
+# This golden's name in the golden index, printed in its re-record command.
+GOLDEN_NAME = "attention_dense_stride_vectors"
 TENSORS = ("q", "k", "v", "o")
 
 # The constants of the rules, written out here and pinned against the module by
@@ -782,9 +785,9 @@ def _hand_canonical(case: dict) -> list[int]:
 def _stale(path: str, test: str) -> str:
     """The message of a vectors file that the table no longer renders."""
     return (
-        f"{path} is not what the case table of {test} renders. If the table or the "
-        f"rules changed on purpose, run `python {test} --regenerate`, review the diff "
-        "and mirror the change in the C++ twin of dense_strides_admit."
+        f"{path} is not what the case table of {test} renders. A change to the "
+        "table or the rules on purpose is mirrored in the C++ twin of "
+        "dense_strides_admit.\n" + rerecord_hint(GOLDEN_NAME)
     )
 
 
