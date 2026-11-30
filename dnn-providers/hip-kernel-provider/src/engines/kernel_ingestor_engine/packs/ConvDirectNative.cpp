@@ -1037,12 +1037,14 @@ std::optional<Plan>
             }
         }
     }
-    // One dispatch addresses at most 2^32 - 1 work items along x (rows configs launch at
-    // most one block per unit).
-    if(gridX > INT_LIMIT
-       || (!config.rows
-           && gridX * config.blockThreads()
-                  > static_cast<long long>(std::numeric_limits<uint32_t>::max())))
+    // One dispatch addresses at most 2^32 - 1 work items along x. Rows and z-ring configs launch
+    // at most one block per unit (a z-ring's units are bounded by zringTileFor; its tilesD counts
+    // narrow tiles, so gridX is not its grid).
+    if(!config.zring
+       && (gridX > INT_LIMIT
+           || (!config.rows
+               && gridX * config.blockThreads()
+                      > static_cast<long long>(std::numeric_limits<uint32_t>::max()))))
     {
         return std::nullopt;
     }

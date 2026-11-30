@@ -1718,10 +1718,12 @@ void runLargeCase(LargeCase largeCase, ConvDirection direction)
     // Configs: native ones, and for fp32 also the three-bf16 ones.
     const auto& handler = dispatchHandler(pack);
     const bool all = std::getenv("HKP_CONV_DIRECT_LARGE_ALL") != nullptr;
+    // catalog() returns a copy: hold it, so the configs below point into live definitions.
+    const auto kernels = catalog(direction);
     std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*> configs;
     std::vector<std::string> variants;
     size_t largestWorkspace = 0;
-    for(const auto& kernel : catalog(direction))
+    for(const auto& kernel : kernels)
     {
         if(!matchesKernel(pack, fixture.context(), kernel, *bound))
         {
