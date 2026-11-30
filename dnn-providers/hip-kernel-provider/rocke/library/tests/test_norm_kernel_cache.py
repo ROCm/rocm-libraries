@@ -106,6 +106,45 @@ def test_key_misses_when_flavor_or_source_changes(monkeypatch):
     assert cache_key(**_COMMON, kernel_name=kn) != k24
 
 
+def test_key_misses_when_backend_or_engine_file_changes(monkeypatch, tmp_path):
+    import importlib
+
+    from benchmarks.common import norm_kernel_cache as nkc
+
+    kn = _spec(True).kernel_name()
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
+
+    # the lowering backend is part of the key (default cpp vs python)
+    monkeypatch.setenv("ROCKE_BACKEND", "python")
+    k_py = cache_key(**_COMMON, kernel_name=kn)
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+    k_cpp = cache_key(**_COMMON, kernel_name=kn)
+    assert k_py != k_cpp
+
+    # the engine file import_engine() would load is part of the key: edit a real
+    # file in a temp tree and drop the once-per-process digest
+    for name in nkc._ENGINE_MODULES:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    engine = tmp_path / "rocke_engine.py"
+
+    def key_for(content):
+        if content is None:
+            engine.unlink(missing_ok=True)
+        else:
+            engine.write_text(content)
+        importlib.invalidate_caches()
+        monkeypatch.setattr(nkc, "_ENGINE_DIGEST", None)
+        return cache_key(**_COMMON, kernel_name=kn)
+
+    k_a = key_for("ENGINE = 'a'\n")
+    k_a_again = key_for("ENGINE = 'a'\n")
+    k_b = key_for("ENGINE = 'b'\n")
+    k_none = key_for(None)
+    assert k_a == k_a_again
+    assert len({k_a, k_b, k_none}) == 3
+
+
 def test_ro_run_check_reads_err():
     import numpy as np
     import pytest

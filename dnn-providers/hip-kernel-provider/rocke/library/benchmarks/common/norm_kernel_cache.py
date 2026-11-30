@@ -58,10 +58,13 @@ from benchmarks.common.norm_bench_common import compile_candidate
 def _code_digest() -> str:
     """Digest of everything a cached artifact is built from.
 
-    The whole ``rocke`` Python source tree (builders, helpers, lowerers) plus the
-    LLVM flavor the IR is lowered for. Part of every key, so a change to a
-    builder, a shared helper, the lowerer or the toolchain flavor is a cache miss
-    instead of serving the old binary under an unchanged candidate name.
+    The whole ``rocke`` Python source tree (builders, helpers, lowerers), the
+    lowering backend (``resolve_backend()``: the default lowers in the C++
+    engine, ``ROCKE_BACKEND=python`` in Python), the C++ engine binaries
+    themselves and the LLVM flavor the IR is lowered for. Part of every key, so
+    a change to a builder, a shared helper, the lowerer, the backend, a rebuilt
+    engine or the toolchain flavor is a cache miss instead of serving the old
+    binary under an unchanged candidate name.
     """
     global _SOURCE_DIGEST
     if _SOURCE_DIGEST is None:
@@ -73,7 +76,38 @@ def _code_digest() -> str:
             h.update(p.relative_to(root).as_posix().encode("utf-8"))
             h.update(p.read_bytes())
         _SOURCE_DIGEST = h.hexdigest()[:12]
-    return f"{_SOURCE_DIGEST}|{_llvm_flavor()}"
+    from rocke.core.backend import resolve_backend
+
+    return f"{_SOURCE_DIGEST}|{resolve_backend()}|{_engine_digest()}|{_llvm_flavor()}"
+
+
+_ENGINE_MODULES = ("rocke_engine", "rocke_library_engine")
+
+
+def _engine_digest() -> str:
+    """Once-per-process digest of the C++ engine files ``import_engine()`` would
+    load (``none`` when no engine is importable, e.g. under ``ROCKE_BACKEND=python``
+    without a build). The files are located without importing them."""
+    global _ENGINE_DIGEST
+    if _ENGINE_DIGEST is None:
+        import importlib.util
+
+        h = hashlib.sha1()
+        found = False
+        for name in _ENGINE_MODULES:
+            try:
+                spec = importlib.util.find_spec(name)
+            except (ImportError, ValueError):
+                spec = None
+            origin = getattr(spec, "origin", None)
+            if origin and Path(origin).is_file():
+                found = True
+                h.update(name.encode("utf-8"))
+                with open(origin, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+        _ENGINE_DIGEST = h.hexdigest()[:12] if found else "none"
+    return _ENGINE_DIGEST
 
 
 def _llvm_flavor() -> str:
@@ -88,6 +122,7 @@ def _llvm_flavor() -> str:
 
 
 _SOURCE_DIGEST: "str | None" = None
+_ENGINE_DIGEST: "str | None" = None
 
 
 def _load_or_compile(path: Path, name: str, build) -> Any:
