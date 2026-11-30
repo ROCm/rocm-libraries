@@ -167,6 +167,11 @@ def emulation_setup(env, cores, report_dir, memory=None):
             raise SystemExit(f"missing from the ROCm install: {required}")
 
     workers, budget = split_cpus(cores, memory)
+    if env.get("PYTEST_NUM_WORKERS"):
+        # A job that fixes the worker count gets the cores shared among that many workers,
+        # e.g. 96 cores and 32 workers -> 3 emulator threads each, not the default split's 6.
+        workers = int(env["PYTEST_NUM_WORKERS"])
+        budget = max(1, cores // workers)
     report_dir.mkdir(parents=True, exist_ok=True)
     run_config = report_dir / "rocjitsu-config.json"
     compute_units = write_config(config, run_config, budget)
@@ -181,7 +186,7 @@ def emulation_setup(env, cores, report_dir, memory=None):
         # The client's CPU reference would otherwise ask OpenMP for 64 threads.
         OMP_NUM_THREADS=str(budget),
         OMP_THREAD_LIMIT=str(budget),
-        PYTEST_NUM_WORKERS=env.get("PYTEST_NUM_WORKERS") or str(workers),
+        PYTEST_NUM_WORKERS=str(workers),
         PYTEST_TEST_TIMEOUT=str(test_timeout),
         ROCJITSU_REPORT_DIR=str(report_dir),
         # Private dir for rocjitsu's per-process files (it reaps stale ones).
@@ -319,6 +324,10 @@ def main(argv=None, env=None):
     if not memory:
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     prefix, run_env = emulation_setup(env, cores, report_dir, memory)
+    # Every rocjitsu build reports the same release (0.3.0 since July); only the
+    # git revision it prints tells two CI runs' emulators apart.
+    version = subprocess.run([prefix[0], "--version"], env=run_env, capture_output=True, text=True, check=True)
+    print(f"rocjitsu version: {' '.join(version.stdout.split())}", flush=True)
     timeout = float(env.get("ROCJITSU_SUITE_TIMEOUT") or DEFAULT_SUITE_TIMEOUT)
     try:
         result = supervise([*prefix, *command], run_env, timeout, SUITE_GRACE)
