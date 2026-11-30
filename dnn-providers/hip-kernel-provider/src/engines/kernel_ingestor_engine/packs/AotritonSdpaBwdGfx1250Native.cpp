@@ -321,10 +321,10 @@ bool intMetadataEquals(const Kernel& kernel, const char* field, int64_t expected
     return value != nullptr && *value == expected;
 }
 
-template <size_t N>
+template <size_t N, typename Kernel>
 std::optional<std::array<unsigned int, N>>
     matchKpackStages(const MatchContext& context,
-                     const KernelDefinition& kernel,
+                     const Kernel& kernel,
                      const std::array<const char*, N>& launchNames,
                      const std::array<const char*, N>& sharedFields)
 {
@@ -362,19 +362,48 @@ bool shortDenseShape(const Problem& problem)
            && packed(p.dQ) && packed(p.dK) && packed(p.dV);
 }
 
+constexpr int64_t RECT_Q985_MODE = 4;
+constexpr int64_t RECT_Q1024_MODE = 5;
+
+int64_t rectangularLongMode(const Problem& problem)
+{
+    const auto& p = problem.bwd;
+    if(p.batch != 1 || p.numHeads != 9 || p.numKvHeads != 9 || p.numVHeads != 9
+       || p.seqLenKv != 62208 || p.headDimQk != 128 || p.headDimV != 128
+       || p.dtype != DataType::BFLOAT16 || p.paddingMask || problem.causalType != 0)
+    {
+        return 0;
+    }
+    const auto packed = [](const bwd::Strides& s) {
+        return s.head == 128 && s.seq == 1152;
+    };
+    if(!packed(p.o) || p.stats.head != p.seqLenQ || p.stats.seq != 1)
+    {
+        return 0;
+    }
+    return p.seqLenQ == 985 ? RECT_Q985_MODE : p.seqLenQ == 1024 ? RECT_Q1024_MODE : 0;
+}
+
 bool longDenseShape(const Problem& problem, int64_t mode)
 {
     const auto& p = problem.bwd;
-    const bool headsMatch = mode == 1 ? p.numHeads == p.numKvHeads
+    const bool rectangular = mode == RECT_Q985_MODE || mode == RECT_Q1024_MODE;
+    if(rectangular && rectangularLongMode(problem) != mode)
+    {
+        return false;
+    }
+    const bool singleBatchMha = mode == 1 || rectangular;
+    const bool headsMatch = singleBatchMha ? p.numHeads == p.numKvHeads
                             : problem.causalType == 0 ? p.numHeads > p.numKvHeads
                                                       : p.numHeads >= p.numKvHeads;
-    const bool supported = mode == 1 || mode == 3
+    const bool supported = singleBatchMha || mode == 3
                                ? problem.causalType == 0 && p.headDimQk == 128
                                : ((problem.causalType != 2 && p.headDimQk == 128)
                                   || (problem.causalType != 0 && p.headDimQk == 256));
     if(p.paddingMask || p.dtype != DataType::BFLOAT16 || !supported
-       || !headsMatch || p.numKvHeads != p.numVHeads || (mode == 1 && p.batch != 1)
-       || std::min(p.seqLenQ, p.seqLenKv) < 1024 || p.headDimV != p.headDimQk
+       || !headsMatch || p.numKvHeads != p.numVHeads || (singleBatchMha && p.batch != 1)
+       || (!rectangular && std::min(p.seqLenQ, p.seqLenKv) < 1024)
+       || p.headDimV != p.headDimQk
        || problem.workspace.bytes > LONG_DENSE_WORKSPACE_CAP
        || (mode == 3 && (p.batch != 16 || p.numHeads != 64 || p.numKvHeads != 8
                          || p.seqLenQ != 8192 || p.seqLenKv != 8192)))
@@ -463,8 +492,9 @@ bool compactFp32CaseMatches(const Problem& problem, int64_t compactCase)
            && packed(p.dQ) && packed(p.dK) && packed(p.dV);
 }
 
+template <typename Kernel>
 std::optional<SharedBytes>
-    matchKernel(const MatchContext& context, const Problem& problem, const KernelDefinition& kernel)
+    matchKernel(const MatchContext& context, const Problem& problem, const Kernel& kernel)
 {
     const auto intEquals
         = [&](const char* key, int64_t expected) { return intMetadataEquals(kernel, key, expected); };
@@ -474,7 +504,8 @@ std::optional<SharedBytes>
     static const std::string s_longDenseField = "long_dense";
     const auto longField = kernel.metadata.find(s_longDenseField);
     const auto* mode = metadata<int64_t>(kernel, "long_dense");
-    if(longField != kernel.metadata.end() && (mode == nullptr || *mode < 0 || *mode > 3))
+    if(longField != kernel.metadata.end()
+       && (mode == nullptr || *mode < 0 || *mode > RECT_Q1024_MODE))
     {
         return std::nullopt;
     }
@@ -1351,6 +1382,7 @@ bool shouldPreferDenseAotritonBwd(const MatchContext& context)
     const bool square = s == p.seqLenKv;
     const bool longDense = square
                            && ((p.numHeads == 9 && s == 62208)
+                               || (p.numHeads == 32 && s >= 13376 && s <= 17556)
                                || (p.numHeads == 32 && s >= 30240 && s <= 37632)
                                || (p.numHeads == 40 && s >= 17160 && s <= 75600))
                            && problem->causalType == 0 && longDenseShape(*problem, 1);
@@ -1370,61 +1402,50 @@ bool shouldPreferDenseAotritonBwd(const MatchContext& context)
     const bool bottomRight256 = problem->causalType == 2 && p.batch == 1
                                && p.headDimQk == 256 && p.numHeads == 32 && p.numKvHeads == 2
                                && s == 1024 && p.seqLenKv == 131072 && longDenseShape(*problem, 2);
+    const auto rectMode = rectangularLongMode(*problem);
     if(!shortDense && !longDense && !longGqa && !wideBatch && !causal128 && !causal256
-       && !bottomRight256)
+       && !bottomRight256 && rectMode == 0)
     {
         return false;
     }
-    struct InstalledDense
+    const std::string_view preferredName
+        = rectMode == RECT_Q985_MODE ? "attn_bwd_bf16_d128_c0_rect_q985_kv62208"
+          : rectMode == RECT_Q1024_MODE ? "attn_bwd_bf16_d128_c0_rect_q1024_kv62208"
+          : shortDense ? "attn_bwd_bf16_d64_c0_short_dense"
+          : longDense ? "attn_bwd_bf16_d128_c0_long_dense"
+          : longGqa ? "attn_bwd_bf16_d128_c0_long_gqa"
+          : wideBatch ? "attn_bwd_bf16_d128_c0_long_wide_batch"
+          : causal128 ? "attn_bwd_bf16_d128_c1_long_gqa"
+          : causal256 ? "attn_bwd_bf16_d256_c1_long_gqa"
+                      : "attn_bwd_bf16_d256_c2_long_gqa";
+    const auto preferredMode = rectMode != 0 ? rectMode : longDense ? 1 : wideBatch ? 3 : 2;
+    // Availability alone must not demote the incumbent to a generic hosted row.
+    // Use the same invocation/LDS/source checks as explicit kernel selection.
+    for(const auto& set : discoverDescriptorSets())
     {
-        bool shortDense = false;
-        bool longDense = false;
-        bool longGqa = false;
-        bool wideBatch = false;
-        bool causal128 = false;
-        bool causal256 = false;
-        bool bottomRight256 = false;
-    };
-    static const auto installed = [] {
-        InstalledDense result;
-        for(const auto& set : discoverDescriptorSets())
+        if(set.engine.name != "hipkernel:aotriton_sdpa_bwd_gfx1250")
         {
-            if(set.engine.name != "hipkernel:aotriton_sdpa_bwd_gfx1250")
+            continue;
+        }
+        for(const auto& pack : set.packs)
+        {
+            if(std::find(pack.arch.begin(), pack.arch.end(), "gfx1250") == pack.arch.end())
             {
                 continue;
             }
-            for(const auto& pack : set.packs)
+            for(const auto& kernel : pack.kernels)
             {
-                if(std::find(pack.arch.begin(), pack.arch.end(), "gfx1250") == pack.arch.end())
+                if(kernel.name == preferredName
+                   && (shortDense ? intMetadataEquals(kernel, "block_m", 64)
+                                  : intMetadataEquals(kernel, "long_dense", preferredMode))
+                   && matchKernel(context, *problem, kernel).has_value())
                 {
-                    continue;
-                }
-                for(const auto& kernel : pack.kernels)
-                {
-                    result.shortDense |= kernel.name == "attn_bwd_bf16_d64_c0_short_dense";
-                    result.longDense |= kernel.name == "attn_bwd_bf16_d128_c0_long_dense"
-                                        && intMetadataEquals(kernel, "long_dense", 1)
-                                        && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
-                    result.longGqa |= kernel.name == "attn_bwd_bf16_d128_c0_long_gqa"
-                                      && intMetadataEquals(kernel, "long_dense", 2)
-                                      && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
-                    const auto has = [&](std::string_view name, int64_t mode) {
-                        return kernel.name == name && intMetadataEquals(kernel, "long_dense", mode)
-                               && intMetadataEquals(kernel, "prep_rows", LONG_DENSE_PREP_ROWS);
-                    };
-                    result.wideBatch |= has("attn_bwd_bf16_d128_c0_long_wide_batch", 3);
-                    result.causal128 |= has("attn_bwd_bf16_d128_c1_long_gqa", 2);
-                    result.causal256 |= has("attn_bwd_bf16_d256_c1_long_gqa", 2);
-                    result.bottomRight256 |= has("attn_bwd_bf16_d256_c2_long_gqa", 2);
+                    return true;
                 }
             }
         }
-        return result;
-    }();
-    return (shortDense && installed.shortDense) || (longDense && installed.longDense)
-           || (longGqa && installed.longGqa) || (wideBatch && installed.wideBatch)
-           || (causal128 && installed.causal128) || (causal256 && installed.causal256)
-           || (bottomRight256 && installed.bottomRight256);
+    }
+    return false;
 }
 
 void registerAotritonSdpaBwdGfx1250Symbols(SymbolScope<Handle>& scope)

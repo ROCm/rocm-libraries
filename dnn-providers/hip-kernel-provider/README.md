@@ -208,7 +208,7 @@ per tile. Other layouts and geometries retain the general schedules.
 
 The reusable long dense BF16 D128/D256 candidates are **off by default in
 generation**. `--include-long-dense` adds shared prep objects by width and
-gradient pairs by width, diagonal, and addressing mode, not per graph.
+gradient pairs by width, diagonal, and addressing mode.
 The unmasked D128 schedule is 128-row prep, four-wave 64x64 dK/dV and dQ.
 Causal D128 dK/dV uses 32x32; causal D256 uses 16x16 dK/dV and 32x32 dQ.
 Prep keeps natural-log Stats for the pinned AOTriton inner helpers, which
@@ -216,13 +216,17 @@ perform their own log2 conversion; O and Stats retain runtime strides.
 Gradient row pitches are runtime signed-i32 values
 under a bound on the complete padded byte extent. The native candidate has a
 64 MiB workspace ceiling, and the engine honors `global.workspace_size_limit`.
-With the opt-in payload installed, square B1 MHA (H9 at S62208, H32 at
-S30240–37632, H40 at S17160–75600) and square B2 GQA (Hq64/Hkv8 at
-S16384–32768, unmasked or top-left causal) prefer the corresponding candidate
+With the opt-in payload installed, square B1 packed BF16 D128 MHA (H9 at S62208,
+H32 at S13376–17556 or S30240–37632, H40 at S17160–75600) and square B2 GQA
+(Hq64/Hkv8 at S16384–32768, unmasked or top-left causal) prefer the corresponding candidate
 over FlyDSL split. Additional measured cohorts are B16/H64/Hkv8 at square
 S8192 unmasked (64-bit batch pitch), top-left D256 B1/H64 MHA at square S32768
 or B1/H32/Hkv2 at square S4096 or S32768, and bottom-right D256
-B1/H32/Hkv2 at Q1024/KV131072. Other geometries retain their engine ordering.
+B1/H32/Hkv2 at Q1024/KV131072. Two packed BF16 D128 B1/H9 MHA rows also
+specialize Q985 or Q1024 at KV62208; they share prep but carry separate
+gradient objects and IDs. The rectangular preference requires the matching
+row; a missing row or a shape/stride mismatch preserves the incumbent.
+Other geometries retain their engine ordering.
 
 Use the pinned Triton 3.9.0 Python environment to regenerate the **whole**
 backward catalog into a fresh producer root; do not merge the candidate into

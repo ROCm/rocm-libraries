@@ -48,8 +48,12 @@ class Variant:
     compact_fp32: bool = False
     # Exact packed BSHD S512 cohorts: 1 = H8/D128, 2 = H16/D32.
     compact_fp32_case: int = 0
-    # 1: B1 MHA; 2: runtime heads and compact batches; 3: wide batch pitch.
+    # 1: B1 MHA; 2: runtime heads; 3: wide batch pitch; 4/5: exact rectangles.
     long_dense: int = 0
+
+    @property
+    def rect_q(self) -> int:
+        return {4: 985, 5: 1024}.get(self.long_dense, 0)
 
     @property
     def block(self) -> int:
@@ -82,6 +86,8 @@ class Variant:
         stem = f"attn_bwd_{self.dtype}_d{self.head_dim_max}_c{self.causal_type}"
         if self.short_dense:
             return stem + "_short_dense"
+        if self.rect_q:
+            return stem + f"_rect_q{self.rect_q}_kv62208"
         if self.long_dense:
             return stem + {1: "_long_dense", 2: "_long_gqa", 3: "_long_wide_batch"}[self.long_dense]
         if self.compact_fp32:
@@ -132,6 +138,7 @@ def variants(include_long_dense: bool = False) -> list[Variant]:
             Variant("bf16", 128, 1, long_dense=2),
             Variant("bf16", 256, 1, long_dense=2),
             Variant("bf16", 256, 2, long_dense=2),
+            *(Variant("bf16", 128, 0, long_dense=k) for k in (4, 5)),
         ] if include_long_dense else []
     )
 
@@ -333,6 +340,7 @@ def _compile(job: tuple[Variant, str]) -> tuple[bytes, dict]:
         if row.short_dense or row.long_dense:
             constants["LONG_GQA"] = row.long_dense in (2, 3)
             constants["WIDE_BATCH"] = row.long_dense == 3
+            constants["RECT_Q"] = row.rect_q
     # Dense variants specialize away the optional lengths, retaining their ABI.
     for name in ("QLengths", "KvLengths"):
         if name in entry.arg_names and not row.padded:
@@ -432,7 +440,8 @@ def _documents(rows: list[Variant], objects: dict[str, dict]) -> dict:
                     },
                 },
                 "priority": 512 - row.head_dim_max
-                + int(bool(row.short_dense or row.compact_fp32 or row.compact_fp32_case or row.long_dense)),
+                + int(bool(row.short_dense or row.compact_fp32 or row.compact_fp32_case or row.long_dense))
+                + int(bool(row.rect_q)),
             }
         )
     return {

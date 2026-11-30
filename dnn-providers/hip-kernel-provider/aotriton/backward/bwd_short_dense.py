@@ -104,6 +104,7 @@ def bwd_kernel_dk_dv(
     BLOCK: tl.constexpr,
     LONG_GQA: tl.constexpr,
     WIDE_BATCH: tl.constexpr,
+    RECT_Q: tl.constexpr,
 ):
     tl.static_assert(HEAD_DIM_MAX == 64 or HEAD_DIM_MAX == 128 or HEAD_DIM_MAX == 256)
     no_positions = tl.full((), 0, tl.int64).to(tl.pointer_type(tl.int32))
@@ -113,14 +114,14 @@ def bwd_kernel_dk_dv(
         stock_dkdv(
             Q, K, V, 0, sm_scale, DO,
             DK, DV, L, Delta,
-            _long_batch_pitch(stride_qz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_qm.to(tl.int32), 1,
-            _long_batch_pitch(stride_kz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_km.to(tl.int32), 1,
-            _long_batch_pitch(stride_vz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_vm.to(tl.int32), 1,
+            _long_batch_pitch(stride_qz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_qm.to(tl.int32)), 1,
+            _long_batch_pitch(stride_kz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_km.to(tl.int32)), 1,
+            _long_batch_pitch(stride_vz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_vm.to(tl.int32)), 1,
             0, 0, 0, 0,
-            _long_batch_pitch(stride_doz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_dom.to(tl.int32), 1,
-            _long_batch_pitch(stride_dkz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_dkm.to(tl.int32), 1,
-            _long_batch_pitch(stride_dvz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_dvm.to(tl.int32), 1,
-            Hq if LONG_GQA else 1, Hkv if LONG_GQA else 1, no_positions, no_positions, 0, Sq, Sk,
+            _long_batch_pitch(stride_doz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_dom.to(tl.int32)), 1,
+            _long_batch_pitch(stride_dkz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_dkm.to(tl.int32)), 1,
+            _long_batch_pitch(stride_dvz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_dvm.to(tl.int32)), 1,
+            Hq if LONG_GQA else 1, Hkv if LONG_GQA else 1, no_positions, no_positions, 0, (RECT_Q if RECT_Q else Sq), (62208 if RECT_Q else Sk),
             no_positions, no_positions, HEAD_DIM_MAX, HEAD_DIM_MAX,
             0.0, 0, 0, 0, window, window,
             BLOCK, HEAD_DIM_MAX, BLOCK, 3 if CAUSAL_TYPE else 0, False, False, 0, 1,
@@ -179,6 +180,7 @@ def bwd_kernel_dq(
     BLOCK: tl.constexpr,
     LONG_GQA: tl.constexpr,
     WIDE_BATCH: tl.constexpr,
+    RECT_Q: tl.constexpr,
 ):
     tl.static_assert(HEAD_DIM_MAX == 64 or HEAD_DIM_MAX == 128 or HEAD_DIM_MAX == 256)
     no_positions = tl.full((), 0, tl.int64).to(tl.pointer_type(tl.int32))
@@ -187,14 +189,14 @@ def bwd_kernel_dq(
         stock_dq(
             Q, K, V, 0, sm_scale, DO,
             DQ, 0, L, Delta,
-            _long_batch_pitch(stride_qz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_qm.to(tl.int32), 1,
-            _long_batch_pitch(stride_kz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_km.to(tl.int32), 1,
-            _long_batch_pitch(stride_vz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_vm.to(tl.int32), 1,
+            _long_batch_pitch(stride_qz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_qm.to(tl.int32)), 1,
+            _long_batch_pitch(stride_kz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_km.to(tl.int32)), 1,
+            _long_batch_pitch(stride_vz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_vm.to(tl.int32)), 1,
             0, 0, 0, 0,
-            _long_batch_pitch(stride_doz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_dom.to(tl.int32), 1,
-            _long_batch_pitch(stride_dqz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, stride_dqm.to(tl.int32), 1,
+            _long_batch_pitch(stride_doz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_dom.to(tl.int32)), 1,
+            _long_batch_pitch(stride_dqz, LONG_GQA, WIDE_BATCH), HEAD_DIM_MAX, (1152 if RECT_Q else stride_dqm.to(tl.int32)), 1,
             0, 0, 0, 0,
-            Hq if LONG_GQA else 1, Hkv if LONG_GQA else 1, no_positions, no_positions, 0, Sq, Sk,
+            Hq if LONG_GQA else 1, Hkv if LONG_GQA else 1, no_positions, no_positions, 0, (RECT_Q if RECT_Q else Sq), (62208 if RECT_Q else Sk),
             no_positions, no_positions, HEAD_DIM_MAX, HEAD_DIM_MAX,
             0.0, 0, 0, 0, window, window,
             BLOCK, HEAD_DIM_MAX, BLOCK, 3 if CAUSAL_TYPE else 0, False, False, 0, 1,
