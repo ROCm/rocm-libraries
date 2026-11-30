@@ -185,6 +185,208 @@ void placePage24Scales(HipHostBuffer& scale, size_t rows, size_t kBlocks)
     std::memcpy(bytes, placed.data(), placed.size());
 }
 
+// The one shape hipblasLtMatrixTransform places: 4096 rows of K = 65536. Other placed shapes
+// are placed on the host.
+bool page24TransformShape(size_t rows, size_t k)
+{
+    return rows == 4096 && k == 65536;
+}
+
+// Writes every rotating block of dst with hipblasLtMatrixTransform from image, an m x n COL
+// matrix of `type` in orderA: order 107 or 108 from 48-byte tiles, or scale mode 1020 from
+// 128x4 scales.
+void page24Transform(hipblasLtHandle_t           handle,
+                     hipStream_t                 stream,
+                     HipDeviceBuffer&            dst,
+                     size_t                      block_count,
+                     const std::vector<uint8_t>& image,
+                     hipDataType                 type,
+                     uint64_t                    m,
+                     uint64_t                    n,
+                     hipblasLtOrder_t            orderA,
+                     hipblasLtOrder_t            orderC,
+                     int32_t                     scaleMode)
+{
+    HipDeviceBuffer dImage(HIP_R_8U, image.size());
+    CHECK_DEVICE_ALLOCATION(dImage.memcheck());
+    CHECK_HIP_ERROR(hipMemcpy(dImage.buf(), image.data(), image.size(), hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemsetAsync(dst.buf(), 0, dst.getNumBytes(), stream));
+
+    hipblasLtMatrixTransformDesc_t desc;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixTransformDescCreate(&desc, HIP_R_32F));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixTransformDescSetAttribute(
+        desc, HIPBLASLT_MATRIX_TRANSFORM_DESC_C_SCALE_MODE_EXT, &scaleMode, sizeof(scaleMode)));
+    hipblasLtMatrixLayout_t layoutA, layoutC;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&layoutA, type, m, n, m));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
+        layoutA, HIPBLASLT_MATRIX_LAYOUT_ORDER, &orderA, sizeof(orderA)));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&layoutC, type, m, n, m));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
+        layoutC, HIPBLASLT_MATRIX_LAYOUT_ORDER, &orderC, sizeof(orderC)));
+    size_t const blockBytes = dst.getNumBytes() / block_count;
+    for(size_t i_block = 0; i_block < block_count; i_block++)
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatrixTransform(handle,
+                                                       desc,
+                                                       nullptr,
+                                                       dImage.buf(),
+                                                       layoutA,
+                                                       nullptr,
+                                                       nullptr,
+                                                       nullptr,
+                                                       dst.as<char>() + i_block * blockBytes,
+                                                       layoutC,
+                                                       stream));
+    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(layoutA));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(layoutC));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixTransformDescDestroy(desc));
+}
+
+// placePage24Scales on the device: scale starts as there.
+void transformPage24Scales(hipblasLtHandle_t    handle,
+                           hipStream_t          stream,
+                           HipDeviceBuffer&     dScale,
+                           const HipHostBuffer& scale,
+                           size_t               rows,
+                           size_t               kBlocks,
+                           size_t               block_count)
+{
+    uint8_t const*             bytes = scale.as<uint8_t>();
+    std::vector<uint8_t> const raw(bytes, bytes + rows * kBlocks);
+    page24Transform(handle,
+                    stream,
+                    dScale,
+                    block_count,
+                    mx_tile128x4::shuffleScales(raw, rows, kBlocks),
+                    HIP_R_8F_UE8M0,
+                    kBlocks,
+                    rows,
+                    HIPBLASLT_ORDER_COL,
+                    HIPBLASLT_ORDER_COL,
+                    HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_PAGE24_EXT);
+}
+
+// Whether transformSwizzledOperand, not swizzle_operand, writes this operand.
+bool transformsSwizzledOperand(hipDataType datatype, int32_t orderOverride, size_t m_n, size_t k)
+{
+    return isFp6Datatype(datatype) && isPlacedFp6Order(swizzleOrder(datatype, orderOverride))
+           && page24TransformShape(m_n, k);
+}
+
+// swizzle_operand of a placed FP6 order, on the device into every rotating block of dst.
+void transformSwizzledOperand(hipblasLtHandle_t    handle,
+                              hipStream_t          stream,
+                              HipDeviceBuffer&     dst,
+                              size_t               block_count,
+                              const HipHostBuffer& src,
+                              hipDataType          datatype,
+                              size_t               b,
+                              size_t               m_n,
+                              size_t               k,
+                              size_t               ld,
+                              int32_t              orderOverride)
+{
+    if(ld != k)
+        throw std::invalid_argument("HIPBLASLT_ORDER_COL256_R128_* orders require ld equal to K");
+    if(b != 1)
+        throw std::invalid_argument("HIPBLASLT_ORDER_COL256_R128_* orders require batch count 1");
+    std::vector<uint8_t> tiled(m_n * k * 6 / 8);
+    mx_tile128x4::tileFp6Data(
+        tiled.data(), src.as<uint8_t>(), m_n, k, mx_tile128x4::TileOrder::P48);
+    page24Transform(handle,
+                    stream,
+                    dst,
+                    block_count,
+                    tiled,
+                    datatype,
+                    k,
+                    m_n,
+                    HIPBLASLT_ORDER_COL256_R128_P48_EXT,
+                    swizzleOrder(datatype, orderOverride),
+                    HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+}
+
+// The near-die GEMM reads the closer memory only when A, B and their scales sit in one
+// physically contiguous allocation, each at a 512 MiB-aligned offset in its first 32 GiB so
+// that bits 21 and 28 of an offset match the base; near_die_arena_gtest.cpp makes the same
+// request. The driver finds that span only while little device memory is in use, so the
+// arena is opened before the other buffers.
+struct PlacedArena
+{
+    static constexpr size_t kBytes     = (size_t(64) << 30) + (size_t(2) << 20);
+    static constexpr size_t kSlotAlign = size_t(512) << 20;
+    static constexpr size_t kLimit     = size_t(32) << 30;
+
+    void*       raw  = nullptr;
+    size_t      next = 0;
+    std::string why;
+
+    PlacedArena()                              = default;
+    PlacedArena(const PlacedArena&)            = delete;
+    PlacedArena& operator=(const PlacedArena&) = delete;
+    ~PlacedArena()
+    {
+        if(raw)
+            static_cast<void>(hipFree(raw));
+    }
+
+    bool open()
+    {
+        memory_pool<d_memory>::ReleaseCached();
+        size_t free = 0, total = 0;
+        static_cast<void>(hipMemGetInfo(&free, &total));
+        if(hipExtMallocWithFlags(&raw, kBytes, hipDeviceMallocContiguous) != hipSuccess || !raw)
+        {
+            static_cast<void>(hipGetLastError());
+            raw = nullptr;
+            why = "the near-die arena, a contiguous allocation of " + std::to_string(kBytes >> 20)
+                  + " MiB, failed with " + std::to_string((total - free) >> 20)
+                  + " MiB of device memory in use; it needs under 2048 MiB";
+            return false;
+        }
+        if(reinterpret_cast<uintptr_t>(raw) % (size_t(2) << 20) != 0)
+        {
+            why = "the near-die arena is not aligned to 2 MiB";
+            return false;
+        }
+        return true;
+    }
+
+    // Appends a buffer of `elements` in the next slot to v.
+    bool place(std::vector<HipDeviceBuffer>& v, hipDataType type, size_t elements)
+    {
+        size_t const bytes = elements * realDataTypeSize(type);
+        size_t const off   = (next + kSlotAlign - 1) / kSlotAlign * kSlotAlign;
+        if(off + bytes > kLimit)
+        {
+            why = "the near-die arena has no slot of " + std::to_string(bytes >> 20)
+                  + " MiB in its first 32 GiB";
+            return false;
+        }
+        next = off + bytes;
+        v.emplace_back(type, elements, static_cast<void*>(static_cast<char*>(raw) + off));
+        return true;
+    }
+};
+
+// Whether A, B and their scales of a problem go in the near-die arena: when
+// hipblasLtMatrixTransform writes an operand or the scales of A or B.
+bool usesPlacedArena(const Arguments& arg,
+                     hipDataType      TiA,
+                     hipDataType      TiB,
+                     bool             do_swizzle_a,
+                     bool             do_swizzle_b,
+                     size_t           m,
+                     size_t           n,
+                     size_t           k)
+{
+    auto const page24 = hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT;
+    return (do_swizzle_a && transformsSwizzledOperand(TiA, arg.order_a, m, k))
+           || (do_swizzle_b && transformsSwizzledOperand(TiB, arg.order_b, n, k))
+           || (arg.scaleA == page24 && page24TransformShape(m, k))
+           || (arg.scaleB == page24 && page24TransformShape(n, k));
+}
+
 // A placed FP6 operand's device block is larger than its host copy: only the host bytes
 // are uploaded, to the first block, which the swizzle later overwrites in every block.
 hipError_t uploadOperand(HipDeviceBuffer& dBuf, const HipHostBuffer& hBuf, size_t block_count)
@@ -1498,6 +1700,27 @@ inline std::string streamk_unavailable_reason()
             hipblaslt_cerr << (why) << std::endl; \
             return;                               \
         }                                         \
+    } while(0)
+#endif
+
+// Fails the test or the bench run when a placed MXFP6 problem cannot get its arena slots: the
+// near-die kernels would read ordinary memory instead.
+#ifdef GOOGLE_TEST
+#define CHECK_ARENA(ok, why) \
+    do                       \
+    {                        \
+        if(!(ok))            \
+            FAIL() << (why); \
+    } while(0)
+#else
+#define CHECK_ARENA(ok, why)                                   \
+    do                                                         \
+    {                                                          \
+        if(!(ok))                                              \
+        {                                                      \
+            hipblaslt_cerr << "error: " << (why) << std::endl; \
+            exit(EXIT_FAILURE);                                \
+        }                                                      \
     } while(0)
 #endif
 
@@ -3077,7 +3300,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     std::vector<int64_t> A_row(gemm_count), A_col(gemm_count), B_row(gemm_count), B_col(gemm_count);
     std::vector<int64_t> stride_a(gemm_count), stride_da(gemm_count), stride_b(gemm_count),
         stride_db(gemm_count), stride_c(gemm_count), stride_d(gemm_count), stride_e(gemm_count);
-    std::vector<bool>   do_batched(gemm_count), epilogue_on(gemm_count, false);
+    std::vector<bool>   do_batched(gemm_count), epilogue_on(gemm_count, false), inArena(gemm_count);
     std::vector<int>    num_batches(gemm_count);
     std::vector<size_t> size_A(gemm_count), size_dA(gemm_count), size_B(gemm_count),
         size_dB(gemm_count), size_C(gemm_count), size_D(gemm_count), size_D_copy(gemm_count),
@@ -3096,6 +3319,8 @@ void testing_matmul_with_bias(const Arguments& arg,
     std::vector<hipblasLtEpilogue_t> epilogue(gemm_count, HIPBLASLT_EPILOGUE_DEFAULT);
     std::vector<float>               act0(gemm_count), act1(gemm_count);
 
+    // Declared before the buffers that point into it, so it is freed after them.
+    PlacedArena                   arena;
     std::vector<HipDeviceBuffer>  dA, dB, dC, dD, dE, dBias;
     std::vector<HipDeviceBuffer>* dDp;
     std::vector<HipDeviceBuffer>  dScaleAlphaVec, dScaleA, dScaleB, dScaleC, dScaleD, dScaleE,
@@ -3339,6 +3564,9 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             size_bias[i] = 0;
         }
+        inArena[i]
+            = batchMode == HIPBLASLT_BATCH_MODE_STRIDED
+              && usesPlacedArena(arg, TiA, TiB, do_swizzle_a, do_swizzle_b, M[i], N[i], K[i]);
         hipblaslt_bench::RotatingTensors tensors;
         tensors.a               = size_dA[i] * realDataTypeSize(TiA);
         tensors.b               = size_dB[i] * realDataTypeSize(TiB);
@@ -3642,13 +3870,14 @@ void testing_matmul_with_bias(const Arguments& arg,
         size_t hostBytes = 0, deviceBytes = 0, transientBytes = 0;
         for(int i = 0; i < gemm_count; i++)
         {
+            // An arena problem's A, B and scales are in the arena, counted once below.
+            const size_t operandBytes
+                = size_A[i] * realDataTypeSize(TiA) + size_B[i] * realDataTypeSize(TiB)
+                  + (size_scaleAVec[i] + size_scaleBVec[i]) * num_batches[i] * sizeAlpha;
             deviceBytes
-                += (size_A[i] * realDataTypeSize(TiA) + size_B[i] * realDataTypeSize(TiB)
-                    + (arg.c_equal_d ? 0 : size_C[i]) * sizeTo + size_D[i] * sizeTo
-                    + size_E[i] * realDataTypeSize(Taux) + size_bias[i] * realDataTypeSize(Tbias)
-                    + (size_scaleAlphaVec[i]
-                       + (size_scaleAVec[i] + size_scaleBVec[i]) * num_batches[i])
-                          * sizeAlpha)
+                += ((inArena[i] ? 0 : operandBytes) + (arg.c_equal_d ? 0 : size_C[i]) * sizeTo
+                    + size_D[i] * sizeTo + size_E[i] * realDataTypeSize(Taux)
+                    + size_bias[i] * realDataTypeSize(Tbias) + size_scaleAlphaVec[i] * sizeAlpha)
                    * size_t(block_count) * copies;
             const bool mxA = isBlockScaling(arg.scaleA), mxB = isBlockScaling(arg.scaleB);
             if(arg.fast_check)
@@ -3738,6 +3967,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             = size_t(arg.scaleC) + size_t(arg.scaleD) + size_t(arg.scaleE) + 2 * size_t(arg.amaxD);
         deviceBytes += size_t(arg.user_allocated_workspace) * size_t(block_count)
                        + size_t(gemm_count) * sideScalars * sizeAlpha;
+        if(std::find(inArena.begin(), inArena.end(), true) != inArena.end())
+            deviceBytes += PlacedArena::kBytes;
         hostBytes += size_t(gemm_count) * sideScalars * sizeAlpha + transientBytes;
         std::string why = fast_check_memory_shortfall(deviceBytes, hostBytes);
         if(!why.empty())
@@ -3749,6 +3980,29 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
 
     // Calculating block count end
+    if(std::find(inArena.begin(), inArena.end(), true) != inArena.end())
+    {
+        // near_die_arena_gtest.cpp times these kernels on trig_float data; other data, and
+        // the default hpl in particular, gives times that cannot be compared with it.
+        CHECK_ARENA(arg.initialization == hipblaslt_initialization::trig_float,
+                    std::string("a placed MXFP6 problem in the near-die arena needs "
+                                "--initialization trig_float; got ")
+                        + hipblaslt_initialization2string(arg.initialization));
+        for(const char* operand : {"a", "b", "scale_a", "scale_b"})
+            CHECK_ARENA(strcmp(arg.placement, operand) != 0,
+                        std::string("--placement ") + operand
+                            + " cannot be combined with the near-die arena");
+        // A rotation block after the first would start at an offset that is not a slot.
+        CHECK_ARENA(block_count == 1,
+                    "the near-die arena holds one rotation block of each operand; got "
+                        + std::to_string(block_count));
+#ifdef GOOGLE_TEST
+        if(!arena.open())
+            SKIP_FOR_MEMORY(arena.why);
+#else
+        CHECK_ARENA(arena.open(), arena.why);
+#endif
+    }
     matmul.resize(block_count, std::vector<hipblasLtMatmulDesc_t>(gemm_count));
 
     for(int i = 0; i < gemm_count; i++)
@@ -4054,14 +4308,22 @@ void testing_matmul_with_bias(const Arguments& arg,
                 v.emplace_back(type, elements, HMM);
                 return true;
             };
-            CHECK_PLACEMENT(allocate(dA, TiA, size_dA[i] * block_count, "a"),
-                            placement_unsupported,
-                            placement_why);
-            CHECK_DEVICE_ALLOCATION(hipGetLastError());
-            CHECK_PLACEMENT(allocate(dB, TiB, size_dB[i] * block_count, "b"),
-                            placement_unsupported,
-                            placement_why);
-            CHECK_DEVICE_ALLOCATION(hipGetLastError());
+            if(inArena[i])
+            {
+                CHECK_ARENA(arena.place(dA, TiA, size_dA[i] * block_count), arena.why);
+                CHECK_ARENA(arena.place(dB, TiB, size_dB[i] * block_count), arena.why);
+            }
+            else
+            {
+                CHECK_PLACEMENT(allocate(dA, TiA, size_dA[i] * block_count, "a"),
+                                placement_unsupported,
+                                placement_why);
+                CHECK_DEVICE_ALLOCATION(hipGetLastError());
+                CHECK_PLACEMENT(allocate(dB, TiB, size_dB[i] * block_count, "b"),
+                                placement_unsupported,
+                                placement_why);
+                CHECK_DEVICE_ALLOCATION(hipGetLastError());
+            }
             CHECK_PLACEMENT(allocate(dC, To, size_C[i] * block_count, "c"),
                             placement_unsupported,
                             placement_why);
@@ -4114,7 +4376,12 @@ void testing_matmul_with_bias(const Arguments& arg,
                 // For MX format, use uint8_t for the scale (E8M0), allocate for all batches. A
                 // placed scale buffer is typed int8 so its poison windows hold 0x28, which E8M0
                 // reads as 2^-87: a misdirected scale read collapses its block toward zero.
-                if(!strcmp(arg.placement, "scale_a"))
+                if(inArena[i])
+                    CHECK_ARENA(arena.place(dScaleA,
+                                            HIP_R_8U,
+                                            size_scaleAVec[i] * num_batches[i] * block_count),
+                                arena.why);
+                else if(!strcmp(arg.placement, "scale_a"))
                     CHECK_PLACEMENT(allocate(dScaleA,
                                              HIP_R_8I,
                                              size_scaleAVec[i] * num_batches[i] * block_count,
@@ -4135,7 +4402,12 @@ void testing_matmul_with_bias(const Arguments& arg,
             else if(isBlockScaling(arg.scaleB))
             {
                 // For MX format, use uint8_t for the scale (E8M0), allocate for all batches
-                if(!strcmp(arg.placement, "scale_b"))
+                if(inArena[i])
+                    CHECK_ARENA(arena.place(dScaleB,
+                                            HIP_R_8U,
+                                            size_scaleBVec[i] * num_batches[i] * block_count),
+                                arena.why);
+                else if(!strcmp(arg.placement, "scale_b"))
                     CHECK_PLACEMENT(allocate(dScaleB,
                                              HIP_R_8I,
                                              size_scaleBVec[i] * num_batches[i] * block_count,
@@ -4530,10 +4802,22 @@ void testing_matmul_with_bias(const Arguments& arg,
                 }
             }
             refA.emplace_back(std::move(refAAll));
-            if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT)
-                placePage24Scales(hScaleA[i], M[i], K[i] / blockSize(arg.scaleA));
             CHECK_HIP_ERROR(uploadOperand(dA[i], hA[i], block_count));
-            CHECK_HIP_ERROR(synchronize(dScaleA[i], hScaleA[i], block_count));
+            if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT
+               && page24TransformShape(M[i], K[i]))
+                transformPage24Scales(handle,
+                                      stream,
+                                      dScaleA[i],
+                                      hScaleA[i],
+                                      M[i],
+                                      K[i] / blockSize(arg.scaleA),
+                                      block_count);
+            else
+            {
+                if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT)
+                    placePage24Scales(hScaleA[i], M[i], K[i] / blockSize(arg.scaleA));
+                CHECK_HIP_ERROR(synchronize(dScaleA[i], hScaleA[i], block_count));
+            }
 #else
 #ifdef GOOGLE_TEST
             GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
@@ -4655,10 +4939,22 @@ void testing_matmul_with_bias(const Arguments& arg,
                 refBAll.insert(refBAll.end(), batchRef.begin(), batchRef.end());
             }
             refB.emplace_back(std::move(refBAll));
-            if(arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT)
-                placePage24Scales(hScaleB[i], N[i], K[i] / blockSize(arg.scaleB));
             CHECK_HIP_ERROR(uploadOperand(dB[i], hB[i], block_count));
-            CHECK_HIP_ERROR(synchronize(dScaleB[i], hScaleB[i], block_count));
+            if(arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT
+               && page24TransformShape(N[i], K[i]))
+                transformPage24Scales(handle,
+                                      stream,
+                                      dScaleB[i],
+                                      hScaleB[i],
+                                      N[i],
+                                      K[i] / blockSize(arg.scaleB),
+                                      block_count);
+            else
+            {
+                if(arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_PAGE24_EXT)
+                    placePage24Scales(hScaleB[i], N[i], K[i] / blockSize(arg.scaleB));
+                CHECK_HIP_ERROR(synchronize(dScaleB[i], hScaleB[i], block_count));
+            }
 #else
 #ifdef GOOGLE_TEST
             GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
@@ -4900,7 +5196,22 @@ void testing_matmul_with_bias(const Arguments& arg,
 
             // hA is dA expanded by rows of A_row elements, the row stride k the device path reads.
             bool swizzled = false;
-            if(do_swizzle_a && A_row[i] == K[i])
+            if(do_swizzle_a && transformsSwizzledOperand(TiA, arg.order_a, M[i], K[i]))
+            {
+                transformSwizzledOperand(handle,
+                                         stream,
+                                         dA[i],
+                                         block_count,
+                                         hA[i],
+                                         TiA,
+                                         num_batches[i],
+                                         M[i],
+                                         K[i],
+                                         lda[i],
+                                         arg.order_a);
+                swizzled = true;
+            }
+            else if(do_swizzle_a && A_row[i] == K[i])
                 CHECK_HIP_ERROR(swizzle_operand_device(dA[i],
                                                        TiA,
                                                        arg,
@@ -4921,7 +5232,22 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
 
             swizzled = false;
-            if(do_swizzle_b)
+            if(do_swizzle_b && transformsSwizzledOperand(TiB, arg.order_b, N[i], K[i]))
+            {
+                transformSwizzledOperand(handle,
+                                         stream,
+                                         dB[i],
+                                         block_count,
+                                         hB[i],
+                                         TiB,
+                                         num_batches[i],
+                                         N[i],
+                                         K[i],
+                                         ldb[i],
+                                         arg.order_b);
+                swizzled = true;
+            }
+            else if(do_swizzle_b)
                 CHECK_HIP_ERROR(swizzle_operand_device(dB[i],
                                                        TiB,
                                                        arg,
@@ -5521,7 +5847,19 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                   "batch_" + std::to_string(i) + "_C_"
                                                       + std::to_string(batchCount) + "_input.txt");
                 }
-                if(do_swizzle_a)
+                if(do_swizzle_a && transformsSwizzledOperand(TiA, arg.order_a, M[i], K[i]))
+                    transformSwizzledOperand(handle,
+                                             stream,
+                                             dA[batchCount],
+                                             block_count,
+                                             hA[batchCount],
+                                             TiA,
+                                             1,
+                                             M[i],
+                                             K[i],
+                                             lda[i],
+                                             arg.order_a);
+                else if(do_swizzle_a)
                 {
                     HipHostBuffer tmp(TiA, size_dA[i]);
                     CHECK_HOST_ALLOCATION(host_allocation_failure(tmp));
@@ -5530,7 +5868,19 @@ void testing_matmul_with_bias(const Arguments& arg,
                     CHECK_HIP_ERROR(synchronize(dA[batchCount], tmp, block_count));
                 }
 
-                if(do_swizzle_b)
+                if(do_swizzle_b && transformsSwizzledOperand(TiB, arg.order_b, N[i], K[i]))
+                    transformSwizzledOperand(handle,
+                                             stream,
+                                             dB[batchCount],
+                                             block_count,
+                                             hB[batchCount],
+                                             TiB,
+                                             1,
+                                             N[i],
+                                             K[i],
+                                             ldb[i],
+                                             arg.order_b);
+                else if(do_swizzle_b)
                 {
                     HipHostBuffer tmp(TiB, size_dB[i]);
                     CHECK_HOST_ALLOCATION(host_allocation_failure(tmp));

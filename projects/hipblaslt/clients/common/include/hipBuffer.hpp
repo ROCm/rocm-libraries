@@ -63,10 +63,19 @@ public:
     {
     }
 
+    // A view of numElements at ptr, in memory the caller owns and frees after this buffer.
+    HipDeviceBuffer(hipDataType dtype, std::size_t numElements, void* ptr)
+        : d_vector_type(dtype, numElements, false)
+        , numBytes(realDataTypeSize(dtype) * numElements)
+        , buffer(ptr)
+        , external(true)
+    {
+    }
+
     ~HipDeviceBuffer()
     {
-        // A placed buffer has no guard pads, and its memory belongs to `placed`.
-        this->device_vector_teardown(placed ? nullptr : static_cast<char*>(buffer));
+        // A placed or external buffer has no guard pads, and its memory is not ours.
+        this->device_vector_teardown(owned() ? static_cast<char*>(buffer) : nullptr);
         buffer = nullptr;
     }
 
@@ -80,6 +89,7 @@ public:
         , numBytes(other.numBytes)
         , placed(std::move(other.placed))
         , buffer(std::exchange(other.buffer, nullptr))
+        , external(other.external)
     {
     }
 
@@ -87,11 +97,12 @@ public:
     {
         if(this != &other)
         {
-            this->device_vector_teardown(placed ? nullptr : static_cast<char*>(buffer));
+            this->device_vector_teardown(owned() ? static_cast<char*>(buffer) : nullptr);
             d_vector_type::operator=(std::move(other));
             numBytes = other.numBytes;
             placed   = std::move(other.placed);
             buffer   = std::exchange(other.buffer, nullptr);
+            external = other.external;
         }
         return *this;
     }
@@ -135,9 +146,15 @@ public:
     }
 
 private:
+    bool owned() const
+    {
+        return !placed && !external;
+    }
+
     std::size_t                   numBytes;
     std::unique_ptr<PlacedRegion> placed;
     void*                         buffer;
+    bool                          external = false;
 };
 
 class HipHostBuffer
