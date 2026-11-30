@@ -7239,7 +7239,9 @@ class Solution(collections.abc.Mapping):
                % (pgrA, pgrB, numLdsBlkA, numLdsBlkB))
         return
       if numLdsBlkA != numLdsBlkB:
-        if isPersistent(state):
+        # The thin-first schedule resets each side with its own stride; its persistent limits are thin-first
+        # reasons below.
+        if isPersistent(state) and divergentPairUnsupportedReason(state):
           reject(state, printRejectionReason,
                  "PrefetchGlobalReadA/B: divergent LDS blocks (A=%u, B=%u) give the two "
                  "groups different strides, so the persistent tail cannot normalize LDS to "

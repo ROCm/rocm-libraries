@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 from ..Common.DataType import DataType
 from ..Common.Utilities import clusterEnabled, effectiveMatrixInstMN
+from ..ExecutionPolicy import isPersistent, isStreamK
 from .TDMFuse import (TDM_DATA_TENSORS, TDM_SCALE_TENSORS, tdmMemberIsLive, tdmSharedScaleSet, tdmStashedMembers,
                       tdmSharedScaleSetActive, tdmFusePaired, tdmGroupingName, tdmGroupingSeparatesAB, tdmLiveScales,
                       tdmPairOnEveryWave, tdmSeparateABDescriptors, tdmSharedScaleSetOwner,
@@ -589,7 +590,57 @@ def dcpThinFirstUnsupportedReason(ks):
     if clusterEnabled(ks.get("ClusterDim", [1, 1])) and not ks.get("ClusterBarrier", False):
         # StinkyTofu places the per-trip cluster handshake in front of the single-buffered refill.
         return "needs ClusterBarrier under ClusterDim=%s" % list(ks["ClusterDim"])
+    return dcpThinFirstPersistentReason(ks)
+
+
+# Cluster shapes the thin-first schedule runs with a persistent strategy.
+DCP_THIN_FIRST_PERSISTENT_CLUSTERS = ([1, 1], [2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4])
+
+
+def dcpThinFirstPersistentReason(ks):
+    """Why the thin-first schedule cannot run on this persistent kernel, or None; None for every other kernel.
+
+    Each tile primes its own blocks after the tile handoff, so only the plain static-grid walk is in scope.
+    """
+    if not isPersistent(ks):
+        return None
+    if ks.get("WorkAssignment", "StaticGrid") != "StaticGrid":
+        return "needs WorkAssignment=StaticGrid with a persistent strategy; got %s" % ks["WorkAssignment"]
+    if ks.get("PrefetchAcrossPersistent", 0):
+        return ("does not support PrefetchAcrossPersistent: the next tile's first group would refill the "
+                "single-buffered block while the last trip still reads it")
+    if ks.get("ReuseAcrossPersistent", 0):
+        return "does not support ReuseAcrossPersistent=%u" % ks["ReuseAcrossPersistent"]
+    if isStreamK(ks) and ks.get("StreamKAtomic", 0):
+        return "does not support StreamKAtomic=%u" % ks["StreamKAtomic"]
+    if ks.get("DebugStreamK", 0):
+        return "does not support DebugStreamK=%u" % ks["DebugStreamK"]
+    clusterDim = list(ks.get("ClusterDim", [1, 1]))
+    if clusterDim not in [list(c) for c in DCP_THIN_FIRST_PERSISTENT_CLUSTERS]:
+        return ("supports ClusterDim %s with a persistent strategy; got %s"
+                % (", ".join(str(list(c)) for c in DCP_THIN_FIRST_PERSISTENT_CLUSTERS), clusterDim))
     return None
+
+
+def dcpPersistentTailReset(ks):
+    """True when the persistent tail puts each side of a divergent pair back on its own first LDS copy."""
+    return dcpThinFirst(ks) and isPersistent(ks)
+
+
+def dcpTailResetSecondCopy(ks, tc):
+    """(second-copy base, stride) the persistent tail reset tests `tc`'s descriptor against, or None.
+
+    None for a single-buffered side: its descriptor never leaves its only block. The values are the ones the
+    per-trip swap of the decoupled layout uses.
+    """
+    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if dcpLdsSide(tc, ks) == "A":
+        numBlk, stride = numLdsBlkA, ks["LdsOffsetBlkA"]
+    else:
+        numBlk, stride = numLdsBlkB, ks["LdsOffsetBlkB"]
+    if numBlk < 2:
+        return None
+    return ks["LdsOffset%s" % tc] + stride, stride
 
 
 # StinkyTofu options for the thin-first schedule under a cluster barrier. ReduceClusterBarrierPerLoop keeps, in each

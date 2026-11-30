@@ -1813,9 +1813,26 @@ def test_solution_auto_does_not_retry_an_unrelated_rejection(
         _gp_gfx1250, gfx1250_iim, assembler, capsys):
     sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
         MatrixInstruction=[16, 16, 32, 1, 1, 8, 4, 2, 2], StreamK=3, StreamKForceDPOnly=1,
-        GlobalSplitU=0, PrefetchGlobalReadA=-1, PrefetchGlobalReadB=-1))
+        ReuseAcrossPersistent=1, GlobalSplitU=0, PrefetchGlobalReadA=-1, PrefetchGlobalReadB=-1))
     assert sol.get("Valid") is False, out
-    assert "persistent tail cannot normalize LDS to buffer 0" in out, out
+    assert "does not support ReuseAcrossPersistent=1" in out, out
+
+
+@pytest.mark.parametrize("strategy, cluster, ok", [
+    ("DataParallel", [1, 1], True), ("DataParallel", [4, 1], True), ("DataParallel", [1, 4], True),
+    ("DataParallel", [2, 4], True), ("DataParallel", [4, 4], True), ("StreamK", [1, 1], True),
+    ("StreamK", [2, 1], True), ("StreamK", [1, 2], True), ("StreamK", [4, 4], True),
+    ("DataParallel", [8, 1], False), ("StreamK", [2, 2], False)])
+def test_thin_first_persistent_cluster_shapes(strategy, cluster, ok):
+    from tensilelite.Components.DecouplePGR import dcpThinFirstPersistentReason
+
+    ks = {"TileProcessingStrategy": strategy, "WorkAssignment": "StaticGrid", "ClusterDim": cluster,
+          "StreamK": 0, "StreamKForceDPOnly": 0, "StreamKAtomic": 0, "DebugStreamK": 0,
+          "PrefetchAcrossPersistent": 0, "ReuseAcrossPersistent": 0}
+    reason = dcpThinFirstPersistentReason(ks)
+    assert (reason is None) == ok, reason
+    if not ok:
+        assert "with a persistent strategy" in reason, reason
 
 
 def test_solution_derivation_leaves_no_capacity_marker_behind(
@@ -1899,6 +1916,18 @@ def test_no_accepted_divergent_pair_folds_its_k_tail(_gp_gfx1250, gfx1250_iim, a
                        PrefetchGlobalReadB=pgrB, AssertSummationElementMultiple=1,
                        ProblemType={"MacDataTypeB": "F8", "MXBlockA": mxA, "MXBlockB": mxB})
     # The thin-first schedule keeps the K tail in its tail loop; folding the tail needs its own design first.
+    assert not (sol.get("Valid") is True and sol.get("_TailFolding")), out
+
+
+# A persistent tile starts mid-K under StreamK and the reuse path carries a tile's state into the next one: a
+# divergent pair keeps its K tail in the tail loop there as well.
+@pytest.mark.parametrize("strategy, reuse", [("DataParallel", 0), ("DataParallel", 1), ("StreamK", 0)])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_no_persistent_divergent_pair_folds_its_k_tail(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
+                                                      strategy, reuse):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, TileProcessingStrategy=strategy,
+                       ReuseAcrossPersistent=reuse, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       AssertSummationElementMultiple=1)
     assert not (sol.get("Valid") is True and sol.get("_TailFolding")), out
 
 
