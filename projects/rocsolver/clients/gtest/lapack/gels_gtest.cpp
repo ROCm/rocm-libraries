@@ -97,6 +97,8 @@ const vector<gels_params_B> large_matrix_sizeB_range = {
 const vector<gels_params_A> large_batch_sizeA_range = {
     {19, 5, 19, 19, 0},
     {5, 19, 5, 19, 0},
+    {19, 5, 19, 19, 1},
+    {5, 19, 5, 19, 1},
 
 };
 const vector<gels_params_B> large_batch_sizeB_range = {
