@@ -68,6 +68,13 @@
  * @note TimePasses: print a per-pass wall-time report to stderr after the
  * pipeline runs (Tensile `StinkyTofuTimePasses`, stinkytofu-opt
  * `--time-passes`).
+ * @note VgprMsbUnusedSlotsDontCare: treat the VGPR bank slots an instruction
+ * does not use as don't-care, so an s_set_vgpr_msb is needed only when a slot
+ * it uses holds another bank, and a setter nothing has read since takes the
+ * banks a later instruction needs (AsmCapsConfig::vgprMsbUnusedSlotsDontCare).
+ * On by default. Turn it off, so every instruction is given its whole word,
+ * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
+ * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
  */
 #define MODULE_OPTIONS_LIST(X)                    \
     X(DebugLevel, int)                            \
@@ -143,6 +150,8 @@
 // SchedulingKnobHeuristics.hpp.
 // ReduceClusterBarrierPerLoop: <0 unset, 0 = a Rule 3 handshake on every loop
 // trigger, >0 = one handshake per enclosing loop. propose() currently leaves it off.
+// VgprMsbUnusedSlotsDontCare is not a scheduling knob; it is listed here for its
+// default, which is on.
 #define MODULE_OPTIONS_WITH_DEFAULTS_LIST(X)                                                       \
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
@@ -158,7 +167,8 @@
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
-    X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */
+    X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
+    X(VgprMsbUnusedSlotsDontCare, bool, true)
 
 namespace stinkytofu {
 /**

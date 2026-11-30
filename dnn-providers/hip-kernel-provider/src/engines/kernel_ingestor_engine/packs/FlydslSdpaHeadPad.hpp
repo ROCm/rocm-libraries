@@ -526,8 +526,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
     }
 
-    std::unique_ptr<data_objects::GraphT> graph(context.graph.getGraph().UnPack());
-    for(auto& tensor : graph->tensors)
+    const std::unique_ptr<data_objects::GraphT> graph(context.graph.getGraph().UnPack());
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor == nullptr)
         {
