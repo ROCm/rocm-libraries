@@ -268,19 +268,35 @@ launch_surface:
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp
     kmd_fields: [ragged, seqlen_q, batch, use_alibi]
     guard: >
-      kernelSignature(RUNTIME_HEAD_COUNTS), the catalog's dispatch.v2 contract,
-      returns the 10-arg form
-      (q,k,v,o,scale,batch,seqlen_q,seqlen_kv,num_query_heads,num_kv_heads):
-      the runtime-shape grid body reads the shape and both head counts as
-      kernargs, all taken from the graph at launch (the metadata carries no head
-      fields). A use_alibi=1 candidate takes the 11-arg form, alibi_slopes_ptr
-      last, which the launch passes as null (hipDNN's slopes, computed in the
-      kernel from num_query_heads). kernelSignature(BAKED_HEAD_COUNTS), the 8-arg form, is used only
-      to restore plans saved under dispatch.v1. Every variant is non-persistent
+      kernelSignature(RUNTIME_STRIDES_WITH_ALIBI), the ABI of every kernel in this
+      bundle (contract hipkernel.gfx950_attention_dense.dispatch.alibi.v1), returns
+      the 23-arg form (q,k,v,o,scale,batch,seqlen_q,seqlen_kv,num_query_heads,
+      num_kv_heads, alibi_slopes_ptr, then the twelve i32
+      stride_{q,k,v,o}_{batch,head,token} last): the runtime-shape grid body reads
+      the shape, both head counts and every stride as kernargs, all taken from the
+      graph at launch (the metadata carries no head fields), and the launch passes
+      alibi_slopes_ptr as null (hipDNN's slopes, computed in the kernel from
+      num_query_heads). Every variant is non-persistent
       and on the runtime-shape path, which enumerate.pin and the aligned catalog
       keep true. use_sinks=False; no sink_ptr slot. Validated at prepare() time
       by buildIngestorKernelCode(..., expectedSignature).
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseSignature.cpp
+
+  # Which candidates may serve a graph whose operands are not packed BSHD. ALiBi does not
+  # depend on the operand layout, so this bundle shares the home bundle's rule.
+  - name: layout
+    python_source: kernels/gfx950/attention_dense.py:body_serves_strides
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseNative.cpp
+    kmd_fields: [ragged]
+    guard: >
+      AttentionDenseArch::readsStrides() (AttentionDenseNative.cpp) restates rocKE's
+      body_serves_strides and is what kernelMatches(), prepare() and the census ask.
+      A ragged record reads no strides; every grid record here reads them. A graph
+      whose operands are not packed BSHD matches only a candidate that reads them,
+      after graphMatches() has run the host stride predicate (denseStridesAdmit) on
+      Q, K, V and O at the loosest tile and kernelMatches() has asked again at the
+      candidate's own block_n.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseCatalogTiles.cpp
 
   # Which candidates add ALiBi, read through the arch descriptor's candidateUsesAlibi.
   - name: alibi
@@ -292,7 +308,9 @@ launch_surface:
       answers nullopt for any other value, which kernelMatches() declines and prepare()
       refuses with BAD_PARAM. kernelMatches() admits a candidate only when use_alibi ==
       (the graph sets alibi_mask), and graph_match binds alibi_mask only with a top-left
-      causal mask; a use_alibi=1 candidate takes alibi_slopes_ptr after the head counts.
+      causal mask; a use_alibi=1 candidate takes alibi_slopes_ptr after the head counts,
+      before the twelve strides (dispatch.alibi.v1). ALiBi is orthogonal to the operand
+      layout: an ALiBi record reads strides by the same body rule as a plain one.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseMatchers.cpp
 
   # The cold ranking reads only the tile, through the shared candidateTile().

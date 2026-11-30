@@ -20,6 +20,9 @@ engine, dispatch and KMD (the descriptors live there), with a KDP of its own. Bu
 - ALiBi (`alibi_mask`): hipDNN's slopes (SdpaSemanticsRegister SEM-021), computed in the kernel from the query head
   count; the launch passes a null `alibi_slopes_ptr`. Top-left causal band only (any left window, no right bound),
   the one band hipDNN defines ALiBi on.
+- Layouts: as in the home. The kernels take `alibi_slopes_ptr` after the shape and any fast-division pairs, before
+  any `lse_ptr`, and the twelve Q/K/V/O strides last, and read the strides under the home's rule, so a strided ALiBi
+  graph is served wherever its plain twin is. Plans save under `hipkernel.gfx942_attention_dense.dispatch.alibi.v1`.
 - The native matcher pairs an ALiBi graph only with these kernels and a plain graph only with the home's
   (`packs/Gfx942AttentionDenseNative.cpp`).
 
