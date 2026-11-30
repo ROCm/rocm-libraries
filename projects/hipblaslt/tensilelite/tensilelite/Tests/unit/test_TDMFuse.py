@@ -237,7 +237,7 @@ def test_solution_accepts_each_grouping_at_equal_pair(
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
 def test_solution_accepts_paired_at_divergent_pair(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1,
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4,
                        PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is True, out
 
@@ -279,7 +279,7 @@ def test_accepted_solution_matches_the_writer_predicate(
     assert sol.get("Valid") is True, out
     assert predicate(sol._state) is True
     if fuse == 1:
-        sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1,
+        sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4,
                            PrefetchGlobalReadA=1, PrefetchGlobalReadB=2)
         assert sol.get("Valid") is True, out
         assert tdmFusePaired(sol._state) is True
@@ -912,9 +912,7 @@ def test_solution_on_one_mx_scale_for_every_grouping_and_wave_count(
      "are not implemented with UseSubtileImpl:"),
     (dict(_STREAMK, PrefetchAcrossPersistent=1), "PrefetchAcrossPersistent=1"),
     (dict(_STREAMK, ReuseAcrossPersistent=1), "ReuseAcrossPersistent=1"),
-    ({"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2}, "PGRA=1, PGRB=2"),
-    ({"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1}, "PGRA=2, PGRB=1"),
-], ids=["subtile", "pap", "rap", "divergent_pair", "divergent_pair_ba"])
+], ids=["subtile", "pap", "rap"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
 @pytest.mark.parametrize("fuse", [0, 1, 2, 3])
 def test_solution_rejects_one_mx_scale_outside_its_limits(
@@ -2286,11 +2284,8 @@ _LIMIT_MESSAGES = {
                               "HalfPLR=0, an equal pair, or TDMFuse=0 or 1"),
     "r18_onesided_divergent_pair": (0, {"ProblemType": _MXSB_ONLY, "PrefetchGlobalReadA": 1,
                                         "PrefetchGlobalReadB": 2},
-                                    _HEAD["mx_b"] + " are not implemented at a divergent decoupled "
-                                    "pair (PGRA=1, PGRB=2 -> 1 and 2 LDS blocks) on more than one wave "
-                                    "(NumWaves=4): a set with one live member rides every wave, while "
-                                    "the divergent-pair late fill re-slots a set by wave parity. Use an "
-                                    "equal pair"),
+                                    "a divergent pair (PGRA=1, PGRB=2) needs TDMFuse 1-3: at TDMFuse 0 A "
+                                    "and B share one descriptor set per wave"),
     "r24_pap": (0, dict(_STREAMK, ProblemType=_MXSA_ONLY, PrefetchAcrossPersistent=1),
                 _HEAD["mx_a"] + " are not implemented with PrefetchAcrossPersistent=1 on a persistent "
                 "kernel: the persistent descriptor refresh, the PAP tail reset and the RAP null handle "

@@ -484,27 +484,16 @@ def _divergentKernel(pgrA, pgrB, clusterDim, tdmFuse):
                 PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
 
 
-class TestSingleBufferedTensorStaysSelfOnly:
-    @pytest.mark.parametrize("tdmFuse", [0, 1])
-    @pytest.mark.parametrize("pgrA, pgrB, clusterDim, tc", [
-        (1, 2, (1, 2), "A"), (1, 2, (1, 2), "MXSA"), (1, 2, (2, 2), "A"), (1, 2, (2, 2), "MXSA"),
-        (2, 1, (2, 1), "B"), (2, 1, (2, 1), "MXSB"), (2, 1, (2, 2), "B"), (2, 1, (2, 2), "MXSB"),
-    ])
-    def test_peer_mask_on_the_single_buffered_tensor_asserts(self, pgrA, pgrB, clusterDim, tc,
-                                                              tdmFuse):
-        with pytest.raises(AssertionError, match="single-buffered"):
-            _c().applyToDescriptor(_StubWriter(), _divergentKernel(pgrA, pgrB, clusterDim, tdmFuse),
-                                   "tdmAGroup1", tc, waveSeparated=True)
-
-    @pytest.mark.parametrize("tdmFuse", [0, 1])
-    @pytest.mark.parametrize("pgrA, pgrB, clusterDim", [(1, 2, (2, 1)), (2, 1, (1, 2))])
-    def test_both_tensors_attach_their_masks_on_the_double_buffered_axis(self, pgrA, pgrB,
-                                                                         clusterDim, tdmFuse):
-        k = _divergentKernel(pgrA, pgrB, clusterDim, tdmFuse)
-        for tc in _TENSORS:
-            mod = _c().applyToDescriptor(_StubWriter(), k, "tdmAGroup1", tc, waveSeparated=True)
-            assert "s_or_b32" in str(mod), tc
-
-
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+class TestThinFirstMulticastsTheSingleBufferedTensor:
+    @pytest.mark.parametrize("pgrA, pgrB, clusterDim", [
+        (1, 2, (1, 2)), (1, 2, (2, 4)), (1, 2, (4, 4)), (2, 1, (2, 1)), (2, 1, (2, 4)), (2, 1, (4, 4))])
+    def test_each_tensor_takes_the_mask_of_its_own_axis(self, pgrA, pgrB, clusterDim):
+        k = dict(_divergentKernel(pgrA, pgrB, clusterDim, 1))
+        for tc in _TENSORS:
+            assert _c().descriptorMaskSgprName(k, tc, waveSeparated=True) == "MulticastMask" + tc.removeprefix("MXS"), tc
+            mod = _c().applyToDescriptor(_StubWriter(), k, "tdmAGroup1", tc, waveSeparated=True)
+            assert "s_or_b32" in str(mod), tc

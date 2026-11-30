@@ -1382,7 +1382,7 @@ validParameters = { # we need to make sure this matches develop
     #     with UseSubtileImpl;
     #   - 2 and 3 with both scales on other than 2 or 4 waves, or with
     #     HalfPLR at a divergent decoupled pair (a cluster adds the rejects
-    #     of DecouplePGR.dcpClusterRejectReason);
+    #     of DecouplePGR.dcpThinFirstUnsupportedReason);
     #   - one-sided MX with PrefetchAcrossPersistent on 1-3, where the one
     #     live scale shares a data tensor's set and PAP refreshes the scale
     #     descriptors only as a pair;

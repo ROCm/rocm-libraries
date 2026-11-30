@@ -16,13 +16,13 @@ Auto (-1) is resolved before the DepthU candidates, so it needs a concrete Depth
 """
 
 
-import re
 from typing import NamedTuple
 
 from ..Common.DataType import DataType
-from ..Common.Utilities import clusterBarrierSplitWaveLoop, clusterEnabled, effectiveMatrixInstMN
-from .TDMFuse import (liveGroups, tdmFusePaired, tdmGroupingName, tdmGroupingSeparatesAB, tdmLiveScales,
-                      tdmMemberIsLive, tdmPairOnEveryWave, tdmSeparateABDescriptors, tdmSharedScaleSetOwner,
+from ..Common.Utilities import clusterEnabled, effectiveMatrixInstMN
+from .TDMFuse import (TDM_DATA_TENSORS, TDM_SCALE_TENSORS, tdmMemberIsLive, tdmSharedScaleSet, tdmStashedMembers,
+                      tdmSharedScaleSetActive, tdmFusePaired, tdmGroupingName, tdmGroupingSeparatesAB, tdmLiveScales,
+                      tdmPairOnEveryWave, tdmSeparateABDescriptors, tdmSharedScaleSetOwner,
                       TDM_GROUPS, TDM_SCALE_TENSORS)
 
 PGR_SPECIAL_AUTO = -1
@@ -272,8 +272,6 @@ def pgrAutoPairRanking(pgr, state, problemType=None, fixedA=None, fixedB=None):
     """Rank legal LDS-feasible pairs; retain successors for post-padding retries."""
     candidates = [pair for pair in pgrAutoPairCandidates(pgr)
                   if autoPairCandidateIsLegal(*pair)]
-    candidates = [pair for pair in candidates if not dcpThinHasClusterPeers(
-        dict(state, PrefetchGlobalReadA=pair[0], PrefetchGlobalReadB=pair[1]))]
     if fixedA is not None:
         candidates = [pair for pair in candidates if pair[0] == fixedA]
     if fixedB is not None:
@@ -367,15 +365,12 @@ def resolvePrefetchGlobalReadSpecialValues(state, skip=0):
     ranking = pgrAutoPairRanking(start, state, state.get("ProblemType"),
                                  fixedA=fixedA, fixedB=fixedB)
     if skip >= len(ranking):
-        clusterNote = ("; ClusterDim %s limits auto to pairs whose single-buffered tensor has no "
-                       "cluster peers" % state["ClusterDim"]
-                       if clusterEnabled(state.get("ClusterDim", [1, 1])) else "")
         if oneSided:
             return ("PrefetchGlobalReadA/B: auto found no LDS-feasible pair with "
                     "PrefetchGlobalRead%s held at %d, starting from %d; lower DepthU "
-                    "or the macro tile%s" % (heldTc, held, start, clusterNote))
+                    "or the macro tile" % (heldTc, held, start))
         return ("PrefetchGlobalReadA/B: auto found no LDS-feasible pair starting from "
-                "PrefetchGlobalRead=%s; lower DepthU or the macro tile%s" % (pgr, clusterNote))
+                "PrefetchGlobalRead=%s; lower DepthU or the macro tile" % pgr)
     state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"] = ranking[skip]
     return None
 
@@ -441,10 +436,10 @@ def divergentPairUnsupportedReason(ks):
     if max(numLdsBlkA, numLdsBlkB) > DCP_MAX_LDS_BLOCKS_DIVERGENT:
         return ("divergent pairs support at most two LDS blocks per tensor (A=%u, B=%u)"
                 % (numLdsBlkA, numLdsBlkB))
-    if ks["_ScheduleIterAlg"] != 0:
-        # Only noSchedGlobalRead leaves a whole globalRead module to re-slot.
-        return ("_ScheduleIterAlg=%u leaves no complete fill group to re-slot; use "
-                "ScheduleIterAlg=0 or 4" % ks["_ScheduleIterAlg"])
+    if ks["ScheduleIterAlg"] != 4:
+        # StinkyTofu places the thin-first schedule and derives every gate of it from the LDS tokens.
+        return ("needs ScheduleIterAlg=4, whose StinkyTofu backend derives every gate of the thin-first "
+                "schedule from the LDS tokens; got %u" % ks["ScheduleIterAlg"])
     if ks["PrefetchLocalRead"] < 1:
         return "PrefetchLocalRead=0 leaves no late-fill slot; use 1 or higher"
     loopIters = ks["DepthU"] // ks["LocalSplitU"] // ks["InnerUnroll"]
@@ -456,6 +451,34 @@ def divergentPairUnsupportedReason(ks):
     if ks["NumWaves"] <= 1:
         return "wave-separated TDM requires NumWaves > 1; got %u" % ks["NumWaves"]
     return None
+
+
+def dcpSharedDescriptorSetReason(ks):
+    """Why a divergent pair cannot run on its TDMFuse grouping, or None."""
+    decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if (decoupled and numLdsBlkA != numLdsBlkB and ks.get("TDMFuse", 0) == 0 and ks.get("NumWaves", 1) > 1
+            and ks.get("enableTDMA") and ks.get("enableTDMB")):
+        # The two sides fill at different points of a trip; one set per wave could do that only behind a NULL fill
+        # or a wave branch in every trip.
+        return ("needs TDMFuse 1-3: at TDMFuse 0 A and B share one descriptor set per wave, so each side's fill "
+                "could only issue on its own behind a NULL fill or a wave branch in every trip")
+    return None
+
+
+def dcpScaleRidesTheOtherSet(ks):
+    """True when a live MX scale rides the other data tensor's descriptor set."""
+    group = tdmSharedScaleSet(ks) or ()
+    owner = next((tc for tc in group if tc in TDM_DATA_TENSORS), None)
+    return owner is not None and any(tc in TDM_SCALE_TENSORS and tdmMemberIsLive(ks, tc) and tc[-1] != owner
+                                     for tc in group)
+
+
+def dcpOneScaleSet(ks):
+    """True when the live MX scales ride one data tensor's set and the other data tensor has a set of its own.
+
+    A scale riding the other data tensor's set (TDMFuse 2/3) follows that set's LDS blocks and is read with it.
+    """
+    return tdmSharedScaleSetActive(ks)
 
 
 def dcpThinSideAndAxis(ks):
@@ -471,47 +494,6 @@ def dcpThinSet(ks):
     """Tensors on the single-buffered side's blocks, or None for equal blocks."""
     thin = dcpThinSideAndAxis(ks)
     return None if thin is None else tuple(tc for tc in DCP_LDS_SIDE if dcpLdsSide(tc, ks) == thin[0])
-
-
-def dcpThinHasClusterPeers(ks):
-    """True when the single-buffered tensor would have cluster peers on its axis."""
-    thin = dcpThinSideAndAxis(ks)
-    return thin is not None and ks.get("ClusterDim", [1, 1])[thin[1]] != 1
-
-
-def dcpClusterRejectReason(ks):
-    """Why a divergent pair cannot run at its ClusterDim, or None.
-
-    The single-buffered tensor refills the block its own reads still use, so it
-    stays self-only; the double-buffered tensor may multicast along its axis.
-    """
-    thin = dcpThinSideAndAxis(ks)
-    if thin is None or not clusterEnabled(ks["ClusterDim"]):
-        return None
-    thinTc, thinAxis = thin
-    if dcpThinHasClusterPeers(ks):
-        return ("the single-buffered %s cannot have cluster peers; set ClusterDim[%u]=1"
-                % (thinTc, thinAxis))
-    if thinTc == "A" and ks.get("TDMFuse") == 3 and tdmMemberIsLive(ks, "MXSA"):
-        return ("at TDMFuse=3 MXSA rides the double-buffered B's descriptor set, and the token waits leave its last "
-                "LDS read in flight across the late fill's read barrier; set TDMFuse=0, 1 or 2, or ClusterDim=[1,1]")
-    if (thinTc == "B" and ks.get("TDMFuse") in (2, 3) and ks.get("NumWaves") == 2
-            and ks.get("ScheduleIterAlg") == 4 and tdmLiveScales(ks) == TDM_SCALE_TENSORS):
-        return ("on 2 waves at TDMFuse=%u with MX scales on both tensors, ScheduleIterAlg=4 issues an LDS read "
-                "between the late fill's read drain and its barrier, so wave 0 would signal with the iteration's "
-                "LDS reads in flight; set ScheduleIterAlg=0, use 4 waves, or ClusterDim=[1,1]" % ks["TDMFuse"])
-    halfPLR, thickTc = ks.get("HalfPLR", 0), "B" if thinTc == "A" else "A"
-    if clusterBarrierSplitWaveLoop(ks) and ks.get("TDMFuse"):
-        return ("HalfPLR=%u with InitCIterWmma=%s at TDMFuse=%u turns on the wave-split cluster-barrier loop, "
-                "which the handshake does not cover; set InitCIterWmma=1, TDMFuse=0 or ClusterDim=[1,1]"
-                % (halfPLR, ks.get("InitCIterWmma"), ks["TDMFuse"]))
-    if halfPLR & (1 if thickTc == "A" else 2) and ks.get("TDMFuse"):
-        return ("HalfPLR=%u halves the double-buffered %s, whose LDS reads stay in flight across the late fill's "
-                "read barrier at TDMFuse=%u; set HalfPLR=%u, TDMFuse=0 or ClusterDim=[1,1]"
-                % (halfPLR, thickTc, ks["TDMFuse"], 2 if thickTc == "A" else 1))
-    if ks["Multicast"] and not ks["ClusterBarrier"]:
-        return "multicast into the double-buffered %s needs ClusterBarrier" % thickTc
-    return None
 
 
 def dcpThickThinIssueOrder(items):
@@ -532,48 +514,110 @@ def decoupledOneBlockBoth(ks):
 
 
 def tdmWaveIssueOrder(ks, itemA, itemB):
-    """Return A/B items in descending per-tensor LDS-block order."""
+    """Return A/B items in fill issue order: a divergent pair's single-buffered tensor first, else A, B.
+
+    The first item is the side that issues first; `dcpThickTensor` names the sides.
+    """
     _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
-    return dcpThickThinIssueOrder(((numLdsBlkA, itemA), (numLdsBlkB, itemB)))
+    order = dcpThickThinIssueOrder(((numLdsBlkA, itemA), (numLdsBlkB, itemB)))
+    return order[::-1] if dcpThinFirst(ks) else order
+
+
+def dcpThickTensor(ks):
+    """The double-buffered tensor of a divergent pair, or None when both have the same blocks."""
+    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if numLdsBlkA == numLdsBlkB:
+        return None
+    return "A" if numLdsBlkA > numLdsBlkB else "B"
+
+
+def dcpThinFirst(ks):
+    """True for a divergent pair: every divergent pair runs the thin-first schedule.
+
+    The single-buffered tensor issues first and stays one tile ahead in its one block. The
+    double-buffered tensor keeps two tiles in flight: the prologue fills both of its blocks
+    and every trip refills the block it has just read. Each trip's gate then waits for the
+    thin refill and leaves the newest thick refill in flight.
+    """
+    return decoupledSingleBuffered(ks)
+
+
+def dcpThinFirstUnsupportedReason(ks):
+    """Why a divergent pair cannot run the thin-first schedule, or None."""
+    if not decoupledSingleBuffered(ks):
+        return "needs one tensor on one LDS block and the other on two"
+    if not ((tdmFusePaired(ks) or tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks))
+            and dcpThickGateFromTokenPasses(ks)):
+        # One descriptor set per side, so each wave issues one fill per side with its own token.
+        return ("needs TDMFuse=1 with MX scales on both tensors, A and B on a set each on every wave, or one MX "
+                "data tensor's set carrying the MX scales")
+    if dcpScaleRidesTheOtherSet(ks) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
+        # The riding scale and its host set are shared along different cluster axes.
+        return "needs ClusterDim [1, 1] while an MX scale rides the other data tensor's set"
+    if (tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks)) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
+        # The cluster handshake has to land in front of the single-buffered refill, which these layouts do not
+        # get yet.
+        return "needs ClusterDim [1, 1] when a data tensor has a descriptor set of its own on every wave"
+    if tdmStashedMembers(ks) and dcpLdsSide(tdmStashedMembers(ks)[0], ks) == dcpThickTensor(ks):
+        # The last-trip NULL clears the resident's enable word only; the stash would need its own, every trip.
+        return ("needs four waves at TDMFuse=%u with MX scales on both tensors when the double-buffered %s carries "
+                "them: on two waves %s fills from a stash of its own, which the last-trip NULL fill does not cover"
+                % (ks["TDMFuse"], dcpThickTensor(ks), tdmStashedMembers(ks)[0]))
+    if ks["HalfPLR"]:
+        # Halving the single-buffered tensor moves its refill to the end of the trip (KernelWriter).
+        if clusterEnabled(ks.get("ClusterDim", [1, 1])):
+            return "needs ClusterDim [1, 1] with HalfPLR=%u" % ks["HalfPLR"]
+    if ks["PrefetchLocalRead"] < 1:
+        # The thin refill sits between the two sides' reads of one sub-iteration.
+        return "needs PrefetchLocalRead >= 1; got %u" % ks["PrefetchLocalRead"]
+    stepK = ks.get("MatrixInstK", 0) * ks.get("LocalSplitU", 1) * ks["InnerUnroll"]
+    if stepK and ks["PrefetchLocalRead"] * stepK >= ks["DepthU"]:
+        # The refill follows the last single-buffered reads of the current tile, which come one
+        # sub-iteration before the first next-tile reads.
+        return ("needs PrefetchLocalRead below the %u sub-iterations of a trip; got %u"
+                % (ks["DepthU"] // stepK, ks["PrefetchLocalRead"]))
+    if (ks["PrefetchLocalRead"] > 1 or ks["InnerUnroll"] > 1) and clusterEnabled(ks.get("ClusterDim", [1, 1])):
+        # StinkyTofu's cluster handshake has to lead the single-buffered refill of every trip.
+        return ("needs ClusterDim [1, 1] with PrefetchLocalRead=%u and InnerUnroll=%u"
+                % (ks["PrefetchLocalRead"], ks["InnerUnroll"]))
+    if ks.get("TDMPlusLdsBuf", 0):
+        return "does not support TDMPlusLdsBuf, which rotates every LDS token"
+    if ks.get("ExpandPointerSwap", False):
+        return "needs ExpandPointerSwap=0: the thick side renames its two blocks once per trip"
+    if clusterEnabled(ks.get("ClusterDim", [1, 1])) and not ks.get("ClusterBarrier", False):
+        # StinkyTofu places the per-trip cluster handshake in front of the single-buffered refill.
+        return "needs ClusterBarrier under ClusterDim=%s" % list(ks["ClusterDim"])
+    return None
+
+
+# StinkyTofu options for the thin-first schedule under a cluster barrier. ReduceClusterBarrierPerLoop keeps, in each
+# loop, the handshake whose signal can lead its wait the furthest; in this schedule that is the single-buffered
+# refill's trigger, so the kernel gets one handshake per loop trip, in front of that refill. The signal lead is
+# in StinkyTofu's estimated cycles; pinning it keeps the placement off its per-loop heuristic.
+DCP_THIN_FIRST_CLUSTER_OPTIONS = {"ReduceClusterBarrierPerLoop": 1, "ClusterBarrierRule3SignalLeadCycles": 200}
+
+
+def dcpThinFirstStinkyTofuOptions(ks):
+    """StinkyTofu module options the thin-first schedule needs under a cluster barrier; empty for every other kernel."""
+    if not (dcpThinFirst(ks) and ks.get("ClusterBarrier", False)):
+        return {}
+    return dict(DCP_THIN_FIRST_CLUSTER_OPTIONS)
 
 
 def dcpLateFillIncrements(ks, thinTc):
     """Increment modules the divergent-pair late fill moves with the thin tensor's set, or None.
 
-    None keeps the wave-parity split of the whole fill group, which is right only while each
-    wave carries one LDS side. The paired row advances each set in its own module. An
-    every-wave pair, and a set carrying both MX scales (TDMFuse 2/3), advance both data sets in
-    one module, so both modules move; the loop header issues every fill ahead of the
-    increments, so the thick fill still reads the address the previous iteration left.
+    None when no increment module moves with the thin set alone. The paired row advances each
+    set in its own module. An
+    every-wave pair of a divergent pair is split the same way (KernelWriterAssembly.globalReadIncrementAB); a set
+    carrying both MX scales (TDMFuse 2/3) advances both data sets in one module, so both modules move.
     """
-    if tdmFusePaired(ks):
+    if tdmFusePaired(ks) or tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks):
         return ("globalReadIncrement%s" % thinTc,)
-    if tdmPairOnEveryWave(ks, "A", "B") or (tdmLiveScales(ks) == TDM_SCALE_TENSORS
-                                            and tdmSharedScaleSetOwner(ks) is not None):
-        return ("globalReadIncrementA", "globalReadIncrementB")
     return None
 
 
 DCP_THICK_GATE_TOKENS = "tokens"
-
-
-DCP_THICK_GATE_TEXT = "text"
-
-
-def _dcpTokensGateSupported(_ks):
-    """Separate descriptors leave one thick-tensor fill outstanding."""
-    return 1
-
-
-def _dcpTextGateSupported(ks):
-    """Count live descriptor sets written by one fill; over-counting under-waits."""
-    return len(liveGroups(ks))
-
-
-# Tensor ops one fill leaves outstanding under each mechanism. Not a tunable: a
-# count above that retires the gate with the previous fill still outstanding.
-DCP_THICK_GATE_SUPPORTED = {DCP_THICK_GATE_TEXT: _dcpTextGateSupported,
-                            DCP_THICK_GATE_TOKENS: _dcpTokensGateSupported}
 
 
 class DcpThickGate(NamedTuple):
@@ -583,401 +627,20 @@ class DcpThickGate(NamedTuple):
 
 
 def decoupledThickGateRelaxation(ks):
-    """Return the resolved grouping's thick-tensor gate relaxation.
+    """Return the token gate of a divergent pair, or None.
 
-    N leaves N ops outstanding (larger is weaker); TOKENS is inserted and TEXT rewritten.
+    The single-buffered tensor issues first, so each trip's gate leaves the newest double-buffered refill
+    outstanding. Wait-count insertion derives it from the LDS tokens, which needs A and B on separate
+    descriptor sets.
     """
     decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
-    if not (decoupled and numLdsBlkA != numLdsBlkB):
+    if not (decoupled and numLdsBlkA != numLdsBlkB) or min(numLdsBlkA, numLdsBlkB) != 1:
         return None
-    # The count is earned by skipping the thin side's one refill; a thin side
-    # holding two blocks leaves nothing to skip.
-    if min(numLdsBlkA, numLdsBlkB) != 1:
+    if not (tdmGroupingSeparatesAB(ks) and tdmSeparateABDescriptors(ks)):
         return None
-    if tdmGroupingSeparatesAB(ks):
-        if not tdmSeparateABDescriptors(ks):
-            return None
-        mechanism = DCP_THICK_GATE_TOKENS
-    else:
-        mechanism = DCP_THICK_GATE_TEXT
-    return DcpThickGate(mechanism, DCP_THICK_GATE_SUPPORTED[mechanism](ks))
+    return DcpThickGate(DCP_THICK_GATE_TOKENS, 1)
 
 
 def dcpThickGateFromTokenPasses(ks):
     """True when barrier rebuilding and wait-count insertion emit the relaxation."""
-    gate = decoupledThickGateRelaxation(ks)
-    return gate is not None and gate.mechanism == DCP_THICK_GATE_TOKENS
-
-
-# Public: KernelWriter._dcpRelaxThickTextGate matches on it too.
-DCP_TENSORCNT_RE = re.compile(r"^s_wait_tensorcnt\s+(\d+)(?:\s|$)")
-DCP_DSCNT_DRAIN_RE = re.compile(r"^\s*s_wait_(?:\w+_)?dscnt\s+(?:0x0|0)\b")
-
-
-_DCP_LDS_READ_RE = re.compile(r"^ds_(?:load|read)\w*\s")
-
-
-def dcpIsFillLabel(line):
-    """True for a DcpEarlyFill/DcpLateFill scan boundary."""
-    return (("DcpEarlyFill" in line or "DcpLateFill" in line)
-            and line.rstrip().endswith(":"))
-
-
-_DCP_CLUSTER_SIGNAL = "s_barrier_signal -3"
-_DCP_CLUSTER_WAIT = "s_barrier_wait -3"
-_DCP_ASM_LABEL_RE = re.compile(r"^([A-Za-z_.$][\w.$]*):")
-_DCP_LC_CMP_RE = re.compile(r"^s_cmp_(eq_[iu]32|lg_[iu]32|le_u32) s\[sgprLoopCounterL\], (?:0x0|0)$")
-_DCP_LC_WRITE_RE = re.compile(r"^(\S+) s\[sgprLoopCounterL\],")
-_DCP_WAVE_TEST_RE = re.compile(r"^s_(?:(cmpk?)_(eq|lg|gt|ge|lt|le)_([iu])32|bitcmp([01])_b32)$")
-_DCP_IMM_RE = re.compile(r"^-?(?:0x[0-9a-fA-F]+|\d+)$")
-_DCP_NAMES_WAVE_IDX_RE = re.compile(r"\bs\[sgprWaveIdx\b")
-_DCP_ELECTION_CMP = "s_cmp_eq_u32 s[sgprWaveIdx], 0"
-_DCP_LONG_JUMP_RE = re.compile(r"^s_add_i32 s\d+, (label_\w+), 4$")
-# Opcodes that write SCC: every SOPC compare, the opcodes StinkyTofu's gfx1250 instruction table flags ImplicitWriteSCC
-# (shared/stinkytofu/hardware/src/gfx/Gfx1250/Gfx1250Instructions.def; the first group below), and the writers it did
-# not flag when this list was written, older spellings included (the second group; the table may flag them later).
-# Every other instruction leaves SCC as it was.
-_DCP_SCC_COMPARE_RE = re.compile(r"^s_(?:cmp|cmpk|bitcmp[01])_")
-_DCP_SCC_WRITERS = frozenset("""
-    s_abs_i32 s_add_i32 s_add_u32 s_addc_u32 s_and_b32 s_and_b64 s_and_saveexec_b32 s_and_saveexec_b64 s_andn2_b32
-    s_andn2_b64 s_ashr_i32 s_ashr_i64 s_bfe_u32 s_bfe_u64 s_lshl1_add_u32 s_lshl2_add_u32 s_lshl3_add_u32
-    s_lshl4_add_u32 s_lshl_b32 s_lshl_b64 s_lshr_b32 s_lshr_b64 s_max_i32 s_max_u32 s_min_i32 s_min_u32 s_or_b32
-    s_or_b64 s_or_saveexec_b32 s_or_saveexec_b64 s_sub_i32 s_sub_u32 s_subb_u32 s_xor_b32 s_xor_b64
-
-    s_absdiff_i32 s_add_co_i32 s_add_co_u32 s_add_co_ci_u32 s_addk_i32 s_addk_co_i32 s_sub_co_i32 s_sub_co_u32
-    s_sub_co_ci_u32 s_bfe_i32 s_bfe_i64 s_bcnt0_i32_b32 s_bcnt0_i32_b64 s_bcnt1_i32_b32 s_bcnt1_i32_b64 s_not_b32
-    s_not_b64 s_nand_b32 s_nand_b64 s_nor_b32 s_nor_b64 s_xnor_b32 s_xnor_b64 s_orn2_b32 s_orn2_b64 s_and_not1_b32
-    s_and_not1_b64 s_or_not1_b32 s_or_not1_b64 s_wqm_b32 s_wqm_b64 s_quadmask_b32 s_quadmask_b64 s_xor_saveexec_b32
-    s_xor_saveexec_b64 s_nand_saveexec_b32 s_nand_saveexec_b64 s_nor_saveexec_b32 s_nor_saveexec_b64
-    s_xnor_saveexec_b32 s_xnor_saveexec_b64 s_andn1_saveexec_b32 s_andn1_saveexec_b64 s_andn2_saveexec_b32
-    s_andn2_saveexec_b64 s_orn1_saveexec_b32 s_orn1_saveexec_b64 s_orn2_saveexec_b32 s_orn2_saveexec_b64
-    s_and_not0_saveexec_b32 s_and_not0_saveexec_b64 s_and_not1_saveexec_b32 s_and_not1_saveexec_b64
-    s_or_not0_saveexec_b32 s_or_not0_saveexec_b64 s_or_not1_saveexec_b32 s_or_not1_saveexec_b64 s_andn1_wrexec_b32
-    s_andn1_wrexec_b64 s_andn2_wrexec_b32 s_andn2_wrexec_b64 s_and_not0_wrexec_b32 s_and_not0_wrexec_b64
-    s_and_not1_wrexec_b32 s_and_not1_wrexec_b64 s_barrier_leave s_barrier_signal_isfirst s_alloc_vgpr
-""".split())
-
-
-def _dcpAsmInstructions(asm):
-    """(instructions, label -> instruction index) of kernel text; comments and directives dropped."""
-    insts, labels, block = [], {}, None
-    for raw in re.sub(r"/\*.*?\*/", " ", asm, flags=re.S).splitlines():
-        line = raw.split("//")[0].strip()
-        if not line:
-            continue
-        if block:
-            if line.startswith(block):
-                block = None
-            continue
-        if line.startswith(".amdgpu_metadata"):
-            block = ".end_amdgpu_metadata"
-            continue
-        if line.startswith(".amdhsa_kernel"):
-            block = ".end_amdhsa_kernel"
-            continue
-        label = _DCP_ASM_LABEL_RE.match(line)
-        if label:
-            labels[label.group(1)] = len(insts)
-            line = line[label.end():].strip()
-            if not line:
-                continue
-        if not line.startswith("."):
-            insts.append(" ".join(line.replace(",", ", ").split()).replace(" ,", ","))
-    return insts, labels
-
-
-def _dcpAsmBranchTarget(insts, labels, idx):
-    """(label name, instruction index) that instruction `idx` may jump to, or (None, None)."""
-    parts = insts[idx].split()
-    if parts[0] == "s_branch" or parts[0].startswith("s_cbranch_"):
-        name = parts[1] if len(parts) > 1 else None
-    elif parts[0] == "s_setpc_b64":
-        jump = next((_DCP_LONG_JUMP_RE.match(insts[j]) for j in range(idx - 1, max(idx - 17, -1), -1)
-                     if _DCP_LONG_JUMP_RE.match(insts[j])), None)
-        name = jump.group(1) if jump else None
-    else:
-        return None, None
-    return name, labels.get(name)
-
-
-def _dcpAsmIsControlFlow(insts, labels, idx):
-    """True when instruction `idx` is a branch, or a long or indirect jump."""
-    return (_dcpAsmBranchTarget(insts, labels, idx)[0] is not None
-            or insts[idx].split(None, 1)[0] in ("s_setpc_b64", "s_swappc_b64"))
-
-
-def _dcpWritesScc(mnemonic):
-    """True for an opcode that writes SCC (_DCP_SCC_COMPARE_RE, _DCP_SCC_WRITERS)."""
-    return bool(_DCP_SCC_COMPARE_RE.match(mnemonic)) or mnemonic in _DCP_SCC_WRITERS
-
-
-def _dcpWaveZeroSccAfter(inst):
-    """SCC wave 0 leaves after `inst` when it tests WaveIdx against a constant: s_cmp_* (WaveIdx either operand) or
-    s_cmpk_*, u32 or i32, or s_bitcmp0/1 of a WaveIdx bit. "unknown" for any other SCC write that names WaveIdx;
-    None when `inst` writes no SCC or does not name WaveIdx."""
-    mnemonic, _, rest = inst.partition(" ")
-    if not _dcpWritesScc(mnemonic) or not _DCP_NAMES_WAVE_IDX_RE.search(rest):
-        return None
-    test, operands = _DCP_WAVE_TEST_RE.match(mnemonic), rest.split(", ")
-    if not test or len(operands) != 2 or operands.count("s[sgprWaveIdx]") != 1:
-        return "unknown"
-    kind, relation, sign, bit = test.groups()
-    waveFirst = operands[0] == "s[sgprWaveIdx]"
-    constant = operands[1 if waveFirst else 0]
-    if not _DCP_IMM_RE.match(constant) or not (waveFirst or kind == "cmp"):
-        return "unknown"
-    if bit is not None:
-        return bit == "0"
-    width = 16 if kind == "cmpk" else 32
-    value = int(constant, 0) & ((1 << width) - 1)
-    if sign == "i" and value >> (width - 1):
-        value -= 1 << width
-    left, right = (0, value) if waveFirst else (value, 0)
-    return {"eq": left == right, "lg": left != right, "gt": left > right, "ge": left >= right,
-            "lt": left < right, "le": left <= right}[relation]
-
-
-def _dcpWaveZeroPathProblems(insts, labels, signals, heads):
-    """Wave 0 must alternate cluster signal and wait on every path through the kernel, and execute
-    one of `signals` in each loop copy before it enters the next copy or takes the back-edge;
-    `heads` maps the first instruction of every copy to (loop name, copy index)."""
-    problems, seen, work = {}, set(), [(0, 0, "U", None, False)]
-    while work:
-        state = work.pop()
-        if state in seen:
-            continue
-        seen.add(state)
-        idx, posted, lc, scc, signaled = state
-        if idx >= len(insts):
-            if posted:
-                problems.setdefault(("end", idx), "a cluster signal is still posted at the end")
-            continue
-        if idx in heads:
-            signaled = False
-        inst = insts[idx]
-        mnemonic = inst.split(None, 1)[0]
-        if inst == _DCP_CLUSTER_SIGNAL:
-            if posted:
-                problems.setdefault(("sig", idx), "instruction %d signals twice" % idx)
-            posted = 1
-            signaled = signaled or idx in signals
-        elif inst == _DCP_CLUSTER_WAIT:
-            if not posted:
-                problems.setdefault(("wait", idx), "instruction %d waits with no signal posted" % idx)
-            posted = 0
-        if mnemonic == "s_endpgm":
-            if posted:
-                problems.setdefault(("end", idx), "instruction %d ends with a signal posted" % idx)
-            continue
-        if _dcpWritesScc(mnemonic):
-            wave = _dcpWaveZeroSccAfter(inst)
-            lcCmp = _DCP_LC_CMP_RE.match(inst)
-            if isinstance(wave, bool):
-                scc = ("wave", wave)
-            elif lcCmp:
-                scc = ("lc", not lcCmp.group(1).startswith("lg"))
-            else:
-                scc = None
-        lcWrite = _DCP_LC_WRITE_RE.match(inst)
-        if lcWrite and not lcWrite.group(1).startswith(("s_cmp", "s_bitcmp")):
-            lc = "U"
-        _, target = _dcpAsmBranchTarget(insts, labels, idx)
-        if mnemonic in ("s_branch", "s_setpc_b64", "s_swappc_b64"):
-            edges = [(target, lc)]
-        elif mnemonic in ("s_cbranch_scc0", "s_cbranch_scc1"):
-            takenIf = mnemonic == "s_cbranch_scc1"
-            if scc is not None and scc[0] == "wave":
-                edges = [(target, lc)] if scc[1] == takenIf else [(idx + 1, lc)]
-            elif scc is not None:
-                zeroWhenTaken = scc[1] == takenIf
-                taken, fall = ("Z", "NZ") if zeroWhenTaken else ("NZ", "Z")
-                edges = [(t, l) for t, l in ((target, taken), (idx + 1, fall)) if lc in ("U", l)]
-            else:
-                edges = [(target, lc), (idx + 1, lc)]
-        elif mnemonic.startswith("s_cbranch_"):
-            edges = [(target, lc), (idx + 1, lc)]
-        else:
-            edges = [(idx + 1, lc)]
-        for nxt, nextLc in edges:
-            if nxt is None:
-                problems.setdefault(("target", idx), "instruction %d jumps to an unknown label" % idx)
-                continue
-            if nxt in heads and not signaled and (nxt <= idx or heads[nxt][1]):
-                name, copy = heads[nxt]
-                how = "takes its back-edge" if nxt <= idx else "leaves copy %d" % (copy - 1)
-                problems.setdefault(("loop", nxt), "loop %s %s on a wave-0 path that skips its cluster "
-                                    "signal" % (name, how))
-            work.append((nxt, posted, nextLc, scc, signaled))
-    return list(problems.values())
-
-
-def _dcpLoopCopies(insts, labels, begin, end, loads):
-    """[start, stop) of each unrolled copy of the loop from `begin` to its back-edge `end`: a branch out
-    of the loop (HalfPLR's early exits) closes a copy when tensor loads sit on both sides of it."""
-    starts = [begin]
-    for i in range(begin, end):
-        if (_dcpAsmIsControlFlow(insts, labels, i)
-                and not begin <= (_dcpAsmBranchTarget(insts, labels, i)[1] or -1) <= end
-                and any(starts[-1] <= j < i for j in loads) and any(j > i for j in loads)):
-            starts.append(i + 1)
-    return list(zip(starts, starts[1:] + [end]))
-
-
-def _dcpElectsOnlyTheSignal(insts, labels, landings, j, end):
-    """True when [j, end) is one cluster signal behind elections that also skip to `end`.
-
-    No branch may land inside [j, end), so the signal runs only behind every election.
-    """
-    if any(k in landings for k in range(j, end)):
-        return False
-    while (j + 2 < end and insts[j] == _DCP_ELECTION_CMP and insts[j + 1].startswith("s_cbranch_scc0 ")
-           and _dcpAsmBranchTarget(insts, labels, j + 1)[1] == end):
-        j += 2
-    return j == end - 1 and insts[j] == _DCP_CLUSTER_SIGNAL
-
-
-def _dcpReadBarrier(insts, labels, joins, s):
-    """(index of the drain that opens the read barrier ahead of elected signal `s`, or None; why not)."""
-    k, stage = s - 3, "barrier"
-    while k >= 0:
-        inst = insts[k]
-        if (k + 1 in joins or _dcpAsmIsControlFlow(insts, labels, k) or inst.startswith("tensor_load")
-                or _DCP_LDS_READ_RE.match(inst)):
-            return None, "%s before its read barrier" % inst.split()[0]
-        if stage == "barrier" and inst == "s_barrier_wait -1":
-            stage = "signal"
-        elif stage == "signal" and inst == "s_barrier_signal -1":
-            stage = "drain"
-        elif stage == "drain" and DCP_DSCNT_DRAIN_RE.match(inst):
-            return k, None
-        k -= 1
-    return None, "no drained workgroup barrier ahead of it"
-
-
-def _dcpClusterRegions(insts, drains):
-    """[start, stop] from each cluster signal, or the read drain `drains` gives an elected one, to the
-    next cluster wait."""
-    waits = [i for i, inst in enumerate(insts) if inst == _DCP_CLUSTER_WAIT]
-    return [(drains.get(s, s), next((w for w in waits if w > s), len(insts)))
-            for s, inst in enumerate(insts) if inst == _DCP_CLUSTER_SIGNAL]
-
-
-def dcpClusterHandshakeViolations(asm, thinTc, thinSet=None):
-    """Why emitted kernel text breaks the decoupled-PGR cluster handshake; empty when it holds.
-
-    `thinTc` names the single-buffered tensor and `thinSet` the tensors on its blocks (default:
-    it and its scale); only their descriptor sets may load inside the handshake.
-    """
-    insts, labels = _dcpAsmInstructions(asm)
-    joins = set(labels.values())
-    landings = {_dcpAsmBranchTarget(insts, labels, b)[1] for b in range(len(insts))}
-    signals = [i for i, inst in enumerate(insts) if inst == _DCP_CLUSTER_SIGNAL and i >= 2
-               and insts[i - 1].startswith("s_cbranch_scc0 ") and "DcpCSigSkip" in insts[i - 1]]
-    loops = []
-    for b in range(len(insts)):
-        name, begin = _dcpAsmBranchTarget(insts, labels, b)
-        if name is None or "TailLoop" in name or begin is None or begin >= b:
-            continue
-        loads = [i for i in range(begin, b) if insts[i].startswith("tensor_load_to_lds")]
-        if loads:
-            loops.append((name, begin, b, loads))
-    copies = {(begin, b): _dcpLoopCopies(insts, labels, begin, b, loads) for _, begin, b, loads in loops}
-    problems = _dcpWaveZeroPathProblems(insts, labels, set(signals),
-                                        {start: (name, k) for name, begin, b, _ in loops
-                                         for k, (start, _) in enumerate(copies[begin, b])})
-    if not loops:
-        problems.append("no loop with a tensor load outside the tail loop")
-    readBarriers = {s: _dcpReadBarrier(insts, labels, joins, s) for s in signals}
-    regions = _dcpClusterRegions(insts, {s: d for s, (d, _) in readBarriers.items() if d is not None})
-    for i, inst in enumerate(insts):
-        if not inst.startswith(("s_cbranch_scc0 ", "s_cbranch_scc1 ")) or i == 0:
-            continue
-        j = i - 1
-        while (j > 0 and j not in joins and not _dcpAsmIsControlFlow(insts, labels, j)
-               and not _dcpWritesScc(insts[j].split(None, 1)[0])):
-            j -= 1
-        wave = _dcpWaveZeroSccAfter(insts[j])
-        end = labels.get(inst.split()[1], -1)
-        if wave is None:
-            continue
-        if end < 0:
-            problems.append("instruction %d jumps to an unknown label" % i)
-            continue
-        if end <= i:
-            # The wave-0 walk follows one side of this branch only, so the waves on the other side
-            # must not go back over or into a cluster barrier region.
-            if (any(insts[k] in (_DCP_CLUSTER_SIGNAL, _DCP_CLUSTER_WAIT) for k in range(end, i + 1))
-                    or any(end <= stop and start <= i for start, stop in regions)):
-                problems.append("instruction %d: a wave-index branch goes back over or into a cluster "
-                                "barrier region" % i)
-            continue
-        election = (inst.startswith("s_cbranch_scc0 ") and insts[i - 1] == _DCP_ELECTION_CMP
-                    and _dcpElectsOnlyTheSignal(insts, labels, landings, i + 1, end))
-        if not election and any(t in (_DCP_CLUSTER_SIGNAL, _DCP_CLUSTER_WAIT) for t in insts[i + 1:end]):
-            problems.append("instruction %d: a cluster barrier depends on the wave index" % i)
-
-    if not signals:
-        problems.append("no decoupled-PGR cluster signal")
-    thinLoad = re.compile(r"tdm(?:%s)Group" % "|".join(thinSet or (thinTc, "MXS" + thinTc)))
-    for s in signals:
-        if s in joins or s - 1 in joins:
-            problems.append("cluster signal %d: a branch lands inside its election" % s)
-            continue
-        if insts[s - 2] != _DCP_ELECTION_CMP:
-            problems.append("cluster signal %d: %s sits in the election slot" % (s, insts[s - 2].split()[0]))
-            continue
-        if readBarriers[s][1]:
-            problems.append("cluster signal %d: %s" % (s, readBarriers[s][1]))
-        wait = next((j for j in range(s, len(insts)) if insts[j] == _DCP_CLUSTER_WAIT), len(insts))
-        # Wave-separated TDM uses one descriptor name for both tensors, so a load inside the
-        # single-buffered late-fill branch is not classified by name.
-        guards = [(j, labels[t]) for j in range(s, wait) for t in insts[j].split()[1:2]
-                  if insts[j].startswith("s_cbranch") and "DcpLateFill%sEnd" % thinTc in t
-                  and labels.get(t, -1) > j]
-        if any(insts[j].startswith("tensor_load")
-               and not (any(b < j < e for b, e in guards) if guards else thinLoad.search(insts[j]))
-               for j in range(s + 1, wait)):
-            problems.append("cluster signal %d: a double-buffered tensor load precedes its cluster wait" % s)
-
-    for name, begin, b, loads in loops:
-        for k, (start, stop) in enumerate(copies[begin, b]):
-            where = name if len(copies[begin, b]) == 1 else "%s copy %d" % (name, k)
-            mine = [s for s in signals if start <= s < stop]
-            if len(mine) != 1:
-                problems.append("loop %s holds %d cluster handshakes" % (where, len(mine)))
-                continue
-            wait = next((i for i in range(mine[0], stop) if insts[i] == _DCP_CLUSTER_WAIT), None)
-            if wait is None:
-                problems.append("loop %s has no cluster wait after its signal" % where)
-            elif any(wait < i < stop for i in loads):
-                problems.append("loop %s issues a tensor load after its cluster wait" % where)
-    return problems
-
-
-def dcpThickGateUncoveredSites(lines, marker, relaxed, accepted):
-    """Return thick-fill sites missing a sufficient gate before the next LDS read."""
-    sites = [i for i, line in enumerate(lines)
-             if marker in line and line.rstrip().endswith(":")]
-    if not sites:
-        return [(-1, "no %s label was emitted at all" % marker)]
-    uncovered = []
-    for i in sites:
-        why = None
-        for j in range(i + 1, len(lines)):
-            candidate = lines[j]
-            if dcpIsFillLabel(candidate):
-                break
-            if _DCP_LDS_READ_RE.match(candidate):
-                why = ("reaches %s at line %d before any s_wait_tensorcnt"
-                       % (candidate.split()[0], j))
-                break
-            gate = DCP_TENSORCNT_RE.match(candidate)
-            if gate:
-                if j not in accepted:
-                    why = ("first gate is s_wait_tensorcnt %s at line %d, weaker "
-                           "than the %d this pass relaxes to"
-                           % (gate.group(1), j, relaxed))
-                break
-        if why:
-            uncovered.append((i, why))
-    return uncovered
+    return decoupledThickGateRelaxation(ks) is not None

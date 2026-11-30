@@ -251,10 +251,8 @@ class ClusterLoadTDM(ClusterLoad):
         mask = self.maskSgprName(kernel, tc, subtile=subtile, waveSeparated=waveSeparated)
         thin = dcpThinSideAndAxis(kernel)
         if thin is not None and tc in DCP_LDS_SIDE and dcpLdsSide(tc, kernel) == thin[0]:
-            assert kernel["ClusterDim"][thin[1]] == 1, \
-                "%s is single-buffered, so its multicast mask must stay self-only" % tc
             # A scale riding the single-buffered set would multicast along its own tensor's axis.
-            if kernel["ClusterDim"][DCP_PEER_AXIS[DCP_LDS_SIDE[tc]]] != 1:
+            if DCP_LDS_SIDE[tc] != thin[0] and kernel["ClusterDim"][DCP_PEER_AXIS[DCP_LDS_SIDE[tc]]] != 1:
                 return None
         # A persistent self-only A-side mask SGPR is freed (see
         # persistentDropsSelfOnlyMaskA): with Ck == 1 the A mask carries no

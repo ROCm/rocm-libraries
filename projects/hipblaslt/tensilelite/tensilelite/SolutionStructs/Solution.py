@@ -47,16 +47,15 @@ from ..Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVec
 from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
                                        ldsBlockError, ldsPadError
 from ..Common.LdsReadPlan import effective_lrvw_tile, fp32_lds_read_bytes
-from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, \
+from ..Components.DecouplePGR import dcpSharedDescriptorSetReason, pgrLevelsForTensors, ldsBlocksForPgrLevel, \
                                        dcpLdsSide, \
                                        decoupledOneBlockBoth, decouplePGRBlocks, \
                                        equalPairDegeneratesToScalar, \
                                        divergentPairUnsupportedReason, \
-                                       dcpClusterRejectReason, dcpRidingScale, dcpThinSideAndAxis, \
-                                       decoupledThickGateRelaxation, \
-                                       DCP_THICK_GATE_TEXT, \
+                                       dcpRidingScale, dcpThinSideAndAxis, \
                                        pgrAutoPairRequested, \
-                                       resolvePrefetchGlobalReadSpecialValues
+                                       resolvePrefetchGlobalReadSpecialValues, \
+                                       dcpThinFirstUnsupportedReason
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
                                        tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
                                        tdmPairOnEveryWave, \
@@ -4089,19 +4088,11 @@ class Solution(collections.abc.Mapping):
                  % (tdmFuse, state["HalfPLR"], state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"],
                     blkA, blkB))
           return
-    if _oneSidedMX(state) and state["enableTDMA"] and state["enableTDMB"] and state["NumWaves"] > 1:
-      decoupled, blkA, blkB = decouplePGRBlocks(state)
-      if decoupled and blkA != blkB:
-        # A set with one live member rides every wave, and the divergent-pair late fill
-        # re-slots one set by wave parity.
-        reject(state, printRejectionReason,
-               "%s are not implemented at a divergent decoupled pair (PGRA=%d, PGRB=%d -> %d and "
-               "%d LDS blocks) on more than one wave (NumWaves=%d): a set with one live member "
-               "rides every wave, while the divergent-pair late fill re-slots a set by wave "
-               "parity. Use an equal pair"
-               % (_oneSidedMXHead(state), state["PrefetchGlobalReadA"],
-                  state["PrefetchGlobalReadB"], blkA, blkB, state["NumWaves"]))
-        return
+    tdmSharedSet = dcpSharedDescriptorSetReason(state)
+    if tdmSharedSet:
+      reject(state, printRejectionReason, "PrefetchGlobalReadA/B: a divergent pair (PGRA=%d, PGRB=%d) %s"
+             % (state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"], tdmSharedSet))
+      return
     if not _validateMX2DFreeTile(state, printRejectionReason):
       return
 
@@ -7254,12 +7245,6 @@ class Solution(collections.abc.Mapping):
                  "groups different strides, so the persistent tail cannot normalize LDS to "
                  "buffer 0" % (numLdsBlkA, numLdsBlkB))
           return
-        dcpClusterReject = dcpClusterRejectReason(state)
-        if dcpClusterReject:
-          reject(state, printRejectionReason,
-                 "PrefetchGlobalReadA/B: divergent LDS blocks (A=%u, B=%u) at ClusterDim=%s: %s"
-                 % (numLdsBlkA, numLdsBlkB, state["ClusterDim"], dcpClusterReject))
-          return
         dcpUnsupported = divergentPairUnsupportedReason(state)
         if dcpUnsupported:
           reject(state, printRejectionReason,
@@ -7267,15 +7252,11 @@ class Solution(collections.abc.Mapping):
                  "single-buffered fill slot: %s"
                  % (numLdsBlkA, numLdsBlkB, dcpUnsupported))
           return
-        dcpGate = decoupledThickGateRelaxation(state)
-        if dcpGate is not None and dcpGate.mechanism == DCP_THICK_GATE_TEXT and \
-           not state["_StinkyTofuOptLevel"]:
+        dcpThinFirstUnsupported = dcpThinFirstUnsupportedReason(state)
+        if dcpThinFirstUnsupported:
           reject(state, printRejectionReason,
-                 "PrefetchGlobalReadA/B: the %s grouping relaxes the thick tensor's gate in "
-                 "the emitted text, which needs _StinkyTofuOptLevel=3; ScheduleIterAlg=%u "
-                 "derives %u. Use ScheduleIterAlg=4"
-                 % (tdmGroupingName(state), state["ScheduleIterAlg"],
-                    state["_StinkyTofuOptLevel"]))
+                 "PrefetchGlobalReadA/B: divergent LDS blocks (A=%u, B=%u): the thin-first schedule %s"
+                 % (numLdsBlkA, numLdsBlkB, dcpThinFirstUnsupported))
           return
       if decoupledOneBlockBoth(state):
         reject(state, printRejectionReason,
