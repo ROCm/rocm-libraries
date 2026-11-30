@@ -4430,7 +4430,8 @@ MIOPEN_EXPORT miopenStatus_t miopenDestroyRNNDescriptor(miopenRNNDescriptor_t rn
  * @param algo         RNN algorithm selected (input)
  * @param dataType     MIOpen datatype (input). BF16 requires the rocBLAS backend and
  *                     `miopenRNNdefault` for every RNN mode. Both legacy and sequence APIs
- *                     support BF16 inference, training forward, backward data, and backward weights.
+ *                     support BF16 inference, training forward, backward data, and backward
+ * weights.
  * @return             miopenStatus_t
  */
 MIOPEN_EXPORT miopenStatus_t miopenSetRNNDescriptor(miopenRNNDescriptor_t rnnDesc,

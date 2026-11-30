@@ -157,15 +157,14 @@ extern "C" __global__ void Op2dTensorGeneric(const MIOPEN_TYPE* a,
     MIOPEN_TYPE* c_off       = c + Coffset;
 
     const DIM_TYPE step = gridDim.x * blockDim.x;
-    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x; gid < total_work * c_c;
-        gid += step)
+    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x; gid < total_work * c_c; gid += step)
     {
-        const auto n = gid / c_c;
-        const auto ch = gid % c_c;
+        const auto n      = gid / c_c;
+        const auto ch     = gid % c_c;
         const auto* a_ptr = a_off + n * a_nstride + ch * a_cstride;
         const auto* b_ptr = b_off + (gid / b_c) * b_nstride + (gid % b_c) * b_cstride;
-        auto* c_ptr = c_off + n * c_nstride + ch * c_cstride;
-        *c_ptr = ApplyTensorOp(*b_ptr, *a_ptr, c_ptr, alpha1, alpha0, beta, use_beta);
+        auto* c_ptr       = c_off + n * c_nstride + ch * c_cstride;
+        *c_ptr            = ApplyTensorOp(*b_ptr, *a_ptr, c_ptr, alpha1, alpha0, beta, use_beta);
     }
 }
 
@@ -396,18 +395,17 @@ extern "C" __global__ void Op3dTensorGeneric(const MIOPEN_TYPE* a,
     MIOPEN_TYPE* c_off       = c + Coffset;
 
     const DIM_TYPE step = gridDim.x * blockDim.x;
-    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x;
-        gid < total_work * c_c * c_h;
+    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x; gid < total_work * c_c * c_h;
         gid += step)
     {
-        const auto n = gid / (c_c * c_h);
-        const auto ch = (gid / c_h) % c_c;
-        const auto h = gid % c_h;
+        const auto n      = gid / (c_c * c_h);
+        const auto ch     = (gid / c_h) % c_c;
+        const auto h      = gid % c_h;
         const auto* a_ptr = a_off + n * a_nstride + ch * a_cstride + h * a_hstride;
         const auto* b_ptr = b_off + (gid / (b_c * b_h)) * b_nstride +
                             ((gid / b_h) % b_c) * b_cstride + (gid % b_h) * b_hstride;
         auto* c_ptr = c_off + n * c_nstride + ch * c_cstride + h * c_hstride;
-        *c_ptr = ApplyTensorOp(*b_ptr, *a_ptr, c_ptr, alpha1, alpha0, beta, use_beta);
+        *c_ptr      = ApplyTensorOp(*b_ptr, *a_ptr, c_ptr, alpha1, alpha0, beta, use_beta);
     }
 }
 

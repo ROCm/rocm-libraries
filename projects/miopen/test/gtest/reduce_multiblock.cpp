@@ -85,7 +85,7 @@ struct MultiBlockCase
     bool exactOutput = false;
     // the blend with the prior output is made in the compute type: the reference rounds the prior
     // output and beta to it
-    bool computeBlend = false;
+    bool computeBlend           = false;
     std::size_t workspaceOffset = 0;
 
     friend std::ostream& operator<<(std::ostream& os, const MultiBlockCase& c)
@@ -442,11 +442,12 @@ void RunCase(const MultiBlockCase& c)
 
     std::vector<std::uint8_t> wsAfter(allocationBytes);
     wspace.ReadTo(wsAfter);
-    EXPECT_TRUE(std::all_of(
-        wsAfter.begin(), wsAfter.begin() + wsOffset, [](auto b) { return b == canaryByte; }))
-        << "the reduction wrote before the start of the workspace slice";
-    EXPECT_TRUE(std::all_of(
-        wsAfter.begin() + wsOffset + wsBytes, wsAfter.end(), [](auto b) { return b == canaryByte; }))
+    EXPECT_TRUE(std::all_of(wsAfter.begin(), wsAfter.begin() + wsOffset, [](auto b) {
+        return b == canaryByte;
+    })) << "the reduction wrote before the start of the workspace slice";
+    EXPECT_TRUE(std::all_of(wsAfter.begin() + wsOffset + wsBytes,
+                            wsAfter.end(),
+                            [](auto b) { return b == canaryByte; }))
         << "the reduction wrote behind the end of the workspace of " << wsBytes << " bytes";
 }
 
@@ -635,7 +636,7 @@ std::vector<MultiBlockCase> Bf16BiasGradient()
     std::vector<MultiBlockCase> cases;
     for(const auto& shape : shapes)
     {
-        auto c = MakeCase("AddAccumulate",
+        auto c         = MakeCase("AddAccumulate",
                           miopenBFloat16,
                           miopenFloat,
                           MIOPEN_REDUCE_TENSOR_ADD,

@@ -93,10 +93,10 @@ ConvSolution ActivFwdSolver0::GetSolution(const ExecutionContext&,
     const auto element_size = (problem.GetXDesc().GetType() == miopenHalf) ? 2 : 4;
     // RNN gate offsets need not be vector-aligned.
     const auto read_unit = problem.GetXDesc().GetType() == miopenBFloat16 ? 1
-                           : (read_len % 8 == 0 && element_size == 2)    ? 8
-                           : (read_len % 4 == 0)                         ? 4
-                           : (read_len % 2 == 0)                         ? 2
-                                                                        : 1;
+                           : (read_len % 8 == 0 && element_size == 2)     ? 8
+                           : (read_len % 4 == 0)                          ? 4
+                           : (read_len % 2 == 0)                          ? 2
+                                                                          : 1;
 
     const auto READ_TYPE = ((read_unit == 1) ? "FP_TYPE" : "FP_TYPE" + std::to_string(read_unit));
 

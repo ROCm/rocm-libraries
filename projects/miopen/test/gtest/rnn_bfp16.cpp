@@ -30,21 +30,21 @@ struct Resource
             (void)Destroy(value);
     }
     operator T() const { return value; }
-    Resource() = default;
-    Resource(const Resource&) = delete;
+    Resource()                           = default;
+    Resource(const Resource&)            = delete;
     Resource& operator=(const Resource&) = delete;
 };
 
-using Handle = Resource<miopenHandle_t, miopenDestroy>;
-using Rnn = Resource<miopenRNNDescriptor_t, miopenDestroyRNNDescriptor>;
-using Dropout = Resource<miopenDropoutDescriptor_t, miopenDestroyDropoutDescriptor>;
-using Tensor = Resource<miopenTensorDescriptor_t, miopenDestroyTensorDescriptor>;
+using Handle   = Resource<miopenHandle_t, miopenDestroy>;
+using Rnn      = Resource<miopenRNNDescriptor_t, miopenDestroyRNNDescriptor>;
+using Dropout  = Resource<miopenDropoutDescriptor_t, miopenDestroyDropoutDescriptor>;
+using Tensor   = Resource<miopenTensorDescriptor_t, miopenDestroyTensorDescriptor>;
 using Sequence = Resource<miopenSeqTensorDescriptor_t, miopenDestroySeqTensorDescriptor>;
-using Buffer = Resource<void*, hipFree>;
+using Buffer   = Resource<void*, hipFree>;
 
-constexpr int Steps = 3;
+constexpr int Steps     = 3;
 constexpr int Variables = Steps + 2;
-using Inputs = std::vector<double>;
+using Inputs            = std::vector<double>;
 struct Result
 {
     std::array<double, Steps> y;
@@ -60,7 +60,9 @@ Result Reference(miopenRNNMode_t mode, int gates, const Inputs& p)
     const auto sigmoid = [](double x) { return 1 / (1 + std::exp(-x)); };
     for(int t = 0; t < Steps; ++t)
     {
-        const auto input = [&](int g) { return p[t] * p[Variables + g] + p[Variables + 2 * gates + g]; };
+        const auto input = [&](int g) {
+            return p[t] * p[Variables + g] + p[Variables + 2 * gates + g];
+        };
         const auto recurrent = [&](int g) {
             return out.h * p[Variables + gates + g] + p[Variables + 3 * gates + g];
         };
@@ -74,7 +76,7 @@ Result Reference(miopenRNNMode_t mode, int gates, const Inputs& p)
         {
             const auto z = sigmoid(gate(0));
             const auto n = std::tanh(input(2) + sigmoid(gate(1)) * recurrent(2));
-            out.h = z * out.h + (1 - z) * n;
+            out.h        = z * out.h + (1 - z) * n;
         }
         else if(mode == miopenRNNRELU)
             out.h = std::max(0.0, gate(0));
@@ -93,7 +95,7 @@ Inputs ReferenceGradients(miopenRNNMode_t mode, int gates, Inputs p, double scal
 {
     const auto loss = [&] {
         const auto out = Reference(mode, gates, p);
-        double value = out.h * Dhy + (mode == miopenLSTM ? out.c * Dcy : 0);
+        double value   = out.h * Dhy + (mode == miopenLSTM ? out.c * Dcy : 0);
         for(int t = 0; t < Steps; ++t)
             value += out.y[t] * Dy[t];
         return value;
@@ -105,16 +107,15 @@ Inputs ReferenceGradients(miopenRNNMode_t mode, int gates, Inputs p, double scal
     {
         // Scale the perturbation to each variable's range so it survives
         // double precision for x without saturating gates for input weights.
-        const double eps = 1e-5 * (i < Steps ? scale : 1) /
-                           (i >= Variables && i < static_cast<std::size_t>(Variables + gates)
-                                ? scale
-                                : 1);
+        const double eps =
+            1e-5 * (i < Steps ? scale : 1) /
+            (i >= Variables && i < static_cast<std::size_t>(Variables + gates) ? scale : 1);
         const auto original = p[i];
-        p[i] = original + eps;
-        const auto upper = loss();
-        p[i] = original - eps;
-        grad[i] = (upper - loss()) / (2 * eps);
-        p[i] = original;
+        p[i]                = original + eps;
+        const auto upper    = loss();
+        p[i]                = original - eps;
+        grad[i]             = (upper - loss()) / (2 * eps);
+        p[i]                = original;
     }
     return grad;
 }
@@ -139,15 +140,18 @@ void Check(Buffer& buffer, const Inputs& expected, double tolerance, const char*
     std::vector<T> output(expected.size());
     HIP_OK(hipMemcpy(output.data(), buffer, output.size() * sizeof(T), hipMemcpyDeviceToHost));
     for(std::size_t i = 0; i < output.size(); ++i)
-        EXPECT_NEAR(static_cast<float>(output[i]), expected[i], tolerance * (0.25 + std::abs(expected[i]))) << "element " << i;
+        EXPECT_NEAR(
+            static_cast<float>(output[i]), expected[i], tolerance * (0.25 + std::abs(expected[i])))
+            << "element " << i;
 }
 
 template <class T>
 void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataType_t type)
 {
-    SCOPED_TRACE(::testing::Message() << "mode=" << mode << " sequence=" << sequence << " type=" << type);
-    const bool lstm = mode == miopenLSTM;
-    const int gates = lstm ? 4 : mode == miopenGRU ? 3 : 1;
+    SCOPED_TRACE(::testing::Message()
+                 << "mode=" << mode << " sequence=" << sequence << " type=" << type);
+    const bool lstm        = mode == miopenLSTM;
+    const int gates        = lstm ? 4 : mode == miopenGRU ? 3 : 1;
     const double tolerance = type == miopenBFloat16 ? 0.035 : type == miopenHalf ? 0.006 : 0.0001;
     Dropout dropout;
     Rnn rnn;
@@ -165,17 +169,31 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     if(sequence)
     {
         RNN_OK(miopenCreateDropoutDescriptor(&dropout.value));
-        RNN_OK(miopenSetRNNDescriptor_V2(rnn, 1, 1, dropout, miopenRNNlinear,
-                                        miopenRNNunidirection, mode, miopenRNNwithBias,
-                                        miopenRNNdefault, type));
+        RNN_OK(miopenSetRNNDescriptor_V2(rnn,
+                                         1,
+                                         1,
+                                         dropout,
+                                         miopenRNNlinear,
+                                         miopenRNNunidirection,
+                                         mode,
+                                         miopenRNNwithBias,
+                                         miopenRNNdefault,
+                                         type));
         RNN_OK(miopenCreateSeqTensorDescriptor(&seq.value));
         const int lengths[] = {Steps};
-        RNN_OK(miopenSetRNNDataSeqTensorDescriptor(seq, type, miopenRNNDataSeqMajorNotPadded,
-                                                 Steps, 1, 1, lengths, nullptr));
+        RNN_OK(miopenSetRNNDataSeqTensorDescriptor(
+            seq, type, miopenRNNDataSeqMajorNotPadded, Steps, 1, 1, lengths, nullptr));
     }
     else
-        RNN_OK(miopenSetRNNDescriptor(rnn, 1, 1, miopenRNNlinear, miopenRNNunidirection,
-                                     mode, miopenRNNwithBias, miopenRNNdefault, type));
+        RNN_OK(miopenSetRNNDescriptor(rnn,
+                                      1,
+                                      1,
+                                      miopenRNNlinear,
+                                      miopenRNNunidirection,
+                                      mode,
+                                      miopenRNNwithBias,
+                                      miopenRNNdefault,
+                                      type));
 
     std::size_t weightBytes = 0;
     RNN_OK(miopenGetRNNParamsSize(handle, rnn, xy, &weightBytes, type));
@@ -214,7 +232,7 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     std::array<T, Steps> xHost{}, dyHost{};
     for(int i = 0; i < Steps; ++i)
     {
-        xHost[i] = T(static_cast<float>(p[i]));
+        xHost[i]  = T(static_cast<float>(p[i]));
         dyHost[i] = T(Dy[i]);
     }
     const T hxHost(static_cast<float>(p[Steps])), cxHost(static_cast<float>(p[Steps + 1]));
@@ -254,9 +272,10 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     std::size_t trainBytes = 0, inferBytes = 0, reserveBytes = 0;
     if(sequence)
     {
+        RNN_OK(
+            miopenGetRNNTempSpaceSizes(handle, rnn, seq, miopenRNNInference, &inferBytes, nullptr));
         RNN_OK(miopenGetRNNTempSpaceSizes(
-            handle, rnn, seq, miopenRNNInference, &inferBytes, nullptr));
-        RNN_OK(miopenGetRNNTempSpaceSizes(handle, rnn, seq, miopenRNNTraining, &trainBytes, &reserveBytes));
+            handle, rnn, seq, miopenRNNTraining, &trainBytes, &reserveBytes));
     }
     else
     {
@@ -278,27 +297,108 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
         if(sequence)
         {
             EXPECT_EQ(miopenStatusBadParm,
-                      miopenRNNForward(handle, rnn, miopenRNNInference, seq, x, wrongState, hx,
-                                       hy, state, cx, cy, seq, y, w, weightBytes, infer,
-                                       inferBytes, nullptr, 0));
+                      miopenRNNForward(handle,
+                                       rnn,
+                                       miopenRNNInference,
+                                       seq,
+                                       x,
+                                       wrongState,
+                                       hx,
+                                       hy,
+                                       state,
+                                       cx,
+                                       cy,
+                                       seq,
+                                       y,
+                                       w,
+                                       weightBytes,
+                                       infer,
+                                       inferBytes,
+                                       nullptr,
+                                       0));
             EXPECT_NE(miopenStatusSuccess,
-                      miopenRNNForward(handle, rnn, miopenRNNInference, seq, x, state, hx,
-                                       hy, state, cx, cy, seq, y, w, weightBytes - 1, infer,
-                                       inferBytes, nullptr, 0));
+                      miopenRNNForward(handle,
+                                       rnn,
+                                       miopenRNNInference,
+                                       seq,
+                                       x,
+                                       state,
+                                       hx,
+                                       hy,
+                                       state,
+                                       cx,
+                                       cy,
+                                       seq,
+                                       y,
+                                       w,
+                                       weightBytes - 1,
+                                       infer,
+                                       inferBytes,
+                                       nullptr,
+                                       0));
         }
         else
             EXPECT_EQ(miopenStatusBadParm,
-                      miopenRNNForwardInference(handle, rnn, Steps, desc.data(), x, wrongState,
-                                                hx, state, cx, weights, w, desc.data(), y, state,
-                                                hy, state, cy, infer, inferBytes));
+                      miopenRNNForwardInference(handle,
+                                                rnn,
+                                                Steps,
+                                                desc.data(),
+                                                x,
+                                                wrongState,
+                                                hx,
+                                                state,
+                                                cx,
+                                                weights,
+                                                w,
+                                                desc.data(),
+                                                y,
+                                                state,
+                                                hy,
+                                                state,
+                                                cy,
+                                                infer,
+                                                inferBytes));
     }
     if(sequence)
-        RNN_OK(miopenRNNForward(handle, rnn, miopenRNNInference, seq, x, state, hx, hy,
-                               state, cx, cy, seq, y, w, weightBytes, infer, inferBytes, nullptr, 0));
+        RNN_OK(miopenRNNForward(handle,
+                                rnn,
+                                miopenRNNInference,
+                                seq,
+                                x,
+                                state,
+                                hx,
+                                hy,
+                                state,
+                                cx,
+                                cy,
+                                seq,
+                                y,
+                                w,
+                                weightBytes,
+                                infer,
+                                inferBytes,
+                                nullptr,
+                                0));
     else
-        RNN_OK(miopenRNNForwardInference(handle, rnn, Steps, desc.data(), x, state, hx,
-                                        state, cx, weights, w, desc.data(), y, state, hy,
-                                        state, cy, infer, inferBytes));
+        RNN_OK(miopenRNNForwardInference(handle,
+                                         rnn,
+                                         Steps,
+                                         desc.data(),
+                                         x,
+                                         state,
+                                         hx,
+                                         state,
+                                         cx,
+                                         weights,
+                                         w,
+                                         desc.data(),
+                                         y,
+                                         state,
+                                         hy,
+                                         state,
+                                         cy,
+                                         infer,
+                                         inferBytes));
     ASSERT_NO_FATAL_FAILURE(checkForward());
     HIP_OK(hipMemcpy(y, poisonSeq.data(), sizeof(poisonSeq), hipMemcpyHostToDevice));
     HIP_OK(hipMemcpy(hy, &poison, sizeof(T), hipMemcpyHostToDevice));
@@ -306,12 +406,46 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
         HIP_OK(hipMemcpy(cy, &poison, sizeof(T), hipMemcpyHostToDevice));
     const auto forwardTraining = [&](std::size_t workSize, std::size_t reserveSize) {
         if(sequence)
-            return miopenRNNForward(handle, rnn, miopenRNNTraining, seq, x, state, hx, hy,
-                                   state, cx, cy, seq, y, w, weightBytes, workspace, workSize,
-                                   reserve, reserveSize);
-        return miopenRNNForwardTraining(handle, rnn, Steps, desc.data(), x, state, hx, state,
-                                        cx, weights, w, desc.data(), y, state, hy, state, cy,
-                                        workspace, workSize, reserve, reserveSize);
+            return miopenRNNForward(handle,
+                                    rnn,
+                                    miopenRNNTraining,
+                                    seq,
+                                    x,
+                                    state,
+                                    hx,
+                                    hy,
+                                    state,
+                                    cx,
+                                    cy,
+                                    seq,
+                                    y,
+                                    w,
+                                    weightBytes,
+                                    workspace,
+                                    workSize,
+                                    reserve,
+                                    reserveSize);
+        return miopenRNNForwardTraining(handle,
+                                        rnn,
+                                        Steps,
+                                        desc.data(),
+                                        x,
+                                        state,
+                                        hx,
+                                        state,
+                                        cx,
+                                        weights,
+                                        w,
+                                        desc.data(),
+                                        y,
+                                        state,
+                                        hy,
+                                        state,
+                                        cy,
+                                        workspace,
+                                        workSize,
+                                        reserve,
+                                        reserveSize);
     };
     ASSERT_GT(trainBytes, 0);
     ASSERT_GT(reserveBytes, 0);
@@ -324,22 +458,86 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     ASSERT_NO_FATAL_FAILURE(checkForward());
     if(sequence)
     {
-        RNN_OK(miopenRNNBackwardSeqData(handle, rnn, seq, y, dy, state, hx, dhy, dhx,
-                                       state, cx, dcy, dcx, seq, dx, w, weightBytes, workspace,
-                                       trainBytes, reserve, reserveBytes));
-        RNN_OK(miopenRNNBackwardWeightsSeqTensor(handle, rnn, seq, x, state, hx, seq, y,
-                                                dw, weightBytes, workspace, trainBytes, reserve,
-                                                reserveBytes));
+        RNN_OK(miopenRNNBackwardSeqData(handle,
+                                        rnn,
+                                        seq,
+                                        y,
+                                        dy,
+                                        state,
+                                        hx,
+                                        dhy,
+                                        dhx,
+                                        state,
+                                        cx,
+                                        dcy,
+                                        dcx,
+                                        seq,
+                                        dx,
+                                        w,
+                                        weightBytes,
+                                        workspace,
+                                        trainBytes,
+                                        reserve,
+                                        reserveBytes));
+        RNN_OK(miopenRNNBackwardWeightsSeqTensor(handle,
+                                                 rnn,
+                                                 seq,
+                                                 x,
+                                                 state,
+                                                 hx,
+                                                 seq,
+                                                 y,
+                                                 dw,
+                                                 weightBytes,
+                                                 workspace,
+                                                 trainBytes,
+                                                 reserve,
+                                                 reserveBytes));
     }
     else
     {
-        RNN_OK(miopenRNNBackwardData(handle, rnn, Steps, desc.data(), y, desc.data(), dy,
-                                   state, dhy, state, dcy, weights, w, state, hx, state, cx,
-                                   desc.data(), dx, state, dhx, state, dcx, workspace,
-                                   trainBytes, reserve, reserveBytes));
-        RNN_OK(miopenRNNBackwardWeights(handle, rnn, Steps, desc.data(), x, state, hx,
-                                      desc.data(), y, weights, dw, workspace, trainBytes,
-                                      reserve, reserveBytes));
+        RNN_OK(miopenRNNBackwardData(handle,
+                                     rnn,
+                                     Steps,
+                                     desc.data(),
+                                     y,
+                                     desc.data(),
+                                     dy,
+                                     state,
+                                     dhy,
+                                     state,
+                                     dcy,
+                                     weights,
+                                     w,
+                                     state,
+                                     hx,
+                                     state,
+                                     cx,
+                                     desc.data(),
+                                     dx,
+                                     state,
+                                     dhx,
+                                     state,
+                                     dcx,
+                                     workspace,
+                                     trainBytes,
+                                     reserve,
+                                     reserveBytes));
+        RNN_OK(miopenRNNBackwardWeights(handle,
+                                        rnn,
+                                        Steps,
+                                        desc.data(),
+                                        x,
+                                        state,
+                                        hx,
+                                        desc.data(),
+                                        y,
+                                        weights,
+                                        dw,
+                                        workspace,
+                                        trainBytes,
+                                        reserve,
+                                        reserveBytes));
     }
     HIP_OK(hipStreamSynchronize(stream));
     const auto grad = ReferenceGradients(mode, gates, p, scale);
@@ -353,8 +551,10 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     {
         const double factor = i < static_cast<std::size_t>(gates) ? scale : 1;
         const auto expected = grad[Variables + i] / factor;
-        EXPECT_NEAR(static_cast<float>(dwHost[offsets[i]]) / factor, expected,
-                    tolerance * (0.25 + std::abs(expected))) << "weight/bias ID " << i;
+        EXPECT_NEAR(static_cast<float>(dwHost[offsets[i]]) / factor,
+                    expected,
+                    tolerance * (0.25 + std::abs(expected)))
+            << "weight/bias ID " << i;
     }
 }
 
@@ -379,10 +579,11 @@ TEST_P(GPU_RNNPublicApi_BFP16, AllPasses)
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Quick,
-                         GPU_RNNPublicApi_BFP16,
-                         ::testing::Combine(::testing::Values(miopenRNNRELU, miopenRNNTANH, miopenLSTM, miopenGRU),
-                                            ::testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_RNNPublicApi_BFP16,
+    ::testing::Combine(::testing::Values(miopenRNNRELU, miopenRNNTANH, miopenLSTM, miopenGRU),
+                       ::testing::Bool()));
 
 using GPU_RNNLegacyNullHx_BFP16 = ::testing::TestWithParam<std::vector<int>>;
 
@@ -391,11 +592,11 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
 #if !MIOPEN_USE_ROCBLAS
     GTEST_SKIP() << "BF16 RNN requires rocBLAS";
 #endif
-    constexpr auto type = miopenBFloat16;
+    constexpr auto type      = miopenBFloat16;
     constexpr int directions = 2;
-    const auto& batches = GetParam();
-    const int steps     = static_cast<int>(batches.size());
-    const int rows      = std::accumulate(batches.begin(), batches.end(), 0);
+    const auto& batches      = GetParam();
+    const int steps          = static_cast<int>(batches.size());
+    const int rows           = std::accumulate(batches.begin(), batches.end(), 0);
     Handle handle;
     Rnn rnn;
     Tensor state, weights, bias;
@@ -403,14 +604,21 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
     std::vector<miopenTensorDescriptor_t> xDesc(steps), yDesc(steps);
     RNN_OK(miopenCreate(&handle.value));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
-    RNN_OK(miopenSetRNNDescriptor(rnn, 1, 1, miopenRNNlinear, miopenRNNbidirection,
-                                 miopenRNNRELU, miopenRNNwithBias, miopenRNNdefault, type));
+    RNN_OK(miopenSetRNNDescriptor(rnn,
+                                  1,
+                                  1,
+                                  miopenRNNlinear,
+                                  miopenRNNbidirection,
+                                  miopenRNNRELU,
+                                  miopenRNNwithBias,
+                                  miopenRNNdefault,
+                                  type));
     for(int t = 0; t < steps; ++t)
     {
         RNN_OK(miopenCreateTensorDescriptor(&xTensors[t].value));
         RNN_OK(miopenCreateTensorDescriptor(&yTensors[t].value));
-        xDesc[t] = xTensors[t];
-        yDesc[t] = yTensors[t];
+        xDesc[t]             = xTensors[t];
+        yDesc[t]             = yTensors[t];
         const int xLengths[] = {batches[t], 1}, xStrides[] = {1, 1};
         const int yLengths[] = {batches[t], directions}, yStrides[] = {directions, 1};
         RNN_OK(miopenSetTensorDescriptor(xDesc[t], type, 2, xLengths, xStrides));
@@ -455,12 +663,12 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
             // Reverse recurrence starts at each sample's own last row, not
             // necessarily the last timestep of the packed batch.
             const bool recurrent[] = {t != 0, t + 1 < steps && b < batches[t + 1]};
-            const float grad[] = {1.0f, t == 0 ? 2.0f : 1.0f};
+            const float grad[]     = {1.0f, t == 0 ? 2.0f : 1.0f};
             for(int d = 0; d < directions; ++d)
             {
-                const int i = row * directions + d;
+                const int i  = row * directions + d;
                 expectedY[i] = inputBias[d] + (recurrent[d] ? recurrentBias[d] : 0);
-                dyHost[i] = bfloat16(grad[d]);
+                dyHost[i]    = bfloat16(grad[d]);
                 expectedBias[d][0] += grad[d];
                 if(recurrent[d])
                     expectedBias[d][1] += grad[d];
@@ -476,16 +684,69 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
     ASSERT_NO_FATAL_FAILURE(Scratch(dx, xHost.size() * sizeof(bfloat16)));
     ASSERT_NO_FATAL_FAILURE(Scratch(workspace, workBytes));
     ASSERT_NO_FATAL_FAILURE(Scratch(reserve, reserveBytes));
-    RNN_OK(miopenRNNForwardTraining(handle, rnn, steps, xDesc.data(), x, state, nullptr,
-                                    state, nullptr, weights, w, yDesc.data(), y, state, nullptr,
-                                    state, nullptr, workspace, workBytes, reserve, reserveBytes));
-    RNN_OK(miopenRNNBackwardData(handle, rnn, steps, yDesc.data(), y, yDesc.data(), dy,
-                                state, nullptr, state, nullptr, weights, w, state, nullptr,
-                                state, nullptr, xDesc.data(), dx, state, nullptr, state, nullptr,
-                                workspace, workBytes, reserve, reserveBytes));
-    RNN_OK(miopenRNNBackwardWeights(handle, rnn, steps, xDesc.data(), x, state, nullptr,
-                                   yDesc.data(), y, weights, dw, workspace, workBytes, reserve,
-                                   reserveBytes));
+    RNN_OK(miopenRNNForwardTraining(handle,
+                                    rnn,
+                                    steps,
+                                    xDesc.data(),
+                                    x,
+                                    state,
+                                    nullptr,
+                                    state,
+                                    nullptr,
+                                    weights,
+                                    w,
+                                    yDesc.data(),
+                                    y,
+                                    state,
+                                    nullptr,
+                                    state,
+                                    nullptr,
+                                    workspace,
+                                    workBytes,
+                                    reserve,
+                                    reserveBytes));
+    RNN_OK(miopenRNNBackwardData(handle,
+                                 rnn,
+                                 steps,
+                                 yDesc.data(),
+                                 y,
+                                 yDesc.data(),
+                                 dy,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 weights,
+                                 w,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 xDesc.data(),
+                                 dx,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 workspace,
+                                 workBytes,
+                                 reserve,
+                                 reserveBytes));
+    RNN_OK(miopenRNNBackwardWeights(handle,
+                                    rnn,
+                                    steps,
+                                    xDesc.data(),
+                                    x,
+                                    state,
+                                    nullptr,
+                                    yDesc.data(),
+                                    y,
+                                    weights,
+                                    dw,
+                                    workspace,
+                                    workBytes,
+                                    reserve,
+                                    reserveBytes));
     miopenAcceleratorQueue_t stream = nullptr;
     RNN_OK(miopenGetStream(handle, &stream));
     HIP_OK(hipStreamSynchronize(stream));
@@ -505,8 +766,8 @@ INSTANTIATE_TEST_SUITE_P(
     Quick,
     GPU_RNNLegacyNullHx_BFP16,
     ::testing::Values(std::vector<int>{300, 200, 100},
-                      std::vector<int>{19, 18, 17, 16, 15, 14, 13, 12, 11, 10,
-                                       9, 8, 7, 6, 5, 4, 3, 2, 1}));
+                      std::vector<int>{
+                          19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}));
 
 using GPU_RNNDropout_BFP16 = ::testing::TestWithParam<int>;
 
@@ -527,12 +788,19 @@ TEST_P(GPU_RNNDropout_BFP16, MultilayerTraining)
     size_t stateBytes = 0;
     RNN_OK(miopenDropoutGetStatesSize(handle, &stateBytes));
     ASSERT_NO_FATAL_FAILURE(Scratch(rng, stateBytes));
-    RNN_OK(miopenSetDropoutDescriptor(dropout, handle, 0.5f, rng, stateBytes, 42, false, false,
-                                     MIOPEN_RNG_PSEUDO_XORWOW));
+    RNN_OK(miopenSetDropoutDescriptor(
+        dropout, handle, 0.5f, rng, stateBytes, 42, false, false, MIOPEN_RNG_PSEUDO_XORWOW));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
-    RNN_OK(miopenSetRNNDescriptor_V2(rnn, 1, layers, dropout, miopenRNNlinear,
-                                    miopenRNNunidirection, miopenRNNRELU, miopenRNNNoBias,
-                                    miopenRNNdefault, type));
+    RNN_OK(miopenSetRNNDescriptor_V2(rnn,
+                                     1,
+                                     layers,
+                                     dropout,
+                                     miopenRNNlinear,
+                                     miopenRNNunidirection,
+                                     miopenRNNRELU,
+                                     miopenRNNNoBias,
+                                     miopenRNNdefault,
+                                     type));
     for(auto* desc : {&xy, &state, &weights, &param})
         RNN_OK(miopenCreateTensorDescriptor(&desc->value));
     const int xyLengths[] = {batch, 1}, xyStrides[] = {1, 1};
@@ -568,21 +836,74 @@ TEST_P(GPU_RNNDropout_BFP16, MultilayerTraining)
     ASSERT_NO_FATAL_FAILURE(Scratch(dw, weightBytes));
     ASSERT_NO_FATAL_FAILURE(Scratch(work, workBytes));
     ASSERT_NO_FATAL_FAILURE(Scratch(reserve, reserveBytes));
-    RNN_OK(miopenRNNForwardTraining(handle, rnn, Steps, descs.data(), x, state, nullptr, state,
-                                    nullptr, weights, w, descs.data(), y, state, nullptr, state,
-                                    nullptr, work, workBytes, reserve, reserveBytes));
-    RNN_OK(miopenRNNBackwardData(handle, rnn, Steps, descs.data(), y, descs.data(), dy, state,
-                                nullptr, state, nullptr, weights, w, state, nullptr, state,
-                                nullptr, descs.data(), dx, state, nullptr, state, nullptr, work,
-                                workBytes, reserve, reserveBytes));
-    RNN_OK(miopenRNNBackwardWeights(handle, rnn, Steps, descs.data(), x, state, nullptr,
-                                   descs.data(), y, weights, dw, work, workBytes, reserve,
-                                   reserveBytes));
+    RNN_OK(miopenRNNForwardTraining(handle,
+                                    rnn,
+                                    Steps,
+                                    descs.data(),
+                                    x,
+                                    state,
+                                    nullptr,
+                                    state,
+                                    nullptr,
+                                    weights,
+                                    w,
+                                    descs.data(),
+                                    y,
+                                    state,
+                                    nullptr,
+                                    state,
+                                    nullptr,
+                                    work,
+                                    workBytes,
+                                    reserve,
+                                    reserveBytes));
+    RNN_OK(miopenRNNBackwardData(handle,
+                                 rnn,
+                                 Steps,
+                                 descs.data(),
+                                 y,
+                                 descs.data(),
+                                 dy,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 weights,
+                                 w,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 descs.data(),
+                                 dx,
+                                 state,
+                                 nullptr,
+                                 state,
+                                 nullptr,
+                                 work,
+                                 workBytes,
+                                 reserve,
+                                 reserveBytes));
+    RNN_OK(miopenRNNBackwardWeights(handle,
+                                    rnn,
+                                    Steps,
+                                    descs.data(),
+                                    x,
+                                    state,
+                                    nullptr,
+                                    descs.data(),
+                                    y,
+                                    weights,
+                                    dw,
+                                    work,
+                                    workBytes,
+                                    reserve,
+                                    reserveBytes));
     std::vector<bfloat16> yHost(rows), dwHost(packed.size());
     HIP_OK(hipMemcpy(yHost.data(), y, rows * sizeof(bfloat16), hipMemcpyDeviceToHost));
     HIP_OK(hipMemcpy(dwHost.data(), dw, weightBytes, hipMemcpyDeviceToHost));
     Inputs expectedDx(rows);
-    int kept = 0;
+    int kept         = 0;
     float expectedDw = 0;
     for(int i = 0; i < rows; ++i)
     {
@@ -615,13 +936,27 @@ TEST_P(CPU_RNNPublicErrors_NONE, RejectsUnsupportedAlgorithm)
     {
         if(GetParam())
             EXPECT_EQ(miopenStatusNotImplemented,
-                      miopenSetRNNDescriptor_V2(rnn, 1, 1, nullptr, miopenRNNlinear,
-                                               miopenRNNunidirection, miopenLSTM, miopenRNNNoBias,
-                                               algorithm, miopenBFloat16));
+                      miopenSetRNNDescriptor_V2(rnn,
+                                                1,
+                                                1,
+                                                nullptr,
+                                                miopenRNNlinear,
+                                                miopenRNNunidirection,
+                                                miopenLSTM,
+                                                miopenRNNNoBias,
+                                                algorithm,
+                                                miopenBFloat16));
         else
             EXPECT_EQ(miopenStatusNotImplemented,
-                      miopenSetRNNDescriptor(rnn, 1, 1, miopenRNNlinear, miopenRNNunidirection,
-                                            miopenLSTM, miopenRNNNoBias, algorithm, miopenBFloat16));
+                      miopenSetRNNDescriptor(rnn,
+                                             1,
+                                             1,
+                                             miopenRNNlinear,
+                                             miopenRNNunidirection,
+                                             miopenLSTM,
+                                             miopenRNNNoBias,
+                                             algorithm,
+                                             miopenBFloat16));
     }
 }
 

@@ -126,9 +126,9 @@ ConvSolution ActivBwdSolver0::GetSolution(const ExecutionContext&,
     // RNN gate offsets need not be vector-aligned.
     const auto read_unit = xDesc.GetType() == miopenBFloat16          ? 1
                            : (read_len % 8 == 0 && element_size == 2) ? 8
-                           : (read_len % 4 == 0)                     ? 4
-                           : (read_len % 2 == 0)                     ? 2
-                                                                     : 1;
+                           : (read_len % 4 == 0)                      ? 4
+                           : (read_len % 2 == 0)                      ? 2
+                                                                      : 1;
 
     const auto READ_TYPE = (read_unit == 1) ? "FP_TYPE" : "FP_TYPE" + std::to_string(read_unit);
     const auto map_size_aligned = (read_len + read_unit - 1) / read_unit;

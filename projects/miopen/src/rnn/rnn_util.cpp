@@ -70,11 +70,11 @@ void LSTMForwardHiddenStateUpdate(const Handle& handle,
                          ? 4
                          : ((total_work >= 2 * max_active_threads && hy_h % 2 == 0) ? 2 : 1);
     }
-    size_t total_items        = std::max(total_work / read_block, size_t{1});
-    size_t items_per_group    = total_items <= 64 ? 64 : total_items <= 128 ? 128 : 256;
-    size_t global_size        = std::min(total_items, max_active_threads);
-    size_t workgroup_size     = (global_size + items_per_group - 1) / items_per_group;
-    global_size               = workgroup_size * items_per_group;
+    size_t total_items     = std::max(total_work / read_block, size_t{1});
+    size_t items_per_group = total_items <= 64 ? 64 : total_items <= 128 ? 128 : 256;
+    size_t global_size     = std::min(total_items, max_active_threads);
+    size_t workgroup_size  = (global_size + items_per_group - 1) / items_per_group;
+    global_size            = workgroup_size * items_per_group;
 
     bool use_cx = cx != nullptr;
 
@@ -192,11 +192,11 @@ void LSTMBackwardHiddenStateUpdate(const Handle& handle,
                          ? 4
                          : ((total_work >= 2 * max_active_threads && hy_h % 2 == 0) ? 2 : 1);
     }
-    size_t total_items        = std::max(total_work / read_block, size_t{1});
-    size_t items_per_group    = total_items <= 64 ? 64 : total_items <= 128 ? 128 : 256;
-    size_t global_size        = std::min(total_items, max_active_threads);
-    size_t workgroup_size     = (global_size + items_per_group - 1) / items_per_group;
-    global_size               = workgroup_size * items_per_group;
+    size_t total_items     = std::max(total_work / read_block, size_t{1});
+    size_t items_per_group = total_items <= 64 ? 64 : total_items <= 128 ? 128 : 256;
+    size_t global_size     = std::min(total_items, max_active_threads);
+    size_t workgroup_size  = (global_size + items_per_group - 1) / items_per_group;
+    global_size            = workgroup_size * items_per_group;
 
     bool use_cx  = cx != nullptr;
     bool use_dcy = dcy != nullptr;

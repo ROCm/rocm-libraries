@@ -839,7 +839,7 @@ int RNNSeqDriver<Tgpu, Tref>::AllocateBuffersAndCopy()
     status |= miopenGetRNNTempSpaceSizes(
         GetHandle(), rnnDesc, inputSeqTensor, fwd_type, &workSpace_sz, &reserveSpace_sz);
 
-    workSpace_sz = (workSpace_sz + sizeof(Tgpu) - 1) / sizeof(Tgpu);
+    workSpace_sz    = (workSpace_sz + sizeof(Tgpu) - 1) / sizeof(Tgpu);
     reserveSpace_sz = (reserveSpace_sz + sizeof(Tgpu) - 1) / sizeof(Tgpu);
 
     size_t wei_sz = 0;

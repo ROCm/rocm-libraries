@@ -34,11 +34,8 @@ namespace miopen {
 
 namespace rnn_base {
 
-inline void FillTensor(const Handle& handle,
-                       const TensorDescriptor& desc,
-                       Data_t data,
-                       float value,
-                       size_t offset = 0)
+inline void FillTensor(
+    const Handle& handle, const TensorDescriptor& desc, Data_t data, float value, size_t offset = 0)
 {
     // SetTensor consumes a scalar of the tensor's storage type.
     visit_float(desc.GetType(), [&](auto as_type) {
@@ -254,20 +251,20 @@ public:
         const size_t ht_dest_ld_stride   = ht_dest_dsc.GetStrides()[0];    // {batch, ht_vec}
 
         BWD_GEMM_Hidden_Prop(handle,
-                            comb_gates_src_ptr,
-                            comb_gates_src_offset,
-                            filter_src_ptr,
-                            filter_src_offset,
-                            ht_dst_ptr,
-                            ht_dst_offset,
-                            batch_size,
-                            ht_vec_size,
-                            comb_gates_size,
-                            tmp_gates_ld_stride,
-                            filter_ld_stride,
-                            ht_dest_ld_stride,
-                            ht_dest_dsc.GetType(),
-                            add_assign);
+                             comb_gates_src_ptr,
+                             comb_gates_src_offset,
+                             filter_src_ptr,
+                             filter_src_offset,
+                             ht_dst_ptr,
+                             ht_dst_offset,
+                             batch_size,
+                             ht_vec_size,
+                             comb_gates_size,
+                             tmp_gates_ld_stride,
+                             filter_ld_stride,
+                             ht_dest_ld_stride,
+                             ht_dest_dsc.GetType(),
+                             add_assign);
     }
 
     static void BWWei_GEMM(const Handle& handle,

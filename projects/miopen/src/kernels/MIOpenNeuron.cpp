@@ -45,11 +45,8 @@
 using NeuronScalar = float;
 
 template <size_t N>
-__device__ __forceinline__ void ActivationFunction(ushort (&res)[N],
-                                                   const ushort (&data)[N],
-                                                   float gamma,
-                                                   float beta,
-                                                   float alpha)
+__device__ __forceinline__ void
+ActivationFunction(ushort (&res)[N], const ushort (&data)[N], float gamma, float beta, float alpha)
 {
     float input[N], output[N];
     for(size_t i = 0; i < N; ++i)

@@ -66,9 +66,8 @@ bool RNNForwardMSIsSupported([[maybe_unused]] const RNNDescriptor& desctiptor,
 {
 #if MIOPEN_BACKEND_HIP
     if(desctiptor.dataType != miopenBFloat16 && desctiptor.rnnMode == miopenLSTM &&
-       desctiptor.algoMode == miopenRNNdefault &&
-       !use_dropout && desctiptor.nLayers > 1 && desctiptor.dirMode == miopenRNNunidirection &&
-       desctiptor.inputMode != miopenRNNskip)
+       desctiptor.algoMode == miopenRNNdefault && !use_dropout && desctiptor.nLayers > 1 &&
+       desctiptor.dirMode == miopenRNNunidirection && desctiptor.inputMode != miopenRNNskip)
     {
         return true;
     }
@@ -254,8 +253,7 @@ miopenStatus_t ReducAddBias(const miopen::Handle& handle,
             }
         }
         break;
-        default:
-            MIOPEN_THROW(miopenStatusBadParm, "Invalid RNN bias reduction algorithm");
+        default: MIOPEN_THROW(miopenStatusBadParm, "Invalid RNN bias reduction algorithm");
         }
     }
     else
@@ -326,7 +324,7 @@ void ReduceNullHxBiasBFloat16(const Handle& handle,
                 MIOPEN_THROW(miopenStatusBadParm, "RNN bias reduction workspace is too small");
         }
 
-        kernel.SetGlobalDims(global_x, rows * (first ? directions : 1), 1);
+        kernel.SetGlobalDims(global_x, static_cast<size_t>(rows) * (first ? directions : 1), 1);
         kernel(gate_gradients,
                bias_gradients,
                reverse_partial,
@@ -6128,7 +6126,7 @@ void RNNDescriptor::RNNBackwardWeightsPackedTensors(
         GetMainSolWorkspaceSize(batch_n, miopenRNNTraining, miopenRNNDataSeqMajorNotPadded);
     if(workSpace == nullptr || workSpaceSize < main_ws_size)
         MIOPEN_THROW(miopenStatusBadParm, "RNN backward weights workspace is too small");
-    const size_t reduction_ws_size = workSpaceSize - main_ws_size;
+    const size_t reduction_ws_size   = workSpaceSize - main_ws_size;
     const Data_t reduction_workSpace = static_cast<char*>(workSpace) + main_ws_size;
 
     size_t wei_shift_bias = (in_h + hy_h + (bi * hy_h + hy_h) * (nLayers - 1)) * wei_stride;
@@ -6178,10 +6176,11 @@ void RNNDescriptor::RNNBackwardWeightsPackedTensors(
         break;
     }
 
-    const bool use_bf16_null_hx_bias = biasMode != 0u && rnn_data_t == miopenBFloat16 && hx == nullptr;
-    auto null_hx_bias_kernel        = use_bf16_null_hx_bias && batch_n != in_n.front()
-                                          ? GetNullHxBiasBFloat16Kernel(handle)
-                                          : KernelInvoke{};
+    const bool use_bf16_null_hx_bias =
+        biasMode != 0u && rnn_data_t == miopenBFloat16 && hx == nullptr;
+    auto null_hx_bias_kernel = use_bf16_null_hx_bias && batch_n != in_n.front()
+                                   ? GetNullHxBiasBFloat16Kernel(handle)
+                                   : KernelInvoke{};
 
     for(int li = 0; li < nLayers; li++)
     {

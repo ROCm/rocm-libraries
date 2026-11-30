@@ -1141,7 +1141,7 @@ RNNDescriptor::makeSeqTensorDescriptor(c_array_view<const miopenTensorDescriptor
     std::vector<size_t> batch_cache =
         [](c_array_view<const miopenTensorDescriptor_t> const& descs_array) {
             const auto type = descs_array[0].GetType();
-            auto size = descs_array.size();
+            auto size       = descs_array.size();
             std::vector<size_t> vec;
             vec.reserve(size);
             for(size_t i = 0; i < size; ++i)

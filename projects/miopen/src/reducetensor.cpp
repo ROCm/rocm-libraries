@@ -528,8 +528,8 @@ void ValidateReduceTensorFitsIntoInt(const TensorDescriptor& desc, const char* n
 // This is WS requirement of the dynamic reduction.
 // We must enforce it especially when reduction is used internally.
 constexpr std::size_t workspaceAlignRequirementBytes = 64;
-constexpr std::size_t workspaceAlignmentPadding = workspaceAlignRequirementBytes - 1;
-constexpr std::size_t workspaceDescriptorBytes = 4096;
+constexpr std::size_t workspaceAlignmentPadding      = workspaceAlignRequirementBytes - 1;
+constexpr std::size_t workspaceDescriptorBytes       = 4096;
 
 static std::size_t GetPartialIndicesOffset(std::size_t partialValueBytes)
 {
@@ -655,12 +655,12 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
     std::size_t ws_sizeInBytes      = this->GetWorkspaceSize(handle, aDesc, cDesc);
     std::size_t indices_sizeInBytes = this->GetIndicesSize(aDesc, cDesc);
 
-    if(workspace == nullptr ||
-       std::align(workspaceAlignRequirementBytes,
-                  ws_sizeInBytes - workspaceAlignmentPadding,
-                  workspace,
-                  workspaceSizeInBytes) == nullptr)
-        MIOPEN_THROW(miopenStatusBadParm, "The workspace cannot fit the aligned reduction buffers.");
+    if(workspace == nullptr || std::align(workspaceAlignRequirementBytes,
+                                          ws_sizeInBytes - workspaceAlignmentPadding,
+                                          workspace,
+                                          workspaceSizeInBytes) == nullptr)
+        MIOPEN_THROW(miopenStatusBadParm,
+                     "The workspace cannot fit the aligned reduction buffers.");
 
     if(indices_sizeInBytes > indicesSizeInBytes)
         MIOPEN_THROW(miopenStatusBadParm, "The indices size allocated is not enough!");

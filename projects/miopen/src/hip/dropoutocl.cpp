@@ -256,7 +256,7 @@ void DropoutDescriptor::Dropout(const Handle& handle,
     const auto type = xDesc.GetType();
     // RNN may start at odd element and mask-byte offsets.
     const size_t RD_BLCK = type == miopenBFloat16 ? 1 : (in_len[2] % 2 == 0 ? 2 : 1);
-    size_t total_work = (in_len[4] / RD_BLCK) * in_len[3] * in_len[2] * in_len[1] * in_len[0];
+    size_t total_work    = (in_len[4] / RD_BLCK) * in_len[3] * in_len[2] * in_len[1] * in_len[0];
 
     size_t max_wk_grp = use_mask ? size_t(MAX_WORKITEM_NUM)
                                  : std::min(size_t(MAX_PRNG_STATE), handle.GetImage3dMaxWidth());
@@ -279,9 +279,9 @@ void DropoutDescriptor::Dropout(const Handle& handle,
     {
         network_config =
             "bwd-" + dtype_key + "-seed" + std::to_string(seed) + "-rng" +
-            std::to_string(rng_mode) + "-prng" +
-            std::to_string(static_cast<int>(use_prng)) + "-evo" +
-            std::to_string(static_cast<int>(state_evo)) + "-blk" + std::to_string(RD_BLCK) + "-wg" +
+            std::to_string(rng_mode) + "-prng" + std::to_string(static_cast<int>(use_prng)) +
+            "-evo" + std::to_string(static_cast<int>(state_evo)) + "-blk" +
+            std::to_string(RD_BLCK) + "-wg" +
             std::to_string(
                 wk_grp_num) /* + "-noise" + std::to_string(noise_shape.GetLengths()[0]) */;
     }
@@ -289,9 +289,8 @@ void DropoutDescriptor::Dropout(const Handle& handle,
     {
         network_config =
             "fwd-" + dtype_key + "-seed" + std::to_string(seed) + "-rng" +
-            std::to_string(rng_mode) + "-rsvsp" +
-            std::to_string(static_cast<int>(use_rsvsp)) + "-mask" +
-            std::to_string(static_cast<int>(use_mask)) + "-evo" +
+            std::to_string(rng_mode) + "-rsvsp" + std::to_string(static_cast<int>(use_rsvsp)) +
+            "-mask" + std::to_string(static_cast<int>(use_mask)) + "-evo" +
             std::to_string(static_cast<int>(state_evo)) + "-blk" + std::to_string(RD_BLCK) + "-wg" +
             std::to_string(
                 wk_grp_num) /* + "-noise" + std::to_string(noise_shape.GetLengths()[0])*/;

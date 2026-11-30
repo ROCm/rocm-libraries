@@ -62,7 +62,7 @@ __forceinline__ __device__ void lstmfwdhiddenupdate(const T* __restrict__ cx,
                                                     const int cur_batch,
                                                     const int use_batch)
 {
-    const int total_items = max(cur_batch * hy_h / READ_BLOCK, 1);
+    const int total_items         = max(cur_batch * hy_h / READ_BLOCK, 1);
     const ComputeType activ_param = 1;
 
     ComputeType s_dat[READ_BLOCK];
@@ -183,7 +183,7 @@ __forceinline__ __device__ void lstmbwdhiddenupdate(const T* __restrict__ cx,
                                                     const int use_batch,
                                                     const int use_batch2)
 {
-    const int total_items = max(cur_batch * hy_h / READ_BLOCK, 1);
+    const int total_items         = max(cur_batch * hy_h / READ_BLOCK, 1);
     const ComputeType activ_param = 1;
 
     ComputeType dh_dat[READ_BLOCK];

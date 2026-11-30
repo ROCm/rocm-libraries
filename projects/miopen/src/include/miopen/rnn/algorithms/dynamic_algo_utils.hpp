@@ -479,7 +479,8 @@ public:
         const Data_t temp_x         = runtimeArgs.freeWorkSpace;
         const auto temp_x_byte_size = tmpMapXDesc.GetTensorMaxByteSpace();
         if(temp_x == nullptr || runtimeArgs.freeWorkSpaceSize < temp_x_byte_size)
-            MIOPEN_THROW(miopenStatusBadParm, "RNN backward weights staging workspace is too small");
+            MIOPEN_THROW(miopenStatusBadParm,
+                         "RNN backward weights staging workspace is too small");
 
         const Data_t free_ws = moveDataPtrByte(temp_x, temp_x_byte_size);
 
